@@ -12,9 +12,11 @@ import { randomBytes } from 'crypto';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { env } from '../../utils/env';
 import { isE2eTestAddress } from '../../utils/e2e';
+import { isLinked } from '../../utils/sst-links';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
-const isSesAvailable = !!process.env.SST_RESOURCE_AtlaesEmail;
+// Backend and crons alike (a Lambda gets no SST_RESOURCE_* env vars).
+const isSesAvailable = isLinked('AtlaesEmail');
 
 export interface RawMailAttachment {
   fileName: string;
