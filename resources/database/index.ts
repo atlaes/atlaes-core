@@ -13,7 +13,12 @@ const isProduction = $app.stage === 'production';
 export const postgres = new sst.aws.Postgres('AtlaesDatabase', {
   vpc,
   proxy: false,
-  version: '16.6',
+  // The staging instance was auto-upgraded by AWS (minor version) to 16.13;
+  // pinning an older minor makes every deploy try a downgrade, which RDS
+  // refuses ("Cannot find upgrade path from 16.13 to 16.6"). New stages are
+  // created on this version; later automatic minor upgrades are ignored
+  // below so they never break a deploy again.
+  version: '16.13',
   dev: {
     username: 'vbl_user',
     password: 'vbl_password',
@@ -22,7 +27,8 @@ export const postgres = new sst.aws.Postgres('AtlaesDatabase', {
     host: 'localhost',
   },
   transform: {
-    instance: (args) => {
+    instance: (args, opts) => {
+      opts.ignoreChanges = [...(opts.ignoreChanges ?? []), 'engineVersion'];
       args.deletionProtection = true;
       args.skipFinalSnapshot = false;
       args.finalSnapshotIdentifier = `atlaes-${$app.stage}-db-final`;
