@@ -111,12 +111,33 @@ export const attributionSchema = {
   via: optStr(100),
 };
 
+/**
+ * Calculator mode of the check (GPR_Calculator_Mode_Brief 2026-11-13 § 6):
+ * the estimate inputs and the figure shown. Stored inside `leads.answers`.
+ */
+export const eligibilityEstimateSchema = z.object({
+  mode: z.literal('calc'),
+  firstMonth: yearMonth,
+  months: z.number().int().min(1).max(1200),
+  span: z.number().int().min(1).max(1200),
+  region: z.enum(['west', 'east']),
+  incomeEntered: z.number().positive().max(10_000_000),
+  incomeCurrency: z.enum(['DM', 'EUR']),
+  estimateEur: z.number().int().min(0).max(10_000_000).nullable(),
+});
+export type EligibilityEstimate = z.infer<typeof eligibilityEstimateSchema>;
+
 /** What the browser evaluated: shared by all three lead types. */
 const checkFields = {
   ruleSet: z.string().trim().min(1).max(40),
   result: z.enum(GPR_ELIG_RESULTS),
   blockReason: optStr(40),
   answers: eligibilityAnswersSchema,
+  // An invalid estimate never costs the lead: it is dropped instead.
+  estimate: eligibilityEstimateSchema
+    .optional()
+    .nullable()
+    .catch(() => null),
   fileFrom: isoDate.optional().nullable(),
   ...attributionSchema,
 };
@@ -219,6 +240,7 @@ type CheckInput = Pick<
   | 'result'
   | 'blockReason'
   | 'answers'
+  | 'estimate'
   | 'fileFrom'
   | keyof typeof attributionSchema
 >;
@@ -243,7 +265,9 @@ function baseRow(
     ruleSet: check.ruleSet,
     result: check.result,
     blockReason: check.blockReason ?? null,
-    answers: check.answers,
+    answers: check.estimate
+      ? { ...check.answers, estimate: check.estimate }
+      : check.answers,
     fileFrom: check.fileFrom ?? null,
     canApplyFrom: check.fileFrom ?? null,
     citizenship: check.answers.citizenship,

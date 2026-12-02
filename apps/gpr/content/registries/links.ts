@@ -51,7 +51,7 @@ export const LINKS: Record<string, LinkTarget> = {
     path: '/calculator',
     label: 'Refund Calculator',
     live: true,
-    note: 'existing funnel route',
+    note: 'retired jobs calculator; redirects to /refund-calculator (calculator mode, brief 2026-11-13)',
   },
   '/auth': {
     path: '/auth',

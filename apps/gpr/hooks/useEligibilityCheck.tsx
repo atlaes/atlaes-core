@@ -8,8 +8,12 @@
  * opt-in or the free-review submit.
  *
  * Steps (check flows): 0 countries · 1 work history · 2 result · 3 account.
- * Calculator flow:     0 countries · 1 result · 2 account (L and M come
- * from the calculator's jobs).
+ * Calculator mode ('calc', `/refund-calculator` and `?mode=calc`):
+ *                      0 countries · 1 work history · 2 estimate · 3 result
+ *                      · 4 account — the same rules, plus the refund
+ *                      estimate (GPR_Calculator_Mode_Brief 2026-11-13 v1.1).
+ * Legacy calculator:   0 countries · 1 result · 2 account (L and M come
+ * from the old calculator's jobs, `/calculator/qualification`).
  */
 import React, {
   createContext,
@@ -34,10 +38,20 @@ import {
 } from '@/lib/attribution';
 import { countryByCode, resolveCountry } from '@/lib/country-search';
 import {
+  FIRST_TABLE_YEAR,
+  estimateRefund,
+  monthSpan,
+  salaryInDm,
+  type Estimate,
+  type Region,
+} from '@/lib/refund-estimate';
+import {
   RULE_SET_ID,
   countryBlock,
   decide,
+  formatMonth,
   isComplete,
+  monthIndex,
   toFirstDayIso,
   toMonthString,
   visibleQuestions,
@@ -48,7 +62,11 @@ import {
   type YearMonth,
 } from '@/lib/eligibility-rules';
 
-export type EligibilityFlowType = 'calculator' | '2-step' | '3-step';
+/**
+ * 'calc' = calculator mode of the check (estimate screen + estimate-first
+ * result); 'calculator' = the legacy flow behind the old jobs calculator.
+ */
+export type EligibilityFlowType = 'calculator' | 'calc' | '2-step' | '3-step';
 
 /** Form state; countries are ISO codes, months '1'–'12', years 'YYYY'. */
 export interface EligibilityFormData {
@@ -62,6 +80,29 @@ export interface EligibilityFormData {
   localPensionEndMonth: string;
   localPensionEndYear: string;
   germanMonths: GermanMonthsAnswer | '';
+  // Calculator mode, screen 3 "Your estimate"
+  firstContributionMonth: string;
+  firstContributionYear: string;
+  /** As typed; only used once `monthsEdited` (auto = the span). */
+  contributionMonths: string;
+  monthsEdited: boolean;
+  region: Region;
+  salary: string;
+}
+
+/** Screen-3 state derived from the form (calculator mode). */
+export interface EstimateFields {
+  first: YearMonth | null;
+  last: YearMonth | null;
+  span: number;
+  /** The Months field as shown (auto-filled span until edited). */
+  monthsValue: string;
+  /** Parsed months, null when not a whole number ≥ 1. */
+  months: number | null;
+  salaryDm: boolean;
+  firstError: string | null;
+  monthsError: string | null;
+  valid: boolean;
 }
 
 /** Kept for GPRSessionContext; `isEligible` = result is not NOT_NOW. */
@@ -70,7 +111,7 @@ export interface EligibilityResult {
   reasons: string[];
 }
 
-export type FlowStep = 'countries' | 'work' | 'result' | 'account';
+export type FlowStep = 'countries' | 'work' | 'estimate' | 'result' | 'account';
 
 export interface ReviewInput {
   firstName: string;
@@ -87,6 +128,9 @@ interface EligibilityContextType {
   answers: EligibilityAnswers;
   decision: EligibilityDecision | null;
   flowType: EligibilityFlowType;
+  /** Calculator mode only: screen-3 fields and the estimate. */
+  estimateFields: EstimateFields;
+  estimate: Estimate | null;
   /** Ordering hint for the country selects (never preselected). */
   geoCountry: string | null;
   attested: boolean;
@@ -150,6 +194,12 @@ const initialFormData: EligibilityFormData = {
   localPensionEndMonth: '',
   localPensionEndYear: '',
   germanMonths: '',
+  firstContributionMonth: '',
+  firstContributionYear: '',
+  contributionMonths: '',
+  monthsEdited: false,
+  region: 'west',
+  salary: '',
 };
 
 function toYearMonth(month: string, year: string): YearMonth | null {
@@ -163,6 +213,57 @@ function toYearMonth(month: string, year: string): YearMonth | null {
 export function isFutureMonth(ym: YearMonth | null, now = new Date()) {
   if (!ym) return false;
   return ym.year * 12 + ym.month > now.getFullYear() * 12 + now.getMonth() + 1;
+}
+
+/** Years for the First-month select: the rate table starts in 1975. */
+export function getFirstMonthYears(): string[] {
+  return getYears().filter((y) => Number(y) >= FIRST_TABLE_YEAR);
+}
+
+/** Brief § 3: the Months field and its validation. */
+function estimateFieldsOf(
+  f: EligibilityFormData,
+  last: YearMonth | null
+): EstimateFields {
+  const first = toYearMonth(f.firstContributionMonth, f.firstContributionYear);
+  const firstAfterLast =
+    !!first && !!last && monthIndex(first) > monthIndex(last);
+  const span = first && last && !firstAfterLast ? monthSpan(first, last) : 0;
+  const monthsValue = f.monthsEdited
+    ? f.contributionMonths
+    : span > 0
+      ? String(span)
+      : '';
+  const trimmed = monthsValue.trim();
+  const n = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  const months = Number.isInteger(n) && n >= 1 ? n : null;
+  let monthsError: string | null = null;
+  if (span > 0 && months !== null && months > span && first && last) {
+    monthsError = `That is more months than fit between ${formatMonth(first)} and ${formatMonth(last)} — check the dates or lower the number.`;
+  } else if (span > 0 && trimmed !== '' && months === null) {
+    monthsError = 'Please enter a whole number of months (at least 1).';
+  }
+  const salary = Number(f.salary.replace(/,/g, ''));
+  const valid =
+    span > 0 &&
+    months !== null &&
+    months <= span &&
+    Number.isFinite(salary) &&
+    salary > 0;
+  return {
+    first,
+    last,
+    span,
+    monthsValue,
+    months,
+    salaryDm: !!last && salaryInDm(last),
+    firstError:
+      firstAfterLast && last
+        ? `The first month must be on or before your last month (${formatMonth(last)}).`
+        : null,
+    monthsError,
+    valid,
+  };
 }
 
 /** Latest job end month + total months from the calculator. */
@@ -236,12 +337,23 @@ export function EligibilityProvider({
   const [isSubmittingEmail, setIsSubmittingEmail] = useState(false);
   const [emailError, setEmailError] = useState<string | null>(null);
 
+  // Legacy jobs calculator (`/calculator/qualification`).
   const isCalc = flowType === 'calculator';
-  const steps: FlowStep[] = isCalc
-    ? ['countries', 'result', 'account']
-    : ['countries', 'work', 'result', 'account'];
+  // Calculator mode of the check (`/refund-calculator`, `?mode=calc`).
+  const isEstimateMode = flowType === 'calc';
+  const steps: FlowStep[] = useMemo(
+    () =>
+      isCalc
+        ? ['countries', 'result', 'account']
+        : isEstimateMode
+          ? ['countries', 'work', 'estimate', 'result', 'account']
+          : ['countries', 'work', 'result', 'account'],
+    [isCalc, isEstimateMode]
+  );
   const step = steps[Math.min(currentStep, steps.length - 1)];
   const resultIndex = steps.indexOf('result');
+  // Where "Back" on the result screen returns to.
+  const [resultFrom, setResultFrom] = useState(0);
 
   const updateFormData = useCallback((data: Partial<EligibilityFormData>) => {
     setFormData((prev) => ({ ...prev, ...data }));
@@ -280,6 +392,27 @@ export function EligibilityProvider({
 
   const calc = useMemo(() => calculatorFacts(calculatorData), [calculatorData]);
 
+  const lastYm = useMemo(
+    () =>
+      isCalc
+        ? calc.last
+        : toYearMonth(
+            formData.lastContributionMonth,
+            formData.lastContributionYear
+          ),
+    [
+      isCalc,
+      calc,
+      formData.lastContributionMonth,
+      formData.lastContributionYear,
+    ]
+  );
+
+  const estimateFields = useMemo(
+    () => estimateFieldsOf(formData, lastYm),
+    [formData, lastYm]
+  );
+
   const answers: EligibilityAnswers = useMemo(() => {
     const a: EligibilityAnswers = {
       citizenship: formData.citizenship,
@@ -288,12 +421,7 @@ export function EligibilityProvider({
           ? formData.secondCitizenship
           : null,
       residence: formData.residence,
-      lastContribution: isCalc
-        ? calc.last
-        : toYearMonth(
-            formData.lastContributionMonth,
-            formData.lastContributionYear
-          ),
+      lastContribution: lastYm,
       localPension: formData.localPension || null,
       localPensionEnd: toYearMonth(
         formData.localPensionEndMonth,
@@ -305,7 +433,14 @@ export function EligibilityProvider({
           : calc.months >= 60
             ? '60plus'
             : 'lt60'
-        : formData.germanMonths || null,
+        : isEstimateMode
+          ? // Calculator mode: the Months field decides (brief § 3).
+            estimateFields.months === null
+            ? null
+            : estimateFields.months >= 60
+              ? '60plus'
+              : 'lt60'
+          : formData.germanMonths || null,
     };
     // Answers to questions that are not shown do not count.
     const v = visibleQuestions(a);
@@ -313,7 +448,30 @@ export function EligibilityProvider({
     if (!v.localPensionEnd) a.localPensionEnd = null;
     if (!v.germanMonths && !isCalc) a.germanMonths = null;
     return a;
-  }, [formData, isCalc, calc]);
+  }, [formData, isCalc, isEstimateMode, calc, lastYm, estimateFields]);
+
+  /**
+   * Calculator mode asks M on screen 3, so screen 2 is complete and
+   * decided without it: a stand-in "< 60" never blocks.
+   */
+  const screen2Answers: EligibilityAnswers = useMemo(
+    () =>
+      isEstimateMode ? { ...answers, germanMonths: 'lt60' as const } : answers,
+    [answers, isEstimateMode]
+  );
+
+  const estimate: Estimate | null = useMemo(() => {
+    if (!isEstimateMode || !estimateFields.valid) return null;
+    const { first, last, months } = estimateFields;
+    if (!first || !last || months === null) return null;
+    return estimateRefund({
+      first,
+      last,
+      months,
+      region: formData.region,
+      salary: Number(formData.salary.replace(/,/g, '')),
+    });
+  }, [isEstimateMode, estimateFields, formData.region, formData.salary]);
 
   const canProceed = useCallback((): boolean => {
     if (step === 'countries') {
@@ -325,10 +483,13 @@ export function EligibilityProvider({
     if (step === 'work') {
       if (isFutureMonth(answers.lastContribution ?? null)) return false;
       if (isFutureMonth(answers.localPensionEnd ?? null)) return false;
-      return isComplete(answers);
+      return isComplete(screen2Answers);
+    }
+    if (step === 'estimate') {
+      return estimateFields.valid && isComplete(answers);
     }
     return true;
-  }, [step, formData, isCalc, answers]);
+  }, [step, formData, isCalc, answers, screen2Answers, estimateFields]);
 
   const goToNextStep = useCallback(() => {
     if (!canProceed()) return;
@@ -336,25 +497,55 @@ export function EligibilityProvider({
       // A blocked case goes straight to the result; nothing else is asked.
       if (countryBlock(answers) || isCalc) {
         setDecision(decide(answers));
+        setResultFrom(0);
         setCurrentStep(resultIndex);
         return;
       }
     }
     if (step === 'work') {
+      if (isEstimateMode) {
+        // A blocking answer on screen 2 goes to the negative card; screen 3
+        // is never shown to a blocked case (brief § 1).
+        const d = decide(screen2Answers);
+        if (d.result === 'NOT_NOW') {
+          setDecision(d);
+          setResultFrom(steps.indexOf('work'));
+          setCurrentStep(resultIndex);
+          return;
+        }
+        setCurrentStep(steps.indexOf('estimate'));
+        return;
+      }
       setDecision(decide(answers));
+      setResultFrom(steps.indexOf('work'));
+      setCurrentStep(resultIndex);
+      return;
+    }
+    if (step === 'estimate') {
+      setDecision(decide(answers));
+      setResultFrom(steps.indexOf('estimate'));
       setCurrentStep(resultIndex);
       return;
     }
     setCurrentStep((prev) => Math.min(prev + 1, steps.length - 1));
-  }, [canProceed, step, answers, isCalc, resultIndex, steps.length]);
+  }, [
+    canProceed,
+    step,
+    answers,
+    screen2Answers,
+    isCalc,
+    isEstimateMode,
+    resultIndex,
+    steps,
+  ]);
 
   const goToPreviousStep = useCallback(() => {
     if (step === 'result') {
-      setCurrentStep(countryBlock(answers) || isCalc ? 0 : 1);
+      setCurrentStep(countryBlock(answers) || isCalc ? 0 : resultFrom);
       return;
     }
     if (currentStep > 0) setCurrentStep((prev) => prev - 1);
-  }, [step, answers, isCalc, currentStep]);
+  }, [step, answers, isCalc, currentStep, resultFrom]);
 
   const goToAccount = useCallback(() => {
     setCurrentStep(steps.indexOf('account'));
@@ -398,6 +589,23 @@ export function EligibilityProvider({
           d && d.effectiveLast ? toMonthString(d.effectiveLast) : null,
         germanMonths: a.germanMonths || null,
       },
+      // Calculator mode adds the estimate inputs and result (brief § 6).
+      estimate:
+        isEstimateMode && estimate && estimateFields.first
+          ? {
+              mode: 'calc' as const,
+              firstMonth: toMonthString(estimateFields.first),
+              months: estimate.months,
+              span: estimate.span,
+              region: formData.region,
+              incomeEntered: Number(formData.salary.replace(/,/g, '')),
+              incomeCurrency: estimate.dmEntry
+                ? ('DM' as const)
+                : ('EUR' as const),
+              estimateEur:
+                d && d.result !== 'NOT_NOW' ? estimate.rounded : null,
+            }
+          : null,
       fileFrom:
         d && d.fileFrom && d.result !== 'NOT_NOW'
           ? toFirstDayIso(d.fileFrom)
@@ -409,7 +617,7 @@ export function EligibilityProvider({
       } as Attribution),
       submittedAt: new Date().toISOString(),
     };
-  }, [decision, answers]);
+  }, [decision, answers, isEstimateMode, estimate, estimateFields, formData]);
 
   const openEmailModal = useCallback(() => setShowEmailModal(true), []);
   const closeEmailModal = useCallback(() => setShowEmailModal(false), []);
@@ -510,6 +718,8 @@ export function EligibilityProvider({
       answers,
       decision,
       flowType,
+      estimateFields,
+      estimate,
       geoCountry,
       attested,
       setAttested: setAttestedStamp,
@@ -540,6 +750,8 @@ export function EligibilityProvider({
       answers,
       decision,
       flowType,
+      estimateFields,
+      estimate,
       geoCountry,
       attested,
       setAttestedStamp,

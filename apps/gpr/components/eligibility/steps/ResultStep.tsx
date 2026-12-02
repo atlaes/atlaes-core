@@ -4,12 +4,54 @@
  * Result cards (brief § 4, exact copy): PROCEED, PROCEED_FROM_DATE (with
  * the remind-me option, no account) and NOT_NOW (reason line + free-review
  * form, § 5). No card says "eligible" or "you qualify".
+ *
+ * Calculator mode (GPR_Calculator_Mode_Brief 2026-11-13 v1.1, § 4): the
+ * estimate leads, the filing status follows as a line under it, then the
+ * built buttons and a separate company-pension note. NOT_NOW never shows a
+ * number.
  */
 import React, { useState, type FormEvent } from 'react';
 import { ArrowRight, CalendarClock, Info } from 'lucide-react';
 import { useEligibilityCheck } from '@/hooks/useEligibilityCheck';
 import { countryLabel } from '@/lib/country-search';
 import { RESULT_COPY, formatMonth, reasonLine } from '@/lib/eligibility-rules';
+import { estimateNotes, formatEuro } from '@/lib/refund-estimate';
+
+export const CALC_RESULT_COPY = {
+  label: 'Your estimated refund — your employee share',
+  proceedBody:
+    'Based on your answers, your case fits our standard filing criteria. We review every case individually before anything is filed.',
+  companyPension:
+    'Had a company or public-sector pension in Germany? That is a separate check — mention it when you start your claim.',
+} as const;
+
+/** Calculator mode: the estimate block at the top of the result card. */
+function EstimateBlock() {
+  const { estimate } = useEligibilityCheck();
+  if (!estimate) return null;
+  return (
+    <div className="elig-estimate" data-testid="refund-estimate">
+      <p className="elig-estimate-label">{CALC_RESULT_COPY.label}</p>
+      <p className="elig-estimate-figure">{formatEuro(estimate.total)}</p>
+      <div className="elig-estimate-notes">
+        {estimateNotes(estimate).map((n) => (
+          <p key={n}>{n}</p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CompanyPensionNote() {
+  return (
+    <p className="elig-estimate-aside">{CALC_RESULT_COPY.companyPension}</p>
+  );
+}
+
+function useCalcMode() {
+  const { flowType, estimate } = useEligibilityCheck();
+  return flowType === 'calc' && !!estimate;
+}
 
 /** DP-01: the check runs in the browser; storing starts with the submit. */
 export const STORAGE_NOTE =
@@ -26,14 +68,27 @@ function EditLink() {
 
 function Proceed() {
   const { goToAccount } = useEligibilityCheck();
+  const calcMode = useCalcMode();
   const c = RESULT_COPY.proceed;
   return (
     <div className="eligibility-result-content">
-      <div className="eligibility-result-icon success" aria-hidden="true">
-        <ArrowRight className="w-8 h-8" />
-      </div>
-      <h2 className="eligibility-result-title">{c.title}</h2>
-      <p className="eligibility-result-description">{c.body}</p>
+      {calcMode ? (
+        <EstimateBlock />
+      ) : (
+        <div className="eligibility-result-icon success" aria-hidden="true">
+          <ArrowRight className="w-8 h-8" />
+        </div>
+      )}
+      <h2
+        className={
+          'eligibility-result-title' + (calcMode ? ' elig-status-title' : '')
+        }
+      >
+        {c.title}
+      </h2>
+      <p className="eligibility-result-description">
+        {calcMode ? CALC_RESULT_COPY.proceedBody : c.body}
+      </p>
       <button
         type="button"
         className="eligibility-btn-next"
@@ -44,6 +99,7 @@ function Proceed() {
       <p className="elig-result-foot">
         <EditLink />
       </p>
+      {calcMode ? <CompanyPensionNote /> : null}
     </div>
   );
 }
@@ -59,6 +115,7 @@ function ProceedFromDate() {
   const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>(
     'idle'
   );
+  const calcMode = useCalcMode();
   if (!decision || !decision.fileFrom) return null;
   const c = RESULT_COPY.proceedFromDate;
   const m = formatMonth(decision.fileFrom);
@@ -78,10 +135,20 @@ function ProceedFromDate() {
 
   return (
     <div className="eligibility-result-content">
-      <div className="eligibility-result-icon success" aria-hidden="true">
-        <CalendarClock className="w-8 h-8" />
-      </div>
-      <h2 className="eligibility-result-title">{c.title(m)}</h2>
+      {calcMode ? (
+        <EstimateBlock />
+      ) : (
+        <div className="eligibility-result-icon success" aria-hidden="true">
+          <CalendarClock className="w-8 h-8" />
+        </div>
+      )}
+      <h2
+        className={
+          'eligibility-result-title' + (calcMode ? ' elig-status-title' : '')
+        }
+      >
+        {c.title(m)}
+      </h2>
       <p className="eligibility-result-description">
         {c.intro(m)}
         {decision.effectiveFromLocal
@@ -157,6 +224,7 @@ function ProceedFromDate() {
       <p className="elig-result-foot">
         <EditLink />
       </p>
+      {calcMode ? <CompanyPensionNote /> : null}
     </div>
   );
 }

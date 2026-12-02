@@ -10,6 +10,7 @@ import { GPRFormData } from '@/hooks/useGPRCalculator';
 import ProgressStepper from './ProgressStepper';
 import CitizenshipStep from './steps/CitizenshipStep';
 import WorkHistoryStep from './steps/WorkHistoryStep';
+import EstimateStep from './steps/EstimateStep';
 import ResultStep from './steps/ResultStep';
 import AccountCreationStep from './steps/AccountCreationStep';
 
@@ -18,6 +19,8 @@ interface EligibilityContainerProps {
   calculatorData?: GPRFormData | null;
   /** Server-side GeoIP country (ordering hint only, never stored). */
   geoCountry?: string | null;
+  /** Inside a marketing page (`/refund-calculator`): no full-page frame. */
+  embedded?: boolean;
 }
 
 /** Disclaimer + legal links on every step. */
@@ -38,14 +41,19 @@ function LegalFooter() {
   );
 }
 
-function EligibilityContent() {
+function EligibilityContent({ embedded }: { embedded: boolean }) {
   const { step } = useEligibilityCheck();
   return (
-    <div className="eligibility-page">
+    <div
+      className={
+        'eligibility-page' + (embedded ? ' eligibility-page--embedded' : '')
+      }
+    >
       <ProgressStepper />
       <div className="eligibility-content">
         {step === 'countries' ? <CitizenshipStep /> : null}
         {step === 'work' ? <WorkHistoryStep /> : null}
+        {step === 'estimate' ? <EstimateStep /> : null}
         {step === 'result' ? <ResultStep /> : null}
         {step === 'account' ? <AccountCreationStep /> : null}
         <LegalFooter />
@@ -58,6 +66,7 @@ export default function EligibilityContainer({
   flowType = 'calculator',
   calculatorData = null,
   geoCountry = null,
+  embedded = false,
 }: EligibilityContainerProps) {
   return (
     <EligibilityProvider
@@ -65,7 +74,7 @@ export default function EligibilityContainer({
       calculatorData={calculatorData}
       geoCountry={geoCountry}
     >
-      <EligibilityContent />
+      <EligibilityContent embedded={embedded} />
     </EligibilityProvider>
   );
 }
