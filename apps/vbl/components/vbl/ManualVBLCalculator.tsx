@@ -1042,10 +1042,9 @@ const FormShell: React.FC<FormShellProps> = ({
 const SidebarStep: React.FC<{
   index: number;
   title: string;
-  description: string;
   active: boolean;
   complete: boolean;
-}> = ({ index, title, description, active, complete }) => (
+}> = ({ index, title, active, complete }) => (
   <div
     className={`relative flex min-h-[96px] items-center gap-4 rounded-l-2xl px-6 ${
       active ? 'bg-[#9FE870] text-[#163300]' : 'text-white'
@@ -1060,10 +1059,7 @@ const SidebarStep: React.FC<{
     >
       {complete ? <Check className="h-7 w-7" /> : index}
     </div>
-    <div>
-      <p className="font-bold">{title}</p>
-      <p className="mt-1 text-sm leading-5">{description}</p>
-    </div>
+    <p className="font-bold">{title}</p>
   </div>
 );
 
@@ -1071,11 +1067,9 @@ const CalculatorSidebar: React.FC<{ screen: CalculatorScreen }> = ({
   screen,
 }) => {
   const activeSection = getCurrentSection(screen);
-  const steps = [
-    { title: 'Pension Type', description: 'Pick what you want to check.' },
-    { title: 'Details', description: 'A few quick questions.' },
-    { title: 'Estimate', description: 'See your estimated refund' },
-  ];
+  // Titles only: the per-step subtexts were removed by client decision (QA
+  // board 2026-11-12) to keep the sidebar stepper consistent across the flow.
+  const steps = ['Pension Type', 'Details', 'Estimate'];
 
   return (
     <aside
@@ -1088,12 +1082,11 @@ const CalculatorSidebar: React.FC<{ screen: CalculatorScreen }> = ({
       </div>
       <div className="-mx-7 mb-12 h-px bg-white" />
       <div className="-mr-7 space-y-5">
-        {steps.map((step, index) => (
+        {steps.map((title, index) => (
           <SidebarStep
-            key={step.title}
+            key={title}
             index={index + 1}
-            title={step.title}
-            description={step.description}
+            title={title}
             active={activeSection === index}
             complete={activeSection > index}
           />
@@ -2190,7 +2183,7 @@ export const ManualVBLCalculator: React.FC = () => {
                   className="mx-auto max-w-[560px] text-[25px] font-bold leading-tight text-gray-950"
                   style={{ fontFamily: 'var(--vbl-font-inter-tight)' }}
                 >
-                  This refund cannot currently be claimed with CompanyPension
+                  This refund cannot currently be started with CompanyPension
                 </h1>
                 <button
                   type="button"

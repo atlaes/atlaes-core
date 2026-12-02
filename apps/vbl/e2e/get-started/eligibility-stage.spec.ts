@@ -9,6 +9,7 @@ import {
   expectEligibleResult,
   expectNotEligibleResult,
   expectWaitingResult,
+  completeStageFinalQuestions,
   monthsAgo,
 } from './helpers';
 
@@ -164,7 +165,75 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     // 36 months ago — well past the 24-month waiting period
     const date = monthsAgo(36);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
+  });
+
+  // QA board 2026-11-12 (Figma 2346-27200): 12–35 months ending December 2022
+  // used to jump straight to the result without the two final questions.
+  test('12-35mo ending December 2022 asks the two final questions before the result', async ({
+    page,
+  }) => {
+    await selectStagePensionDetails(page, 'VddB');
+    await selectStageContributionDuration(page, '12 to 35 months');
+    await selectEmploymentEndDate(page, 'December', '2022');
+    await expect(
+      page.getByText(
+        'Please answer these final questions so we can complete your refund check.'
+      )
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        'Are you currently occupationally disabled or unable to work?'
+      )
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        'Are you currently doing, or will you start, work that is subject to mandatory insurance with another supplementary pension institution?'
+      )
+    ).toBeVisible();
+    await completeStageFinalQuestions(page, ['No', 'No'], 'VddB');
+    await expectEligibleResult(page);
+  });
+
+  for (const answers of [
+    ['Yes', 'No'],
+    ['No', 'Yes'],
+  ] as const) {
+    test(`final questions ${answers.join('/')} → cannot be started`, async ({
+      page,
+    }) => {
+      await selectStagePensionDetails(page, 'VddKO');
+      await selectStageContributionDuration(page, '12 to 35 months');
+      const date = monthsAgo(36);
+      await selectEmploymentEndDate(page, date.month, date.year);
+      await completeStageFinalQuestions(page, [...answers], 'VddKO');
+      await expect(
+        page.getByRole('heading', {
+          name: 'This refund cannot currently be started with CompanyPension',
+        })
+      ).toBeVisible();
+    });
+  }
+
+  // A Yes stops the claim even inside the 24-month wait: the questions come
+  // before the waiting check, as in the calculator.
+  test('Yes on a final question inside the waiting period → cannot be started, not waiting', async ({
+    page,
+  }) => {
+    await selectStagePensionDetails(page, 'VddB');
+    await selectStageContributionDuration(page, '12 to 35 months');
+    const date = monthsAgo(6);
+    await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page, ['Yes', 'No'], 'VddB');
+    await expect(
+      page.getByRole('heading', {
+        name: 'This refund cannot currently be started with CompanyPension',
+      })
+    ).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Your refund cannot be started yet' })
+    ).toHaveCount(0);
   });
 
   // ============================================================
@@ -238,6 +307,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectStageContributionDuration(page, '36 to 119 months');
     await selectEmploymentEndDate(page, 'June', '2010');
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -250,6 +320,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
       await selectStagePensionDetails(page, provider);
       await selectStageContributionDuration(page, '36 to 119 months');
       await selectEmploymentEndDate(page, 'June', '1999');
+      await completeStageFinalQuestions(page);
       await expectEligibleResult(page);
     });
   }
@@ -275,6 +346,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
       })
     ).toBeVisible();
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -287,6 +359,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectEmploymentEndDate(page, date.month, date.year);
     await selectStageContributionDuration(page, 'Less than 36 months');
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -299,6 +372,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectEmploymentEndDate(page, date.month, date.year);
     await selectStageContributionDuration(page, 'Less than 36 months');
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
   });
 
@@ -311,6 +385,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectStageContributionDuration(page, '12 to 35 months');
     const date = monthsAgo(6);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
   });
 
@@ -320,6 +395,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     // 23 months ago means the 24-month mark is next month → still waiting
     const date = monthsAgo(23);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
   });
 
@@ -329,6 +405,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     // 25 months ago — the eligible date (24 months after end) has passed
     const date = monthsAgo(25);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -343,6 +420,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectStageContributionDuration(page, '12 to 35 months');
     const date = monthsAgo(6);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
 
     await expect(
@@ -358,6 +436,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectStageContributionDuration(page, '12 to 35 months');
     const date = monthsAgo(6);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
 
     const reminders = await mockReminder(page);
@@ -392,6 +471,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await selectStageContributionDuration(page, '12 to 35 months');
     const date = monthsAgo(6);
     await selectEmploymentEndDate(page, date.month, date.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
 
     await mockReminder(page, 500);
@@ -440,6 +520,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     ).toBeVisible();
     await expect(page.getByLabel('Pension institution')).toHaveValue('VddB');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
     await expect(
       page.getByRole('button', { name: 'Create secure claim', exact: true })
@@ -492,6 +573,7 @@ test.describe('Stage / Performing Arts Eligibility', () => {
     await page.getByText('Less than 60 months').click();
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
 
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
     await page
       .getByRole('button', { name: /Notify me when I can start/i })

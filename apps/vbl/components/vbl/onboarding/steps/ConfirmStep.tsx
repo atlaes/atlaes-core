@@ -20,7 +20,7 @@ import type { OnboardingVariant } from '../onboarding-variant';
 
 interface ConfirmStepProps {
   // Advance to the Signature step (enabled only when the whole Confirm step is
-  // complete — all four answers No and all eight boxes checked).
+  // complete — every answer No and all eight boxes checked).
   onContinue: () => void;
   // Resolve true only when the backend committed the stop. A rejection or a
   // false response keeps the answer at No and leaves this dialog retryable.
@@ -33,15 +33,25 @@ interface ConfirmStepProps {
   isContinueEnabled?: boolean;
   variant?: OnboardingVariant;
   onStopStateChange?: (stopped: boolean) => void;
+  // Which questions the claimant answered in the eligibility check. Defaults
+  // to the two-question set for VddB/VddKO and the four public-sector
+  // questions otherwise; the get-started flow passes 'two_question' for the
+  // VBL/ZVK upload path too.
+  questionSet?: ConfirmQuestionSet;
 }
+
+export type ConfirmQuestionSet = 'public_manual' | 'two_question';
 
 type StopAnswerKey =
   | 'publicSectorAfterEnd'
   | 'otherInstitutionInsurance'
   | 'previousRefund'
-  | 'laterCivilServant';
+  | 'laterCivilServant'
+  | 'currentlyDisabled'
+  | 'otherMandatoryInsurance';
 
-const ANSWER_QUESTIONS: { key: StopAnswerKey; label: string }[] = [
+// The four manual-path public-sector questions (Figma 2346-13500).
+const PUBLIC_MANUAL_QUESTIONS: { key: StopAnswerKey; label: string }[] = [
   {
     key: 'publicSectorAfterEnd',
     label:
@@ -60,6 +70,20 @@ const ANSWER_QUESTIONS: { key: StopAnswerKey; label: string }[] = [
   {
     key: 'laterCivilServant',
     label: 'Later appointment as a German civil servant',
+  },
+];
+
+// The two questions asked on the VddB/VddKO check and the VBL/ZVK upload
+// path (Figma 2346-27200 / 2346-5922; confirm screen 2346-13678).
+const TWO_QUESTIONS: { key: StopAnswerKey; label: string }[] = [
+  {
+    key: 'currentlyDisabled',
+    label: 'Occupational disability or inability to work',
+  },
+  {
+    key: 'otherMandatoryInsurance',
+    label:
+      'Mandatory insurance with another supplementary pension institution currently in Germany',
   },
 ];
 
@@ -151,12 +175,18 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
   isContinueEnabled,
   variant = 'default',
   onStopStateChange,
+  questionSet,
 }) => {
   const { data, updateConfirm } = useOnboarding();
   const confirm = data.confirm;
 
   const provider = data.membership.pensionProvider;
   const isStage = provider === 'VddB' || provider === 'VddKO';
+  const answerQuestions =
+    (questionSet ?? (isStage ? 'two_question' : 'public_manual')) ===
+    'two_question'
+      ? TWO_QUESTIONS
+      : PUBLIC_MANUAL_QUESTIONS;
 
   const [editingKeys, setEditingKeys] = useState<Set<StopAnswerKey>>(new Set());
   const [pendingYesKey, setPendingYesKey] = useState<StopAnswerKey | null>(
@@ -341,9 +371,7 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
         </div>
 
         <h2 className="mb-4 max-w-[520px] text-[26px] font-bold leading-tight text-[#111827]">
-          {isCalculator
-            ? 'This refund cannot currently be claimed with CompanyPension'
-            : 'This refund cannot currently be started with CompanyPension'}
+          This refund cannot currently be started with CompanyPension
         </h2>
         {!isCalculator && (
           <p className="mb-8 max-w-[460px] text-[16px] leading-6 text-[#4B5563]">
@@ -390,7 +418,7 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
           <h3 className="px-5 py-4 text-[20px] font-semibold leading-[1.34] text-[#454846] sm:px-6">
             Your answers
           </h3>
-          {ANSWER_QUESTIONS.map(({ key, label }) => {
+          {answerQuestions.map(({ key, label }) => {
             const value = confirm[key];
             const isEditing = editingKeys.has(key);
             return (
@@ -452,7 +480,7 @@ export const ConfirmStep: React.FC<ConfirmStepProps> = ({
             Your answers
           </h3>
           <div className="space-y-3">
-            {ANSWER_QUESTIONS.map(({ key, label }) => {
+            {answerQuestions.map(({ key, label }) => {
               const value = confirm[key];
               const isEditing = editingKeys.has(key);
               return (

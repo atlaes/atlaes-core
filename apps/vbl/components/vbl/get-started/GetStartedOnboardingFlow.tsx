@@ -43,7 +43,10 @@ import { normalizeEuroAmount } from '@/lib/bav-thresholds';
 import { BankDetails } from '@/components/vbl/onboarding/steps/BankDetails';
 import { Signature } from '@/components/vbl/onboarding/steps/Signature';
 import { ReviewSubmit } from '@/components/vbl/onboarding/steps/ReviewSubmit';
-import { ConfirmStep } from '@/components/vbl/onboarding/steps/ConfirmStep';
+import {
+  ConfirmStep,
+  type ConfirmQuestionSet,
+} from '@/components/vbl/onboarding/steps/ConfirmStep';
 import { SuccessScreen } from '@/components/vbl/onboarding/steps/SuccessScreen';
 import { DRVUpsellModal } from '@/components/vbl/onboarding/DRVUpsellModal';
 import {
@@ -382,6 +385,15 @@ export function GetStartedOnboardingFlow() {
   // the Confirm-step stop call (both happen outside a substep component that
   // owns its own error UI).
   const [flowError, setFlowError] = useState<string | null>(null);
+  // The confirm screen repeats the questions answered in the check: two for
+  // VddB/VddKO and for the VBL/ZVK upload path, four on the manual path
+  // (QA board 2026-11-12, Figma 2346-13678).
+  const confirmQuestionSet: ConfirmQuestionSet =
+    isStageProvider(data.membership.pensionProvider) ||
+    (eligibilityData.employmentType === 'public_sector' &&
+      eligibilityData.publicEntryPath === 'upload')
+      ? 'two_question'
+      : 'public_manual';
   const hasPersistedCalculatorStopAnswer =
     variant === 'calculator' && !areConfirmStopAnswersClear(data.confirm);
 
@@ -401,7 +413,7 @@ export function GetStartedOnboardingFlow() {
 
   // Item 13/18a: lets the active sub-step intercept the global Back button
   // for an internal phase transition (e.g. Identity's confirm phase
-  // returning to its own upload phase, or BankDetails' own/trusted/SummitFX
+  // returning to its own upload phase, or BankDetails' own/trusted
   // branches returning to the account-type selection phase) instead of
   // leaving the sub-step entirely. A sub-step registers a handler while it
   // wants to own Back, and clears it when it no longer does (see
@@ -413,7 +425,7 @@ export function GetStartedOnboardingFlow() {
   }, []);
 
   // Item 18b: BankDetails registers a reset handler while it's showing one of
-  // its internal branches (own/trusted/SummitFX), so re-clicking the already-
+  // its internal branches (own/trusted), so re-clicking the already-
   // active "Bank Details" tab can return it to the account-type selection
   // phase. Mirrors the backOverrideRef pattern above.
   const bankDetailsResetRef = useRef<(() => void) | null>(null);
@@ -669,8 +681,6 @@ export function GetStartedOnboardingFlow() {
         }
         case 'bank-details': {
           const bank = data.bankDetails;
-          const wantsEurAccount =
-            bank.accountOption === 'open_free_account' && bank.phoneConsent;
           await updateClaim(claimId, {
             iban: bank.iban || undefined,
             accountHolderName: bank.accountHolder || undefined,
@@ -681,18 +691,6 @@ export function GetStartedOnboardingFlow() {
               ? {
                   swiftBic: normalizeBic(bank.swiftBic) || undefined,
                   bankName: bank.bankName.trim() || undefined,
-                }
-              : {}),
-            // "Open a EUR account" (SummitFX): there is no IBAN yet, so the
-            // phone number and consent are what ops needs to hand the
-            // request over (claims.eur_account_request).
-            ...(wantsEurAccount
-              ? {
-                  eurAccountRequest: {
-                    phone: bank.phoneNumber.trim(),
-                    consent: true,
-                    requestedAt: new Date().toISOString(),
-                  },
                 }
               : {}),
           });
@@ -1032,6 +1030,7 @@ export function GetStartedOnboardingFlow() {
             onStop={handleConfirmStop}
             onReturnToStart={handleReturnToStart}
             onStopStateChange={setCalculatorStopped}
+            questionSet={confirmQuestionSet}
             isContinueEnabled={
               variant === 'calculator'
                 ? areConfirmStopAnswersClear(data.confirm)

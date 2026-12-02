@@ -317,7 +317,7 @@ test.describe('Manual VBL calculator', () => {
     ).toHaveCount(0);
   });
 
-  test('orders upload first and shows the approved sidebar descriptions', async ({
+  test('orders upload first and shows the sidebar steps without subtexts', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -334,15 +334,13 @@ test.describe('Manual VBL calculator', () => {
 
     const sidebar = page.getByTestId('calculator-sidebar');
     await expect(sidebar).toBeVisible();
-    await expect(
-      sidebar.getByText('Pick what you want to check.', { exact: true })
-    ).toBeVisible();
-    await expect(
-      sidebar.getByText('A few quick questions.', { exact: true })
-    ).toBeVisible();
-    await expect(
-      sidebar.getByText('See your estimated refund', { exact: true })
-    ).toBeVisible();
+    for (const title of ['Pension Type', 'Details', 'Estimate']) {
+      await expect(sidebar.getByText(title, { exact: true })).toBeVisible();
+    }
+    // Client decision (QA board 2026-11-12): no subtext under the steps.
+    await expect(sidebar.getByText('Pick what you want to check.')).toHaveCount(
+      0
+    );
   });
 
   test('keeps the calculator heading visible without horizontal overflow', async ({
@@ -796,7 +794,7 @@ test.describe('Manual VBL calculator', () => {
 
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible();
     await expect(
@@ -838,7 +836,7 @@ test.describe('Manual VBL calculator', () => {
 
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible();
   });
@@ -1000,7 +998,7 @@ test.describe('Manual VBL calculator', () => {
     ).toHaveCount(0);
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible();
   });

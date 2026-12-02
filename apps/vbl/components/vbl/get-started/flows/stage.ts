@@ -82,10 +82,17 @@ function hasConfirmedUploadCheckData(data: EligibilityData): boolean {
   );
 }
 
+// Figma 2346-27200: the final two questions; any 'yes' stops the refund
+// (client decision 19 Nov 2026 for the disability question).
+const STAGE_FINAL_QUESTION_FIELDS = [
+  'stageFinalDisabled',
+  'stageFinalMandatoryInsurance',
+] as const;
+
 function getStageIneligibility(data: EligibilityData) {
   if (data.stageContributionDuration === 'less_than_12') {
     return {
-      title: 'This refund cannot currently be claimed with CompanyPension',
+      title: 'This refund cannot currently be started with CompanyPension',
       message:
         'Based on the contribution period you selected, this refund cannot currently continue through CompanyPension.',
     };
@@ -93,7 +100,7 @@ function getStageIneligibility(data: EligibilityData) {
 
   if (data.stageContributionDuration === '120_plus') {
     return {
-      title: 'This refund cannot currently be claimed with CompanyPension',
+      title: 'This refund cannot currently be started with CompanyPension',
       message:
         'Based on the contribution period you selected, this refund cannot currently continue through CompanyPension.',
     };
@@ -106,7 +113,7 @@ function getStageIneligibility(data: EligibilityData) {
     data.stagePost2018ContributionDuration === '36_plus'
   ) {
     return {
-      title: 'This refund cannot currently be claimed with CompanyPension',
+      title: 'This refund cannot currently be started with CompanyPension',
       message:
         'Based on the contribution period after 1 January 2018, this refund cannot currently continue through CompanyPension.',
     };
@@ -117,7 +124,7 @@ function getStageIneligibility(data: EligibilityData) {
     data.stagePost2001ContributionDuration === '60_plus'
   ) {
     return {
-      title: 'This refund cannot currently be claimed with CompanyPension',
+      title: 'This refund cannot currently be started with CompanyPension',
       message:
         'Based on the contribution period after 1 January 2001, this refund cannot currently continue through CompanyPension.',
     };
@@ -160,6 +167,9 @@ export const stageFlow: FlowConfig = {
     'employment_end_date',
     'stage_post_2018_contribution_duration',
     'stage_post_2001_contribution_duration',
+    // Asked of everyone who passed the contribution checks, on both paths
+    // (QA board 2026-11-12: 12–35 months skipped straight to "Ready").
+    'stage_final_questions',
   ],
 
   shouldSkipStep(stepId: StepId, data: EligibilityData): boolean {
@@ -202,6 +212,16 @@ export const stageFlow: FlowConfig = {
       return getStageIneligibility(data);
     }
 
+    if (stepId === 'stage_final_questions') {
+      if (STAGE_FINAL_QUESTION_FIELDS.some((field) => data[field] === 'yes')) {
+        return {
+          title: 'This refund cannot currently be started with CompanyPension',
+          message: '',
+        };
+      }
+      return null;
+    }
+
     if (
       stepId === 'stage_contribution_duration' ||
       stepId === 'stage_post_2018_contribution_duration' ||
@@ -213,24 +233,13 @@ export const stageFlow: FlowConfig = {
     return null;
   },
 
+  // The 24-month wait is the last gate before "eligible": it runs after the
+  // final questions, as in the calculator (a Yes there stops the claim
+  // rather than asking the claimant to come back later).
   checkWaiting(stepId: StepId, data: EligibilityData) {
-    if (stepId === 'stage_upload' && hasConfirmedUploadCheckData(data)) {
+    if (stepId === 'stage_final_questions') {
       return getStageWaiting(data);
     }
-
-    // The waiting check is the last gate before "eligible", so it only runs
-    // once no further threshold question is due.
-    if (stepId === 'employment_end_date') {
-      if (needsPost2018Question(data) || needsPost2001Question(data)) {
-        return null;
-      }
-      return getStageWaiting(data);
-    }
-
-    if (stepId === 'stage_post_2001_contribution_duration') {
-      return getStageWaiting(data);
-    }
-
     return null;
   },
 };
