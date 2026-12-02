@@ -1337,10 +1337,12 @@ test.describe('Calculator identity fields', () => {
     ).toHaveClass(/justify-center/);
     const continueButton = page.getByRole('button', { name: 'Continue' });
     await expect(continueButton).toHaveClass(
-      /mt-10.*w-full.*rounded-lg.*px-6.*py-4.*text-\[18px\].*font-semibold/
+      // Figma 2346-11141: 399px x 48px, 5px radius, 16px label.
+      /mt-10.*h-12.*w-full.*max-w-\[399px\].*rounded-\[5px\].*text-base.*font-semibold/
     );
+    // Figma 2346-11141 wording for the calculator layout.
     const legalConfirmation = page.getByLabel(
-      'I confirm that this is my legal signature.'
+      'I confirm that this is my signature and authorize CompanyPension to use it for these purposes.'
     );
     await legalConfirmation.check();
 
