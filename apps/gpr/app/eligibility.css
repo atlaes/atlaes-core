@@ -97,7 +97,10 @@
   background-color: white;
   border-radius: 1rem;
   box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-  overflow: hidden;
+  /* No overflow: hidden — the country list (.gpr-cc-list) is absolutely
+     positioned under its input and must be able to hang past the card's
+     bottom edge on short steps (screen 1 has little content below it). */
+  position: relative;
 }
 
 .eligibility-card-content {
