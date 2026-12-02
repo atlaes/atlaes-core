@@ -17,6 +17,7 @@ import { PublicUploadFinalQuestions } from './steps/PublicUploadFinalQuestions';
 import { StagePensionDetails } from './steps/StagePensionDetails';
 import { StageContributionDuration } from './steps/StageContributionDuration';
 import { StageUploadDocument } from './steps/StageUploadDocument';
+import { StageFinalQuestions } from './steps/StageFinalQuestions';
 import { EmploymentEndDate } from './steps/EmploymentEndDate';
 import { PrivateUploadDocument } from './steps/PrivateUploadDocument';
 import { PrivateStatePensionRefund } from './steps/PrivateStatePensionRefund';
@@ -41,6 +42,7 @@ const STEP_COMPONENTS: Record<string, React.FC> = {
   stage_contribution_duration: StageContributionDuration,
   stage_post_2001_contribution_duration: StageContributionDuration,
   stage_post_2018_contribution_duration: StageContributionDuration,
+  stage_final_questions: StageFinalQuestions,
   employment_end_date: EmploymentEndDate,
   // Private sector steps
   private_entry_path: PublicEntryPath,

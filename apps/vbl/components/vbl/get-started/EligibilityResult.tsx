@@ -365,7 +365,7 @@ export const EligibilityResult: React.FC = () => {
 
           <h2 className="mb-6 max-w-[520px] text-[26px] font-bold leading-tight text-[#111827]">
             {ineligibilityInfo.title ||
-              'This refund cannot currently be claimed with CompanyPension'}
+              'This refund cannot currently be started with CompanyPension'}
           </h2>
 
           {ineligibilityInfo.message && (

@@ -350,7 +350,7 @@ test.describe('Public Sector Eligibility', () => {
   // Figma 454-10444 / 455-15644 (tester feedback 2026-08-04): the manual
   // dropdown always offers VBL and ZVK; selecting ZVK ends on the rejection
   // screen whose button returns to the homepage.
-  test('ZVK provider → cannot currently be claimed, return to homepage', async ({
+  test('ZVK provider → cannot currently be started, return to homepage', async ({
     page,
   }) => {
     await selectFederalState(page, 'Hesse');
@@ -414,7 +414,7 @@ test.describe('Public Sector Eligibility', () => {
     // plain title with no explanatory body copy.
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible();
     await expect(
@@ -433,7 +433,7 @@ test.describe('Public Sector Eligibility', () => {
     await expectNotEligibleResult(page);
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible();
   });

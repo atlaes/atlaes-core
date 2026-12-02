@@ -11,9 +11,8 @@ const INELIGIBLE_STATES = [
 
 // Tester feedback 2026-08-04 (Figma 1572-609 / 1573-717 / 455-15644): every
 // public-sector rejection is the plain screen — this title, no body copy.
-const CANNOT_BE_CLAIMED =
-  'This refund cannot currently be claimed with CompanyPension';
-// The post-questionnaire rejection (Figma 1858-1192) says "started".
+// Client decision (QA board 2026-11-12): contribution and questionnaire
+// rejections share the "started" wording.
 const CANNOT_BE_STARTED =
   'This refund cannot currently be started with CompanyPension';
 
@@ -68,19 +67,19 @@ function hasConfirmedUploadCheckData(data: EligibilityData): boolean {
 
 function checkPublicEligibility(data: EligibilityData) {
   if (INELIGIBLE_STATES.includes(data.federalState)) {
-    return { title: CANNOT_BE_CLAIMED, message: '' };
+    return { title: CANNOT_BE_STARTED, message: '' };
   }
 
   if (data.pensionProvider === 'VBL' && data.vblPlan === 'VBLextra') {
-    return { title: CANNOT_BE_CLAIMED, message: '' };
+    return { title: CANNOT_BE_STARTED, message: '' };
   }
 
   if (data.contributionDuration === '60_plus') {
-    return { title: CANNOT_BE_CLAIMED, message: '' };
+    return { title: CANNOT_BE_STARTED, message: '' };
   }
 
   if (data.consecutiveContribution === 'yes' && endedInOrAfter2018(data)) {
-    return { title: CANNOT_BE_CLAIMED, message: '' };
+    return { title: CANNOT_BE_STARTED, message: '' };
   }
 
   return null;
@@ -160,7 +159,7 @@ export const publicSectorFlow: FlowConfig = {
 
       case 'federal_state':
         if (INELIGIBLE_STATES.includes(data.federalState)) {
-          return { title: CANNOT_BE_CLAIMED, message: '' };
+          return { title: CANNOT_BE_STARTED, message: '' };
         }
         return null;
 
@@ -171,7 +170,7 @@ export const publicSectorFlow: FlowConfig = {
       case 'pension_provider':
         if (data.pensionProvider === 'ZVK') {
           return {
-            title: CANNOT_BE_CLAIMED,
+            title: CANNOT_BE_STARTED,
             message: '',
             returnTo: 'homepage' as const,
           };
@@ -180,7 +179,7 @@ export const publicSectorFlow: FlowConfig = {
 
       case 'pension_scheme':
         if (data.vblPlan === 'VBLextra') {
-          return { title: CANNOT_BE_CLAIMED, message: '' };
+          return { title: CANNOT_BE_STARTED, message: '' };
         }
         return null;
 
@@ -189,13 +188,13 @@ export const publicSectorFlow: FlowConfig = {
           data.consecutiveContribution === 'yes' &&
           endedInOrAfter2018(data)
         ) {
-          return { title: CANNOT_BE_CLAIMED, message: '' };
+          return { title: CANNOT_BE_STARTED, message: '' };
         }
         return null;
 
       case 'contribution_duration':
         if (data.contributionDuration === '60_plus') {
-          return { title: CANNOT_BE_CLAIMED, message: '' };
+          return { title: CANNOT_BE_STARTED, message: '' };
         }
         return null;
 

@@ -224,7 +224,7 @@ export function monthsAgo(n: number): { month: string; year: string } {
 }
 
 export const CANNOT_BE_CLAIMED =
-  'This refund cannot currently be claimed with CompanyPension';
+  'This refund cannot currently be started with CompanyPension';
 export const CANNOT_BE_STARTED =
   'This refund cannot currently be started with CompanyPension';
 export const CAN_BE_STARTED = 'Your refund can be started with CompanyPension';

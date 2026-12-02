@@ -43,6 +43,8 @@ const initialData: EligibilityData = {
   stageContributionDuration: '',
   stagePost2001ContributionDuration: '',
   stagePost2018ContributionDuration: '',
+  stageFinalDisabled: '',
+  stageFinalMandatoryInsurance: '',
   employmentEndMonth: '',
   employmentEndYear: '',
   privateEntryPath: '',
