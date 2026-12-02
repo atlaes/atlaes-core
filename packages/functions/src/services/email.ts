@@ -1,5 +1,5 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
-import { Resource } from 'sst';
+import { isLinked } from '../utils/sst-links';
 import { logger, toErrorMeta } from '../utils/logger';
 import { env } from '../utils/env';
 import { isE2eTestAddress } from '../utils/e2e';
@@ -23,12 +23,7 @@ const sesClient = new SESClient({ region: REGION });
  * instead of sent.
  */
 function detectSes(): boolean {
-  if (process.env.SST_RESOURCE_AtlaesEmail) return true;
-  try {
-    return 'AtlaesEmail' in Resource;
-  } catch {
-    return false;
-  }
+  return isLinked('AtlaesEmail');
 }
 const isSesAvailable = detectSes();
 
@@ -95,9 +90,7 @@ export async function sendMagicLinkEmail(
     ? renderPayoutEmailText(gpr)
     : generateMagicLinkEmailText(magicLinkUrl);
   const fromName = gpr ? GPR_BRAND : 'CompanyPension';
-  const subject = gpr
-    ? gpr.subject
-    : 'Your secure CompanyPension sign-in link';
+  const subject = gpr ? gpr.subject : 'Your secure CompanyPension sign-in link';
 
   if (!isSesAvailable) {
     logger.info(`[Email] Would send magic link email to: ${to}`);
@@ -624,7 +617,11 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
 }
 
 function renderBrandedEmailText(email: BrandedEmail): string {
-  const lines = [email.heading, '', ...email.paragraphs.flatMap((p) => [p, ''])];
+  const lines = [
+    email.heading,
+    '',
+    ...email.paragraphs.flatMap((p) => [p, '']),
+  ];
   if (email.cta) lines.push(`${email.cta.label}: ${email.cta.url}`, '');
   if (email.footnote) lines.push(email.footnote, '');
   lines.push('CompanyPension is operated by ATLAES GmbH.', '© ATLAES GmbH');
@@ -806,9 +803,12 @@ export async function sendOpsLawFirmActivityEmail(details: {
 }): Promise<boolean> {
   const to = env.OPS_NOTIFICATION_EMAIL;
   if (!to) {
-    logger.info('[Email] OPS_NOTIFICATION_EMAIL unset; law-firm activity not mailed', {
-      subject: details.subject,
-    });
+    logger.info(
+      '[Email] OPS_NOTIFICATION_EMAIL unset; law-firm activity not mailed',
+      {
+        subject: details.subject,
+      }
+    );
     return false;
   }
   return sendBrandedEmail(
@@ -836,9 +836,12 @@ export async function sendOpsClaimAttentionEmail(details: {
 }): Promise<boolean> {
   const to = env.OPS_NOTIFICATION_EMAIL;
   if (!to) {
-    logger.warn('[Email] OPS_NOTIFICATION_EMAIL unset; claim notice not mailed', {
-      subject: details.subject,
-    });
+    logger.warn(
+      '[Email] OPS_NOTIFICATION_EMAIL unset; claim notice not mailed',
+      {
+        subject: details.subject,
+      }
+    );
     return false;
   }
   return sendBrandedEmail(

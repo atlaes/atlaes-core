@@ -6,20 +6,19 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from './logger';
+import { linkedBucketName } from './sst-links';
 
-// In SST, the bucket name is injected via Resource linking
-// In dev, fall back to env var
-const BUCKET_NAME = process.env.SST_RESOURCE_AtlaesBucket
-  ? JSON.parse(process.env.SST_RESOURCE_AtlaesBucket).name
-  : process.env.AWS_S3_BUCKET || '';
+// The linked SST bucket (backend: SST_RESOURCE_AtlaesBucket; crons: the
+// `Resource` bundle). In dev, fall back to an env var.
+const LINKED_BUCKET = linkedBucketName('AtlaesBucket');
+const BUCKET_NAME = LINKED_BUCKET ?? (process.env.AWS_S3_BUCKET || '');
 
 const REGION = process.env.AWS_REGION || 'eu-central-1';
 
 const s3Client = new S3Client({ region: REGION });
 
-// In local dev without SST resource injection, skip S3 operations.
-// The SST_RESOURCE_AtlaesBucket env var is only set when running in SST (staging/prod).
-const isS3Available = !!process.env.SST_RESOURCE_AtlaesBucket;
+// In local dev without a linked bucket, skip S3 operations.
+const isS3Available = LINKED_BUCKET !== undefined;
 
 if (!isS3Available) {
   logger.info(

@@ -58,6 +58,28 @@ if ($app.stage !== 'production' && stripeSecretKey.startsWith('sk_live_')) {
   );
 }
 
+// Lettershop: 'live' prints, posts and bills every claim letter; 'test'
+// parks orders in the vendor's cart (reviewable, auto-deleted after 7 days,
+// never printed or billed); 'off' sends nothing. Set per stage with
+// LETTERSHOP_MODE (GitHub variable). Default 'test' everywhere, production
+// included, until real sends are intended; only production may go live.
+const LETTERSHOP_MODES = ['test', 'live', 'off'] as const;
+type LettershopMode = (typeof LETTERSHOP_MODES)[number];
+function lettershopMode(): LettershopMode {
+  const raw = (process.env.LETTERSHOP_MODE?.trim() || 'test') as LettershopMode;
+  if (!LETTERSHOP_MODES.includes(raw)) {
+    throw new Error(
+      `LETTERSHOP_MODE must be one of ${LETTERSHOP_MODES.join(', ')} (got "${raw}")`
+    );
+  }
+  if (raw === 'live' && $app.stage !== 'production') {
+    throw new Error(
+      `LETTERSHOP_MODE "live" would print and bill real letters; stage "${$app.stage}" must use test or off`
+    );
+  }
+  return raw;
+}
+
 export const backend = new sst.aws.Service('AtlaesBackend', {
   cluster,
   image: {
@@ -110,13 +132,10 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
     // still falls back to other models if this one is rejected.
     MISTRAL_EXTRACTION_MODEL:
       process.env.MISTRAL_EXTRACTION_MODEL ?? 'mistral-medium-latest',
-    // Lettershop claim mailing. Staging stays in 'test' mode: orders are
-    // parked in the vendor's shopping cart, where they can be reviewed or
-    // released by hand and are auto-deleted after 7 days — never printed,
-    // never billed. Flip to 'live' only when real sends are intended.
+    // Lettershop claim mailing; mode per stage, see lettershopMode().
     LETTERSHOP_API_KEY: lettershopApiKey.value,
     LETTERSHOP_API_SECRET: lettershopApiSecret.value,
-    LETTERSHOP_MODE: 'test',
+    LETTERSHOP_MODE: lettershopMode(),
     // Lead capture (POST /api/leads): guide PDFs as S3 keys or https URLs,
     // team notice mailbox. Unset = page link / log only.
     LEADS_V0900_GUIDE_URL: process.env.LEADS_V0900_GUIDE_URL ?? '',
