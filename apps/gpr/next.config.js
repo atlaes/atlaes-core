@@ -20,6 +20,14 @@ const nextConfig = {
    */
   async redirects() {
     return [
+      // The standalone jobs calculator is retired; the refund calculator is
+      // the eligibility flow in calculator mode (brief 2026-11-13). Exact
+      // path only: /calculator/qualification keeps its own route.
+      {
+        source: '/calculator',
+        destination: '/refund-calculator#calculator',
+        permanent: false,
+      },
       // Every "Claim Refund" CTA → the intake-flow entry.
       {
         source: '/get-your-refund',

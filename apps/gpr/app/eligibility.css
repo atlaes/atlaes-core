@@ -704,3 +704,77 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Calculator mode (GPR_Calculator_Mode_Brief 2026-11-13) */
+.eligibility-page--embedded {
+  min-height: 0;
+  background: transparent;
+  padding: 0;
+}
+.elig-estimate-sub {
+  margin-bottom: 1.5rem;
+}
+.elig-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.elig-pill {
+  padding: 0.625rem 1.125rem;
+  border: 1px solid #d1d5db;
+  border-radius: 9999px;
+  background: #fff;
+  color: #374151;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.elig-pill:hover {
+  border-color: #6366f1;
+}
+.elig-pill.active {
+  border-color: #6366f1;
+  background: #eef2ff;
+  color: #3730a3;
+}
+.elig-pill:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: 2px;
+}
+.elig-estimate {
+  width: 100%;
+  max-width: 460px;
+  padding-bottom: 1.5rem;
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid #e5e7eb;
+}
+.elig-estimate-label {
+  margin: 0 0 0.5rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  color: #4b5563;
+}
+.elig-estimate-figure {
+  margin: 0 0 0.75rem;
+  font-size: 2.75rem;
+  font-weight: 800;
+  line-height: 1.1;
+  color: #1e1b4b;
+}
+.elig-estimate-notes p {
+  margin: 0 0 0.375rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: #6b7280;
+}
+.eligibility-result-title.elig-status-title {
+  font-size: 1.125rem;
+  margin-bottom: 0.5rem;
+}
+.elig-estimate-aside {
+  margin: 1.5rem 0 0;
+  max-width: 420px;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: #6b7280;
+}

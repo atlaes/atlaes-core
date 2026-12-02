@@ -173,6 +173,55 @@ describe('eligibilityCheckSchema', () => {
   });
 });
 
+// Calculator mode (GPR_Calculator_Mode_Brief 2026-11-13 § 6).
+describe('estimate (calculator mode)', () => {
+  const estimate = {
+    mode: 'calc',
+    firstMonth: '2022-01',
+    months: 36,
+    span: 36,
+    region: 'west',
+    incomeEntered: 4000,
+    incomeCurrency: 'EUR',
+    estimateEur: 13392,
+  };
+
+  it('keeps a valid estimate on the check', () => {
+    const r = eligibilityCheckSchema.parse({
+      ...base,
+      estimate,
+      attestedAt: new Date().toISOString(),
+    });
+    expect(r.estimate).toEqual(estimate);
+  });
+
+  it('drops an invalid estimate instead of rejecting the lead', () => {
+    const r = eligibilityLeadPayloadSchema.parse({
+      ...base,
+      kind: 'review',
+      firstName: 'A',
+      lastName: 'B',
+      result: 'NOT_NOW',
+      blockReason: 'sixty-months',
+      estimate: { ...estimate, region: 'north' },
+    });
+    expect(r.estimate).toBeNull();
+  });
+
+  it('allows no figure on a blocked result', () => {
+    const r = eligibilityLeadPayloadSchema.parse({
+      ...base,
+      kind: 'review',
+      firstName: 'A',
+      lastName: 'B',
+      result: 'NOT_NOW',
+      blockReason: 'sixty-months',
+      estimate: { ...estimate, months: 72, span: 72, estimateEur: null },
+    });
+    expect(r.estimate?.estimateEur).toBeNull();
+  });
+});
+
 describe('reminder mail', () => {
   const mail = renderEligibilityReminderEmail({
     firstName: null,

@@ -11,10 +11,16 @@ export const metadata: Metadata = {
     'A few quick questions on citizenship, residence and your German contributions — see whether we can file your German pension refund before you sign up.',
 };
 
-export default function CheckPage() {
+/** `?mode=calc` opens the calculator mode (brief 2026-11-13 § 1). */
+export default function CheckPage({
+  searchParams,
+}: {
+  searchParams?: { [key: string]: string | string[] | undefined };
+}) {
+  const mode = searchParams?.mode;
   return (
     <EligibilityContainer
-      flowType="3-step"
+      flowType={mode === 'calc' ? 'calc' : '3-step'}
       geoCountry={geoCountryFromHeaders()}
     />
   );

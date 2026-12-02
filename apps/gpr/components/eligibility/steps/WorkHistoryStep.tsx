@@ -21,8 +21,11 @@ import {
  * local-pension question (P) and the 60-month question (M).
  */
 export default function WorkHistoryStep() {
-  const { formData, updateFormData, answers } = useEligibilityCheck();
+  const { formData, updateFormData, answers, flowType } = useEligibilityCheck();
   const v = visibleQuestions(answers);
+  // Calculator mode: no 60-month radio — the Months field on screen 3
+  // decides (brief 2026-11-13 § 1).
+  const asksGermanMonths = v.germanMonths && flowType !== 'calc';
   // A blocking second citizenship decides on its own (Step A re-run).
   const blockedByC2 = countryBlock(answers) !== null;
   const lFuture = isFutureMonth(answers.lastContribution ?? null);
@@ -73,7 +76,7 @@ export default function WorkHistoryStep() {
 
         {!blockedByC2 && v.localPension ? <LocalPensionQuestion /> : null}
 
-        {!blockedByC2 && v.germanMonths ? (
+        {!blockedByC2 && asksGermanMonths ? (
           <RadioGroup
             name="germanMonths"
             label={QUESTION_COPY.germanMonths}

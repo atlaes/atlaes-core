@@ -11,12 +11,15 @@ interface Step {
 
 /**
  * The one step counter of the flow (ST-034): check flows show
- * "Check your eligibility (1/2 · 2/2)" → "Create account"; the
- * calculator flow "Basic eligibility" → "Create account".
+ * "Check your eligibility (1/2 · 2/2)" → "Create account"; the legacy
+ * calculator flow "Basic eligibility" → "Create account". Calculator mode
+ * (brief 2026-11-13 § 1): "Check your eligibility (1/2)" → "Estimate your
+ * refund" → "Your result"; the account screen shows all three done.
  */
 export default function ProgressStepper() {
   const { step, flowType, decision } = useEligibilityCheck();
   const isCalc = flowType === 'calculator';
+  const isEstimateMode = flowType === 'calc';
 
   const first: Step = isCalc
     ? { label: 'Basic eligibility' }
@@ -24,11 +27,20 @@ export default function ProgressStepper() {
         label: 'Check your eligibility',
         subLabel: step === 'countries' ? '(1/2)' : '(2/2)',
       };
-  const displaySteps: Step[] = [first, { label: 'Create account' }];
+  const displaySteps: Step[] = isEstimateMode
+    ? [first, { label: 'Estimate your refund' }, { label: 'Your result' }]
+    : [first, { label: 'Create account' }];
 
-  const progressIndex =
-    step === 'account' ||
-    (step === 'result' && decision && decision.result !== 'NOT_NOW')
+  const progressIndex = isEstimateMode
+    ? step === 'account'
+      ? 3
+      : step === 'result'
+        ? 2
+        : step === 'estimate'
+          ? 1
+          : 0
+    : step === 'account' ||
+        (step === 'result' && decision && decision.result !== 'NOT_NOW')
       ? 1
       : 0;
 

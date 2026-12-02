@@ -18,6 +18,7 @@ export function MonthYearField({
   year,
   onChange,
   error,
+  years = getYears(),
 }: {
   id: string;
   label: string;
@@ -26,8 +27,8 @@ export function MonthYearField({
   year: string;
   onChange: (month: string, year: string) => void;
   error?: string | null;
+  years?: string[];
 }) {
-  const years = getYears();
   return (
     <fieldset className="eligibility-form-group">
       <legend className="eligibility-label">{label}</legend>
