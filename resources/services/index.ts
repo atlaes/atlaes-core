@@ -17,9 +17,15 @@ const mistralApiKey = new sst.Secret('MistralApiKey');
 const lettershopApiKey = new sst.Secret('LettershopApiKey');
 const lettershopApiSecret = new sst.Secret('LettershopApiSecret');
 
-// Retained so the secret resource (and its SSM value) survives the move off
-// SFTP. Unused by the backend — drop once the API path has run in staging.
-const lettershopSftpPassword = new sst.Secret('LettershopSftpPassword');
+// Retained on staging so the secret resource (and its SSM value) survives
+// the move off SFTP. Unused by the backend, so production never gets it
+// (a missing SST secret would fail the deploy).
+const lettershopSftpPassword =
+  $app.stage === 'production'
+    ? undefined
+    : new sst.Secret('LettershopSftpPassword');
+
+const isProduction = $app.stage === 'production';
 
 /**
  * Secrets the deploy workflow passes from GitHub secrets
@@ -94,7 +100,7 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
     mistralApiKey,
     lettershopApiKey,
     lettershopApiSecret,
-    lettershopSftpPassword,
+    ...(lettershopSftpPassword ? [lettershopSftpPassword] : []),
   ],
   environment: {
     FRONTEND_URL:
@@ -110,6 +116,11 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
     // Unset = notices are logged only.
     GPR_FRONTEND_URL: process.env.GPR_FRONTEND_URL ?? '',
     OPS_NOTIFICATION_EMAIL: process.env.OPS_NOTIFICATION_EMAIL ?? '',
+    // Public origin of this API (blog image URLs); the container only sees
+    // the load balancer's internal address otherwise.
+    PUBLIC_API_URL: isProduction
+      ? 'https://api.atlaes.de'
+      : 'https://staging.api.atlaes.de',
     JWT_SECRET: jwtSecret,
     NODE_ENV: 'production',
     // Both companypension.de and atlaes.de are verified SES identities in

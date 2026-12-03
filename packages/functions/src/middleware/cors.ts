@@ -1,4 +1,5 @@
 import { cors } from 'hono/cors';
+import { originsForStage } from '../utils/allowed-origins';
 
 export const corsMiddleware = cors({
   origin: (origin, _c) => {
@@ -43,7 +44,10 @@ export const corsMiddleware = cors({
       'http://127.0.0.1:3000',
     ];
 
-    return allowedOrigins.includes(origin || '') ? origin : null;
+    // Production drops the staging and localhost entries (APP_STAGE).
+    return originsForStage(allowedOrigins).includes(origin || '')
+      ? origin
+      : null;
   },
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],

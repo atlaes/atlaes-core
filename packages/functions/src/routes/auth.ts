@@ -27,6 +27,7 @@ import {
 } from '../services/leads/gpr-eligibility';
 import { sendMagicLinkEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
+import { originsForStage } from '../utils/allowed-origins';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
@@ -385,7 +386,8 @@ auth.post(
 
 // Origins a magic link may send the user back to (callbackUrl); the link
 // returns to the site it was requested from. Keep in step with the CORS
-// allowlist in middleware/cors.ts.
+// allowlist in middleware/cors.ts. Production only accepts its own
+// origins (originsForStage drops staging.* and localhost).
 const ALLOWED_ORIGINS = [
   'https://vbl.atlaes.de',
   'https://staging.vbl.atlaes.de',
@@ -582,7 +584,7 @@ auth.post(
       // Generate magic link token (works for both existing and new users)
       const token = AuthService.generateMagicLinkToken(email);
       const baseUrl =
-        callbackUrl && ALLOWED_ORIGINS.includes(callbackUrl)
+        callbackUrl && originsForStage(ALLOWED_ORIGINS).includes(callbackUrl)
           ? callbackUrl
           : env.FRONTEND_URL;
       const baseMagicLinkUrl = AuthService.generateMagicLinkUrl(token, baseUrl);
