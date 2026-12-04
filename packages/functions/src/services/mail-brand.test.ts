@@ -1,0 +1,142 @@
+import { describe, expect, it } from 'vitest';
+import { defaultMailBrand, mailBrandForClaim } from './mail-brand';
+import {
+  generateContractWithdrawalEmailText,
+  gprBrandedEmail,
+  gprContractWithdrawalEmail,
+} from './email';
+import {
+  renderPayoutEmailHtml,
+  renderPayoutEmailText,
+} from './gpr-payout/email-templates/layout';
+import { buildWithdrawalDeclaration } from './contract-withdrawal';
+
+describe('mail brand', () => {
+  it('follows the claim: DRV refunds are GPR, the rest CompanyPension', () => {
+    expect(mailBrandForClaim({ caseType: 'drv_refund' }, undefined)).toBe(
+      'gpr'
+    );
+    expect(mailBrandForClaim({ applicationId: 'app-1' }, undefined)).toBe(
+      'gpr'
+    );
+    expect(mailBrandForClaim({ caseType: 'bav_cashout' }, undefined)).toBe(
+      'companypension'
+    );
+    expect(mailBrandForClaim({ caseType: 'vbl_refund' }, undefined)).toBe(
+      'companypension'
+    );
+  });
+
+  it('production (MAIL_BRAND=gpr) is GPR for every mail', () => {
+    expect(mailBrandForClaim({ caseType: 'bav_cashout' }, 'gpr')).toBe('gpr');
+    expect(defaultMailBrand('gpr')).toBe('gpr');
+    expect(defaultMailBrand(undefined)).toBe('companypension');
+  });
+});
+
+const withdrawal = {
+  fullName: 'Erika Specimen',
+  claimId: '11111111-2222-3333-4444-555555555555',
+  pensionTypeOrInstitution: 'Deutsche Rentenversicherung',
+  declarationText: 'I hereby withdraw my Germany Pension Refund contract.',
+  receivedAt: new Date('2026-12-04T10:00:00Z'),
+  applicationAlreadySubmitted: true,
+};
+
+describe('GPR withdrawal confirmation', () => {
+  const mail = gprContractWithdrawalEmail('erika@example.com', withdrawal);
+  const html = renderPayoutEmailHtml(mail);
+  const text = renderPayoutEmailText(mail);
+
+  it('carries the GPR name and support address, never CompanyPension', () => {
+    expect(mail.subject).toBe(
+      'Confirmation of your Germany Pension Refund contract withdrawal'
+    );
+    for (const part of [html, text]) {
+      expect(part).not.toContain('CompanyPension');
+      expect(part).toContain('refund@germanypensionrefund.com');
+    }
+    expect(text).toContain(
+      'Germany Pension Refund is operated by ATLAES GmbH.'
+    );
+  });
+
+  it('keeps the facts of the CompanyPension mail', () => {
+    expect(text).toContain(`Claim ID: ${withdrawal.claimId}`);
+    expect(text).toContain('Received: 2026-12-04 10:00:00 UTC');
+    expect(text).toContain('Application already submitted: Yes');
+    expect(text).toContain(withdrawal.declarationText);
+  });
+
+  it('leaves the CompanyPension mail unchanged', () => {
+    const cp = generateContractWithdrawalEmailText('erika@example.com', {
+      ...withdrawal,
+      brand: 'companypension',
+    });
+    expect(cp).toContain(
+      'Confirmation of your CompanyPension contract withdrawal'
+    );
+    expect(cp).toContain('CompanyPension is operated by ATLAES GmbH.');
+  });
+});
+
+describe('GPR law-firm and ops mails', () => {
+  it('renders an ops notice in the GPR layout without a sign-off', () => {
+    const mail = gprBrandedEmail({
+      subject: 'Client updates: 1 warning on 2026-12-04',
+      heading: 'Cases needing attention in the client-update engine',
+      paragraphs: ['ERIKA SPECIMEN: posting date unconfirmed'],
+      cta: { label: 'Open the claim in the admin', url: 'https://a.example' },
+    });
+    const html = renderPayoutEmailHtml(mail);
+    const text = renderPayoutEmailText(mail);
+    expect(text).toContain(
+      'Cases needing attention in the client-update engine'
+    );
+    expect(text).toContain('Open the claim in the admin: https://a.example');
+    expect(text).not.toContain('Best regards');
+    expect(html).not.toContain('Best regards');
+    expect(html).not.toContain('CompanyPension');
+  });
+
+  it('signs a law-firm mail with the GPR team', () => {
+    const text = renderPayoutEmailText(
+      gprBrandedEmail({
+        subject: 'Your Germany Pension Refund partner portal access (Firm)',
+        heading: 'Welcome to the Germany Pension Refund partner portal',
+        paragraphs: ['You have been invited.'],
+        signature: 'Your Germany Pension Refund team',
+      })
+    );
+    expect(text).toContain('Best regards,\nYour Germany Pension Refund team');
+  });
+});
+
+describe('withdrawal declaration', () => {
+  it('names the brand of the claim', () => {
+    const gpr = buildWithdrawalDeclaration({
+      pensionTypeOrInstitution: 'Deutsche Rentenversicherung',
+      applicationAlreadySubmitted: true,
+      brand: 'gpr',
+    });
+    expect(gpr).toContain(
+      'I hereby withdraw my Germany Pension Refund contract associated with Deutsche Rentenversicherung.'
+    );
+    expect(gpr).toContain("Germany Pension Refund's authorization");
+    expect(gpr).not.toContain('CompanyPension');
+  });
+
+  it('keeps the CompanyPension wording word for word', () => {
+    const cp = buildWithdrawalDeclaration({
+      pensionTypeOrInstitution: 'VBL',
+      applicationAlreadySubmitted: false,
+    });
+    expect(cp).toBe(
+      'I hereby withdraw my CompanyPension contract associated with VBL.\n\n' +
+        'CompanyPension will stop processing your application. Any applicable ' +
+        'refund or amount payable will be determined according to the ' +
+        'services already provided and the withdrawal terms applicable to ' +
+        'your contract.'
+    );
+  });
+});

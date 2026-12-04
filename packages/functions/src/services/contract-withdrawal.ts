@@ -7,6 +7,7 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs, users, profiles } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
+import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
 
 // Immutable version of the withdrawal policy / terms in force when the record
 // is written. Bump this constant (never mutate historical rows) whenever the
@@ -52,6 +53,8 @@ export interface ConfirmResult {
   contract: WithdrawalContractDetails;
   emailUsed: string;
   revocationRequired: boolean;
+  /** Brand of the claim, for the confirmation e-mail. */
+  brand: MailBrand;
 }
 
 // Reasonable name normalization: lowercase, strip accents, drop everything
@@ -107,21 +110,25 @@ function isApplicationSubmitted(claim: {
 // Builds the EXACT declaration wording shown to (and stored for) the user.
 // The frontend confirmation screen renders the same verbatim copy; this
 // server-side builder is the authoritative source persisted with the record.
+// The brand follows the claim (GPR for DRV refunds); the CompanyPension
+// wording is unchanged, word for word, from the VBL app's copy.
 export function buildWithdrawalDeclaration(params: {
   pensionTypeOrInstitution: string;
   applicationAlreadySubmitted: boolean;
+  brand?: MailBrand;
 }): string {
   const institution =
     params.pensionTypeOrInstitution.trim() || 'your pension institution';
+  const brand = MAIL_BRANDS[params.brand ?? 'companypension'].name;
 
   const paragraphs: string[] = [
-    `I hereby withdraw my CompanyPension contract associated with ${institution}.`,
+    `I hereby withdraw my ${brand} contract associated with ${institution}.`,
   ];
 
   if (params.applicationAlreadySubmitted) {
     paragraphs.push(
       `Your refund application has already been submitted to ${institution}. ` +
-        'Withdrawing your CompanyPension contract does not reverse steps ' +
+        `Withdrawing your ${brand} contract does not reverse steps ` +
         'already completed or withdraw the submitted refund application.'
     );
     paragraphs.push(
@@ -130,14 +137,14 @@ export function buildWithdrawalDeclaration(params: {
         'pension institution may therefore continue processing it.'
     );
     paragraphs.push(
-      "CompanyPension's authorization to receive correspondence and " +
+      `${brand}'s authorization to receive correspondence and ` +
         'communicate with the pension institution will be revoked. Any ' +
         'applicable refund, fee or outstanding amount under your ' +
-        'CompanyPension contract will be confirmed separately.'
+        `${brand} contract will be confirmed separately.`
     );
   } else {
     paragraphs.push(
-      'CompanyPension will stop processing your application. Any applicable ' +
+      `${brand} will stop processing your application. Any applicable ` +
         'refund or amount payable will be determined according to the ' +
         'services already provided and the withdrawal terms applicable to ' +
         'your contract.'
@@ -201,6 +208,7 @@ function buildContractDetails(
     declarationText: buildWithdrawalDeclaration({
       pensionTypeOrInstitution,
       applicationAlreadySubmitted,
+      brand: mailBrandForClaim(claim),
     }),
     alreadyWithdrawn,
   };
@@ -410,7 +418,9 @@ export class ContractWithdrawalService {
     logger.info(
       `Contract withdrawal confirmed for claim ${resolved.claim.id} (path: ${path}, submitted: ${applicationAlreadySubmitted})`
     );
+    const brand = mailBrandForClaim(resolved.claim);
     await notifyOpsOfWithdrawal({
+      brand,
       claimId: resolved.claim.id,
       name: details.fullName || null,
       contractDate: resolved.claim.createdAt ?? null,
@@ -423,6 +433,7 @@ export class ContractWithdrawalService {
       contract: { ...details, alreadyWithdrawn: true },
       emailUsed: details.email,
       revocationRequired: applicationAlreadySubmitted,
+      brand,
     };
   }
 }
@@ -448,6 +459,7 @@ export function withdrawalWindow(
  * Never fails the withdrawal itself.
  */
 async function notifyOpsOfWithdrawal(input: {
+  brand: MailBrand;
   claimId: string;
   name: string | null;
   contractDate: Date | null;
@@ -456,7 +468,8 @@ async function notifyOpsOfWithdrawal(input: {
   receivedAt: Date;
 }): Promise<void> {
   const window = withdrawalWindow(input.contractDate, input.receivedAt);
-  const day = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : 'unknown');
+  const day = (d: Date | null) =>
+    d ? d.toISOString().slice(0, 10) : 'unknown';
   const lines = [
     `Contract date ${day(input.contractDate)}, payment ${day(input.paymentDate)}, withdrawal received ${day(input.receivedAt)}.`,
     window.days === null
@@ -480,11 +493,9 @@ async function notifyOpsOfWithdrawal(input: {
       await sendOpsClaimAttentionEmail({
         subject: `Withdrawal (Widerruf) received: ${input.name || 'a client'} (claim ${input.claimId.slice(0, 8)})`,
         summary: 'Withdrawal received before submission; the claim is stopped.',
-        detailLines: [
-          ...lines,
-          'Refund the deposit if one was paid.',
-        ],
+        detailLines: [...lines, 'Refund the deposit if one was paid.'],
         claimUrl: adminClaimUrl(input.claimId),
+        brand: input.brand,
       });
     }
   } catch (error) {
