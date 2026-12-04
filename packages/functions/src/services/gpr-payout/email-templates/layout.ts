@@ -141,9 +141,12 @@ export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
   </table>
 </td></tr>`;
 
+  // No closing and no signature (internal ops notices) = no sign-off.
   const signoff = email.signer
     ? signerBlock(email.signer)
-    : `${row(paragraph(email.closing))}
+    : !email.closing && !email.signature
+      ? ''
+      : `${email.closing ? row(paragraph(email.closing)) : ''}
 <tr><td style="padding:0;">${paragraph(`Best regards, ${email.signature}`, MUTED)}</td></tr>`;
   const brand = email.brand ?? GPR_BRAND;
   // Wordmark: GPR's two-line logo, otherwise the brand name.
@@ -209,8 +212,9 @@ export function renderPayoutEmailText(email: PayoutEmailContent): string {
       ['Kind regards,', s.name, s.role, s.brand].filter(Boolean).join('\n')
     );
     if (s.trustpilot) parts.push(`${s.trustpilot.label}: ${s.trustpilot.url}`);
-  } else {
-    parts.push(email.closing, `Best regards,\n${email.signature}`);
+  } else if (email.closing || email.signature) {
+    if (email.closing) parts.push(email.closing);
+    parts.push(`Best regards,\n${email.signature}`);
   }
   return [
     ...parts,

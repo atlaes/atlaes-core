@@ -60,6 +60,7 @@ import {
 } from '../gpr-payout/zahlungserklaerung';
 import { PayoutEmailService } from '../payout-emails';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
@@ -794,6 +795,7 @@ export class PayoutFlowService {
       .where(eq(claimsTable.id, claimId));
     if (mismatch) {
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Amount mismatch: ${claimantName(claim)}`,
         summary: `The decision amount for ${claimantName(claim)} differs from the funds received.`,
         detailLines: [
@@ -1574,6 +1576,7 @@ export class PayoutFlowService {
       })
       .where(eq(payoutDecisions.id, decisionId));
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Missing periods reported: ${claimantName(claim)}`,
       summary: `${claimantName(claim)} reported missing periods or amounts on the refund decision.`,
       detailLines: [
@@ -1739,6 +1742,7 @@ export class PayoutFlowService {
       });
     }
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Payout details need review: ${claimantName(claim)}`,
       summary: `Payout details for ${claimantName(claim)} need review before the payout queue.`,
       detailLines: reasons.map((r) => r.detail),
