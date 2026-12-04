@@ -110,7 +110,7 @@ Locally, `sst.config.ts` loads `.env`, so deploy production from CI only.
   - Events handled: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`.
   - EventBridge path:
     1. Create a live event destination for the production AWS account in `eu-central-1`.
-    2. Associate the `ed_live_…` partner source **before** deploying.
+    2. Associate the live partner source (`ed_…`, without `test_`) **before** deploying.
     3. Make the source name per stage in code.
   - Optional HTTP path: `https://api.atlaes.de/api/payments/webhook` + `STRIPE_WEBHOOK_SECRET`.
   - Also: activate the live account, enable payment methods (SEPA if wanted), and set the statement descriptor. The €199 deposit returns to `${FRONTEND_URL}/get-started`.

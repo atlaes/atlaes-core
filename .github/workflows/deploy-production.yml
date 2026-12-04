@@ -56,7 +56,7 @@ jobs:
 
       # Fail before anything is built when the environment is incomplete or
       # points at the wrong AWS account. The SST code checks formats too
-      # (sk_live_, ed_live_, certificate regions, JWT length); this step
+      # (sk_live_, live Stripe source, certificate regions, JWT length); this step
       # names every missing value at once.
       - name: Check production configuration
         env:
@@ -206,7 +206,7 @@ jobs:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
           # Live Stripe key and the live-mode EventBridge partner source
-          # (aws.partner/stripe.com/ed_live_…), associated in the production
+          # (aws.partner/stripe.com/ed_…, not ed_test_…), associated in the production
           # AWS account before the first deploy.
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
