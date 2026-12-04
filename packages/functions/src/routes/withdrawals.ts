@@ -112,6 +112,7 @@ withdrawals.post(
           receivedAt: new Date(),
           applicationAlreadySubmitted:
             result.contract.applicationAlreadySubmitted,
+          brand: result.brand,
         });
       } catch (emailError) {
         logger.warn('Failed to send contract-withdrawal email', {

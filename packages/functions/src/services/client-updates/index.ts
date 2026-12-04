@@ -433,6 +433,7 @@ export class ClientUpdatesService {
     await this.cancelOpenTasks(claimId, 'funds received');
     if (fundsBeforeDecision) {
       await sendOpsLawFirmActivityEmail({
+        brand: 'gpr',
         subject: `Funds before decision: ${claimantName(row)}`,
         summary: `Funds were recorded for ${claimantName(row)} before a decision is on file.`,
         detailLines: [
@@ -1463,6 +1464,7 @@ export class ClientUpdatesService {
 
     if (warnings.length && env.OPS_NOTIFICATION_EMAIL) {
       await sendOpsLawFirmActivityEmail({
+        brand: 'gpr',
         subject: `Client updates: ${warnings.length} warning${warnings.length === 1 ? '' : 's'} on ${today}`,
         summary: 'Cases needing attention in the client-update engine',
         detailLines: warnings.map(
@@ -1918,6 +1920,7 @@ export class ClientUpdatesService {
       })
       .returning();
     await sendOpsLawFirmActivityEmail({
+      brand: 'gpr',
       subject: `Client uploaded a letter: ${claimantName(row)}`,
       summary: `${claimantName(row)} uploaded a letter received directly from the pension office.`,
       detailLines: [
@@ -1977,6 +1980,7 @@ export class ClientUpdatesService {
       },
     });
     await sendOpsLawFirmActivityEmail({
+      brand: 'gpr',
       subject: `Client uploaded requested documents: ${claimantName(row)}`,
       summary: `${claimantName(row)} uploaded ${file.name} for "${task.text}".`,
       detailLines: [

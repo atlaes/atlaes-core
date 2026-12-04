@@ -44,6 +44,7 @@ import {
   sendLawFirmNewCaseEmail,
   sendOpsLawFirmActivityEmail,
 } from './email';
+import { mailBrandForClaim } from './mail-brand';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
 import {
@@ -369,6 +370,12 @@ function portalCaseUrl(claimId: string): string {
 // Service
 // ---------------------------------------------------------------------------
 
+/** How the "new case" mail names the case. */
+const NEW_CASE_KIND: Record<ClaimCaseType, string> = {
+  bav_cashout: 'bAV cash-out',
+  drv_refund: 'DRV refund',
+  vbl_refund: 'VBL refund',
+};
 export class LawFirmService {
   // ---------------- firms & membership ----------------
 
@@ -713,6 +720,8 @@ export class LawFirmService {
       claimId: claim.id,
       caseUrl: portalCaseUrl(claim.id),
       lawFirmRef: claim.lawFirmRef,
+      caseKind: NEW_CASE_KIND[resolveCaseType(claim)],
+      brand: mailBrandForClaim(claim),
     }).catch(() => false);
   }
 
@@ -1177,7 +1186,9 @@ export class LawFirmService {
           ).pdfS3Key;
         } catch (error) {
           const message =
-            error instanceof Error ? error.message : 'package generation failed';
+            error instanceof Error
+              ? error.message
+              : 'package generation failed';
           throw new Error(`Invalid download: ${message}`);
         }
       }
@@ -1468,6 +1479,7 @@ export class LawFirmService {
       }
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Law firm: no submission date for ${name} after 7 days`,
         summary: `The firm downloaded the pack for ${name} on ${claim.lawFirmDownloadedAt!.toISOString().slice(0, 10)} and has not saved a submission date.`,
         detailLines: [
@@ -1648,6 +1660,7 @@ export class LawFirmService {
     if (input.event !== 'downloaded') {
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Law firm: ${input.event.replace('_', ' ')} on ${name}`,
         summary: `The law firm recorded "${input.event.replace('_', ' ')}" on ${name}`,
         detailLines: [
@@ -1790,6 +1803,7 @@ export class LawFirmService {
 
     const name = claimantName(claim) ?? claim.id.slice(0, 8);
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Law firm uploaded correspondence on ${name}`,
       summary: `New provider correspondence on ${name}`,
       detailLines: [
