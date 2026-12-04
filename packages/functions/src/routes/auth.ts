@@ -386,8 +386,8 @@ auth.post(
 
 // Origins a magic link may send the user back to (callbackUrl); the link
 // returns to the site it was requested from. Keep in step with the CORS
-// allowlist in middleware/cors.ts. Production only accepts its own
-// origins (originsForStage drops staging.* and localhost).
+// allowlist in middleware/cors.ts. Production accepts only the origins in
+// APP_ORIGINS instead (utils/allowed-origins.ts).
 const ALLOWED_ORIGINS = [
   'https://vbl.atlaes.de',
   'https://staging.vbl.atlaes.de',
@@ -593,12 +593,14 @@ auth.post(
         : baseMagicLinkUrl;
 
       // Send magic link email (skips in local dev, sends via SES in prod).
-      // A link for the GPR app gets the GPR-branded mail.
+      // A link for the GPR app gets the GPR-branded mail; production (GPR
+      // only) sets MAIL_BRAND so admin and law-firm links are GPR too.
       if (!isE2e) {
         await sendMagicLinkEmail(
           email,
           magicLinkUrl,
-          GPR_ORIGINS.includes(baseUrl) ? 'gpr' : 'companypension'
+          env.MAIL_BRAND ??
+            (GPR_ORIGINS.includes(baseUrl) ? 'gpr' : 'companypension')
         );
       }
       logger.info(`Magic link for ${email}: ${magicLinkUrl}`);

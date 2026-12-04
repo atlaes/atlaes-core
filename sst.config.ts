@@ -48,18 +48,26 @@ export default $config({
 
     const web = await import('./resources/web');
 
-    // Import in dependency order: network -> database -> storage -> services -> web
-    if (BACKEND_STAGES.includes($app.stage)) {
-      await import('./resources/network');
-      await import('./resources/database');
-      await import('./resources/storage');
-      await import('./resources/email');
-      await import('./resources/services');
-      await import('./resources/events');
-    }
-
-    return {
+    const sites = {
       web: web.atlaesWebsite.url,
+      gpr: web.gprApp.url,
+      admin: web.adminApp.url,
+      // The GPR site's DNS is at Wix in production: add a CNAME there from
+      // its host to this CloudFront address (printed by the deploy, also
+      // in .sst/outputs.json). The atlaes.de hosts need nothing by hand.
+      cnameGpr: web.gprApp.nodes.cdn?.nodes.distribution.domainName,
     };
+
+    // Import in dependency order: network -> database -> storage -> services -> web
+    if (!BACKEND_STAGES.includes($app.stage)) return sites;
+
+    await import('./resources/network');
+    await import('./resources/database');
+    await import('./resources/storage');
+    await import('./resources/email');
+    const { backend } = await import('./resources/services');
+    await import('./resources/events');
+
+    return { ...sites, api: backend.url };
   },
 });
