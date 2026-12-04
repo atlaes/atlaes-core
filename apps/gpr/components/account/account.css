@@ -139,6 +139,17 @@
 .acc-main {
   padding: 32px 16px 64px;
 }
+.acc-footer {
+  padding: 0 16px 40px;
+  text-align: center;
+  font-size: 13px;
+}
+.acc-footer a {
+  color: var(--acc-body);
+}
+.acc-footer a:hover {
+  color: var(--acc-navy);
+}
 @media (min-width: 768px) {
   .acc-main {
     padding: 56px 40px 96px;
