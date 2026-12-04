@@ -1,6 +1,7 @@
 import { expect, type Page, type TestInfo } from '@playwright/test';
 import path from 'path';
 import {
+  completeStageFinalQuestions,
   expectEligibleResult,
   fillPrivateStatementAmount,
   navigateToGetStarted,
@@ -74,7 +75,8 @@ export async function fillDateParts(page: Page, label: string, iso: string) {
 
 /**
  * VddB/VddKO check with 12–35 contribution months and an employment end
- * date (January 2020) long past the 24-month wait → eligible.
+ * date (January 2020) long past the 24-month wait, No to both final
+ * questions → eligible.
  */
 export async function navigateStageClaimToEligible(
   page: Page,
@@ -86,6 +88,7 @@ export async function navigateStageClaimToEligible(
   await selectStagePensionDetails(page, provider);
   await selectStageContributionDuration(page, '12 to 35 months');
   await selectEmploymentEndDate(page, 'January', '2020');
+  await completeStageFinalQuestions(page, ['No', 'No'], provider);
   await expectEligibleResult(page);
 }
 

@@ -10,18 +10,29 @@ import { postgres } from '../database';
 const STAGING_TEST_EVENT_SOURCE =
   'aws.partner/stripe.com/ed_test_61UJ1wWnKXkg5su2316TbDu8SjBCjcQWuI5rJGWrQ5FI';
 
+const STRIPE_SOURCE_PREFIX = 'aws.partner/stripe.com/ed_';
+
+// Stripe marks only test-mode destinations in the name (ed_test_…); a
+// live-mode source is a bare ed_… id.
+function isLiveStripeSource(source: string): boolean {
+  return (
+    source.startsWith(STRIPE_SOURCE_PREFIX) &&
+    !source.startsWith(`${STRIPE_SOURCE_PREFIX}test_`)
+  );
+}
+
 function stripeEventSource(): string {
   const configured = process.env.STRIPE_EVENT_SOURCE?.trim() ?? '';
   if ($app.stage === 'production') {
-    if (!configured.startsWith('aws.partner/stripe.com/ed_live_')) {
+    if (!isLiveStripeSource(configured)) {
       throw new Error(
         'STRIPE_EVENT_SOURCE must be the live-mode Stripe partner event source ' +
-          '(aws.partner/stripe.com/ed_live_…) to deploy production.'
+          '(aws.partner/stripe.com/ed_…, not ed_test_…) to deploy production.'
       );
     }
     return configured;
   }
-  if (configured.startsWith('aws.partner/stripe.com/ed_live_')) {
+  if (isLiveStripeSource(configured)) {
     throw new Error(
       `STRIPE_EVENT_SOURCE is a live-mode source; stage "${$app.stage}" must use test mode`
     );
