@@ -39,13 +39,14 @@ export const PrivatePensionProvider: React.FC = () => {
 
   return (
     <div className="max-w-lg mx-auto">
-      {/* Figma 1451-2591 / 1156-3132 (tester feedback 2026-08-04) */}
+      {/* Figma 2346-33132 ("bAV Provider" version, client decision 2026-11-12) */}
       <h2 className="text-2xl font-bold text-center text-gray-900 mb-2">
-        Which company pension did you contribute to?
+        Who is your bAV provider?
       </h2>
       <div className="w-16 h-0.5 bg-gray-200 mx-auto mb-2" />
       <p className="text-gray-600 text-center mb-8">
-        Select the pension scheme you paid into during your employment.
+        Select the provider or pension institution shown on your company pension
+        document.
       </p>
 
       <p className="text-sm font-medium text-gray-700 mb-2">Pension provider</p>

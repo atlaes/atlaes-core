@@ -31,12 +31,14 @@ export interface EurAccountRequest {
 export type ClaimSubmissionHold =
   | 'awaiting_provider_data'
   | 'manual_submission_required'
-  | 'package_generation_failed';
+  | 'package_generation_failed'
+  | 'withdrawal_received';
 
 export const SUBMISSION_HOLD_LABELS: Record<ClaimSubmissionHold, string> = {
   awaiting_provider_data: 'Waiting for provider data',
   manual_submission_required: 'Manual submission required',
   package_generation_failed: 'Package generation failed',
+  withdrawal_received: 'Withdrawal (Widerruf) received',
 };
 
 export interface ClaimListItem {
@@ -595,6 +597,47 @@ export async function setV0901Answers(
   const { data } = await apiClient.put(
     `/admin/claims/${claimId}/v0901-answers`,
     answers
+  );
+  return data;
+}
+
+export type DrvPackSex = 'male' | 'female' | 'diverse' | 'none';
+
+export interface DrvPackDataValues {
+  vsnr: string | null;
+  sex: DrvPackSex | null;
+  germanContributionMonths: number | null;
+  moveOutDate: string | null;
+  germanStreet: string | null;
+  germanPostalCode: string | null;
+  germanCity: string | null;
+}
+
+export interface DrvPackDataState {
+  applicable: boolean;
+  frozen: boolean;
+  frozenReason: string | null;
+  values: DrvPackDataValues;
+  intake: { svNummer: string | null; gender: string | null };
+  missing: string[];
+}
+
+export async function getDrvPackData(
+  claimId: string
+): Promise<DrvPackDataState> {
+  const { data } = await apiClient.get(
+    `/admin/claims/${claimId}/drv-pack-data`
+  );
+  return data;
+}
+
+export async function setDrvPackData(
+  claimId: string,
+  values: Partial<DrvPackDataValues>
+): Promise<DrvPackDataState> {
+  const { data } = await apiClient.put(
+    `/admin/claims/${claimId}/drv-pack-data`,
+    values
   );
   return data;
 }

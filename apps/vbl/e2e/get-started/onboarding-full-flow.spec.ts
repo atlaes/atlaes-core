@@ -676,7 +676,8 @@ test.describe('Calculator payment', () => {
 test.describe('Calculator identity fields', () => {
   async function reachCalculatorReview(
     page: import('@playwright/test').Page,
-    baseURL?: string
+    baseURL?: string,
+    beforePayment?: () => Promise<void>
   ) {
     await seedCalculatorOrigin(page);
     await mockOnboardingApi(page);
@@ -703,6 +704,7 @@ test.describe('Calculator identity fields', () => {
     const declarations = page.getByRole('checkbox');
     await declarations.nth(0).check();
     await declarations.nth(1).check();
+    await beforePayment?.();
     await page.getByRole('button', { name: 'Pay €199 deposit' }).click();
     await uploadIdentityDocument(page);
     await page.getByLabel('Full Name').fill('Test User');
@@ -712,9 +714,63 @@ test.describe('Calculator identity fields', () => {
     await completeAddress(page);
     await completeBankDetails(page);
     await expect(
-      page.getByRole('heading', { name: 'Review', exact: true })
+      page.getByRole('heading', { name: 'Review your refund request' })
     ).toBeVisible({ timeout: 10_000 });
   }
+
+  // QA board 2026-11-12 (Figma 2346-13678): the confirm screen repeats the
+  // questions answered in the check — four on the manual VBL/ZVK path, the
+  // two disability / mandatory-insurance ones on the upload path.
+  test('confirmation shows the four manual-path questions', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(120_000);
+    await reachCalculatorReview(page, baseURL);
+    await page
+      .getByRole('button', { name: 'Continue to declarations', exact: true })
+      .click();
+    await expect(page.getByTestId(/^confirm-answer-badge-/)).toHaveCount(4);
+    await expect(
+      page.getByText('Later appointment as a German civil servant')
+    ).toBeVisible();
+    await expect(
+      page.getByText('Occupational disability or inability to work')
+    ).toHaveCount(0);
+  });
+
+  test('confirmation on the upload path shows the two questions answered there', async ({
+    page,
+    baseURL,
+  }) => {
+    test.setTimeout(120_000);
+    // The upload path itself is covered in eligibility-public-sector.spec;
+    // here the persisted check is switched to it before the payment reload.
+    await reachCalculatorReview(page, baseURL, () =>
+      page.evaluate(() => {
+        const raw = sessionStorage.getItem('vbl_eligibility_v1');
+        if (!raw) throw new Error('No persisted eligibility check.');
+        const state = JSON.parse(raw);
+        state.data.publicEntryPath = 'upload';
+        sessionStorage.setItem('vbl_eligibility_v1', JSON.stringify(state));
+      })
+    );
+    await page
+      .getByRole('button', { name: 'Continue to declarations', exact: true })
+      .click();
+    await expect(page.getByTestId(/^confirm-answer-badge-/)).toHaveCount(2);
+    await expect(
+      page.getByText('Occupational disability or inability to work')
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        'Mandatory insurance with another supplementary pension institution currently in Germany'
+      )
+    ).toBeVisible();
+    await expect(
+      page.getByText('Later appointment as a German civil servant')
+    ).toHaveCount(0);
+  });
 
   test('calculator review and calculator confirmation use the streamlined declarations flow', async ({
     page,
@@ -890,7 +946,7 @@ test.describe('Calculator identity fields', () => {
     await stopRequest;
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible({ timeout: 10_000 });
     const returnButton = page.getByRole('button', { name: 'Return to start' });
@@ -917,7 +973,7 @@ test.describe('Calculator identity fields', () => {
     await page.reload();
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('onboarding-substeps')).toHaveCount(0);
@@ -978,7 +1034,7 @@ test.describe('Calculator identity fields', () => {
     resolveStop();
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible({ timeout: 10_000 });
   });
@@ -1020,7 +1076,7 @@ test.describe('Calculator identity fields', () => {
     );
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toHaveCount(0);
     await expect(
@@ -1051,7 +1107,7 @@ test.describe('Calculator identity fields', () => {
     await stopRequest;
     await expect(
       page.getByRole('heading', {
-        name: 'This refund cannot currently be claimed with CompanyPension',
+        name: 'This refund cannot currently be started with CompanyPension',
       })
     ).toBeVisible({ timeout: 10_000 });
     const returnButton = page.getByRole('button', { name: 'Return to start' });
@@ -1127,7 +1183,7 @@ test.describe('Calculator identity fields', () => {
     };
 
     await expect(
-      page.getByRole('heading', { name: 'Review', exact: true })
+      page.getByRole('heading', { name: 'Review your refund request' })
     ).toBeVisible({ timeout: 10_000 });
     await assertCalculatorSubsteps();
 
@@ -1262,12 +1318,14 @@ test.describe('Calculator identity fields', () => {
     await expect(signatureHeading.locator('..')).toHaveClass(
       /mx-auto.*max-w-\[760px\]/
     );
+    // Drawn signature only (client decision, QA board 2026-11-12).
     await expect(
       page.getByRole('button', { name: 'Draw signature' })
-    ).toHaveClass(/flex-1.*rounded-lg.*px-4.*py-4.*text-\[18px\].*font-medium/);
+    ).toHaveCount(0);
     await expect(
       page.getByRole('button', { name: 'Upload signature image' })
-    ).toHaveClass(/flex-1.*rounded-lg.*px-4.*py-4.*text-\[18px\].*font-medium/);
+    ).toHaveCount(0);
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
     const canvas = page.locator('canvas');
     await expect(canvas).toHaveClass(/w-full.*h-\[300px\]/);
     await expect(canvas.locator('..')).toHaveClass(/border-2.*border-dashed/);
@@ -1279,10 +1337,12 @@ test.describe('Calculator identity fields', () => {
     ).toHaveClass(/justify-center/);
     const continueButton = page.getByRole('button', { name: 'Continue' });
     await expect(continueButton).toHaveClass(
-      /mt-10.*w-full.*rounded-lg.*px-6.*py-4.*text-\[18px\].*font-semibold/
+      // Figma 2346-11141: 399px x 48px, 5px radius, 16px label.
+      /mt-10.*h-12.*w-full.*max-w-\[399px\].*rounded-\[5px\].*text-base.*font-semibold/
     );
+    // Figma 2346-11141 wording for the calculator layout.
     const legalConfirmation = page.getByLabel(
-      'I confirm that this is my legal signature.'
+      'I confirm that this is my signature and authorize CompanyPension to use it for these purposes.'
     );
     await legalConfirmation.check();
 
@@ -1298,80 +1358,6 @@ test.describe('Calculator identity fields', () => {
     await draw();
     await expect(continueButton).toBeEnabled();
 
-    await page.getByRole('button', { name: 'Upload signature image' }).click();
-    await expect(page.locator('canvas')).toHaveCount(0);
-    await expect(continueButton).toBeDisabled();
-    const signatureFile = page.locator('input[type="file"]');
-    await page.evaluate(() => {
-      const taskWindow = window as Window & {
-        __task7OriginalReadAsDataUrl?: typeof FileReader.prototype.readAsDataURL;
-      };
-      const originalReadAsDataUrl = FileReader.prototype.readAsDataURL;
-      taskWindow.__task7OriginalReadAsDataUrl = originalReadAsDataUrl;
-      FileReader.prototype.readAsDataURL = function (blob: Blob) {
-        window.setTimeout(() => {
-          originalReadAsDataUrl.call(this, blob);
-        }, 150);
-      };
-    });
-    await signatureFile.setInputFiles({
-      name: 'stale-signature.png',
-      mimeType: 'image/png',
-      buffer: makeSolidPng(255, 0, 0),
-    });
-    await page.evaluate(() => {
-      const taskWindow = window as Window & {
-        __task7OriginalReadAsDataUrl?: typeof FileReader.prototype.readAsDataURL;
-      };
-      if (taskWindow.__task7OriginalReadAsDataUrl) {
-        FileReader.prototype.readAsDataURL =
-          taskWindow.__task7OriginalReadAsDataUrl;
-        delete taskWindow.__task7OriginalReadAsDataUrl;
-      }
-    });
-    await signatureFile.setInputFiles({
-      name: 'fresh-signature.png',
-      mimeType: 'image/png',
-      buffer: makeSolidPng(0, 0, 255),
-    });
-    const uploadedSignature = page.getByAltText('Uploaded signature');
-    // The preview is the canvas re-encoded PNG, not the raw file bytes, so
-    // check the format and then the decoded pixel: blue is the fresh
-    // upload, red would mean the delayed stale read won.
-    await expect(uploadedSignature).toHaveAttribute(
-      'src',
-      /^data:image\/png;base64,/
-    );
-    const readPreviewPixel = () =>
-      uploadedSignature.evaluate(async (node) => {
-        const img = node as HTMLImageElement;
-        await img.decode();
-        const probe = document.createElement('canvas');
-        probe.width = 1;
-        probe.height = 1;
-        const context = probe.getContext('2d');
-        if (!context) return null;
-        context.drawImage(img, 0, 0, 1, 1);
-        return Array.from(context.getImageData(0, 0, 1, 1).data);
-      });
-    expect(await readPreviewPixel()).toEqual([0, 0, 255, 255]);
-    await page.waitForTimeout(250);
-    expect(await readPreviewPixel()).toEqual([0, 0, 255, 255]);
-    await expect(continueButton).toBeEnabled();
-    const removeUploadedSignature = page.getByRole('button', {
-      name: 'Remove uploaded signature',
-    });
-    await expect(removeUploadedSignature).toHaveAttribute('type', 'button');
-    await expect(removeUploadedSignature.locator('svg')).toHaveAttribute(
-      'aria-hidden',
-      'true'
-    );
-
-    await page.getByRole('button', { name: 'Draw signature' }).click();
-    await expect(canvas).toBeVisible();
-    await expect(continueButton).toBeDisabled();
-    await draw();
-    await expect(continueButton).toBeEnabled();
     expect(
       await canvas.evaluate((node) => {
         const signatureCanvas = node as HTMLCanvasElement;
@@ -1603,12 +1589,6 @@ test.describe('Calculator identity fields', () => {
     await submitStarted;
     expect(signatureUploadCount).toBe(1);
     expect(submittedSignatureData).toBe(capturedSignature);
-    await expect(
-      page.getByRole('button', { name: 'Draw signature' })
-    ).toBeDisabled();
-    await expect(
-      page.getByRole('button', { name: 'Upload signature image' })
-    ).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Undo' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Redo' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Clear' })).toBeDisabled();
@@ -1629,9 +1609,6 @@ test.describe('Calculator identity fields', () => {
           .data.some((value, index) => index % 4 !== 3 && value !== 0);
       })
     ).toBe(true);
-    await page
-      .getByRole('button', { name: 'Upload signature image' })
-      .click({ force: true });
     await expect(canvas).toBeVisible();
     await page.setViewportSize({ width: 360, height: 844 });
     await page.waitForTimeout(250);
@@ -1800,7 +1777,7 @@ test.describe('Calculator identity fields', () => {
     await completeAddress(page);
     await completeBankDetails(page);
     await expect(
-      page.getByRole('heading', { name: 'Review', exact: true })
+      page.getByRole('heading', { name: 'Review your refund request' })
     ).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Personal information' }).click();
     await expect(
@@ -2279,7 +2256,7 @@ test.describe('Onboarding Full Flow', () => {
     await expect(page.getByText('Employer Details')).not.toBeVisible();
   });
 
-  test('Bank details supports own, trusted-person, and SummitFX branches', async ({
+  test('Bank details supports own and trusted-person branches', async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -2303,7 +2280,8 @@ test.describe('Onboarding Full Flow', () => {
     await expect(
       page.getByText('A trusted person’s EUR / SEPA account')
     ).toBeVisible();
-    await expect(page.getByText('I want to open a EUR account')).toBeVisible();
+    // Client decision (QA board 2026-11-12): no "open a EUR account" option.
+    await expect(page.getByText('I want to open a EUR account')).toHaveCount(0);
 
     await page
       .getByRole('button', { name: /A trusted person’s EUR \/ SEPA account/i })
@@ -2328,19 +2306,11 @@ test.describe('Onboarding Full Flow', () => {
       page.getByRole('heading', { name: 'Where should the refund be paid?' })
     ).toBeVisible();
     await page
-      .getByRole('button', { name: /I want to open a EUR account/i })
+      .getByRole('button', { name: /My own EUR \/ SEPA account/i })
       .click();
     await page.getByRole('button', { name: /Continue/i }).click();
     await expect(
-      page.getByRole('heading', { name: 'Open a EUR account' })
-    ).toBeVisible();
-    await expect(
-      page.getByText(
-        'SummitFX uses your mobile number to set up and activate your EUR account.'
-      )
-    ).toBeVisible();
-    await expect(
-      page.getByRole('button', { name: /Continue with SummitFX/i })
+      page.getByRole('heading', { name: 'Enter your bank details' })
     ).toBeVisible();
 
     // Item 18b: re-clicking the already-active "Bank Details" tab resets
@@ -2510,7 +2480,7 @@ test.describe('Onboarding Full Flow', () => {
   // Signature Modes
   // ============================================================
 
-  test('Signature has draw and upload modes', async ({ page }) => {
+  test('Signature is draw-only', async ({ page }) => {
     test.setTimeout(90_000);
 
     await navigatePublicSectorToEligible(page);
@@ -2531,18 +2501,12 @@ test.describe('Onboarding Full Flow', () => {
       page.getByRole('heading', { name: 'Add your signature' })
     ).toBeVisible({ timeout: 5_000 });
 
-    // Draw mode (default)
-    await expect(page.getByText('Draw signature')).toBeVisible();
-    await expect(page.getByText('Upload signature image')).toBeVisible();
+    // Client decision (QA board 2026-11-12, Figma 2346-32756): the drawing
+    // pad only, no Draw / Upload tabs.
     await expect(page.locator('canvas')).toBeVisible();
-
-    // Switch to upload mode
-    await page.getByText('Upload signature image').click();
-    await expect(page.locator('input[type="file"]')).toBeAttached();
-
-    // Switch back
-    await page.getByText('Draw signature').click();
-    await expect(page.locator('canvas')).toBeVisible();
+    await expect(page.getByText('Upload signature image')).toHaveCount(0);
+    await expect(page.getByText('Draw signature')).toHaveCount(0);
+    await expect(page.locator('input[type="file"]')).toHaveCount(0);
   });
 
   test('failed signature submit replays a resize queued while pending', async ({

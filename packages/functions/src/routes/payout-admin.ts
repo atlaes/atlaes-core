@@ -15,6 +15,7 @@
  *                                          409 once funds are recorded
  *   PUT   /releases/:id/invoice           { invoiceNumber }
  *   POST  /releases/:id/clear-review      clears "payout details need review"
+ *   POST  /releases/:id/cancel            cancels an unsigned release
  *   GET   /customer-inputs                open missing-period reports
  *   POST  /customer-inputs/:id/resolve    { note? }
  *
@@ -191,6 +192,7 @@ const fundsSchema = z.object({
   amountEur: z.number().positive(),
   valueDate: isoDate,
   reference: z.string().max(500).nullable().optional(),
+  confirmAdditionalPayment: z.boolean().optional(),
 });
 
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
@@ -204,6 +206,7 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       valueDate: parsed.data.valueDate,
       statementReference: parsed.data.reference ?? null,
       actorId: actorOf(c).id,
+      confirmAdditionalPayment: parsed.data.confirmAdditionalPayment,
     });
     return c.json(
       {
@@ -273,6 +276,22 @@ router.post(
     }
   }
 );
+
+router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      reason?: unknown;
+    };
+    await PayoutFlowService.cancelRelease(
+      pid(c, 'id'),
+      { reason: typeof body.reason === 'string' ? body.reason : '' },
+      actorOf(c)
+    );
+    return c.json({ success: true });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout cancel release');
+  }
+});
 
 router.get('/customer-inputs', async (c) => {
   try {

@@ -13,6 +13,21 @@ const nextConfig = {
     ignoreDuringBuilds: true,
   },
   /**
+   * NEXT_PUBLIC_NOINDEX=1 (resources/web: staging always, production while
+   * the site runs on new.germanypensionrefund.com for testing) keeps every
+   * response out of search engines, whatever a page's own metadata says.
+   * app/robots.ts disallows crawling under the same flag.
+   */
+  async headers() {
+    if (process.env.NEXT_PUBLIC_NOINDEX !== '1') return [];
+    return [
+      {
+        source: '/:path*',
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }],
+      },
+    ];
+  },
+  /**
    * Launch 301 map (item 17). Next.js forwards the query string of the
    * request when the destination has none, so `?via=…`, `utm_*`, `gclid`
    * and `fbclid` survive the redirect. Host-based rules (EN_ONLY on `de.`)
@@ -20,6 +35,14 @@ const nextConfig = {
    */
   async redirects() {
     return [
+      // The standalone jobs calculator is retired; the refund calculator is
+      // the eligibility flow in calculator mode (brief 2026-11-13). Exact
+      // path only: /calculator/qualification keeps its own route.
+      {
+        source: '/calculator',
+        destination: '/refund-calculator#calculator',
+        permanent: false,
+      },
       // Every "Claim Refund" CTA → the intake-flow entry.
       {
         source: '/get-your-refund',

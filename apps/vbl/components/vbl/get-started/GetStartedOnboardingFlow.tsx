@@ -26,6 +26,7 @@ import {
 import {
   clearAllFlowPersistence,
   clearCompletedDirectFlowPersistence,
+  draftMatchesFlowIdentity,
   loadFlowIdentity,
   saveFlowIdentity,
 } from '@/lib/flow-persistence';
@@ -42,7 +43,10 @@ import { normalizeEuroAmount } from '@/lib/bav-thresholds';
 import { BankDetails } from '@/components/vbl/onboarding/steps/BankDetails';
 import { Signature } from '@/components/vbl/onboarding/steps/Signature';
 import { ReviewSubmit } from '@/components/vbl/onboarding/steps/ReviewSubmit';
-import { ConfirmStep } from '@/components/vbl/onboarding/steps/ConfirmStep';
+import {
+  ConfirmStep,
+  type ConfirmQuestionSet,
+} from '@/components/vbl/onboarding/steps/ConfirmStep';
 import { SuccessScreen } from '@/components/vbl/onboarding/steps/SuccessScreen';
 import { DRVUpsellModal } from '@/components/vbl/onboarding/DRVUpsellModal';
 import {
@@ -75,10 +79,14 @@ export function GetStartedOnboardingFlow() {
   const [calculatorOrigin] = useState(
     () => loadFlowIdentity()?.origin === 'calculator'
   );
+  // Every public/stage claim uses the Figma layout (the calculator variant:
+  // full-name field, payment consents, Review → Confirm → Signature). It
+  // used to depend on `calculatorOrigin`, a localStorage flag left by
+  // earlier runs, so the same tester saw the layout flip between runs
+  // (QA board 2026-11-09). The origin now only decides cleanup and where
+  // "Return to start" goes.
   const variant: OnboardingVariant =
-    calculatorOrigin && data.pensionType !== 'private'
-      ? 'calculator'
-      : 'default';
+    data.pensionType !== 'private' ? 'calculator' : 'default';
 
   // Receiving components gain typed variant props in Tasks 3–7. Evaluate the
   // local guard now so private/bAV claims remain on the default variant.
@@ -310,7 +318,18 @@ export function GetStartedOnboardingFlow() {
 
       try {
         const result = await getClaim(storedClaimId);
-        if (result.success && result.claim.status === 'draft') {
+        if (
+          result.success &&
+          result.claim.status === 'draft' &&
+          draftMatchesFlowIdentity(
+            {
+              pensionType: result.claim.pensionType,
+              pensionProvider:
+                result.claim.pensionProvider || result.claim.bavProviderName,
+            },
+            loadFlowIdentity()
+          )
+        ) {
           loadFromClaim(result.claim);
         } else {
           localStorage.removeItem('vbl_draft_claimId');
@@ -321,6 +340,10 @@ export function GetStartedOnboardingFlow() {
     };
     resumeDraft();
   }, [user, data.claimId, loadFromClaim]);
+
+  // Shown when Checkout completed with a delayed payment method (SEPA
+  // Direct Debit, ...): Stripe confirms the money days later.
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
 
   // Handle payment return from Stripe
   useEffect(() => {
@@ -339,6 +362,10 @@ export function GetStartedOnboardingFlow() {
           localStorage.setItem('vbl_draft_claimId', result.claimId);
           setCurrentStep(3);
           setCurrentSubStep('identity');
+        } else if (result.paymentStatus === 'processing') {
+          setPaymentNotice(
+            'Thank you. Your payment is being processed by your bank, which can take a few working days. We will continue your application as soon as it is confirmed.'
+          );
         }
       } catch (err) {
         console.error('Payment verification failed:', err);
@@ -358,6 +385,15 @@ export function GetStartedOnboardingFlow() {
   // the Confirm-step stop call (both happen outside a substep component that
   // owns its own error UI).
   const [flowError, setFlowError] = useState<string | null>(null);
+  // The confirm screen repeats the questions answered in the check: two for
+  // VddB/VddKO and for the VBL/ZVK upload path, four on the manual path
+  // (QA board 2026-11-12, Figma 2346-13678).
+  const confirmQuestionSet: ConfirmQuestionSet =
+    isStageProvider(data.membership.pensionProvider) ||
+    (eligibilityData.employmentType === 'public_sector' &&
+      eligibilityData.publicEntryPath === 'upload')
+      ? 'two_question'
+      : 'public_manual';
   const hasPersistedCalculatorStopAnswer =
     variant === 'calculator' && !areConfirmStopAnswersClear(data.confirm);
 
@@ -377,7 +413,7 @@ export function GetStartedOnboardingFlow() {
 
   // Item 13/18a: lets the active sub-step intercept the global Back button
   // for an internal phase transition (e.g. Identity's confirm phase
-  // returning to its own upload phase, or BankDetails' own/trusted/SummitFX
+  // returning to its own upload phase, or BankDetails' own/trusted
   // branches returning to the account-type selection phase) instead of
   // leaving the sub-step entirely. A sub-step registers a handler while it
   // wants to own Back, and clears it when it no longer does (see
@@ -389,7 +425,7 @@ export function GetStartedOnboardingFlow() {
   }, []);
 
   // Item 18b: BankDetails registers a reset handler while it's showing one of
-  // its internal branches (own/trusted/SummitFX), so re-clicking the already-
+  // its internal branches (own/trusted), so re-clicking the already-
   // active "Bank Details" tab can return it to the account-type selection
   // phase. Mirrors the backOverrideRef pattern above.
   const bankDetailsResetRef = useRef<(() => void) | null>(null);
@@ -407,7 +443,11 @@ export function GetStartedOnboardingFlow() {
     }
   };
 
-  const drvEligibilityDate = '15 Mar 2027';
+  // The DRV refund date was a hard-coded placeholder ('15 Mar 2027') shown
+  // to every client, and its reminder button stored nothing. Hidden until
+  // the date is derived from the client's data (24 months after leaving the
+  // German insurance; rule to be confirmed) and wired to /api/vbl/reminders.
+  const drvEligibilityDate: string | undefined = undefined;
   const isDRVEligibleNow = false;
 
   const activeStep = (() => {
@@ -641,28 +681,16 @@ export function GetStartedOnboardingFlow() {
         }
         case 'bank-details': {
           const bank = data.bankDetails;
-          const wantsEurAccount =
-            bank.accountOption === 'open_free_account' && bank.phoneConsent;
           await updateClaim(claimId, {
             iban: bank.iban || undefined,
             accountHolderName: bank.accountHolder || undefined,
-            // bAV/private: required by the Abfindung letters.
-            ...(data.pensionType === 'private'
+            // bAV/private: required by the Abfindung letters; VddB/VddKO:
+            // by the direct provider form.
+            ...(data.pensionType === 'private' ||
+            isStageProvider(data.membership.pensionProvider)
               ? {
                   swiftBic: normalizeBic(bank.swiftBic) || undefined,
                   bankName: bank.bankName.trim() || undefined,
-                }
-              : {}),
-            // "Open a EUR account" (SummitFX): there is no IBAN yet, so the
-            // phone number and consent are what ops needs to hand the
-            // request over (claims.eur_account_request).
-            ...(wantsEurAccount
-              ? {
-                  eurAccountRequest: {
-                    phone: bank.phoneNumber.trim(),
-                    consent: true,
-                    requestedAt: new Date().toISOString(),
-                  },
                 }
               : {}),
           });
@@ -867,7 +895,7 @@ export function GetStartedOnboardingFlow() {
     clearAllFlowPersistence();
     resetOnboarding();
     resetEligibility();
-    router.push('/calculator');
+    router.push(calculatorOrigin ? '/calculator' : '/get-started');
   };
 
   const handleRemindDRV = () => {
@@ -999,10 +1027,10 @@ export function GetStartedOnboardingFlow() {
           <ConfirmStep
             variant={variant}
             onContinue={handleConfirmContinue}
-            onBackToReview={() => setCurrentSubStep('review')}
             onStop={handleConfirmStop}
             onReturnToStart={handleReturnToStart}
             onStopStateChange={setCalculatorStopped}
+            questionSet={confirmQuestionSet}
             isContinueEnabled={
               variant === 'calculator'
                 ? areConfirmStopAnswersClear(data.confirm)
@@ -1029,6 +1057,11 @@ export function GetStartedOnboardingFlow() {
       variant={variant}
       showSubSteps={variant !== 'calculator' || !calculatorStopped}
     >
+      {paymentNotice && (
+        <div className="mx-auto mb-6 max-w-lg rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+          {paymentNotice}
+        </div>
+      )}
       {flowError && (
         <div className="mx-auto mb-6 max-w-lg whitespace-pre-line rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
           {flowError}

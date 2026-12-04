@@ -44,6 +44,11 @@ import {
   type PayoutReviewReason,
   type PayoutRouteChoiceLog,
 } from '../../drizzle/schema/payout';
+import {
+  fundsReceipts,
+  invoices,
+  statementLines,
+} from '../../drizzle/schema/payout-queue';
 import { computeFeeSplit, deregistrationSurchargeFor } from '../drv-pack/fee';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
@@ -55,6 +60,7 @@ import {
 } from '../gpr-payout/zahlungserklaerung';
 import { PayoutEmailService } from '../payout-emails';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
@@ -379,6 +385,62 @@ function deregistrationSurchargeView(
 // Service
 // ---------------------------------------------------------------------------
 
+const DUPLICATE_WINDOW_DAYS = 14;
+
+/** An earlier release that records the same money, or null. */
+export function findDuplicateRelease(
+  releases: Pick<
+    ReleaseRow,
+    'id' | 'status' | 'amountReceivedEur' | 'valueDate' | 'statementReference'
+  >[],
+  input: {
+    amountEur: number;
+    valueDate: string;
+    statementReference?: string | null;
+    confirmAdditionalPayment?: boolean;
+  }
+): {
+  id: string;
+  status: string;
+  amountReceivedEur: string;
+  valueDate: string;
+  sameReference: boolean;
+} | null {
+  const ref = input.statementReference?.trim() || null;
+  const day = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
+  for (const r of releases) {
+    if (r.status === 'cancelled') continue;
+    const sameReference = !!ref && r.statementReference?.trim() === ref;
+    const sameMoney =
+      Math.abs(Number(r.amountReceivedEur) - input.amountEur) < 0.005 &&
+      !!r.valueDate &&
+      Math.abs(day(String(r.valueDate)) - day(input.valueDate)) <=
+        DUPLICATE_WINDOW_DAYS;
+    if (sameReference || (sameMoney && !input.confirmAdditionalPayment)) {
+      return {
+        id: r.id,
+        status: r.status,
+        amountReceivedEur: String(r.amountReceivedEur),
+        valueDate: String(r.valueDate),
+        sameReference,
+      };
+    }
+  }
+  return null;
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.entries(v as Record<string, unknown>).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0
+          )
+        )
+      : v
+  );
+}
+
 export class PayoutFlowService {
   // ---------------- lookups ----------------
 
@@ -392,14 +454,35 @@ export class PayoutFlowService {
     return row;
   }
 
-  /** The client's current (non-draft) claim, as the account area resolves it. */
+  /**
+   * The client's payout claim. The escrow payout exists for DRV refunds
+   * only, so a DRV refund wins over a more recently touched VBL or bAV
+   * claim of the same account; among several, the one that has a payout
+   * decision, then the most recently updated.
+   */
   static async claimForUser(userId: string): Promise<ClaimRow> {
     const rows = await db
       .select()
       .from(claimsTable)
       .where(eq(claimsTable.userId, userId))
       .orderBy(desc(claimsTable.updatedAt));
-    const row = rows.find((r) => r.status !== 'draft');
+    const submitted = rows.filter((r) => r.status !== 'draft');
+    const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
+    let row: ClaimRow | undefined = drv[0];
+    if (drv.length > 1) {
+      const withDecision = await db
+        .select({ claimId: payoutDecisions.claimId })
+        .from(payoutDecisions)
+        .where(
+          inArray(
+            payoutDecisions.claimId,
+            drv.map((r) => r.id)
+          )
+        );
+      const ids = new Set(withDecision.map((d) => d.claimId));
+      row = drv.find((r) => ids.has(r.id)) ?? drv[0];
+    }
+    row = row ?? submitted[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
     return row;
   }
@@ -593,6 +676,12 @@ export class PayoutFlowService {
       amountEur: number;
       valueDate: IsoDate;
       statementReference?: string | null;
+      /**
+       * Ops confirm a genuine further payment for a case whose earlier
+       * release is already signed (same amount within 14 days would
+       * otherwise be refused as the same money recorded twice).
+       */
+      confirmAdditionalPayment?: boolean;
     },
     actor: Actor | null = null
   ): Promise<ReleaseRow> {
@@ -607,13 +696,26 @@ export class PayoutFlowService {
     // One open release per case: funds recorded by ops and again by the
     // statement import (or twice by ops) must not produce two releases,
     // two invoices and two ZEs. Cancel the open one first to re-record.
-    const open = (await this.releases(claimId)).find(
-      (r) => r.status === 'open'
-    );
+    const existing = await this.releases(claimId);
+    const open = existing.find((r) => r.status === 'open');
     if (open) {
       throw new PayoutFlowError(
         `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
         409
+      );
+    }
+    // Once the client has signed, the release is no longer "open", so the
+    // check above let the same money through again (ops' manual record,
+    // then the statement line, or the line assigned by hand): a second
+    // release, invoice, ZE and payout line. The same statement reference is
+    // always the same money; the same amount within 14 days is treated as
+    // the same money unless ops confirm a further payment.
+    const duplicate = findDuplicateRelease(existing, input);
+    if (duplicate) {
+      throw new PayoutFlowError(
+        `These funds are already recorded for this case (release ${duplicate.id}, €${Number(duplicate.amountReceivedEur).toFixed(2)} on ${duplicate.valueDate}, ${duplicate.status})${duplicate.sameReference ? '' : '; if this is a further payment, confirm it as an additional payment'}`,
+        409,
+        'funds_already_recorded'
       );
     }
     const cfg = payoutFeeConfig();
@@ -693,6 +795,7 @@ export class PayoutFlowService {
       .where(eq(claimsTable.id, claimId));
     if (mismatch) {
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Amount mismatch: ${claimantName(claim)}`,
         summary: `The decision amount for ${claimantName(claim)} differs from the funds received.`,
         detailLines: [
@@ -1120,6 +1223,14 @@ export class PayoutFlowService {
       releaseId,
       invoiceNumber,
     });
+    // The invoice number can be what the release invitation (E1) waited
+    // for; plan now instead of at the next daily run.
+    await PayoutEmailService.run(r.claimId).catch((error) =>
+      logger.error('Payout: e-mail run after invoice number failed', {
+        claimId: r.claimId,
+        ...toErrorMeta(error),
+      })
+    );
   }
 
   /** ATLAES Admin cleared "payout details need review". */
@@ -1145,6 +1256,127 @@ export class PayoutFlowService {
         .where(eq(claimsTable.id, r.claimId));
     }
     await this.audit(actor, 'payout_review_cleared', r.claimId, { releaseId });
+    // A release signed while the review was pending was not queued; queue
+    // it now (no-op while another release of the case still needs review)
+    // and let E3 go out.
+    if (r.status === 'signed') {
+      try {
+        const { PayoutQueueService } = await import('../payout-queue');
+        await PayoutQueueService.onReleased(r.id);
+      } catch (error) {
+        logger.error('Payout: queueing after review failed', {
+          claimId: r.claimId,
+          ...toErrorMeta(error),
+        });
+      }
+      await PayoutEmailService.run(r.claimId);
+    }
+  }
+
+  /**
+   * Cancels a release the client has not signed yet, e.g. funds recorded
+   * with a typo or against the wrong case. Its invoice gets a cancellation
+   * (InvoicingService.cancel, no reissue); a statement line it came from
+   * goes back to the reconciliation queue so it can be assigned again; the
+   * funds can then be recorded afresh. A signed release has a ZE and
+   * possibly payout lines and is refused here.
+   */
+  static async cancelRelease(
+    releaseId: string,
+    input: { reason: string },
+    actor: Actor
+  ): Promise<void> {
+    const reason = input.reason.trim();
+    if (!reason)
+      throw new PayoutFlowError('Give a reason for the cancellation');
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!r) throw new PayoutFlowError('Release not found', 404);
+    if (r.status !== 'open')
+      throw new PayoutFlowError(
+        r.status === 'signed'
+          ? 'The client has already signed this release; it cannot be cancelled here'
+          : 'The release is already cancelled',
+        409
+      );
+
+    const [updated] = await db
+      .update(payoutReleases)
+      .set({ status: 'cancelled', updatedAt: new Date() })
+      .where(
+        and(eq(payoutReleases.id, releaseId), eq(payoutReleases.status, 'open'))
+      )
+      .returning({ id: payoutReleases.id });
+    if (!updated)
+      throw new PayoutFlowError('The release changed meanwhile; reload', 409);
+
+    const receipts = await db
+      .select({
+        id: fundsReceipts.id,
+        statementLineId: fundsReceipts.statementLineId,
+      })
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.payoutReleaseId, releaseId));
+    const cancelledInvoices: string[] = [];
+    const invoiceErrors: string[] = [];
+    for (const receipt of receipts) {
+      const linked = await db
+        .select({ id: invoices.id, status: invoices.status })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.fundsReceiptId, receipt.id),
+            eq(invoices.kind, 'invoice')
+          )
+        );
+      for (const inv of linked.filter((i) => i.status !== 'cancelled')) {
+        try {
+          const { InvoicingService } = await import('../invoicing');
+          await InvoicingService.cancel(inv.id, {
+            reissue: false,
+            actorId: actor.id,
+            reason: `Release cancelled: ${reason}`,
+          });
+          cancelledInvoices.push(inv.id);
+        } catch (error) {
+          // Already cancelled, or paid: ops handle it in the invoices list.
+          invoiceErrors.push(
+            error instanceof Error ? error.message : String(error)
+          );
+        }
+      }
+      if (receipt.statementLineId) {
+        await db
+          .update(fundsReceipts)
+          .set({ statementLineId: null })
+          .where(eq(fundsReceipts.id, receipt.id));
+        await db
+          .update(statementLines)
+          .set({
+            status: 'unmatched',
+            claimId: null,
+            resolvedBy: null,
+            resolvedAt: null,
+          })
+          .where(eq(statementLines.id, receipt.statementLineId));
+      }
+    }
+
+    await this.audit(actor, 'payout_release_cancelled', r.claimId, {
+      releaseId,
+      reason,
+      amountReceivedEur: r.amountReceivedEur,
+      valueDate: r.valueDate,
+      cancelledInvoices,
+      invoiceErrors,
+      statementLinesReopened: receipts
+        .map((x) => x.statementLineId)
+        .filter(Boolean),
+    });
+    await PayoutEmailService.run(r.claimId);
   }
 
   static async listOpenCustomerInputs() {
@@ -1344,6 +1576,7 @@ export class PayoutFlowService {
       })
       .where(eq(payoutDecisions.id, decisionId));
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Missing periods reported: ${claimantName(claim)}`,
       summary: `${claimantName(claim)} reported missing periods or amounts on the refund decision.`,
       detailLines: [
@@ -1423,8 +1656,17 @@ export class PayoutFlowService {
       }
     );
     const prevReasons = (release.reviewReasons ?? []) as PayoutReviewReason[];
+    // jsonb does not keep key order: compare with sorted keys.
     const changedFromLastSave =
-      JSON.stringify(release.account ?? null) !== JSON.stringify(account);
+      canonicalJson(release.account ?? null) !== canonicalJson(account);
+    // ATLAES's review clearance covers the account it was given for: saving
+    // the same account again keeps it, a different account needs a new
+    // review (otherwise the stale clearance hides "Mark details reviewed"
+    // while the claim flag holds the payout queue, or lets an unreviewed
+    // account through).
+    const keepClearance =
+      !changedFromLastSave && release.reviewClearedAt !== null;
+    const needsReview = reasons.length > 0 && !keepClearance;
     const [updated] = await db
       .update(payoutReleases)
       .set({
@@ -1433,16 +1675,27 @@ export class PayoutFlowService {
         // EUR → SEPA without a choice; otherwise the route step decides.
         route: currency === 'EUR' ? 'A' : null,
         routeChoice: null,
-        reviewRequired: reasons.length > 0,
+        reviewRequired: needsReview,
         reviewReasons: reasons,
+        reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
+        reviewClearedBy: keepClearance ? release.reviewClearedBy : null,
         updatedAt: new Date(),
       })
       .where(eq(payoutReleases.id, releaseId))
       .returning();
+    // The claim flag covers every live release of the case (as in
+    // clearReview), not just this one.
+    const othersPending = (await this.releases(claim.id)).some(
+      (x) =>
+        x.id !== releaseId &&
+        x.status !== 'cancelled' &&
+        x.reviewRequired &&
+        !x.reviewClearedAt
+    );
     await db
       .update(claimsTable)
       .set({
-        payoutDetailsReviewRequired: reasons.length > 0,
+        payoutDetailsReviewRequired: needsReview || othersPending,
         updatedAt: new Date(),
       })
       .where(eq(claimsTable.id, claim.id));
@@ -1489,6 +1742,7 @@ export class PayoutFlowService {
       });
     }
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Payout details need review: ${claimantName(claim)}`,
       summary: `Payout details for ${claimantName(claim)} need review before the payout queue.`,
       detailLines: reasons.map((r) => r.detail),

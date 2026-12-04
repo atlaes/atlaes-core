@@ -153,7 +153,7 @@ test.describe('Eligibility Edge Cases', () => {
       await selectPensionProvider(page, 'ZVK');
       await expect(
         page.getByRole('heading', {
-          name: 'This refund cannot currently be claimed with CompanyPension',
+          name: 'This refund cannot currently be started with CompanyPension',
         })
       ).toBeVisible({ timeout: 5_000 });
       await expect(
@@ -268,7 +268,7 @@ test.describe('Eligibility Edge Cases', () => {
       await selectPrivateStatePensionRefund(page, 'No');
       await expect(
         page.getByRole('heading', {
-          name: 'Which company pension did you contribute to?',
+          name: 'Who is your bAV provider?',
         })
       ).toBeVisible({ timeout: 5_000 });
 
@@ -295,7 +295,7 @@ test.describe('Eligibility Edge Cases', () => {
       await page.getByRole('button', { name: 'Back' }).click();
       await expect(
         page.getByRole('heading', {
-          name: 'Which company pension did you contribute to?',
+          name: 'Who is your bAV provider?',
         })
       ).toBeVisible({ timeout: 5_000 });
     });

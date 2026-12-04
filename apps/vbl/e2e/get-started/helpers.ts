@@ -221,6 +221,31 @@ export async function completePublicUploadFinalQuestions(
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
 }
 
+// Figma 2346-27200: every VddB/VddKO claimant who passed the contribution
+// checks answers the disability / mandatory-insurance questions before the
+// result (QA board 2026-11-12).
+export async function completeStageFinalQuestions(
+  page: Page,
+  answers: ('Yes' | 'No')[] = ['No', 'No'],
+  provider: 'VddB' | 'VddKO' | RegExp = /VddB|VddKO/
+) {
+  const name =
+    typeof provider === 'string'
+      ? `A few more details about your ${provider} insurance`
+      : new RegExp(
+          `A few more details about your (${provider.source}) insurance`
+        );
+  await expect(page.getByRole('heading', { name })).toBeVisible({
+    timeout: 5_000,
+  });
+  const fieldsets = page.locator('fieldset');
+  await expect(fieldsets).toHaveCount(answers.length);
+  for (let i = 0; i < answers.length; i++) {
+    await fieldsets.nth(i).getByLabel(answers[i], { exact: true }).check();
+  }
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+}
+
 export async function selectStagePensionDetails(
   page: Page,
   provider: 'VddB' | 'VddKO'
@@ -279,7 +304,7 @@ export async function selectPrivatePensionProvider(
   // Figma 1451-2591 / 1156-3132 (tester feedback 2026-08-04)
   await expect(
     page.getByRole('heading', {
-      name: 'Which company pension did you contribute to?',
+      name: 'Who is your bAV provider?',
     })
   ).toBeVisible({ timeout: 5_000 });
   await page.getByLabel('Pension provider').selectOption(provider);
@@ -358,7 +383,7 @@ export async function expectEligibleResult(page: Page) {
 export async function expectNotEligibleResult(page: Page) {
   await expect(
     page.getByRole('heading', {
-      name: /not eligible|cannot currently be (claimed|started)/i,
+      name: /not eligible|cannot currently be started/i,
     })
   ).toBeVisible({ timeout: 5_000 });
   // "Return to homepage" (ZVK rejection, Figma 455-15644) renders as a link;
@@ -414,6 +439,7 @@ export async function navigateStageToEligible(page: Page) {
   await selectStageContributionDuration(page, '12 to 35 months');
   // Use a date far enough in the past to avoid the 24-month wait
   await selectEmploymentEndDate(page, 'January', '2020');
+  await completeStageFinalQuestions(page, ['No', 'No'], 'VddB');
   await expectEligibleResult(page);
 }
 
@@ -575,6 +601,13 @@ export async function completeBankDetails(page: Page) {
     page.getByRole('heading', { name: 'Enter your bank details' })
   ).toBeVisible({ timeout: 5_000 });
   await page.getByPlaceholder(/IBAN/i).fill('DE89370400440532013000');
+  // VddB/VddKO and the private bAV route also need the BIC and the bank's
+  // name (BankDetails.tsx needsBankNameAndBic); the IBAN above is Commerzbank.
+  const bic = page.locator('#bank-bic');
+  if (await bic.isVisible()) {
+    await bic.fill('COBADEFFXXX');
+    await page.getByPlaceholder('e.g. Commerzbank').fill('Commerzbank');
+  }
   await page.getByRole('button', { name: /Continue/i }).click();
 }
 
@@ -595,7 +628,12 @@ export async function completeSignature(page: Page) {
     await page.mouse.up();
   }
 
-  await page.getByLabel('I confirm that this is my legal signature.').check();
+  // Public/stage (Figma layout, 2346-11141) and bAV word the box differently.
+  await page
+    .getByLabel(
+      /^I confirm that this is my (legal signature\.|signature and authorize CompanyPension to use it for these purposes\.)$/
+    )
+    .check();
   await page.getByRole('button', { name: /Continue/i }).click();
 }
 
@@ -611,8 +649,7 @@ export async function completeReview(
   const isCalculator = variant === 'calculator';
   await expect(
     page.getByRole('heading', {
-      name: isCalculator ? 'Review' : 'Review your refund request',
-      exact: isCalculator,
+      name: 'Review your refund request',
     })
   ).toBeVisible({ timeout: 10_000 });
   await page

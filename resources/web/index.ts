@@ -1,5 +1,16 @@
-// import { postgres } from '../database';
+import {
+  ADMIN_HOST,
+  API_URL,
+  GPR_URL,
+  WEBSITE_HOST,
+  gprDomain,
+} from '../domains';
 
+const production = $app.stage === 'production';
+
+// Production: the ATLAES site (atlaes.de, already live), the Germany
+// Pension Refund site and the admin / law-firm portal that runs its
+// cases. The CompanyPension (VBL) app deploys on staging only.
 
 export const atlaesWebsite = new sst.aws.StaticSite('AtlaesWebsite', {
   path: 'apps/web',
@@ -12,56 +23,47 @@ export const atlaesWebsite = new sst.aws.StaticSite('AtlaesWebsite', {
     title: 'Atlaes Website',
     url: 'http://localhost:5173',
   },
-  domain:
-  $app.stage === 'production' ? 'atlaes.de' : 'staging.atlaes.de',
+  domain: WEBSITE_HOST,
 });
 
-  export const vblApp = new sst.aws.Nextjs('VBLApp', {
-  path: 'apps/vbl',
-  environment: {
-    NEXT_PUBLIC_API_URL: $app.stage === 'production' ? 'https://api.atlaes.de' : 'https://staging.api.atlaes.de',
-    NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? '',
-    STRIPE_SECRET_KEY: $app.stage === 'production' ? 'to be in secrete' : 'sk_test_51SRpwnD86goZexmM9XSBC97ERit2aUg4XOg0TGNvag9Zhzugx7NyChKTU0AubwFyrvIHtveGkd6AnjyytKpVlQWB00s9zr78UR',
-    STRIPE_PUBLISHABLE_KEY: $app.stage === 'production' ? 'to be in secrete' : 'pk_test_51SRpwnD86goZexmM9tsfY1Zxlbi5W608FPL1syOFOiV2yjFco2tDyg9NwGA264oCvHuga92qWLy7CKeCvB9tjcDe00zZYwuPZQ',
-  },
-  domain:
-  $app.stage === 'production'
-      ? 'vbl.atlaes.de'
-      : 'staging.vbl.atlaes.de',
-});
+export const vblApp = production
+  ? undefined
+  : new sst.aws.Nextjs('VBLApp', {
+      path: 'apps/vbl',
+      environment: {
+        NEXT_PUBLIC_API_URL: API_URL,
+        NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:
+          process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? '',
+      },
+      domain: 'staging.vbl.atlaes.de',
+    });
 
-// Germany Pension Refund site + funnel + client account (apps/gpr). Re-enabled
-// 29 Sep 2026 now that the marketing pages, account area and lead capture
-// exist; production later moves to www.germanypensionrefund.com.
+// Germany Pension Refund site + funnel + client account (apps/gpr).
+// Production starts on new.germanypensionrefund.com for testing and moves
+// to the main domain later (GPR_DOMAIN, resources/domains.ts).
 export const gprApp = new sst.aws.Nextjs('GPRApp', {
   path: 'apps/gpr',
   environment: {
-    NEXT_PUBLIC_API_URL:
-      $app.stage === 'production'
-        ? 'https://api.atlaes.de'
-        : 'https://staging.api.atlaes.de',
-    NEXT_PUBLIC_SITE_URL:
-      $app.stage === 'production'
-        ? 'https://www.germanypensionrefund.com'
-        : 'https://staging.gpr.atlaes.de',
+    NEXT_PUBLIC_API_URL: API_URL,
+    NEXT_PUBLIC_SITE_URL: GPR_URL,
+    // Places address suggestions in the claim (current address, last
+    // address in Germany). Same browser key as the VBL app.
+    NEXT_PUBLIC_GOOGLE_MAPS_API_KEY:
+      process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ?? '',
+    // Keeps search engines out (robots.txt + X-Robots-Tag, see
+    // apps/gpr/next.config.js and app/robots.ts). Staging is never
+    // indexed; production only once GPR_ALLOW_INDEXING is "true", i.e.
+    // when the site moves from new. to the main domain.
+    NEXT_PUBLIC_NOINDEX:
+      production && process.env.GPR_ALLOW_INDEXING === 'true' ? '' : '1',
   },
-  domain:
-    $app.stage === 'production' ? 'gpr.atlaes.de' : 'staging.gpr.atlaes.de',
+  domain: gprDomain(),
 });
 
 export const adminApp = new sst.aws.Nextjs('AdminApp', {
   path: 'apps/admin',
   environment: {
-    NEXT_PUBLIC_API_URL:
-      $app.stage === 'production'
-        ? 'https://api.atlaes.de'
-        : 'https://staging.api.atlaes.de',
-    STRIPE_SECRET_KEY: $app.stage === 'production' ? 'to be in secrete' : 'sk_test_51SRpwnD86goZexmM9XSBC97ERit2aUg4XOg0TGNvag9Zhzugx7NyChKTU0AubwFyrvIHtveGkd6AnjyytKpVlQWB00s9zr78UR',
-    STRIPE_PUBLISHABLE_KEY: $app.stage === 'production' ? 'to be in secrete' : 'pk_test_51SRpwnD86goZexmM9tsfY1Zxlbi5W608FPL1syOFOiV2yjFco2tDyg9NwGA264oCvHuga92qWLy7CKeCvB9tjcDe00zZYwuPZQ',
-
+    NEXT_PUBLIC_API_URL: API_URL,
   },
-  domain:
-    $app.stage === 'production'
-      ? 'admin.atlaes.de'
-      : 'staging.admin.atlaes.de',
+  domain: ADMIN_HOST,
 });

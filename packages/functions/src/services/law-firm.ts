@@ -44,6 +44,7 @@ import {
   sendLawFirmNewCaseEmail,
   sendOpsLawFirmActivityEmail,
 } from './email';
+import { mailBrandForClaim } from './mail-brand';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
 import {
@@ -369,6 +370,12 @@ function portalCaseUrl(claimId: string): string {
 // Service
 // ---------------------------------------------------------------------------
 
+/** How the "new case" mail names the case. */
+const NEW_CASE_KIND: Record<ClaimCaseType, string> = {
+  bav_cashout: 'bAV cash-out',
+  drv_refund: 'DRV refund',
+  vbl_refund: 'VBL refund',
+};
 export class LawFirmService {
   // ---------------- firms & membership ----------------
 
@@ -713,6 +720,8 @@ export class LawFirmService {
       claimId: claim.id,
       caseUrl: portalCaseUrl(claim.id),
       lawFirmRef: claim.lawFirmRef,
+      caseKind: NEW_CASE_KIND[resolveCaseType(claim)],
+      brand: mailBrandForClaim(claim),
     }).catch(() => false);
   }
 
@@ -934,7 +943,12 @@ export class LawFirmService {
       rereleasedUntil: claim.lawFirmRereleasedUntil,
       lawFirmRef: claim.lawFirmRef,
     });
-    const drv = isBavCashout(claim) ? null : drvPackClientFromClaim(claim);
+    // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
+    // package (L203 / Abfindung letters).
+    const drv =
+      resolveCaseType(claim) === 'drv_refund'
+        ? drvPackClientFromClaim(claim)
+        : null;
 
     const [correspondence, events, userInfo] = await Promise.all([
       this.listCorrespondence(claimId),
@@ -1155,6 +1169,31 @@ export class LawFirmService {
       if (!fresh?.pdfS3Key) return null;
       bytes = new Uint8Array(await downloadFile(fresh.pdfS3Key));
       manifest = { kind: 'bav_letter_package', sourceKey: fresh.pdfS3Key };
+    } else if (resolveCaseType(claim) !== 'drv_refund') {
+      // VBL refund: the firm gets the L203 package stored at submission
+      // (ClaimsApplicationService.dispatchSubmittedClaim), regenerated if
+      // it is missing. Not the DRV pack: it needs DRV data a VBL claim
+      // never collects.
+      let sourceKey = claim.pdfS3Key;
+      if (!sourceKey) {
+        const { ClaimPdfService } = await import('./claim-pdf');
+        try {
+          sourceKey = (
+            await ClaimPdfService.generateAndStoreForClaim(
+              claim.id,
+              claim.userId
+            )
+          ).pdfS3Key;
+        } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'package generation failed';
+          throw new Error(`Invalid download: ${message}`);
+        }
+      }
+      bytes = new Uint8Array(await downloadFile(sourceKey));
+      manifest = { kind: 'vbl_claim_package', sourceKey };
     } else {
       const mapping = drvPackClientFromClaim(claim);
       if (!mapping.client) {
@@ -1440,6 +1479,7 @@ export class LawFirmService {
       }
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Law firm: no submission date for ${name} after 7 days`,
         summary: `The firm downloaded the pack for ${name} on ${claim.lawFirmDownloadedAt!.toISOString().slice(0, 10)} and has not saved a submission date.`,
         detailLines: [
@@ -1550,6 +1590,14 @@ export class LawFirmService {
     if (input.event === 'submitted' && !input.date) {
       throw new Error('Invalid event: submission date is required');
     }
+    // The pack is built and frozen at the firm's first download; a
+    // submission recorded before that has no pack on file matching what
+    // went to the provider.
+    if (input.event === 'submitted' && !claim.submissionPackS3Key) {
+      throw new Error(
+        'Invalid event: download the submission package before recording the submission'
+      );
+    }
 
     const next = nextCaseState(current, input.event);
     const now = new Date();
@@ -1612,6 +1660,7 @@ export class LawFirmService {
     if (input.event !== 'downloaded') {
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
       await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
         subject: `Law firm: ${input.event.replace('_', ' ')} on ${name}`,
         summary: `The law firm recorded "${input.event.replace('_', ' ')}" on ${name}`,
         detailLines: [
@@ -1754,6 +1803,7 @@ export class LawFirmService {
 
     const name = claimantName(claim) ?? claim.id.slice(0, 8);
     await sendOpsLawFirmActivityEmail({
+      brand: mailBrandForClaim(claim),
       subject: `Law firm uploaded correspondence on ${name}`,
       summary: `New provider correspondence on ${name}`,
       detailLines: [

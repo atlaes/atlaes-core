@@ -1,14 +1,16 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
-import { Resource } from 'sst';
+import { isLinked } from '../utils/sst-links';
 import { logger, toErrorMeta } from '../utils/logger';
 import { env } from '../utils/env';
 import { isE2eTestAddress } from '../utils/e2e';
+import { splitRecipients } from '../utils/email-recipients';
 import {
   GPR_BRAND,
   renderPayoutEmailHtml,
   renderPayoutEmailText,
   type PayoutEmailContent,
 } from './gpr-payout/email-templates/layout';
+import { MAIL_BRANDS, defaultMailBrand, type MailBrand } from './mail-brand';
 
 const REGION = env.SES_REGION;
 const FROM_EMAIL = env.SES_FROM_EMAIL;
@@ -22,12 +24,7 @@ const sesClient = new SESClient({ region: REGION });
  * instead of sent.
  */
 function detectSes(): boolean {
-  if (process.env.SST_RESOURCE_AtlaesEmail) return true;
-  try {
-    return 'AtlaesEmail' in Resource;
-  } catch {
-    return false;
-  }
+  return isLinked('AtlaesEmail');
 }
 const isSesAvailable = detectSes();
 
@@ -94,9 +91,7 @@ export async function sendMagicLinkEmail(
     ? renderPayoutEmailText(gpr)
     : generateMagicLinkEmailText(magicLinkUrl);
   const fromName = gpr ? GPR_BRAND : 'CompanyPension';
-  const subject = gpr
-    ? gpr.subject
-    : 'Your secure CompanyPension sign-in link';
+  const subject = gpr ? gpr.subject : 'Your secure CompanyPension sign-in link';
 
   if (!isSesAvailable) {
     logger.info(`[Email] Would send magic link email to: ${to}`);
@@ -176,6 +171,70 @@ export interface ContractWithdrawalEmailDetails {
   declarationText: string;
   receivedAt: Date;
   applicationAlreadySubmitted: boolean;
+  /** Brand of the claim (services/mail-brand.ts); default CompanyPension. */
+  brand?: MailBrand;
+}
+
+/**
+ * GPR version of the withdrawal confirmation, in the GPR e-mail layout.
+ * Same facts and wording as the CompanyPension mail, with the GPR name and
+ * support address.
+ */
+export function gprContractWithdrawalEmail(
+  emailUsed: string,
+  details: ContractWithdrawalEmailDetails
+): PayoutEmailContent {
+  const { name, supportEmail } = MAIL_BRANDS.gpr;
+  const blocks: PayoutEmailContent['blocks'] = [
+    {
+      kind: 'p',
+      text: 'We have received your contract withdrawal. The details are below.',
+    },
+    {
+      kind: 'bullets',
+      items: [
+        `Full name: ${details.fullName || '—'}`,
+        `Claim ID: ${details.claimId}`,
+        `Pension type / institution: ${details.pensionTypeOrInstitution || '—'}`,
+        `Email used: ${emailUsed}`,
+        `Received: ${formatWithdrawalTimestamp(details.receivedAt)}`,
+        `Application already submitted: ${
+          details.applicationAlreadySubmitted ? 'Yes' : 'No'
+        }`,
+      ],
+    },
+    {
+      kind: 'p',
+      text: `Your withdrawal declaration:\n${details.declarationText}`,
+    },
+    {
+      kind: 'p',
+      text: `Any applicable refund, fee or outstanding amount under your ${name} contract will be communicated to you separately.`,
+    },
+  ];
+  if (details.applicationAlreadySubmitted) {
+    blocks.push(
+      {
+        kind: 'p',
+        text: `Because your refund application had already been submitted, withdrawing your ${name} contract does not withdraw the submitted refund application; the pension institution may continue processing it.`,
+      },
+      {
+        kind: 'p',
+        text: `${name} will notify the pension institution that its authorization to receive correspondence has been revoked. Future correspondence should then be sent directly to you.`,
+      }
+    );
+  }
+  blocks.push({
+    kind: 'p',
+    text: `If you have any questions, contact us at ${supportEmail}.`,
+  });
+  return {
+    subject: `Confirmation of your ${name} contract withdrawal`,
+    preheader: 'We have received your contract withdrawal.',
+    blocks,
+    closing: '',
+    signature: `Your ${name} team`,
+  };
 }
 
 /**
@@ -189,8 +248,18 @@ export async function sendContractWithdrawalEmail(
   details: ContractWithdrawalEmailDetails
 ): Promise<boolean> {
   if (isSuppressedE2eRecipient(to, 'contract-withdrawal')) return true;
-  const html = generateContractWithdrawalEmailHtml(to, details);
-  const plainText = generateContractWithdrawalEmailText(to, details);
+  const gpr =
+    details.brand === 'gpr' ? gprContractWithdrawalEmail(to, details) : null;
+  const html = gpr
+    ? renderPayoutEmailHtml(gpr)
+    : generateContractWithdrawalEmailHtml(to, details);
+  const plainText = gpr
+    ? renderPayoutEmailText(gpr)
+    : generateContractWithdrawalEmailText(to, details);
+  const fromName = gpr ? MAIL_BRANDS.gpr.name : 'CompanyPension';
+  const subject = gpr
+    ? gpr.subject
+    : 'Confirmation of your CompanyPension contract withdrawal';
 
   if (!isSesAvailable) {
     logger.info(`[Email] Would send contract-withdrawal email to: ${to}`);
@@ -200,11 +269,11 @@ export async function sendContractWithdrawalEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `CompanyPension <${FROM_EMAIL}>`,
+        Source: `${fromName} <${FROM_EMAIL}>`,
         Destination: { ToAddresses: [to] },
         Message: {
           Subject: {
-            Data: 'Confirmation of your CompanyPension contract withdrawal',
+            Data: subject,
             Charset: 'UTF-8',
           },
           Body: {
@@ -545,6 +614,36 @@ interface BrandedEmail {
   paragraphs: string[];
   cta?: { label: string; url: string };
   footnote?: string;
+  /** Default: the stage's brand (services/mail-brand.ts). */
+  brand?: MailBrand;
+  /** Sign-off line in the GPR layout ("Your … team"); none if unset. */
+  signature?: string;
+}
+
+/** A BrandedEmail in the GPR e-mail layout (shared with the payout mails). */
+export function gprBrandedEmail(email: BrandedEmail): PayoutEmailContent {
+  const blocks: PayoutEmailContent['blocks'] = [];
+  if (email.heading !== email.subject) {
+    blocks.push({ kind: 'p', text: email.heading });
+  }
+  for (const text of email.paragraphs) blocks.push({ kind: 'p', text });
+  if (email.cta) {
+    blocks.push(
+      { kind: 'button', label: email.cta.label, url: email.cta.url },
+      {
+        kind: 'p',
+        text: `If the button does not work, copy and paste this link into your browser:\n${email.cta.url}`,
+      }
+    );
+  }
+  if (email.footnote) blocks.push({ kind: 'p', text: email.footnote });
+  return {
+    subject: email.subject,
+    preheader: email.heading,
+    blocks,
+    closing: '',
+    signature: email.signature ?? '',
+  };
 }
 
 function escapeHtml(value: string): string {
@@ -623,7 +722,11 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
 }
 
 function renderBrandedEmailText(email: BrandedEmail): string {
-  const lines = [email.heading, '', ...email.paragraphs.flatMap((p) => [p, ''])];
+  const lines = [
+    email.heading,
+    '',
+    ...email.paragraphs.flatMap((p) => [p, '']),
+  ];
   if (email.cta) lines.push(`${email.cta.label}: ${email.cta.url}`, '');
   if (email.footnote) lines.push(email.footnote, '');
   lines.push('CompanyPension is operated by ATLAES GmbH.', '© ATLAES GmbH');
@@ -643,16 +746,20 @@ async function sendBrandedEmail(
     });
     return true;
   }
+  const brand = email.brand ?? defaultMailBrand();
+  const gpr = brand === 'gpr' ? gprBrandedEmail(email) : null;
+  const html = gpr ? renderPayoutEmailHtml(gpr) : renderBrandedEmailHtml(email);
+  const text = gpr ? renderPayoutEmailText(gpr) : renderBrandedEmailText(email);
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `CompanyPension <${FROM_EMAIL}>`,
-        Destination: { ToAddresses: [to] },
+        Source: `${MAIL_BRANDS[brand].name} <${FROM_EMAIL}>`,
+        Destination: { ToAddresses: splitRecipients(to) },
         Message: {
           Subject: { Data: email.subject, Charset: 'UTF-8' },
           Body: {
-            Html: { Data: renderBrandedEmailHtml(email), Charset: 'UTF-8' },
-            Text: { Data: renderBrandedEmailText(email), Charset: 'UTF-8' },
+            Html: { Data: html, Charset: 'UTF-8' },
+            Text: { Data: text, Charset: 'UTF-8' },
           },
         },
       })
@@ -745,15 +852,19 @@ export async function sendVblReminderDueEmail(
 /** Ops invited a person at the partner law firm; carries their first sign-in link. */
 export async function sendLawFirmInviteEmail(
   to: string,
-  details: { firmName: string; magicLinkUrl: string }
+  details: { firmName: string; magicLinkUrl: string; brand?: MailBrand }
 ): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
   return sendBrandedEmail(
     to,
     {
-      subject: `Your CompanyPension partner portal access (${details.firmName})`,
-      heading: 'Welcome to the CompanyPension partner portal',
+      brand,
+      signature: `Your ${name} team`,
+      subject: `Your ${name} partner portal access (${details.firmName})`,
+      heading: `Welcome to the ${name} partner portal`,
       paragraphs: [
-        `You have been invited to the CompanyPension partner portal for ${details.firmName}. The portal lists the cases routed to your firm, lets you download the letter package and record what you sent, and takes uploads of the provider's replies.`,
+        `You have been invited to the ${name} partner portal for ${details.firmName}. The portal lists the cases routed to your firm, lets you download the letter package and record what you sent, and takes uploads of the provider's replies.`,
         'Sign in with the button below. Future sign-ins work the same way: enter your email address on the portal and we send you a fresh link.',
       ],
       cta: { label: 'Open the partner portal', url: details.magicLinkUrl },
@@ -773,18 +884,25 @@ export async function sendLawFirmNewCaseEmail(
     claimId: string;
     caseUrl: string;
     lawFirmRef: string | null;
+    /** e.g. "bAV cash-out" or "DRV refund" (default bAV cash-out). */
+    caseKind?: string;
+    brand?: MailBrand;
   }
 ): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
   const refLine = details.lawFirmRef
     ? `Your file number on record: ${details.lawFirmRef}.`
     : 'No file number is on record yet; please enter yours in the portal so the letter shows it.';
   return sendBrandedEmail(
     to,
     {
+      brand,
+      signature: `Your ${name} team`,
       subject: `New case for ${details.firmName}: ${details.claimantName}`,
       heading: 'A new case has been routed to your firm',
       paragraphs: [
-        `CompanyPension has assigned the bAV cash-out case of ${details.claimantName} (case ${details.claimId.slice(0, 8)}) to ${details.firmName}. The letter package is ready for download in the partner portal.`,
+        `${name} has assigned the ${details.caseKind ?? 'bAV cash-out'} case of ${details.claimantName} (case ${details.claimId.slice(0, 8)}) to ${details.firmName}. The letter package is ready for download in the partner portal.`,
         refLine,
       ],
       cta: { label: 'Open the case', url: details.caseUrl },
@@ -802,12 +920,17 @@ export async function sendOpsLawFirmActivityEmail(details: {
   summary: string;
   detailLines: string[];
   claimUrl: string;
+  /** Brand of the case (services/mail-brand.ts); default: the stage's. */
+  brand?: MailBrand;
 }): Promise<boolean> {
   const to = env.OPS_NOTIFICATION_EMAIL;
   if (!to) {
-    logger.info('[Email] OPS_NOTIFICATION_EMAIL unset; law-firm activity not mailed', {
-      subject: details.subject,
-    });
+    logger.info(
+      '[Email] OPS_NOTIFICATION_EMAIL unset; law-firm activity not mailed',
+      {
+        subject: details.subject,
+      }
+    );
     return false;
   }
   return sendBrandedEmail(
@@ -817,6 +940,7 @@ export async function sendOpsLawFirmActivityEmail(details: {
       heading: details.summary,
       paragraphs: details.detailLines,
       cta: { label: 'Open the claim in the admin', url: details.claimUrl },
+      brand: details.brand,
     },
     'ops law-firm activity'
   );
@@ -832,12 +956,17 @@ export async function sendOpsClaimAttentionEmail(details: {
   summary: string;
   detailLines: string[];
   claimUrl: string;
+  /** Brand of the case (services/mail-brand.ts); default: the stage's. */
+  brand?: MailBrand;
 }): Promise<boolean> {
   const to = env.OPS_NOTIFICATION_EMAIL;
   if (!to) {
-    logger.warn('[Email] OPS_NOTIFICATION_EMAIL unset; claim notice not mailed', {
-      subject: details.subject,
-    });
+    logger.warn(
+      '[Email] OPS_NOTIFICATION_EMAIL unset; claim notice not mailed',
+      {
+        subject: details.subject,
+      }
+    );
     return false;
   }
   return sendBrandedEmail(
@@ -847,6 +976,7 @@ export async function sendOpsClaimAttentionEmail(details: {
       heading: details.summary,
       paragraphs: details.detailLines,
       cta: { label: 'Open the claim in the admin', url: details.claimUrl },
+      brand: details.brand,
     },
     'ops claim attention'
   );

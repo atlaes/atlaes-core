@@ -91,8 +91,10 @@ export function accountUrl(): string {
   return `${base}/account`;
 }
 
+// The admin has no client-updates screen yet; links go to pages that
+// exist (the claim page, the home dashboard) instead of a 404.
 export function adminCaseUrl(claimId: string): string {
-  return `${env.ADMIN_URL.replace(/\/$/, '')}/claims/${claimId}/client-updates`;
+  return `${env.ADMIN_URL.replace(/\/$/, '')}/claims/${claimId}`;
 }
 
 function isoFromDate(d: Date | string | null | undefined): IsoDate | null {
@@ -431,6 +433,7 @@ export class ClientUpdatesService {
     await this.cancelOpenTasks(claimId, 'funds received');
     if (fundsBeforeDecision) {
       await sendOpsLawFirmActivityEmail({
+        brand: 'gpr',
         subject: `Funds before decision: ${claimantName(row)}`,
         summary: `Funds were recorded for ${claimantName(row)} before a decision is on file.`,
         detailLines: [
@@ -1461,12 +1464,13 @@ export class ClientUpdatesService {
 
     if (warnings.length && env.OPS_NOTIFICATION_EMAIL) {
       await sendOpsLawFirmActivityEmail({
+        brand: 'gpr',
         subject: `Client updates: ${warnings.length} warning${warnings.length === 1 ? '' : 's'} on ${today}`,
         summary: 'Cases needing attention in the client-update engine',
         detailLines: warnings.map(
           (w) => `${w.claimant}: ${w.kind.replace(/_/g, ' ')} — ${w.detail}`
         ),
-        claimUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/client-updates`,
+        claimUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/home`,
       }).catch(() => false);
     }
 
@@ -1916,6 +1920,7 @@ export class ClientUpdatesService {
       })
       .returning();
     await sendOpsLawFirmActivityEmail({
+      brand: 'gpr',
       subject: `Client uploaded a letter: ${claimantName(row)}`,
       summary: `${claimantName(row)} uploaded a letter received directly from the pension office.`,
       detailLines: [
@@ -1975,6 +1980,7 @@ export class ClientUpdatesService {
       },
     });
     await sendOpsLawFirmActivityEmail({
+      brand: 'gpr',
       subject: `Client uploaded requested documents: ${claimantName(row)}`,
       summary: `${claimantName(row)} uploaded ${file.name} for "${task.text}".`,
       detailLines: [

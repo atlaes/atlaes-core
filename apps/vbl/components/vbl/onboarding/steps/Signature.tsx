@@ -1,43 +1,28 @@
 'use client';
 
 import React, { useRef, useState, useCallback, useEffect } from 'react';
-import {
-  ArrowRight,
-  Pencil,
-  Upload,
-  Undo2,
-  Redo2,
-  Trash2,
-  Loader2,
-} from 'lucide-react';
+import { ArrowRight, Undo2, Redo2, Trash2, Loader2 } from 'lucide-react';
 import { useOnboarding } from '@/contexts/OnboardingContext';
 import type { OnboardingVariant } from '@/components/vbl/onboarding/onboarding-variant';
 import {
   uploadSignature as uploadSignatureApi,
   attachSignatureToClaim,
 } from '@/lib/onboarding-api';
-import {
-  SIGNATURE_UPLOAD_ACCEPT,
-  SIGNATURE_UPLOAD_MAX_BYTES,
-  canvasHasInk,
-  normalizeSignatureImage,
-} from '@/lib/signature-image';
+import { canvasHasInk } from '@/lib/signature-image';
 
 interface SignatureProps {
   onNext: () => void | boolean | Promise<void | boolean>;
   variant?: OnboardingVariant;
 }
 
-type SignatureMode = 'draw' | 'upload';
-
+// Drawn signature only (client decision on the QA board, 2026-11-12, Figma
+// 2346-32756): the "Upload signature image" option is gone. A qualified
+// electronic signature may follow later.
 export const Signature: React.FC<SignatureProps> = ({
   onNext,
   variant = 'default',
 }) => {
   const { data, updateData, updateSignature } = useOnboarding();
-  const [mode, setMode] = useState<SignatureMode>(
-    data.signature.signatureType === 'upload' ? 'upload' : 'draw'
-  );
   const [isDrawing, setIsDrawing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -51,15 +36,11 @@ export const Signature: React.FC<SignatureProps> = ({
       ? data.signature.signatureData
       : undefined
   );
-  const fileReaderRef = useRef<FileReader | null>(null);
-  const fileReadGenerationRef = useRef(0);
   const isMountedRef = useRef(true);
   const isMutationLockedRef = useRef(false);
   const canvasMutationGenerationRef = useRef(0);
   const pendingResizeRef = useRef(false);
   const resizeCanvasRef = useRef<(() => void) | null>(null);
-  const modeRef = useRef<SignatureMode>(mode);
-  modeRef.current = mode;
 
   const invalidateCanvasMutations = useCallback(() => {
     canvasMutationGenerationRef.current += 1;
@@ -67,33 +48,12 @@ export const Signature: React.FC<SignatureProps> = ({
   }, []);
 
   const canApplyCanvasMutation = useCallback(
-    (
-      generation: number,
-      expectedMode: SignatureMode,
-      context: CanvasRenderingContext2D
-    ) =>
+    (generation: number, context: CanvasRenderingContext2D) =>
       isMountedRef.current &&
       !isMutationLockedRef.current &&
       canvasMutationGenerationRef.current === generation &&
-      modeRef.current === expectedMode &&
       contextRef.current === context,
     []
-  );
-
-  const invalidateFileReader = useCallback(() => {
-    fileReadGenerationRef.current += 1;
-    const reader = fileReaderRef.current;
-    fileReaderRef.current = null;
-    if (reader?.readyState === FileReader.LOADING) {
-      reader.abort();
-    }
-  }, []);
-
-  useEffect(
-    () => () => {
-      invalidateFileReader();
-    },
-    [invalidateFileReader]
   );
 
   useEffect(() => {
@@ -106,15 +66,9 @@ export const Signature: React.FC<SignatureProps> = ({
     };
   }, [invalidateCanvasMutations]);
 
-  // Draw mode mounts its canvas conditionally, so initialization must follow
-  // the mode as well as saved data. Resize only the backing store: Tailwind's
-  // `w-full` remains the CSS width at every viewport size.
+  // Initialization follows the saved data. Resize only the backing store:
+  // Tailwind's `w-full` remains the CSS width at every viewport size.
   useEffect(() => {
-    if (mode !== 'draw') {
-      contextRef.current = null;
-      return;
-    }
-
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -170,13 +124,8 @@ export const Signature: React.FC<SignatureProps> = ({
       // Every restoration gets a new token. A later resize, Undo, or Redo
       // invalidates this image before its async onload can redraw stale pixels.
       const generation = invalidateCanvasMutations();
-      const expectedMode = modeRef.current;
       img.onload = () => {
-        if (
-          disposed ||
-          !canApplyCanvasMutation(generation, expectedMode, context)
-        )
-          return;
+        if (disposed || !canApplyCanvasMutation(generation, context)) return;
         context.drawImage(img, 0, 0, cssWidth, cssHeight);
       };
       img.src = previousData;
@@ -198,7 +147,6 @@ export const Signature: React.FC<SignatureProps> = ({
       if (contextRef.current) contextRef.current = null;
     };
   }, [
-    mode,
     data.signature.signatureData,
     data.signature.signatureType,
     canApplyCanvasMutation,
@@ -346,9 +294,8 @@ export const Signature: React.FC<SignatureProps> = ({
 
     const img = new Image();
     const generation = invalidateCanvasMutations();
-    const expectedMode = modeRef.current;
     img.onload = () => {
-      if (!canApplyCanvasMutation(generation, expectedMode, context)) return;
+      if (!canApplyCanvasMutation(generation, context)) return;
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.drawImage(img, 0, 0, canvas.offsetWidth, canvas.offsetHeight);
       const signatureData = history[historyIndex - 1];
@@ -379,9 +326,8 @@ export const Signature: React.FC<SignatureProps> = ({
 
     const img = new Image();
     const generation = invalidateCanvasMutations();
-    const expectedMode = modeRef.current;
     img.onload = () => {
-      if (!canApplyCanvasMutation(generation, expectedMode, context)) return;
+      if (!canApplyCanvasMutation(generation, context)) return;
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.drawImage(img, 0, 0, canvas.offsetWidth, canvas.offsetHeight);
       const signatureData = history[historyIndex + 1];
@@ -417,123 +363,6 @@ export const Signature: React.FC<SignatureProps> = ({
     updateData({ signatureId: undefined });
   }, [invalidateCanvasMutations, isUploading, updateSignature, updateData]);
 
-  const handleFileUpload = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (isUploading || isMutationLockedRef.current) return;
-
-      const file = e.target.files?.[0];
-      if (!file) return;
-
-      invalidateFileReader();
-      setUploadError(null);
-
-      if (!file.type.startsWith('image/')) {
-        setUploadError('Please upload an image file (PNG or JPG).');
-        return;
-      }
-      if (file.size > SIGNATURE_UPLOAD_MAX_BYTES) {
-        setUploadError(
-          'This image is too large. Please upload a file of 10 MB or less.'
-        );
-        return;
-      }
-
-      const reader = new FileReader();
-      const generation = fileReadGenerationRef.current;
-      fileReaderRef.current = reader;
-      // A later file pick, a Continue in flight or an unmount all make this
-      // read (and its decode below) stale.
-      const isStale = () =>
-        generation !== fileReadGenerationRef.current ||
-        isMutationLockedRef.current ||
-        !isMountedRef.current;
-      reader.onload = (event) => {
-        if (isStale()) return;
-        const dataUrl = event.target?.result as string;
-        if (!dataUrl) return;
-        fileReaderRef.current = null;
-        // The backend stores signatures as PNG: decode whatever the browser
-        // can read (JPEG, WebP, ...), downscale large photos and re-encode.
-        normalizeSignatureImage(dataUrl)
-          .then((pngDataUrl) => {
-            if (isStale()) return;
-            updateSignature({
-              signatureFile: file,
-              signatureData: pngDataUrl,
-              signaturePreview: pngDataUrl,
-              signatureType: 'upload',
-            });
-            // Client #15: new upload invalidates any previously issued signatureId.
-            updateData({ signatureId: undefined });
-          })
-          .catch(() => {
-            if (isStale()) return;
-            setUploadError(
-              'We could not read this image. Please upload a PNG or JPG file.'
-            );
-          });
-      };
-      reader.onerror = () => {
-        if (isStale()) return;
-        fileReaderRef.current = null;
-        setUploadError('Failed to read signature image. Please try again.');
-      };
-      reader.readAsDataURL(file);
-    },
-    [invalidateFileReader, isUploading, updateSignature, updateData]
-  );
-
-  const handleModeChange = useCallback(
-    (nextMode: SignatureMode) => {
-      if (isUploading || isMutationLockedRef.current) return;
-      if (nextMode === mode) return;
-
-      // A signature belongs to its active input method. Clearing it here
-      // avoids hidden Draw/Upload state enabling Continue or reusing a
-      // server-side ID after the user selects a different method.
-      setIsDrawing(false);
-      setHistory([]);
-      setHistoryIndex(-1);
-      latestCanvasDataRef.current = undefined;
-      contextRef.current = null;
-      invalidateFileReader();
-      invalidateCanvasMutations();
-      pendingResizeRef.current = false;
-      updateSignature({
-        signatureFile: null,
-        signatureData: undefined,
-        signaturePreview: undefined,
-        signatureType: '',
-      });
-      updateData({ signatureId: undefined });
-      modeRef.current = nextMode;
-      setMode(nextMode);
-    },
-    [
-      invalidateCanvasMutations,
-      invalidateFileReader,
-      isUploading,
-      mode,
-      updateData,
-      updateSignature,
-    ]
-  );
-
-  const handleRemoveUploadedSignature = useCallback(() => {
-    if (isUploading || isMutationLockedRef.current) return;
-
-    invalidateFileReader();
-    updateSignature({
-      signatureFile: null,
-      signatureData: undefined,
-      signaturePreview: undefined,
-      signatureType: '',
-    });
-    // Client #15: deleting the uploaded signature also clears the stale
-    // server-side ID so it can't be reused.
-    updateData({ signatureId: undefined });
-  }, [invalidateFileReader, isUploading, updateData, updateSignature]);
-
   const handleLegalConfirmation = useCallback(
     (legalConfirmed: boolean) => {
       if (isUploading || isMutationLockedRef.current) return;
@@ -546,23 +375,17 @@ export const Signature: React.FC<SignatureProps> = ({
     if (isUploading || isMutationLockedRef.current) return;
 
     const sigData =
-      mode === 'draw'
-        ? data.signature.signatureType === 'draw'
-          ? data.signature.signatureData
-          : undefined
-        : data.signature.signatureType === 'upload'
-          ? data.signature.signatureData
-          : undefined;
+      data.signature.signatureType === 'draw'
+        ? data.signature.signatureData
+        : undefined;
     if (!sigData) return;
 
-    // Draw mode: the canvas decides whether the user actually signed. A
-    // blank canvas (click without movement, or cleared) never gets uploaded.
-    if (mode === 'draw') {
-      const canvas = canvasRef.current;
-      if (canvas && !canvasHasInk(canvas)) {
-        setUploadError('Please draw your signature before continuing.');
-        return;
-      }
+    // The canvas decides whether the user actually signed. A blank canvas
+    // (click without movement, or cleared) never gets uploaded.
+    const canvas = canvasRef.current;
+    if (canvas && !canvasHasInk(canvas)) {
+      setUploadError('Please draw your signature before continuing.');
+      return;
     }
 
     // React state updates are asynchronous. Lock and invalidate callback
@@ -614,7 +437,6 @@ export const Signature: React.FC<SignatureProps> = ({
       if (
         !completedSuccessfully &&
         isMountedRef.current &&
-        modeRef.current === 'draw' &&
         pendingResizeRef.current
       ) {
         pendingResizeRef.current = false;
@@ -626,7 +448,6 @@ export const Signature: React.FC<SignatureProps> = ({
     data.signatureId,
     data.signature.signatureData,
     data.signature.signatureType,
-    mode,
     isUploading,
     invalidateCanvasMutations,
     updateData,
@@ -634,11 +455,7 @@ export const Signature: React.FC<SignatureProps> = ({
   ]);
 
   const hasActiveSignature =
-    mode === 'draw'
-      ? data.signature.signatureType === 'draw' &&
-        !!data.signature.signatureData
-      : data.signature.signatureType === 'upload' &&
-        (!!data.signature.signatureData || !!data.signature.signatureFile);
+    data.signature.signatureType === 'draw' && !!data.signature.signatureData;
   const canProceed = hasActiveSignature && data.signature.legalConfirmed;
 
   return (
@@ -651,155 +468,70 @@ export const Signature: React.FC<SignatureProps> = ({
         Add your signature
       </h2>
       <div className="w-16 h-0.5 bg-gray-200 mx-auto mb-2" />
+      {/* QA board 2987:649 / Figma 2346-11141 copy for the Figma layout. */}
       <p className="text-gray-600 text-center mb-8">
-        Your signature will be used to sign your refund request and authorize
-        CompanyPension to receive correspondence from the pension provider for
-        this process.
+        {variant === 'calculator'
+          ? 'Your signature will be used to sign your refund application and a limited power of attorney authorizing CompanyPension to receive correspondence and communicate with your pension institution for this refund process.'
+          : 'Your signature will be used to sign your refund request and authorize CompanyPension to receive correspondence from the pension provider for this process.'}
       </p>
 
-      {/* Mode Toggle */}
-      <div className="flex gap-2 mb-6">
-        <button
-          type="button"
-          disabled={isUploading}
-          onClick={() => handleModeChange('draw')}
-          className={`${
-            variant === 'calculator'
-              ? 'flex-1 rounded-lg px-4 py-4 text-[18px] font-medium flex items-center justify-center gap-2 transition-colors'
-              : 'flex-1 py-3 px-4 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors'
-          } ${
-            mode === 'draw'
-              ? 'bg-[#9FE870] text-[#163300]'
-              : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-          } ${isUploading ? 'cursor-not-allowed opacity-50' : ''}`}
+      <>
+        <div
+          className="relative border-2 border-dashed border-gray-300 rounded-xl overflow-hidden bg-white"
+          style={{ touchAction: 'none' }}
         >
-          <Pencil className="w-4 h-4" />
-          Draw signature
-        </button>
-        <button
-          type="button"
-          disabled={isUploading}
-          onClick={() => handleModeChange('upload')}
-          className={`${
-            variant === 'calculator'
-              ? 'flex-1 rounded-lg px-4 py-4 text-[18px] font-medium flex items-center justify-center gap-2 transition-colors'
-              : 'flex-1 py-3 px-4 rounded-lg flex items-center justify-center gap-2 font-medium transition-colors'
-          } ${
-            mode === 'upload'
-              ? 'bg-[#9FE870] text-[#163300]'
-              : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-          } ${isUploading ? 'cursor-not-allowed opacity-50' : ''}`}
-        >
-          <Upload className="w-4 h-4" />
-          Upload signature image
-        </button>
-      </div>
-
-      {/* Draw Mode */}
-      {mode === 'draw' && (
-        <>
-          <div
-            className="relative border-2 border-dashed border-gray-300 rounded-xl overflow-hidden bg-white"
-            style={{ touchAction: 'none' }}
-          >
-            <canvas
-              ref={canvasRef}
-              onMouseDown={startDrawing}
-              onMouseMove={draw}
-              onMouseUp={stopDrawing}
-              onMouseLeave={stopDrawing}
-              onTouchStart={startDrawing}
-              onTouchMove={draw}
-              onTouchEnd={stopDrawing}
-              aria-disabled={isUploading}
-              className={`w-full cursor-crosshair${
-                variant === 'calculator' ? ' h-[300px]' : ''
-              }${isUploading ? ' pointer-events-none opacity-50' : ''}`}
-              style={variant === 'calculator' ? undefined : { height: '200px' }}
-            />
-            {!data.signature.signatureData && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <p className="text-gray-400">Draw your signature here</p>
-              </div>
-            )}
-          </div>
-
-          {/* Drawing Controls */}
-          <div className="flex justify-center gap-3 mt-4">
-            <button
-              onClick={handleUndo}
-              disabled={isUploading || historyIndex < 0}
-              className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Undo2 className="w-4 h-4" />
-              Undo
-            </button>
-            <button
-              onClick={handleRedo}
-              disabled={isUploading || historyIndex >= history.length - 1}
-              className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Redo2 className="w-4 h-4" />
-              Redo
-            </button>
-            <button
-              onClick={handleClear}
-              disabled={isUploading}
-              className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Trash2 className="w-4 h-4" />
-              Clear
-            </button>
-          </div>
-        </>
-      )}
-
-      {/* Upload Mode */}
-      {mode === 'upload' && (
-        <div className="border-2 border-dashed border-gray-300 rounded-xl p-12 text-center">
-          {data.signature.signaturePreview &&
-          data.signature.signatureType === 'upload' ? (
-            <div className="relative">
-              <img
-                src={data.signature.signaturePreview}
-                alt="Uploaded signature"
-                className="max-h-32 mx-auto"
-              />
-              <button
-                type="button"
-                aria-label="Remove uploaded signature"
-                disabled={isUploading}
-                onClick={handleRemoveUploadedSignature}
-                className="absolute -top-2 -right-2 p-1 bg-red-100 rounded-full hover:bg-red-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Trash2 aria-hidden="true" className="w-4 h-4 text-red-600" />
-              </button>
+          <canvas
+            ref={canvasRef}
+            onMouseDown={startDrawing}
+            onMouseMove={draw}
+            onMouseUp={stopDrawing}
+            onMouseLeave={stopDrawing}
+            onTouchStart={startDrawing}
+            onTouchMove={draw}
+            onTouchEnd={stopDrawing}
+            aria-disabled={isUploading}
+            className={`w-full cursor-crosshair${
+              variant === 'calculator' ? ' h-[300px]' : ''
+            }${isUploading ? ' pointer-events-none opacity-50' : ''}`}
+            style={variant === 'calculator' ? undefined : { height: '200px' }}
+          />
+          {!data.signature.signatureData && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+              <p className="text-gray-400">Draw your signature here</p>
             </div>
-          ) : (
-            <>
-              <Upload className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-              <p className="text-gray-600 mb-2">Upload signature image</p>
-              <label
-                aria-disabled={isUploading}
-                className={`inline-block px-4 py-2 bg-[#9FE870] text-[#163300] font-medium rounded-lg cursor-pointer hover:bg-[#8AD860] transition-colors ${
-                  isUploading ? 'cursor-not-allowed opacity-50' : ''
-                }`}
-              >
-                Choose file
-                <input
-                  type="file"
-                  accept={SIGNATURE_UPLOAD_ACCEPT}
-                  disabled={isUploading}
-                  onChange={handleFileUpload}
-                  className="hidden"
-                />
-              </label>
-            </>
           )}
         </div>
-      )}
 
-      {/* Upload Error */}
+        {/* Drawing Controls */}
+        <div className="flex justify-center gap-3 mt-4">
+          <button
+            onClick={handleUndo}
+            disabled={isUploading || historyIndex < 0}
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Undo2 className="w-4 h-4" />
+            Undo
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={isUploading || historyIndex >= history.length - 1}
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Redo2 className="w-4 h-4" />
+            Redo
+          </button>
+          <button
+            onClick={handleClear}
+            disabled={isUploading}
+            className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <Trash2 className="w-4 h-4" />
+            Clear
+          </button>
+        </div>
+      </>
+
+      {/* Save Error */}
       {uploadError && (
         <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
           {uploadError}
@@ -818,9 +550,16 @@ export const Signature: React.FC<SignatureProps> = ({
           onChange={(e) => handleLegalConfirmation(e.target.checked)}
           className="mt-1 h-4 w-4 rounded border-gray-300 text-[#9FE870] focus:ring-[#9FE870]"
         />
-        <span className="text-sm text-gray-700">
-          I confirm that this is my legal signature.
-        </span>
+        {variant === 'calculator' ? (
+          <span className="text-base leading-[1.17] text-[#454846]">
+            I confirm that this is my signature and authorize CompanyPension to
+            use it for these purposes.
+          </span>
+        ) : (
+          <span className="text-sm text-gray-700">
+            I confirm that this is my legal signature.
+          </span>
+        )}
       </label>
 
       {/* Continue Button */}
@@ -829,7 +568,8 @@ export const Signature: React.FC<SignatureProps> = ({
         disabled={!canProceed || isUploading}
         className={`${
           variant === 'calculator'
-            ? 'mt-10 w-full rounded-lg px-6 py-4 text-[18px] font-semibold flex items-center justify-center gap-2 transition-colors'
+            ? // Figma 2346-11141: 399px x 48px, 5px radius, 16px label.
+              'mx-auto mt-10 flex h-12 w-full max-w-[399px] items-center justify-center gap-2 rounded-[5px] px-6 text-base font-semibold transition-colors'
             : 'w-full mt-8 py-4 px-6 font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors'
         } ${
           canProceed && !isUploading

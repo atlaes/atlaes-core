@@ -198,7 +198,7 @@ test.describe('Private Sector Eligibility', () => {
     await selectPrivateStatePensionRefund(page, 'No');
     await expect(
       page.getByRole('heading', {
-        name: 'Which company pension did you contribute to?',
+        name: 'Who is your bAV provider?',
       })
     ).toBeVisible({ timeout: 5_000 });
 

@@ -76,6 +76,9 @@ export interface EligibilityData {
   stageContributionDuration: StageContributionDurationType;
   stagePost2001ContributionDuration: StagePost2001ContributionDurationType;
   stagePost2018ContributionDuration: StagePost2018ContributionDurationType;
+  // Final stage questionnaire (Figma 2346-27200) — any 'yes' blocks
+  stageFinalDisabled: 'yes' | 'no' | '';
+  stageFinalMandatoryInsurance: 'yes' | 'no' | '';
   employmentEndMonth: string;
   employmentEndYear: string;
   // Shared contribution period fields (public sector, stage & upload flows)
@@ -109,6 +112,7 @@ export type StepId =
   | 'stage_contribution_duration'
   | 'stage_post_2001_contribution_duration'
   | 'stage_post_2018_contribution_duration'
+  | 'stage_final_questions'
   | 'employment_end_date'
   | 'private_entry_path'
   | 'private_upload'

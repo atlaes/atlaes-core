@@ -1,4 +1,12 @@
 import { logger } from '../utils/logger';
+import {
+  MISTRAL_OCR_TIMEOUT_MS,
+  MistralTimeoutError,
+  mistralFetch,
+  postMistralChat,
+  startMistralDeadline,
+  type MistralDeadline,
+} from './mistral-chat';
 
 export type PensionDocumentType = 'vbl_zvk' | 'vddb_vddko' | 'bav_private';
 
@@ -80,7 +88,6 @@ export class PensionDocumentExtractionProviderError extends Error {
 }
 
 const MISTRAL_OCR_URL = 'https://api.mistral.ai/v1/ocr';
-const MISTRAL_CHAT_URL = 'https://api.mistral.ai/v1/chat/completions';
 const DEFAULT_OCR_MODEL = 'mistral-ocr-latest';
 const DEFAULT_EXTRACTION_MODEL = 'mistral-large-latest';
 const MAX_OCR_TEXT_CHARS = 45_000;
@@ -214,27 +221,41 @@ export async function extractPensionDocumentDetails({
     );
   }
 
-  const rawText = await requestMistralOcr({
-    fileBuffer,
-    fileName,
-    mimeType,
-    apiKey,
-    ocrModel,
-  });
+  // One time budget for every Mistral call of this upload, so a slow
+  // answer ends in our own error before the load balancer's 60 s 504.
+  const deadline = startMistralDeadline();
+  try {
+    const rawText = await requestMistralOcr({
+      deadline,
+      fileBuffer,
+      fileName,
+      mimeType,
+      apiKey,
+      ocrModel,
+    });
 
-  const parsed = await requestMistralExtraction({
-    rawText,
-    pensionType,
-    apiKey,
-    model,
-  });
+    const { parsed, model: usedModel } = await requestMistralExtraction({
+      deadline,
+      rawText,
+      pensionType,
+      apiKey,
+      model,
+    });
 
-  return normalizeExtraction(
-    parsed,
-    `${ocrModel}+${model}`,
-    rawText,
-    pensionType
-  );
+    return normalizeExtraction(
+      parsed,
+      `${ocrModel}+${usedModel}`,
+      rawText,
+      pensionType
+    );
+  } catch (error) {
+    if (error instanceof MistralTimeoutError) {
+      throw new PensionDocumentExtractionProviderError(
+        'Pension document reading timed out'
+      );
+    }
+    throw error;
+  }
 }
 
 async function requestMistralOcr({
@@ -243,26 +264,37 @@ async function requestMistralOcr({
   mimeType,
   apiKey,
   ocrModel,
+  deadline,
 }: {
   fileBuffer: Buffer;
   fileName: string;
   mimeType: string;
   apiKey: string;
   ocrModel: string;
+  /** The upload's shared Mistral time budget, if any. */
+  deadline?: MistralDeadline;
 }): Promise<string> {
-  const response = await fetch(MISTRAL_OCR_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
+  const response = await mistralFetch(
+    MISTRAL_OCR_URL,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: ocrModel,
+        document: buildMistralDocument(fileBuffer, mimeType),
+        include_image_base64: false,
+      }),
     },
-    body: JSON.stringify({
-      model: ocrModel,
-      document: buildMistralDocument(fileBuffer, mimeType),
-      include_image_base64: false,
-    }),
-    signal: AbortSignal.timeout(60_000),
-  });
+    {
+      deadline,
+      // Without an upload deadline (background OCR) keep the old 60 s cap.
+      timeoutMs: deadline ? MISTRAL_OCR_TIMEOUT_MS : 60_000,
+      context: 'pension document OCR',
+    }
+  );
 
   const responseJson = await readJsonResponse(response);
   if (!response.ok) {
@@ -299,20 +331,20 @@ async function requestMistralExtraction({
   pensionType,
   apiKey,
   model,
+  deadline,
 }: {
   rawText: string;
   pensionType: PensionDocumentType;
   apiKey: string;
   model: string;
-}): Promise<MistralExtractionPayload> {
-  const response = await fetch(MISTRAL_CHAT_URL, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      model,
+  deadline: MistralDeadline;
+}): Promise<{ parsed: MistralExtractionPayload; model: string }> {
+  const { response, model: usedModel } = await postMistralChat({
+    apiKey,
+    model,
+    deadline,
+    context: 'pension document',
+    payload: {
       temperature: 0,
       response_format: { type: 'json_object' },
       messages: [
@@ -325,8 +357,7 @@ async function requestMistralExtraction({
           content: `Extract the calculator JSON from this OCR text:\n\n${rawText}`,
         },
       ],
-    }),
-    signal: AbortSignal.timeout(60_000),
+    },
   });
 
   const responseJson = await readJsonResponse(response);
@@ -347,7 +378,7 @@ async function requestMistralExtraction({
     );
   }
 
-  return parseExtractionJson(content);
+  return { parsed: parseExtractionJson(content), model: usedModel };
 }
 
 function buildMistralDocument(fileBuffer: Buffer, mimeType: string) {
@@ -397,7 +428,7 @@ function buildExtractionPrompt(pensionType: PensionDocumentType): string {
     'For salary, return only digits as a string, with no currency symbol and no separators.',
     'For private bAV documents, extract whether the German state pension refund / DRV refund is already approved as statePensionRefundReceived: yes or no. If unclear, use null.',
     'For private bAV documents, extract bavStatementValueType as monthly_pension, capital_amount, or not_found. Use monthly_pension for projected monthly pension at retirement. Use capital_amount for a one-time value, capital value, surrender value, or lump-sum amount.',
-    'For private bAV documents, return bavStatementAmount as digits only when an amount is visible, with no currency symbol and no separators.',
+    'For private bAV documents, return bavStatementAmount when an amount is visible, exactly as printed including its decimal and thousands separators (for example "41,20" or "12.400,00"), with no currency symbol.',
     'Return this exact JSON shape:',
     JSON.stringify({
       provider: null,
@@ -471,7 +502,7 @@ function normalizeExtraction(
     bavStatementValueType: normalizeBavStatementValueType(
       parsed.bavStatementValueType
     ),
-    bavStatementAmount: normalizeDigits(parsed.bavStatementAmount),
+    bavStatementAmount: normalizeEuroAmount(parsed.bavStatementAmount),
   };
 
   if (pensionType === 'bav_private') {
@@ -618,6 +649,37 @@ function normalizeYear(value: unknown): string | null {
   const text = String(value ?? '').trim();
   const match = text.match(/\b(19|20)\d{2}\b/);
   return match ? match[0] : null;
+}
+
+/**
+ * A euro amount as printed on a German statement ("41,20 €", "12.400,00",
+ * "1,234.50" or a JSON number) → a dot-decimal string with two places
+ * ("41.20"), the format claims.bav_benefit_amount and the onboarding form
+ * expect. Stripping every separator turned "41,20" into 4120. A single
+ * separator followed by exactly three digits is a thousands separator.
+ */
+export function normalizeEuroAmount(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  let s = String(value).replace(/[^0-9.,]/g, '');
+  if (s === '') return null;
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
+  if (lastComma !== -1 && lastDot !== -1) {
+    s =
+      lastComma > lastDot
+        ? s.replace(/\./g, '').replace(',', '.')
+        : s.replace(/,/g, '');
+  } else if (lastComma !== -1 || lastDot !== -1) {
+    const sep = lastComma !== -1 ? ',' : '.';
+    const parts = s.split(sep);
+    s =
+      parts.length === 2 && parts[1].length !== 3
+        ? parts.join('.')
+        : parts.join('');
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return n.toFixed(2);
 }
 
 function normalizeDigits(value: unknown): string | null {

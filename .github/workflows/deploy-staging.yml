@@ -43,6 +43,38 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # SST downloads Pulumi from GitHub release assets on every fresh
+      # runner; on 2026-11-08 those returned HTTP 504 for hours ("Could not
+      # install pulumi"). get.pulumi.com serves the same build, so put it
+      # where SST looks (~/.config/sst/bin). Keep PULUMI_VERSION in step
+      # with the SST version in package.json (sst 3.19.3 -> 3.210.0); on a
+      # mismatch or a failure here SST just downloads its own copy.
+      - name: Install Pulumi for SST
+        continue-on-error: true
+        env:
+          PULUMI_VERSION: 3.210.0
+        run: |
+          mkdir -p ~/.config/sst/bin
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
+            | tar -xz -C ~/.config/sst/bin --strip-components=1
+          ~/.config/sst/bin/pulumi version
+
+      # Same for Bun (GitHub releases also 504 on 2026-11-08): npm publishes
+      # the same binary, and npm pack checks its integrity hash. sst 3.19.3
+      # expects Bun 1.2.1 (BUN_VERSION in sst's pkg/global/global.go).
+      - name: Install Bun for SST
+        continue-on-error: true
+        env:
+          BUN_VERSION: 1.2.1
+        run: |
+          cd "$RUNNER_TEMP"
+          npm pack --silent "@oven/bun-linux-x64-baseline@${BUN_VERSION}"
+          tar -xzf "oven-bun-linux-x64-baseline-${BUN_VERSION}.tgz"
+          mkdir -p ~/.config/sst/bin
+          install -m 0755 package/bin/bun ~/.config/sst/bin/bun
+          ~/.config/sst/bin/bun --version
+
       - name: Deploy to staging
         run: npx sst deploy --stage staging
         env:
@@ -51,6 +83,10 @@ jobs:
           AWS_DEFAULT_REGION: eu-central-1
           MINDEE_API: ${{ secrets.MINDEE_API }}
           NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+          # Mistral model for document field extraction (OCR uses
+          # mistral-ocr-latest). mistral-large-latest is rejected since
+          # 13 Nov 2026.
+          MISTRAL_EXTRACTION_MODEL: mistral-medium-latest
           # Required by resources/services/index.ts: the deploy fails when
           # JWT_SECRET (>= 32 chars) or TOTP_ENCRYPTION_KEY (32 bytes as 64
           # hex chars) is missing. TOTP_LEGACY_JWT_SECRET is only needed
@@ -64,6 +100,12 @@ jobs:
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
           LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
+          # Stripe test-mode EventBridge partner source and the Lettershop
+          # mode. Both unset on staging = the built-in test source and
+          # 'test' mode; a live source or 'live' mode fails a staging deploy
+          # (resources/events/index.ts, resources/services/index.ts).
+          STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
+          LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
           # Non-secret settings for the GPR site, lead capture and client
           # updates (GitHub environment variables; empty = feature logs
           # instead of sending). See resources/services/index.ts.

@@ -1,0 +1,316 @@
+name: Deploy Production
+
+# Deploys the `production` SST stage into the production AWS account: the
+# ATLAES site (atlaes.de, already live), the Germany Pension Refund site,
+# the admin / law-firm portal, the API, database and crons. CompanyPension
+# (VBL app) stays on staging.
+#
+# Hosts (resources/domains.ts):
+#   atlaes.de, admin.atlaes.de, api.atlaes.de   Route 53 in this account
+#   new.germanypensionrefund.com                GPR site, DNS at Wix (test
+#                                               phase, not indexed)
+# GPR_DOMAIN=www.germanypensionrefund.com plus GPR_ALLOW_INDEXING=true
+# make the GPR site the main one later.
+#
+# Started by hand only (Actions > Deploy Production > Run workflow, branch
+# main, type "production"). Release path: merge staging into main once
+# staging has been tested, then run this.
+#
+# Every secret and variable comes from the GitHub `production` environment
+# (Settings > Environments > production). Give that environment required
+# reviewers and restrict it to the main branch. Its AWS keys must belong to
+# PRODUCTION_AWS_ACCOUNT_ID: without them GitHub would fall back to the
+# repo-level (staging account) keys, which the preflight refuses.
+#
+# Never add E2E_LOGIN_SECRET, TOTP_LEGACY_JWT_SECRET or MINDEE_API here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "production" to deploy'
+        type: string
+        required: true
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'production'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+
+    env:
+      AWS_DEFAULT_REGION: eu-central-1
+      GPR_HOST: ${{ vars.GPR_DOMAIN || 'new.germanypensionrefund.com' }}
+      ADMIN_HOST: admin.atlaes.de
+      API_HOST: api.atlaes.de
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Fail before anything is built when the environment is incomplete or
+      # points at the wrong AWS account. The SST code checks formats too
+      # (sk_live_, ed_live_, certificate regions, JWT length); this step
+      # names every missing value at once.
+      - name: Check production configuration
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          PRODUCTION_AWS_ACCOUNT_ID: ${{ vars.PRODUCTION_AWS_ACCOUNT_ID }}
+          GPR_CERT_ARN: ${{ vars.GPR_CERT_ARN }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
+          ADMIN_MIGRATION_TOKEN: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
+          OPS_NOTIFICATION_EMAIL: ${{ vars.OPS_NOTIFICATION_EMAIL }}
+          LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}
+          LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
+          LETTERSHOP_API_KEY: ${{ secrets.LETTERSHOP_API_KEY }}
+          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
+          NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+        run: |
+          missing=0
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY \
+            PRODUCTION_AWS_ACCOUNT_ID GPR_CERT_ARN \
+            JWT_SECRET TOTP_ENCRYPTION_KEY ADMIN_MIGRATION_TOKEN \
+            MISTRAL_API_KEY STRIPE_SECRET_KEY STRIPE_EVENT_SOURCE \
+            OPS_NOTIFICATION_EMAIL LEADS_NOTIFY_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set in the production environment"
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+
+          account=$(aws sts get-caller-identity --query Account --output text)
+          if [ "$account" != "$PRODUCTION_AWS_ACCOUNT_ID" ]; then
+            echo "::error::The AWS keys belong to account $account, not the production account $PRODUCTION_AWS_ACCOUNT_ID"
+            exit 1
+          fi
+          case "$GPR_CERT_ARN" in
+            "arn:aws:acm:us-east-1:$account:"*) ;;
+            *) echo "::error::GPR_CERT_ARN must be a certificate of account $account in us-east-1"; missing=1 ;;
+          esac
+          status=$(aws acm describe-certificate --region us-east-1 \
+            --certificate-arn "$GPR_CERT_ARN" --query Certificate.Status --output text 2>&1 || true)
+          if [ "$status" != "ISSUED" ]; then
+            echo "::error::GPR_CERT_ARN is not issued ($status); add its validation CNAME at Wix"
+            missing=1
+          fi
+          # SST creates the atlaes.de records (atlaes.de, admin., api.) in
+          # this account's Route 53 zone.
+          zone=$(aws route53 list-hosted-zones-by-name --dns-name atlaes.de \
+            --max-items 1 --query 'HostedZones[0].Name' --output text 2>&1 || true)
+          if [ "$zone" != "atlaes.de." ]; then
+            echo "::error::No Route 53 hosted zone for atlaes.de in account $account ($zone)"
+            missing=1
+          fi
+          if [ "${#ADMIN_MIGRATION_TOKEN}" -lt 32 ]; then
+            echo "::error::ADMIN_MIGRATION_TOKEN must be >= 32 characters"
+            missing=1
+          fi
+          case "$STRIPE_SECRET_KEY" in
+            sk_live_*|rk_live_*) ;;
+            *) echo "::error::STRIPE_SECRET_KEY must be a live key"; missing=1 ;;
+          esac
+          if [ "${LETTERSHOP_MODE:-test}" = "live" ] && [ -z "$LETTERSHOP_API_KEY" ]; then
+            echo "::error::LETTERSHOP_MODE is live but LETTERSHOP_API_KEY is not set"
+            missing=1
+          fi
+          # Optional: features that stay off (and log) without them.
+          [ -z "$LEXOFFICE_API_KEY" ] && echo "::warning::LEXOFFICE_API_KEY not set: payout invoices stay pending"
+          [ -z "$LETTERSHOP_API_KEY" ] && echo "::warning::LETTERSHOP_API_KEY not set: claim letters are not sent"
+          [ -z "$NEXT_PUBLIC_GOOGLE_MAPS_API_KEY" ] && echo "::warning::NEXT_PUBLIC_GOOGLE_MAPS_API_KEY not set: no address suggestions"
+          echo "Account $account; hosts $GPR_HOST, $ADMIN_HOST, $API_HOST; Lettershop mode ${LETTERSHOP_MODE:-test}"
+          exit $missing
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same Pulumi/Bun mirrors as deploy-staging.yml (GitHub release assets
+      # returned 504 for hours on 2026-11-08). Keep the versions in step.
+      - name: Install Pulumi for SST
+        continue-on-error: true
+        env:
+          PULUMI_VERSION: 3.210.0
+        run: |
+          mkdir -p ~/.config/sst/bin
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
+            | tar -xz -C ~/.config/sst/bin --strip-components=1
+          ~/.config/sst/bin/pulumi version
+
+      - name: Install Bun for SST
+        continue-on-error: true
+        env:
+          BUN_VERSION: 1.2.1
+        run: |
+          cd "$RUNNER_TEMP"
+          npm pack --silent "@oven/bun-linux-x64-baseline@${BUN_VERSION}"
+          tar -xzf "oven-bun-linux-x64-baseline-${BUN_VERSION}.tgz"
+          mkdir -p ~/.config/sst/bin
+          install -m 0755 package/bin/bun ~/.config/sst/bin/bun
+          ~/.config/sst/bin/bun --version
+
+      - name: Deploy to production
+        run: npx sst deploy --stage production
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # Hosts and their hand-made certificates (resources/domains.ts).
+          GPR_DOMAIN: ${{ env.GPR_HOST }}
+          GPR_CERT_ARN: ${{ vars.GPR_CERT_ARN }}
+          # "true" only once the GPR site is the main one (search engines).
+          GPR_ALLOW_INDEXING: ${{ vars.GPR_ALLOW_INDEXING }}
+          # SST secrets (sst.Secret in resources/services) come from these
+          # SST_SECRET_<Name> variables, so production needs no
+          # `sst secret set`. Staging's values (set with `sst secret set
+          # --stage staging` in the staging account) are not visible here.
+          # The migration token is the same value the migration step sends.
+          SST_SECRET_AdminMigrationToken: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+          SST_SECRET_MistralApiKey: ${{ secrets.MISTRAL_API_KEY }}
+          SST_SECRET_LettershopApiKey: ${{ secrets.LETTERSHOP_API_KEY }}
+          SST_SECRET_LettershopApiSecret: ${{ secrets.LETTERSHOP_API_SECRET }}
+          MISTRAL_EXTRACTION_MODEL: mistral-medium-latest
+          # New values for production; never copy staging's. Losing
+          # TOTP_ENCRYPTION_KEY breaks every law-firm 2FA enrolment, so keep
+          # an offline copy.
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
+          # Live Stripe key and the live-mode EventBridge partner source
+          # (aws.partner/stripe.com/ed_live_…), associated in the production
+          # AWS account before the first deploy.
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
+          # test (default) until real letters should be printed and billed.
+          LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
+          # Creates real invoices.
+          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
+          NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+          OPS_NOTIFICATION_EMAIL: ${{ vars.OPS_NOTIFICATION_EMAIL }}
+          LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}
+          LEADS_V0900_GUIDE_URL: ${{ vars.LEADS_V0900_GUIDE_URL }}
+          LEADS_WEGZUG_GUIDE_URL: ${{ vars.LEADS_WEGZUG_GUIDE_URL }}
+
+      # The CNAME to enter at Wix for the GPR site, and curl routing that
+      # works before that record exists (first deploy): --connect-to sends
+      # the request to CloudFront while keeping the real host name, so TLS
+      # and routing behave exactly as they will through Wix DNS.
+      - name: Wix DNS record
+        run: |
+          cname_gpr=$(jq -r '.cnameGpr // empty' .sst/outputs.json 2>/dev/null || true)
+          {
+            echo "### Wix DNS (germanypensionrefund.com)"
+            echo "CNAME \`${GPR_HOST%.germanypensionrefund.com}\` → \`$cname_gpr\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$cname_gpr" ]; then
+            echo "CURL_GPR=--connect-to $GPR_HOST:443:$cname_gpr:443" >> "$GITHUB_ENV"
+          fi
+
+      # Same cut-over-safe polling as deploy-staging.yml: retry until the
+      # container that answers reports the newest migration tag of this
+      # checkout (an old task still behind the load balancer reports an
+      # older one).
+      - name: Run database migrations
+        env:
+          ADMIN_MIGRATION_TOKEN: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+        run: |
+          EXPECTED_TAG=$(jq -r '.entries[-1].tag' packages/functions/src/drizzle/migrations/meta/_journal.json)
+          echo "Expecting migrations tag: $EXPECTED_TAG"
+
+          MAX_ATTEMPTS=15
+          SLEEP_SECONDS=20
+
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            echo "Attempt $attempt/$MAX_ATTEMPTS: calling migrations endpoint..."
+            RESPONSE=$(curl -sS --max-time 120 -X POST \
+              "https://$API_HOST/api/migrations/run" \
+              -H "x-admin-token: $ADMIN_MIGRATION_TOKEN" \
+              -H "content-type: application/json" || true)
+            echo "$RESPONSE"
+
+            if echo "$RESPONSE" | grep -q '"success":true' && \
+               echo "$RESPONSE" | grep -q "\"latestTag\":\"$EXPECTED_TAG\""; then
+              echo "Migrations applied on the deployed container (tag: $EXPECTED_TAG)."
+              exit 0
+            fi
+
+            echo "Deployed container not yet on tag $EXPECTED_TAG — retrying in ${SLEEP_SECONDS}s..."
+            LAST_RESPONSE="$RESPONSE"
+            sleep "$SLEEP_SECONDS"
+          done
+
+          echo "Exhausted $MAX_ATTEMPTS attempts waiting for tag $EXPECTED_TAG."
+          echo "Last response: $LAST_RESPONSE"
+          exit 1
+
+      # Checks that need no login and send no mail. The rest of the smoke
+      # test (sign-in mail, OCR, a real Checkout, next-morning cron logs) is
+      # manual; see docs/production-env-checklist-2026-12-02.md.
+      - name: Smoke test
+        run: |
+          fail=0
+          check() { if [ "$2" = "$3" ]; then echo "ok   $1 ($2)"; else echo "::error::$1: expected $3, got $2"; fail=1; fi; }
+          API="https://$API_HOST"
+          GPR="https://$GPR_HOST"
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$API/api/health")
+          check "API health" "$code" 200
+
+          # The e2e test login must not exist in production.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API/api/e2e/cleanup")
+          check "e2e routes off" "$code" 404
+
+          allow=$(curl -s -o /dev/null -D - -X OPTIONS "$API/api/health" \
+            -H "Origin: $GPR" -H 'Access-Control-Request-Method: GET' \
+            | grep -i '^access-control-allow-origin:' | tr -d '\r' | awk '{print $2}')
+          check "CORS allows $GPR" "$allow" "$GPR"
+
+          for origin in https://staging.gpr.atlaes.de https://companypension.de; do
+            got=$(curl -s -o /dev/null -D - -X OPTIONS "$API/api/health" \
+              -H "Origin: $origin" -H 'Access-Control-Request-Method: GET' \
+              | grep -ci "^access-control-allow-origin: $origin" || true)
+            check "CORS refuses $origin" "$got" 0
+          done
+
+          code=$(curl -s $CURL_GPR -o /dev/null -w '%{http_code}' "$GPR/")
+          check "$GPR loads" "$code" 200
+          for url in https://atlaes.de "https://$ADMIN_HOST"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L "$url/")
+            check "$url loads" "$code" 200
+          done
+
+          if [ "${{ vars.GPR_ALLOW_INDEXING }}" != "true" ]; then
+            robots=$(curl -s $CURL_GPR -o /dev/null -D - "$GPR/" | grep -ci '^x-robots-tag: noindex' || true)
+            check "GPR site not indexed (test phase)" "$robots" 1
+          fi
+          exit $fail

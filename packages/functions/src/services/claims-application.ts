@@ -189,6 +189,8 @@ export interface ClaimData
     ClaimBavDetails,
     ClaimBankDetails {
   svNummer?: string;
+  /** DRV refund: months of German pension contributions (V0901 pack). */
+  germanContributionMonths?: number;
   pensionProvider?: string;
   stageDetails?: StageDetails;
   certifyingAuthority?: CertifyingAuthority;
@@ -229,6 +231,8 @@ export interface Claim {
 
   // German Social Insurance / membership or insurance number
   svNummer: string | null;
+  /** DRV refund: months of German contributions the client stated. */
+  germanContributionMonths: number | null;
   // Public-sector institution (VBL, ZVK, VddB, VddKO, …) and the VddB/
   // VddKO stage answers (migration 0023)
   pensionProvider: string | null;
@@ -445,6 +449,7 @@ function mapRowToClaim(row: any): Claim {
     currentPostalCode: row.currentPostalCode,
     currentCountry: row.currentCountry,
     svNummer: row.svNummer,
+    germanContributionMonths: row.germanContributionMonths ?? null,
     pensionProvider: row.pensionProvider ?? null,
     stageDetails: (row.stageDetails ?? null) as StageDetails | null,
     germanStreet: row.germanStreet,
@@ -590,7 +595,7 @@ function calculateAge(dateOfBirth: string, now = new Date()): number | null {
 const LETTERSHOP_SEND_PENDING = 'pending';
 
 /** Case types the VBL app charges the deposit for before submission. */
-const PAID_UP_FRONT_CASE_TYPES: ReadonlySet<ClaimCaseType> =
+export const PAID_UP_FRONT_CASE_TYPES: ReadonlySet<ClaimCaseType> =
   new Set<ClaimCaseType>(['vbl_refund', 'bav_cashout']);
 
 /** Claimant-side edits are only allowed while the claim is a draft. */
@@ -598,6 +603,39 @@ function assertDraft(claim: Pick<Claim, 'status'>): void {
   if (claim.status !== 'draft') {
     throw new Error('Cannot update a submitted claim');
   }
+}
+
+/**
+ * The GPR wizard saves the SV number and the passport gender under the
+ * intake names (sv_nummer, gender); the DRV pack (V0901/A1310/A1002), the
+ * letter matching and the payout statement import read claims.vsnr and
+ * claims.sex. Write both so a submitted claim can produce its pack.
+ */
+const GENDER_TO_SEX: Record<string, string> = {
+  male: 'male',
+  female: 'female',
+  // V0901 "divers"; ops can change it to "ohne Angabe" if the client asks.
+  other: 'diverse',
+};
+
+const VSNR_PATTERN = /^\d{8}[A-Z]\d{3}$/;
+
+export function drvPackPatch(data: Partial<ClaimData>): {
+  vsnr?: string | null;
+  sex?: string | null;
+} {
+  const patch: { vsnr?: string | null; sex?: string | null } = {};
+  if (data.svNummer !== undefined) {
+    // "65 120390 S 512" / "65-120390-S-512" → 65120390S512. Anything that
+    // is not a VSNR stays out of the DRV pack (ops see "VSNR missing"
+    // instead of a pack with a wrong number); svNummer keeps the input.
+    const compact = data.svNummer.replace(/[\s\-/.]+/g, '').toUpperCase();
+    patch.vsnr = VSNR_PATTERN.test(compact) ? compact : null;
+  }
+  if (data.gender !== undefined) {
+    patch.sex = GENDER_TO_SEX[data.gender] ?? null;
+  }
+  return patch;
 }
 
 export class ClaimsApplicationService {
@@ -749,6 +787,7 @@ export class ClaimsApplicationService {
         .set({
           ...data,
           ...caseTypePatch,
+          ...(existing.caseType === 'drv_refund' ? drvPackPatch(data) : {}),
           updatedAt: new Date(),
         })
         .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
@@ -984,6 +1023,8 @@ export class ClaimsApplicationService {
       if (!existing) {
         throw new Error('Claim not found');
       }
+      // Submitted claims keep their documents; ops work from them.
+      assertDraft(existing);
 
       const result = await db
         .delete(claimDocuments)
@@ -1124,6 +1165,9 @@ export class ClaimsApplicationService {
       if (!existing) {
         throw new Error('Claim not found');
       }
+      // The client moves through the wizard states only while drafting;
+      // after submission the workflow belongs to ops.
+      assertDraft(existing);
 
       const previousState = existing.workflowState;
 
@@ -1303,6 +1347,11 @@ export class ClaimsApplicationService {
         if (!claim.bankName) errors.push('Bank name is required');
         if (!claim.iban?.trim() && !claim.accountNumber?.trim())
           errors.push('IBAN or account number is required');
+        if (
+          claim.germanContributionMonths === null ||
+          claim.germanContributionMonths === undefined
+        )
+          errors.push('German contribution months are required');
         if (!claim.confirmationAccuracyAccepted)
           errors.push('Accuracy confirmation is required');
         if (!claim.confirmationAuthorizationAccepted)

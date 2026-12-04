@@ -1,25 +1,21 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
-import { Resource } from 'sst';
+import { isLinked } from '../../../utils/sst-links';
 import { env } from '../../../utils/env';
 import { isE2eTestAddress } from '../../../utils/e2e';
 import { logger, toErrorMeta } from '../../../utils/logger';
+import { splitRecipients } from '../../../utils/email-recipients';
 import { leadsConfig } from '../config';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
 
 /**
- * Same availability probe as services/email.ts, plus the `Resource` check:
+ * Same availability probe as services/email.ts (utils/sst-links):
  * the Fargate backend gets `SST_RESOURCE_AtlaesEmail`, the reminder cron
  * (an sst.aws.Function) only gets the encrypted link bundle that
  * `Resource` reads.
  */
 function isSesAvailable(): boolean {
-  if (process.env.SST_RESOURCE_AtlaesEmail) return true;
-  try {
-    return 'AtlaesEmail' in Resource;
-  } catch {
-    return false;
-  }
+  return isLinked('AtlaesEmail');
 }
 
 export interface LeadMail {
@@ -59,7 +55,7 @@ export async function sendLeadMail(
       new SendEmailCommand({
         Source: `${leadsConfig.senderName} <${leadsConfig.fromEmail}>`,
         ReplyToAddresses: [leadsConfig.replyTo],
-        Destination: { ToAddresses: [mail.to] },
+        Destination: { ToAddresses: splitRecipients(mail.to) },
         Message: {
           Subject: { Data: mail.subject, Charset: 'UTF-8' },
           Body: {

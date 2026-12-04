@@ -446,15 +446,16 @@ test.describe('Onboarding Edge Cases', () => {
 
     test('shows expandable alternative options', async ({ page }) => {
       await navigateToBankDetails(page);
-      // The current flow presents the own-account, trusted-person, and
-      // SummitFX options before the IBAN entry branch.
+      // The flow presents the own-account and trusted-person options before
+      // the IBAN entry branch ("open a EUR account" was removed by client
+      // decision, QA board 2026-11-12).
       await page.getByRole('button', { name: /Back/i }).click();
       await expect(
         page.getByRole('button', { name: /trusted person/i })
       ).toBeVisible();
       await expect(
         page.getByRole('button', { name: /open a EUR account/i })
-      ).toBeVisible();
+      ).toHaveCount(0);
     });
 
     test('can proceed with IBAN entered', async ({ page }) => {
@@ -470,7 +471,7 @@ test.describe('Onboarding Edge Cases', () => {
   // ============================================================
 
   test.describe('Signature', () => {
-    test('shows draw and upload mode buttons', async ({ page }) => {
+    test('shows the drawing pad only', async ({ page }) => {
       // Navigate to signature step — using a shortcut approach:
       // We test the UI elements exist rather than navigating the full flow again
       await page.goto('/calculator/onboarding');
@@ -545,7 +546,7 @@ test.describe('Onboarding Edge Cases', () => {
 
       // The calculator flow now reaches Signature through Review → Confirm.
       await expect(
-        page.getByRole('heading', { name: 'Review', exact: true })
+        page.getByRole('heading', { name: 'Review your refund request' })
       ).toBeVisible({ timeout: 5_000 });
       await page
         .getByRole('button', { name: 'Continue to declarations' })
@@ -560,21 +561,10 @@ test.describe('Onboarding Edge Cases', () => {
         page.getByRole('heading', { name: 'Add your signature' })
       ).toBeVisible({ timeout: 5_000 });
 
-      // Verify both mode buttons exist
-      await expect(page.getByText('Draw signature')).toBeVisible();
-      await expect(page.getByText('Upload signature image')).toBeVisible();
-
-      // Verify canvas exists in draw mode (default)
+      // Drawn signature only (client decision, QA board 2026-11-12).
       await expect(page.locator('canvas')).toBeVisible();
-
-      // Switch to upload mode
-      await page.getByText('Upload signature image').click();
-      // File input should be available
-      await expect(page.locator('input[type="file"]')).toBeAttached();
-
-      // Switch back to draw mode
-      await page.getByText('Draw signature').click();
-      await expect(page.locator('canvas')).toBeVisible();
+      await expect(page.getByText('Upload signature image')).toHaveCount(0);
+      await expect(page.locator('input[type="file"]')).toHaveCount(0);
     });
   });
 

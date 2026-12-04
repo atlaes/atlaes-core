@@ -80,6 +80,9 @@ export function AccountShell({ children }: { children: ReactNode }) {
       <main id="main" className="acc-main">
         {children}
       </main>
+      <footer className="acc-footer">
+        <Link href="/withdraw-contract">Withdraw from contract here</Link>
+      </footer>
     </div>
   );
 }

@@ -206,10 +206,7 @@ export function isCashOutBasisComplete(b: OnboardingCashOutBasis): boolean {
   return false;
 }
 
-export type BankAccountOption =
-  | 'own_iban'
-  | 'open_free_account'
-  | 'trusted_third_party';
+export type BankAccountOption = 'own_iban' | 'trusted_third_party';
 
 export interface OnboardingBankDetails {
   accountHolder: string;
@@ -219,9 +216,6 @@ export interface OnboardingBankDetails {
   swiftBic: string;
   bankName: string;
   accountOption: BankAccountOption;
-  // For "Open free EUR account" option
-  phoneNumber: string;
-  phoneConsent: boolean;
   // For "Trusted third-party" option
   thirdPartyConfirmed: boolean;
 }
@@ -235,8 +229,12 @@ export interface OnboardingSignature {
 }
 
 // Confirm step (public VBL/ZVK + stage VddB/VddKO claims only — NOT bAV/
-// private). Inserted between Review and Signature. The four Section-1 answers
-// all default to 'no'; changing any to 'yes' stops the refund application.
+// private). Inserted between Review and Signature. Section 1 repeats the
+// questions the claimant answered in the eligibility check: the four
+// public-sector questions on the manual VBL/ZVK path, or the two
+// disability / mandatory-insurance questions for VddB/VddKO and the VBL/ZVK
+// upload path (ConfirmStep's questionSet). All answers default to 'no';
+// changing any to 'yes' stops the refund application.
 // The eight Section-2/3 declarations + authorizations must all be checked to
 // continue. See ConfirmStep.tsx and isConfirmComplete below.
 export interface OnboardingConfirm {
@@ -245,6 +243,9 @@ export interface OnboardingConfirm {
   otherInstitutionInsurance: 'yes' | 'no';
   previousRefund: 'yes' | 'no';
   laterCivilServant: 'yes' | 'no';
+  // Two-question set (Figma 2346-27200 stage, 2346-5922 public upload)
+  currentlyDisabled: 'yes' | 'no';
+  otherMandatoryInsurance: 'yes' | 'no';
   // Section 2 — Important declarations (all required)
   declarationAccurate: boolean;
   declarationRequestRefund: boolean;
@@ -527,8 +528,6 @@ const initialData: OnboardingData = {
     swiftBic: '',
     bankName: '',
     accountOption: 'own_iban',
-    phoneNumber: '',
-    phoneConsent: false,
     thirdPartyConfirmed: false,
   },
   signature: {
@@ -540,6 +539,8 @@ const initialData: OnboardingData = {
     otherInstitutionInsurance: 'no',
     previousRefund: 'no',
     laterCivilServant: 'no',
+    currentlyDisabled: 'no',
+    otherMandatoryInsurance: 'no',
     declarationAccurate: false,
     declarationRequestRefund: false,
     declarationRightsEnd: false,
@@ -552,22 +553,27 @@ const initialData: OnboardingData = {
   successData: {},
 };
 
-// The four Section-1 answers that, if 'yes', stop the refund application.
+// The Section-1 answers that, if 'yes', stop the refund application. Only one
+// question set is shown per claim; the other set's keys stay 'no'.
 export const CONFIRM_STOP_ANSWER_KEYS = [
   'publicSectorAfterEnd',
   'otherInstitutionInsurance',
   'previousRefund',
   'laterCivilServant',
+  'currentlyDisabled',
+  'otherMandatoryInsurance',
 ] as const;
 
 export function areConfirmStopAnswersClear(
   confirm: OnboardingConfirm
 ): boolean {
-  return CONFIRM_STOP_ANSWER_KEYS.every((key) => confirm[key] === 'no');
+  // A blob persisted before a key existed has no value for it; only an
+  // explicit 'yes' stops the claim.
+  return CONFIRM_STOP_ANSWER_KEYS.every((key) => confirm[key] !== 'yes');
 }
 
-// Confirm step is complete (Continue to signature enabled) only when all four
-// Section-1 answers are 'no' AND all eight declaration/authorization
+// Confirm step is complete (Continue to signature enabled) only when no
+// Section-1 answer is 'yes' AND all eight declaration/authorization
 // checkboxes are checked. Shared by canProceedFromSubStep and ConfirmStep.
 export function isConfirmComplete(confirm: OnboardingConfirm): boolean {
   const allChecked =
@@ -916,9 +922,7 @@ export function OnboardingProvider({
             cashOutOk &&
             (data.bankDetails.iban !== '' ||
               data.bankDetails.accountOption !== 'own_iban') &&
-            (!isPrivate ||
-              data.bankDetails.accountOption === 'open_free_account' ||
-              isBavBankComplete(data.bankDetails)) &&
+            (!isPrivate || isBavBankComplete(data.bankDetails)) &&
             (!!data.signature.signatureData ||
               !!data.signature.signatureFile) &&
             data.signature.legalConfirmed
@@ -985,18 +989,12 @@ export function OnboardingProvider({
         case 'bank-details': {
           // bAV/private: the letters also need the BIC and the bank's name.
           const bavBankOk =
-            data.pensionType !== 'private' ||
+            (data.pensionType !== 'private' &&
+              !isStageProvider(data.membership.pensionProvider)) ||
             isBavBankComplete(data.bankDetails);
           // Own IBAN: just need IBAN
           if (data.bankDetails.accountOption === 'own_iban') {
             return data.bankDetails.iban !== '' && bavBankOk;
-          }
-          // Open free EUR account: need phone number and consent
-          if (data.bankDetails.accountOption === 'open_free_account') {
-            return (
-              data.bankDetails.phoneNumber !== '' &&
-              data.bankDetails.phoneConsent
-            );
           }
           // Trusted third-party: need account holder, IBAN, and confirmation
           if (data.bankDetails.accountOption === 'trusted_third_party') {
@@ -1250,15 +1248,6 @@ export function OnboardingProvider({
         ),
         swiftBic: claimOrPrev(claim.swiftBic, prev.bankDetails.swiftBic),
         bankName: claimOrPrev(claim.bankName, prev.bankDetails.bankName),
-        // A saved "open a EUR account" request (and no IBAN yet) resumes on
-        // the SummitFX branch with the phone number already filled in.
-        ...(claim.eurAccountRequest?.phone && !claim.iban
-          ? {
-              accountOption: 'open_free_account' as const,
-              phoneNumber: String(claim.eurAccountRequest.phone),
-              phoneConsent: !!claim.eurAccountRequest.consent,
-            }
-          : {}),
       },
     }));
 

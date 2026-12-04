@@ -19,6 +19,7 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs } from '../drizzle/schema/shared';
 import { sendOpsClaimAttentionEmail } from './email';
+import { mailBrandForClaim } from './mail-brand';
 
 export interface SetHoldOptions {
   /** Who triggered it: the claimant's submission or an admin action. */
@@ -31,7 +32,7 @@ export interface SetHoldOptions {
   notify?: boolean;
 }
 
-function adminClaimUrl(claimId: string): string {
+export function adminClaimUrl(claimId: string): string {
   return `${env.ADMIN_URL.replace(/\/$/, '')}/claims/${claimId}`;
 }
 
@@ -49,6 +50,10 @@ export class ClaimHoldService {
         firstName: claimsTable.firstName,
         lastName: claimsTable.lastName,
         previousHold: claimsTable.submissionHold,
+        // Brand of the ops notice (services/mail-brand.ts).
+        caseType: claimsTable.caseType,
+        pensionType: claimsTable.pensionType,
+        applicationId: claimsTable.applicationId,
       })
       .from(claimsTable)
       .where(eq(claimsTable.id, claimId))
@@ -98,6 +103,7 @@ export class ClaimHoldService {
         summary: SUBMISSION_HOLD_LABELS[hold],
         detailLines: [reason, ...(options.detailLines ?? [])],
         claimUrl: adminClaimUrl(claimId),
+        brand: mailBrandForClaim(row),
       });
     } catch (error) {
       logger.error('Ops hold notice failed', {

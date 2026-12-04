@@ -1,0 +1,109 @@
+/* ---- /withdraw-contract: the contract withdrawal function ---- */
+
+.mk-wd-section .mk-container {
+  display: flex;
+  justify-content: center;
+}
+.mk-wd-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 560px;
+}
+.mk-wd-card {
+  width: 100%;
+  max-width: 560px;
+}
+@media (min-width: 768px) {
+  .mk-wd-card {
+    padding: 36px 36px 40px;
+  }
+}
+.mk-wd-card .mk-p {
+  margin: 0;
+}
+.mk-wd-quiet {
+  background: transparent;
+  border: 1px solid var(--mk-stroke);
+}
+.mk-wd-h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--mk-ink);
+}
+.mk-wd-sub {
+  margin: -8px 0 0;
+}
+.mk-wd-loading {
+  margin: 0;
+}
+.mk-wd-mail {
+  margin: 0;
+  font-weight: 700;
+}
+.mk-wd-mail a {
+  color: var(--mk-navy);
+}
+
+.mk-wd-details {
+  margin: 0;
+  border: 1px solid var(--mk-stroke);
+  border-radius: 14px;
+  padding: 4px 16px;
+}
+.mk-wd-details div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: 14px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--mk-stroke);
+}
+.mk-wd-details div:last-child {
+  border-bottom: 0;
+}
+.mk-wd-details dt {
+  color: var(--mk-body);
+}
+.mk-wd-details dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  color: var(--mk-ink);
+  overflow-wrap: anywhere;
+}
+
+.mk-wd-declaration {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--mk-tint);
+}
+.mk-wd-declaration .mk-p {
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.mk-wd-notice {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  background: #fff4e5;
+  color: #7a4b00;
+}
+.mk-wd-keep {
+  align-self: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mk-body);
+}
+.mk-wd-keep:hover {
+  color: var(--mk-navy);
+}
