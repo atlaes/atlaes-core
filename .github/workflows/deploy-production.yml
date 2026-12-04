@@ -1,0 +1,247 @@
+name: Deploy Production
+
+# Deploys the `production` SST stage (api/vbl/gpr/admin.atlaes.de and
+# atlaes.de) from the main branch. Started by hand only (Actions > Deploy
+# Production > Run workflow, branch main, type "production"). Release path:
+# merge staging into main once staging has been tested, then run this.
+#
+# Every secret and variable comes from the GitHub `production` environment
+# (Settings > Environments > production). Give that environment required
+# reviewers and restrict it to the main branch, so a run waits for approval.
+# Environment secrets override repo secrets of the same name, so a
+# production AWS_ACCESS_KEY_ID there deploys into a separate account.
+#
+# Never add E2E_LOGIN_SECRET, TOTP_LEGACY_JWT_SECRET or MINDEE_API here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "production" to deploy'
+        type: string
+        required: true
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'production'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+
+    env:
+      API_URL: https://api.atlaes.de
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Fail before anything is built when the environment is incomplete.
+      # The SST code checks formats too (sk_live_, ed_live_, JWT length,
+      # SES_IDENTITY_MODE); this step names every missing value at once.
+      - name: Check production configuration
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
+          ADMIN_MIGRATION_TOKEN: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
+          SES_IDENTITY_MODE: ${{ vars.SES_IDENTITY_MODE }}
+          GPR_FRONTEND_URL: ${{ vars.GPR_FRONTEND_URL }}
+          OPS_NOTIFICATION_EMAIL: ${{ vars.OPS_NOTIFICATION_EMAIL }}
+          LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}
+          LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
+          LETTERSHOP_API_KEY: ${{ secrets.LETTERSHOP_API_KEY }}
+          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
+          NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+        run: |
+          missing=0
+          for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY JWT_SECRET \
+            TOTP_ENCRYPTION_KEY ADMIN_MIGRATION_TOKEN MISTRAL_API_KEY \
+            STRIPE_SECRET_KEY STRIPE_EVENT_SOURCE SES_IDENTITY_MODE \
+            GPR_FRONTEND_URL OPS_NOTIFICATION_EMAIL LEADS_NOTIFY_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is not set in the production environment"
+              missing=1
+            fi
+          done
+          if [ "${#ADMIN_MIGRATION_TOKEN}" -lt 32 ]; then
+            echo "::error::ADMIN_MIGRATION_TOKEN must be >= 32 characters"
+            missing=1
+          fi
+          case "$STRIPE_SECRET_KEY" in
+            sk_live_*|rk_live_*) ;;
+            *) echo "::error::STRIPE_SECRET_KEY must be a live key"; missing=1 ;;
+          esac
+          if [ "${LETTERSHOP_MODE:-test}" = "live" ] && [ -z "$LETTERSHOP_API_KEY" ]; then
+            echo "::error::LETTERSHOP_MODE is live but LETTERSHOP_API_KEY is not set"
+            missing=1
+          fi
+          # Optional: features that stay off (and log) without them.
+          [ -z "$LEXOFFICE_API_KEY" ] && echo "::warning::LEXOFFICE_API_KEY not set: payout invoices stay pending"
+          [ -z "$LETTERSHOP_API_KEY" ] && echo "::warning::LETTERSHOP_API_KEY not set: claim letters are not sent"
+          [ -z "$NEXT_PUBLIC_GOOGLE_MAPS_API_KEY" ] && echo "::warning::NEXT_PUBLIC_GOOGLE_MAPS_API_KEY not set: no address suggestions"
+          echo "Lettershop mode: ${LETTERSHOP_MODE:-test}"
+          exit $missing
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Get pnpm store directory
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same Pulumi/Bun mirrors as deploy-staging.yml (GitHub release assets
+      # returned 504 for hours on 2026-11-08). Keep the versions in step.
+      - name: Install Pulumi for SST
+        continue-on-error: true
+        env:
+          PULUMI_VERSION: 3.210.0
+        run: |
+          mkdir -p ~/.config/sst/bin
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://get.pulumi.com/releases/sdk/pulumi-v${PULUMI_VERSION}-linux-x64.tar.gz" \
+            | tar -xz -C ~/.config/sst/bin --strip-components=1
+          ~/.config/sst/bin/pulumi version
+
+      - name: Install Bun for SST
+        continue-on-error: true
+        env:
+          BUN_VERSION: 1.2.1
+        run: |
+          cd "$RUNNER_TEMP"
+          npm pack --silent "@oven/bun-linux-x64-baseline@${BUN_VERSION}"
+          tar -xzf "oven-bun-linux-x64-baseline-${BUN_VERSION}.tgz"
+          mkdir -p ~/.config/sst/bin
+          install -m 0755 package/bin/bun ~/.config/sst/bin/bun
+          ~/.config/sst/bin/bun --version
+
+      - name: Deploy to production
+        run: npx sst deploy --stage production
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: eu-central-1
+          # SST secrets (sst.Secret in resources/services) come from these
+          # SST_SECRET_<Name> variables, so production needs no
+          # `sst secret set`. The migration token is the same value the
+          # migration step below sends.
+          SST_SECRET_AdminMigrationToken: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+          SST_SECRET_MistralApiKey: ${{ secrets.MISTRAL_API_KEY }}
+          SST_SECRET_LettershopApiKey: ${{ secrets.LETTERSHOP_API_KEY }}
+          SST_SECRET_LettershopApiSecret: ${{ secrets.LETTERSHOP_API_SECRET }}
+          MISTRAL_EXTRACTION_MODEL: mistral-medium-latest
+          # New values for production; never copy staging's. Losing
+          # TOTP_ENCRYPTION_KEY breaks every law-firm 2FA enrolment, so keep
+          # an offline copy.
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TOTP_ENCRYPTION_KEY: ${{ secrets.TOTP_ENCRYPTION_KEY }}
+          # Live Stripe key and the live-mode EventBridge partner source
+          # (aws.partner/stripe.com/ed_live_…), associated in the deploying
+          # AWS account before the first deploy.
+          STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
+          STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
+          STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
+          # reuse = same AWS account as staging, create = own account
+          # (resources/email/index.ts).
+          SES_IDENTITY_MODE: ${{ vars.SES_IDENTITY_MODE }}
+          # test (default) until real letters should be printed and billed.
+          LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
+          # Creates real invoices.
+          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
+          NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
+          GPR_FRONTEND_URL: ${{ vars.GPR_FRONTEND_URL }}
+          OPS_NOTIFICATION_EMAIL: ${{ vars.OPS_NOTIFICATION_EMAIL }}
+          LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}
+          LEADS_V0900_GUIDE_URL: ${{ vars.LEADS_V0900_GUIDE_URL }}
+          LEADS_WEGZUG_GUIDE_URL: ${{ vars.LEADS_WEGZUG_GUIDE_URL }}
+
+      # Same cut-over-safe polling as deploy-staging.yml: retry until the
+      # container that answers reports the newest migration tag of this
+      # checkout (an old task still behind the ALB reports an older one).
+      - name: Run database migrations
+        env:
+          ADMIN_MIGRATION_TOKEN: ${{ secrets.ADMIN_MIGRATION_TOKEN }}
+        run: |
+          EXPECTED_TAG=$(jq -r '.entries[-1].tag' packages/functions/src/drizzle/migrations/meta/_journal.json)
+          echo "Expecting migrations tag: $EXPECTED_TAG"
+
+          MAX_ATTEMPTS=15
+          SLEEP_SECONDS=20
+
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            echo "Attempt $attempt/$MAX_ATTEMPTS: calling migrations endpoint..."
+            RESPONSE=$(curl -sS --max-time 120 -X POST \
+              "$API_URL/api/migrations/run" \
+              -H "x-admin-token: $ADMIN_MIGRATION_TOKEN" \
+              -H "content-type: application/json" || true)
+            echo "$RESPONSE"
+
+            if echo "$RESPONSE" | grep -q '"success":true' && \
+               echo "$RESPONSE" | grep -q "\"latestTag\":\"$EXPECTED_TAG\""; then
+              echo "Migrations applied on the deployed container (tag: $EXPECTED_TAG)."
+              exit 0
+            fi
+
+            echo "Deployed container not yet on tag $EXPECTED_TAG — retrying in ${SLEEP_SECONDS}s..."
+            LAST_RESPONSE="$RESPONSE"
+            sleep "$SLEEP_SECONDS"
+          done
+
+          echo "Exhausted $MAX_ATTEMPTS attempts waiting for tag $EXPECTED_TAG."
+          echo "Last response: $LAST_RESPONSE"
+          exit 1
+
+      # Checks that need no login and send no mail. The rest of the smoke
+      # test (sign-in mail, OCR, a real Checkout, next-morning cron logs) is
+      # manual; see docs/production-env-checklist-2026-12-02.md.
+      - name: Smoke test
+        run: |
+          fail=0
+          check() { if [ "$2" = "$3" ]; then echo "ok   $1 ($2)"; else echo "::error::$1: expected $3, got $2"; fail=1; fi; }
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/api/health")
+          check "API health" "$code" 200
+
+          # The e2e test login must not exist in production.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$API_URL/api/e2e/cleanup")
+          check "e2e routes off" "$code" 404
+
+          allow=$(curl -s -o /dev/null -D - -X OPTIONS "$API_URL/api/health" \
+            -H 'Origin: https://vbl.atlaes.de' -H 'Access-Control-Request-Method: GET' \
+            | grep -i '^access-control-allow-origin:' | tr -d '\r' | awk '{print $2}')
+          check "CORS allows vbl.atlaes.de" "$allow" "https://vbl.atlaes.de"
+
+          deny=$(curl -s -o /dev/null -D - -X OPTIONS "$API_URL/api/health" \
+            -H 'Origin: https://staging.vbl.atlaes.de' -H 'Access-Control-Request-Method: GET' \
+            | grep -ci '^access-control-allow-origin: https://staging' || true)
+          check "CORS refuses staging origins" "$deny" 0
+
+          for url in https://atlaes.de https://vbl.atlaes.de https://gpr.atlaes.de https://admin.atlaes.de; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L "$url")
+            check "$url loads" "$code" 200
+          done
+          exit $fail
