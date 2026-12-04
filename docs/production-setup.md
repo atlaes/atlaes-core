@@ -30,7 +30,7 @@ CompanyPension (the VBL app) stays on staging only. Deploys run from `main` thro
    - After the first deploy, open *Identities → germanypensionrefund.com* and add its 3 DKIM CNAME records at Wix (step 2).
 5. **Stripe live.**
    1. In Stripe: *Developers → Event destinations → Amazon EventBridge*, choosing this account ID and `eu-central-1`.
-   2. Associate the `aws.partner/stripe.com/ed_live_…` source under *EventBridge → Partner event sources* **before** the first deploy.
+   2. Associate the `aws.partner/stripe.com/ed_…` source (live sources have no `test_` in the name) under *EventBridge → Partner event sources* **before** the first deploy.
 
 ## 2. Wix DNS (germanypensionrefund.com)
 
@@ -72,7 +72,7 @@ Staging's SST secrets (`sst secret set --stage staging`) are not visible to prod
 |---|---|
 | `PRODUCTION_AWS_ACCOUNT_ID` | the production account ID |
 | `GPR_CERT_ARN` | the issued us-east-1 certificate ARN |
-| `STRIPE_EVENT_SOURCE` | `aws.partner/stripe.com/ed_live_…` |
+| `STRIPE_EVENT_SOURCE` | `aws.partner/stripe.com/ed_…` (live; not `ed_test_…`) |
 | `OPS_NOTIFICATION_EMAIL`, `LEADS_NOTIFY_EMAIL` | company mailboxes |
 | `LETTERSHOP_MODE` | optional: `test` (default), `live` or `off` |
 | `LEADS_V0900_GUIDE_URL`, `LEADS_WEGZUG_GUIDE_URL` | optional |
