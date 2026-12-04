@@ -44,7 +44,7 @@ export const corsMiddleware = cors({
       'http://127.0.0.1:3000',
     ];
 
-    // Production drops the staging and localhost entries (APP_STAGE).
+    // Production answers only APP_ORIGINS (utils/allowed-origins.ts).
     return originsForStage(allowedOrigins).includes(origin || '')
       ? origin
       : null;

@@ -2,6 +2,13 @@ import { cluster, vpc } from '../network';
 import { postgres } from '../database';
 import { bucket } from '../storage';
 import { email } from '../email';
+import {
+  ADMIN_URL,
+  API_HOST,
+  API_URL,
+  GPR_URL,
+  SES_FROM_EMAIL,
+} from '../domains';
 
 // Migration runner token. Gates POST /api/migrations/run, which CI/CD
 // invokes after each staging deploy. Set per-stage via:
@@ -26,6 +33,15 @@ const lettershopSftpPassword =
     : new sst.Secret('LettershopSftpPassword');
 
 const isProduction = $app.stage === 'production';
+
+// Where links in mails and sign-in fallbacks point. Production is GPR
+// only, so its default app is the GPR site; staging keeps the
+// CompanyPension (VBL) app as the default and GPR_FRONTEND_URL from the
+// workflow.
+const FRONTEND_URL = isProduction ? GPR_URL : 'https://staging.vbl.atlaes.de';
+const GPR_FRONTEND_URL = isProduction
+  ? GPR_URL
+  : (process.env.GPR_FRONTEND_URL ?? '');
 
 /**
  * Secrets the deploy workflow passes from GitHub secrets
@@ -103,29 +119,28 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
     ...(lettershopSftpPassword ? [lettershopSftpPassword] : []),
   ],
   environment: {
-    FRONTEND_URL:
-      $app.stage === 'production'
-        ? 'https://vbl.atlaes.de'
-        : 'https://staging.vbl.atlaes.de',
+    FRONTEND_URL,
     // Admin app origin; magic links for admin and law-firm users open here.
-    ADMIN_URL:
-      $app.stage === 'production'
-        ? 'https://admin.atlaes.de'
-        : 'https://staging.admin.atlaes.de',
+    ADMIN_URL,
+    GPR_FRONTEND_URL,
     // Ops mailbox for law-firm portal activity (uploads, case events).
     // Unset = notices are logged only.
-    GPR_FRONTEND_URL: process.env.GPR_FRONTEND_URL ?? '',
     OPS_NOTIFICATION_EMAIL: process.env.OPS_NOTIFICATION_EMAIL ?? '',
     // Public origin of this API (blog image URLs); the container only sees
     // the load balancer's internal address otherwise.
-    PUBLIC_API_URL: isProduction
-      ? 'https://api.atlaes.de'
-      : 'https://staging.api.atlaes.de',
+    PUBLIC_API_URL: API_URL,
+    // Browser origins the API answers in production (CORS and sign-in
+    // link callbacks, utils/allowed-origins.ts): the GPR site and the
+    // admin portal only. Empty elsewhere = the built-in staging list.
+    APP_ORIGINS: isProduction ? [GPR_URL, ADMIN_URL].join(',') : '',
+    // Every mail of production is Germany Pension Refund branded (the
+    // sign-in mail picks its brand from this; staging decides by origin).
+    MAIL_BRAND: isProduction ? 'gpr' : '',
     JWT_SECRET: jwtSecret,
     NODE_ENV: 'production',
-    // Both companypension.de and atlaes.de are verified SES identities in
-    // the staging account; the brand address is the sender.
-    SES_FROM_EMAIL: 'noreply@companypension.de',
+    // noreply@germanypensionrefund.com in production,
+    // noreply@companypension.de on staging (resources/domains.ts).
+    SES_FROM_EMAIL,
     STRIPE_SECRET_KEY: stripeSecretKey,
     STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET ?? '',
     TOTP_ENCRYPTION_KEY: totpEncryptionKey,
@@ -162,8 +177,7 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
       $app.stage === 'production' ? '' : (process.env.E2E_LOGIN_SECRET ?? ''),
   },
   loadBalancer: {
-    domain:
-      $app.stage === 'production' ? 'api.atlaes.de' : 'staging.api.atlaes.de',
+    domain: API_HOST,
     ports: [
       { listen: '80/http', forward: '3001/http' },
       { listen: '443/https', forward: '3001/http' },
@@ -189,13 +203,10 @@ export const leadsReminderCron = new sst.aws.Cron('LeadsReminderCron', {
       // read APP_STAGE; without it a cron falls back to non-production.
       APP_STAGE: $app.stage,
       NODE_ENV: 'production',
-      SES_FROM_EMAIL: 'noreply@companypension.de',
+      SES_FROM_EMAIL,
       LEADS_NOTIFY_EMAIL: process.env.LEADS_NOTIFY_EMAIL ?? '',
       // The VBL reminder e-mail links to the app and its logo.
-      FRONTEND_URL:
-        $app.stage === 'production'
-          ? 'https://vbl.atlaes.de'
-          : 'https://staging.vbl.atlaes.de',
+      FRONTEND_URL,
     },
   },
 });
@@ -219,13 +230,10 @@ export const clientUpdatesCron = new sst.aws.Cron('ClientUpdatesCron', {
       // read APP_STAGE; without it a cron falls back to non-production.
       APP_STAGE: $app.stage,
       NODE_ENV: 'production',
-      SES_FROM_EMAIL: 'noreply@companypension.de',
+      SES_FROM_EMAIL,
       OPS_NOTIFICATION_EMAIL: process.env.OPS_NOTIFICATION_EMAIL ?? '',
-      GPR_FRONTEND_URL: process.env.GPR_FRONTEND_URL ?? '',
-      ADMIN_URL:
-        $app.stage === 'production'
-          ? 'https://admin.atlaes.de'
-          : 'https://staging.admin.atlaes.de',
+      GPR_FRONTEND_URL,
+      ADMIN_URL,
     },
   },
 });
@@ -246,13 +254,10 @@ export const payoutEmailsCron = new sst.aws.Cron('PayoutEmailsCron', {
       // read APP_STAGE; without it a cron falls back to non-production.
       APP_STAGE: $app.stage,
       NODE_ENV: 'production',
-      SES_FROM_EMAIL: 'noreply@companypension.de',
+      SES_FROM_EMAIL,
       OPS_NOTIFICATION_EMAIL: process.env.OPS_NOTIFICATION_EMAIL ?? '',
-      GPR_FRONTEND_URL: process.env.GPR_FRONTEND_URL ?? '',
-      ADMIN_URL:
-        $app.stage === 'production'
-          ? 'https://admin.atlaes.de'
-          : 'https://staging.admin.atlaes.de',
+      GPR_FRONTEND_URL,
+      ADMIN_URL,
     },
   },
 });

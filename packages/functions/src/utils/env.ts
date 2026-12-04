@@ -88,6 +88,13 @@ const baseEnvSchema = z.object({
   ADMIN_URL: z.string().optional().default('http://localhost:3003'),
   // Public origin of this API (blog image URLs). Unset = the request origin.
   PUBLIC_API_URL: z.string().optional(),
+  // Production only (resources/services): the browser origins the API
+  // answers (utils/allowed-origins.ts) and the brand of every sign-in mail.
+  APP_ORIGINS: z.string().optional(),
+  MAIL_BRAND: z.preprocess(
+    emptyToUndefined,
+    z.enum(['gpr', 'companypension']).optional()
+  ),
   // Ops mailbox for law-firm activity (uploads, case events). Unset = log only.
   OPS_NOTIFICATION_EMAIL: z.string().optional(),
   // SES email
