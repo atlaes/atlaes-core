@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
+  completeStageFinalQuestions,
   expectEligibleResult,
   expectNotEligibleResult,
   expectWaitingResult,
@@ -17,7 +18,10 @@ import {
  * Rules: components/vbl/get-started/flows/stage.ts. Under 12 and 120+
  * months are rejected; 12–35 and 36–119 ask the employment end date;
  * 36–119 adds the since-2018 / since-2001 questions by end date; a refund
- * starts 24 months after the employment ended.
+ * starts 24 months after the employment ended. Every case that passes the
+ * contribution checks then answers the two final questions (disability,
+ * mandatory insurance elsewhere) before the result, including the waiting
+ * one; a Yes stops the refund (QA board 2026-11-12, commit cd02804).
  */
 
 async function startStage(page: Page, provider: 'VddB' | 'VddKO') {
@@ -41,6 +45,7 @@ test.describe('eligibility · stage', () => {
       await startStage(page, provider);
       await selectStageContributionDuration(page, '12 to 35 months');
       await selectEmploymentEndDate(page, 'January', '2020');
+      await completeStageFinalQuestions(page);
       await expectEligibleResult(page);
     });
 
@@ -58,6 +63,7 @@ test.describe('eligibility · stage', () => {
     await selectStageContributionDuration(page, '36 to 119 months');
     await selectEmploymentEndDate(page, 'June', '2012');
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -89,6 +95,7 @@ test.describe('eligibility · stage', () => {
     await selectEmploymentEndDate(page, 'June', '2021');
     await selectStageContributionDuration(page, 'Less than 36 months');
     await selectStageContributionDuration(page, 'Less than 60 months');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -117,6 +124,7 @@ test.describe('eligibility · stage', () => {
     expect(years).toContain('2000');
     expect(years).toContain('1960');
     await selectEmploymentEndDate(page, 'June', '1999');
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
 
@@ -127,6 +135,7 @@ test.describe('eligibility · stage', () => {
     await startStage(page, 'VddB');
     await selectStageContributionDuration(page, '12 to 35 months');
     await selectEmploymentEndDate(page, end.month, end.year);
+    await completeStageFinalQuestions(page);
     await expectWaitingResult(page);
   });
 
@@ -135,6 +144,22 @@ test.describe('eligibility · stage', () => {
     await startStage(page, 'VddKO');
     await selectStageContributionDuration(page, '12 to 35 months');
     await selectEmploymentEndDate(page, end.month, end.year);
+    await completeStageFinalQuestions(page);
     await expectEligibleResult(page);
   });
+
+  for (const answers of [
+    ['Yes', 'No'],
+    ['No', 'Yes'],
+  ] as const) {
+    test(`final questions ${answers.join('/')} → cannot be started`, async ({
+      page,
+    }) => {
+      await startStage(page, 'VddKO');
+      await selectStageContributionDuration(page, '12 to 35 months');
+      await selectEmploymentEndDate(page, 'January', '2020');
+      await completeStageFinalQuestions(page, [...answers], 'VddKO');
+      await expectNotEligibleResult(page);
+    });
+  }
 });
