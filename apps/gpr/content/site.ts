@@ -130,6 +130,8 @@ export const FOOTER_LEGAL: FooterLink[] = [
   { label: 'Legal Notice', href: '/legalnoticedisclaimer' },
   { label: 'Privacy Policy', href: '/privacy-policy' },
   { label: 'Data Access & Deletion Request (GDPR)', href: '/data-request' },
+  // The online withdrawal function: always reachable, plainly labelled.
+  { label: 'Withdraw from contract here', href: '/withdraw-contract' },
 ];
 
 export const FOOTER_SOCIAL: FooterLink[] = [
