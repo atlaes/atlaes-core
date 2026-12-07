@@ -34,7 +34,7 @@ import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
 
 /** Every address on these domains becomes admin at magic-link sign-in. */
-const ADMIN_DOMAINS = ['atlaes.de', 'alibuas.com'];
+const ADMIN_DOMAINS = ['atlaes.de', 'alibuas.com', 'germanypensionrefund.com'];
 /**
  * Single addresses that become admin on staging and other non-production
  * stages only (APP_STAGE, set by resources/services; unset = off). Production keeps the
