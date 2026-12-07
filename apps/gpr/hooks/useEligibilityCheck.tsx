@@ -22,6 +22,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   ReactNode,
 } from 'react';
 import apiClient, { magicLinkErrorMessage } from '@/lib/api';
@@ -313,6 +314,52 @@ function attributionFields(a: Attribution | null) {
   };
 }
 
+/**
+ * Browser-history entry of one flow step (user-flow checklist 7.2): every
+ * step is its own entry, so the browser's Back and Forward move through
+ * the steps instead of leaving the page. `depth` counts the flow entries
+ * below this one; the page's own entry is depth 0. `path` keeps a pop on
+ * another page's entry from moving this flow.
+ */
+interface FlowEntry {
+  gprCheckStep: number;
+  gprCheckDepth: number;
+  gprCheckPath: string;
+}
+
+/**
+ * The state for a new or replaced entry. It keeps the current entry's
+ * Next.js keys (`__NA`, the router tree): the app router reloads the page
+ * on Back to an entry without them, and on the first render its
+ * history patch is not installed yet to copy them for us.
+ */
+function flowEntry(
+  path: string,
+  step: number,
+  depth: number
+): Record<string, unknown> & FlowEntry {
+  const current = window.history.state;
+  return {
+    ...(current && typeof current === 'object' ? current : {}),
+    gprCheckStep: step,
+    gprCheckDepth: depth,
+    gprCheckPath: path,
+  };
+}
+
+function readFlowEntry(state: unknown, path: string): FlowEntry | null {
+  if (!state || typeof state !== 'object') return null;
+  const s = state as Partial<FlowEntry>;
+  if (typeof s.gprCheckStep !== 'number' || s.gprCheckPath !== path) {
+    return null;
+  }
+  return {
+    gprCheckStep: s.gprCheckStep,
+    gprCheckDepth: typeof s.gprCheckDepth === 'number' ? s.gprCheckDepth : 0,
+    gprCheckPath: path,
+  };
+}
+
 interface EligibilityProviderProps {
   children: ReactNode;
   flowType?: EligibilityFlowType;
@@ -540,13 +587,102 @@ export function EligibilityProvider({
     steps,
   ]);
 
-  const goToPreviousStep = useCallback(() => {
-    if (step === 'result') {
-      setCurrentStep(countryBlock(answers) || isCalc ? 0 : resultFrom);
+  // ── Browser history (checklist 7.2) ──────────────────────────────────
+  // Each step change pushes an entry; Back/Forward restore its step. The
+  // on-page Back and "Change my answers" walk the same history, so the
+  // browser's buttons and the page's buttons never disagree.
+  const stepRef = useRef(currentStep);
+  stepRef.current = currentStep;
+  const decisionRef = useRef(decision);
+  decisionRef.current = decision;
+  const citizenshipRef = useRef(formData.citizenship);
+  citizenshipRef.current = formData.citizenship;
+  // The step an on-page Back or rewind is heading for, until its popstate.
+  const pendingPop = useRef<number | null>(null);
+  const historyReady = useRef(false);
+  const pathRef = useRef('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!historyReady.current) {
+      // The page's own entry; entries left from before a reload are
+      // overwritten as the visitor moves on.
+      historyReady.current = true;
+      pathRef.current = window.location.pathname;
+      window.history.replaceState(
+        flowEntry(pathRef.current, currentStep, 0),
+        ''
+      );
       return;
     }
-    if (currentStep > 0) setCurrentStep((prev) => prev - 1);
-  }, [step, answers, isCalc, currentStep, resultFrom]);
+    if (pendingPop.current !== null) return;
+    const entry = readFlowEntry(window.history.state, pathRef.current);
+    if (entry && entry.gprCheckStep === currentStep) return;
+    window.history.pushState(
+      flowEntry(
+        pathRef.current,
+        currentStep,
+        entry ? entry.gprCheckDepth + 1 : 0
+      ),
+      ''
+    );
+  }, [currentStep]);
+
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      const pending = pendingPop.current;
+      pendingPop.current = null;
+      const entry = readFlowEntry(e.state, pathRef.current);
+      if (!entry) return;
+      let target = Math.min(entry.gprCheckStep, steps.length - 1);
+      if (pending !== null) {
+        target = pending;
+      } else if (target > 0 && !citizenshipRef.current) {
+        // An entry from before a reload: the answers are gone.
+        target = 0;
+      } else if (target >= resultIndex && !decisionRef.current) {
+        // Forward to a result whose answers were changed since: stay.
+        target = Math.min(stepRef.current, resultIndex - 1);
+      }
+      if (target !== entry.gprCheckStep) {
+        window.history.replaceState(
+          flowEntry(pathRef.current, target, entry.gprCheckDepth),
+          ''
+        );
+      }
+      setCurrentStep(target);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [steps.length, resultIndex]);
+
+  // A changed answer outdates the result; the next "Next" decides again.
+  useEffect(() => {
+    if (stepRef.current < resultIndex) setDecision(null);
+  }, [formData, resultIndex]);
+
+  /** Go to `target` by `back` entries of history when there are that many. */
+  const rewindTo = useCallback((target: number, back: number) => {
+    const entry =
+      typeof window === 'undefined'
+        ? null
+        : readFlowEntry(window.history.state, pathRef.current);
+    const n = back < 0 && entry ? entry.gprCheckDepth : back;
+    if (entry && n > 0 && entry.gprCheckDepth >= n) {
+      pendingPop.current = target;
+      window.history.go(-n);
+      return;
+    }
+    setCurrentStep(target);
+  }, []);
+
+  const goToPreviousStep = useCallback(() => {
+    if (step === 'result') {
+      rewindTo(countryBlock(answers) || isCalc ? 0 : resultFrom, 1);
+      return;
+    }
+    if (currentStep > 0) rewindTo(currentStep - 1, 1);
+  }, [step, answers, isCalc, currentStep, resultFrom, rewindTo]);
 
   const goToAccount = useCallback(() => {
     setCurrentStep(steps.indexOf('account'));
@@ -554,8 +690,9 @@ export function EligibilityProvider({
 
   const editAnswers = useCallback(() => {
     setDecision(null);
-    setCurrentStep(0);
-  }, []);
+    // Back to the flow's first entry: Back from there leaves the page.
+    rewindTo(0, -1);
+  }, [rewindTo]);
 
   const resetForm = useCallback(() => {
     setFormData(initialFormData);
