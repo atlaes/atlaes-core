@@ -68,6 +68,9 @@ export const leads = gpr.table(
     attestedAt: timestamp('attested_at', { withTimezone: true }),
 
     // Attribution
+    // Referral partner page the flow started on (services/partners.ts,
+    // migration 0040): 'creet' | 'refundsib' | 'phoebe'.
+    partner: varchar('partner', { length: 40 }),
     widget: varchar('widget', { length: 100 }),
     via: varchar('via', { length: 100 }),
     referrer: varchar('referrer', { length: 2000 }),
@@ -113,6 +116,10 @@ export const leads = gpr.table(
       table.reminderOptIn,
       table.reminderSentAt,
       table.reminderDueOn
+    ),
+    partnerCreatedIdx: index('leads_partner_created_idx').on(
+      table.partner,
+      table.createdAt
     ),
     typeCreatedIdx: index('leads_type_created_idx').on(
       table.type,

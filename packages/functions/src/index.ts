@@ -41,6 +41,7 @@ import payoutAdmin from './routes/payout-admin';
 import integrationsAdmin from './routes/integrations-admin';
 import directSubmissionAdmin from './routes/direct-submission-admin';
 import blog, { adminBlog } from './routes/blog';
+import partnersAdmin from './routes/partners-admin';
 import e2e from './routes/e2e';
 
 // Fail fast before serving traffic if this backend would expose
@@ -93,6 +94,7 @@ app.route('/api/admin/integrations', integrationsAdmin);
 app.route('/api/admin/direct-submission', directSubmissionAdmin);
 app.route('/api/admin/blog', adminBlog);
 app.route('/api/admin/eligibility-leads', adminEligibilityLeads);
+app.route('/api/admin/partners', partnersAdmin);
 app.route('/api/blog', blog);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).
 app.route('/api/e2e', e2e);

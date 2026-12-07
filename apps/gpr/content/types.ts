@@ -36,6 +36,16 @@ export type Block =
   /** Review wall — the homepage reviews snapshot (`components/marketing/home/Reviews`). */
   | { t: 'reviews' };
 
+/** One H2 section of a partner landing (`app/(marketing)/_core/PartnerSections`). */
+export interface PartnerSection {
+  id: string;
+  label: string;
+  h2: string;
+  blocks: Block[];
+  /** Rules sections: blocks after the numbered rows (e.g. a closing link). */
+  after?: Block[];
+}
+
 export interface FaqItem {
   q: string;
   a: string;

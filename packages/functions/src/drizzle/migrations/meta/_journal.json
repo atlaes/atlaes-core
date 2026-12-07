@@ -260,6 +260,13 @@
       "when": 1791706654025,
       "tag": "0039_gpr_eligibility_leads",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1791793054025,
+      "tag": "0040_partner_tag",
+      "breakpoints": true
     }
   ]
 }

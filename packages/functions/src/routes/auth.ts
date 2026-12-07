@@ -25,6 +25,7 @@ import {
   createEligibilitySignup,
   eligibilityCheckSchema,
 } from '../services/leads/gpr-eligibility';
+import { adoptUserPartner, partnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
@@ -33,7 +34,7 @@ import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
 
 /** Every address on these domains becomes admin at magic-link sign-in. */
-const ADMIN_DOMAINS = ['atlaes.de', 'alibuas.com'];
+const ADMIN_DOMAINS = ['atlaes.de', 'alibuas.com', 'germanypensionrefund.com'];
 /**
  * Single addresses that become admin on staging and other non-production
  * stages only (APP_STAGE, set by resources/services; unset = off). Production keeps the
@@ -656,6 +657,19 @@ auth.post(
         });
 
         logger.info(`New user created via magic link: ${user.email}`);
+      }
+
+      // Referral partner (services/partners.ts): an account without one
+      // takes the tag of its newest partner-tagged eligibility lead.
+      try {
+        await adoptUserPartner(user.id, await partnerFromLeads(user.email));
+      } catch (partnerError) {
+        logger.warn('Could not tag the account with its partner', {
+          error:
+            partnerError instanceof Error
+              ? partnerError.message
+              : String(partnerError),
+        });
       }
 
       // The link proves the address: verify the account, and if it was
