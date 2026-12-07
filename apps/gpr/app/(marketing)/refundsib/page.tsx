@@ -18,12 +18,7 @@ import {
   SIB_SERVICE,
   SIB_STEP1,
 } from '@/content/pages/refundsib';
-import {
-  CoreCta,
-  CoreHero,
-  CoreRail,
-  CoreSplit,
-} from '../_core/CoreHero';
+import { CoreCta, CoreHero, CoreRail, CoreSplit } from '../_core/CoreHero';
 import '../_core/core.css';
 
 /** Partner landing (Settle in Berlin): noindex, follow; EN only; no JSON-LD. */
@@ -43,7 +38,7 @@ export const metadata: Metadata = {
 export default function RefundSibRoute() {
   return (
     <article className="mk-refundsib mk-core">
-      <AttributionCapture />
+      <AttributionCapture partner="refundsib" />
 
       {/* Hero (822:2058): partner badge, H1, notice + who-we-are cards */}
       <CoreHero

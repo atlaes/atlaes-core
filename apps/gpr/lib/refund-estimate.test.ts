@@ -25,6 +25,21 @@ describe('estimateRefund — worked checks from the brief', () => {
     expect(e.scaled).toBe(false);
   });
 
+  // GPR_Creet_Page brief 2026-12-02 § 6 check 2 and its illustrative
+  // calculation: above the ceiling in all four years.
+  it('Jan 2021 – Dec 2024, €8,000, West → €32,364 (Creet page)', () => {
+    const e = estimateRefund({
+      first: ym(2021, 1),
+      last: ym(2024, 12),
+      months: 48,
+      region: 'west',
+      salary: 8000,
+    });
+    expect(formatEuro(e.total)).toBe('€32,364');
+    // 9.3 % of the full salary would be €35,712; €3,348 was never contributed.
+    expect(formatEuro(8000 * 48 * 0.093)).toBe('€35,712');
+  });
+
   it('Jan 2025 – Dec 2025, €9,000, West → ceiling → €8,984', () => {
     const e = estimateRefund({
       first: ym(2025, 1),

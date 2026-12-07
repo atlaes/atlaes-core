@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
+import { partnerField } from '../partners';
 import {
   formatFileFromLabel,
   renderEligibilityReminderEmail,
@@ -109,6 +110,8 @@ export const attributionSchema = {
   gclid: optStr(255),
   fbclid: optStr(255),
   via: optStr(100),
+  // Referral partner page the flow started on (services/partners.ts).
+  partner: partnerField,
 };
 
 /**
@@ -274,6 +277,7 @@ function baseRow(
     residence: check.answers.residence,
     lastContributionMonth: check.answers.effectiveLastMonth ?? null,
     via: check.via ?? null,
+    partner: check.partner ?? null,
     referrer: check.referrer ?? null,
     landingPage: check.landingPage ?? null,
     utmSource: check.utmSource ?? null,
@@ -472,6 +476,7 @@ export interface AdminEligibilityLead {
   gclid: string | null;
   fbclid: string | null;
   via: string | null;
+  partner: string | null;
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -506,6 +511,7 @@ function toAdmin(l: Lead): AdminEligibilityLead {
     gclid: l.gclid,
     fbclid: l.fbclid,
     via: l.via,
+    partner: l.partner,
   };
 }
 

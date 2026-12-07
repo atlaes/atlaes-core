@@ -309,6 +309,7 @@ function attributionFields(a: Attribution | null) {
     gclid: a.gclid,
     fbclid: a.fbclid,
     via: a.via,
+    partner: a.partner,
   };
 }
 

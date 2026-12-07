@@ -21,6 +21,7 @@ import {
 } from '../drizzle/schema/claims';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { getPresignedUrl } from '../utils/s3';
+import { partnerField } from '../services/partners';
 import {
   buildClientA1002,
   ClientA1002Error,
@@ -46,6 +47,7 @@ const attributionSchema = z
     gclid: z.string().max(200).optional(),
     fbclid: z.string().max(200).optional(),
     via: z.string().max(200).optional(),
+    partner: partnerField,
     referrer: z.string().max(2000).optional(),
     landingPage: z.string().max(2000).optional(),
     capturedAt: z.string().max(40).optional(),

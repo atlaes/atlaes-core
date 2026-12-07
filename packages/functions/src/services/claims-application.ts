@@ -60,6 +60,7 @@ import {
   profiles,
 } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
+import { adoptUserPartner, normalizePartner } from './partners';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -654,6 +655,20 @@ export class ClaimsApplicationService {
     try {
       const resolvedCaseType =
         caseType ?? deriveCaseTypeOnCreate({ applicationId });
+      // Referral partner: this visit's tag, else the account's; the
+      // account adopts it if it had none (services/partners.ts).
+      const partner =
+        normalizePartner(attribution?.partner) ??
+        normalizePartner(
+          (
+            await db
+              .select({ partner: users.partner })
+              .from(users)
+              .where(eq(users.id, userId))
+              .limit(1)
+          )[0]?.partner
+        );
+      await adoptUserPartner(userId, partner);
       const result = await db.transaction(async (tx: any) => {
         // Create the claim
         const [newClaim] = await tx
@@ -663,6 +678,7 @@ export class ClaimsApplicationService {
             applicationId: applicationId || null,
             caseType: resolvedCaseType,
             attribution: attribution ?? null,
+            partner,
             identityCertifyingAuthority:
               initial.identityCertifyingAuthority ?? null,
             status: 'draft',
