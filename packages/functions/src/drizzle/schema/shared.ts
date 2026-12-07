@@ -1,4 +1,15 @@
-import { pgSchema, uuid, varchar, boolean, timestamp, jsonb, text, integer, decimal, date } from 'drizzle-orm/pg-core';
+import {
+  pgSchema,
+  uuid,
+  varchar,
+  boolean,
+  timestamp,
+  jsonb,
+  text,
+  integer,
+  decimal,
+  date,
+} from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 
 export const shared = pgSchema('shared');
@@ -15,6 +26,9 @@ export const users = shared.table('users', {
   role: varchar('role', { length: 20 }).default('user'),
   // Logout: refresh tokens issued before this are refused (0038).
   sessionsRevokedAt: timestamp('sessions_revoked_at', { withTimezone: true }),
+  // Referral partner the account came through (services/partners.ts,
+  // migration 0040). Set once, never overwritten.
+  partner: varchar('partner', { length: 40 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -22,7 +36,9 @@ export const users = shared.table('users', {
 
 export const profiles = shared.table('profiles', {
   id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id').notNull().references(() => users.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
   firstName: varchar('first_name', { length: 100 }).notNull(),
   lastName: varchar('last_name', { length: 100 }).notNull(),
   dateOfBirth: date('date_of_birth'),
@@ -40,7 +56,9 @@ export const profiles = shared.table('profiles', {
 
 export const documents = shared.table('documents', {
   id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id').notNull().references(() => users.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
   fileName: varchar('file_name', { length: 255 }).notNull(),
   fileType: varchar('file_type', { length: 50 }).notNull(),
   fileSize: integer('file_size').notNull(),
@@ -49,14 +67,18 @@ export const documents = shared.table('documents', {
   ocrData: jsonb('ocr_data'),
   ocrConfidence: decimal('ocr_confidence', { precision: 3, scale: 2 }),
   status: varchar('status', { length: 50 }).default('pending'), // 'pending', 'processing', 'completed', 'failed'
-  retentionPolicy: varchar('retention_policy', { length: 20 }).default('permanent'), // 'permanent', 'temporary'
+  retentionPolicy: varchar('retention_policy', { length: 20 }).default(
+    'permanent'
+  ), // 'permanent', 'temporary'
   expiresAt: timestamp('expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 
 export const signatures = shared.table('signatures', {
   id: uuid('id').defaultRandom().primaryKey(),
-  userId: uuid('user_id').notNull().references(() => users.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
   signatureData: text('signature_data').notNull(), // Base64 encoded PNG
   s3Key: varchar('s3_key', { length: 500 }),
   isActive: boolean('is_active').default(true),
@@ -157,16 +179,13 @@ export const lawFirmsRelations = relations(lawFirms, ({ many }) => ({
   members: many(lawFirmMembers),
 }));
 
-export const lawFirmMembersRelations = relations(
-  lawFirmMembers,
-  ({ one }) => ({
-    firm: one(lawFirms, {
-      fields: [lawFirmMembers.lawFirmId],
-      references: [lawFirms.id],
-    }),
-    user: one(users, {
-      fields: [lawFirmMembers.userId],
-      references: [users.id],
-    }),
-  })
-);
+export const lawFirmMembersRelations = relations(lawFirmMembers, ({ one }) => ({
+  firm: one(lawFirms, {
+    fields: [lawFirmMembers.lawFirmId],
+    references: [lawFirms.id],
+  }),
+  user: one(users, {
+    fields: [lawFirmMembers.userId],
+    references: [users.id],
+  }),
+}));

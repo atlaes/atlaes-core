@@ -498,6 +498,9 @@ export const claimsTable = claims.table(
     // First-touch marketing attribution captured by the GPR site (utm_*,
     // gclid, fbclid, via, referrer, landing page); see apps/gpr/lib/attribution.ts.
     attribution: jsonb('attribution'),
+    // Referral partner (services/partners.ts, migration 0040): from the
+    // attribution at creation, else the account's partner. Never changed.
+    partner: varchar('partner', { length: 40 }),
 
     // Product discriminator: 'public' (VBL/ZVK refund) | 'private' (bAV
     // cash-out). Null on rows created before the column existed. Kept for
@@ -802,6 +805,7 @@ export const claimsTable = claims.table(
   (table) => ({
     lawFirmIdx: index('claims_law_firm_id_idx').on(table.lawFirmId),
     caseTypeIdx: index('claims_case_type_idx').on(table.caseType),
+    partnerIdx: index('claims_partner_idx').on(table.partner),
     submissionHoldIdx: index('claims_submission_hold_idx').on(
       table.submissionHold
     ),
