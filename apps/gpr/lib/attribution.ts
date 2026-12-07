@@ -8,6 +8,12 @@
  * lead and claim creation can send it (camelCase keys = the lead endpoint's
  * `leadPayloadSchema`). `<AttributionCapture />` is the client component
  * marketing pages mount to run the capture.
+ *
+ * Partner pages (`/creet`, `/refundsib`, `/phoebe`; GPR_Creet_Page brief
+ * 2026-12-02 § 3) mount `<AttributionCapture partner="…" />`: the visit
+ * replaces the stored record and carries `partner`, so every lead, account
+ * and claim of a flow started there is tagged. Without `utm_source` the
+ * partner's default utm values are stored.
  */
 import { useEffect } from 'react';
 import Cookies from 'js-cookie';
@@ -24,6 +30,8 @@ export interface Attribution {
   gclid?: string;
   fbclid?: string;
   via?: string;
+  /** Referral partner page the visit came through (`creet`, …). */
+  partner?: string;
   /** `document.referrer` of the first visit (external referrers only). */
   referrer?: string;
   /** Path + query of the first page seen. */
@@ -31,6 +39,18 @@ export interface Attribution {
   /** ISO timestamp of the capture. */
   capturedAt: string;
 }
+
+export type PartnerId = 'creet' | 'refundsib' | 'phoebe';
+
+/** utm values stored for a partner visit that carries no `utm_source`. */
+export const PARTNER_UTM_DEFAULTS: Record<
+  PartnerId,
+  Pick<Attribution, 'utmSource' | 'utmMedium' | 'utmCampaign'> | null
+> = {
+  creet: { utmSource: 'creet', utmMedium: 'tool', utmCampaign: 'affiliates' },
+  refundsib: null,
+  phoebe: null,
+};
 
 /** Query-string key → attribution field. */
 const PARAM_FIELDS: Array<[string, keyof Attribution]> = [
@@ -165,6 +185,49 @@ export function captureAttribution(): Attribution | null {
 }
 
 /**
+ * Pure: the record a partner-page visit stores. The URL's own params win;
+ * with no `utm_source` the partner's defaults fill source, medium and
+ * campaign.
+ */
+export function partnerVisitRecord(
+  partner: PartnerId,
+  pathname: string,
+  search: string,
+  referrer: string,
+  origin: string,
+  now: Date = new Date()
+): Attribution {
+  const params = parseAttributionParams(search);
+  const defaults = params.utmSource ? null : PARTNER_UTM_DEFAULTS[partner];
+  const record: Attribution = {
+    ...(defaults || {}),
+    ...params,
+    partner,
+    landingPage: clip(pathname + search, MAX_URL),
+    capturedAt: now.toISOString(),
+  };
+  if (isExternalReferrer(referrer, origin)) {
+    record.referrer = clip(referrer, MAX_URL);
+  }
+  return record;
+}
+
+/** A partner-page visit replaces the stored record (see the header). */
+export function capturePartnerVisit(partner: PartnerId): Attribution | null {
+  if (typeof window === 'undefined') return null;
+  const loc = window.location;
+  const record = partnerVisitRecord(
+    partner,
+    loc.pathname,
+    loc.search,
+    typeof document !== 'undefined' ? document.referrer : '',
+    loc.origin
+  );
+  persist(record);
+  return record;
+}
+
+/**
  * Attribution params for an in-site hand-off: the current URL's params win,
  * the stored first-touch record fills the gaps.
  */
@@ -176,9 +239,12 @@ export function handoffAttributionQuery(search: string): URLSearchParams {
 }
 
 /** Mount once per marketing page; renders nothing. */
-export function AttributionCapture(): null {
+export function AttributionCapture({
+  partner,
+}: { partner?: PartnerId } = {}): null {
   useEffect(() => {
-    captureAttribution();
-  }, []);
+    if (partner) capturePartnerVisit(partner);
+    else captureAttribution();
+  }, [partner]);
   return null;
 }

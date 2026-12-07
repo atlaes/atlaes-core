@@ -9,7 +9,7 @@ import type { Metadata } from 'next';
 import { DE_SITE_URL, SITE_URL } from '@/content/registries/links';
 
 /** Paths that exist only in English; `de.` requests bounce to `www` (middleware). */
-export const EN_ONLY_PATHS: string[] = ['/phoebe', '/refundsib'];
+export const EN_ONLY_PATHS: string[] = ['/phoebe', '/refundsib', '/creet'];
 
 export interface AlternatesInput {
   path: string;
