@@ -129,7 +129,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'The route is anything but theoretical, either: among our retained completed paid cases for clients living in India, the average refund was {{M-10.mean}} and the median {{M-10.median}} ({{M-10.period}} calculation) — a residence figure, counted separately from the Indian-citizen average on this page.',
+          x: 'The route is anything but theoretical, either: among our retained completed paid cases for clients living in India, the average refund was {{M-10.mean}} and the median {{M-10.median}} ({{M-10.period}}) — a residence figure, counted separately from the Indian-citizen average on this page.',
           sp: [],
         },
       ],
@@ -205,7 +205,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}} calculation) — with overall results across all nationalities ranging from {{M-17.range}}. The exact sum depends on your individual situation. Refundable contributions include:',
+          x: 'Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}}) — with overall results across all nationalities ranging from {{M-17.range}}. The exact sum depends on your individual situation. Refundable contributions include:',
           sp: [],
         },
         {
@@ -414,11 +414,11 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Read what clients say about working with us: {{M-15.ratingExactWords}} on ProvenExpert, based on {{M-16.countExact}} reviews, including {{M-16.aggregated}} reviews aggregated from three other sources (checked {{M-15.checkedOn}}).',
+          x: 'Read what clients say about working with us: {{M-15.ratingExactWords}} on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}).',
           sp: [
             {
               k: 'a',
-              x: '{{M-15.ratingExactWords}} on ProvenExpert, based on {{M-16.countExact}} reviews, including {{M-16.aggregated}} reviews aggregated from three other sources (checked {{M-15.checkedOn}})',
+              x: '{{M-15.ratingExactWords}} on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}})',
               href: 'https://www.provenexpert.com/germany-pension-refund/',
             },
           ],
@@ -438,7 +438,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can Indian citizens get back from the German pension system?',
-      a: 'Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}} calculation). Overall results across all nationalities ranged from {{M-17.range}}. The refund returns 100% of the pension contributions withheld from your salary; voluntary contributions are refunded at 50%.',
+      a: 'Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}}). Overall results across all nationalities ranged from {{M-17.range}}. The refund returns 100% of the pension contributions withheld from your salary; voluntary contributions are refunded at 50%.',
     },
     {
       q: 'How much does the service cost?',
@@ -499,7 +499,7 @@ const page: CountryPageData = {
     serviceName: 'German Pension Refund for Indian Citizens',
     audienceType: 'Indian citizens who worked in Germany',
     description:
-      'Fast, fully managed handling of German state pension contribution refunds for Indian citizens who worked in Germany — including claims filed while living in India. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}} calculation).',
+      'Fast, fully managed handling of German state pension contribution refunds for Indian citizens who worked in Germany — including claims filed while living in India. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for Indian citizens, the average refund was {{M-06.mean}} and the median {{M-06.median}} ({{M-06.period}}).',
   },
 };
 

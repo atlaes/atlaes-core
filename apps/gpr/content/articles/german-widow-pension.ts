@@ -51,7 +51,7 @@ const page: ArticleData = {
     },
     {
       t: 'p',
-      x: "If it is met, a widow's or widower's pension (Witwenrente / Witwerrente) may be payable — provided the survivor conditions are also satisfied: a valid marriage or registered partnership at the time of death, normally of at least one year, and no remarriage. The pension is paid to any country, whatever your nationality. Apply within 12 months of the death and it runs from the death itself, including three months at 100% of your spouse's pension.",
+      x: "If it is met, a widow's or widower's pension (Witwenrente / Witwerrente) may be payable — provided the survivor conditions are also satisfied: a valid marriage or registered partnership at the time of death, normally of at least one year, and no remarriage. The pension is paid to any country, whatever your nationality. Apply within 12 months of the death and nothing is lost: the pension runs from its earliest start — the day of death, or the month after it if your spouse was already drawing a German pension — including three months at 100% of your spouse's pension.",
       sp: [
         {
           k: 'b',
@@ -925,7 +925,7 @@ const page: ArticleData = {
     },
     {
       q: "Is there a deadline to apply for the widow's pension?",
-      a: 'You can apply at any time, but only an application within 12 calendar months after the month of death is paid from the death itself. Later applications are paid at most 12 months retroactively (§ 99 Abs. 2 SGB VI).',
+      a: 'You can apply at any time, but the full start — from the day of death, or from the month after it if your spouse was already receiving a pension — is kept only if you apply within 12 calendar months after the month of death. Later applications are paid at most 12 months retroactively (§ 99 Abs. 2 SGB VI).',
       inSchema: true,
     },
     {

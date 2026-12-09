@@ -106,7 +106,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}} calculation) — with overall results across all nationalities ranging from {{M-17.range}}. The exact amount depends on what you paid in. Refundable contributions include:',
+          x: 'Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}}) — with overall results across all nationalities ranging from {{M-17.range}}. The exact amount depends on what you paid in. Refundable contributions include:',
           sp: [],
         },
         {
@@ -267,7 +267,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can US citizens get back from the German pension system?',
-      a: 'Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}} calculation). Overall results across all nationalities ranged from {{M-17.range}}. The refund returns 100% of the pension contributions withheld from your salary; voluntary contributions are refunded at 50%.',
+      a: 'Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}}). Overall results across all nationalities ranged from {{M-17.range}}. The refund returns 100% of the pension contributions withheld from your salary; voluntary contributions are refunded at 50%.',
     },
     {
       q: 'How much does the service cost?',
@@ -320,7 +320,7 @@ const page: CountryPageData = {
     serviceName: 'German Pension Refund for US Citizens',
     audienceType: 'US citizens who worked in Germany',
     description:
-      'Fast, fully managed handling of German state pension contribution refunds for US citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}} calculation).',
+      'Fast, fully managed handling of German state pension contribution refunds for US citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for US citizens, the average refund was {{M-05.mean}} and the median {{M-05.median}} ({{M-05.period}}).',
   },
 };
 

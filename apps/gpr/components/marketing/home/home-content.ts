@@ -68,7 +68,7 @@ export const STAT_TILES: StatTile[] = [
   {
     figure: '{{M-15.ratingExact}}',
     caption: {
-      x: '{{M-16.countExact}} reviews on ProvenExpert, checked {{M-15.checkedOn}}',
+      x: 'More than {{M-16.countFloor}} reviews on ProvenExpert, checked {{M-15.checkedOn}}',
       sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
     },
   },
@@ -477,7 +477,7 @@ export const REVIEWS_SECTION = {
       ratingParts[0] +
       ' out of ' +
       ratingParts[1] +
-      ' on ProvenExpert, based on {{M-16.countExact}} reviews, including {{M-16.aggregated}} reviews aggregated from three other sources (checked {{M-15.checkedOn}}). Read them directly on Google and ProvenExpert.',
+      ' on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}). Read them directly on Google and ProvenExpert.',
     sp: [
       { k: 'a', x: 'Google', href: EXTERNAL.googleKg },
       { k: 'a', x: 'ProvenExpert.', href: EXTERNAL.provenExpert },

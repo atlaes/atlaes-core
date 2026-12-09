@@ -94,7 +94,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}} calculation) — a residence cohort, not a Canadian-citizen average. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds ranging from {{M-17.range}}. What flows back:',
+          x: 'Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}}) — a residence cohort, not a Canadian-citizen average. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds ranging from {{M-17.range}}. What flows back:',
           sp: [],
         },
         {
@@ -314,7 +314,7 @@ const page: CountryPageData = {
     serviceName: 'German Pension Refund for Canadian Citizens',
     audienceType: 'Canadian citizens who worked in Germany',
     description:
-      'Managed handling of German state pension contribution refunds for Canadian citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}} calculation).',
+      'Managed handling of German state pension contribution refunds for Canadian citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}}).',
   },
 };
 

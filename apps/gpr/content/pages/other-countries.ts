@@ -286,7 +286,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
     label: 'Reviews',
     h2: "Recent Reviews from Other Countries' Clients",
     intro: p(
-      'Here are the latest 10 reviews from clients who successfully reclaimed their German pension contributions through us. Read more verified reviews on Trustpilot.',
+      'Here are the latest 10 reviews from clients who successfully reclaimed their German pension contributions through us. Read more reviews on Trustpilot.',
       [{ k: 'a', x: 'Trustpilot', href: EXTERNAL.trustpilot }]
     ),
     items: [

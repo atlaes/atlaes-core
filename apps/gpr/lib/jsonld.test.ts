@@ -154,7 +154,7 @@ describe('token store', () => {
   it('fills nested slots', () => {
     expect(t('M-04.sentence')).toContain('€53,000');
     expect(t('M-15.sentence')).toBe(
-      'Over 4.9/5 on ProvenExpert from more than 1,250 reviews'
+      'Over 4.9/5 on ProvenExpert from more than 1,300 reviews'
     );
   });
 });
