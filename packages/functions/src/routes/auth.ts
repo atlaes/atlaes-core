@@ -29,32 +29,20 @@ import { adoptUserPartner, partnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
+import { isAdminAllowed } from '../utils/admin-allowlist';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
 
-/** Every address on these domains becomes admin at magic-link sign-in. */
-const ADMIN_DOMAINS = ['atlaes.de', 'alibuas.com', 'germanypensionrefund.com'];
 /**
- * Single addresses that become admin on staging and other non-production
- * stages only (APP_STAGE, set by resources/services; unset = off). Production keeps the
- * company domains above.
+ * Who becomes admin at magic-link sign-in: on production only the listed
+ * people, elsewhere also the company domains (utils/admin-allowlist).
  */
-const NON_PRODUCTION_ADMIN_EMAILS = ['kkalibuas@gmail.com'];
-
 export function isAutoAdminEmail(
   email: string,
   stage: string | undefined = process.env.APP_STAGE
 ): boolean {
-  const normalized = email.trim().toLowerCase();
-  const domain = normalized.split('@')[1];
-  if (domain && ADMIN_DOMAINS.includes(domain)) return true;
-  return (
-    // Fails closed like the e2e login: no stage (or production) = off.
-    !!stage &&
-    stage !== 'production' &&
-    NON_PRODUCTION_ADMIN_EMAILS.includes(normalized)
-  );
+  return isAdminAllowed(email, stage);
 }
 
 const auth = new Hono();
@@ -680,10 +668,10 @@ auth.post(
         user = { ...user, emailVerified: true };
       }
 
-      // Auto-assign admin role for allowed domains, plus single addresses
-      // on non-production stages. Invited law-firm members keep their role
-      // even on these domains, or they would be flipped to admin at first
-      // login and lose the portal.
+      // Auto-assign the admin role to the allowed addresses
+      // (utils/admin-allowlist: on production the named list only).
+      // Invited law-firm members keep their role even on these domains, or
+      // they would be flipped to admin at first login and lose the portal.
       if (
         isAutoAdminEmail(email) &&
         user.role !== 'admin' &&
