@@ -139,7 +139,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}} calculation); across all nationalities, completed refunds in our retained records run from {{M-17.range}}. Where the money comes from:',
+          x: 'Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}}); across all nationalities, completed refunds in our retained records run from {{M-17.range}}. Where the money comes from:',
           sp: [],
         },
         {
@@ -161,7 +161,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'Clients living in the Philippines form their own measurable group in our records: our retained completed paid cases for clients living in the Philippines show an average refund of {{M-21.mean}} and a median of {{M-21.median}} ({{M-21.period}} calculation) — a residence figure, tracked separately from the Filipino-citizen average above.',
+          x: 'Clients living in the Philippines form their own measurable group in our records: our retained completed paid cases for clients living in the Philippines show an average refund of {{M-21.mean}} and a median of {{M-21.median}} ({{M-21.period}}) — a residence figure, tracked separately from the Filipino-citizen average above.',
           sp: [],
         },
         {
@@ -379,7 +379,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: '{{M-15.ratingExactWords}} on ProvenExpert, based on {{M-16.countExact}} reviews, including {{M-16.aggregated}} reviews aggregated from three other sources (checked {{M-15.checkedOn}}).',
+          x: '{{M-15.ratingExactWords}} on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}).',
           sp: [
             {
               k: 'a',
@@ -444,7 +444,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can Filipino citizens claim?',
-      a: "Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}} calculation); across all nationalities, completed refunds in our retained records run from {{M-17.range}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
+      a: "Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}}); across all nationalities, completed refunds in our retained records run from {{M-17.range}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
     },
     {
       q: 'How long does the refund process take?',
@@ -507,7 +507,7 @@ const page: CountryPageData = {
     audienceType:
       'Filipino citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Filipino citizens who contributed to the German pension system. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}} calculation).',
+      'Managed handling of German state pension contribution refunds for Filipino citizens who contributed to the German pension system. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Our retained completed paid cases for Filipino citizens show an average refund of {{M-07.mean}} and a median of {{M-07.median}} ({{M-07.period}}).',
   },
 };
 

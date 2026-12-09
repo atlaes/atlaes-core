@@ -245,7 +245,7 @@ export const FAQS_TOPICS: FaqTopic[] = [
         q: 'How much will my refund be?',
         blocks: [
           p(
-            'Across all our retained completed paid cases, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with results ranging from {{M-17.range}}. Your own number depends on your income and contribution months: as an employee you can reclaim 100% of the pension contributions withheld from your salary. Estimate it in a minute with the free refund calculator.',
+            'Across all refunds received in escrow for our clients in 2026, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. Your own number depends on your income and contribution months: as an employee you can reclaim 100% of the pension contributions withheld from your salary. Estimate it in a minute with the free refund calculator.',
             [{ k: 'a', x: 'free refund calculator', href: CALCULATOR }]
           ),
         ],
@@ -368,7 +368,7 @@ export const FAQS_SCHEMA: FaqItem[] = [
   },
   {
     q: 'How much will my German pension refund be?',
-    a: 'Across all our retained completed paid cases, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with results from {{M-17.range}}. Employees can reclaim 100% of the pension contributions withheld from their salary.',
+    a: 'Across all refunds received in escrow for our clients in 2026, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low}} to {{M-17.max2026Rounded}}. Employees can reclaim 100% of the pension contributions withheld from their salary.',
   },
   {
     q: 'Is the refund taxable?',

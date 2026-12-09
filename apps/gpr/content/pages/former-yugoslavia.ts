@@ -53,7 +53,7 @@ export const FORMER_YUGOSLAVIA: RulesPageData = {
   trust: '{{M-15.sentence}}',
   bullets: [
     'No contribution-month limit for citizens of the four states — the route opens once you live outside the EU, the UK, India and the four states and the waiting period has run',
-    'Refunds averaged {{M-04.meanRounded}} across our retained completed paid cases; on record from {{M-17.range}}',
+    'Refunds received in escrow for our clients in 2026 averaged {{M-04.meanRounded}}, ranging from {{M-17.low}} to {{M-17.max2026Rounded}}',
     'More than three quarters of our {{TM-01.population}} reached escrow {{TM-01.window}}',
     'No German bank account required',
     'No refund, no service fee',

@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Our retained completed paid cases across all nationalities show an average refund of {{M-04.meanShort}}',
+    'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.meanShort}}',
     'Completed refunds on record: {{M-17.range}}',
     '{{TM-01.sentence.hero}}',
     'No German bank account required',
@@ -63,7 +63,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "While you were employed in Germany, 9.3% of your gross salary (the rate since 2018) was deducted up to the income threshold — €8,450 per month in 2026 (2025: €8,050) — and transferred to the German pension insurance. The refund returns 100% of those employee deductions and 50% of any voluntary contributions; the employer's share stays behind. Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds on record from {{M-17.range}}.",
+          x: "While you were employed in Germany, 9.3% of your gross salary (the rate since 2018) was deducted up to the income threshold — €8,450 per month in 2026 (2025: €8,050) — and transferred to the German pension insurance. The refund returns 100% of those employee deductions and 50% of any voluntary contributions; the employer's share stays behind. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}.",
           sp: [],
         },
         {
@@ -239,7 +239,7 @@ const page: CountryPageData = {
     audienceType:
       'Uruguayan citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Uruguayan citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Uruguayan citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

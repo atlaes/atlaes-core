@@ -25,7 +25,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Our retained completed paid cases across all nationalities show an average refund of {{M-04.meanShort}}',
+    'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.meanShort}}',
     'Completed refunds on record: from {{M-17.range}}',
     'Pay nothing unless your refund is successful',
     "No German bank account required — payout via our German partner law firm's escrow account",
@@ -103,7 +103,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with completed refunds on record from {{M-17.range}}. Your refund may include:',
+          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. Your refund may include:',
           sp: [],
         },
         {
@@ -304,7 +304,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can Brazilians get back?',
-      a: 'Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds from {{M-17.range}}. The refund returns 100% of mandatory contributions paid from your salary and 50% of voluntary contributions.',
+      a: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low}} to {{M-17.max2026Rounded}}. The refund returns 100% of mandatory contributions paid from your salary and 50% of voluntary contributions.',
     },
     {
       q: 'How much does the service cost?',
@@ -376,7 +376,7 @@ const page: CountryPageData = {
     serviceName: 'German Pension Refund for Brazilian Citizens',
     audienceType: 'Brazilian citizens who worked in Germany',
     description:
-      'Managed handling of German state pension contribution refunds for Brazilian citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Brazilian citizens who worked in Germany. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

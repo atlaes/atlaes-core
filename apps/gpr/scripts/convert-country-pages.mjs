@@ -116,8 +116,9 @@ const AUGUST_VALUES = [
   ['4.98/5', '{{M-15.ratingExact}}'],
   ['4.9/5', '{{M-15.rating}}'],
   ['checked 25 August 2026', 'checked {{M-15.checkedOn}}'],
-  ['1,252 reviews', '{{M-16.countExact}} reviews'],
-  ['1,007 reviews', '{{M-16.aggregated}} reviews'],
+  // Q4 (Stage C, 9 Dec 2026): no exact count, no direct/aggregated split
+  ['1,252 reviews', 'more than {{M-16.countFloor}} reviews'],
+  ['including 1,007 reviews', 'including reviews'],
   ['more than 1,250 reviews', 'more than {{M-16.countFloor}} reviews'],
   // citizenship / residence cohorts (register rows M-05 … M-21)
   ['€13,407', '{{M-05.mean}}'],

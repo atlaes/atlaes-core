@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Our retained completed paid cases across all nationalities show an average refund of {{M-04.meanRounded}}',
+    'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.meanRounded}}',
     'Completed refunds on record run from {{M-17.range}}',
     'No refund, no fee — nothing upfront',
     '{{TM-01.sentence.hero}}',
@@ -114,7 +114,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds on record from {{M-17.range}}. The spread reflects differences in salary, contribution years, and personal work history.',
+          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. The spread reflects differences in salary, contribution years, and personal work history.',
           sp: [],
         },
         {
@@ -411,7 +411,7 @@ const page: CountryPageData = {
     audienceType:
       'Moroccan citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Moroccan citizens, who face no 60-month contribution cap. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Our retained completed paid cases across all nationalities show an average refund of {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Moroccan citizens, who face no 60-month contribution cap. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

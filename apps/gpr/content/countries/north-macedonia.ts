@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Among our retained completed paid cases across all nationalities, the average refund was {{M-04.meanShort}}',
+    'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.meanShort}}',
     'Retained records hold completed refunds from {{M-17.range}}',
     'No German bank account required',
     'No refund, no fee — success-based only',
@@ -116,7 +116,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records hold completed refunds from {{M-17.range}}. The composition is fixed: 100% of the mandatory contributions deducted from your salary, 50% of voluntary or self-employed contributions, and none of the employer's matching share. Rate and ceiling: 9.3% of gross salary since 2018, up to €8,450 per month in 2026 (2025: €8,050); income above the ceiling carried no deductions.",
+          x: "Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records hold completed refunds from {{M-17.range}}. The composition is fixed: 100% of the mandatory contributions deducted from your salary, 50% of voluntary or self-employed contributions, and none of the employer's matching share. Rate and ceiling: 9.3% of gross salary since 2018, up to €8,450 per month in 2026 (2025: €8,050); income above the ceiling carried no deductions.",
           sp: [],
         },
         {
@@ -346,7 +346,7 @@ const page: CountryPageData = {
     audienceType:
       'North Macedonian citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for North Macedonian citizens. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for North Macedonian citizens. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

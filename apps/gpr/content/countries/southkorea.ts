@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Across our retained completed paid cases — every nationality we serve — the average refund stands at {{M-04.meanShort}}',
+    'Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}}',
     'Records span completed refunds from {{M-17.range}}',
     '{{TM-01.sentence.hero}}',
     'No refund, no fee — and nothing upfront',
@@ -115,7 +115,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Across our retained completed paid cases — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), and the records span completed refunds from {{M-17.range}}. The mechanics: 100% of the mandatory contributions deducted from your salary come back, plus 50% of any voluntary or self-employed contributions. The employer's matching share stays with the system — the refund returns your half.",
+          x: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. The mechanics: 100% of the mandatory contributions deducted from your salary come back, plus 50% of any voluntary or self-employed contributions. The employer's matching share stays with the system — the refund returns your half.",
           sp: [],
         },
         {
@@ -344,7 +344,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can South Korean citizens claim?',
-      a: "Across our retained completed paid cases — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), with completed refunds from {{M-17.range}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
+      a: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low}} to {{M-17.max2026Rounded}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
     },
     {
       q: 'How digital is the claim?',
@@ -400,7 +400,7 @@ const page: CountryPageData = {
     audienceType:
       'South Korean citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for South Korean citizens who contributed to the German pension system. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Across our retained completed paid cases — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for South Korean citizens who contributed to the German pension system. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}}',
+    'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}}',
     'Retained records show completed refunds from {{M-17.range}}',
     '{{TM-01.sentence.hero}}',
     'No German bank account required',
@@ -110,7 +110,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records show completed refunds from {{M-17.range}}. The composition is set by law: 100% of the mandatory contributions deducted from your salary in Germany, 50% of voluntary or self-employed contributions, and none of the employer's matching share. The deduction ran at 9.3% of gross salary since 2018, up to the monthly ceiling of €8,450 in 2026 (2025: €8,050); earnings above the ceiling carried no deductions and add nothing to the refund.",
+          x: "Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records show completed refunds from {{M-17.range}}. The composition is set by law: 100% of the mandatory contributions deducted from your salary in Germany, 50% of voluntary or self-employed contributions, and none of the employer's matching share. The deduction ran at 9.3% of gross salary since 2018, up to the monthly ceiling of €8,450 in 2026 (2025: €8,050); earnings above the ceiling carried no deductions and add nothing to the refund.",
           sp: [],
         },
         {
@@ -346,7 +346,7 @@ const page: CountryPageData = {
     audienceType:
       'Japanese citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Japanese citizens. The 60-month cap applies only while living in Japan; outside Japan no month limit applies. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Japanese citizens. The 60-month cap applies only while living in Japan; outside Japan no month limit applies. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 
