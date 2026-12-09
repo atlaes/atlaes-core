@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}}',
+    'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}}',
     'Retained records: completed refunds from {{M-17.range}}',
     'No German bank account required',
     '{{TM-01.sentence.hero}}',
@@ -51,7 +51,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records hold completed refunds from {{M-17.range}}. The statute sets the mix: 100% of mandatory salary deductions come back, voluntary contributions at 50%, and the employer's matching half not at all. The employee rate has been 9.3% of gross income since 2018, up to the monthly ceiling of €8,450 in 2026 (2025: €8,050).",
+          x: "Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — retained records hold completed refunds from {{M-17.range}}. The statute sets the mix: 100% of mandatory salary deductions come back, voluntary contributions at 50%, and the employer's matching half not at all. The employee rate has been 9.3% of gross income since 2018, up to the monthly ceiling of €8,450 in 2026 (2025: €8,050).",
           sp: [],
         },
         {
@@ -226,7 +226,7 @@ const page: CountryPageData = {
     audienceType:
       'Moldovan citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Moldovan citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Moldovan citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

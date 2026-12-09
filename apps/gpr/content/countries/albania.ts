@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.meanShort}}',
+    'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.meanShort}}',
     'Completed refunds on record: {{M-17.range}}',
     'No German bank account required',
     '{{TM-01.sentence.hero}}',
@@ -51,7 +51,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and completed refunds on record run from {{M-17.range}}. The composition is statutory: 100% of the mandatory contributions deducted from your German salary, 50% of voluntary contributions, none of the employer's half. The employee rate has been 9.3% of gross salary since 2018, capped at the monthly Beitragsbemessungsgrenze of €8,450 in 2026 (2025: €8,050).",
+          x: "Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. The composition is statutory: 100% of the mandatory contributions deducted from your German salary, 50% of voluntary contributions, none of the employer's half. The employee rate has been 9.3% of gross salary since 2018, capped at the monthly Beitragsbemessungsgrenze of €8,450 in 2026 (2025: €8,050).",
           sp: [],
         },
         {
@@ -232,7 +232,7 @@ const page: CountryPageData = {
     audienceType:
       'Albanian citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Albanian citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Albanian citizens with fewer than 60 German contribution months. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

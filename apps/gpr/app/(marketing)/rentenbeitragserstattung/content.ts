@@ -4,8 +4,8 @@
  * copy PASS (Sol review 3). German number formats as written in the handoff
  * (11.571,66 €, 9,75 %, 76,3 %); the quarterly values (Appendix A: M-04,
  * M-17, TM-01/M-12/M-19/M-20, M-15/M-16, M-14) are literal here because the
- * token store carries only the English renderings — refresh 2026-11-24 must
- * touch this file. Links: www URLs as site paths, the de. URLs of the
+ * token store carries only the English renderings — every quarterly refresh
+ * must touch this file (last: Q4 values of 25 Nov 2026, Stage C handoff). Links: www URLs as site paths, the de. URLs of the
  * handoff as the same-path pages of this platform (/download,
  * /refund-calculator, /pricing).
  */
@@ -267,7 +267,7 @@ export const HUB_SECTIONS: HubSection[] = [
       { t: 'h3', x: 'Wie viel kommt zurück?' },
       {
         t: 'p',
-        x: 'Erstattet wird der Arbeitnehmeranteil Ihrer Pflichtbeiträge – seit 2018 sind das 9,3 % des Bruttogehalts bis zur monatlichen Beitragsbemessungsgrenze (8.450 € im Jahr 2026, 8.050 € im Jahr 2025); auf Gehalt oberhalb der Grenze wurden keine Beiträge einbehalten. Der Arbeitgeberanteil bleibt im System. Freiwillige Beiträge und Pflichtbeiträge von Selbstständigen werden gesetzlich nur zur Hälfte erstattet. Rechenbeispiel (vereinfacht): 36 Beitragsmonate seit 2018 mit 4.000 € Bruttogehalt ergeben 36 × 4.000 € × 9,3 % = 13.392 €. Hat die Rentenversicherung früher eine Leistung für Sie finanziert – etwa eine Rehabilitation –, sind nur die danach gezahlten Beiträge erstattungsfähig; die Erstattung löst trotzdem das gesamte Versicherungsverhältnis auf. Über unsere dokumentierten, abgeschlossenen und ausgezahlten Fälle über alle Nationalitäten hinweg lag die durchschnittliche Erstattung bei 11.571,66 € und der Median bei 10.327,10 € (Stand der Berechnung: 24. August 2026) – aktenkundig: abgeschlossene Erstattungen von unter 200 € bis über 53.000 €. Die Auszahlung erfolgt ohne deutschen Steuerabzug – das deutsche Recht stellt Beitragserstattungen steuerfrei; Ihr Wohnsitzland kann das anders behandeln, und Steuerberatung leisten wir nicht. Ihre eigene Zahl: Unser Erstattungsrechner (Rechner auf Englisch) rechnet mit dem tatsächlichen Arbeitnehmer-Beitragssatz und der Beitragsbemessungsgrenze jedes Jahres seit 1975 – einschließlich DM-Zeiten und der Ost-West-Unterschiede – statt mit einem pauschalen Prozentsatz; die Berechnung selbst läuft in Ihrem Browser.',
+        x: 'Erstattet wird der Arbeitnehmeranteil Ihrer Pflichtbeiträge – seit 2018 sind das 9,3 % des Bruttogehalts bis zur monatlichen Beitragsbemessungsgrenze (8.450 € im Jahr 2026, 8.050 € im Jahr 2025); auf Gehalt oberhalb der Grenze wurden keine Beiträge einbehalten. Der Arbeitgeberanteil bleibt im System. Freiwillige Beiträge und Pflichtbeiträge von Selbstständigen werden gesetzlich nur zur Hälfte erstattet. Rechenbeispiel (vereinfacht): 36 Beitragsmonate seit 2018 mit 4.000 € Bruttogehalt ergeben 36 × 4.000 € × 9,3 % = 13.392 €. Hat die Rentenversicherung früher eine Leistung für Sie finanziert – etwa eine Rehabilitation –, sind nur die danach gezahlten Beiträge erstattungsfähig; die Erstattung löst trotzdem das gesamte Versicherungsverhältnis auf. Über unsere dokumentierten, abgeschlossenen und ausgezahlten Fälle über alle Nationalitäten hinweg lag die durchschnittliche Erstattung bei 11.351,19 € und der Median bei 9.601,78 € (Stand der Berechnung: 25. November 2026) – aktenkundig: abgeschlossene Erstattungen von unter 200 € bis über 53.000 €. Die Auszahlung erfolgt ohne deutschen Steuerabzug – das deutsche Recht stellt Beitragserstattungen steuerfrei; Ihr Wohnsitzland kann das anders behandeln, und Steuerberatung leisten wir nicht. Ihre eigene Zahl: Unser Erstattungsrechner (Rechner auf Englisch) rechnet mit dem tatsächlichen Arbeitnehmer-Beitragssatz und der Beitragsbemessungsgrenze jedes Jahres seit 1975 – einschließlich DM-Zeiten und der Ost-West-Unterschiede – statt mit einem pauschalen Prozentsatz; die Berechnung selbst läuft in Ihrem Browser.',
         sp: [{ k: 'a', x: 'Erstattungsrechner', href: CALCULATOR }],
       },
     ],
@@ -317,7 +317,7 @@ export const HUB_SECTIONS: HubSection[] = [
       },
       {
         t: 'p',
-        x: 'Wie lange es dauert. Mehr als drei Viertel unserer 300 zuletzt abgeschlossenen Erstattungen erreichten das Anderkonto unserer deutschen Partnerkanzlei innerhalb von drei Monaten – 229 von 300 (76,3 %) innerhalb von 90 Tagen nach vollständiger Einreichung, bei einem Median von rund 41 Tagen; 93,3 % erreichten es innerhalb von sechs Monaten (alle Daten und die Methodik, auf Englisch). Das sind unsere dokumentierten abgeschlossenen Fälle, keine Zusage für einen neuen Antrag: Die Dauer im Einzelfall variiert, das Tempo bestimmt der zuständige Rentenversicherungsträger. Das deutsche Recht kann ab dem siebten Kalendermonat nach Eingang eines vollständigen Antrags 4 % Zinsen pro Jahr vorsehen.',
+        x: 'Wie lange es dauert. Mehr als drei Viertel unserer 300 zuletzt abgeschlossenen Erstattungen erreichten das Anderkonto unserer deutschen Partnerkanzlei innerhalb von drei Monaten – 234 von 300 (78,0 %) innerhalb von 90 Tagen nach vollständiger Einreichung, bei einem Median von 35 Tagen; 95,0 % erreichten es innerhalb von sechs Monaten (alle Daten und die Methodik, auf Englisch). Das sind unsere dokumentierten abgeschlossenen Fälle, keine Zusage für einen neuen Antrag: Die Dauer im Einzelfall variiert, das Tempo bestimmt der zuständige Rentenversicherungsträger. Das deutsche Recht kann ab dem siebten Kalendermonat nach Eingang eines vollständigen Antrags 4 % Zinsen pro Jahr vorsehen.',
         sp: [
           { k: 'b', x: 'Wie lange es dauert.' },
           { k: 'a', x: 'alle Daten und die Methodik', href: PROCESSING },
@@ -337,7 +337,7 @@ export const HUB_SECTIONS: HubSection[] = [
 
 /** Trust line in the service block (M-15/M-16 compact form, M-14). */
 export const HUB_TRUST: RichText = {
-  x: 'Über 4,9/5 auf ProvenExpert aus mehr als 1.250 Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als 22 Millionen Euro erstattete Beiträge seit November 2022. Der Start dauert weniger als eine Minute.',
+  x: 'Über 4,9/5 auf ProvenExpert aus mehr als 1.300 Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als 22 Millionen Euro erstattete Beiträge seit November 2022. Der Start dauert weniger als eine Minute.',
   sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
 };
 

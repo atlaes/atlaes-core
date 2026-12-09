@@ -68,7 +68,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
   trust: '{{M-15.sentence}}',
   bullets: [
     'No contribution-month limit for citizens of other countries — 60 months or more stay refundable once the general conditions hold',
-    'Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.meanRounded}}',
+    'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.meanRounded}}',
     'More than three quarters of our {{TM-01.population}} reached the client escrow account {{TM-01.window}}',
     'No German bank account required',
     'No refund, no service fee',
@@ -165,7 +165,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
       h2: 'How much comes back — and refund or pension?',
       blocks: [
         p(
-          "The refund returns your employee share: as a rule 100% of the pension contributions withheld from your salary, at {{STAT-2026.employeeRate}} of gross pay since 2018 up to the monthly ceiling (Beitragsbemessungsgrenze) of {{STAT-2026.ceiling2026}} in 2026 (2025: {{STAT-2026.ceiling2025}}). Voluntary and compulsory self-employed contributions are refunded at 50%; the employer's half never leaves the system. Across our retained completed paid cases — all nationalities — the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}). Our refund calculator applies the actual statutory employee contribution rate and monthly ceiling (Beitragsbemessungsgrenze) of every year back to 1975 — including Deutsche-Mark periods and East/West differences — rather than a flat percentage.",
+          "The refund returns your employee share: as a rule 100% of the pension contributions withheld from your salary, at {{STAT-2026.employeeRate}} of gross pay since 2018 up to the monthly ceiling (Beitragsbemessungsgrenze) of {{STAT-2026.ceiling2026}} in 2026 (2025: {{STAT-2026.ceiling2025}}). Voluntary and compulsory self-employed contributions are refunded at 50%; the employer's half never leaves the system. Across the refunds received in escrow for our clients in 2026 — all nationalities — the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}). Our refund calculator applies the actual statutory employee contribution rate and monthly ceiling (Beitragsbemessungsgrenze) of every year back to 1975 — including Deutsche-Mark periods and East/West differences — rather than a flat percentage.",
           [{ k: 'a', x: 'refund calculator', href: CALCULATOR }]
         ),
         p(
@@ -286,7 +286,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
     label: 'Reviews',
     h2: "Recent Reviews from Other Countries' Clients",
     intro: p(
-      'Here are the latest 10 reviews from clients who successfully reclaimed their German pension contributions through us. Read more verified reviews on Trustpilot.',
+      'Here are the latest 10 reviews from clients who successfully reclaimed their German pension contributions through us. Read more reviews on Trustpilot.',
       [{ k: 'a', x: 'Trustpilot', href: EXTERNAL.trustpilot }]
     ),
     items: [

@@ -32,7 +32,7 @@ function MetaPills() {
       </span>
       <span className="mk-review-pill">
         <span className="mk-review-users" />
-        <strong>{t('M-16.countExact')} reviews</strong>
+        <strong>More than {t('M-16.countFloor')} reviews</strong>
       </span>
     </div>
   );

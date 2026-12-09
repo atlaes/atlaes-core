@@ -192,7 +192,7 @@ export const PHOEBE_SECTIONS: PhoebeSection[] = [
     h2: 'What to expect',
     blocks: [
       p(
-        'Amount. Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.meanRounded}} (calculated {{M-04.calculatedOn}}), with completed refunds on record from {{M-17.range}}. Your own estimate from the check above applies the actual statutory employee contribution rate and monthly ceiling (Beitragsbemessungsgrenze) of every year back to 1975 — including Deutsche-Mark periods and East/West differences — rather than a flat percentage. The exact refund follows your official insurance record.',
+        'Amount. Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.meanRounded}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. Your own estimate from the check above applies the actual statutory employee contribution rate and monthly ceiling (Beitragsbemessungsgrenze) of every year back to 1975 — including Deutsche-Mark periods and East/West differences — rather than a flat percentage. The exact refund follows your official insurance record.',
         [{ k: 'b', x: 'Amount.' }]
       ),
       p(

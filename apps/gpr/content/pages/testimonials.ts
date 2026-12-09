@@ -55,8 +55,8 @@ export const AWARDS: Award[] = [
 
 const scoreBold =
   t('M-15.ratingExact') +
-  ' on ProvenExpert from ' +
-  t('M-16.countExact') +
+  ' on ProvenExpert from more than ' +
+  t('M-16.countFloor') +
   ' reviews';
 
 export const TESTIMONIALS_WHAT = {
@@ -68,7 +68,7 @@ export const TESTIMONIALS_WHAT = {
     },
     {
       t: 'p',
-      x: "We're proud of the score behind that: {{M-15.ratingExact}} on ProvenExpert from {{M-16.countExact}} reviews (checked {{M-15.checkedOn}}) — {{M-16.direct}} submitted directly on ProvenExpert and {{M-16.aggregated}} aggregated there from three other review sources. ProvenExpert states that the overall score is the simple average of the direct and imported ratings it includes.",
+      x: "We're proud of the score behind that: {{M-15.ratingExact}} on ProvenExpert from more than {{M-16.countFloor}} reviews (checked {{M-15.checkedOn}}), including reviews aggregated from three other sources. ProvenExpert states that the overall score is the simple average of the direct and imported ratings it includes.",
       // Bold first so the link span lands on the second "ProvenExpert".
       sp: [
         { k: 'b', x: scoreBold },
@@ -109,6 +109,6 @@ export const TESTIMONIALS_TRUST = {
 
 /** Appendix B WebPage description (token references resolved at render). */
 export const TESTIMONIALS_SCHEMA_DESCRIPTION =
-  'Client reviews of the Germany Pension Refund service: rated {{M-15.ratingExact}} on ProvenExpert from {{M-16.countExact}} reviews (checked {{M-15.checkedOn}}), including reviews aggregated from three other sources, with the most recent Google reviews displayed on the page.';
+  'Client reviews of the Germany Pension Refund service: rated {{M-15.ratingExact}} on ProvenExpert from more than {{M-16.countFloor}} reviews (checked {{M-15.checkedOn}}), including reviews aggregated from three other sources, with the most recent Google reviews displayed on the page.';
 
 export const TESTIMONIALS_BREADCRUMB_NAME = 'Customer Testimonials';
