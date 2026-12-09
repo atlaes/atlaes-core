@@ -35,7 +35,12 @@ interface AuthContextType {
   isLoading: boolean;
   isAuthenticated: boolean;
   error: string | null;
-  requestMagicLink: (email: string) => Promise<{ magicLink?: string }>;
+  // redirectUrl: where the link returns to after sign-in (the portal
+  // login asks for '/portal…' so the mail and the landing are the portal's).
+  requestMagicLink: (
+    email: string,
+    redirectUrl?: string
+  ) => Promise<{ magicLink?: string }>;
   // twoFactorRequired: law-firm sign-in continues at /auth/portal-sign-in.
   verifyMagicLink: (token: string) => Promise<{ twoFactorRequired?: boolean }>;
   logout: () => void;
@@ -122,12 +127,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     checkAuth();
   }, []);
 
-  const requestMagicLink = async (email: string) => {
+  const requestMagicLink = async (email: string, redirectUrl?: string) => {
     try {
       setError(null);
       const response = await apiClient.post('/auth/magic-link/request', {
         email,
         callbackUrl: window.location.origin,
+        ...(redirectUrl ? { redirectUrl } : {}),
       });
       return { magicLink: response.data.magicLink };
     } catch (error: any) {

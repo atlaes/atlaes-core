@@ -911,6 +911,40 @@ export async function sendLawFirmInviteEmail(
   );
 }
 
+/**
+ * Sign-in link requested on the partner portal login page. Not the client
+ * "continue your claim" mail: law-firm members (and admins checking the
+ * portal) need to know the link opens the portal and asks for their
+ * authenticator code next.
+ */
+export async function sendPortalSignInEmail(
+  to: string,
+  details: { magicLinkUrl: string; brand?: MailBrand }
+): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
+  return sendBrandedEmail(
+    to,
+    {
+      brand,
+      signature: `Your ${name} team`,
+      subject: `Your ${name} partner portal sign-in link`,
+      heading: 'Sign in to the partner portal',
+      paragraphs: [
+        'Use the button below to sign in to the partner portal. After the link opens, enter the 6-digit code from your authenticator app.',
+        'If you did not ask for this link, you can ignore this e-mail.',
+      ],
+      cta: {
+        label: 'Sign in to the partner portal',
+        url: details.magicLinkUrl,
+      },
+      footnote:
+        'This sign-in link expires in 15 minutes; request a new one from the portal login page if needed.',
+    },
+    'portal sign-in'
+  );
+}
+
 /** A claim was routed to the firm; sent to the firm's notification address. */
 export async function sendLawFirmNewCaseEmail(
   to: string,
