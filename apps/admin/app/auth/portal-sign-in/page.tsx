@@ -123,7 +123,7 @@ export default function PortalSignInPage() {
     setSending(true);
     setEmailError(null);
     try {
-      const result = await requestMagicLink(target);
+      const result = await requestMagicLink(target, next);
       // Local development returns the link instead of e-mailing it.
       if (result.magicLink) {
         const token = new URL(result.magicLink).searchParams.get('token');

@@ -4,11 +4,20 @@ import { useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 
+/**
+ * Where a portal link continues: the `redirect` the portal login put on the
+ * link, if it is a portal path. Anything else is ignored.
+ */
+function portalTarget(redirect: string | null): string | null {
+  return redirect && /^\/portal(\/|\?|$)/.test(redirect) ? redirect : null;
+}
+
 export default function MagicLinkPage() {
   const { verifyMagicLink, isAuthenticated, user, error: authError } =
     useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const portalNext = portalTarget(searchParams.get('redirect'));
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(true);
 
@@ -25,7 +34,11 @@ export default function MagicLinkPage() {
         const result = await verifyMagicLink(token);
         // Law-firm accounts finish with the 6-digit code.
         if (result?.twoFactorRequired) {
-          router.replace('/auth/portal-sign-in');
+          router.replace(
+            portalNext
+              ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
+              : '/auth/portal-sign-in'
+          );
           return;
         }
         // If authError is set after verify, it means role check failed
@@ -37,13 +50,19 @@ export default function MagicLinkPage() {
     };
 
     verify();
-  }, [searchParams, verifyMagicLink, router]);
+  }, [searchParams, verifyMagicLink, router, portalNext]);
 
   useEffect(() => {
     if (!verifying && isAuthenticated) {
-      router.replace(homeForRole(user?.role));
+      // An admin who asked for the link on the portal login goes on to the
+      // portal's authenticator step, not to the admin home.
+      router.replace(
+        portalNext
+          ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
+          : homeForRole(user?.role)
+      );
     }
-  }, [verifying, isAuthenticated, user?.role, router]);
+  }, [verifying, isAuthenticated, user?.role, router, portalNext]);
 
   if (verifying) {
     return (

@@ -26,7 +26,7 @@ import {
   eligibilityCheckSchema,
 } from '../services/leads/gpr-eligibility';
 import { adoptUserPartner, partnerFromLeads } from '../services/partners';
-import { sendMagicLinkEmail } from '../services/email';
+import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
 import { isAdminAllowed } from '../utils/admin-allowlist';
@@ -584,13 +584,23 @@ auth.post(
       // Send magic link email (skips in local dev, sends via SES in prod).
       // A link for the GPR app gets the GPR-branded mail; production (GPR
       // only) sets MAIL_BRAND so admin and law-firm links are GPR too.
+      // Partner portal sign-ins (asked for on the portal login page, or by
+      // a law-firm member anywhere) get the portal mail, not the client
+      // "continue your claim" one.
       if (!isE2e) {
-        await sendMagicLinkEmail(
-          email,
-          magicLinkUrl,
-          env.MAIL_BRAND ??
-            (GPR_ORIGINS.includes(baseUrl) ? 'gpr' : 'companypension')
-        );
+        if (
+          redirectUrl?.startsWith('/portal') ||
+          (await UserService.findByEmail(email))?.role === 'law_firm'
+        ) {
+          await sendPortalSignInEmail(email, { magicLinkUrl });
+        } else {
+          await sendMagicLinkEmail(
+            email,
+            magicLinkUrl,
+            env.MAIL_BRAND ??
+              (GPR_ORIGINS.includes(baseUrl) ? 'gpr' : 'companypension')
+          );
+        }
       }
       logger.info(`Magic link for ${email}: ${magicLinkUrl}`);
 
