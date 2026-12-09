@@ -20,7 +20,7 @@ const page: CountryPageData = {
   ],
   trust: '{{M-15.sentence}}',
   bullets: [
-    'Among our retained completed paid cases across all nationalities, the average refund was {{M-04.meanShort}}',
+    'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.meanShort}}',
     'Retained records: completed refunds from {{M-17.range}}',
     '{{TM-01.sentence.hero}}',
     'No German bank account required',
@@ -114,7 +114,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with completed refunds in those records ranging from {{M-17.range}}.',
+          x: 'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}.',
           sp: [],
         },
         {
@@ -392,7 +392,7 @@ const page: CountryPageData = {
     audienceType:
       'Tunisian citizens who contributed to the German pension system',
     description:
-      'Managed handling of German state pension contribution refunds for Tunisian citizens, who face no 60-month contribution cap. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
+      'Managed handling of German state pension contribution refunds for Tunisian citizens, who face no 60-month contribution cap. No upfront payment and no minimum fee — the service fee is 9.75% of the refund, capped at €2,500 including VAT, within the agreed managed administrative scope. Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} (calculated {{M-04.calculatedOn}}).',
   },
 };
 

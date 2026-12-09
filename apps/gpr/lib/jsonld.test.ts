@@ -152,7 +152,7 @@ describe('token store', () => {
     expect(() => resolveTokens('value ' + Q)).toThrow();
   });
   it('fills nested slots', () => {
-    expect(t('M-04.sentence')).toContain('€53,000');
+    expect(t('M-04.sentence')).toContain('just over €47,000');
     expect(t('M-15.sentence')).toBe(
       'Over 4.9/5 on ProvenExpert from more than 1,300 reviews'
     );

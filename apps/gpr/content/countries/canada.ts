@@ -94,7 +94,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}}) — a residence cohort, not a Canadian-citizen average. Among our retained completed paid cases across all nationalities, the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with completed refunds ranging from {{M-17.range}}. What flows back:',
+          x: 'Among our retained completed paid cases for clients living in Canada, the average refund was {{M-11.mean}} and the median {{M-11.median}} ({{M-11.period}}) — a residence cohort, not a Canadian-citizen average. Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. What flows back:',
           sp: [],
         },
         {

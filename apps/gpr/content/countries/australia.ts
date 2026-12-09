@@ -106,7 +106,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and completed refunds in those records run from {{M-17.range}}. For the local picture: across our retained completed paid cases for clients living in Australia, refunds averaged {{M-09.mean}}, with a median of {{M-09.median}} ({{M-09.period}}) — a residence cohort, not an average for Australian citizens as such. What's refundable:",
+          x: "Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. For the local picture: across our retained completed paid cases for clients living in Australia, refunds averaged {{M-09.mean}}, with a median of {{M-09.median}} ({{M-09.period}}) — a residence cohort, not an average for Australian citizens as such. What's refundable:",
           sp: [],
         },
         {
@@ -271,7 +271,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can you get back from the German pension system?',
-      a: 'Across our retained completed paid cases — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}); completed refunds in those records run from {{M-17.range}}. Across our retained completed paid cases for clients living in Australia, refunds averaged {{M-09.mean}}, with a median of {{M-09.median}} ({{M-09.period}}). The refund returns 100% of the contributions withheld from your salary and 50% of voluntary contributions.',
+      a: 'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}); 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. Across our retained completed paid cases for clients living in Australia, refunds averaged {{M-09.mean}}, with a median of {{M-09.median}} ({{M-09.period}}). The refund returns 100% of the contributions withheld from your salary and 50% of voluntary contributions.',
     },
     {
       q: 'How much does the service cost?',
