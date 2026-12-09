@@ -618,6 +618,8 @@ interface BrandedEmail {
   brand?: MailBrand;
   /** Sign-off line in the GPR layout ("Your … team"); none if unset. */
   signature?: string;
+  /** Where the recipient's reply goes; default: no Reply-To header. */
+  replyTo?: string | null;
 }
 
 /** A BrandedEmail in the GPR e-mail layout (shared with the payout mails). */
@@ -664,7 +666,7 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
   const paragraphs = email.paragraphs
     .map(
       (p) =>
-        `<p style="margin:0 0 16px;font-size:16px;line-height:1.5;color:#3f3f46;">${escapeHtml(p)}</p>`
+        `<p style="margin:0 0 16px;font-size:16px;line-height:1.5;color:#3f3f46;">${escapeHtml(p).replace(/\r?\n/g, '<br>')}</p>`
     )
     .join('\n');
   const cta = email.cta
@@ -755,6 +757,9 @@ async function sendBrandedEmail(
       new SendEmailCommand({
         Source: `${MAIL_BRANDS[brand].name} <${FROM_EMAIL}>`,
         Destination: { ToAddresses: splitRecipients(to) },
+        ReplyToAddresses: email.replyTo
+          ? splitRecipients(email.replyTo)
+          : undefined,
         Message: {
           Subject: { Data: email.subject, Charset: 'UTF-8' },
           Body: {
@@ -846,6 +851,37 @@ export async function sendVblReminderDueEmail(
       footnote: VBL_REMINDER_FOOTNOTE,
     },
     'vbl-reminder-due'
+  );
+}
+
+/**
+ * A message ops wrote to the client from the admin claim page. The text is
+ * sent as typed (greeting and sign-off included), one paragraph per blank
+ * line, in the claim's brand.
+ */
+export async function sendClientMessageEmail(
+  to: string,
+  message: {
+    subject: string;
+    body: string;
+    brand: MailBrand;
+    replyTo?: string | null;
+  }
+): Promise<boolean> {
+  const paragraphs = message.body
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return sendBrandedEmail(
+    to,
+    {
+      brand: message.brand,
+      subject: message.subject,
+      heading: message.subject,
+      paragraphs,
+      replyTo: message.replyTo,
+    },
+    'client message'
   );
 }
 

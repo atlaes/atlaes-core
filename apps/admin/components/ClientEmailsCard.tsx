@@ -1,0 +1,354 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Mail, Send } from 'lucide-react';
+import {
+  completeReviewTask,
+  draftPlaceholders,
+  getClientUpdateCase,
+  getMessageContext,
+  sendClientMessage,
+  sendTask,
+  updateTaskDraft,
+  type ClientMessageContext,
+  type ClientUpdateTask,
+  type ClientUpdateTemplateInfo,
+  type SendOutcome,
+} from '@/lib/client-emails-api';
+import {
+  Button,
+  ErrorText,
+  Field,
+  Spinner,
+  StatusDot,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
+
+function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
+  if (!outcome || outcome.sent) return null;
+  return (
+    <div className="mt-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+      <p className="font-medium">Not sent:</p>
+      <ul className="list-disc pl-5">
+        {outcome.problems.map((p) => (
+          <li key={p}>{p}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function PlaceholderHint({ text, curlyOnly = false }: { text: string; curlyOnly?: boolean }) {
+  const left = draftPlaceholders(text).filter((p) => !curlyOnly || p.startsWith('{{'));
+  if (!left.length) return null;
+  return (
+    <p className="text-xs text-amber-800">
+      Replace before sending: {left.join(', ')}
+    </p>
+  );
+}
+
+/** Free-text e-mail ops write themselves. */
+function Composer({
+  claimId,
+  firstName,
+  context,
+  onClose,
+  onSent,
+}: {
+  claimId: string;
+  firstName: string | null;
+  context: ClientMessageContext;
+  onClose: () => void;
+  onSent: () => void;
+}) {
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState(
+    `${firstName ? `Dear ${firstName},` : 'Hello,'}\n\n\n\nKind regards,\nYour ${context.fromName} team`
+  );
+  const send = useMutation({
+    mutationFn: () => sendClientMessage(claimId, { subject, body }),
+    onSuccess: (outcome) => {
+      if (outcome.sent) onSent();
+    },
+  });
+  // Free text may contain [brackets]; only {{tokens}} are refused.
+  const ready = !!context.to && !!subject.trim() && !!body.trim() && !draftPlaceholders(`${subject}\n${body}`).some((p) => p.startsWith('{{'));
+
+  return (
+    <div className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
+      <dl className="grid gap-1 text-xs text-gray-600 sm:grid-cols-[90px_minmax(0,1fr)]">
+        <dt className="text-gray-500">To</dt>
+        <dd className="text-gray-900">{context.to ?? 'no e-mail address on the account'}</dd>
+        <dt className="text-gray-500">From</dt>
+        <dd>{context.fromName}</dd>
+        <dt className="text-gray-500">Replies go to</dt>
+        <dd>{context.replyTo}</dd>
+      </dl>
+      <Field label="Subject" htmlFor="client-message-subject">
+        <input
+          id="client-message-subject"
+          value={subject}
+          onChange={(e) => setSubject(e.target.value)}
+          maxLength={200}
+          className={inputClass}
+          autoFocus
+        />
+      </Field>
+      <Field
+        label="Message"
+        htmlFor="client-message-body"
+        hint="Sent as written. Leave an empty line between paragraphs."
+      >
+        <textarea
+          id="client-message-body"
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={10}
+          maxLength={10000}
+          className={inputClass}
+        />
+      </Field>
+      <PlaceholderHint text={`${subject}\n${body}`} curlyOnly />
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
+          <Send className="h-3.5 w-3.5" />
+          {send.isPending ? 'Sending…' : `Send to ${context.to ?? 'client'}`}
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          Cancel
+        </Button>
+      </div>
+      <Problems outcome={send.data} />
+      {send.isError && <ErrorText error={send.error} fallback="Could not send the e-mail" />}
+    </div>
+  );
+}
+
+/** One open draft from the client-update engine. */
+function DraftTask({
+  task,
+  template,
+  onChanged,
+}: {
+  task: ClientUpdateTask;
+  template: ClientUpdateTemplateInfo | undefined;
+  onChanged: () => void;
+}) {
+  const [subject, setSubject] = useState(task.draftSubject ?? '');
+  const [body, setBody] = useState(task.draftBody ?? '');
+  const [promised, setPromised] = useState('');
+  useEffect(() => {
+    setSubject(task.draftSubject ?? '');
+    setBody(task.draftBody ?? '');
+  }, [task.draftSubject, task.draftBody]);
+  const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
+
+  const save = useMutation({
+    mutationFn: () => updateTaskDraft(task.id, { draftSubject: subject, draftBody: body }),
+    onSuccess: onChanged,
+  });
+  const send = useMutation({
+    mutationFn: async () => {
+      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
+      return sendTask(task.id, { promisedUpdateDate: promised || null });
+    },
+    onSuccess: (outcome) => {
+      if (outcome.sent || dirty) onChanged();
+    },
+  });
+
+  return (
+    <li className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-sm font-medium text-gray-900">
+          {task.templateKey ? `${task.templateKey} · ` : ''}
+          {template?.title ?? 'Client update'}
+        </p>
+        <p className="text-xs text-gray-500">
+          due {formatDate(task.dueDate)} · drafted for {task.assignedTo}
+        </p>
+      </div>
+      {template?.note && <p className="text-xs text-gray-500">{template.note}</p>}
+      <Field label="Subject" htmlFor={`task-subject-${task.id}`}>
+        <input id={`task-subject-${task.id}`} value={subject} onChange={(e) => setSubject(e.target.value)} className={inputClass} />
+      </Field>
+      <Field label="E-mail" htmlFor={`task-body-${task.id}`}>
+        <textarea id={`task-body-${task.id}`} value={body} onChange={(e) => setBody(e.target.value)} rows={12} className={inputClass} />
+      </Field>
+      <PlaceholderHint text={`${subject}\n${body}`} />
+      <Field
+        label="Next update promised by (optional)"
+        htmlFor={`task-promised-${task.id}`}
+        hint="Only if the text promises a date; otherwise the schedule sets the next due date."
+      >
+        <input id={`task-promised-${task.id}`} type="date" value={promised} onChange={(e) => setPromised(e.target.value)} className={`${inputClass} max-w-[200px]`} />
+      </Field>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="primary" size="sm" disabled={send.isPending || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
+          <Send className="h-3.5 w-3.5" />
+          {send.isPending ? 'Sending…' : 'Send to client'}
+        </Button>
+        <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? 'Saving…' : 'Save draft'}
+        </Button>
+      </div>
+      <Problems outcome={send.data} />
+      {send.isError && <ErrorText error={send.error} fallback="Could not send the update" />}
+      {save.isError && <ErrorText error={save.error} fallback="Could not save the draft" />}
+    </li>
+  );
+}
+
+/** The +6 months senior review: closes with complaint filed or not. */
+function ReviewTask({ task, onChanged }: { task: ClientUpdateTask; onChanged: () => void }) {
+  const [complaintFiled, setComplaintFiled] = useState(false);
+  const [note, setNote] = useState('');
+  const done = useMutation({
+    mutationFn: () => completeReviewTask(task.id, { complaintFiled, note: note.trim() || null }),
+    onSuccess: onChanged,
+  });
+  return (
+    <li className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
+      <p className="font-medium text-amber-900">
+        Senior review due {formatDate(task.dueDate)} · {task.assignedTo}
+      </p>
+      <label className="flex items-center gap-2 text-gray-800">
+        <input type="checkbox" checked={complaintFiled} onChange={(e) => setComplaintFiled(e.target.checked)} />
+        A complaint was filed with the office
+      </label>
+      <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Note (optional)" className={inputClass} />
+      <Button size="sm" disabled={done.isPending} onClick={() => done.mutate()}>
+        {done.isPending ? 'Saving…' : 'Mark review done'}
+      </Button>
+      {done.isError && <ErrorText error={done.error} fallback="Could not close the review" />}
+    </li>
+  );
+}
+
+/**
+ * Claim page, "Client e-mails": write to the client, send the drafted
+ * client updates, and see what was sent. Free-text messages also appear
+ * on the timeline.
+ */
+export function ClientEmailsCard({
+  claimId,
+  firstName,
+  onSent,
+  wrap,
+}: {
+  claimId: string;
+  firstName: string | null;
+  /** Refresh the claim (timeline) after a message went out. */
+  onSent: () => void;
+  wrap: (body: React.ReactNode, action: React.ReactNode) => React.ReactNode;
+}) {
+  const queryClient = useQueryClient();
+  const [composing, setComposing] = useState(false);
+  const [lastSent, setLastSent] = useState<string | null>(null);
+  const contextQuery = useQuery({ queryKey: ['admin-client-message-context', claimId], queryFn: () => getMessageContext(claimId) });
+  const caseKey = ['admin-client-update-case', claimId];
+  const caseQuery = useQuery({ queryKey: caseKey, queryFn: () => getClientUpdateCase(claimId) });
+  const refreshCase = () => {
+    queryClient.invalidateQueries({ queryKey: caseKey });
+    onSent();
+  };
+
+  const action = !composing && contextQuery.data && (
+    <Button size="sm" onClick={() => { setComposing(true); setLastSent(null); }}>
+      <Mail className="h-3.5 w-3.5" />
+      Write to client
+    </Button>
+  );
+
+  if (contextQuery.isLoading || caseQuery.isLoading) return wrap(<Spinner />, null);
+
+  const data = caseQuery.data;
+  const templates = new Map((data?.templates ?? []).map((t) => [t.key, t]));
+  const open = (data?.tasks ?? []).filter((t) => t.status === 'open');
+  const sent = (data?.tasks ?? [])
+    .filter((t) => t.status === 'sent' || t.status === 'done')
+    .sort((a, b) => new Date(b.sentAt ?? 0).getTime() - new Date(a.sentAt ?? 0).getTime());
+
+  return wrap(
+    <div className="space-y-4">
+      {contextQuery.isError && <ErrorText error={contextQuery.error} fallback="Could not load the client's address" />}
+      {composing && contextQuery.data && (
+        <Composer
+          claimId={claimId}
+          firstName={firstName}
+          context={contextQuery.data}
+          onClose={() => setComposing(false)}
+          onSent={() => {
+            setComposing(false);
+            setLastSent(contextQuery.data?.to ?? 'the client');
+            onSent();
+          }}
+        />
+      )}
+      {lastSent && (
+        <p className="text-sm text-emerald-700">E-mail sent to {lastSent}. It is on the timeline.</p>
+      )}
+
+      {caseQuery.isError ? (
+        <ErrorText error={caseQuery.error} fallback="Could not load the client updates" />
+      ) : data ? (
+        <>
+          <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+            <div><dt className="inline text-gray-500">Next update due </dt><dd className="inline text-gray-900">{formatDate(data.case.nextClientUpdateDue)}</dd></div>
+            <div><dt className="inline text-gray-500">Last update sent </dt><dd className="inline text-gray-900">{formatDate(data.case.lastClientUpdateSent)}</dd></div>
+            <div><dt className="inline text-gray-500">Owner </dt><dd className="inline text-gray-900">{data.case.communicationOwner}</dd></div>
+            {data.case.sequenceStoppedAt && (
+              <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{data.case.sequenceStopReason ? ` (${data.case.sequenceStopReason})` : ''}</StatusDot></div>
+            )}
+          </dl>
+          {data.warnings.length > 0 && (
+            <ul className="space-y-1">
+              {data.warnings.map((w) => (
+                <li key={`${w.kind}-${w.since}`}><StatusDot tone="bad">{w.detail}</StatusDot></li>
+              ))}
+            </ul>
+          )}
+
+          <div>
+            <h3 className="mb-2 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
+            {open.length === 0 ? (
+              <p className="text-sm text-gray-400">No drafted updates waiting.</p>
+            ) : (
+              <ul className="space-y-3">
+                {open.map((t) =>
+                  t.kind === 'senior_review' ? (
+                    <ReviewTask key={t.id} task={t} onChanged={refreshCase} />
+                  ) : (
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} onChanged={refreshCase} />
+                  )
+                )}
+              </ul>
+            )}
+          </div>
+
+          {sent.length > 0 && (
+            <div>
+              <h3 className="mb-2 text-sm font-semibold text-gray-900">Sent updates ({sent.length})</h3>
+              <ul className="divide-y divide-gray-100 text-sm">
+                {sent.map((t) => (
+                  <li key={t.id} className="py-2">
+                    <details>
+                      <summary className="cursor-pointer text-gray-900">
+                        {formatDate(t.sentAt, true)} · {t.kind === 'senior_review' ? 'Senior review done' : t.sentSubject ?? templates.get(t.templateKey ?? '')?.title ?? 'Update'}
+                      </summary>
+                      {t.sentBody && <p className="mt-2 whitespace-pre-line text-gray-600">{t.sentBody}</p>}
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      ) : null}
+    </div>,
+    action
+  );
+}

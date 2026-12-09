@@ -1,0 +1,135 @@
+import apiClient from './api';
+
+/**
+ * Client e-mails on the claim page: the client-update engine's drafts
+ * (/api/admin/client-updates, "Rules for Karl" 16 Sep 2026) and free-text
+ * messages ops write themselves.
+ */
+
+export interface ClientMessageContext {
+  to: string | null;
+  replyTo: string;
+  brand: 'gpr' | 'companypension';
+  fromName: string;
+}
+
+export type SendOutcome =
+  | { sent: true; to?: string; recordedAt?: string }
+  | { sent: false; problems: string[] };
+
+export interface ClientUpdateTask {
+  id: string;
+  claimId: string;
+  kind: 'client_update_draft' | 'senior_review';
+  templateKey: string | null;
+  trigger: string;
+  assignedTo: string;
+  dueDate: string;
+  draftSubject: string | null;
+  draftBody: string | null;
+  unresolvedPlaceholders: string[] | null;
+  variables: Record<string, string | null> | null;
+  status: 'open' | 'sent' | 'superseded' | 'cancelled' | 'done' | string;
+  sentAt: string | null;
+  sentSubject: string | null;
+  sentBody: string | null;
+  promisedUpdateDate: string | null;
+  createdAt: string | null;
+}
+
+export interface ClientUpdateTemplateInfo {
+  key: string;
+  title: string;
+  note?: string | null;
+  subject: string;
+  variables: string[];
+}
+
+export interface ClientUpdateCase {
+  case: {
+    claimId: string;
+    claimant: string;
+    stage: string | null;
+    communicationOwner: string;
+    nextClientUpdateDue: string | null;
+    lastClientUpdateSent: string | null;
+    sequenceStoppedAt: string | null;
+    sequenceStopReason: string | null;
+  };
+  warnings: { kind: string; since: string; detail: string }[];
+  tasks: ClientUpdateTask[];
+  templates: ClientUpdateTemplateInfo[];
+}
+
+const BASE = '/admin/client-updates';
+
+/** 409 answers carry `problems`; return them instead of throwing. */
+async function withProblems(call: () => Promise<{ data: any }>): Promise<SendOutcome> {
+  try {
+    const { data } = await call();
+    return { sent: true, to: data.to, recordedAt: data.recordedAt };
+  } catch (error) {
+    const response = (error as { response?: { status?: number; data?: any } }).response;
+    if (response?.status === 409 && Array.isArray(response.data?.problems)) {
+      return { sent: false, problems: response.data.problems };
+    }
+    throw error;
+  }
+}
+
+export async function getMessageContext(claimId: string): Promise<ClientMessageContext> {
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/message-context`);
+  return data;
+}
+
+export function sendClientMessage(
+  claimId: string,
+  input: { subject: string; body: string }
+): Promise<SendOutcome> {
+  return withProblems(() => apiClient.post(`${BASE}/claims/${claimId}/messages`, input));
+}
+
+export async function getClientUpdateCase(claimId: string): Promise<ClientUpdateCase> {
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}`);
+  return data;
+}
+
+export async function updateTaskDraft(
+  taskId: string,
+  patch: {
+    draftSubject?: string;
+    draftBody?: string;
+    variables?: Record<string, string | null>;
+  }
+): Promise<ClientUpdateTask> {
+  const { data } = await apiClient.patch(`${BASE}/tasks/${taskId}`, patch);
+  return data.task;
+}
+
+export function sendTask(
+  taskId: string,
+  input: { promisedUpdateDate?: string | null }
+): Promise<SendOutcome> {
+  return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
+}
+
+export async function completeReviewTask(
+  taskId: string,
+  input: { complaintFiled: boolean; note?: string | null }
+): Promise<void> {
+  await apiClient.post(`${BASE}/tasks/${taskId}/complete`, input);
+}
+
+/** Placeholders the backend refuses on send: {{token}} and [bracketed] slots. */
+export function draftPlaceholders(text: string): string[] {
+  const found: string[] = [];
+  const add = (p: string) => {
+    if (found.indexOf(p) === -1) found.push(p);
+  };
+  const token = /\{\{\s*([^}]*?)\s*\}\}/g;
+  const bracket = /\[[^\]\n]{1,120}\]/g;
+  let m: RegExpExecArray | null;
+  while ((m = token.exec(text))) add(`{{${m[1]}}}`);
+  while ((m = bracket.exec(text))) add(m[0]);
+  return found;
+}

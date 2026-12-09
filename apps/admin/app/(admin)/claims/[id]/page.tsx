@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MessageSquare, Clock, Scale, Inbox, FileText, Eye, Copy, Check } from 'lucide-react';
+import { MessageSquare, Clock, Scale, Inbox, FileText, Eye, Copy, Check, Mail } from 'lucide-react';
 import {
   addNote,
   getClaimCorrespondence,
@@ -25,6 +25,7 @@ import { DrvPackDataCard } from '@/components/DrvPackDataCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
+import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -104,7 +105,7 @@ function maskIban(iban: string | null) {
 interface TimelineItem {
   id: string;
   at: string;
-  kind: 'status' | 'handling' | 'note' | 'firm' | 'file';
+  kind: 'status' | 'handling' | 'note' | 'firm' | 'file' | 'message';
   title: string;
   body?: string | null;
   actor?: string | null;
@@ -222,6 +223,7 @@ export default function ClaimDetailPage() {
     const items: TimelineItem[] = detailQuery.data.workflow.map((entry) => {
       const meta = (entry.metadata ?? {}) as Record<string, any>;
       if (meta.type === 'admin_note') return { id: entry.id, at: entry.createdAt, kind: 'note', title: 'Note', body: meta.note, actor: 'ops' };
+      if (meta.type === 'client_message') return { id: entry.id, at: entry.createdAt, kind: 'message', title: `E-mail to the client: ${meta.subject}`, body: meta.body, actor: meta.adminEmail ?? 'ops' };
       if (meta.type === 'law_firm_event') {
         return {
           id: entry.id, at: entry.createdAt, kind: 'firm',
@@ -401,6 +403,13 @@ export default function ClaimDetailPage() {
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Main */}
         <div className="min-w-0 space-y-8">
+          <ClientEmailsCard
+            claimId={claim.id}
+            firstName={claim.firstName ?? userInfo?.firstName ?? null}
+            onSent={invalidate}
+            wrap={(body, action) => <Section title="Client e-mails" action={action}>{body}</Section>}
+          />
+
           <Section
             title="Timeline"
             action={!composing && <Button size="sm" onClick={() => setComposing(true)}><MessageSquare className="h-3.5 w-3.5" />Add note</Button>}
@@ -420,7 +429,7 @@ export default function ClaimDetailPage() {
             ) : (
               <ol className="space-y-3">
                 {timeline.map((item) => {
-                  const Icon = item.kind === 'note' ? MessageSquare : item.kind === 'firm' ? Scale : item.kind === 'file' ? Inbox : Clock;
+                  const Icon = item.kind === 'message' ? Mail : item.kind === 'note' ? MessageSquare : item.kind === 'firm' ? Scale : item.kind === 'file' ? Inbox : Clock;
                   return (
                     <li key={item.id} className="flex gap-3">
                       <span className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-full bg-gray-100 text-gray-500"><Icon className="h-3 w-3" /></span>
