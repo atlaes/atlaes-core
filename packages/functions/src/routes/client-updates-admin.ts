@@ -13,6 +13,10 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import {
+  CLIENT_MESSAGE_LIMITS,
+  ClientMessagesService,
+} from '../services/client-messages';
+import {
   CLIENT_UPDATE_TEMPLATES,
   CONTACT_CHANNELS,
   CONTACT_TYPES,
@@ -348,6 +352,55 @@ router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
     return c.json({ success: true, nextOfficeAction: action });
   } catch (error) {
     return fail(c, error, 'Client-update office action');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Free-text e-mail to the client
+// ---------------------------------------------------------------------------
+
+/** GET /claims/:id/message-context → { to, replyTo, brand, fromName } */
+router.get(
+  '/claims/:id/message-context',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const context = await ClientMessagesService.getContext(c.req.param('id'));
+      if (!context) {
+        return c.json({ success: false, error: 'Claim not found' }, 404);
+      }
+      return c.json({ success: true, ...context });
+    } catch (error) {
+      return fail(c, error, 'Client message context');
+    }
+  }
+);
+
+const messageSchema = z.object({
+  subject: z.string().max(CLIENT_MESSAGE_LIMITS.subject),
+  body: z.string().max(CLIENT_MESSAGE_LIMITS.body),
+});
+
+/**
+ * POST /claims/:id/messages { subject, body } — e-mails the client and
+ * records the message on the claim timeline. 409 with `problems` when it
+ * was not sent (empty text, placeholder left, no address, SES failure).
+ */
+router.post('/claims/:id/messages', validateUuidParams('id'), async (c) => {
+  const parsed = await parseJson(c, messageSchema);
+  if (!parsed.ok) return parsed.res;
+  try {
+    const result = await ClientMessagesService.send(
+      c.req.param('id'),
+      actorOf(c),
+      parsed.data
+    );
+    if (!result.sent) {
+      return c.json({ success: false, ...result }, 409);
+    }
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return fail(c, error, 'Client message send');
   }
 });
 

@@ -91,8 +91,7 @@ export function accountUrl(): string {
   return `${base}/account`;
 }
 
-// The admin has no client-updates screen yet; links go to pages that
-// exist (the claim page, the home dashboard) instead of a 404.
+// Drafts are reviewed and sent from the claim page ("Client e-mails").
 export function adminCaseUrl(claimId: string): string {
   return `${env.ADMIN_URL.replace(/\/$/, '')}/claims/${claimId}`;
 }
