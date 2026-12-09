@@ -1,0 +1,170 @@
+/**
+ * Free-text e-mail from ops to the client (admin claim page, "Client
+ * e-mails" section). The templated updates of the client-update engine
+ * stay in services/client-updates; this is for one-off messages.
+ *
+ * The message is sent in the claim's brand with the case's communication
+ * owner (else the ops mailbox, else the brand's support address) as
+ * Reply-To, and recorded on the claim timeline (claim_workflow_states,
+ * type 'client_message') plus the audit log. It does not move the
+ * client-update schedule: the promised update is still due.
+ */
+
+import { eq } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { env } from '../utils/env';
+import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import { auditLogs, users } from '../drizzle/schema/shared';
+import { claimCase } from './client-updates/case-columns';
+import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
+import { sendClientMessageEmail } from './email';
+
+export const CLIENT_MESSAGE_LIMITS = { subject: 200, body: 10000 } as const;
+
+export interface ClientMessageContext {
+  /** The client's e-mail address (the account's). */
+  to: string | null;
+  replyTo: string;
+  brand: MailBrand;
+  /** Sender name the client sees. */
+  fromName: string;
+}
+
+export interface ClientMessageActor {
+  id: string;
+  email: string;
+}
+
+export type SendClientMessageResult =
+  | { sent: true; to: string; replyTo: string; recordedAt: string }
+  | { sent: false; problems: string[] };
+
+async function loadClaim(claimId: string) {
+  const [row] = await db
+    .select({
+      id: claimsTable.id,
+      userId: claimsTable.userId,
+      workflowState: claimsTable.workflowState,
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+      // Migration 0017 column, only on the client-update view of the table.
+      communicationOwnerEmail: claimCase.communicationOwnerEmail,
+      email: users.email,
+    })
+    .from(claimsTable)
+    .innerJoin(claimCase, eq(claimCase.id, claimsTable.id))
+    .leftJoin(users, eq(users.id, claimsTable.userId))
+    .where(eq(claimsTable.id, claimId))
+    .limit(1);
+  return row ?? null;
+}
+
+function firstAddress(value: string | null | undefined): string | null {
+  const first = value
+    ?.split(/[,;]/)
+    .map((s) => s.trim())
+    .find(Boolean);
+  return first || null;
+}
+
+/** Placeholders like {{firstName}} left in the text by mistake. */
+export function unresolvedPlaceholders(text: string): string[] {
+  return [
+    ...new Set([...text.matchAll(/\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1])),
+  ];
+}
+
+export class ClientMessagesService {
+  /** Who the message goes to and where replies land, for the compose box. */
+  static async getContext(
+    claimId: string
+  ): Promise<ClientMessageContext | null> {
+    const claim = await loadClaim(claimId);
+    if (!claim) return null;
+    const brand = mailBrandForClaim(claim);
+    return {
+      to: claim.email ?? null,
+      replyTo:
+        firstAddress(claim.communicationOwnerEmail) ??
+        firstAddress(env.OPS_NOTIFICATION_EMAIL) ??
+        MAIL_BRANDS[brand].supportEmail,
+      brand,
+      fromName: MAIL_BRANDS[brand].name,
+    };
+  }
+
+  static async send(
+    claimId: string,
+    actor: ClientMessageActor,
+    input: { subject: string; body: string }
+  ): Promise<SendClientMessageResult> {
+    const claim = await loadClaim(claimId);
+    if (!claim) throw new Error('Claim not found');
+    const context = await this.getContext(claimId);
+    if (!context) throw new Error('Claim not found');
+
+    const subject = input.subject.trim();
+    const body = input.body.replace(/\r\n/g, '\n').trim();
+    const problems: string[] = [];
+    if (!subject) problems.push('The subject is empty');
+    if (!body) problems.push('The message is empty');
+    const left = unresolvedPlaceholders(`${subject}\n${body}`);
+    if (left.length) {
+      problems.push(
+        `Replace the placeholder${left.length > 1 ? 's' : ''} ${left
+          .map((p) => `{{${p}}}`)
+          .join(', ')} before sending`
+      );
+    }
+    if (!context.to) problems.push('The client has no e-mail address');
+    if (problems.length) return { sent: false, problems };
+
+    const ok = await sendClientMessageEmail(context.to!, {
+      subject,
+      body,
+      brand: context.brand,
+      replyTo: context.replyTo,
+    });
+    if (!ok) {
+      return {
+        sent: false,
+        problems: ['The e-mail could not be sent; nothing was recorded'],
+      };
+    }
+
+    const recordedAt = new Date();
+    const details = {
+      type: 'client_message',
+      subject,
+      body,
+      to: context.to,
+      replyTo: context.replyTo,
+      adminUserId: actor.id,
+      adminEmail: actor.email,
+    };
+    await db.transaction(async (tx: any) => {
+      await tx.insert(claimWorkflowStates).values({
+        claimId,
+        state: claim.workflowState ?? 'draft',
+        previousState: claim.workflowState ?? null,
+        triggeredBy: 'admin',
+        metadata: details,
+        createdAt: recordedAt,
+      });
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'client_message_sent',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { subject, to: context.to, replyTo: context.replyTo },
+      });
+    });
+    return {
+      sent: true,
+      to: context.to!,
+      replyTo: context.replyTo,
+      recordedAt: recordedAt.toISOString(),
+    };
+  }
+}
