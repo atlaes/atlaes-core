@@ -464,8 +464,7 @@ export class LawFirmService {
   /**
    * Ops invites a named person at the firm. Finds or creates the user,
    * sets role = 'law_firm', records the membership and mails a sign-in
-   * link that opens the admin app (which routes law-firm users to the
-   * portal). An existing admin keeps the admin role and gains the
+   * link that opens the admin app and continues to the portal. An existing admin keeps the admin role and gains the
    * membership, so ops/developers can check the portal with one account.
    */
   static async inviteMember(
@@ -549,14 +548,22 @@ export class LawFirmService {
     });
 
     const token = AuthService.generateMagicLinkToken(email);
-    const magicLinkUrl = AuthService.generateMagicLinkUrl(token, env.ADMIN_URL);
+    // The link continues to the portal's sign-in step (admin app
+    // /auth/magic-link → /auth/portal-sign-in), also for an admin who keeps
+    // the admin role — without it an admin lands on the admin home.
+    const magicLinkUrl = `${AuthService.generateMagicLinkUrl(
+      token,
+      env.ADMIN_URL
+    )}&redirect=${encodeURIComponent('/portal')}`;
     await sendLawFirmInviteEmail(email, { firmName: firm.name, magicLinkUrl });
     logger.info(`Law-firm member invited: ${email} -> ${firm.name}`);
 
     return {
       ...mapMembership(membership),
       email,
-      ...(env.NODE_ENV === 'development' ? { magicLinkUrl } : {}),
+      ...(env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
+        ? { magicLinkUrl }
+        : {}),
     };
   }
 
