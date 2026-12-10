@@ -268,6 +268,61 @@ describe('A1002', () => {
     });
     expect(await pageText(en.doc, 0)).not.toContain('Nashik');
   });
+
+  // Part B I/II from the passport (owner, 10 Dec 2026): filled before the
+  // client takes the form to the authority.
+  const passport = {
+    number: 'z 1234567',
+    issuedOn: '2019-04-02',
+    validUntil: '2029-04-01',
+    nationality: 'Indien',
+  };
+
+  it.each(['en', 'pg'] as const)(
+    'fills Part B I/II from the passport (%s)',
+    async (language) => {
+      const r = await buildA1002({ ...data, language, passport });
+      const flat = (await pageText(r.doc, 0)).replace(/\n/g, '');
+      expect(flat).toContain('02042019'); // issued on
+      expect(flat).toContain('01042029'); // valid until
+      expect(flat).toContain('Z1234567'); // spaces dropped, upper case
+      expect(flat).toContain('Indien');
+    }
+  );
+
+  it('leaves Part B empty without passport data', async () => {
+    const r = await buildA1002({
+      ...data,
+      language: 'en',
+      passport: { number: ' ', issuedOn: 'unknown' },
+    });
+    const flat = (await pageText(r.doc, 0)).replace(/\n/g, '');
+    expect(flat).not.toContain('unknown');
+    // Part A only: VSNR, name, date of birth, address, country.
+    expect(flat).not.toMatch(/Z1234567|02042019/);
+  });
+
+  it('writes a nationality longer than the comb as one line', async () => {
+    const r = await buildA1002({
+      ...data,
+      language: 'en',
+      passport: { ...passport, nationality: 'Bosnien und Herzegowina' },
+    });
+    expect((await pageText(r.doc, 0)).split('\n')).toContain(
+      'Bosnien und Herzegowina'
+    );
+  });
+
+  it('fills Part B of the Spanish AcroForm, long values included', async () => {
+    for (const nationality of ['Kolumbien', 'Bosnien und Herzegowina']) {
+      const r = await buildA1002({
+        ...data,
+        language: 'sp',
+        passport: { ...passport, nationality },
+      });
+      expect(r.doc.getForm().getFields()).toHaveLength(0);
+    }
+  });
 });
 
 describe('generated single pages', () => {
