@@ -65,7 +65,8 @@ export interface RulesPageData {
   closeH2: string;
   close: Block[];
   closeCta: Cta;
-  disclaimer: string;
+  /** ID-02 note under the closing CTA; none on rules pages since Stage C §4.1. */
+  disclaimer?: string;
   schema: {
     serviceName: string;
     audienceType: string;

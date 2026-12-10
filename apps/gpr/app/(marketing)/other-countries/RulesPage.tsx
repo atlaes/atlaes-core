@@ -198,7 +198,7 @@ export function RulesPage({ page }: { page: RulesPageData }) {
             {page.closeCta.label}
           </Pill>
         </div>
-        <p className="mk-note">{page.disclaimer}</p>
+        {page.disclaimer ? <p className="mk-note">{page.disclaimer}</p> : null}
       </CtaCard>
     </article>
   );

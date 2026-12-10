@@ -11,6 +11,7 @@
  */
 import type { Block, FaqItem, RichText } from '@/content/types';
 import { EXTERNAL, FUNNEL_ENTRY } from '@/content/registries/links';
+import { ORG } from '@/content/site';
 
 export const PATH = '/rentenbeitragserstattung';
 
@@ -42,8 +43,7 @@ export const HUB_H1 =
 /** Publish date (the handoff leaves both dates to the build). */
 export const HUB_DATES = { published: '2026-09-28', modified: '2026-09-28' };
 
-export const HUB_IMAGE =
-  'https://static.wixstatic.com/media/da88a8_eeadb28f689f4702b5a53c1ff8bab97d~mv2.png';
+export const HUB_IMAGE = ORG.logoUrl;
 
 export const HUB_HERO: Block[] = [
   {

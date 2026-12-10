@@ -29,9 +29,6 @@ export const SIB_HERO = {
   eyebrow: 'Partner landing page · Settle in Berlin',
   h1: 'From Settle in Berlin? Check your German pension refund here',
   lead: SIB_META.description,
-  noticeLabel: 'Service Notice',
-  notice:
-    'Germany Pension Refund is a private service. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
   aboutLabel: 'About Our Partnership',
   about:
     'Who we are, in two sentences: Germany Pension Refund is a private Berlin service that has been handling German pension contribution refunds since 2015, operated by ATLAES GmbH. Our current retained records document more than {{M-14.amount}} recovered for clients since {{M-14.since}}.',

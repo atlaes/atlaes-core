@@ -37,23 +37,19 @@ export const metadata: Metadata = {
 
 export default function PhoebeRoute() {
   const faqIndex = PHOEBE_SECTIONS.length + 2;
-  const [lead, notice, ...about] = PHOEBE_HERO.intro;
+  const [lead, ...about] = PHOEBE_HERO.intro;
   return (
     <article className="mk-phoebe mk-core">
       <AttributionCapture partner="phoebe" />
 
-      {/* Hero (1080:5118): same structure as /refundsib */}
+      {/* Hero (1080:5118): same structure as /refundsib (who-we-are card only, Stage C §4.1) */}
       <CoreHero
         crumbs={[{ label: 'Home', href: '/' }, { label: "Phoebe's viewers" }]}
         eyebrow="Creator landing page · YouTube · Phoebe"
         title={PHOEBE_HERO.h1}
         className="mk-core-partner-hero"
         after={
-          <div className="mk-core-notes">
-            <div className="mk-core-note-card">
-              <p className="mk-label">{SIB_HERO.noticeLabel}</p>
-              <Blocks blocks={[notice]} />
-            </div>
+          <div className="mk-core-notes mk-core-notes-single">
             <div className="mk-core-note-card">
               <p className="mk-label">{SIB_HERO.aboutLabel}</p>
               <Blocks blocks={about} />
@@ -96,7 +92,6 @@ export default function PhoebeRoute() {
             {PHOEBE_CLOSE.cta.label}
           </Pill>
         }
-        note={PHOEBE_CLOSE.disclaimer}
       >
         <p className="mk-p">{PHOEBE_CLOSE.text}</p>
       </CoreCta>

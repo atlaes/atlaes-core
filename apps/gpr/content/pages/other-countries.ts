@@ -382,8 +382,6 @@ export const OTHER_COUNTRIES: RulesPageData = {
     ]),
   ],
   closeCta: { label: 'Check my eligibility', href: FUNNEL_ENTRY },
-  disclaimer:
-    'Germany Pension Refund is a private service. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. The service is operated by ATLAES GmbH, Berlin.',
   schema: {
     serviceName: 'German Pension Refund Rules for Citizens of Other Countries',
     audienceType:

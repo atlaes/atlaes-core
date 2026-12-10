@@ -1,6 +1,6 @@
 import { homeGraph } from '@/lib/jsonld';
 import { AttributionCapture } from '@/lib/attribution';
-import { DISCLAIMER_ID02 } from '@/content/site';
+import { DISCLAIMER_PRIVATE } from '@/content/site';
 import type { Block, Span } from '@/content/types';
 import { Blocks } from '../ui/Blocks';
 import { Inline } from '../ui/Inline';
@@ -238,7 +238,7 @@ export function HomePage() {
                 {LAW_FIRM.cta.label}
               </Pill>
             </div>
-            <p className="mk-note mk-disclaimer">{DISCLAIMER_ID02}</p>
+            <p className="mk-note mk-disclaimer">{DISCLAIMER_PRIVATE}</p>
           </div>
         </div>
       </section>

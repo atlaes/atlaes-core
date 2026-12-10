@@ -10,7 +10,6 @@ import {
   ORGANIZATION_ID,
   WEBSITE_ID,
 } from '@/lib/jsonld';
-import { DISCLAIMER_ID02 } from '@/content/site';
 import { Blocks } from '@/components/marketing/ui/Blocks';
 import { Inline } from '@/components/marketing/ui/Inline';
 import { JsonLd } from '@/components/marketing/ui/JsonLd';
@@ -216,7 +215,6 @@ export default function HowItWorksRoute() {
             {HIW_CLOSE.cta.label}
           </Pill>
         }
-        note={DISCLAIMER_ID02}
       >
         <p className="mk-p">{HIW_CLOSE.text}</p>
       </CoreCta>

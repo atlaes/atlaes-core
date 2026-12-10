@@ -379,8 +379,6 @@ export const FORMER_YUGOSLAVIA: RulesPageData = {
     ),
   ],
   closeCta: { label: 'Check my eligibility', href: FUNNEL_ENTRY },
-  disclaimer:
-    'Germany Pension Refund is a private service operated by ATLAES GmbH, Berlin. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may also apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
   schema: {
     serviceName:
       'German Pension Refund for Citizens of Bosnia and Herzegovina, Kosovo, Montenegro and Serbia',

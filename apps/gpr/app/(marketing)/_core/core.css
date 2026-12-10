@@ -594,6 +594,9 @@
   .mk-core-notes {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .mk-core-notes-single {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .mk-core-note-card + .mk-core-note-card {
     padding: 32px;
   }
