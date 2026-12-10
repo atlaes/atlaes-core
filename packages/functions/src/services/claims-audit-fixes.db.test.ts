@@ -56,7 +56,12 @@ async function newUser(role: 'user' | 'admin' = 'user') {
   return { id: u.id, email, token };
 }
 
-async function attachDoc(userId: string, claimId: string, role: string) {
+async function attachDoc(
+  userId: string,
+  claimId: string,
+  role: string,
+  ocrData: Record<string, string> | null = null
+) {
   const [doc] = await db
     .insert(documents)
     .values({
@@ -66,6 +71,7 @@ async function attachDoc(userId: string, claimId: string, role: string) {
       fileSize: 1024,
       s3Key: `test/${userId}/${role}.pdf`,
       documentType: role,
+      ocrData,
       status: 'completed',
     })
     .returning();
@@ -290,7 +296,7 @@ afterAll(async () => {
 });
 
 describe('submission validation by case type', () => {
-  it('drv_refund: an uploaded Abmeldung replaces the typed address and date', async () => {
+  it('drv_refund: address and move-out date are required on every path', async () => {
     const { user, claimId } = await drvClaim({ moveOutDate: null });
     let v = await ClaimsApplicationService.validateForSubmission(
       claimId,
@@ -303,16 +309,63 @@ describe('submission validation by case type', () => {
     await ClaimsApplicationService.updateClaim(claimId, user.id, {
       abmeldungMethod: 'uploaded',
       germanStreet: null,
+      germanPostalCode: null,
       germanCity: null,
     } as any);
     v = await ClaimsApplicationService.validateForSubmission(claimId, user.id);
-    expect(v.errors).toEqual(['Abmeldung document is required']);
+    expect(v.errors).toEqual([
+      'Abmeldung document is required',
+      'German address is required',
+      'German city is required',
+      'Move out date is required',
+    ]);
 
+    // A certificate alone no longer stands in for the pack data (the pack
+    // could not be built from it): without readable OCR data it is still
+    // missing.
     await attachDoc(user.id, claimId, 'abmeldung');
+    v = await ClaimsApplicationService.validateForSubmission(claimId, user.id);
+    expect(v.errors).toEqual([
+      'German address is required',
+      'German city is required',
+      'Move out date is required',
+    ]);
+
+    // With OCR data the certificate fills the empty fields.
+    await attachDoc(user.id, claimId, 'abmeldung', {
+      streetAddress: 'Bergmannstraße 21',
+      postalCode: '10961',
+      city: 'Berlin',
+      moveOutDate: '2025-06-30',
+    });
+    const filled = await row(claimId);
+    expect([
+      filled.germanStreet,
+      filled.germanPostalCode,
+      filled.germanCity,
+      filled.moveOutDate,
+    ]).toEqual(['Bergmannstraße 21', '10961', 'Berlin', '2025-06-30']);
     v = await ClaimsApplicationService.validateForSubmission(claimId, user.id);
     expect(v.isValid).toBe(true);
     // Fee on success: no deposit check for DRV refunds.
     expect(v.errors).not.toContain('Payment is required before submission');
+  });
+
+  it('drv_refund: certificate OCR never overwrites what the client typed', async () => {
+    const { user, claimId } = await drvClaim({});
+    const before = await row(claimId);
+    await attachDoc(user.id, claimId, 'abmeldung', {
+      streetAddress: 'Andere Straße 1',
+      postalCode: '80331',
+      city: 'München',
+      moveOutDate: '2020-01-01',
+    });
+    const after = await row(claimId);
+    expect([after.germanStreet, after.germanCity, after.moveOutDate]).toEqual([
+      before.germanStreet,
+      before.germanCity,
+      before.moveOutDate,
+    ]);
   });
 
   it('drv_refund: signature, confirmations, final step, bank details and ID', async () => {

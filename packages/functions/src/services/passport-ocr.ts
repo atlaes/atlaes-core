@@ -128,13 +128,15 @@ export async function extractPassportData(
   }
 }
 
-async function requestMistralOcr({
+/** Mistral OCR → markdown text of all pages (shared with abmeldung-ocr). */
+export async function requestMistralOcr({
   fileBuffer,
   fileName,
   mimeType,
   apiKey,
   ocrModel,
   deadline,
+  label = 'passport',
 }: {
   fileBuffer: Buffer;
   fileName: string;
@@ -142,6 +144,8 @@ async function requestMistralOcr({
   apiKey: string;
   ocrModel: string;
   deadline: MistralDeadline;
+  /** Names the document in logs and errors. */
+  label?: string;
 }): Promise<string> {
   const response = await mistralFetch(
     MISTRAL_OCR_URL,
@@ -157,17 +161,17 @@ async function requestMistralOcr({
         include_image_base64: false,
       }),
     },
-    { deadline, timeoutMs: MISTRAL_OCR_TIMEOUT_MS, context: 'passport OCR' }
+    { deadline, timeoutMs: MISTRAL_OCR_TIMEOUT_MS, context: `${label} OCR` }
   );
 
   const responseJson = await readJsonResponse(response);
   if (!response.ok) {
-    logger.error('Mistral passport OCR failed', {
+    logger.error(`Mistral ${label} OCR failed`, {
       status: response.status,
       fileName,
       body: JSON.stringify(responseJson).slice(0, 1000),
     });
-    throw new Error('Passport OCR failed');
+    throw new Error(`${capitalize(label)} OCR failed`);
   }
 
   const pages = Array.isArray(responseJson?.pages) ? responseJson.pages : [];
@@ -178,7 +182,7 @@ async function requestMistralOcr({
     .trim();
 
   if (!rawText) {
-    throw new Error('Passport OCR returned no readable text');
+    throw new Error(`${capitalize(label)} OCR returned no readable text`);
   }
 
   return rawText.length > MAX_OCR_TEXT_CHARS
@@ -237,14 +241,18 @@ async function extractIdentityDetails({
   return normalizePassportExtraction(response);
 }
 
-async function requestMistralJson({
+/** One JSON-mode Mistral chat call (shared with abmeldung-ocr). */
+export async function requestMistralJson({
   apiKey,
   model,
   systemPrompt,
   userPrompt,
   errorContext,
   deadline,
+  context = 'passport',
 }: {
+  /** Log context for the chat call. */
+  context?: string;
   apiKey: string;
   model: string;
   deadline: MistralDeadline;
@@ -256,7 +264,7 @@ async function requestMistralJson({
     apiKey,
     model,
     deadline,
-    context: 'passport',
+    context,
     payload: {
       temperature: 0,
       response_format: { type: 'json_object' },
@@ -314,7 +322,7 @@ function normalizeGender(value: string): string {
   return value ? 'other' : '';
 }
 
-function normalizeDate(value: string): string {
+export function normalizeDate(value: string): string {
   if (!value) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
 
@@ -342,7 +350,11 @@ function parseExtractionJson(content: string): Record<string, unknown> {
   }
 }
 
-function stringField(value: unknown): string {
+function capitalize(value: string): string {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+export function stringField(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
@@ -362,7 +374,7 @@ function buildMistralDocument(fileBuffer: Buffer, mimeType: string) {
   };
 }
 
-function inferMimeType(fileName: string): string {
+export function inferMimeType(fileName: string): string {
   const extension = fileName.split('.').pop()?.toLowerCase();
   if (extension === 'pdf') return 'application/pdf';
   if (extension === 'png') return 'image/png';

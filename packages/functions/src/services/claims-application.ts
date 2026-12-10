@@ -61,6 +61,7 @@ import {
 } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, normalizePartner } from './partners';
+import { abmeldungFields } from './abmeldung-ocr';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -1012,6 +1013,10 @@ export class ClaimsApplicationService {
         })
         .returning();
 
+      if (role === 'abmeldung') {
+        await this.fillFromAbmeldung(existing, doc.ocrData);
+      }
+
       logger.info(`Document added to claim: ${claimId}, role: ${role}`);
       return {
         id: result.id,
@@ -1024,6 +1029,38 @@ export class ClaimsApplicationService {
       logger.error('Error adding document to claim:', error);
       throw error;
     }
+  }
+
+  /**
+   * An uploaded Abmeldebestätigung carries the last German address and the
+   * move-out date (abmeldung-ocr). The client confirms them on the step
+   * (F2 O06b) and saves them with the claim; this fills only the fields
+   * still empty, so the pack has them even if that save never happens,
+   * and a value the client typed is never overwritten.
+   */
+  private static async fillFromAbmeldung(
+    claim: Claim,
+    ocrData: unknown
+  ): Promise<void> {
+    const ocr = abmeldungFields(ocrData);
+    if (!ocr) return;
+    const patch: Partial<typeof claimsTable.$inferInsert> = {};
+    if (!claim.germanStreet && ocr.streetAddress)
+      patch.germanStreet = ocr.streetAddress;
+    if (!claim.germanPostalCode && ocr.postalCode)
+      patch.germanPostalCode = ocr.postalCode;
+    if (!claim.germanCity && ocr.city) patch.germanCity = ocr.city;
+    if (!claim.moveOutDate && ocr.moveOutDate)
+      patch.moveOutDate = ocr.moveOutDate;
+    if (!Object.keys(patch).length) return;
+    await db
+      .update(claimsTable)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(eq(claimsTable.id, claim.id));
+    logger.info('Claim filled from Abmeldung OCR', {
+      claimId: claim.id,
+      fields: Object.keys(patch),
+    });
   }
 
   /**
@@ -1347,17 +1384,15 @@ export class ClaimsApplicationService {
       // claim with a German address is still a VBL claim.
       if (claim.caseType === 'drv_refund') {
         if (!claim.claimType) errors.push('Claim type is required');
-        // An uploaded Abmeldebestätigung carries the last German address
-        // and the move-out date itself (GPR app: abmeldungMethod
-        // 'uploaded'); otherwise both are typed in.
+        // The pack needs the last German address and the move-out date on
+        // every path: with an uploaded Abmeldebestätigung they are read
+        // from it and confirmed by the client (F2 O06b), otherwise typed.
         const hasAbmeldung = docs.some((d) => d.documentRole === 'abmeldung');
         if (claim.abmeldungMethod === 'uploaded' && !hasAbmeldung)
           errors.push('Abmeldung document is required');
-        if (!hasAbmeldung && claim.abmeldungMethod !== 'uploaded') {
-          if (!claim.germanStreet) errors.push('German address is required');
-          if (!claim.germanCity) errors.push('German city is required');
-          if (!claim.moveOutDate) errors.push('Move out date is required');
-        }
+        if (!claim.germanStreet) errors.push('German address is required');
+        if (!claim.germanCity) errors.push('German city is required');
+        if (!claim.moveOutDate) errors.push('Move out date is required');
         if (!claim.accountHolderName)
           errors.push('Bank account holder name is required');
         if (!claim.bankName) errors.push('Bank name is required');

@@ -8,6 +8,10 @@ import {
   extractPassportData,
   PassportOCRResult,
 } from '../services/passport-ocr';
+import {
+  extractAbmeldungData,
+  AbmeldungOcrResult,
+} from '../services/abmeldung-ocr';
 import { uploadFile, deleteFile } from '../utils/s3';
 
 const documentsRouter = new Hono();
@@ -109,6 +113,34 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
       }
     }
 
+    // Deregistration certificate: read the last German address and the
+    // move-out date for the confirmation screen (F2 O06b). A file that is
+    // clearly something else is refused like a non-passport; when OCR is
+    // down the file is kept and the client types the details.
+    let abmeldungResult: AbmeldungOcrResult | null = null;
+    if (documentType === 'abmeldung') {
+      abmeldungResult = await extractAbmeldungData(
+        fileBuffer,
+        file.name,
+        file.type
+      );
+      if (
+        !abmeldungResult.success &&
+        abmeldungResult.reason === 'not_deregistration_certificate'
+      ) {
+        return c.json(
+          { success: false, error: abmeldungResult.error, ocr: null },
+          400
+        );
+      }
+      if (!abmeldungResult.success) {
+        logger.warn('Abmeldung OCR unavailable, saving without data:', {
+          error: abmeldungResult.error,
+        });
+      }
+    }
+    const ocr = ocrResult ?? abmeldungResult;
+
     // Generate a unique S3 key (in production, this would upload to S3)
     const fileExtension = file.name.split('.').pop() || 'bin';
     const s3Key = `documents/${user.id}/${randomUUID()}.${fileExtension}`;
@@ -126,7 +158,7 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         fileSize: file.size,
         s3Key: s3Key,
         documentType: documentType || null,
-        ocrData: ocrResult?.success ? ocrResult.data : null,
+        ocrData: ocr?.success ? ocr.data : null,
         status: 'completed', // In production, might be 'pending' until OCR processes
       })
       .returning();
@@ -144,10 +176,10 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         status: document.status,
         createdAt: document.createdAt,
       },
-      ocr: ocrResult?.success ? ocrResult.data : null,
+      ocr: ocr?.success ? ocr.data : null,
       // Client-facing: the provider's raw message stays in the logs.
       ocrError:
-        ocrResult && !ocrResult.success
+        ocr && !ocr.success
           ? 'We could not read your document automatically. Please enter the details yourself.'
           : undefined,
     });
@@ -255,8 +287,9 @@ documentsRouter.delete('/:id', authMiddleware, async (c) => {
           and(eq(documents.id, documentId), eq(documents.userId, user.id))
         );
     } catch (error) {
-      const code = (error as { code?: string; cause?: { code?: string } })
-        ?.code ?? (error as { cause?: { code?: string } })?.cause?.code;
+      const code =
+        (error as { code?: string; cause?: { code?: string } })?.code ??
+        (error as { cause?: { code?: string } })?.cause?.code;
       if (code === '23503') {
         return c.json(
           {

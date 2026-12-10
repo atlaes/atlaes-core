@@ -237,9 +237,20 @@ export interface PassportOCRData {
   mrz2?: string;
 }
 
+/** Read from a deregistration certificate (backend abmeldung-ocr). */
+export interface AbmeldungOCRData {
+  streetAddress: string;
+  postalCode: string;
+  city: string;
+  /** Auszugsdatum, YYYY-MM-DD, or '' when it could not be read. */
+  moveOutDate: string;
+}
+
 export interface UploadDocumentResult {
   claimDocument: ClaimDocument;
   ocr?: PassportOCRData | null;
+  /** Set for an abmeldung upload that OCR could read. */
+  abmeldungOcr?: AbmeldungOCRData | null;
   /** Set when the file was saved but OCR could not read it. */
   ocrError?: string;
 }
@@ -488,7 +499,7 @@ export const claimsApi = {
     });
 
     const documentId = uploadResponse.data.document.id;
-    const ocrData = uploadResponse.data.ocr; // OCR data from passport parsing
+    const ocrData = uploadResponse.data.ocr; // passport or Abmeldung OCR
 
     // Step 2: Attach the document to the claim
     const attachResponse = await apiClient.post(
@@ -503,7 +514,8 @@ export const claimsApi = {
       claimDocument: transformDocumentResponse(
         attachResponse.data.claimDocument
       ),
-      ocr: ocrData || null,
+      ocr: role === 'abmeldung' ? null : ocrData || null,
+      abmeldungOcr: role === 'abmeldung' ? ocrData || null : null,
       ocrError: uploadResponse.data.ocrError,
     };
   },
