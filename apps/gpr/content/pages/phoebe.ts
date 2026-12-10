@@ -40,15 +40,6 @@ export const PHOEBE_HERO = {
       "You paid into the German state pension while you worked in Germany — as a nurse or care trainee, an engineer, a student with a job on the side, or in any other insured job. If you have left Germany, or you are about to, what was withheld from your pay for that pension can come back to you as one payment. This page puts the rules from Phoebe's video in writing, says what each of them means for citizens of African countries, and lets you check your own case in under a minute."
     ),
     p(
-      'Germany Pension Refund is a private service. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
-      [
-        {
-          k: 'b',
-          x: 'Germany Pension Refund is a private service. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
-        },
-      ]
-    ),
-    p(
       'Who we are, in two sentences: Germany Pension Refund is a private Berlin service that has handled German pension contribution refunds since 2015; it is operated by ATLAES GmbH, Berlin. Our current retained records document more than {{M-14.amount}} recovered for clients since {{M-14.since}}.'
     ),
     p(
@@ -339,8 +330,6 @@ export const PHOEBE_CLOSE = {
   h2: 'Ready?',
   text: 'Run the check above, or start your claim directly — starting takes less than one minute, and you pay our service fee only if your refund succeeds.',
   cta: { label: 'Start my claim', href: PHOEBE_CTA_HREF },
-  disclaimer:
-    'Germany Pension Refund is a private service operated by ATLAES GmbH, Berlin. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may also apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
 };
 
 export type { FaqItem };

@@ -29,8 +29,7 @@ const page: ArticleData = {
   showReviewer: false,
   datePublished: '2026-04-21',
   dateModified: '2026-09-11',
-  imageUrl:
-    'https://static.wixstatic.com/media/4a4b7f_b8d9b8e7933143f09d8d9ce68aed35b5~mv2.png',
+  imageUrl: 'https://www.germanypensionrefund.com/marketing/posts/brexit.jpg',
   blocks: [
     {
       t: 'h2',

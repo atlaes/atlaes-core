@@ -57,7 +57,7 @@ export default function CreetRoute() {
         after={
           <div className="mk-core-notes">
             <div className="mk-core-note-card">
-              <p className="mk-label">{SIB_HERO.noticeLabel}</p>
+              <p className="mk-label">{CREET_HERO.noticeLabel}</p>
               <Blocks blocks={[CREET_HERO.notice]} />
             </div>
             <div className="mk-core-note-card">

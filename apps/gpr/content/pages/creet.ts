@@ -44,6 +44,7 @@ const NOTICE =
 export const CREET_HERO = {
   h1: 'From Creet? Check your German pension refund here',
   lead: 'You worked in Germany, a share of every payslip went into the German state pension, and you may already have a rough figure for what that adds up to. This page settles the two things that decide what happens next: whether you qualify as an Indian citizen, and what your refund is likely to come to. It takes a few quick questions.',
+  noticeLabel: 'Service Notice',
   notice: p(NOTICE, [{ k: 'b', x: NOTICE }]),
   about: [
     p(
