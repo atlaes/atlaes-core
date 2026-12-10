@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  abmeldungFields,
+  extractAbmeldungData,
+  normalizeAbmeldungExtraction,
+} from './abmeldung-ocr';
+
+const originalFetch = global.fetch;
+
+const json = (body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+const chat = (content: unknown) =>
+  json({ choices: [{ message: { content: JSON.stringify(content) } }] });
+
+const OCR_TEXT = [
+  'Abmeldebestätigung',
+  'Bisherige Wohnung: Bergmannstraße 21, 10961 Berlin',
+  'Tag des Auszugs: 30.06.2025',
+  'Neue Wohnung: Lagos, Nigeria',
+  'Berlin, den 02.07.2025',
+].join('\n');
+
+describe('Abmeldung OCR service', () => {
+  afterEach(() => {
+    global.fetch = originalFetch;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('classifies, then extracts the old address and the move-out date', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', 'test-mistral-key');
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ pages: [{ markdown: OCR_TEXT }] }))
+      .mockResolvedValueOnce(
+        chat({ isDeregistration: true, documentType: 'abmeldebestaetigung' })
+      )
+      .mockResolvedValueOnce(
+        chat({
+          streetAddress: 'Bergmannstraße 21',
+          postalCode: '10961',
+          city: 'Berlin',
+          moveOutDate: '30.06.2025',
+        })
+      );
+
+    const result = await extractAbmeldungData(
+      Buffer.from('fake certificate'),
+      'abmeldung.pdf',
+      'application/pdf'
+    );
+
+    expect(result).toEqual({
+      success: true,
+      data: {
+        streetAddress: 'Bergmannstraße 21',
+        postalCode: '10961',
+        city: 'Berlin',
+        moveOutDate: '2025-06-30',
+      },
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+    // The extraction prompt asks for the move-out date, not the issue date.
+    const extractBody = JSON.parse(
+      (global.fetch as any).mock.calls[2][1].body as string
+    );
+    expect(extractBody.messages[0].content).toMatch(/Auszugsdatum/);
+    expect(extractBody.messages[0].content).toMatch(
+      /never the date the certificate was issued/
+    );
+  });
+
+  it('refuses a file that is not a deregistration certificate', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', 'test-mistral-key');
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(json({ pages: [{ markdown: 'PASSPORT ...' }] }))
+      .mockResolvedValueOnce(
+        chat({ isDeregistration: false, documentType: 'passport' })
+      );
+
+    const result = await extractAbmeldungData(
+      Buffer.from('x'),
+      'passport.jpg',
+      'image/jpeg'
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.reason).toBe('not_deregistration_certificate');
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports OCR as unavailable without a key, saying nothing about the file', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', '');
+    const result = await extractAbmeldungData(Buffer.from('x'), 'a.pdf');
+    expect(result).toMatchObject({ success: false, reason: 'unavailable' });
+  });
+
+  it('drops values that cannot go into the claim as they are', () => {
+    expect(
+      normalizeAbmeldungExtraction({
+        streetAddress: ' Hauptstr. 5 ',
+        postalCode: '10 115',
+        city: 'Berlin',
+        moveOutDate: 'Juni 2025',
+      })
+    ).toEqual({
+      streetAddress: 'Hauptstr. 5',
+      postalCode: '10115',
+      city: 'Berlin',
+      moveOutDate: '',
+    });
+    expect(
+      normalizeAbmeldungExtraction({ postalCode: 'SW1A 1AA', moveOutDate: 7 })
+    ).toMatchObject({ postalCode: '', moveOutDate: '' });
+  });
+
+  it('reads stored ocrData only when it carries something usable', () => {
+    expect(abmeldungFields(null)).toBeNull();
+    expect(abmeldungFields({ firstName: 'Alex' })).toBeNull();
+    expect(abmeldungFields({ city: 'Köln' })).toMatchObject({ city: 'Köln' });
+  });
+});
