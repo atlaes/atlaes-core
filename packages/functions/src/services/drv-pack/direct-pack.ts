@@ -28,6 +28,7 @@ import {
   type DirectDocFields,
 } from './direct-cover-letter';
 import {
+  a1002Passport,
   recipientFromResolution,
   replyTypeFor,
   type PackAttachment,
@@ -265,6 +266,7 @@ export async function buildDirectSubmissionPack(
       address: `${c.street}, ${c.postalCode} ${c.city}`,
       country: c.countryLabel,
       language: a1002Language,
+      passport: a1002Passport(c),
     });
     if (a1002.manualFill)
       warnings.push(
