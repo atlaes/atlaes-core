@@ -3,7 +3,8 @@
  * for a DRV refund claim: Part A pre-filled from the claim, Part B left for
  * the authority in the country of residence. The GPR app offers it on the
  * identity-confirmation step; the client signs Part A in front of the
- * authority and uploads the certified form.
+ * authority and uploads the certified form. Part B I/II carry the passport
+ * data on file so the authority only checks it against the passport.
  *
  * Same filler and language rule as the submission pack (a1002-form.ts).
  */
@@ -11,7 +12,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
-import { countryIso } from '../law-firm-pack';
+import { countryIso, countryNameDe } from '../law-firm-pack';
 import { COUNTRY_NAME_DE } from './register';
 import {
   a1002LanguageForResidence,
@@ -41,6 +42,10 @@ export interface ClientA1002Fields {
   currentPostalCode: string | null;
   currentCity: string | null;
   currentCountry: string | null;
+  nationality?: string | null;
+  passportNumber?: string | null;
+  passportIssueDate?: string | null;
+  passportExpiryDate?: string | null;
 }
 
 /**
@@ -85,6 +90,12 @@ export function clientA1002Data(f: ClientA1002Fields): {
         f.currentCountry?.trim() ||
         '',
       language,
+      passport: {
+        number: f.passportNumber,
+        issuedOn: f.passportIssueDate,
+        validUntil: f.passportExpiryDate,
+        nationality: countryNameDe(f.nationality),
+      },
     },
     missing: [],
   };
@@ -111,6 +122,10 @@ export async function buildClientA1002(
       currentPostalCode: claimsTable.currentPostalCode,
       currentCity: claimsTable.currentCity,
       currentCountry: claimsTable.currentCountry,
+      nationality: claimsTable.nationality,
+      passportNumber: claimsTable.passportNumber,
+      passportIssueDate: claimsTable.passportIssueDate,
+      passportExpiryDate: claimsTable.passportExpiryDate,
     })
     .from(claimsTable)
     .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))

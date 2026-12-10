@@ -26,6 +26,8 @@ export interface DrvClaimFields {
   nationality: string | null;
   placeOfBirth: string | null;
   passportNumber: string | null;
+  passportIssueDate?: string | null;
+  passportExpiryDate?: string | null;
   currentAddressLine1: string | null;
   currentAddressLine2: string | null;
   currentCity: string | null;
@@ -596,6 +598,9 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
       .filter(Boolean)
       .join(', '),
     passportNumber: c.passportNumber!,
+    passportIssueDate: c.passportIssueDate ?? null,
+    passportExpiryDate: c.passportExpiryDate ?? null,
+    nationalityDe: countryNameDe(citizenshipIso),
     germanContributionMonths: c.germanContributionMonths!,
     v0901Answers: sanitizeV0901Overrides(c.v0901Answers) ?? null,
   };

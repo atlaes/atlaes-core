@@ -23,6 +23,7 @@ import {
   buildA1002,
   a1002LanguageForResidence,
   type A1002Language,
+  type A1002Passport,
 } from './a1002-form';
 import { fillA1310 } from './a1310-form';
 import {
@@ -77,6 +78,11 @@ export interface PackClient {
   dateLeftGermany: string; // YYYY-MM-DD
   lastGermanAddress: string;
   passportNumber: string;
+  /** Passport dates (YYYY-MM-DD) for A1002 Part B I; blank when unknown. */
+  passportIssueDate?: string | null;
+  passportExpiryDate?: string | null;
+  /** Nationality in German for A1002 Part B II ("Indien"). */
+  nationalityDe?: string | null;
   germanContributionMonths: number;
   /** PNG of the client's e-signature; omitted when signing on paper. */
   signaturePng?: Uint8Array | null;
@@ -87,6 +93,16 @@ export interface PackClient {
   signedAt?: Date | null;
   /** Per-case V0901 answer overrides set by ops (v0901-answers.ts). */
   v0901Answers?: Partial<V0901Defaults> | null;
+}
+
+/** A1002 Part B I/II from the pack client's passport data. */
+export function a1002Passport(c: PackClient): A1002Passport {
+  return {
+    number: c.passportNumber,
+    issuedOn: c.passportIssueDate,
+    validUntil: c.passportExpiryDate,
+    nationality: c.nationalityDe ?? null,
+  };
 }
 
 /**
@@ -306,6 +322,7 @@ export async function buildSubmissionPack(
       address: `${c.street}, ${c.postalCode} ${c.city}`,
       country: c.countryLabel,
       language: a1002Language,
+      passport: a1002Passport(c),
     });
     if (a1002.manualFill)
       warnings.push(
