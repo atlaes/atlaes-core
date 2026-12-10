@@ -17,11 +17,7 @@ import { Pill } from '@/components/marketing/ui/Pill';
 import { RichFaq } from '@/components/marketing/home/RichFaq';
 import type { Block, RichText } from '@/content/types';
 import '@/components/marketing/home/home.css';
-import {
-  CoreHero,
-  CoreRail,
-  CoreSplit,
-} from '../_core/CoreHero';
+import { CoreHero, CoreRail, CoreSplit } from '../_core/CoreHero';
 import '../_core/core.css';
 import './pricing.css';
 import {
@@ -214,7 +210,6 @@ export default function PricingRoute() {
               );
             })}
           </ul>
-          <p className="mk-price-after">{PRICING_PLANS.after}</p>
         </div>
       </section>
 

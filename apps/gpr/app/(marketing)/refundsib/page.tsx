@@ -40,7 +40,7 @@ export default function RefundSibRoute() {
     <article className="mk-refundsib mk-core">
       <AttributionCapture partner="refundsib" />
 
-      {/* Hero (822:2058): partner badge, H1, notice + who-we-are cards */}
+      {/* Hero (822:2058): partner badge, H1, who-we-are card (Stage C §4.1: the service notice is in the footer) */}
       <CoreHero
         crumbs={SIB_HERO.crumbs}
         badge={<p className="mk-core-badge">{SIB_HERO.badge}</p>}
@@ -48,11 +48,7 @@ export default function RefundSibRoute() {
         title={SIB_HERO.h1}
         className="mk-core-partner-hero"
         after={
-          <div className="mk-core-notes">
-            <div className="mk-core-note-card">
-              <p className="mk-label">{SIB_HERO.noticeLabel}</p>
-              <p className="mk-p">{SIB_HERO.notice}</p>
-            </div>
+          <div className="mk-core-notes mk-core-notes-single">
             <div className="mk-core-note-card">
               <p className="mk-label">{SIB_HERO.aboutLabel}</p>
               <p className="mk-p">

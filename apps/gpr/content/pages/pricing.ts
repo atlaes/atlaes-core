@@ -1,8 +1,9 @@
 /**
  * /pricing copy — verbatim from the Pricing Page Content Handoff
  * (26 Aug 2026): H1 + intro + CTA, the three pricing cards, five FAQs,
- * "What the Fee Actually Buys", "We Are Here for You". The timing evidence
- * is the TM-01/M-12 set from the token store. Schema: WebPage +
+ * "What the Fee Actually Buys", "We Are Here for You". The timing statistic
+ * was taken off the DIY comparison (Stage C §4.4, D-41); the methodology
+ * link stays. Schema: WebPage +
  * BreadcrumbList + Service + FAQPage (Appendix B).
  */
 import type { Block, FaqItem, RichText } from '@/content/types';
@@ -109,8 +110,6 @@ export const PRICING_PLANS = {
       button: { label: 'START HERE', href: FUNNEL_ENTRY },
     },
   ] as PricingCard[],
-  after:
-    'You may also apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee.',
 };
 
 export interface PricingFaq {
@@ -207,7 +206,7 @@ export const PRICING_FEE_BUYS = {
     },
     {
       t: 'p',
-      x: 'You could do every step of this yourself — applying directly to the pension office costs nothing. The fee buys the version where trained eyes do it: {{TM-01.share}} of our {{TM-01.population}} reached the client escrow account {{TM-01.window}} — {{M-12.count}} of {{M-12.total}} ({{M-12.pct}}) within {{M-12.days}} days of complete submission — see the full data and methodology. Individual processing times vary, because the responsible pension office controls processing — but preparation, routing and follow-up are exactly the parts that keep a claim from stalling.',
+      x: 'You could do every step of this yourself — applying directly to the pension office costs nothing. The fee buys the version where trained eyes do it. Individual processing times vary, because the responsible pension office controls processing — but preparation, routing and follow-up are exactly the parts that keep a claim from stalling; see the full data and methodology.',
       sp: [
         {
           k: 'a',

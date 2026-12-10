@@ -145,7 +145,7 @@ export function CountryPage({ page }: { page: CountryPageData }) {
     page.trust.indexOf('{{') === 0
       ? t(page.trust.replace(/[{}]/g, '').trim())
       : page.trust;
-  const hasDisclaimer = page.closeDisclaimer !== false;
+  const hasDisclaimer = page.closeDisclaimer === true;
   const closeBody = hasDisclaimer ? page.close.slice(0, -1) : page.close;
   const disclaimer = hasDisclaimer
     ? page.close[page.close.length - 1]

@@ -26,9 +26,8 @@ export const ORG = {
   serviceSince: '2015',
   description:
     'Germany Pension Refund manages German statutory pension contribution refunds for people who have left Germany — success-based, supporting clients worldwide in English since 2015. The service is operated by ATLAES GmbH, Berlin, and is private: we are not part of or affiliated with Deutsche Rentenversicherung or any German government authority.',
-  /** Swap to the platform-hosted logo file at launch (build sheet). */
-  logoUrl:
-    'https://static.wixstatic.com/media/da88a8_eeadb28f689f4702b5a53c1ff8bab97d~mv2.png',
+  /** Platform-hosted logo (Stage C §9: no Wix-hosted assets on the new site). */
+  logoUrl: SITE_URL + '/marketing/gpr-logo.png',
   sameAs: [
     EXTERNAL.linkedin,
     EXTERNAL.instagram,
@@ -53,6 +52,14 @@ export const REVIEWER = {
 /** ID-02 — visible disclaimer, verbatim. */
 export const DISCLAIMER_ID02 =
   'Germany Pension Refund is a private service operated by ATLAES GmbH. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority. You may also apply directly to Deutsche Rentenversicherung without using our service.';
+
+/**
+ * ID-02 without its DIY sentence, for the homepage note under the law-firm
+ * CTA (Stage C §4.2: the footer carries the full ID-02; the paired DIY FAQ
+ * stays as the model passage).
+ */
+export const DISCLAIMER_PRIVATE =
+  'Germany Pension Refund is a private service operated by ATLAES GmbH. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority.';
 
 export const TOOLS_NOTE =
   'The information on GermanyPensionRefund.com is for general information only. The calculators and tools on this website are provided for your information and to illustrate scenarios. The results should not be taken as a substitute for professional advice.';

@@ -310,14 +310,8 @@ const page: CountryPageData = {
         },
       ],
     },
-    {
-      t: 'p',
-      x: 'Germany Pension Refund is a private service operated by ATLAES GmbH. We are not part of or affiliated with Deutsche Rentenversicherung or any German government authority.',
-      sp: [],
-    },
   ],
   closeTitle: 'Claim your pension refund today',
-  closeDisclaimer: true,
   anchors: {
     'do-i-qualify': 'do-i-qualify',
     'getting-paid': 'getting-paid',

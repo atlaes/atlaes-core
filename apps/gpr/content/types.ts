@@ -133,11 +133,14 @@ export interface CountryPageData {
    * handoffs word Appendix B separately). Falls back to `faq`.
    */
   schemaFaq?: FaqItem[];
-  /** "Ready to claim?" paragraphs; the last one is the ID-02 disclaimer. */
+  /** "Ready to claim?" paragraphs. */
   close: Block[];
   /** Closing H2 when the handoff has its own ("Ready to claim?" otherwise). */
   closeTitle?: string;
-  /** false = the last close block is ordinary copy, not the ID-02 note. */
+  /**
+   * true = the last close block is an ID-02 note. Country pages carry none
+   * since Stage C §4.1 (D-43: the footer has it), so this is off by default.
+   */
   closeDisclaimer?: boolean;
   /** Jump-menu anchor → section id. Missing anchors are skipped. */
   anchors: Partial<Record<JumpAnchor, string>>;

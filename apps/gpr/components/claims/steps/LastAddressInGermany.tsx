@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Upload, FileText } from 'lucide-react';
+import { Upload, FileText, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
 import {
@@ -62,6 +62,8 @@ export default function LastAddressInGermany({
     Partial<Record<keyof FormData, boolean>>
   >({});
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // Shown above the fields when the certificate could not be read fully.
+  const [ocrNotice, setOcrNotice] = useState<string | null>(null);
 
   // Google Places suggestions on the street field, German addresses only.
   // The field only exists after "Enter manually"; the hook's callback ref
@@ -114,10 +116,42 @@ export default function LastAddressInGermany({
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
+  // F2 O06b: the certificate fills the address and move-out date, which the
+  // client then checks. A field OCR could not read keeps what was there.
   const handleUploadAbmeldung = async (file: File) => {
     setUploadError(null);
+    setOcrNotice(null);
     try {
-      await uploadMutation.mutateAsync({ claimId, file, role: 'abmeldung' });
+      const result = await uploadMutation.mutateAsync({
+        claimId,
+        file,
+        role: 'abmeldung',
+      });
+      const ocr = result.abmeldungOcr;
+      if (ocr) {
+        setFormData((prev) => ({
+          streetAddress: ocr.streetAddress || prev.streetAddress,
+          city: ocr.city || prev.city,
+          postalCode: ocr.postalCode || prev.postalCode,
+          moveOutDate: ocr.moveOutDate || prev.moveOutDate,
+        }));
+        setErrors({});
+        if (
+          !ocr.streetAddress ||
+          !ocr.postalCode ||
+          !ocr.city ||
+          !ocr.moveOutDate
+        ) {
+          setOcrNotice(
+            'We could not read every detail from your certificate. Please fill in the missing fields.'
+          );
+        }
+      } else {
+        setOcrNotice(
+          result.ocrError ||
+            'We could not read your certificate automatically. Please enter the details below.'
+        );
+      }
     } catch (error) {
       setUploadError(apiErrorMessage(error, 'Upload failed'));
       throw error;
@@ -128,6 +162,7 @@ export default function LastAddressInGermany({
   const handleRemoveAbmeldung = async () => {
     if (!abmeldungDoc) return;
     setUploadError(null);
+    setOcrNotice(null);
     try {
       await removeMutation.mutateAsync({
         claimId,
@@ -161,23 +196,20 @@ export default function LastAddressInGermany({
   const handleContinue = async () => {
     if (!methodChoice) return;
 
-    // For manual entry, validate address fields
-    if (methodChoice === 'manual') {
-      setTouched({
-        streetAddress: true,
-        city: true,
-        postalCode: true,
-        moveOutDate: true,
-      });
-
-      if (!validate()) return;
-    }
-
     // For upload, check that document exists
     if (methodChoice === 'upload' && !abmeldungDoc) {
-      setUploadError('Please upload your Abmeldung document');
+      setUploadError('Please upload your deregistration certificate');
       return;
     }
+
+    // Both paths save the address and move-out date: the pack needs them.
+    setTouched({
+      streetAddress: true,
+      city: true,
+      postalCode: true,
+      moveOutDate: true,
+    });
+    if (!validate()) return;
 
     // Map methodChoice to AbmeldungMethod
     const abmeldungMethod: AbmeldungMethod =
@@ -186,16 +218,12 @@ export default function LastAddressInGermany({
     await updateMutation.mutateAsync({
       claimId,
       data: {
-        lastGermanAddress:
-          methodChoice === 'manual'
-            ? {
-                streetAddress: formData.streetAddress,
-                city: formData.city,
-                postalCode: formData.postalCode,
-              }
-            : undefined,
-        moveOutDate:
-          methodChoice === 'manual' ? formData.moveOutDate : undefined,
+        lastGermanAddress: {
+          streetAddress: formData.streetAddress.trim(),
+          city: formData.city.trim(),
+          postalCode: formData.postalCode.trim(),
+        },
+        moveOutDate: formData.moveOutDate,
         abmeldungMethod,
       },
     });
@@ -210,33 +238,117 @@ export default function LastAddressInGermany({
   const isSubmitting = updateMutation.isPending || completeMutation.isPending;
 
   // Determine if we can continue based on method choice
+  const addressComplete = !!(
+    formData.streetAddress.trim() &&
+    formData.city.trim() &&
+    formData.postalCode.trim() &&
+    formData.moveOutDate
+  );
   const canContinue = (() => {
     if (!methodChoice || isSubmitting) return false;
-
-    if (methodChoice === 'upload') {
-      return !!abmeldungDoc;
-    }
-
-    if (methodChoice === 'manual') {
-      return !!(
-        formData.streetAddress.trim() &&
-        formData.city.trim() &&
-        formData.postalCode.trim() &&
-        formData.moveOutDate
-      );
-    }
-
-    return false;
+    if (methodChoice === 'upload') return !!abmeldungDoc && addressComplete;
+    return addressComplete;
   })();
+
+  // Shared by both paths: filled from the certificate (O06b) or typed (O06c).
+  const addressFields = (
+    <form className="claims-form" onSubmit={(e) => e.preventDefault()}>
+      <div className="claims-form-group">
+        <label htmlFor="streetAddress" className="claims-label">
+          Street and house number
+        </label>
+        <input
+          ref={attachStreet}
+          type="text"
+          id="streetAddress"
+          autoComplete="off"
+          value={formData.streetAddress}
+          onChange={(e) => handleChange('streetAddress', e.target.value)}
+          onBlur={() => handleBlur('streetAddress')}
+          placeholder="e.g., Hauptstraße 123"
+          className={`claims-input ${touched.streetAddress && errors.streetAddress ? 'error' : ''}`}
+          disabled={isSubmitting}
+        />
+        {touched.streetAddress && errors.streetAddress && (
+          <span className="claims-error-text">{errors.streetAddress}</span>
+        )}
+      </div>
+
+      <div className="claims-form-row">
+        <div className="claims-form-group">
+          <label htmlFor="city" className="claims-label">
+            City
+          </label>
+          <input
+            type="text"
+            id="city"
+            value={formData.city}
+            onChange={(e) => handleChange('city', e.target.value)}
+            onBlur={() => handleBlur('city')}
+            placeholder="e.g., Berlin"
+            className={`claims-input ${touched.city && errors.city ? 'error' : ''}`}
+            disabled={isSubmitting}
+          />
+          {touched.city && errors.city && (
+            <span className="claims-error-text">{errors.city}</span>
+          )}
+        </div>
+
+        <div className="claims-form-group">
+          <label htmlFor="postalCode" className="claims-label">
+            Postcode
+          </label>
+          <input
+            type="text"
+            id="postalCode"
+            value={formData.postalCode}
+            onChange={(e) => handleChange('postalCode', e.target.value)}
+            onBlur={() => handleBlur('postalCode')}
+            placeholder="e.g., 10115"
+            className={`claims-input ${touched.postalCode && errors.postalCode ? 'error' : ''}`}
+            maxLength={5}
+            disabled={isSubmitting}
+          />
+          {touched.postalCode && errors.postalCode && (
+            <span className="claims-error-text">{errors.postalCode}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="claims-form-group">
+        <label htmlFor="moveOutDate" className="claims-label">
+          Date you moved out
+        </label>
+        <input
+          type="date"
+          id="moveOutDate"
+          value={formData.moveOutDate}
+          onChange={(e) => handleChange('moveOutDate', e.target.value)}
+          onBlur={() => handleBlur('moveOutDate')}
+          className={`claims-input ${touched.moveOutDate && errors.moveOutDate ? 'error' : ''}`}
+          max={new Date().toISOString().split('T')[0]}
+          disabled={isSubmitting}
+        />
+        {touched.moveOutDate && errors.moveOutDate && (
+          <span className="claims-error-text">{errors.moveOutDate}</span>
+        )}
+      </div>
+    </form>
+  );
 
   return (
     <ClaimsStepContainer
       claimId={claimId}
       stepName="lastAddressInGermany"
-      title="Last address in Germany"
-      description="The deregistration certificate ('Abmeldung') is required for the refund process. If you don't have it at hand, you can still continue — just choose one of the options below."
+      title="What was your last address in Germany?"
+      description="If you have your German deregistration certificate (Abmeldebestätigung), we can use it to fill in your address and move-out date."
       canContinue={canContinue}
       onContinue={handleContinue}
+      continueText={
+        methodChoice === 'upload' && abmeldungDoc
+          ? 'Confirm and continue'
+          : undefined
+      }
     >
       <div className="claims-type-options">
         {/* Upload option */}
@@ -250,7 +362,7 @@ export default function LastAddressInGermany({
             <Upload className="w-5 h-5" />
           </div>
           <span className="claims-type-card-text">
-            Upload deregistration certificate (Abmeldung)
+            I have my deregistration certificate
           </span>
         </button>
 
@@ -264,7 +376,9 @@ export default function LastAddressInGermany({
           <div className="claims-type-card-icon">
             <FileText className="w-5 h-5" />
           </div>
-          <span className="claims-type-card-text">Enter manually</span>
+          <span className="claims-type-card-text">
+            I deregistered but don’t have the certificate
+          </span>
         </button>
       </div>
 
@@ -291,96 +405,32 @@ export default function LastAddressInGermany({
             disabled={removeMutation.isPending}
             error={uploadError || undefined}
           />
+          {/* F2 O06b: what the certificate says, editable, then confirmed */}
+          {abmeldungDoc && (
+            <>
+              {ocrNotice && (
+                <div className="claims-info-box">
+                  <Info className="w-5 h-5 text-blue-500" />
+                  <p>{ocrNotice}</p>
+                </div>
+              )}
+              {addressFields}
+              <p className="claims-method-description">
+                Do the address and move-out date match your certificate?
+              </p>
+            </>
+          )}
         </div>
       )}
 
-      {/* Show address form when "Enter manually" is selected */}
+      {/* F2 O06c: deregistered without the certificate, typed by hand */}
       {methodChoice === 'manual' && (
         <div className="claims-method-content">
-          <form className="claims-form" onSubmit={(e) => e.preventDefault()}>
-            <div className="claims-form-group">
-              <label htmlFor="streetAddress" className="claims-label">
-                Street Address
-              </label>
-              <input
-                ref={attachStreet}
-                type="text"
-                id="streetAddress"
-                autoComplete="off"
-                value={formData.streetAddress}
-                onChange={(e) => handleChange('streetAddress', e.target.value)}
-                onBlur={() => handleBlur('streetAddress')}
-                placeholder="e.g., Hauptstraße 123"
-                className={`claims-input ${touched.streetAddress && errors.streetAddress ? 'error' : ''}`}
-                disabled={isSubmitting}
-              />
-              {touched.streetAddress && errors.streetAddress && (
-                <span className="claims-error-text">
-                  {errors.streetAddress}
-                </span>
-              )}
-            </div>
-
-            <div className="claims-form-row">
-              <div className="claims-form-group">
-                <label htmlFor="city" className="claims-label">
-                  City
-                </label>
-                <input
-                  type="text"
-                  id="city"
-                  value={formData.city}
-                  onChange={(e) => handleChange('city', e.target.value)}
-                  onBlur={() => handleBlur('city')}
-                  placeholder="e.g., Berlin"
-                  className={`claims-input ${touched.city && errors.city ? 'error' : ''}`}
-                  disabled={isSubmitting}
-                />
-                {touched.city && errors.city && (
-                  <span className="claims-error-text">{errors.city}</span>
-                )}
-              </div>
-
-              <div className="claims-form-group">
-                <label htmlFor="postalCode" className="claims-label">
-                  Postal code
-                </label>
-                <input
-                  type="text"
-                  id="postalCode"
-                  value={formData.postalCode}
-                  onChange={(e) => handleChange('postalCode', e.target.value)}
-                  onBlur={() => handleBlur('postalCode')}
-                  placeholder="e.g., 10115"
-                  className={`claims-input ${touched.postalCode && errors.postalCode ? 'error' : ''}`}
-                  maxLength={5}
-                  disabled={isSubmitting}
-                />
-                {touched.postalCode && errors.postalCode && (
-                  <span className="claims-error-text">{errors.postalCode}</span>
-                )}
-              </div>
-            </div>
-
-            <div className="claims-form-group">
-              <label htmlFor="moveOutDate" className="claims-label">
-                Move-out date
-              </label>
-              <input
-                type="date"
-                id="moveOutDate"
-                value={formData.moveOutDate}
-                onChange={(e) => handleChange('moveOutDate', e.target.value)}
-                onBlur={() => handleBlur('moveOutDate')}
-                className={`claims-input ${touched.moveOutDate && errors.moveOutDate ? 'error' : ''}`}
-                max={new Date().toISOString().split('T')[0]}
-                disabled={isSubmitting}
-              />
-              {touched.moveOutDate && errors.moveOutDate && (
-                <span className="claims-error-text">{errors.moveOutDate}</span>
-              )}
-            </div>
-          </form>
+          {addressFields}
+          <p className="claims-method-description">
+            You can continue without uploading the certificate. If the pension
+            office later asks for proof, we’ll let you know.
+          </p>
         </div>
       )}
     </ClaimsStepContainer>
