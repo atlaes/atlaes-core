@@ -359,7 +359,9 @@ describe('Law firm portal routes', () => {
         { event: 'submitted', date: '2026-09-10' }
       );
       expect(early.status).toBe(400);
-      expect((await early.json()).error).toMatch(/download the submission package/);
+      expect((await early.json()).error).toMatch(
+        /download the submission package/
+      );
       await testDb
         .update(claimsTable)
         .set({ submissionPackS3Key: 'claims/test/submission-pack.pdf' })
@@ -575,6 +577,11 @@ describe('Law firm portal routes', () => {
         { email: adminUser.user.email, firstName: 'A', lastName: 'B' }
       );
       expect(asAdmin.status).toBe(201);
+      // The invite link continues to the portal, not the admin home.
+      const { member: adminMember } = await asAdmin.json();
+      expect(adminMember.magicLinkUrl).toMatch(
+        /\/auth\/magic-link\?token=[^&]+&redirect=%2Fportal$/
+      );
       const adminRow = await testClient`
         SELECT role FROM shared.users WHERE id = ${adminUser.user.id}::uuid
       `;
