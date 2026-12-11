@@ -171,6 +171,9 @@ function CaseRow({ c }: { c: QueueCase }) {
       {c.zeSignedAt && (
         <SmallChip tone="green">ZE ✓ signed {fmtDay(c.zeSignedAt)}</SmallChip>
       )}
+      {c.onHold && (
+        <SmallChip tone="warn">On hold by ATLAES — do not transfer</SmallChip>
+      )}
       <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">
         {c.invoiceNumber ? `Invoice ${c.invoiceNumber}` : 'Invoice pending'}
       </span>
@@ -278,6 +281,8 @@ function LineRow({
       <div>
         {line.status === 'paid' ? (
           <SmallChip tone="green">Paid {fmtDay(line.paidOn)}</SmallChip>
+        ) : c.onHold ? (
+          <SmallChip tone="warn">On hold</SmallChip>
         ) : (
           <MarkPaid line={line} />
         )}

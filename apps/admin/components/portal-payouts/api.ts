@@ -33,6 +33,8 @@ export interface QueueCase {
   sumOk: boolean;
   hasZe: boolean;
   hasBescheid: boolean;
+  /** ATLAES payout hold: do not transfer, Mark paid is refused. */
+  onHold: boolean;
   lines: QueueLine[];
 }
 

@@ -23,7 +23,8 @@ import {
   setInvoiceProviderForTests,
   type InvoiceProvider,
 } from '../invoicing';
-import { PayoutQueueService } from '.';
+import { PayoutOnHoldError, PayoutQueueService } from '.';
+import { PayoutEscrowService } from '../payout-flow/escrow';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 
 const FIRM = DEFAULT_LAW_FIRM_ID;
@@ -359,5 +360,82 @@ describe('statement → payout queue (DB)', () => {
       .from(payoutReleases)
       .where(eq(payoutReleases.id, receipt.payoutReleaseId!));
     expect(release.invoiceNumber).toBe(reissued?.invoiceNumber);
+  });
+
+  it('payout hold: no lines while held, queued on clear, held lines not payable or exported', async () => {
+    const claimId = claimIds[1];
+    const actor = { id: staffUserId };
+    const [receipt] = await db
+      .select()
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.claimId, claimId));
+    const releaseId = receipt.payoutReleaseId!;
+
+    // Hold set, then the client signs: no transfer lines, not in the queue.
+    await PayoutEscrowService.setPayoutHold(claimId, 'ID check', actor);
+    await db
+      .update(payoutReleases)
+      .set({
+        status: 'signed',
+        signedAt: new Date('2026-09-22T10:00:00Z'),
+        route: 'A',
+        account: {
+          accountHolder: 'Joseph Okafor',
+          bank: 'Deutsche Bank',
+          country: 'DE',
+          currency: 'EUR',
+          iban: 'DE89370400440532013000',
+        },
+      })
+      .where(eq(payoutReleases.id, releaseId));
+    expect(await PayoutQueueService.onReleased(releaseId)).toEqual([]);
+    const held = await PayoutQueueService.listQueue(FIRM);
+    expect(held.cases.some((x) => x.claimId === claimId)).toBe(false);
+    expect(
+      await db
+        .select()
+        .from(payoutLines)
+        .where(eq(payoutLines.claimId, claimId))
+    ).toHaveLength(0);
+
+    // Hold cleared: the signed release is queued straight away.
+    await PayoutEscrowService.setPayoutHold(claimId, null, actor);
+    const queued = await db
+      .select()
+      .from(payoutLines)
+      .where(eq(payoutLines.claimId, claimId));
+    expect(queued.length).toBeGreaterThan(0);
+    const open = await PayoutQueueService.listQueue(FIRM);
+    expect(open.cases.find((x) => x.claimId === claimId)?.onHold).toBe(false);
+    expect(await PayoutQueueService.exportCsv(FIRM)).toContain('27.101,90');
+
+    // Hold set again after the lines exist: visible as held, not payable,
+    // left out of the export.
+    await PayoutEscrowService.setPayoutHold(claimId, 'Bank check', actor);
+    const again = await PayoutQueueService.listQueue(FIRM);
+    const c = again.cases.find((x) => x.claimId === claimId)!;
+    expect(c.onHold).toBe(true);
+    expect(await PayoutQueueService.exportCsv(FIRM)).not.toContain('27.101,90');
+    await expect(
+      PayoutQueueService.markLinePaid({
+        firmId: FIRM,
+        lineId: c.lines[0].id,
+        actorId: staffUserId,
+      })
+    ).rejects.toBeInstanceOf(PayoutOnHoldError);
+    const [still] = await db
+      .select()
+      .from(payoutLines)
+      .where(eq(payoutLines.id, c.lines[0].id));
+    expect(still.status).toBe('open');
+
+    // Cleared again: payable.
+    await PayoutEscrowService.setPayoutHold(claimId, null, actor);
+    const paid = await PayoutQueueService.markLinePaid({
+      firmId: FIRM,
+      lineId: c.lines[0].id,
+      actorId: staffUserId,
+    });
+    expect(paid.line.status).toBe('paid');
   });
 });
