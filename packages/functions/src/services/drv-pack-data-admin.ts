@@ -115,7 +115,12 @@ async function loadClaim(claimId: string) {
 }
 type ClaimRow = Awaited<ReturnType<typeof loadClaim>>;
 
-function frozenReason(claim: ClaimRow): string | null {
+/** Why the pack data can no longer change, or null while it can. */
+export function frozenReason(claim: {
+  directPackReleasedAt: Date | null;
+  handlingRoute: string | null;
+  submissionPackS3Key: string | null;
+}): string | null {
   if (claim.directPackReleasedAt)
     return 'The direct pack is released for dispatch.';
   if (claim.handlingRoute !== 'direct' && claim.submissionPackS3Key)
