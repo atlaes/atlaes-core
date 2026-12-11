@@ -602,7 +602,12 @@ auth.post(
           );
         }
       }
-      logger.info(`Magic link for ${email}: ${magicLinkUrl}`);
+      // The URL is a live sign-in token: never write it to production logs.
+      if (env.NODE_ENV === 'development') {
+        logger.info(`Magic link for ${email}: ${magicLinkUrl}`);
+      } else {
+        logger.info(`Magic link sent to ${email}`);
+      }
 
       // Only include the magic link in the response outside production:
       // local dev auto-verifies with it and the test suite extracts the token.

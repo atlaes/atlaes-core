@@ -11,6 +11,7 @@ import {
   type PayoutEmailContent,
 } from './gpr-payout/email-templates/layout';
 import { MAIL_BRANDS, defaultMailBrand, type MailBrand } from './mail-brand';
+import { mailbox } from '../utils/mail-headers';
 
 const REGION = env.SES_REGION;
 const FROM_EMAIL = env.SES_FROM_EMAIL;
@@ -101,7 +102,7 @@ export async function sendMagicLinkEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${fromName} <${FROM_EMAIL}>`,
+        Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
         Message: {
           Subject: {
@@ -269,7 +270,7 @@ export async function sendContractWithdrawalEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${fromName} <${FROM_EMAIL}>`,
+        Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
         Message: {
           Subject: {
@@ -755,7 +756,7 @@ async function sendBrandedEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${MAIL_BRANDS[brand].name} <${FROM_EMAIL}>`,
+        Source: mailbox(MAIL_BRANDS[brand].name, FROM_EMAIL),
         Destination: { ToAddresses: splitRecipients(to) },
         ReplyToAddresses: email.replyTo
           ? splitRecipients(email.replyTo)

@@ -221,4 +221,14 @@ describe('renderWelcomeEmail', () => {
     expect(mail.html).toContain('<img src="https://cdn.example/jk.jpg"');
     expect(mail.text).toContain('Your claim can be filed from 1 April 2027');
   });
+
+  it('escapes the publicly supplied canApplyFrom in the HTML', () => {
+    const mail = renderWelcomeEmail({
+      ...base,
+      isWaiting: true,
+      canApplyFrom: '<a href="https://evil.example">x</a>',
+    });
+    expect(mail.html).not.toContain('<a href="https://evil.example">');
+    expect(mail.html).toContain('&lt;a href=');
+  });
 });

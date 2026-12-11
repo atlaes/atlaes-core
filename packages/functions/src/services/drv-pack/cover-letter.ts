@@ -33,11 +33,11 @@ export const VIVIDIUS = {
   escrowIban: 'DE46 1005 0000 0670 0124 67',
   escrowIbanCompact: 'DE46100500000670012467',
   escrowBank: 'Berliner Sparkasse, Berlin',
-  escrowBic: 'BELADEBEXX',
+  escrowBic: 'BELADEBEXXX',
   footerLines: [
     'Vividius Rechtsanwälte · Gneisenaustraße 115 · 10961 Berlin · Deutschland · Inhaberin: Katja Chudoba – Rechtsanwältin, Fachanwältin für Gewerblichen Rechtsschutz',
     'Telefon +49 (0)30 69 51 73 78 · Telefax +49 (0)30 69 51 73 79 · E-Mail info@vividius.de · www.vividius.de · St.-Nr. 14/251/02589 · USt-ID DE 363375993',
-    'Berliner Sparkasse · IBAN DE46 1005 0000 0670 0124 67 · BIC BELADEBEXX',
+    'Berliner Sparkasse · IBAN DE46 1005 0000 0670 0124 67 · BIC BELADEBEXXX',
   ],
 } as const;
 

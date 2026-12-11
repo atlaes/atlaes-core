@@ -11,6 +11,7 @@ import { env } from '../../../utils/env';
 import { isE2eTestAddress } from '../../../utils/e2e';
 import { splitRecipients } from '../../../utils/email-recipients';
 import { isLinked } from '../../../utils/sst-links';
+import { mailbox } from '../../../utils/mail-headers';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
 // Backend and crons alike (a Lambda gets no SST_RESOURCE_* env vars).
@@ -122,7 +123,7 @@ export async function sendClientUpdateEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${mail.fromName} <${env.SES_FROM_EMAIL}>`,
+        Source: mailbox(mail.fromName, env.SES_FROM_EMAIL),
         Destination: { ToAddresses: splitRecipients(mail.to) },
         ReplyToAddresses: mail.replyTo ? [mail.replyTo] : undefined,
         Message: {

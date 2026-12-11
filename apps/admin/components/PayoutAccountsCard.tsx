@@ -106,7 +106,15 @@ function AccountRow({ entry }: { entry: PayoutAccountEntry }) {
   const id = (f: string) => `${entry.key}-${f}`;
   const set =
     (f: keyof PayoutAccountInput) => (e: React.ChangeEvent<HTMLInputElement>) =>
-      setForm((prev) => ({ ...prev, [f]: e.target.value || null }));
+      setForm((prev) => ({
+        ...prev,
+        // holder and iban are required strings (the save button trims them);
+        // only the optional fields go back to null when cleared.
+        [f]:
+          f === 'holder' || f === 'iban'
+            ? e.target.value
+            : e.target.value || null,
+      }));
 
   return (
     <div className="py-4 first:pt-0 last:pb-0">

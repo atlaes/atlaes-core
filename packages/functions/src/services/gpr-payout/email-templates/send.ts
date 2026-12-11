@@ -12,6 +12,7 @@ import { env } from '../../../utils/env';
 import type { PayoutNotification } from '../notifications';
 import { GPR_BRAND } from './layout';
 import { isLinked } from '../../../utils/sst-links';
+import { mailbox } from '../../../utils/mail-headers';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
 // Backend and crons alike (a Lambda gets no SST_RESOURCE_* env vars).
@@ -37,7 +38,7 @@ export async function sendPayoutNotificationEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${fromName} <${env.SES_FROM_EMAIL}>`,
+        Source: mailbox(fromName, env.SES_FROM_EMAIL),
         Destination: { ToAddresses: [to] },
         ReplyToAddresses: opts.replyTo ? [opts.replyTo] : undefined,
         Message: {
