@@ -21,7 +21,10 @@ import {
   requirePortalSecurity,
 } from '../services/totp/portal-guard';
 import { StatementImportService } from '../services/statement-import';
-import { PayoutQueueService } from '../services/payout-queue';
+import {
+  PayoutOnHoldError,
+  PayoutQueueService,
+} from '../services/payout-queue';
 import { InvoicingService } from '../services/invoicing';
 import { STATEMENT_MAX_BYTES } from '../services/payout-queue/config';
 import {
@@ -181,6 +184,9 @@ lawFirmPayouts.post('/lines/:id/paid', validateUuidParams('id'), async (c) => {
     });
     return c.json({ success: true, ...result });
   } catch (error) {
+    if (error instanceof PayoutOnHoldError) {
+      return c.json({ success: false, error: error.message }, 409);
+    }
     return fail(c, error, 'Failed to mark line paid');
   }
 });
