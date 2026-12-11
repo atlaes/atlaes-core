@@ -2,52 +2,11 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
-import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth';
+import { authMiddleware } from '../middleware/auth';
 import { validateUuidParams } from '../middleware/validate-uuid';
-import {
-  GPRCalculationService,
-  GPRCalculationInput,
-} from '../services/gpr-calculation';
 import { GPRApplicationService } from '../services/gpr-application';
 
 const gpr = new Hono();
-
-// Basic calculation schema for GPR
-const gprCalculationSchema = z.object({
-  // User information
-  dateOfBirth: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
-
-  // Employment information
-  employmentStart: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
-  employmentEnd: z
-    .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format'),
-  monthsContributed: z.number().min(0),
-
-  // Additional information
-  hasLeftEmployment: z.boolean(),
-  contributionAmount: z.number().min(0).optional(),
-});
-
-// Simplified calculation schema (job-based input from calculator)
-const gprSimpleCalculationSchema = z.object({
-  jobs: z
-    .array(
-      z.object({
-        startDate: z.string().regex(/^\d{4}-\d{2}$/, 'Date must be in YYYY-MM format'),
-        endDate: z.string().regex(/^\d{4}-\d{2}$/, 'Date must be in YYYY-MM format'),
-        monthlySalary: z.number().min(0),
-        sector: z.string().min(1),
-        state: z.string().optional(),
-        supplementaryPension: z.string().optional(),
-      })
-    )
-    .min(1, 'At least one job is required'),
-});
 
 // Session save schema (for pre-registration data persistence)
 const gprSessionSchema = z.object({
@@ -113,91 +72,6 @@ gpr.get('/health', async (c) => {
     timestamp: new Date().toISOString(),
   });
 });
-
-// Calculate GPR refund (public endpoint - no auth required)
-gpr.post(
-  '/calculate',
-  optionalAuthMiddleware,
-  zValidator('json', gprCalculationSchema),
-  async (c) => {
-    try {
-      const input = c.req.valid('json');
-
-      // Check if user is authenticated (optional)
-      const user = c.get('user') || null;
-
-      if (user) {
-        logger.info(`GPR calculation requested by user ${user.id}`);
-      } else {
-        logger.info('GPR calculation requested by anonymous user');
-      }
-
-      // TODO: Implement actual GPR calculation logic
-      // For now, return a placeholder response
-      const result = {
-        isEligible: true,
-        estimatedRefund: 0,
-        monthsContributed: input.monthsContributed,
-        calculationMethod: 'placeholder',
-        details: {
-          message: 'GPR calculation service is under development',
-        },
-      };
-
-      return c.json({
-        success: true,
-        calculation: result,
-        message: 'GPR calculation service is under development. Please check back later.',
-      });
-    } catch (error) {
-      logger.error('GPR calculation error:', error);
-      return c.json(
-        {
-          success: false,
-          error: 'Failed to calculate GPR refund',
-          details: error instanceof Error ? error.message : 'Unknown error',
-        },
-        500
-      );
-    }
-  }
-);
-
-// Calculate GPR refund using simplified input (job-based) - public endpoint
-gpr.post(
-  '/calculate-simple',
-  zValidator('json', gprSimpleCalculationSchema),
-  async (c) => {
-    try {
-      const input = c.req.valid('json') as GPRCalculationInput;
-
-      logger.info('Simplified GPR calculation requested', {
-        jobCount: input.jobs.length,
-      });
-
-      // Perform calculation
-      const result = await GPRCalculationService.calculate(input);
-
-      return c.json({
-        success: true,
-        calculation: result,
-        message: result.isEligible
-          ? 'Calculation completed successfully. You may be eligible for a German pension refund.'
-          : 'Calculation completed. Based on the provided information, you may not be eligible for a refund.',
-      });
-    } catch (error) {
-      logger.error('Simplified GPR calculation error:', error);
-      return c.json(
-        {
-          success: false,
-          error: 'Failed to calculate GPR refund',
-          details: error instanceof Error ? error.message : 'Unknown error',
-        },
-        500
-      );
-    }
-  }
-);
 
 // Get GPR rules and requirements
 gpr.get('/rules', async (c) => {

@@ -8,7 +8,7 @@ import { users, profiles } from '../drizzle/schema/shared';
 import { pendingSessions, applications } from '../drizzle/schema/gpr';
 import gpr from './gpr';
 import { AuthService } from '../utils/auth';
-import { singleJobInput, gprSessionData } from '../test/fixtures';
+import { gprSessionData } from '../test/fixtures';
 
 // Test database connection
 const TEST_DATABASE_URL =
@@ -160,74 +160,6 @@ describe('GPR Routes', () => {
 
   // ============================================================
   // Calculation Tests
-  // ============================================================
-
-  describe('POST /api/gpr/calculate-simple', () => {
-    it('calculates refund for valid input', async () => {
-      const res = await request('POST', '/api/gpr/calculate-simple', singleJobInput);
-      const data = await res.json();
-
-      expect(res.status).toBe(200);
-      expect(data.success).toBe(true);
-      expect(data.calculation).toBeDefined();
-      expect(data.calculation.totalMonthsContributed).toBe(30);
-      expect(data.calculation.statePensionRefund).toBeGreaterThanOrEqual(0);
-    });
-
-    it('returns 400 for invalid date format', async () => {
-      const res = await request('POST', '/api/gpr/calculate-simple', {
-        jobs: [
-          {
-            startDate: '2020/01/01', // Wrong format
-            endDate: '2022-06',
-            monthlySalary: 4500,
-            sector: 'private',
-          },
-        ],
-      });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('returns 400 for empty jobs array', async () => {
-      const res = await request('POST', '/api/gpr/calculate-simple', {
-        jobs: [],
-      });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('returns 400 for negative salary', async () => {
-      const res = await request('POST', '/api/gpr/calculate-simple', {
-        jobs: [
-          {
-            startDate: '2020-01',
-            endDate: '2022-06',
-            monthlySalary: -1000,
-            sector: 'private',
-          },
-        ],
-      });
-
-      expect(res.status).toBe(400);
-    });
-
-    it('returns 400 for missing required fields', async () => {
-      const res = await request('POST', '/api/gpr/calculate-simple', {
-        jobs: [
-          {
-            startDate: '2020-01',
-            // Missing endDate, monthlySalary, sector
-          },
-        ],
-      });
-
-      expect(res.status).toBe(400);
-    });
-  });
-
-  // ============================================================
-  // Session Management Tests
   // ============================================================
 
   describe('POST /api/gpr/session', () => {

@@ -175,26 +175,6 @@ describe('User Journey Integration Tests', () => {
     it('completes the full user journey from calculator to claim creation', async () => {
       const email = uniqueEmail();
 
-      // Step 1: Anonymous user uses the calculator
-      console.log('Step 1: Calculator calculation');
-      const calcRes = await request('POST', '/api/gpr/calculate-simple', {
-        jobs: [
-          {
-            startDate: '2020-01',
-            endDate: '2022-06',
-            monthlySalary: 4500,
-            sector: 'private',
-            state: 'bayern',
-          },
-        ],
-      });
-      const calcData = await calcRes.json();
-
-      expect(calcRes.status).toBe(200);
-      expect(calcData.success).toBe(true);
-      expect(calcData.calculation.totalMonthsContributed).toBe(30);
-      expect(calcData.calculation.isEligible).toBe(true);
-
       // Step 2: User requests magic link with GPR session data
       console.log('Step 2: Magic link request with session data');
       const magicLinkRes = await request('POST', '/api/auth/magic-link/request', {
