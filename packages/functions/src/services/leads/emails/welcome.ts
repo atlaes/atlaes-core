@@ -42,7 +42,7 @@ export function renderWelcomeEmail(input: WelcomeEmailInput): RenderedEmail {
   const waitingHtml = input.isWaiting
     ? P +
       'One thing upfront about your timing: your claim can be filed from <b>' +
-      (input.canApplyFrom || 'the first possible date') +
+      escHtml(input.canApplyFrom || 'the first possible date') +
       '</b>. We prepare everything with you now, your file waits ' +
       'ready to go, and about two months before your date we confirm with you that nothing has changed — ' +
       'then your claim is filed on the first possible day. One thing off your list.</p>'
