@@ -27,6 +27,15 @@ import {
   drvPackDataSchema,
 } from '../services/drv-pack-data-admin';
 import { LAW_FIRM_MEMBER_ROLES } from '../drizzle/schema/shared';
+import {
+  AbmeldungAdminError,
+  AbmeldungAdminService,
+} from '../services/abmeldung-admin';
+import {
+  ClientDetailsError,
+  ClientDetailsService,
+  clientDetailsSchema,
+} from '../services/client-details-admin';
 
 const admin = new Hono();
 
@@ -662,6 +671,87 @@ admin.put('/claims/:id/drv-pack-data', validateUuidParams('id'), async (c) => {
     }
     logger.error('Admin DRV pack data update error', toErrorMeta(error));
     return c.json({ success: false, error: 'Failed to save pack data' }, 500);
+  }
+});
+
+// Ops attach the client's deregistration certificate to a GPR case
+// (multipart: file). OCR fills the pack's empty German address and
+// move-out date; the client can download the file in their account.
+admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
+  try {
+    const form = await c.req.formData();
+    const file = form.get('file');
+    if (!file || !(file instanceof File)) {
+      return c.json({ success: false, error: 'No file provided' }, 400);
+    }
+    const result = await AbmeldungAdminService.attach(
+      c.req.param('id') as string,
+      c.get('user').id,
+      file
+    );
+    return c.json({ success: true, ...result }, 201);
+  } catch (error) {
+    if (error instanceof AbmeldungAdminError) {
+      return c.json({ success: false, error: error.message }, error.status);
+    }
+    logger.error('Admin Abmeldung upload error', toErrorMeta(error));
+    return c.json(
+      { success: false, error: 'Failed to attach the certificate' },
+      500
+    );
+  }
+});
+
+// Client contact details ops change when the client reports a move or a
+// new e-mail/phone (clients cannot after submitting).
+admin.get('/claims/:id/client-details', validateUuidParams('id'), async (c) => {
+  try {
+    return c.json({
+      success: true,
+      ...(await ClientDetailsService.get(c.req.param('id') as string)),
+    });
+  } catch (error) {
+    if (error instanceof ClientDetailsError) {
+      return c.json({ success: false, error: error.message }, error.status);
+    }
+    logger.error('Admin client details error', toErrorMeta(error));
+    return c.json(
+      { success: false, error: 'Failed to load client details' },
+      500
+    );
+  }
+});
+
+admin.put('/claims/:id/client-details', validateUuidParams('id'), async (c) => {
+  try {
+    const parsed = await parseJsonBody(c, clientDetailsSchema);
+    if (!parsed.success) {
+      return c.json(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message ?? 'Invalid client details',
+          details: parsed.error.flatten(),
+        },
+        400
+      );
+    }
+    return c.json({
+      success: true,
+      ...(await ClientDetailsService.update(
+        c.req.param('id') as string,
+        c.get('user').id,
+        parsed.data
+      )),
+    });
+  } catch (error) {
+    if (error instanceof ClientDetailsError) {
+      return c.json({ success: false, error: error.message }, error.status);
+    }
+    logger.error('Admin client details update error', toErrorMeta(error));
+    return c.json(
+      { success: false, error: 'Failed to save client details' },
+      500
+    );
   }
 });
 

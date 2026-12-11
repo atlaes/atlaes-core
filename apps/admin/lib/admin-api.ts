@@ -641,3 +641,75 @@ export async function setDrvPackData(
   );
   return data;
 }
+
+/** What OCR read from a deregistration certificate ops attached. */
+export interface AbmeldungRead {
+  streetAddress: string | null;
+  postalCode: string | null;
+  city: string | null;
+  moveOutDate: string | null;
+}
+
+export interface AbmeldungAttachResult {
+  documentId: string;
+  fileName: string;
+  read: AbmeldungRead | null;
+  /** Pack fields the upload filled (only empty ones are filled). */
+  filled: Array<'germanStreet' | 'germanPostalCode' | 'germanCity' | 'moveOutDate'>;
+  packNote: string | null;
+}
+
+/**
+ * Attach the client's Abmeldebestätigung to a GPR claim. The client can
+ * then download it in their account; OCR fills the empty pack fields.
+ */
+export async function uploadAbmeldung(
+  claimId: string,
+  file: File
+): Promise<AbmeldungAttachResult> {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await apiClient.post(
+    `/admin/claims/${claimId}/abmeldung`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  );
+  return data;
+}
+
+export interface ClientDetailsValues {
+  email: string | null;
+  phone: string | null;
+  currentAddressLine1: string | null;
+  currentAddressLine2: string | null;
+  currentPostalCode: string | null;
+  currentCity: string | null;
+  currentCountry: string | null;
+}
+
+export interface ClientDetailsState {
+  values: ClientDetailsValues;
+  /** Other claims on the same account, which share the e-mail. */
+  otherClaimsOnAccount: number;
+  packNote: string | null;
+}
+
+export async function getClientDetails(
+  claimId: string
+): Promise<ClientDetailsState> {
+  const { data } = await apiClient.get(
+    `/admin/claims/${claimId}/client-details`
+  );
+  return data;
+}
+
+export async function setClientDetails(
+  claimId: string,
+  values: Partial<ClientDetailsValues>
+): Promise<ClientDetailsState> {
+  const { data } = await apiClient.put(
+    `/admin/claims/${claimId}/client-details`,
+    values
+  );
+  return data;
+}

@@ -22,6 +22,7 @@ import {
 } from '@/lib/admin-api';
 import { V0901AnswersCard } from '@/components/V0901AnswersCard';
 import { DrvPackDataCard } from '@/components/DrvPackDataCard';
+import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
@@ -519,6 +520,12 @@ export default function ClaimDetailPage() {
               </div>
             </dl>
           </Section>
+
+          <ClientDetailsCard
+            claimId={claim.id}
+            wrap={(body) => <Section title="Client details">{body}</Section>}
+            onChanged={invalidate}
+          />
 
           <DrvPackDataCard
             claimId={claim.id}
