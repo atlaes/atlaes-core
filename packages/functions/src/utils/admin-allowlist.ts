@@ -54,6 +54,16 @@ export function isAdminAllowed(
 }
 
 /**
+ * One of the named admins above, on every stage. Unlike the staging
+ * domains, this names a person, so it outranks a law-firm invite: a named
+ * admin who is also a firm member keeps admin and reaches the portal
+ * through the membership.
+ */
+export function isNamedAdmin(email: string | undefined | null): boolean {
+  return !!email && PRODUCTION_ADMIN_EMAILS.includes(normalize(email));
+}
+
+/**
  * Request-time gate for the admin role: on production an admin token whose
  * address is not listed is refused, so a role granted before the list
  * existed (or set by hand in the database) opens nothing.

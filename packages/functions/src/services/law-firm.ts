@@ -69,6 +69,7 @@ import {
 } from './law-firm-pack';
 import { buildSubmissionPack, type PackManifest } from './drv-pack/pack';
 import { resolveCarrier } from './drv-pack/resolve-carrier';
+import { isNamedAdmin } from '../utils/admin-allowlist';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -464,8 +465,10 @@ export class LawFirmService {
   /**
    * Ops invites a named person at the firm. Finds or creates the user,
    * sets role = 'law_firm', records the membership and mails a sign-in
-   * link that opens the admin app and continues to the portal. An existing admin keeps the admin role and gains the
-   * membership, so ops/developers can check the portal with one account.
+   * link that opens the admin app and continues to the portal. An existing
+   * admin, or a named admin (utils/admin-allowlist) who has not signed in
+   * yet, keeps or gets admin at sign-in and gains the membership, so
+   * ops/developers can check the portal with one account.
    */
   static async inviteMember(
     firmId: string,
@@ -483,7 +486,7 @@ export class LawFirmService {
 
     const email = input.email.trim().toLowerCase();
     let user = await UserService.findByEmail(email);
-    const keepsAdminRole = user?.role === 'admin';
+    const keepsAdminRole = user?.role === 'admin' || isNamedAdmin(email);
     if (!user) {
       user = await UserService.createUser({
         email,
