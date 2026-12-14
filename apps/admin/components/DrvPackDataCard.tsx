@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getDrvPackData,
   setDrvPackData,
+  uploadAbmeldung,
+  type AbmeldungAttachResult,
   type DrvPackDataState,
   type DrvPackDataValues,
   type DrvPackSex,
@@ -76,6 +78,100 @@ function changedValues(f: Form, initial: Form): Partial<DrvPackDataValues> {
   return out;
 }
 
+const FILLED_LABEL: Record<AbmeldungAttachResult['filled'][number], string> = {
+  germanStreet: 'street',
+  germanPostalCode: 'postal code',
+  germanCity: 'city',
+  moveOutDate: 'move-out date',
+};
+
+/**
+ * Upload of the client's Abmeldebestätigung (obtained through the
+ * deregistration service, or sent by the client by e-mail). The client can
+ * then download it in their account; what OCR reads fills the empty pack
+ * fields below.
+ */
+function AbmeldungUpload({
+  claimId,
+  onUploaded,
+}: {
+  claimId: string;
+  onUploaded: () => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const upload = useMutation({
+    mutationFn: (file: File) => uploadAbmeldung(claimId, file),
+    onSuccess: () => {
+      if (fileRef.current) fileRef.current.value = '';
+      onUploaded();
+    },
+  });
+  const r = upload.data;
+
+  return (
+    <div className="mb-4 rounded-md border border-gray-200 px-3 py-3">
+      <p className="text-sm font-medium text-gray-900">
+        Deregistration certificate (Abmeldebestätigung)
+      </p>
+      <p className="mt-0.5 text-xs text-gray-500">
+        Upload the certificate when you obtained it for the client or they sent
+        it to you. The client can then download it under Documents in their
+        account. The address and move-out date are read from it and fill the
+        empty fields below.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <input
+          ref={fileRef}
+          type="file"
+          accept="application/pdf,image/jpeg,image/png"
+          disabled={upload.isPending}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) upload.mutate(file);
+          }}
+          className="text-sm text-gray-700 file:mr-3 file:rounded-md file:border file:border-gray-300 file:bg-white file:px-3 file:py-1.5 file:text-sm file:text-gray-700 hover:file:bg-gray-50"
+        />
+        {upload.isPending && (
+          <span className="text-xs text-gray-500">
+            Uploading and reading the certificate…
+          </span>
+        )}
+      </div>
+      {r && !upload.isPending && (
+        <div className="mt-2 space-y-1 text-sm">
+          <p className="text-emerald-800">
+            {r.fileName} is on the case and visible to the client.
+            {r.filled.length > 0 &&
+              ` Filled: ${r.filled.map((f) => FILLED_LABEL[f]).join(', ')}.`}
+          </p>
+          {r.read && (
+            <p className="text-xs text-gray-600">
+              Read from the certificate:{' '}
+              {[
+                r.read.streetAddress,
+                [r.read.postalCode, r.read.city].filter(Boolean).join(' '),
+              ]
+                .filter(Boolean)
+                .join(', ') || 'no address'}
+              {' · moved out '}
+              {r.read.moveOutDate ?? 'date not found'}
+            </p>
+          )}
+          {r.packNote && <p className="text-xs text-amber-800">{r.packNote}</p>}
+        </div>
+      )}
+      {upload.isError && (
+        <div className="mt-2">
+          <ErrorText
+            error={upload.error}
+            fallback="Could not upload the certificate"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * DRV pack data (VSNR, sex, contribution months, move-out date, last German
  * address) for a GPR case. Shows what the pack builder still misses and
@@ -134,6 +230,16 @@ export function DrvPackDataCard({
         save.mutate(changedValues(form, toForm(s.values)));
       }}
     >
+      <AbmeldungUpload
+        claimId={claimId}
+        onUploaded={async () => {
+          await queryClient.invalidateQueries({ queryKey: key });
+          setForm(null);
+          setSaved(false);
+          queryClient.invalidateQueries({ queryKey: ['admin-claim', claimId] });
+          onChanged?.();
+        }}
+      />
       {s.missing.length > 0 ? (
         <p className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The pack cannot be built yet. Missing: {s.missing.join(', ')}.

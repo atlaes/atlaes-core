@@ -10,6 +10,7 @@
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { randomBytes } from 'crypto';
 import { logger, toErrorMeta } from '../../utils/logger';
+import { encodeHeader, mailbox } from '../../utils/mail-headers';
 import { env } from '../../utils/env';
 import { isE2eTestAddress } from '../../utils/e2e';
 import { isLinked } from '../../utils/sst-links';
@@ -35,26 +36,11 @@ export interface RawMail {
   attachments?: RawMailAttachment[];
 }
 
-/** RFC 2047 encoded-word for non-ASCII header text. */
-export function encodeHeader(value: string): string {
-  // eslint-disable-next-line no-control-regex
-  if (/^[\x20-\x7e]*$/.test(value)) return value;
-  return `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`;
-}
+export { encodeHeader };
 
 function base64Lines(data: Buffer | string): string {
   const b64 = Buffer.from(data).toString('base64');
   return b64.replace(/.{1,76}/g, (m) => `${m}\r\n`).trimEnd();
-}
-
-/** Display name in quotes unless it is a plain atom. */
-function mailbox(name: string, address: string): string {
-  const enc = encodeHeader(name);
-  const quoted =
-    enc === name && /[^A-Za-z0-9 ]/.test(name)
-      ? `"${name.replace(/(["\\])/g, '\\$1')}"`
-      : enc;
-  return `${quoted} <${address}>`;
 }
 
 /** multipart/mixed (attachments) around multipart/alternative. */

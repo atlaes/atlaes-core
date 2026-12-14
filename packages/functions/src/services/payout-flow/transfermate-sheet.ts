@@ -179,7 +179,9 @@ export async function pendingTransferMateRows(): Promise<string[][]> {
       and(
         eq(payoutReleases.status, 'signed'),
         eq(payoutReleases.route, 'B'),
-        isNull(payoutReleases.onwardTransferDate)
+        isNull(payoutReleases.onwardTransferDate),
+        // ATLAES payout hold: not on the transfer list until cleared.
+        isNull(claimsTable.payoutHoldAt)
       )
     )
     .orderBy(asc(payoutReleases.signedAt));

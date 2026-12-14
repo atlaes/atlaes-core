@@ -129,7 +129,11 @@ export async function recordOnwardTransfer(
   ] as const)
     if (input[k]) form.append(k, input[k]);
   if (input.receipt) form.append('receipt', input.receipt);
-  await apiClient.post(`${base(claimId)}/releases/${releaseId}/onward`, form);
+  // Without this header the client's JSON default makes axios serialise the
+  // FormData to JSON (the receipt becomes {}) and the backend 500s.
+  await apiClient.post(`${base(claimId)}/releases/${releaseId}/onward`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
 }
 
 export async function setExpectedArrival(

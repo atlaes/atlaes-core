@@ -15,6 +15,7 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { documents } from '../../drizzle/schema/shared';
@@ -387,6 +388,34 @@ export class PayoutEscrowService {
       claimId,
       { reason: text }
     );
+    // A release signed while the hold was set got no transfer lines
+    // (PayoutQueueService.onReleased skips held claims); queue it now, as
+    // clearReview does, so the firm sees it and E3 can go out.
+    if (!text) {
+      const signed = await db
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(
+          and(
+            eq(payoutReleases.claimId, claimId),
+            eq(payoutReleases.status, 'signed')
+          )
+        );
+      if (signed.length) {
+        const { PayoutQueueService } = await import('../payout-queue');
+        for (const r of signed) {
+          try {
+            await PayoutQueueService.onReleased(r.id);
+          } catch (error) {
+            logger.error('Payout: queueing after hold cleared failed', {
+              claimId,
+              releaseId: r.id,
+              ...toErrorMeta(error),
+            });
+          }
+        }
+      }
+    }
     await PayoutEmailService.run(claimId);
   }
 

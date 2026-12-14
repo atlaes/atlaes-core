@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isAutoAdminEmail } from './auth';
+import { isAutoAdminEmail, promotesToAdmin } from './auth';
 import {
   PRODUCTION_ADMIN_EMAILS,
   adminRoleUsable,
+  isNamedAdmin,
 } from '../utils/admin-allowlist';
 
 describe('isAutoAdminEmail', () => {
@@ -42,9 +43,9 @@ describe('isAutoAdminEmail', () => {
     expect(isAutoAdminEmail('x@germanpensionrefund.com', 'staging')).toBe(
       false
     );
-    expect(
-      isAutoAdminEmail('x@mail.germanypensionrefund.com', 'staging')
-    ).toBe(false);
+    expect(isAutoAdminEmail('x@mail.germanypensionrefund.com', 'staging')).toBe(
+      false
+    );
     expect(isAutoAdminEmail('johannes@atlaes.de.evil.com', 'production')).toBe(
       false
     );
@@ -61,5 +62,43 @@ describe('adminRoleUsable', () => {
   it('elsewhere for any admin token', () => {
     expect(adminRoleUsable('x@example.com', 'staging')).toBe(true);
     expect(adminRoleUsable('x@example.com', undefined)).toBe(true);
+  });
+});
+
+describe('promotesToAdmin', () => {
+  const named = PRODUCTION_ADMIN_EMAILS[0];
+
+  it('promotes a named admin even when an invite made them law_firm', () => {
+    for (const stage of ['production', 'staging', undefined]) {
+      expect(promotesToAdmin(named, 'law_firm', stage)).toBe(true);
+      expect(
+        promotesToAdmin(` ${named.toUpperCase()} `, 'law_firm', stage)
+      ).toBe(true);
+      expect(promotesToAdmin(named, 'user', stage)).toBe(true);
+    }
+  });
+
+  it('leaves a firm member on an admin domain alone', () => {
+    expect(promotesToAdmin('firm-test@atlaes.de', 'law_firm', 'staging')).toBe(
+      false
+    );
+    // Other accounts on that domain still become admin there.
+    expect(promotesToAdmin('ops@atlaes.de', 'user', 'staging')).toBe(true);
+  });
+
+  it('never touches admins or people off the list', () => {
+    expect(promotesToAdmin(named, 'admin', 'production')).toBe(false);
+    expect(promotesToAdmin('ops@atlaes.de', 'user', 'production')).toBe(false);
+    expect(promotesToAdmin('someone@gmail.com', 'law_firm', 'staging')).toBe(
+      false
+    );
+  });
+});
+
+describe('isNamedAdmin', () => {
+  it('matches the named list on any stage, nothing else', () => {
+    expect(isNamedAdmin(' Trixie@GermanyPensionRefund.com ')).toBe(true);
+    expect(isNamedAdmin('team@germanypensionrefund.com')).toBe(false);
+    expect(isNamedAdmin(undefined)).toBe(false);
   });
 });

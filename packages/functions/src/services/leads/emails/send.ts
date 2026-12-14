@@ -5,6 +5,7 @@ import { isE2eTestAddress } from '../../../utils/e2e';
 import { logger, toErrorMeta } from '../../../utils/logger';
 import { splitRecipients } from '../../../utils/email-recipients';
 import { leadsConfig } from '../config';
+import { mailbox } from '../../../utils/mail-headers';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
 
@@ -53,7 +54,7 @@ export async function sendLeadMail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: `${leadsConfig.senderName} <${leadsConfig.fromEmail}>`,
+        Source: mailbox(leadsConfig.senderName, leadsConfig.fromEmail),
         ReplyToAddresses: [leadsConfig.replyTo],
         Destination: { ToAddresses: splitRecipients(mail.to) },
         Message: {

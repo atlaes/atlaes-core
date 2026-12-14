@@ -8,7 +8,7 @@
  * release flow calls `onReleased`). No address, date of birth or VSNR.
  */
 
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
@@ -45,6 +45,16 @@ export { FundsService } from './funds';
 
 const DOWNLOAD_TTL_SECONDS = 15 * 60;
 
+/** Mark paid on a case ATLAES has put on payout hold (route: 409). */
+export class PayoutOnHoldError extends Error {
+  constructor() {
+    super(
+      'This case is on hold at ATLAES. Do not transfer; if the transfer already went out, contact ATLAES.'
+    );
+    this.name = 'PayoutOnHoldError';
+  }
+}
+
 export interface QueueLine {
   id: string;
   kind: 'atlaes' | 'client';
@@ -75,6 +85,8 @@ export interface QueueCase {
   sumOk: boolean;
   hasZe: boolean;
   hasBescheid: boolean;
+  /** ATLAES payout hold: the firm must not transfer; Mark paid is refused. */
+  onHold: boolean;
   lines: QueueLine[];
 }
 
@@ -166,6 +178,15 @@ export class PayoutQueueService {
       (release.reviewRequired && !release.reviewClearedAt)
     ) {
       logger.info('Payout queue: release waits for the details review', {
+        claimId: claim.id,
+        releaseId,
+      });
+      return [];
+    }
+    // ATLAES payout hold: same rule, no lines while it is set.
+    // setPayoutHold queues the signed releases when the hold is cleared.
+    if (claim.payoutHoldAt) {
+      logger.info('Payout queue: release waits for the payout hold', {
         claimId: claim.id,
         releaseId,
       });
@@ -274,6 +295,7 @@ export class PayoutQueueService {
           eq(payoutReleases.status, 'signed'),
           // "payout details need review" blocks the queue until cleared.
           eq(claimsTable.payoutDetailsReviewRequired, false),
+          isNull(claimsTable.payoutHoldAt),
           sql`(${payoutReleases.reviewRequired} = false OR ${payoutReleases.reviewClearedAt} IS NOT NULL)`,
           sql`NOT EXISTS (SELECT 1 FROM ${payoutLines} pl WHERE pl.payout_release_id = ${payoutReleases.id})`
         )
@@ -332,6 +354,7 @@ export class PayoutQueueService {
           firstName: claimsTable.firstName,
           lastName: claimsTable.lastName,
           payoutZeS3Key: claimsTable.payoutZeS3Key,
+          payoutHoldAt: claimsTable.payoutHoldAt,
         })
         .from(claimsTable)
         .where(inArray(claimsTable.id, claimIds));
@@ -403,6 +426,7 @@ export class PayoutQueueService {
           sumOk: sumCheck(figures),
           hasZe: !!(r.zeS3Key || claim?.payoutZeS3Key),
           hasBescheid: bescheidClaims.has(r.claimId),
+          onHold: !!claim?.payoutHoldAt,
           lines: rl.map((l) => queueLine(l, l.kind === 'atlaes' ? inv : null)),
         });
       }
@@ -444,6 +468,12 @@ export class PayoutQueueService {
     if (line.status === 'paid') {
       return { line, caseClosed: false, invoicePaid: false };
     }
+    const [hold] = await db
+      .select({ at: claimsTable.payoutHoldAt })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, line.claimId))
+      .limit(1);
+    if (hold?.at) throw new PayoutOnHoldError();
     const [updated] = await db
       .update(payoutLines)
       .set({
@@ -557,7 +587,8 @@ export class PayoutQueueService {
   static async exportCsv(firmId: string): Promise<string> {
     const view = await this.listQueue(firmId);
     const rows: ExportRow[] = [];
-    for (const c of view.cases) {
+    // The export is the transfer list: a case on hold is left out.
+    for (const c of view.cases.filter((x) => !x.onHold)) {
       for (const l of c.lines) {
         rows.push({
           clientName: c.clientName,

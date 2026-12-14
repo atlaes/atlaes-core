@@ -3,12 +3,13 @@ import type { GPRFormData } from '@/hooks/useGPRCalculator';
 /**
  * Carries the calculator answers across page boundaries within a tab.
  *
- * `/refund-calculator` mounts its own `GPRCalculatorProvider`; its
- * "Check your eligibility" button navigates to `/calculator/qualification`,
- * which gets a fresh provider from `app/calculator/layout.tsx`. Without this
- * the jobs and the estimate were dropped there, and the magic-link request
- * went out without `gprSessionData`, so the new account had no calculator
- * data. sessionStorage keeps it per tab and clears it when the tab closes.
+ * Written for the retired jobs calculator (`/calculator` →
+ * `/calculator/qualification`, removed in Dec 2026): its answers had to
+ * survive the page change so the magic-link request still carried
+ * `gprSessionData`. Only `GPRCalculatorProvider` uses it now, and no page
+ * mounts that provider; the live calculator is the eligibility flow in
+ * calculator mode. sessionStorage keeps it per tab and clears it when the
+ * tab closes.
  */
 export const CALCULATOR_STORAGE_KEY = 'gpr-calculator-v1';
 
