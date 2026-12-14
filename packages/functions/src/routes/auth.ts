@@ -29,7 +29,7 @@ import { adoptUserPartner, partnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
-import { isAdminAllowed } from '../utils/admin-allowlist';
+import { isAdminAllowed, isNamedAdmin } from '../utils/admin-allowlist';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
@@ -43,6 +43,23 @@ export function isAutoAdminEmail(
   stage: string | undefined = process.env.APP_STAGE
 ): boolean {
   return isAdminAllowed(email, stage);
+}
+
+/**
+ * Whether magic-link sign-in turns this account into an admin. Invited
+ * law-firm members on an admin domain stay law_firm (staging firm test
+ * accounts would otherwise lose the plain portal sign-in); a named admin
+ * (utils/admin-allowlist) is promoted even from law_firm. The firm
+ * membership stays, so they keep the portal through the admin's
+ * "Partner portal" link.
+ */
+export function promotesToAdmin(
+  email: string,
+  role: string | null | undefined,
+  stage: string | undefined = process.env.APP_STAGE
+): boolean {
+  if (role === 'admin' || !isAutoAdminEmail(email, stage)) return false;
+  return role !== 'law_firm' || isNamedAdmin(email);
 }
 
 const auth = new Hono();
@@ -684,14 +701,10 @@ auth.post(
       }
 
       // Auto-assign the admin role to the allowed addresses
-      // (utils/admin-allowlist: on production the named list only).
-      // Invited law-firm members keep their role even on these domains, or
-      // they would be flipped to admin at first login and lose the portal.
-      if (
-        isAutoAdminEmail(email) &&
-        user.role !== 'admin' &&
-        user.role !== 'law_firm'
-      ) {
+      // (utils/admin-allowlist: on production the named list only). Invited
+      // law-firm members keep their role unless they are a named admin
+      // (see promotesToAdmin).
+      if (promotesToAdmin(email, user.role)) {
         await db
           .update(users)
           .set({ role: 'admin' })
