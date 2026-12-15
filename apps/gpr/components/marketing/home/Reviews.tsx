@@ -3,6 +3,7 @@ import { t } from '@/content/tokens';
 import type { RichText } from '@/content/types';
 import { Inline } from '../ui/Inline';
 import { REVIEWS_SECTION } from './home-content';
+import './reviews.css';
 
 const READ_DIRECTLY = ' Read them directly on ';
 

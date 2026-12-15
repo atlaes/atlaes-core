@@ -376,17 +376,11 @@ const page: CountryPageData = {
       id: 'what-clients-say',
       kind: 'reviews',
       h2: 'What Clients Say',
+      // The review wall's header repeats the rating sentence that used to
+      // sit here alone (GPR Report, 15 Dec: "no review wall").
       blocks: [
         {
-          t: 'p',
-          x: '{{M-15.ratingExactWords}} on ProvenExpert, based on more than {{M-16.countFloor}} reviews, including reviews aggregated from three other sources (checked {{M-15.checkedOn}}).',
-          sp: [
-            {
-              k: 'a',
-              x: 'ProvenExpert',
-              href: 'https://www.provenexpert.com/germany-pension-refund/',
-            },
-          ],
+          t: 'reviews',
         },
       ],
     },

@@ -16,6 +16,7 @@ import { Inline } from '@/components/marketing/ui/Inline';
 import { JsonLd } from '@/components/marketing/ui/JsonLd';
 import { Pill } from '@/components/marketing/ui/Pill';
 import '@/components/marketing/home/home.css';
+import '@/components/marketing/home/reviews.css';
 import { CoreCta, CoreHero, CoreRail } from '../_core/CoreHero';
 import '../_core/core.css';
 import './testimonials.css';

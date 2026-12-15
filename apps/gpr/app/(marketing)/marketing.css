@@ -1061,7 +1061,10 @@
   font-weight: 700;
 }
 .mk-footer-copy {
-  margin: 0;
+  /* Vertical only: the element is also .mk-container, whose auto side
+     margins centre it — `margin: 0` pinned © to the left on wide screens. */
+  margin-top: 0;
+  margin-bottom: 0;
   padding-top: 24px;
   padding-bottom: 48px;
   font-size: 14px;
