@@ -18,6 +18,7 @@ import {
   CtaCard,
 } from '@/components/marketing/country/CountryHero';
 import '@/components/marketing/home/home.css';
+import '@/components/marketing/home/reviews.css';
 import '@/components/marketing/country/country.css';
 
 /** Service + FAQPage, the country-page graph shape (README). */
