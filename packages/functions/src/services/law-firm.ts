@@ -1233,6 +1233,7 @@ export class LawFirmService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
+        certifiedA1002Pdf: docs.certifiedA1002,
       });
       bytes = pack.pdf;
       manifest = pack.manifest;
@@ -1283,11 +1284,16 @@ export class LawFirmService {
     };
   }
 
-  /** Passport, payslip and Abmeldung uploads as PDF bytes (images wrapped). */
+  /**
+   * Passport, payslip, Abmeldung and the client's certified A1002
+   * ('certified_id_form') uploads as PDF bytes (images wrapped); the latest
+   * upload per role.
+   */
   static async loadClaimAttachments(claimId: string): Promise<{
     passport: Uint8Array | null;
     payslip: Uint8Array | null;
     abmeldung: Uint8Array | null;
+    certifiedA1002: Uint8Array | null;
   }> {
     const rows = await db
       .select({
@@ -1304,13 +1310,20 @@ export class LawFirmService {
       passport: null as Uint8Array | null,
       payslip: null as Uint8Array | null,
       abmeldung: null as Uint8Array | null,
+      certifiedA1002: null as Uint8Array | null,
     };
-    for (const role of ['passport', 'payslip', 'abmeldung'] as const) {
+    const roles = [
+      ['passport', 'passport'],
+      ['payslip', 'payslip'],
+      ['abmeldung', 'abmeldung'],
+      ['certified_id_form', 'certifiedA1002'],
+    ] as const;
+    for (const [role, field] of roles) {
       const row = rows.find((r) => r.role === role);
       if (!row) continue;
       try {
         const raw = new Uint8Array(await downloadFile(row.s3Key));
-        out[role] = await attachmentAsPdf(raw, row.fileType);
+        out[field] = await attachmentAsPdf(raw, row.fileType);
       } catch (error) {
         logger.warn('Pack attachment unavailable', {
           claimId,
