@@ -1042,16 +1042,18 @@ export async function sendClaimCorrectionRequestEmail(
     message: string;
     documentLabel: string | null;
     dueDate: string | null; // YYYY-MM-DD
-    taskUrl: string;
+    /** Account task page; null = the client replies with the document. */
+    taskUrl: string | null;
     replyTo?: string | null;
     brand?: MailBrand;
   }
 ): Promise<boolean> {
   const brand = details.brand ?? defaultMailBrand();
   const name = MAIL_BRANDS[brand].name;
+  const verb = details.taskUrl ? 'upload it' : 'send it to us';
   const due = details.dueDate
-    ? `Please upload it by ${formatReminderDate(details.dueDate)}.`
-    : 'Please upload it as soon as you can.';
+    ? `Please ${verb} by ${formatReminderDate(details.dueDate)}.`
+    : `Please ${verb} as soon as you can.`;
   return sendBrandedEmail(
     to,
     {
@@ -1067,9 +1069,13 @@ export async function sendClaimCorrectionRequestEmail(
         'we checked the documents for your application. Before it goes to our partner law firm, one thing needs to be corrected:',
         details.message,
         due,
-        'You can reply to this e-mail if anything is unclear.',
+        details.taskUrl
+          ? 'You can reply to this e-mail if anything is unclear.'
+          : 'Simply reply to this e-mail with the document attached (a clear scan or photo of every page). You can also reply if anything is unclear.',
       ],
-      cta: { label: 'Upload the document', url: details.taskUrl },
+      ...(details.taskUrl
+        ? { cta: { label: 'Upload the document', url: details.taskUrl } }
+        : {}),
     },
     'claim correction request'
   );

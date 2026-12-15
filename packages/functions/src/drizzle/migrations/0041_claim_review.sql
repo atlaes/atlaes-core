@@ -39,4 +39,19 @@ UPDATE "claims"."claims" SET
   "law_firm_rereleased_until" = NULL
 WHERE "status" IN ('submitted', 'processing')
   AND "review_status" IS NULL
-  AND coalesce("handling_route", case when coalesce("case_type", case when "pension_type" = 'private' then 'bav_cashout' when "application_id" is not null then 'drv_refund' else 'vbl_refund' end) in ('bav_cashout', 'drv_refund') then 'law_firm' else 'direct' end) = 'law_firm';
+  AND coalesce("handling_route", case when coalesce("case_type", case when "pension_type" = 'private' then 'bav_cashout' when "application_id" is not null then 'drv_refund' else 'vbl_refund' end) in ('bav_cashout', 'drv_refund') then 'law_firm' else 'direct' end) = 'law_firm';;--> statement-breakpoint
+-- Pulled-back DRV refunds keep the earliest filing date the client's
+-- eligibility check gave (PROCEED_FROM_DATE), as new submissions do.
+UPDATE "claims"."claims" c SET "file_from" = l."file_from"
+FROM "shared"."users" u,
+  LATERAL (
+    SELECT "file_from", "result" FROM "gpr"."leads"
+    WHERE "type" = 'gpr-elig-signup' AND "email" = lower(trim(u."email"))
+    ORDER BY "created_at" DESC LIMIT 1
+  ) l
+WHERE u."id" = c."user_id"
+  AND c."review_status" = 'pending'
+  AND c."file_from" IS NULL
+  AND coalesce(c."case_type", case when c."pension_type" = 'private' then 'bav_cashout' when c."application_id" is not null then 'drv_refund' else 'vbl_refund' end) = 'drv_refund'
+  AND l."result" = 'PROCEED_FROM_DATE'
+  AND l."file_from" > current_date;

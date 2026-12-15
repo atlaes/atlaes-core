@@ -1,4 +1,5 @@
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
+import { claimCase } from './client-updates/case-columns';
 import { db } from '../utils/db';
 import {
   claimsTable,
@@ -2033,12 +2034,19 @@ export class ClaimsApplicationService {
       } else if (filters.submissionHold) {
         conditions.push(eq(claimsTable.submissionHold, filters.submissionHold));
       }
-      if (filters.reviewStatus === 'open') {
+      if (filters.reviewStatus) {
+        // Only open law-firm claims: a rejected or completed claim, or one
+        // switched to direct, has nothing left to check.
         conditions.push(
-          inArray(claimsTable.reviewStatus, ['pending', 'changes_requested'])
+          filters.reviewStatus === 'open'
+            ? inArray(claimsTable.reviewStatus, [
+                'pending',
+                'changes_requested',
+              ])
+            : eq(claimsTable.reviewStatus, filters.reviewStatus),
+          inArray(claimsTable.status, ['submitted', 'processing']),
+          sql`${effectiveHandlingRouteSql()} = 'law_firm'`
         );
-      } else if (filters.reviewStatus) {
-        conditions.push(eq(claimsTable.reviewStatus, filters.reviewStatus));
       }
       // Search by claimant name, account email or the law firm's file number.
       const search = filters.search?.trim();
@@ -2306,6 +2314,8 @@ export class ClaimsApplicationService {
       const previousRoute =
         claim.handlingRoute ?? defaultHandlingRoute(claim.caseType);
       const routeChanged = previousRoute !== input.handlingRoute;
+      const leavesLawFirm =
+        previousRoute === 'law_firm' && input.handlingRoute !== 'law_firm';
       // After the submission to the DRV (firm posting date or recorded
       // direct dispatch) the ordinary route switch is locked (direct-route
       // spec 29 Oct 2026): route, mandate and bank changes already
@@ -2371,10 +2381,29 @@ export class ClaimsApplicationService {
                   lawFirmDownloadedAt: null,
                 }
               : {}),
+            // Off the law-firm route the ATLAES check no longer applies;
+            // back on it, the case is checked again (new pack, new
+            // signatures).
+            ...(leavesLawFirm
+              ? {
+                  reviewStatus: null,
+                  reviewStatusAt: null,
+                  reviewApprovedBy: null,
+                }
+              : {}),
             updatedAt: now,
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
+        if (leavesLawFirm) {
+          // A correction asked in the check is no longer the client's task.
+          await tx
+            .update(claimCase)
+            .set({
+              openCustomerTask: sql`case when ${claimCase.openCustomerTask}->>'source' = 'review' then null else ${claimCase.openCustomerTask} end`,
+            })
+            .where(eq(claimCase.id, claimId));
+        }
 
         await tx.insert(claimWorkflowStates).values({
           claimId,

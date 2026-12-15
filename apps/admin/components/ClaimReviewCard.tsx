@@ -101,9 +101,13 @@ export function ClaimReviewCard({
       done(
         r.review,
         [
-          r.emailed
-            ? 'The client was e-mailed and has a task in their account.'
-            : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
+          r.channel === 'email'
+            ? r.emailed
+              ? 'The client was e-mailed and asked to reply with the document. Add it here with “Replace a document”, then approve.'
+              : 'The e-mail was not sent: contact the client another way.'
+            : r.emailed
+              ? 'The client was e-mailed and has a task in their account.'
+              : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
           r.withdrawn
             ? 'The case was taken back from the firm and the firm was told not to send it.'
             : null,
@@ -247,7 +251,9 @@ export function ClaimReviewCard({
           <p className="mt-1 text-xs text-amber-800">
             {s.correction.receivedAt
               ? `Upload received ${formatDate(s.correction.receivedAt, true)}: check it below, then approve or ask again.`
-              : 'Waiting for the client’s upload.'}
+              : s.correction.channel === 'email'
+                ? 'Waiting for the client’s e-mail reply. Add the document with “Replace a document”, then approve.'
+                : 'Waiting for the client’s upload.'}
           </p>
           <Button
             size="sm"

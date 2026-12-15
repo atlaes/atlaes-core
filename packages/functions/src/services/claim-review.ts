@@ -100,6 +100,8 @@ export interface ReviewState {
     documentRole: string | null;
     documentLabel: string | null;
     receivedAt: string | null;
+    /** account: GPR upload task; email: the client replies with it. */
+    channel: 'account' | 'email';
   } | null;
   release: {
     released: boolean;
@@ -236,6 +238,7 @@ export class ClaimReviewService {
               ? DOCUMENT_ROLE_LABELS[task.documentRole]
               : null,
             receivedAt: task.documentsReceivedAt ?? null,
+            channel: mailBrandForClaim(row) === 'gpr' ? 'account' : 'email',
           }
         : null,
       release: {
@@ -392,7 +395,12 @@ export class ClaimReviewService {
       documentRole?: string | null;
       dueDate?: string | null;
     }
-  ): Promise<{ taskId: string; emailed: boolean; withdrawn: boolean }> {
+  ): Promise<{
+    taskId: string;
+    emailed: boolean;
+    withdrawn: boolean;
+    channel: 'account' | 'email';
+  }> {
     const row = await this.row(claimId);
     if (!OPEN_STATUSES.includes(row.status ?? '')) {
       throw new Error('Invalid review: the claim is not open');
@@ -472,6 +480,11 @@ export class ClaimReviewService {
 
     const { ClientMessagesService } = await import('./client-messages');
     const ctx = await ClientMessagesService.getContext(claimId);
+    // Only GPR clients have an account with tasks and uploads (apps/gpr).
+    // CompanyPension (bAV) clients reply to the e-mail with the document;
+    // ops add it with "Replace a document".
+    const channel: 'account' | 'email' =
+      mailBrandForClaim(row) === 'gpr' ? 'account' : 'email';
     let emailed = false;
     if (ctx?.to) {
       emailed = await sendClaimCorrectionRequestEmail(ctx.to, {
@@ -480,12 +493,12 @@ export class ClaimReviewService {
         documentLabel:
           role && isReplaceableRole(role) ? DOCUMENT_ROLE_LABELS[role] : null,
         dueDate: due,
-        taskUrl: taskUrl(task.id),
+        taskUrl: channel === 'account' ? taskUrl(task.id) : null,
         replyTo: ctx.replyTo,
         brand: ctx.brand,
       }).catch(() => false);
     }
-    return { taskId: task.id, emailed, withdrawn };
+    return { taskId: task.id, emailed, withdrawn, channel };
   }
 
   /**
@@ -520,12 +533,16 @@ export class ClaimReviewService {
           .insert(claimDocuments)
           .values({ claimId, documentId, documentRole: role });
       }
-      if (row.reviewStatus === 'changes_requested') {
-        await tx
-          .update(claimsTable)
-          .set({ reviewStatus: 'pending', reviewStatusAt: now, updatedAt: now })
-          .where(eq(claimsTable.id, claimId));
-      }
+      // Conditional in SQL: an approval made meanwhile is not undone.
+      await tx
+        .update(claimsTable)
+        .set({ reviewStatus: 'pending', reviewStatusAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(claimsTable.id, claimId),
+            eq(claimsTable.reviewStatus, 'changes_requested')
+          )
+        );
       await this.record(
         tx,
         row,
@@ -685,6 +702,23 @@ export class ClaimReviewService {
       );
       return doc.id as string;
     });
+    // bAV: the stored letter package encloses the uploads; rebuild it so
+    // the preview shows the new file (the firm's download rebuilds anyway).
+    if (resolveCaseType(row) === 'bav_cashout' && row.status !== 'draft') {
+      try {
+        const { BavLetterPackageService } = await import('./bav-letters');
+        await BavLetterPackageService.generateAndStoreForClaim(
+          claimId,
+          adminUserId,
+          { asAdmin: true }
+        );
+      } catch (error) {
+        logger.warn('bAV package rebuild after document replacement failed', {
+          claimId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     const { LawFirmService } = await import('./law-firm');
     const { reset } = await LawFirmService.resetSubmissionPack(
       claimId,
@@ -788,6 +822,8 @@ export class ClaimReviewService {
       .where(
         and(
           inArray(claimsTable.status, OPEN_STATUSES),
+          // "Ready and filed from …": only once ATLAES approved it.
+          eq(claimsTable.reviewStatus, 'approved'),
           isNotNull(claimsTable.fileFrom),
           isNull(claimsTable.fileFromConfirmSentAt),
           isNull(claimsTable.lawFirmReleasedAt),

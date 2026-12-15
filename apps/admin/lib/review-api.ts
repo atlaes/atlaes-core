@@ -33,6 +33,7 @@ export interface ReviewState {
     documentRole: string | null;
     documentLabel: string | null;
     receivedAt: string | null;
+    channel: 'account' | 'email';
   } | null;
   release: {
     released: boolean;
@@ -70,7 +71,12 @@ export async function requestCorrection(
     documentRole: string | null;
     dueDate: string | null;
   }
-): Promise<{ review: ReviewState; emailed: boolean; withdrawn: boolean }> {
+): Promise<{
+  review: ReviewState;
+  emailed: boolean;
+  withdrawn: boolean;
+  channel: 'account' | 'email';
+}> {
   const { data } = await apiClient.post(
     `${base(claimId)}/request-correction`,
     input

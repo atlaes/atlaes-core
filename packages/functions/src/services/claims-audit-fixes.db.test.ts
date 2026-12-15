@@ -38,7 +38,7 @@ import { ClaimPdfService } from './claim-pdf';
 import { LettershopService } from './lettershop';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
 import { claimCase } from './client-updates/case-columns';
-import { preparingNoteFor } from './client-updates';
+import { ClientUpdatesService, preparingNoteFor } from './client-updates';
 import { ClaimReviewService } from './claim-review';
 import { drvPackClientFromClaim } from './law-firm-pack';
 import { DrvPackDataService } from './drv-pack-data-admin';
@@ -640,16 +640,14 @@ describe('ATLAES check before the law firm', () => {
     const { user, claimId, admin } = await submittedDrv();
     const [oldA1002] = await claimDocs(claimId, 'certified_id_form');
 
-    const { taskId, withdrawn } = await ClaimReviewService.requestCorrection(
-      claimId,
-      admin.id,
-      {
+    const { taskId, withdrawn, channel } =
+      await ClaimReviewService.requestCorrection(claimId, admin.id, {
         message: 'Section A3 of the A1002 is not signed.',
         documentRole: 'certified_id_form',
         dueDate: '2027-01-15',
-      }
-    );
+      });
     expect(withdrawn).toBe(false);
+    expect(channel).toBe('account');
     let state = await ClaimReviewService.getState(claimId);
     expect(state.status).toBe('changes_requested');
     expect(state.correction).toMatchObject({
@@ -665,25 +663,29 @@ describe('ATLAES check before the law firm', () => {
       .where(eq(claimCase.id, claimId));
     expect(task.task).toMatchObject({ id: taskId, source: 'review' });
 
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: user.id,
-        fileName: 'a1002-signed.pdf',
-        fileType: 'application/pdf',
-        fileSize: 2048,
-        s3Key: `test/${user.id}/a1002-signed.pdf`,
-        documentType: 'client_task_document',
-        status: 'completed',
-      })
-      .returning();
-    await ClaimReviewService.onCorrectionUploaded(
-      claimId,
-      task.task!,
-      doc.id,
+    // A second, more recently updated claim of the same client (e.g. a
+    // spouse claim) must not hide the task or take the upload.
+    const other = await ClaimsApplicationService.createClaim(
       user.id,
-      'a1002-signed.pdf'
+      undefined,
+      'drv_refund'
     );
+    await db
+      .update(claimsTable)
+      .set({ status: 'submitted', updatedAt: new Date(Date.now() + 60_000) })
+      .where(eq(claimsTable.id, other.id));
+    expect((await ClientUpdatesService.getAccountCase(user.id))?.claimId).toBe(
+      claimId
+    );
+
+    const { documentId } = await ClientUpdatesService.uploadTaskDocument(
+      user.id,
+      taskId,
+      new File([new Uint8Array([37, 80, 68, 70])], 'a1002-signed.pdf', {
+        type: 'application/pdf',
+      })
+    );
+    const doc = { id: documentId };
     const a1002 = await claimDocs(claimId, 'certified_id_form');
     expect(a1002).toHaveLength(1);
     expect(a1002[0].documentId).toBe(doc.id);
@@ -791,6 +793,72 @@ describe('ATLAES check before the law firm', () => {
     expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
     await ClaimReviewService.runDaily(new Date('2099-03-01T08:00:00Z'));
     expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();
+  });
+
+  it('bAV clients have no account: the correction goes by e-mail reply', async () => {
+    const { user, claimId } = await bavClaim();
+    await ClaimsApplicationService.submitClaim(claimId, user.id);
+    const admin = await newUser('admin');
+    const r = await ClaimReviewService.requestCorrection(claimId, admin.id, {
+      message: 'Please send the signed employer consent.',
+      documentRole: 'employer_consent',
+    });
+    expect(r.channel).toBe('email');
+    expect(
+      (await ClaimReviewService.getState(claimId)).correction
+    ).not.toBeNull();
+  });
+
+  it('a switch to direct ends the check; back to the firm checks again', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await ClaimReviewService.requestCorrection(claimId, admin.id, {
+      message: 'Passport copy unreadable.',
+    });
+    const inList = async () =>
+      (
+        await ClaimsApplicationService.getAllClaims({
+          reviewStatus: 'open',
+          search: 'Specimen',
+          limit: 100,
+        })
+      ).claims.some((c: { id: string }) => c.id === claimId);
+    expect(await inList()).toBe(true);
+
+    await ClaimsApplicationService.setHandlingRoute(claimId, admin.id, {
+      handlingRoute: 'direct',
+    } as any);
+    let r = await row(claimId);
+    expect(r.reviewStatus).toBeNull();
+    const [t] = await db
+      .select({ task: claimCase.openCustomerTask })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId));
+    expect(t.task).toBeNull();
+    expect(await inList()).toBe(false);
+
+    await ClaimsApplicationService.setHandlingRoute(claimId, admin.id, {
+      handlingRoute: 'law_firm',
+    } as any);
+    r = await row(claimId);
+    expect(r.reviewStatus).toBe('pending');
+    expect(r.lawFirmReleasedAt).toBeNull();
+    expect(await inList()).toBe(true);
+  });
+
+  it('a rejected claim leaves the "To check" list', async () => {
+    const { claimId } = await submittedDrv();
+    await db
+      .update(claimsTable)
+      .set({ status: 'rejected' })
+      .where(eq(claimsTable.id, claimId));
+    const list = await ClaimsApplicationService.getAllClaims({
+      reviewStatus: 'open',
+      search: 'Specimen',
+      limit: 100,
+    });
+    expect(list.claims.some((c: { id: string }) => c.id === claimId)).toBe(
+      false
+    );
   });
 
   it('tells the client where the check stands while preparing', () => {

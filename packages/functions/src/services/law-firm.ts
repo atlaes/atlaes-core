@@ -7,7 +7,7 @@
  * that forgets the scope sees nothing, which is the safe failure.
  */
 
-import { and, asc, desc, eq, ilike, or, sql, count } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
@@ -764,7 +764,10 @@ export class LawFirmService {
     }
     if (row.lawFirmReleasedAt) return { released: false, block: null };
     try {
-      await this.releaseToFirm(claimId, actorId, asOf);
+      const r = await this.releaseToFirm(claimId, actorId, asOf, {
+        onlyIfUnreleased: true,
+      });
+      if (r.skipped) return { released: false, block: null };
     } catch (error) {
       logger.error('Release to the firm failed', {
         claimId,
@@ -1519,8 +1522,10 @@ export class LawFirmService {
     claimId: string,
     adminUserId: string | null,
     /** The day the gate checks file_from against (the cron's run). */
-    asOf = new Date()
-  ): Promise<{ releasedAt: Date }> {
+    asOf = new Date(),
+    /** Automatic release: skip when another run released it meanwhile. */
+    opts: { onlyIfUnreleased?: boolean } = {}
+  ): Promise<{ releasedAt: Date; skipped?: true }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
     const route =
@@ -1533,8 +1538,8 @@ export class LawFirmService {
     const block = releaseBlock(gate);
     if (block) throw new Error(releaseBlockMessage(block, gate));
     const now = new Date();
-    await db.transaction(async (tx: any) => {
-      await tx
+    const released = await db.transaction(async (tx: any) => {
+      const updated = await tx
         .update(claimsTable)
         .set({
           lawFirmReleasedAt: now,
@@ -1542,7 +1547,16 @@ export class LawFirmService {
           lawFirmRereleasedUntil: null,
           updatedAt: now,
         })
-        .where(eq(claimsTable.id, claimId));
+        .where(
+          opts.onlyIfUnreleased
+            ? and(
+                eq(claimsTable.id, claimId),
+                isNull(claimsTable.lawFirmReleasedAt)
+              )
+            : eq(claimsTable.id, claimId)
+        )
+        .returning({ id: claimsTable.id });
+      if (updated.length === 0) return false;
       await tx.insert(auditLogs).values({
         userId: adminUserId,
         action: 'law_firm_case_released',
@@ -1550,7 +1564,9 @@ export class LawFirmService {
         resourceId: claimId,
         details: { firmId: claim.lawFirmId },
       });
+      return true;
     });
+    if (!released) return { releasedAt: now, skipped: true };
     // Client-update engine: drafts the "documents ready" mail (T1) and
     // starts the 7-day posting-date watch. Non-fatal.
     try {

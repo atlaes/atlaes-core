@@ -1359,7 +1359,11 @@ export class ClientUpdatesService {
       .where(
         and(
           sql`${claimCase.status} <> 'draft'`,
-          sql`(${claimCase.submissionDate} is not null or ${claimCase.lawFirmReleasedAt} is not null or ${claimCase.nextClientUpdateDue} is not null)`
+          sql`(${claimCase.submissionDate} is not null or ${claimCase.lawFirmReleasedAt} is not null or ${claimCase.nextClientUpdateDue} is not null)`,
+          // Not with the firm yet (ATLAES check, correction, filing date;
+          // e.g. pulled back by migration 0041): no posting-date or
+          // update warnings until it is released again.
+          sql`not (${claimCase.submissionDate} is null and ${claimCase.lawFirmReleasedAt} is null and ${claimCase.reviewStatus} is not null)`
         )
       );
 
@@ -1693,7 +1697,12 @@ export class ClientUpdatesService {
       .where(
         and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
       )
-      .orderBy(desc(claimCase.updatedAt))
+      // A claim with something for the client to do comes first, so a
+      // task on an older claim (e.g. own + spouse) is not hidden.
+      .orderBy(
+        sql`(${claimCase.openCustomerTask} is not null) desc`,
+        desc(claimCase.updatedAt)
+      )
       .limit(1);
     return row ?? null;
   }
@@ -1993,8 +2002,19 @@ export class ClientUpdatesService {
     customerTaskId: string,
     file: File
   ): Promise<{ documentId: string; taskId: string }> {
-    const row = await this.findCaseForUser(userId);
-    if (!row) throw new Error('No application found');
+    // The claim that holds this task, whichever of the client's claims.
+    const [row] = await db
+      .select()
+      .from(claimCase)
+      .where(
+        and(
+          eq(claimCase.userId, userId),
+          sql`${claimCase.status} <> 'draft'`,
+          sql`${claimCase.openCustomerTask}->>'id' = ${customerTaskId}`
+        )
+      )
+      .limit(1);
+    if (!row) throw new Error('Task not found');
     const task = customerTaskOf(row);
     if (!task || task.id !== customerTaskId) throw new Error('Task not found');
     const invalid = this.validateUpload(file);
