@@ -67,7 +67,13 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
               </div>
             );
           case 'reviews':
-            return <Reviews key={i} />;
+            // Same wrapper as the homepage: column + 32px gaps between
+            // header, meta row, card wall and footer.
+            return (
+              <div key={i} className="mk-reviews">
+                <Reviews />
+              </div>
+            );
           default:
             return null;
         }

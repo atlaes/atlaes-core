@@ -1,0 +1,177 @@
+/*
+ * Review wall (Figma 626:11561). Imported by Reviews.tsx so every page
+ * that renders <Reviews /> gets the cards — the homepage, the
+ * testimonials page and the country pages' `reviews` block. These rules
+ * used to live in home.css, which country pages never load, so their
+ * review wall fell back to a plain stacked list.
+ */
+
+.mk-reviews {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.mk-reviews-header {
+  margin: 0;
+  max-width: 602px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--mk-ink);
+}
+.mk-reviews-star {
+  color: var(--mk-star);
+  margin-right: 2px;
+}
+.mk-reviews-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-top: -4px;
+}
+.mk-reviews-meta-text {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--mk-body);
+}
+.mk-reviews-meta-text .mk-link {
+  font-weight: 600;
+}
+.mk-review-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.mk-review-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--mk-body);
+}
+.mk-review-pill strong {
+  color: var(--mk-ink);
+  font-weight: 700;
+}
+.mk-review-stars {
+  color: var(--mk-star);
+  letter-spacing: 1px;
+}
+.mk-review-users {
+  width: 16px;
+  height: 16px;
+  background: url('/marketing/icon-users.svg') center / contain no-repeat;
+}
+.mk-review-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  column-count: 1;
+  column-gap: 24px;
+}
+.mk-review {
+  break-inside: avoid;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin: 0 0 24px;
+  padding: 24px;
+  background: #fff;
+  border: 0.5px solid var(--mk-stroke);
+  border-radius: var(--mk-r-card);
+}
+.mk-review-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mk-review-name {
+  font-size: 16px;
+  line-height: 20px;
+  color: #1a1a1a;
+  text-decoration: none;
+}
+.mk-review-name:hover {
+  text-decoration: underline;
+}
+.mk-review-date {
+  font-size: 12px;
+  line-height: 15px;
+  color: rgba(0, 0, 0, 0.5);
+  text-transform: uppercase;
+}
+.mk-review-rating {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--mk-star);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--mk-stroke);
+}
+.mk-review-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--mk-ink);
+}
+.mk-review-text {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: #1a1a1a;
+}
+.mk-review-src {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mk-review-src-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mk-muted);
+  text-decoration: none;
+}
+.mk-review-src-link::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: url('/marketing/google-g.svg') center / contain no-repeat;
+}
+.mk-review-src-link:hover {
+  color: var(--mk-navy);
+}
+@media (min-width: 768px) {
+  .mk-review-grid {
+    column-count: 2;
+  }
+  .mk-reviews-header {
+    font-size: 22px;
+  }
+}
+@media (min-width: 1200px) {
+  .mk-review-grid {
+    column-count: 3;
+  }
+}
+
+/* The section footer link under the wall. Also defined in home.css for
+   the other home sections; repeated here, scoped, for pages without it. */
+.mk-reviews > .mk-section-footer {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--mk-body);
+}
+.mk-reviews > .mk-section-footer .mk-link {
+  font-weight: 700;
+}

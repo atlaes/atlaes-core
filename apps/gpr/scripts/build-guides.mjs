@@ -690,6 +690,12 @@ const PAGES = [
         'or have us prepare\neverything for you.',
         'or have us prepare everything, with the filing handled by our German partner law firm.',
       ],
+      // ID-02 in full, as on the V0100, V0800 and A1310 guides (GPR Report,
+      // 15 Dec 2026: the V0901 handoff dropped the operator)
+      [
+        '> Germany Pension Refund is a private service. We are not',
+        '> Germany Pension Refund is a private service operated by ATLAES GmbH, Berlin. We are not',
+      ],
     ],
     paraReplace: [
       {
