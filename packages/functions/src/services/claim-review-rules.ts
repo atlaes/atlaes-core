@@ -1,0 +1,235 @@
+/**
+ * Pure rules of the ATLAES check before the law firm (services/
+ * claim-review.ts). No database access, so they are unit tested without
+ * Postgres.
+ *
+ * A claim on the law-firm route reaches the firm only when
+ *   - it is past draft,
+ *   - no submission hold is set,
+ *   - ops approved it (review_status 'approved'), and
+ *   - its earliest filing date (file_from), if any, has been reached.
+ */
+
+import type {
+  ClaimCaseType,
+  ClaimDocumentRole,
+  ClaimReviewStatus,
+} from '../drizzle/schema/claims';
+
+export type IsoDate = string; // YYYY-MM-DD
+
+export type ReleaseBlock =
+  | 'draft'
+  | 'not_law_firm'
+  | 'hold'
+  | 'review_pending'
+  | 'review_changes_requested'
+  | 'file_from';
+
+export interface ReleaseGateInput {
+  status: string;
+  route: 'law_firm' | 'direct';
+  submissionHold: string | null;
+  reviewStatus: ClaimReviewStatus | null;
+  fileFrom: IsoDate | null;
+  today: IsoDate;
+}
+
+/** Why the claim cannot go to the firm now, or null when it can. */
+export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
+  if (input.status === 'draft') return 'draft';
+  if (input.route !== 'law_firm') return 'not_law_firm';
+  if (input.submissionHold) return 'hold';
+  if (input.reviewStatus === 'changes_requested')
+    return 'review_changes_requested';
+  if (input.reviewStatus !== 'approved') return 'review_pending';
+  if (input.fileFrom && input.fileFrom > input.today) return 'file_from';
+  return null;
+}
+
+export function releaseBlockMessage(
+  block: ReleaseBlock,
+  input: Pick<ReleaseGateInput, 'submissionHold' | 'fileFrom'>
+): string {
+  switch (block) {
+    case 'draft':
+      return 'Invalid release: the claim has not been submitted';
+    case 'not_law_firm':
+      return 'Invalid release: the case is not routed to a law firm';
+    case 'hold':
+      return `Invalid release: the claim is on hold (${input.submissionHold}); resolve the hold first`;
+    case 'review_pending':
+      return 'Invalid release: the claim has not passed the ATLAES check yet';
+    case 'review_changes_requested':
+      return 'Invalid release: a correction from the client is still open';
+    case 'file_from':
+      return `Invalid release: the claim can only be filed from ${input.fileFrom}; it is released on that day`;
+  }
+}
+
+/** Today as YYYY-MM-DD (UTC), the calendar day the cron compares against. */
+export function isoToday(now = new Date()): IsoDate {
+  return now.toISOString().slice(0, 10);
+}
+
+/** Same day `months` calendar months earlier, clamped to the month's end. */
+export function minusMonths(date: IsoDate, months: number): IsoDate {
+  const [y, m, d] = date.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1 - months, 1));
+  const lastDay = new Date(
+    Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)
+  ).getUTCDate();
+  target.setUTCDate(Math.min(d, lastDay));
+  return target.toISOString().slice(0, 10);
+}
+
+export const FILE_FROM_CONFIRM_MONTHS = 2;
+/** A client who submitted this recently has just confirmed their data. */
+export const FILE_FROM_CONFIRM_MIN_AGE_DAYS = 30;
+
+/**
+ * The "nothing changed?" mail to a client whose claim waits for its filing
+ * date: once, from two months before file_from, unless they submitted in
+ * the last 30 days (they just entered everything).
+ */
+export function fileFromConfirmDue(input: {
+  fileFrom: IsoDate | null;
+  sentAt: Date | null;
+  submittedAt: Date | null;
+  today: IsoDate;
+}): boolean {
+  if (!input.fileFrom || input.sentAt) return false;
+  if (input.today >= input.fileFrom) return false;
+  if (input.today < minusMonths(input.fileFrom, FILE_FROM_CONFIRM_MONTHS))
+    return false;
+  if (input.submittedAt) {
+    const ageDays =
+      (Date.parse(`${input.today}T00:00:00Z`) - input.submittedAt.getTime()) /
+      86_400_000;
+    if (ageDays < FILE_FROM_CONFIRM_MIN_AGE_DAYS) return false;
+  }
+  return true;
+}
+
+/** A filing date worth keeping: a valid date after today. */
+export function futureFileFrom(
+  value: string | null | undefined,
+  today: IsoDate
+): IsoDate | null {
+  const v = (value ?? '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  if (Number.isNaN(Date.parse(`${v}T00:00:00Z`))) return null;
+  return v > today ? v : null;
+}
+
+// ---------------------------------------------------------------------------
+// What ops check
+// ---------------------------------------------------------------------------
+
+export interface ReviewChecklistItem {
+  key: string;
+  label: string;
+}
+
+const COMMON_CHECKS: ReviewChecklistItem[] = [
+  {
+    key: 'passport',
+    label:
+      'Passport copy is readable, valid, and matches the name and date of birth entered',
+  },
+  {
+    key: 'signatures',
+    label: 'Signatures match across the documents and the passport',
+  },
+  {
+    key: 'bank',
+    label: 'Account holder is the client; bank details look complete',
+  },
+];
+
+const DRV_CHECKS: ReviewChecklistItem[] = [
+  {
+    key: 'a1002',
+    label:
+      'A1002 is notarised/certified, A3 is signed and dated, data matches the passport',
+  },
+  {
+    key: 'abmeldung',
+    label:
+      'Abmeldung (or the typed last address and move-out date) matches the claim',
+  },
+];
+
+const BAV_CHECKS: ReviewChecklistItem[] = [
+  {
+    key: 'provider',
+    label:
+      'Provider, contract number and statement match the uploaded documents',
+  },
+  {
+    key: 'employment_end',
+    label: 'Proof that the employment ended is enclosed',
+  },
+];
+
+export function reviewChecklistFor(
+  caseType: ClaimCaseType
+): ReviewChecklistItem[] {
+  if (caseType === 'drv_refund') return [...COMMON_CHECKS, ...DRV_CHECKS];
+  if (caseType === 'bav_cashout') return [...COMMON_CHECKS, ...BAV_CHECKS];
+  return COMMON_CHECKS;
+}
+
+/** Keeps only known keys that were ticked. */
+export function cleanChecklist(
+  caseType: ClaimCaseType,
+  input: unknown
+): Record<string, true> {
+  const out: Record<string, true> = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const item of reviewChecklistFor(caseType)) {
+    if ((input as Record<string, unknown>)[item.key] === true)
+      out[item.key] = true;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Documents ops can ask for again / replace
+// ---------------------------------------------------------------------------
+
+/** Roles a correction can replace; the client's upload takes that role. */
+export const REPLACEABLE_DOCUMENT_ROLES = [
+  'passport',
+  'certified_id_form',
+  'abmeldung',
+  'payslip',
+  'bank_statement',
+  'pension_statement',
+  'employer_consent',
+  'employment_end_proof',
+  'bank_proof',
+] as const satisfies readonly ClaimDocumentRole[];
+export type ReplaceableDocumentRole =
+  (typeof REPLACEABLE_DOCUMENT_ROLES)[number];
+
+export function isReplaceableRole(
+  role: unknown
+): role is ReplaceableDocumentRole {
+  return (
+    typeof role === 'string' &&
+    (REPLACEABLE_DOCUMENT_ROLES as readonly string[]).includes(role)
+  );
+}
+
+export const DOCUMENT_ROLE_LABELS: Record<ReplaceableDocumentRole, string> = {
+  passport: 'Passport copy',
+  certified_id_form: 'Certified A1002 (Lebensbescheinigung)',
+  abmeldung: 'Abmeldebestätigung',
+  payslip: 'Payslip',
+  bank_statement: 'Bank statement',
+  pension_statement: 'Pension statement',
+  employer_consent: 'Employer consent',
+  employment_end_proof: 'Proof of employment end',
+  bank_proof: 'Bank confirmation',
+};

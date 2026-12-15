@@ -1,4 +1,5 @@
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
+import { claimCase } from './client-updates/case-columns';
 import { db } from '../utils/db';
 import {
   claimsTable,
@@ -27,6 +28,7 @@ import {
   isStagePensionProvider,
   isVblPensionProvider,
   type ClaimSubmissionHold,
+  type ClaimReviewStatus,
   type EurAccountRequest,
 } from '../drizzle/schema/claims';
 import {
@@ -363,6 +365,12 @@ export interface Claim {
   submissionHoldReason: string | null;
   submissionHoldAt: Date | null;
 
+  // ATLAES check before the law firm (migration 0041, claim-review.ts)
+  reviewStatus: ClaimReviewStatus | null;
+  reviewStatusAt: Date | null;
+  /** Earliest filing date (YYYY-MM-DD): released to the firm from then. */
+  fileFrom: string | null;
+
   // Timestamps
   createdAt: Date | null;
   updatedAt: Date | null;
@@ -549,6 +557,9 @@ function mapRowToClaim(row: any): Claim {
     submissionHold: (row.submissionHold ?? null) as ClaimSubmissionHold | null,
     submissionHoldReason: row.submissionHoldReason ?? null,
     submissionHoldAt: row.submissionHoldAt ?? null,
+    reviewStatus: (row.reviewStatus ?? null) as ClaimReviewStatus | null,
+    reviewStatusAt: row.reviewStatusAt ?? null,
+    fileFrom: row.fileFrom ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -1535,6 +1546,29 @@ export class ClaimsApplicationService {
 
       logger.info(`Claim submitted: ${claimId}`);
 
+      // Law-firm claims wait for the ATLAES check before the firm sees
+      // them (claim-review.ts); set before dispatch hands them over.
+      if (
+        (result.handlingRoute ??
+          defaultHandlingRoute(resolveCaseType(result))) === 'law_firm'
+      ) {
+        try {
+          const { ClaimReviewService } = await import('./claim-review');
+          await ClaimReviewService.startReview(claimId, {
+            triggeredBy: 'user',
+            userId,
+          });
+        } catch (reviewError) {
+          logger.error('Failed to start the ATLAES check', {
+            claimId,
+            error:
+              reviewError instanceof Error
+                ? reviewError.message
+                : String(reviewError),
+          });
+        }
+      }
+
       await this.dispatchSubmittedClaim(claimId, userId, result);
       return (await this.getClaim(claimId, userId)) ?? mapRowToClaim(result);
     } catch (error) {
@@ -1955,6 +1989,8 @@ export class ClaimsApplicationService {
     caseType?: string;
     /** 'any' = every claim on hold, else one ClaimSubmissionHold. */
     submissionHold?: string;
+    /** ATLAES check: 'open' = pending or correction requested. */
+    reviewStatus?: string;
     search?: string;
     sort?: 'submittedAt' | 'updatedAt' | 'createdAt';
     dir?: 'asc' | 'desc';
@@ -1997,6 +2033,20 @@ export class ClaimsApplicationService {
         conditions.push(sql`${claimsTable.submissionHold} is not null`);
       } else if (filters.submissionHold) {
         conditions.push(eq(claimsTable.submissionHold, filters.submissionHold));
+      }
+      if (filters.reviewStatus) {
+        // Only open law-firm claims: a rejected or completed claim, or one
+        // switched to direct, has nothing left to check.
+        conditions.push(
+          filters.reviewStatus === 'open'
+            ? inArray(claimsTable.reviewStatus, [
+                'pending',
+                'changes_requested',
+              ])
+            : eq(claimsTable.reviewStatus, filters.reviewStatus),
+          inArray(claimsTable.status, ['submitted', 'processing']),
+          sql`${effectiveHandlingRouteSql()} = 'law_firm'`
+        );
       }
       // Search by claimant name, account email or the law firm's file number.
       const search = filters.search?.trim();
@@ -2044,6 +2094,8 @@ export class ClaimsApplicationService {
           bavProviderName: claimsTable.bavProviderName,
           submissionHold: claimsTable.submissionHold,
           submissionHoldReason: claimsTable.submissionHoldReason,
+          reviewStatus: claimsTable.reviewStatus,
+          fileFrom: claimsTable.fileFrom,
           createdAt: claimsTable.createdAt,
           updatedAt: claimsTable.updatedAt,
           userEmail: users.email,
@@ -2086,6 +2138,8 @@ export class ClaimsApplicationService {
         pensionProvider: row.pensionProvider ?? row.bavProviderName ?? null,
         submissionHold: row.submissionHold ?? null,
         submissionHoldReason: row.submissionHoldReason ?? null,
+        reviewStatus: row.reviewStatus ?? null,
+        fileFrom: row.fileFrom ?? null,
         submittedAt: row.submittedAt,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -2260,6 +2314,8 @@ export class ClaimsApplicationService {
       const previousRoute =
         claim.handlingRoute ?? defaultHandlingRoute(claim.caseType);
       const routeChanged = previousRoute !== input.handlingRoute;
+      const leavesLawFirm =
+        previousRoute === 'law_firm' && input.handlingRoute !== 'law_firm';
       // After the submission to the DRV (firm posting date or recorded
       // direct dispatch) the ordinary route switch is locked (direct-route
       // spec 29 Oct 2026): route, mandate and bank changes already
@@ -2325,10 +2381,29 @@ export class ClaimsApplicationService {
                   lawFirmDownloadedAt: null,
                 }
               : {}),
+            // Off the law-firm route the ATLAES check no longer applies;
+            // back on it, the case is checked again (new pack, new
+            // signatures).
+            ...(leavesLawFirm
+              ? {
+                  reviewStatus: null,
+                  reviewStatusAt: null,
+                  reviewApprovedBy: null,
+                }
+              : {}),
             updatedAt: now,
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
+        if (leavesLawFirm) {
+          // A correction asked in the check is no longer the client's task.
+          await tx
+            .update(claimCase)
+            .set({
+              openCustomerTask: sql`case when ${claimCase.openCustomerTask}->>'source' = 'review' then null else ${claimCase.openCustomerTask} end`,
+            })
+            .where(eq(claimCase.id, claimId));
+        }
 
         await tx.insert(claimWorkflowStates).values({
           claimId,

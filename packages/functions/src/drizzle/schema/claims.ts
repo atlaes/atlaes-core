@@ -351,6 +351,24 @@ export const CLAIM_SUBMISSION_HOLDS = [
 ] as const;
 export type ClaimSubmissionHold = (typeof CLAIM_SUBMISSION_HOLDS)[number];
 
+// ATLAES check of a law-firm claim before release (claims.review_status):
+// pending — submitted, waiting for ops to check the documents;
+// changes_requested — ops asked the client for a correction (open
+//   customer task); back to pending when the client uploads;
+// approved — checked; released to the firm (on file_from when later).
+export const CLAIM_REVIEW_STATUSES = [
+  'pending',
+  'changes_requested',
+  'approved',
+] as const;
+export type ClaimReviewStatus = (typeof CLAIM_REVIEW_STATUSES)[number];
+
+export const REVIEW_STATUS_LABELS: Record<ClaimReviewStatus, string> = {
+  pending: 'Waiting for ATLAES check',
+  changes_requested: 'Correction requested from the client',
+  approved: 'Checked by ATLAES',
+};
+
 export const SUBMISSION_HOLD_LABELS: Record<ClaimSubmissionHold, string> = {
   awaiting_provider_data: 'Waiting for provider data',
   manual_submission_required: 'Manual submission required',
@@ -779,6 +797,26 @@ export const claimsTable = claims.table(
     submissionHoldReason: text('submission_hold_reason'),
     submissionHoldAt: timestamp('submission_hold_at', { withTimezone: true }),
 
+    // ATLAES check before the law firm (migration 0041, services/
+    // claim-review.ts): a law-firm claim reaches the firm only once ops
+    // approved it. NULL = not needed (direct route, drafts, closed cases).
+    reviewStatus: varchar('review_status', { length: 20 }),
+    reviewStatusAt: timestamp('review_status_at', { withTimezone: true }),
+    reviewApprovedBy: uuid('review_approved_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    // Checklist items ops ticked when approving ({ key: true }).
+    reviewChecklist: jsonb('review_checklist'),
+    // The last correction asked of the client.
+    reviewNote: text('review_note'),
+    // Earliest filing date (eligibility result PROCEED_FROM_DATE): an
+    // approved claim is released to the firm on this day, not before.
+    fileFrom: date('file_from'),
+    // The "nothing changed?" mail about two months before file_from.
+    fileFromConfirmSentAt: timestamp('file_from_confirm_sent_at', {
+      withTimezone: true,
+    }),
+
     // Escrow payout (migration 0036, services/payout-emails). Payout hold:
     // no payout invitation, reminders or signing while set (NULL = none).
     // Contact pause: client travelling/ill/unavailable; routine payout
@@ -809,6 +847,7 @@ export const claimsTable = claims.table(
     submissionHoldIdx: index('claims_submission_hold_idx').on(
       table.submissionHold
     ),
+    reviewStatusIdx: index('claims_review_status_idx').on(table.reviewStatus),
   })
 );
 

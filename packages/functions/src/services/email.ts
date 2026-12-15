@@ -983,6 +983,142 @@ export async function sendLawFirmNewCaseEmail(
 }
 
 /**
+ * The firm's case changed after release: paused while ATLAES waits for a
+ * correction from the client (no longer in the portal), or the pack was
+ * rebuilt with corrected documents (download it again).
+ */
+export async function sendLawFirmCaseUpdateEmail(
+  to: string,
+  details: {
+    firmName: string;
+    claimantName: string;
+    claimId: string;
+    caseUrl: string;
+    kind: 'paused' | 'pack_updated';
+    brand?: MailBrand;
+  }
+): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
+  const caseLabel = `${details.claimantName} (case ${details.claimId.slice(0, 8)})`;
+  const paused = details.kind === 'paused';
+  return sendBrandedEmail(
+    to,
+    {
+      brand,
+      signature: `Your ${name} team`,
+      subject: paused
+        ? `Case on hold: ${details.claimantName}`
+        : `Updated pack: ${details.claimantName}`,
+      heading: paused
+        ? 'Please do not submit this case yet'
+        : 'The submission pack has been updated',
+      paragraphs: paused
+        ? [
+            `We are waiting for a corrected document from the client in the case of ${caseLabel}, so the case has been taken out of your portal for now.`,
+            'Please do not send the pack you may have downloaded. The case comes back with an updated pack once the correction is in.',
+          ]
+        : [
+            `The documents in the case of ${caseLabel} have been corrected and the submission pack was rebuilt.`,
+            'Please download the pack again from the portal and discard any earlier download.',
+          ],
+      ...(paused
+        ? {}
+        : { cta: { label: 'Open the case', url: details.caseUrl } }),
+    },
+    paused ? 'law-firm case paused' : 'law-firm pack updated'
+  );
+}
+
+/**
+ * ATLAES checked the client's documents and needs a correction (e.g. the
+ * A1002 is not signed). The client uploads it against the task in their
+ * account.
+ */
+export async function sendClaimCorrectionRequestEmail(
+  to: string,
+  details: {
+    firstName: string | null;
+    message: string;
+    documentLabel: string | null;
+    dueDate: string | null; // YYYY-MM-DD
+    /** Account task page; null = the client replies with the document. */
+    taskUrl: string | null;
+    replyTo?: string | null;
+    brand?: MailBrand;
+  }
+): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
+  const verb = details.taskUrl ? 'upload it' : 'send it to us';
+  const due = details.dueDate
+    ? `Please ${verb} by ${formatReminderDate(details.dueDate)}.`
+    : `Please ${verb} as soon as you can.`;
+  return sendBrandedEmail(
+    to,
+    {
+      brand,
+      signature: `Your ${name} team`,
+      replyTo: details.replyTo ?? null,
+      subject: details.documentLabel
+        ? `Action needed: ${details.documentLabel}`
+        : 'Action needed for your application',
+      heading: 'We need a correction before we can file your application',
+      paragraphs: [
+        `Hello${details.firstName ? ` ${details.firstName}` : ''},`,
+        'we checked the documents for your application. Before it goes to our partner law firm, one thing needs to be corrected:',
+        details.message,
+        due,
+        details.taskUrl
+          ? 'You can reply to this e-mail if anything is unclear.'
+          : 'Simply reply to this e-mail with the document attached (a clear scan or photo of every page). You can also reply if anything is unclear.',
+      ],
+      ...(details.taskUrl
+        ? { cta: { label: 'Upload the document', url: details.taskUrl } }
+        : {}),
+    },
+    'claim correction request'
+  );
+}
+
+/**
+ * About two months before the earliest filing date: the claim is checked
+ * and waiting; the client tells us if anything changed.
+ */
+export async function sendFileFromConfirmEmail(
+  to: string,
+  details: {
+    firstName: string | null;
+    fileFrom: string; // YYYY-MM-DD
+    accountUrl: string;
+    replyTo?: string | null;
+    brand?: MailBrand;
+  }
+): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
+  const date = formatReminderDate(details.fileFrom);
+  return sendBrandedEmail(
+    to,
+    {
+      brand,
+      signature: `Your ${name} team`,
+      replyTo: details.replyTo ?? null,
+      subject: `Your application will be filed from ${date}`,
+      heading: 'Has anything changed?',
+      paragraphs: [
+        `Hello${details.firstName ? ` ${details.firstName}` : ''},`,
+        `your application is ready and will be filed from ${date}, the first possible date.`,
+        'Before we file it, please check that nothing has changed: your address, your bank details, or any new work or contributions in Germany since you applied.',
+        'If something has changed, just reply to this e-mail. If everything is still correct, there is nothing for you to do.',
+      ],
+      cta: { label: 'Open your account', url: details.accountUrl },
+    },
+    'file-from confirmation'
+  );
+}
+
+/**
  * Ops notice for law-firm activity (case events, uploads). Goes to
  * OPS_NOTIFICATION_EMAIL; when that is unset the notice is only logged.
  */

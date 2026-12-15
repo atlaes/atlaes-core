@@ -16,6 +16,7 @@ import {
   ClaimSort,
   ClaimListItem,
   SUBMISSION_HOLD_LABELS,
+  REVIEW_STATUS_LABELS,
 } from '@/lib/admin-api';
 import {
   Button,
@@ -53,7 +54,7 @@ function ProductPill({ caseType }: { caseType: ClaimCaseType }) {
 }
 
 // Saved views: the questions ops actually ask, as tabs.
-type ViewKey = 'needs-ops' | 'on-hold' | 'processing' | 'law-firm' | 'bav' | 'drv' | 'all';
+type ViewKey = 'needs-ops' | 'to-check' | 'on-hold' | 'processing' | 'law-firm' | 'bav' | 'drv' | 'all';
 const VIEWS: {
   key: ViewKey;
   label: string;
@@ -62,9 +63,12 @@ const VIEWS: {
   product?: ClaimCaseType;
   // Submitted claims that cannot go out until ops act (submission hold).
   onHold?: boolean;
+  // Law-firm claims waiting for the ATLAES check or a client correction.
+  toCheck?: boolean;
   count?: (s: { submitted: number; processing: number; lawFirm: number; total: number }) => number;
 }[] = [
   { key: 'needs-ops', label: 'Needs ops', status: 'submitted', count: (s) => s.submitted },
+  { key: 'to-check', label: 'To check', toCheck: true },
   { key: 'on-hold', label: 'On hold', onHold: true },
   { key: 'processing', label: 'Processing', status: 'processing', count: (s) => s.processing },
   { key: 'law-firm', label: 'With law firm', route: 'law_firm', count: (s) => s.lawFirm },
@@ -102,13 +106,14 @@ export default function ClaimsPage() {
 
   const statsQuery = useQuery({ queryKey: ['admin-stats'], queryFn: getStats });
   const claimsQuery = useQuery({
-    queryKey: ['admin-claims', effStatus, effRoute, effProduct, current.onHold ?? false, search, sort, dir, page],
+    queryKey: ['admin-claims', effStatus, effRoute, effProduct, current.onHold ?? false, current.toCheck ?? false, search, sort, dir, page],
     queryFn: () =>
       getClaims({
         status: effStatus || undefined,
         handlingRoute: effRoute || undefined,
         caseType: effProduct || undefined,
         submissionHold: current.onHold ? 'any' : undefined,
+        reviewStatus: current.toCheck ? 'open' : undefined,
         search: search || undefined,
         sort,
         dir,
@@ -249,6 +254,11 @@ export default function ClaimsPage() {
                   </Td>
                   <Td>
                     <StatusDot tone={CLAIM_STATUS_TONE[claim.status] ?? 'neutral'}>{CLAIM_STATUS_LABEL[claim.status] ?? claim.status}</StatusDot>
+                    {claim.reviewStatus && claim.reviewStatus !== 'approved' && (
+                      <div className="mt-1">
+                        <Pill tone={claim.reviewStatus === 'pending' ? 'info' : 'wait'}>{REVIEW_STATUS_LABELS[claim.reviewStatus]}</Pill>
+                      </div>
+                    )}
                     {claim.submissionHold && (
                       <div className="mt-1" title={claim.submissionHoldReason ?? undefined}>
                         <Pill tone="wait">{SUBMISSION_HOLD_LABELS[claim.submissionHold]}</Pill>
