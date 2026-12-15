@@ -120,6 +120,7 @@ beforeAll(async () => {
     passport: pdf,
     payslip: null,
     abmeldung: null,
+    certifiedA1002: null,
   });
   vi.spyOn(LawFirmService, 'loadProviderAttachments').mockImplementation(
     async (id: string) => ({

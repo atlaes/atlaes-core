@@ -508,6 +508,7 @@ export class DirectSubmissionService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
+        certifiedA1002Pdf: docs.certifiedA1002,
       });
     } catch (error) {
       if (error instanceof DirectPackIncompleteError)

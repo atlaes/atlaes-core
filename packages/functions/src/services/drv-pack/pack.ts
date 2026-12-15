@@ -42,6 +42,9 @@ import { fillV0901, type Sex, type V0901Defaults } from './v0901-form';
 
 export type ReplyType = 'rueckantwort' | 'willenserklaerung' | 'none';
 
+export const CERTIFIED_A1002_MISSING_WARNING =
+  'No certified A1002 uploaded by the client: the unsigned pre-filled form was enclosed instead. Do not submit before the certified copy is on file.';
+
 export function replyTypeFor(
   citizenshipIso: string,
   germanContributionMonths: number
@@ -129,6 +132,13 @@ export interface PackInput {
   resolution: CarrierResolution;
   /** Lebensbescheinigung enclosed (default true; ops can drop per case). */
   includeLebensbescheinigung?: boolean;
+  /**
+   * The A1002 the client signed in front of the official and uploaded
+   * (claim document role 'certified_id_form'). It is what the DRV needs;
+   * the pre-filled form is only the client's download before
+   * certification and is enclosed only when no certified copy is on file.
+   */
+  certifiedA1002Pdf?: Uint8Array | null;
   /** Deregistration certificate when on file. */
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
@@ -310,8 +320,16 @@ export async function buildSubmissionPack(
   });
   await add('poa', 'Vollmacht', out.getPageCount() - before);
 
-  // 5 A1002
-  if (includeLeben) {
+  // 5 A1002: the certified copy the client uploaded; the pre-filled
+  // download only as a fallback, flagged, when none is on file.
+  if (includeLeben && input.certifiedA1002Pdf) {
+    await add(
+      'a1002',
+      'A1002 Lebensbescheinigung (beglaubigt)',
+      await appendBytes(out, input.certifiedA1002Pdf)
+    );
+  } else if (includeLeben) {
+    warnings.push(CERTIFIED_A1002_MISSING_WARNING);
     const a1002 = await buildA1002({
       vsnr: c.vsnr,
       lastName: c.lastName,

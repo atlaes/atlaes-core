@@ -3,6 +3,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { sampleClient } from './fixtures';
 import {
   buildSubmissionPack,
+  CERTIFIED_A1002_MISSING_WARNING,
   recipientFromResolution,
   replyTypeFor,
 } from './pack';
@@ -67,6 +68,7 @@ describe('buildSubmissionPack', () => {
       resolution,
       payslipPdf: await onePagePdf('payslip'),
       idCopyPdf: await onePagePdf('passport'),
+      certifiedA1002Pdf: await onePagePdf('certified A1002'),
     });
     const keys = pack.manifest.documents.map((d) => d.key);
     expect(keys).toEqual([
@@ -87,6 +89,9 @@ describe('buildSubmissionPack', () => {
       'eine auf uns lautende Vollmacht',
     ]);
     expect(pack.manifest.a1002Language).toBe('en');
+    expect(pack.manifest.documents.find((d) => d.key === 'a1002')?.label).toBe(
+      'A1002 Lebensbescheinigung (beglaubigt)'
+    );
     expect(pack.manifest.replyType).toBe('rueckantwort');
     const doc = await PDFDocument.load(pack.pdf);
     expect(doc.getPageCount()).toBe(pack.manifest.totalPages);
@@ -152,7 +157,46 @@ describe('buildSubmissionPack', () => {
     });
     expect(pack.manifest.a1002Language).toBe('pg');
     expect(pack.manifest.documents.map((d) => d.key)).toContain('a1002');
-    expect(pack.manifest.warnings.some((w) => w.includes('A1002'))).toBe(false);
+    expect(
+      pack.manifest.warnings.some((w) => w.includes('enclosed blank'))
+    ).toBe(false);
+  });
+
+  it('encloses the certified A1002 upload, not the pre-filled download', async () => {
+    const resolution = resolveCarrier({
+      lastOffice: 'UNKNOWN',
+      vsnr: sampleClient.vsnr,
+      citizenship: 'IN',
+      residence: 'IN',
+    });
+    const base = {
+      aktenzeichen: '06156-26',
+      date: new Date(),
+      client: sampleClient,
+      resolution,
+      idCopyPdf: await onePagePdf('passport'),
+    };
+    const certified = await onePagePdf('certified A1002');
+    const withUpload = await buildSubmissionPack({
+      ...base,
+      certifiedA1002Pdf: certified,
+    });
+    const without = await buildSubmissionPack(base);
+
+    const a1002 = (p: typeof without) =>
+      p.manifest.documents.find((d) => d.key === 'a1002');
+    // The upload is enclosed as is: one page, A4-normalised.
+    expect(a1002(withUpload)?.pages).toBe(1);
+    expect(withUpload.manifest.warnings).not.toContain(
+      CERTIFIED_A1002_MISSING_WARNING
+    );
+    // Without it the pre-filled form is the fallback, and it is flagged.
+    expect(a1002(without)?.label).toBe('A1002 Lebensbescheinigung (EN)');
+    expect(without.manifest.warnings).toContain(
+      CERTIFIED_A1002_MISSING_WARNING
+    );
+    // Both still list it on the cover letter.
+    expect(withUpload.manifest.anlagen).toContain('Lebensbescheinigung');
   });
 
   it('uses the Willenserklärung and Spanish A1002 when the rules say so', async () => {
