@@ -26,6 +26,7 @@ import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
+import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import {
   Button,
@@ -192,6 +193,7 @@ export default function ClaimDetailPage() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin-claim', id] });
     queryClient.invalidateQueries({ queryKey: ['admin-claim-correspondence', id] });
+    queryClient.invalidateQueries({ queryKey: ['admin-claim-review', id] });
     queryClient.invalidateQueries({ queryKey: ['admin-claims'] });
     queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
@@ -248,6 +250,23 @@ export default function ClaimDetailPage() {
         const title = ({ direct_pack_generated: 'Direct pack generated', direct_pack_released: 'Direct pack released for dispatch', direct_pack_release_withdrawn: 'Direct pack release withdrawn', direct_submission_dispatched: `Submitted to the DRV${meta.date ? ` on ${formatDate(meta.date)}` : ''}${meta.sender ? ` by ${meta.sender}` : ''}`, direct_refund_payment_confirmed: `Client confirmed payment${meta.date ? ` (${formatDate(meta.date)})` : ''}` } as Record<string, string>)[String(meta.action)] ?? String(meta.action);
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: 'ops' };
       }
+      if (typeof meta.action === 'string' && (meta.action.startsWith('review_') || meta.action === 'firm_pack_reset')) {
+        const title = ({
+          review_pending: 'Waiting for the ATLAES check',
+          review_approved: 'Checked and approved by ATLAES',
+          review_changes_requested: 'Correction requested from the client',
+          review_correction_received: `Client uploaded the correction${meta.fileName ? `: ${meta.fileName}` : ''}`,
+          review_correction_closed: 'Correction request closed',
+          review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
+          review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
+          review_file_from_confirm_sent: '“Anything changed?” e-mail sent before the filing date',
+          firm_pack_reset: 'Firm pack discarded (rebuilt on the next download)',
+        } as Record<string, string>)[meta.action] ?? meta.action.replace(/_/g, ' ');
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title, body: meta.note ?? null, actor: entry.triggeredBy };
+      }
+      if (meta.type === 'review_pullback') {
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Taken back for the ATLAES check${meta.wasReleased ? ' (was visible to the firm)' : ''}`, body: null, actor: 'system' };
+      }
       if (meta.action === 'handling_route_update') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Handling changed to ${meta.handlingRoute === 'law_firm' ? 'law firm' : 'direct'}${meta.payoutTarget === 'law_firm' ? ', payout to Anderkonto' : ''}`, body: meta.note ?? null, actor: 'ops' };
       }
@@ -293,7 +312,8 @@ export default function ClaimDetailPage() {
           ? `re-released until ${formatDate(claim.lawFirmRereleasedUntil, true)}`
           : 'hidden (submitted by the firm)'
         : 'visible to the firm';
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !claim.submissionHold && !claim.lawFirmSubmittedAt;
+  // The firm sees a case only after the ATLAES check (ClaimReviewCard).
+  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {
@@ -404,6 +424,14 @@ export default function ClaimDetailPage() {
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Main */}
         <div className="min-w-0 space-y-8">
+          <ClaimReviewCard
+            claimId={claim.id}
+            claimName={name}
+            wrap={(body) => <Section title="ATLAES check before the law firm">{body}</Section>}
+            onPreview={setViewer}
+            onChanged={invalidate}
+          />
+
           <ClientEmailsCard
             claimId={claim.id}
             firstName={claim.firstName ?? userInfo?.firstName ?? null}

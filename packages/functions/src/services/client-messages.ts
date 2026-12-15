@@ -11,6 +11,7 @@
  */
 
 import { eq } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { env } from '../utils/env';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
@@ -39,6 +40,11 @@ export type SendClientMessageResult =
   | { sent: true; to: string; replyTo: string; recordedAt: string }
   | { sent: false; problems: string[] };
 
+// claimCase is the same physical table as claimsTable: the self-join
+// needs an alias, or Postgres refuses it ("table name "claims" specified
+// more than once").
+const caseView = alias(claimCase, 'claim_case');
+
 async function loadClaim(claimId: string) {
   const [row] = await db
     .select({
@@ -49,11 +55,11 @@ async function loadClaim(claimId: string) {
       pensionType: claimsTable.pensionType,
       applicationId: claimsTable.applicationId,
       // Migration 0017 column, only on the client-update view of the table.
-      communicationOwnerEmail: claimCase.communicationOwnerEmail,
+      communicationOwnerEmail: caseView.communicationOwnerEmail,
       email: users.email,
     })
     .from(claimsTable)
-    .innerJoin(claimCase, eq(claimCase.id, claimsTable.id))
+    .innerJoin(caseView, eq(caseView.id, claimsTable.id))
     .leftJoin(users, eq(users.id, claimsTable.userId))
     .where(eq(claimsTable.id, claimId))
     .limit(1);

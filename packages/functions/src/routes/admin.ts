@@ -91,6 +91,15 @@ admin.get('/claims', async (c) => {
       (CLAIM_SUBMISSION_HOLDS as readonly string[]).includes(holdRaw)
         ? holdRaw
         : undefined;
+    const reviewRaw = c.req.query('reviewStatus') ?? '';
+    const reviewStatus = [
+      'open',
+      'pending',
+      'changes_requested',
+      'approved',
+    ].includes(reviewRaw)
+      ? reviewRaw
+      : undefined;
     const search = (c.req.query('search') || '').slice(0, 100) || undefined;
     const sortRaw = c.req.query('sort');
     const sort =
@@ -113,6 +122,7 @@ admin.get('/claims', async (c) => {
       pensionType,
       caseType,
       submissionHold,
+      reviewStatus,
       search,
       sort,
       dir,

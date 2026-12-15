@@ -111,6 +111,11 @@ export interface OpenCustomerTask {
   contactLogId: string | null;
   createdAt: string;
   documentsReceivedAt?: string | null;
+  // A correction asked in the ATLAES check (services/claim-review.ts):
+  // the upload goes back to review and, with a role, replaces that claim
+  // document (e.g. 'certified_id_form' for a new A1002).
+  source?: 'review';
+  documentRole?: string | null;
 }
 
 // Shape of claims.claims.next_office_action (jsonb).

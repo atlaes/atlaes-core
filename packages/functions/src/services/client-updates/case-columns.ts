@@ -40,6 +40,10 @@ export const claimCase = claimsSchema.table('claims', {
   }),
   drvOffice: varchar('drv_office', { length: 255 }),
   updatedAt: timestamp('updated_at', { withTimezone: true }),
+  // Migration 0041 (claim-review.ts): shown on the client's account while
+  // the application is being prepared.
+  reviewStatus: varchar('review_status', { length: 20 }),
+  fileFrom: date('file_from'),
 
   // Migration 0017
   pensionOffice: varchar('pension_office', { length: 255 }),

@@ -9,6 +9,7 @@ export default defineConfig({
     include: [
       'src/services/drv-pack/**/*.test.ts',
       'src/services/law-firm-rules.test.ts',
+      'src/services/claim-review-rules.test.ts',
       'src/services/law-firm-pack.test.ts',
       'src/services/gpr-payout/**/*.test.ts',
       'src/services/provider-refund/**/*.test.ts',
