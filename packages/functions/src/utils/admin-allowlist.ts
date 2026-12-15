@@ -18,6 +18,7 @@ export const PRODUCTION_ADMIN_EMAILS: readonly string[] = [
   'mikyung@germanypensionrefund.com',
   'kalib@alibuas.com',
   'masm.0817@gmail.com',
+  'mikaela@germanypensionrefund.com',
 ];
 
 /** Non-production only: every address on these domains may be admin. */

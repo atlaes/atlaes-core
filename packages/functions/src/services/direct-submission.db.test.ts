@@ -146,6 +146,7 @@ beforeAll(async () => {
     passport: pdf,
     payslip: pdf,
     abmeldung: null,
+    certifiedA1002: null,
   });
 
   const [c2] = await db

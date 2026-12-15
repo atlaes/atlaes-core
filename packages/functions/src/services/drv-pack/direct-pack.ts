@@ -29,6 +29,7 @@ import {
 } from './direct-cover-letter';
 import {
   a1002Passport,
+  CERTIFIED_A1002_MISSING_WARNING,
   recipientFromResolution,
   replyTypeFor,
   type PackAttachment,
@@ -66,6 +67,8 @@ export interface DirectPackInput {
   resolution: CarrierResolution;
   postalAgent: DirectPostalAgent;
   includeLebensbescheinigung?: boolean;
+  /** Client's certified A1002 upload; see PackInput.certifiedA1002Pdf. */
+  certifiedA1002Pdf?: Uint8Array | null;
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
   idCopyPdf?: Uint8Array | null;
@@ -254,8 +257,16 @@ export async function buildDirectSubmissionPack(
     doc: pev,
   });
 
-  // 4 A1002 (existing rules, language by residence)
-  if (includeLeben) {
+  // 4 A1002: the certified copy the client uploaded; the pre-filled
+  // download (language by residence) only as a flagged fallback.
+  if (includeLeben && input.certifiedA1002Pdf) {
+    parts.push({
+      key: 'a1002',
+      label: DIRECT_DOC_LABELS.a1002,
+      doc: await asDoc(input.certifiedA1002Pdf),
+    });
+  } else if (includeLeben) {
+    warnings.push(CERTIFIED_A1002_MISSING_WARNING);
     const a1002 = await buildA1002({
       vsnr: c.vsnr,
       lastName: c.lastName,

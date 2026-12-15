@@ -4,7 +4,10 @@ import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 import { loadGprAsset } from './assets';
 import { sampleClient } from './fixtures';
 import { resolveCarrier } from './resolve-carrier';
-import { recipientFromResolution } from './pack';
+import {
+  CERTIFIED_A1002_MISSING_WARNING,
+  recipientFromResolution,
+} from './pack';
 import {
   buildDirectCoverLetterPlan,
   type DirectCoverLetterInput,
@@ -409,6 +412,7 @@ describe('buildDirectSubmissionPack', () => {
       postalAgent: agent,
       payslipPdf: await onePagePdf('payslip'),
       idCopyPdf: await onePagePdf('passport'),
+      certifiedA1002Pdf: await onePagePdf('certified A1002'),
     });
     const keys = pack.manifest.documents.map((d) => d.key);
     expect(keys).toEqual([
@@ -437,6 +441,13 @@ describe('buildDirectSubmissionPack', () => {
     expect(pack.manifest.documents.reduce((s, d) => s + d.pages, 0)).toBe(
       pack.manifest.totalPages
     );
+    // The client's certified upload is the A1002 (one page here).
+    expect(pack.manifest.documents.find((d) => d.key === 'a1002')?.pages).toBe(
+      1
+    );
+    expect(pack.manifest.warnings).not.toContain(
+      CERTIFIED_A1002_MISSING_WARNING
+    );
   });
 
   it('cannot be built without the client bank account', async () => {
@@ -461,5 +472,7 @@ describe('buildDirectSubmissionPack', () => {
     });
     expect(pack.manifest.signed).toBe(false);
     expect(pack.manifest.warnings.join(' ')).toMatch(/signature/);
+    // No certified A1002 on file: the pre-filled form is flagged.
+    expect(pack.manifest.warnings).toContain(CERTIFIED_A1002_MISSING_WARNING);
   });
 });
