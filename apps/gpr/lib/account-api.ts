@@ -100,6 +100,11 @@ export interface AccountStep {
 export interface AccountCase {
   caseId: string;
   stage: AccountStage;
+  /**
+   * While preparing: where the ATLAES check stands (checking, waiting for
+   * a correction, waiting for the filing date, with the law firm).
+   */
+  preparingNote: string | null;
   pensionOffice: string | null;
   /** YYYY-MM-DD */
   submissionDate: string | null;
@@ -365,6 +370,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
   return {
     caseId: str(r.caseId) || str(r.claimId) || '',
     stage,
+    preparingNote: str(r.preparingNote),
     pensionOffice: str(r.pensionOffice),
     submissionDate: isoDate(r.submissionDate),
     nextClientUpdateDue:

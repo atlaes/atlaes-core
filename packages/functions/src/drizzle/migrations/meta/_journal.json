@@ -267,6 +267,13 @@
       "when": 1791793054025,
       "tag": "0040_partner_tag",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1791879454025,
+      "tag": "0041_claim_review",
+      "breakpoints": true
     }
   ]
 }

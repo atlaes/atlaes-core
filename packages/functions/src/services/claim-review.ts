@@ -1,0 +1,859 @@
+/**
+ * ATLAES check before the law firm (owner, 15 Dec 2026): a claim on the
+ * law-firm route (DRV refund, bAV cash-out, VBL via the firm) is not
+ * handed to the firm at submission any more. Ops compare the passport,
+ * signatures, the certified A1002 and the other uploads with the data the
+ * client entered, then either
+ *   - approve it: released to the firm now, or on the earliest filing date
+ *     (file_from) when that is later, or
+ *   - request a correction: the client gets an e-mail and a task in their
+ *     account; their upload (optionally replacing one claim document, e.g.
+ *     the A1002) puts the claim back up for the check.
+ * Ops can also replace a document themselves; a pack the firm already
+ * built is then discarded and rebuilt on its next download.
+ *
+ * The rules live in claim-review-rules.ts; the release itself in
+ * LawFirmService (releaseIfReady / withdrawRelease / resetSubmissionPack).
+ */
+
+import { randomUUID } from 'crypto';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import { db } from '../utils/db';
+import { logger } from '../utils/logger';
+import { uploadFile } from '../utils/s3';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+  REVIEW_STATUS_LABELS,
+  resolveCaseType,
+  type ClaimReviewStatus,
+} from '../drizzle/schema/claims';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
+import { leads } from '../drizzle/schema/leads';
+import type { OpenCustomerTask } from '../drizzle/schema/client-updates';
+import { claimCase } from './client-updates/case-columns';
+import { accountUrl } from './client-updates';
+import {
+  sendClaimCorrectionRequestEmail,
+  sendFileFromConfirmEmail,
+  sendOpsClaimAttentionEmail,
+} from './email';
+import { mailBrandForClaim } from './mail-brand';
+import { adminClaimUrl } from './claim-holds';
+import {
+  cleanChecklist,
+  DOCUMENT_ROLE_LABELS,
+  fileFromConfirmDue,
+  futureFileFrom,
+  isoToday,
+  isReplaceableRole,
+  releaseBlock,
+  releaseBlockMessage,
+  REPLACEABLE_DOCUMENT_ROLES,
+  reviewChecklistFor,
+  type ReleaseBlock,
+  type ReplaceableDocumentRole,
+  type ReviewChecklistItem,
+} from './claim-review-rules';
+import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
+
+type ClaimRow = typeof claimsTable.$inferSelect;
+type Actor = {
+  triggeredBy: 'user' | 'system' | 'admin';
+  userId: string | null;
+};
+
+const BUTTON_UPLOAD = 'Upload requested documents';
+const UPLOAD_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png']);
+const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+const OPEN_STATUSES = ['submitted', 'processing'];
+
+export interface ReviewState {
+  claimId: string;
+  applicable: boolean;
+  status: ClaimReviewStatus | null;
+  statusLabel: string | null;
+  statusAt: Date | null;
+  approvedBy: string | null;
+  checklist: ReviewChecklistItem[];
+  checked: Record<string, true>;
+  note: string | null;
+  fileFrom: string | null;
+  fileFromConfirmSentAt: Date | null;
+  /** The correction asked of the client, while open. */
+  correction: {
+    taskId: string;
+    text: string;
+    dueDate: string | null;
+    documentRole: string | null;
+    documentLabel: string | null;
+    receivedAt: string | null;
+  } | null;
+  release: {
+    released: boolean;
+    releasedAt: Date | null;
+    downloadedAt: Date | null;
+    firmSubmittedAt: Date | null;
+    block: ReleaseBlock | null;
+    blockMessage: string | null;
+  };
+  /** A firm pack exists and the firm has not sent it: ops may reset it. */
+  canResetPack: boolean;
+  replaceableRoles: { role: ReplaceableDocumentRole; label: string }[];
+}
+
+function claimantName(row: Pick<ClaimRow, 'firstName' | 'lastName'>): string {
+  return (
+    [row.firstName, row.lastName].filter(Boolean).join(' ').trim() ||
+    'a claimant'
+  );
+}
+
+function routeOf(row: ClaimRow): 'law_firm' | 'direct' {
+  // Same rule as defaultHandlingRoute: bAV and DRV default to the firm.
+  if (row.handlingRoute === 'law_firm' || row.handlingRoute === 'direct')
+    return row.handlingRoute;
+  const caseType = resolveCaseType(row);
+  return caseType === 'bav_cashout' || caseType === 'drv_refund'
+    ? 'law_firm'
+    : 'direct';
+}
+
+/** The claim's open customer task (claims.open_customer_task). */
+async function openTaskOf(claimId: string): Promise<OpenCustomerTask | null> {
+  const [r] = await db
+    .select({ task: claimCase.openCustomerTask })
+    .from(claimCase)
+    .where(eq(claimCase.id, claimId))
+    .limit(1);
+  return (r?.task as OpenCustomerTask | null | undefined) ?? null;
+}
+
+function reviewTask(task: OpenCustomerTask | null): OpenCustomerTask | null {
+  return task && task.source === 'review' ? task : null;
+}
+
+/** Sets or clears the open customer task inside a transaction. */
+async function setOpenTask(
+  tx: any,
+  claimId: string,
+  task: OpenCustomerTask | null
+): Promise<void> {
+  await tx
+    .update(claimCase)
+    .set({ openCustomerTask: task })
+    .where(eq(claimCase.id, claimId));
+}
+
+/** The account task page of a customer task. */
+function taskUrl(taskId: string): string {
+  return `${accountUrl()}/tasks/${encodeURIComponent(taskId)}`;
+}
+
+export class ClaimReviewService {
+  // ------------------------------------------------------------------ reads
+
+  private static async row(claimId: string): Promise<ClaimRow> {
+    const [row] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!row) throw new Error('Claim not found');
+    return row;
+  }
+
+  private static async record(
+    tx: any,
+    row: ClaimRow,
+    actor: Actor,
+    action: string,
+    details: Record<string, unknown> = {}
+  ): Promise<void> {
+    await tx.insert(claimWorkflowStates).values({
+      claimId: row.id,
+      state: row.workflowState ?? row.status ?? 'submitted',
+      previousState: row.workflowState ?? row.status ?? 'submitted',
+      triggeredBy: actor.triggeredBy,
+      metadata: { action, ...details },
+    });
+    await tx.insert(auditLogs).values({
+      userId: actor.userId,
+      action: `claim_${action}`,
+      resource: 'claim',
+      resourceId: row.id,
+      details,
+    });
+  }
+
+  static async getState(claimId: string): Promise<ReviewState> {
+    const row = await this.row(claimId);
+    const caseType = resolveCaseType(row);
+    const gate = (await import('./law-firm')).gateInputOf(row);
+    const block = releaseBlock(gate);
+    const task = reviewTask(await openTaskOf(claimId));
+    let approvedBy: string | null = null;
+    if (row.reviewApprovedBy) {
+      const [u] = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, row.reviewApprovedBy))
+        .limit(1);
+      approvedBy = u?.email ?? null;
+    }
+    const status = (row.reviewStatus ?? null) as ClaimReviewStatus | null;
+    return {
+      claimId: row.id,
+      applicable: routeOf(row) === 'law_firm' && row.status !== 'draft',
+      status,
+      statusLabel: status ? REVIEW_STATUS_LABELS[status] : null,
+      statusAt: row.reviewStatusAt ?? null,
+      approvedBy,
+      checklist: reviewChecklistFor(caseType),
+      checked: cleanChecklist(caseType, row.reviewChecklist),
+      note: row.reviewNote ?? null,
+      fileFrom: row.fileFrom ?? null,
+      fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
+      correction: task
+        ? {
+            taskId: task.id,
+            text: task.text,
+            dueDate: task.dueDate,
+            documentRole: task.documentRole ?? null,
+            documentLabel: isReplaceableRole(task.documentRole)
+              ? DOCUMENT_ROLE_LABELS[task.documentRole]
+              : null,
+            receivedAt: task.documentsReceivedAt ?? null,
+          }
+        : null,
+      release: {
+        released: !!row.lawFirmReleasedAt,
+        releasedAt: row.lawFirmReleasedAt ?? null,
+        downloadedAt: row.lawFirmDownloadedAt ?? null,
+        firmSubmittedAt: row.lawFirmSubmittedAt ?? null,
+        block,
+        blockMessage: block ? releaseBlockMessage(block, gate) : null,
+      },
+      canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
+      replaceableRoles: REPLACEABLE_DOCUMENT_ROLES.map((role) => ({
+        role,
+        label: DOCUMENT_ROLE_LABELS[role],
+      })),
+    };
+  }
+
+  // ------------------------------------------------------------ the check
+
+  /**
+   * Puts a submitted law-firm claim up for the check (status 'pending')
+   * when it has none yet, and tells ops. For a DRV refund the earliest
+   * filing date is taken from the eligibility check the client attested
+   * to (gpr-elig-signup lead, PROCEED_FROM_DATE) unless one is set.
+   */
+  static async startReview(claimId: string, actor: Actor): Promise<void> {
+    const row = await this.row(claimId);
+    if (row.reviewStatus) return;
+    const fileFrom =
+      row.fileFrom ??
+      (resolveCaseType(row) === 'drv_refund'
+        ? await this.fileFromLead(row.userId)
+        : null);
+    const now = new Date();
+    const updated = await db.transaction(async (tx: any) => {
+      const [u] = await tx
+        .update(claimsTable)
+        .set({
+          reviewStatus: 'pending',
+          reviewStatusAt: now,
+          ...(fileFrom && !row.fileFrom ? { fileFrom } : {}),
+          updatedAt: now,
+        })
+        .where(
+          and(eq(claimsTable.id, claimId), isNull(claimsTable.reviewStatus))
+        )
+        .returning({ id: claimsTable.id });
+      if (!u) return false;
+      await this.record(tx, row, actor, 'review_pending', {
+        fileFrom: fileFrom ?? null,
+      });
+      return true;
+    });
+    if (!updated) return;
+    await sendOpsClaimAttentionEmail({
+      subject: `Check before the law firm: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
+      summary: 'A submitted claim is waiting for the ATLAES check',
+      detailLines: [
+        'Compare the passport, signatures and uploads with the data the client entered, then approve the claim or ask the client for a correction. The law firm only sees it after approval.',
+        ...(fileFrom
+          ? [
+              `Earliest filing date: ${fileFrom}. An approved claim goes to the firm on that day.`,
+            ]
+          : []),
+      ],
+      claimUrl: adminClaimUrl(claimId),
+      brand: mailBrandForClaim(row),
+    }).catch(() => false);
+  }
+
+  /** Filing date from the client's latest eligibility sign-up, if later. */
+  private static async fileFromLead(userId: string): Promise<string | null> {
+    const [u] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!u?.email) return null;
+    const [lead] = await db
+      .select({ fileFrom: leads.fileFrom, result: leads.result })
+      .from(leads)
+      .where(
+        and(
+          eq(leads.type, GPR_ELIG_SIGNUP_TYPE),
+          eq(leads.email, u.email.trim().toLowerCase())
+        )
+      )
+      .orderBy(desc(leads.createdAt))
+      .limit(1);
+    if (!lead || lead.result !== 'PROCEED_FROM_DATE') return null;
+    return futureFileFrom(lead.fileFrom, isoToday());
+  }
+
+  /**
+   * Ops approve the claim. A correction task still open is closed. The
+   * claim goes to the firm now, or on its filing date (daily cron).
+   */
+  static async approve(
+    claimId: string,
+    adminUserId: string,
+    input: { checklist?: unknown } = {}
+  ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
+    const row = await this.row(claimId);
+    if (!OPEN_STATUSES.includes(row.status ?? '')) {
+      throw new Error('Invalid review: only a submitted claim can be approved');
+    }
+    if (routeOf(row) !== 'law_firm') {
+      throw new Error(
+        'Invalid review: the claim is not routed via the law firm'
+      );
+    }
+    if (row.reviewStatus === 'approved') {
+      throw new Error('Invalid review: the claim is already approved');
+    }
+    const checked = cleanChecklist(resolveCaseType(row), input.checklist);
+    const task = reviewTask(await openTaskOf(claimId));
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(claimsTable)
+        .set({
+          reviewStatus: 'approved',
+          reviewStatusAt: now,
+          reviewApprovedBy: adminUserId,
+          reviewChecklist: checked,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      if (task) await setOpenTask(tx, claimId, null);
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'admin', userId: adminUserId },
+        'review_approved',
+        { checked: Object.keys(checked), closedTask: task?.id ?? null }
+      );
+    });
+    const { LawFirmService } = await import('./law-firm');
+    return LawFirmService.releaseIfReady(claimId, adminUserId);
+  }
+
+  /**
+   * Ops ask the client for a correction. The client gets an e-mail and a
+   * task in their account; with `documentRole` their upload replaces that
+   * claim document. A case already with the firm (not yet sent by it) is
+   * taken back and its pack discarded.
+   */
+  static async requestCorrection(
+    claimId: string,
+    adminUserId: string,
+    input: {
+      message: string;
+      documentRole?: string | null;
+      dueDate?: string | null;
+    }
+  ): Promise<{ taskId: string; emailed: boolean; withdrawn: boolean }> {
+    const row = await this.row(claimId);
+    if (!OPEN_STATUSES.includes(row.status ?? '')) {
+      throw new Error('Invalid review: the claim is not open');
+    }
+    if (routeOf(row) !== 'law_firm') {
+      throw new Error(
+        'Invalid review: the claim is not routed via the law firm'
+      );
+    }
+    if (row.lawFirmSubmittedAt) {
+      throw new Error(
+        'Invalid review: the firm already sent this case to the provider'
+      );
+    }
+    const message = input.message.trim();
+    if (!message) throw new Error('Invalid review: say what needs correcting');
+    const role = input.documentRole ? input.documentRole : null;
+    if (role && !isReplaceableRole(role)) {
+      throw new Error('Invalid review: unknown document type');
+    }
+    const due = input.dueDate?.trim() || null;
+    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+      throw new Error('Invalid review: due date must be YYYY-MM-DD');
+    }
+    const existing = await openTaskOf(claimId);
+    if (existing && existing.source !== 'review') {
+      throw new Error(
+        'Invalid review: another client task is open; close it first'
+      );
+    }
+
+    // Out of the firm's portal first: nothing wrong may be sent meanwhile.
+    const { LawFirmService } = await import('./law-firm');
+    const { withdrawn } = await LawFirmService.withdrawRelease(
+      claimId,
+      adminUserId,
+      'correction requested in the ATLAES check'
+    );
+
+    const task: OpenCustomerTask = {
+      id: randomUUID(),
+      text: message,
+      dueDate: due,
+      button: BUTTON_UPLOAD,
+      contactLogId: null,
+      createdAt: new Date().toISOString(),
+      source: 'review',
+      documentRole: role,
+    };
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(claimsTable)
+        .set({
+          reviewStatus: 'changes_requested',
+          reviewStatusAt: now,
+          reviewApprovedBy: null,
+          reviewNote: message,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      await setOpenTask(tx, claimId, task);
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'admin', userId: adminUserId },
+        'review_changes_requested',
+        {
+          note: message,
+          documentRole: role,
+          dueDate: due,
+          taskId: task.id,
+          withdrawn,
+        }
+      );
+    });
+
+    const { ClientMessagesService } = await import('./client-messages');
+    const ctx = await ClientMessagesService.getContext(claimId);
+    let emailed = false;
+    if (ctx?.to) {
+      emailed = await sendClaimCorrectionRequestEmail(ctx.to, {
+        firstName: row.firstName,
+        message,
+        documentLabel:
+          role && isReplaceableRole(role) ? DOCUMENT_ROLE_LABELS[role] : null,
+        dueDate: due,
+        taskUrl: taskUrl(task.id),
+        replyTo: ctx.replyTo,
+        brand: ctx.brand,
+      }).catch(() => false);
+    }
+    return { taskId: task.id, emailed, withdrawn };
+  }
+
+  /**
+   * The client uploaded a file against a correction task (called from
+   * ClientUpdatesService.uploadTaskDocument). With a document role the
+   * upload replaces that claim document; the claim is up for the check
+   * again and ops are told.
+   */
+  static async onCorrectionUploaded(
+    claimId: string,
+    task: OpenCustomerTask,
+    documentId: string,
+    userId: string,
+    fileName: string
+  ): Promise<void> {
+    const row = await this.row(claimId);
+    const role = isReplaceableRole(task.documentRole)
+      ? task.documentRole
+      : null;
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      if (role) {
+        await tx
+          .delete(claimDocuments)
+          .where(
+            and(
+              eq(claimDocuments.claimId, claimId),
+              eq(claimDocuments.documentRole, role)
+            )
+          );
+        await tx
+          .insert(claimDocuments)
+          .values({ claimId, documentId, documentRole: role });
+      }
+      if (row.reviewStatus === 'changes_requested') {
+        await tx
+          .update(claimsTable)
+          .set({ reviewStatus: 'pending', reviewStatusAt: now, updatedAt: now })
+          .where(eq(claimsTable.id, claimId));
+      }
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'user', userId },
+        'review_correction_received',
+        { taskId: task.id, documentId, documentRole: role, fileName }
+      );
+    });
+    await sendOpsClaimAttentionEmail({
+      subject: `Correction received: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
+      summary: 'The client uploaded the requested correction',
+      detailLines: [
+        `${claimantName(row)} uploaded ${fileName} for: "${task.text}".`,
+        role
+          ? `It replaces the claim's ${DOCUMENT_ROLE_LABELS[role]}.`
+          : 'It is on the claim page under the client task documents.',
+        'Check it, then approve the claim or ask again.',
+      ],
+      claimUrl: adminClaimUrl(claimId),
+      brand: mailBrandForClaim(row),
+    }).catch(() => false);
+  }
+
+  /** Ops close a correction task without an upload (e.g. sorted by phone). */
+  static async closeCorrection(
+    claimId: string,
+    adminUserId: string
+  ): Promise<void> {
+    const row = await this.row(claimId);
+    const task = reviewTask(await openTaskOf(claimId));
+    if (!task) return;
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await setOpenTask(tx, claimId, null);
+      await tx
+        .update(claimsTable)
+        .set({
+          ...(row.reviewStatus === 'changes_requested'
+            ? { reviewStatus: 'pending', reviewStatusAt: now }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'admin', userId: adminUserId },
+        'review_correction_closed',
+        { taskId: task.id }
+      );
+    });
+  }
+
+  // ------------------------------------------------------ filing date
+
+  /** Ops set or clear the earliest filing date. */
+  static async setFileFrom(
+    claimId: string,
+    adminUserId: string,
+    fileFrom: string | null
+  ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
+    const row = await this.row(claimId);
+    if (fileFrom !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fileFrom)) {
+      throw new Error('Invalid date: use YYYY-MM-DD');
+    }
+    if (row.lawFirmReleasedAt && fileFrom && fileFrom > isoToday()) {
+      throw new Error(
+        'Invalid date: the case is already with the firm; ask the client for a correction first if it must wait'
+      );
+    }
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(claimsTable)
+        .set({
+          fileFrom,
+          ...(fileFrom !== row.fileFrom ? { fileFromConfirmSentAt: null } : {}),
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'admin', userId: adminUserId },
+        'review_file_from_set',
+        { fileFrom, previous: row.fileFrom ?? null }
+      );
+    });
+    const { LawFirmService } = await import('./law-firm');
+    return LawFirmService.releaseIfReady(claimId, adminUserId);
+  }
+
+  // ------------------------------------------------------ documents
+
+  /**
+   * Ops replace one of the claim's documents (e.g. a better passport scan
+   * the client e-mailed). A firm pack not yet sent is discarded.
+   */
+  static async replaceDocument(
+    claimId: string,
+    adminUserId: string,
+    file: File,
+    role: string
+  ): Promise<{ documentId: string; packReset: boolean }> {
+    const row = await this.row(claimId);
+    if (!isReplaceableRole(role)) {
+      throw new Error('Invalid document: unknown document type');
+    }
+    if (row.lawFirmSubmittedAt) {
+      throw new Error(
+        'Invalid document: the firm already sent this case to the provider'
+      );
+    }
+    if (file.size > UPLOAD_MAX_BYTES) {
+      throw new Error('Invalid file: size exceeds 10MB limit');
+    }
+    if (!UPLOAD_TYPES.has(file.type)) {
+      throw new Error('Invalid file: allowed types are PDF, JPG, PNG');
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
+    const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
+    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const documentId = await db.transaction(async (tx: any) => {
+      const [doc] = await tx
+        .insert(documents)
+        .values({
+          userId: row.userId,
+          fileName: file.name,
+          fileType: file.type,
+          fileSize: file.size,
+          s3Key,
+          documentType: role,
+          status: 'completed',
+        })
+        .returning();
+      await tx
+        .delete(claimDocuments)
+        .where(
+          and(
+            eq(claimDocuments.claimId, claimId),
+            eq(claimDocuments.documentRole, role)
+          )
+        );
+      await tx
+        .insert(claimDocuments)
+        .values({ claimId, documentId: doc.id, documentRole: role });
+      await tx
+        .update(claimsTable)
+        .set({ updatedAt: new Date() })
+        .where(eq(claimsTable.id, claimId));
+      await this.record(
+        tx,
+        row,
+        { triggeredBy: 'admin', userId: adminUserId },
+        'review_document_replaced',
+        { documentRole: role, documentId: doc.id, fileName: file.name }
+      );
+      return doc.id as string;
+    });
+    const { LawFirmService } = await import('./law-firm');
+    const { reset } = await LawFirmService.resetSubmissionPack(
+      claimId,
+      adminUserId,
+      `${DOCUMENT_ROLE_LABELS[role]} replaced by ATLAES`
+    );
+    return { documentId, packReset: reset };
+  }
+
+  /** Ops discard the firm's pack by hand (it is rebuilt on download). */
+  static async resetPack(
+    claimId: string,
+    adminUserId: string,
+    reason: string
+  ): Promise<{ reset: boolean }> {
+    const row = await this.row(claimId);
+    const { LawFirmService } = await import('./law-firm');
+    const result = await LawFirmService.resetSubmissionPack(
+      claimId,
+      adminUserId,
+      reason.trim() || 'reset by ATLAES'
+    );
+    if (result.reset) {
+      await db.insert(claimWorkflowStates).values({
+        claimId,
+        state: row.workflowState ?? row.status ?? 'submitted',
+        previousState: row.workflowState ?? row.status ?? 'submitted',
+        triggeredBy: 'admin',
+        metadata: { action: 'firm_pack_reset', note: reason.trim() || null },
+      });
+    }
+    return result;
+  }
+
+  // ------------------------------------------------------ preview
+
+  /**
+   * The pack as the firm would get it, built on demand and stamped
+   * PREVIEW on every page. Nothing is stored.
+   */
+  static async previewPack(
+    claimId: string,
+    adminUserId: string
+  ): Promise<{ bytes: Uint8Array; fileName: string }> {
+    const row = await this.row(claimId);
+    const { LawFirmService } = await import('./law-firm');
+    const built = await LawFirmService.buildPack(row, adminUserId, {
+      aktenzeichen: row.lawFirmRef || 'VORSCHAU',
+      date: new Date(),
+      preview: true,
+    });
+    if (!built) throw new Error('Invalid preview: no package to show');
+    const bytes = await stampPreview(built.bytes);
+    const name =
+      [row.lastName, row.firstName].filter(Boolean).join('_') || 'claim';
+    return { bytes, fileName: `PREVIEW_${name}_${claimId.slice(0, 8)}.pdf` };
+  }
+
+  // ------------------------------------------------------ daily
+
+  /**
+   * Daily: approved claims whose filing date has come (or whose release
+   * failed earlier) go to the firm; clients waiting for their filing date
+   * get the "nothing changed?" mail about two months before it.
+   */
+  static async runDaily(now = new Date()): Promise<{
+    released: number;
+    confirmationsSent: number;
+  }> {
+    const today = isoToday(now);
+    const due = await db
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(
+        and(
+          eq(claimsTable.reviewStatus, 'approved'),
+          inArray(claimsTable.status, OPEN_STATUSES),
+          isNull(claimsTable.lawFirmReleasedAt),
+          isNull(claimsTable.lawFirmSubmittedAt),
+          isNull(claimsTable.submissionHold),
+          or(isNull(claimsTable.fileFrom), lte(claimsTable.fileFrom, today))
+        )
+      );
+    let released = 0;
+    const { LawFirmService } = await import('./law-firm');
+    for (const { id } of due) {
+      try {
+        const r = await LawFirmService.releaseIfReady(id, null, now);
+        if (r.released) released++;
+      } catch (error) {
+        logger.error('Scheduled release to the firm failed', {
+          claimId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    const waiting = await db
+      .select()
+      .from(claimsTable)
+      .where(
+        and(
+          inArray(claimsTable.status, OPEN_STATUSES),
+          isNotNull(claimsTable.fileFrom),
+          isNull(claimsTable.fileFromConfirmSentAt),
+          isNull(claimsTable.lawFirmReleasedAt),
+          sql`${claimsTable.fileFrom} > ${today}`
+        )
+      );
+    let confirmationsSent = 0;
+    const { ClientMessagesService } = await import('./client-messages');
+    for (const row of waiting) {
+      if (
+        !fileFromConfirmDue({
+          fileFrom: row.fileFrom,
+          sentAt: row.fileFromConfirmSentAt,
+          submittedAt: row.submittedAt,
+          today,
+        })
+      )
+        continue;
+      const ctx = await ClientMessagesService.getContext(row.id);
+      if (!ctx?.to) continue;
+      const sent = await sendFileFromConfirmEmail(ctx.to, {
+        firstName: row.firstName,
+        fileFrom: row.fileFrom!,
+        accountUrl: accountUrl(),
+        replyTo: ctx.replyTo,
+        brand: ctx.brand,
+      }).catch(() => false);
+      if (!sent) continue;
+      await db
+        .update(claimsTable)
+        .set({ fileFromConfirmSentAt: now })
+        .where(eq(claimsTable.id, row.id));
+      await db.insert(claimWorkflowStates).values({
+        claimId: row.id,
+        state: row.workflowState ?? row.status ?? 'submitted',
+        previousState: row.workflowState ?? row.status ?? 'submitted',
+        triggeredBy: 'system',
+        metadata: {
+          action: 'review_file_from_confirm_sent',
+          fileFrom: row.fileFrom,
+        },
+      });
+      confirmationsSent++;
+    }
+    return { released, confirmationsSent };
+  }
+}
+
+/** Diagonal "PREVIEW – not for submission" on every page. */
+export async function stampPreview(pdf: Uint8Array): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdf, { ignoreEncryption: true });
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const text = 'PREVIEW - NOT FOR SUBMISSION';
+  for (const page of doc.getPages()) {
+    const { width, height } = page.getSize();
+    const size = Math.min(width, height) / 14;
+    const textWidth = font.widthOfTextAtSize(text, size);
+    page.drawText(text, {
+      x: width / 2 - (textWidth / 2) * Math.cos(Math.PI / 4),
+      y: height / 2 - (textWidth / 2) * Math.sin(Math.PI / 4),
+      size,
+      font,
+      color: rgb(0.85, 0.1, 0.1),
+      opacity: 0.25,
+      rotate: degrees(45),
+    });
+  }
+  return doc.save();
+}

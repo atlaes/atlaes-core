@@ -1,0 +1,462 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Eye, RotateCcw, Upload } from 'lucide-react';
+import {
+  approveReview,
+  closeCorrection,
+  getReview,
+  previewPackUrl,
+  replaceClaimDocument,
+  requestCorrection,
+  resetFirmPack,
+  setFileFrom,
+  type ReviewState,
+} from '@/lib/review-api';
+import {
+  Button,
+  ErrorText,
+  Field,
+  StatusDot,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
+import type { ViewerDoc } from '@/components/DocumentViewer';
+
+const BLOCK_HINT: Record<string, string> = {
+  hold: 'Resolve the hold first; the case goes to the firm once it is cleared.',
+  file_from: 'Checked. It goes to the firm on its earliest filing date.',
+};
+
+/**
+ * Claim page: the ATLAES check before the law firm (15 Dec 2026). Ops
+ * compare the passport, signatures and uploads with what the client
+ * entered, preview the pack the firm will get, then approve the claim (it
+ * goes to the firm now, or on its earliest filing date) or ask the client
+ * for a correction (e-mail + a task in their account; their upload can
+ * replace one document). Ops can also replace a document themselves and
+ * discard a pack the firm has not sent yet. Renders nothing for claims
+ * that are not on the law-firm route.
+ */
+export function ClaimReviewCard({
+  claimId,
+  claimName,
+  wrap,
+  onPreview,
+  onChanged,
+}: {
+  claimId: string;
+  claimName: string;
+  wrap: (body: React.ReactNode) => React.ReactNode;
+  onPreview: (doc: ViewerDoc) => void;
+  onChanged?: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const key = ['admin-claim-review', claimId];
+  const state = useQuery({ queryKey: key, queryFn: () => getReview(claimId) });
+
+  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [correction, setCorrection] = useState<{
+    message: string;
+    documentRole: string;
+    dueDate: string;
+  } | null>(null);
+  const [replaceRole, setReplaceRole] = useState('');
+  const [fileFromInput, setFileFromInput] = useState('');
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!state.data) return;
+    setTicked(state.data.checked);
+    setFileFromInput(state.data.fileFrom ?? '');
+  }, [state.data]);
+
+  const done = (data: ReviewState, message?: string) => {
+    queryClient.setQueryData(key, data);
+    setNotice(message ?? null);
+    onChanged?.();
+  };
+  const approve = useMutation({
+    mutationFn: () => approveReview(claimId, ticked),
+    onSuccess: (data) =>
+      done(
+        data,
+        data.release.released
+          ? 'Approved and released to the law firm.'
+          : data.release.block === 'file_from'
+            ? `Approved. It goes to the firm on ${formatDate(data.fileFrom)}.`
+            : 'Approved.'
+      ),
+  });
+  const ask = useMutation({
+    mutationFn: (input: NonNullable<typeof correction>) =>
+      requestCorrection(claimId, {
+        message: input.message.trim(),
+        documentRole: input.documentRole || null,
+        dueDate: input.dueDate || null,
+      }),
+    onSuccess: (r) => {
+      setCorrection(null);
+      done(
+        r.review,
+        [
+          r.emailed
+            ? 'The client was e-mailed and has a task in their account.'
+            : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
+          r.withdrawn
+            ? 'The case was taken back from the firm and the firm was told not to send it.'
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
+    },
+  });
+  const close = useMutation({
+    mutationFn: () => closeCorrection(claimId),
+    onSuccess: (data) =>
+      done(data, 'Correction closed; the claim is back to check.'),
+  });
+  const fileFrom = useMutation({
+    mutationFn: (value: string | null) => setFileFrom(claimId, value),
+    onSuccess: (data) => done(data, 'Filing date saved.'),
+  });
+  const replace = useMutation({
+    mutationFn: (input: { file: File; role: string }) =>
+      replaceClaimDocument(claimId, input.file, input.role),
+    onSuccess: (r) => {
+      setReplaceRole('');
+      done(
+        r.review,
+        r.packReset
+          ? 'Document replaced. The firm’s pack was discarded and will be rebuilt on its next download.'
+          : 'Document replaced.'
+      );
+    },
+  });
+  const reset = useMutation({
+    mutationFn: () => resetFirmPack(claimId, 'reset by ATLAES'),
+    onSuccess: (data) =>
+      done(
+        data,
+        'Pack discarded; the firm gets a fresh one on its next download.'
+      ),
+  });
+
+  if (state.isLoading) return null;
+  if (state.isError || !state.data)
+    return wrap(
+      <ErrorText error={state.error} fallback="Could not load the check" />
+    );
+  const s = state.data;
+  if (!s.applicable) return null;
+
+  const busy =
+    approve.isPending ||
+    ask.isPending ||
+    close.isPending ||
+    fileFrom.isPending ||
+    replace.isPending ||
+    reset.isPending;
+  const error =
+    approve.error ??
+    ask.error ??
+    close.error ??
+    fileFrom.error ??
+    replace.error ??
+    reset.error;
+  const sent = !!s.release.firmSubmittedAt;
+  const tone =
+    s.status === 'approved'
+      ? 'good'
+      : s.status === 'changes_requested'
+        ? 'wait'
+        : 'info';
+  const allTicked = s.checklist.every((i) => ticked[i.key]);
+  const pickReplacement = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file && replaceRole) replace.mutate({ file, role: replaceRole });
+  };
+
+  return wrap(
+    <div className="space-y-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <StatusDot tone={tone}>{s.statusLabel ?? 'Not checked'}</StatusDot>
+        {s.statusAt && (
+          <span className="text-xs text-gray-500">
+            since {formatDate(s.statusAt, true)}
+            {s.status === 'approved' && s.approvedBy
+              ? ` · by ${s.approvedBy}`
+              : ''}
+          </span>
+        )}
+        <span className="text-xs text-gray-500">
+          {s.release.released
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}`
+            : s.release.block && BLOCK_HINT[s.release.block]
+              ? BLOCK_HINT[s.release.block]
+              : 'Not visible to the law firm until approved.'}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          onClick={() =>
+            onPreview({
+              title: 'Pack preview (not for submission)',
+              subtitle: claimName,
+              fileType: 'application/pdf',
+              load: () => previewPackUrl(claimId),
+            })
+          }
+        >
+          <Eye className="h-3.5 w-3.5" />
+          Preview the firm’s pack
+        </Button>
+        {s.canResetPack && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => reset.mutate()}
+            title="Discard the pack the firm built; it is rebuilt on the next download"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Discard firm pack
+          </Button>
+        )}
+      </div>
+
+      {s.correction && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+          <p className="font-medium text-amber-900">
+            Asked of the client
+            {s.correction.documentLabel
+              ? ` (${s.correction.documentLabel})`
+              : ''}
+            {s.correction.dueDate
+              ? `, due ${formatDate(s.correction.dueDate)}`
+              : ''}
+          </p>
+          <p className="mt-1 whitespace-pre-line text-amber-900">
+            {s.correction.text}
+          </p>
+          <p className="mt-1 text-xs text-amber-800">
+            {s.correction.receivedAt
+              ? `Upload received ${formatDate(s.correction.receivedAt, true)}: check it below, then approve or ask again.`
+              : 'Waiting for the client’s upload.'}
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="mt-2"
+            disabled={busy}
+            onClick={() => close.mutate()}
+            title="Sorted another way (e-mail, phone): close the client task"
+          >
+            Close the request
+          </Button>
+        </div>
+      )}
+
+      {s.status !== 'approved' && (
+        <fieldset className="space-y-1.5">
+          <legend className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">
+            Checked
+          </legend>
+          {s.checklist.map((item) => (
+            <label key={item.key} className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={!!ticked[item.key]}
+                onChange={(e) =>
+                  setTicked({ ...ticked, [item.key]: e.target.checked })
+                }
+              />
+              <span>{item.label}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+
+      {s.status !== 'approved' && !correction && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="primary"
+            disabled={busy || !allTicked}
+            title={allTicked ? undefined : 'Tick every check first'}
+            onClick={() => approve.mutate()}
+          >
+            {approve.isPending
+              ? 'Approving…'
+              : 'Approve and release to the firm'}
+          </Button>
+          <Button
+            disabled={busy || sent}
+            onClick={() =>
+              setCorrection({ message: '', documentRole: '', dueDate: '' })
+            }
+          >
+            Ask the client for a correction
+          </Button>
+        </div>
+      )}
+      {s.status === 'approved' && !sent && !correction && (
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            setCorrection({ message: '', documentRole: '', dueDate: '' })
+          }
+        >
+          Ask the client for a correction
+        </Button>
+      )}
+
+      {correction && (
+        <div className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
+          <Field
+            label="What needs correcting (the client reads this)"
+            htmlFor="review-correction"
+          >
+            <textarea
+              id="review-correction"
+              rows={4}
+              className={inputClass}
+              value={correction.message}
+              onChange={(e) =>
+                setCorrection({ ...correction, message: e.target.value })
+              }
+              placeholder="e.g. Section A3 of the A1002 is not signed. Please sign and date it, have it certified again, and upload a scan of all pages."
+              autoFocus
+            />
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="The upload replaces (optional)" htmlFor="review-role">
+              <select
+                id="review-role"
+                className={inputClass}
+                value={correction.documentRole}
+                onChange={(e) =>
+                  setCorrection({ ...correction, documentRole: e.target.value })
+                }
+              >
+                <option value="">Nothing (kept as a task document)</option>
+                {s.replaceableRoles.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Due (optional)" htmlFor="review-due">
+              <input
+                id="review-due"
+                type="date"
+                className={inputClass}
+                value={correction.dueDate}
+                onChange={(e) =>
+                  setCorrection({ ...correction, dueDate: e.target.value })
+                }
+              />
+            </Field>
+          </div>
+          {s.release.released && (
+            <p className="text-xs text-amber-700">
+              The case is with the firm: it is taken back and the firm is told
+              not to send it.
+            </p>
+          )}
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              disabled={busy || !correction.message.trim()}
+              onClick={() => ask.mutate(correction)}
+            >
+              {ask.isPending ? 'Sending…' : 'Send to the client'}
+            </Button>
+            <Button variant="ghost" onClick={() => setCorrection(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="grid gap-4 border-t border-gray-100 pt-4 sm:grid-cols-2">
+        <div>
+          <Field label="Earliest filing date" htmlFor="review-file-from">
+            <div className="flex gap-2">
+              <input
+                id="review-file-from"
+                type="date"
+                className={inputClass}
+                value={fileFromInput}
+                disabled={s.release.released}
+                onChange={(e) => setFileFromInput(e.target.value)}
+              />
+              <Button
+                size="sm"
+                disabled={
+                  busy ||
+                  s.release.released ||
+                  fileFromInput === (s.fileFrom ?? '')
+                }
+                onClick={() => fileFrom.mutate(fileFromInput || null)}
+              >
+                Save
+              </Button>
+            </div>
+          </Field>
+          <p className="mt-1 text-xs text-gray-500">
+            {s.fileFrom
+              ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : 'The client gets an “anything changed?” e-mail two months before.'}`
+              : 'Empty: released as soon as it is checked.'}
+          </p>
+        </div>
+        <div>
+          <Field label="Replace a document" htmlFor="review-replace-role">
+            <div className="flex gap-2">
+              <select
+                id="review-replace-role"
+                className={inputClass}
+                value={replaceRole}
+                disabled={sent}
+                onChange={(e) => setReplaceRole(e.target.value)}
+              >
+                <option value="">Choose…</option>
+                {s.replaceableRoles.map((r) => (
+                  <option key={r.role} value={r.role}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+              <label
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-md border border-gray-300 px-2.5 py-1.5 text-xs font-medium ${!replaceRole || busy || sent ? 'pointer-events-none opacity-50' : 'hover:bg-gray-50'}`}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                File
+                <input
+                  type="file"
+                  accept="application/pdf,image/jpeg,image/png"
+                  className="hidden"
+                  onChange={pickReplacement}
+                />
+              </label>
+            </div>
+          </Field>
+          <p className="mt-1 text-xs text-gray-500">
+            E.g. a clearer scan the client e-mailed. A firm pack not yet sent is
+            rebuilt.
+          </p>
+        </div>
+      </div>
+
+      {notice && <p className="text-sm text-emerald-700">{notice}</p>}
+      {error && <ErrorText error={error} fallback="Could not save" />}
+    </div>
+  );
+}

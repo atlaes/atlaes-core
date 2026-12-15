@@ -40,6 +40,7 @@ import {
   type LawFirmSubmissionChannel,
 } from '../drizzle/schema/claims';
 import {
+  sendLawFirmCaseUpdateEmail,
   sendLawFirmInviteEmail,
   sendLawFirmNewCaseEmail,
   sendOpsLawFirmActivityEmail,
@@ -68,6 +69,13 @@ import {
   submissionPackKey,
 } from './law-firm-pack';
 import { buildSubmissionPack, type PackManifest } from './drv-pack/pack';
+import {
+  isoToday,
+  releaseBlock,
+  releaseBlockMessage,
+  type ReleaseBlock,
+  type ReleaseGateInput,
+} from './claim-review-rules';
 import { resolveCarrier } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 
@@ -287,6 +295,42 @@ export function firmVisibleScope(firmId: string) {
 }
 
 type ClaimRow = typeof claimsTable.$inferSelect;
+
+/** Clears the frozen pack: the next firm download builds it again. */
+const PACK_RESET_FIELDS = {
+  submissionPackS3Key: null,
+  submissionPackGeneratedAt: null,
+  submissionPackManifest: null,
+  lawFirmDownloadedAt: null,
+  lawFirmCaseState: 'new',
+  lawFirmOverdueWarnedAt: null,
+} as const;
+
+/** Release gate input (claim-review-rules) from a claim row or Claim. */
+export function gateInputOf(
+  claim: {
+    status: string | null;
+    handlingRoute: string | null;
+    caseType?: string | null;
+    pensionType?: string | null;
+    applicationId?: string | null;
+    submissionHold: string | null;
+    reviewStatus?: string | null;
+    fileFrom?: string | null;
+  },
+  now = new Date()
+): ReleaseGateInput {
+  return {
+    status: claim.status ?? 'draft',
+    route: (claim.handlingRoute ??
+      defaultHandlingRoute(resolveCaseType(claim))) as 'law_firm' | 'direct',
+    submissionHold: claim.submissionHold ?? null,
+    reviewStatus: (claim.reviewStatus ??
+      null) as ReleaseGateInput['reviewStatus'],
+    fileFrom: claim.fileFrom ?? null,
+    today: isoToday(now),
+  };
+}
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
   return caseVisibility({
@@ -613,13 +657,17 @@ export class LawFirmService {
    * Assign a claim to the default firm: when ops switch handling to the law
    * firm, and at submission for claims whose (default or chosen) route is
    * the law firm. Persists handling_route = 'law_firm' when the row still
-   * has NULL (the default), so the firm's scope queries match. Past draft
-   * the case is released to the firm (releaseToFirm: audit row + the
-   * client-update handoff, once) and the firm is notified — unless a
-   * submission hold applies, in which case the release follows when the
-   * hold is cleared (releaseAfterHoldCleared). Regenerates the bAV package
-   * as the LAW variant unless told the caller just built it. Non-fatal
-   * side effects; returns the firm id. `actorId` null = the system.
+   * has NULL (the default), so the firm's scope queries match. Regenerates
+   * the bAV package as the LAW variant (past draft, no hold) unless told
+   * the caller just built it.
+   *
+   * Assignment does not release the case: it reaches the firm only after
+   * the ATLAES check (services/claim-review.ts) and on its earliest filing
+   * date. A claim past draft that has no check yet (e.g. switched to the
+   * law firm after submission) is put up for the check here. When the gate
+   * is already open, the case is released (releaseToFirm: audit row + the
+   * client-update handoff, once) and the firm is notified. Non-fatal side
+   * effects; returns the firm id. `actorId` null = the system.
    */
   static async assignClaimToDefaultFirm(
     claimId: string,
@@ -656,6 +704,14 @@ export class LawFirmService {
 
     const claim = await ClaimsApplicationService.getClaimAsAdmin(claimId);
     if (!claim) return firm.id;
+    if (claim.status === 'draft') return firm.id;
+    if (!claim.reviewStatus) {
+      const { ClaimReviewService } = await import('./claim-review');
+      await ClaimReviewService.startReview(claimId, {
+        triggeredBy: actorId ? 'admin' : 'system',
+        userId: actorId,
+      });
+    }
     if (held) {
       logger.info('Claim assigned to the law firm but held: not released', {
         claimId,
@@ -663,7 +719,6 @@ export class LawFirmService {
       });
       return firm.id;
     }
-    if (claim.status === 'draft') return firm.id;
 
     if (isBavCashout(claim) && options.regeneratePackage !== false) {
       try {
@@ -681,24 +736,53 @@ export class LawFirmService {
       }
     }
 
-    // Assignment releases the case to the firm (visible until submitted).
+    await this.releaseIfReady(claimId, actorId);
+    return firm.id;
+  }
+
+  /**
+   * Releases an assigned claim to the firm when nothing blocks it (hold,
+   * ATLAES check, earliest filing date) and it is not released yet, then
+   * mails the firm. Assigns it first when no firm is set. Used after
+   * approval, when a hold is cleared, on the filing date (daily cron).
+   * Returns what blocked it, or null when it is (now) with the firm.
+   */
+  static async releaseIfReady(
+    claimId: string,
+    actorId: string | null,
+    asOf = new Date()
+  ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
+    const row = await this.getClaimRow(claimId);
+    if (!row) throw new Error('Claim not found');
+    const block = releaseBlock(gateInputOf(row, asOf));
+    if (block) return { released: false, block };
+    if (!row.lawFirmId) {
+      // Assignment releases (or reports why not) itself.
+      await this.assignClaimToDefaultFirm(claimId, actorId);
+      const after = await this.getClaimRow(claimId);
+      return { released: !!after?.lawFirmReleasedAt, block: null };
+    }
+    if (row.lawFirmReleasedAt) return { released: false, block: null };
     try {
-      await this.releaseToFirm(claimId, actorId);
+      await this.releaseToFirm(claimId, actorId, asOf);
     } catch (error) {
-      logger.error('Release on assignment failed', {
+      logger.error('Release to the firm failed', {
         claimId,
         error: error instanceof Error ? error.message : String(error),
       });
-      return firm.id;
+      return { released: false, block: null };
     }
-    await this.notifyFirmOfNewCase(firm, claim);
-    return firm.id;
+    const claim = await ClaimsApplicationService.getClaimAsAdmin(claimId);
+    const firm = await this.getFirm(row.lawFirmId);
+    if (firm && claim) await this.notifyFirmOfNewCase(firm, claim);
+    return { released: true, block: null };
   }
 
   /**
    * A hold was cleared: a law-firm claim that was assigned while held (or
    * never assigned, for rows that predate assignment at submission) is
-   * released to the firm now. Non-fatal; ops can still release by hand.
+   * released to the firm now if it passed the ATLAES check. Non-fatal; ops
+   * can still release by hand.
    */
   static async releaseAfterHoldCleared(
     claimId: string,
@@ -712,9 +796,7 @@ export class LawFirmService {
       return;
     }
     if (claim.lawFirmReleasedAt) return;
-    await this.releaseToFirm(claimId, actorId);
-    const firm = await this.getFirm(claim.lawFirmId);
-    if (firm) await this.notifyFirmOfNewCase(firm, claim);
+    await this.releaseIfReady(claimId, actorId);
   }
 
   /** "New case" mail to the firm; never throws. */
@@ -1155,28 +1237,74 @@ export class LawFirmService {
     if (claim.submissionPackS3Key) return claim.submissionPackS3Key;
     const generatedAt = new Date();
     const key = submissionPackKey(claim.id, generatedAt);
+    const built = await this.buildPack(claim, userId, {
+      aktenzeichen: claim.lawFirmRef!,
+      date: generatedAt,
+      preview: false,
+    });
+    if (!built) return null;
+    const { bytes, manifest } = built;
+
+    await uploadFile(key, Buffer.from(bytes), 'application/pdf');
+    await db
+      .update(claimsTable)
+      .set({
+        submissionPackS3Key: key,
+        submissionPackGeneratedAt: generatedAt,
+        submissionPackManifest: manifest,
+        updatedAt: generatedAt,
+      })
+      .where(eq(claimsTable.id, claim.id));
+    return key;
+  }
+
+  /**
+   * The bytes the firm downloads: the bAV letter package (regenerated as
+   * the LAW variant), the VBL L203 package, or the DRV pack built from the
+   * claim data and the client's uploads. `preview` (ATLAES check) never
+   * regenerates or stores anything.
+   */
+  static async buildPack(
+    claim: ClaimRow,
+    userId: string,
+    opts: { aktenzeichen: string; date: Date; preview: boolean }
+  ): Promise<{
+    bytes: Uint8Array;
+    manifest: PackManifest | Record<string, unknown>;
+  } | null> {
     let bytes: Uint8Array;
     let manifest: PackManifest | Record<string, unknown>;
 
     if (isBavCashout(claim)) {
-      const { BavLetterPackageService } = await import('./bav-letters');
-      try {
-        await BavLetterPackageService.generateAndStoreForClaim(
-          claim.id,
-          userId,
-          { asAdmin: true }
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : 'package generation failed';
-        throw new Error(`Invalid download: ${message}`);
+      // A preview shows the stored package; only the firm's download
+      // regenerates it (LAW variant).
+      if (!opts.preview) {
+        const { BavLetterPackageService } = await import('./bav-letters');
+        try {
+          await BavLetterPackageService.generateAndStoreForClaim(
+            claim.id,
+            userId,
+            { asAdmin: true }
+          );
+        } catch (error) {
+          const message =
+            error instanceof Error
+              ? error.message
+              : 'package generation failed';
+          throw new Error(`Invalid download: ${message}`);
+        }
       }
       const [fresh] = await db
         .select({ pdfS3Key: claimsTable.pdfS3Key })
         .from(claimsTable)
         .where(eq(claimsTable.id, claim.id))
         .limit(1);
-      if (!fresh?.pdfS3Key) return null;
+      if (!fresh?.pdfS3Key) {
+        if (!opts.preview) return null;
+        throw new Error(
+          'Invalid download: the bAV package has not been generated'
+        );
+      }
       bytes = new Uint8Array(await downloadFile(fresh.pdfS3Key));
       manifest = { kind: 'bav_letter_package', sourceKey: fresh.pdfS3Key };
     } else if (resolveCaseType(claim) !== 'drv_refund') {
@@ -1185,6 +1313,11 @@ export class LawFirmService {
       // it is missing. Not the DRV pack: it needs DRV data a VBL claim
       // never collects.
       let sourceKey = claim.pdfS3Key;
+      if (!sourceKey && opts.preview) {
+        throw new Error(
+          'Invalid download: the claim package has not been generated'
+        );
+      }
       if (!sourceKey) {
         const { ClaimPdfService } = await import('./claim-pdf');
         try {
@@ -1222,8 +1355,8 @@ export class LawFirmService {
       // 13 Oct 2026); their signature and its date go into the pack.
       const signature = await this.loadClientSignature(claim.signatureId);
       const pack = await buildSubmissionPack({
-        aktenzeichen: claim.lawFirmRef!,
-        date: generatedAt,
+        aktenzeichen: opts.aktenzeichen,
+        date: opts.date,
         client: {
           ...mapping.client,
           signaturePng: signature?.png ?? null,
@@ -1239,17 +1372,7 @@ export class LawFirmService {
       manifest = pack.manifest;
     }
 
-    await uploadFile(key, Buffer.from(bytes), 'application/pdf');
-    await db
-      .update(claimsTable)
-      .set({
-        submissionPackS3Key: key,
-        submissionPackGeneratedAt: generatedAt,
-        submissionPackManifest: manifest,
-        updatedAt: generatedAt,
-      })
-      .where(eq(claimsTable.id, claim.id));
-    return key;
+    return { bytes, manifest };
   }
 
   /**
@@ -1394,7 +1517,9 @@ export class LawFirmService {
    */
   static async releaseToFirm(
     claimId: string,
-    adminUserId: string | null
+    adminUserId: string | null,
+    /** The day the gate checks file_from against (the cron's run). */
+    asOf = new Date()
   ): Promise<{ releasedAt: Date }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -1403,11 +1528,10 @@ export class LawFirmService {
     if (route !== 'law_firm' || !claim.lawFirmId) {
       throw new Error('Invalid release: the case is not routed to a law firm');
     }
-    if (claim.submissionHold) {
-      throw new Error(
-        `Invalid release: the claim is on hold (${claim.submissionHold}); resolve the hold first`
-      );
-    }
+    // Hold, ATLAES check and earliest filing date (claim-review-rules).
+    const gate = gateInputOf(claim, asOf);
+    const block = releaseBlock(gate);
+    if (block) throw new Error(releaseBlockMessage(block, gate));
     const now = new Date();
     await db.transaction(async (tx: any) => {
       await tx
@@ -1469,6 +1593,115 @@ export class LawFirmService {
       });
     });
     return { rereleasedUntil: until };
+  }
+
+  /**
+   * Takes a released case out of the firm's portal while ATLAES waits for
+   * a correction (claim-review.ts). Refused once the firm saved its
+   * submission date. A pack already built is discarded, so the firm gets a
+   * fresh one on the next release; the firm is told not to send it.
+   */
+  static async withdrawRelease(
+    claimId: string,
+    actorId: string | null,
+    reason: string
+  ): Promise<{ withdrawn: boolean }> {
+    const claim = await this.getClaimRow(claimId);
+    if (!claim) throw new Error('Claim not found');
+    if (claim.lawFirmSubmittedAt) {
+      throw new Error(
+        'Invalid change: the firm already sent this case to the provider'
+      );
+    }
+    if (!claim.lawFirmReleasedAt && !claim.submissionPackS3Key) {
+      return { withdrawn: false };
+    }
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(claimsTable)
+        .set({
+          lawFirmReleasedAt: null,
+          lawFirmReleasedBy: null,
+          lawFirmRereleasedUntil: null,
+          ...PACK_RESET_FIELDS,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      await tx.insert(auditLogs).values({
+        userId: actorId,
+        action: 'law_firm_case_withdrawn',
+        resource: 'claim',
+        resourceId: claimId,
+        details: {
+          firmId: claim.lawFirmId,
+          reason,
+          packDiscarded: !!claim.submissionPackS3Key,
+        },
+      });
+    });
+    if (claim.lawFirmReleasedAt && claim.lawFirmId) {
+      await this.notifyFirmOfCaseUpdate(claim, 'paused');
+    }
+    return { withdrawn: true };
+  }
+
+  /**
+   * Discards the firm's frozen pack after ops corrected a document, so the
+   * next download builds it again (with the corrected files). Refused once
+   * the firm saved its submission date. The firm is told to download it
+   * again when the case is visible to it.
+   */
+  static async resetSubmissionPack(
+    claimId: string,
+    actorId: string | null,
+    reason: string
+  ): Promise<{ reset: boolean }> {
+    const claim = await this.getClaimRow(claimId);
+    if (!claim) throw new Error('Claim not found');
+    if (claim.lawFirmSubmittedAt) {
+      throw new Error(
+        'Invalid change: the firm already sent this case to the provider'
+      );
+    }
+    if (!claim.submissionPackS3Key) return { reset: false };
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(claimsTable)
+        .set({ ...PACK_RESET_FIELDS, updatedAt: now })
+        .where(eq(claimsTable.id, claimId));
+      await tx.insert(auditLogs).values({
+        userId: actorId,
+        action: 'law_firm_pack_reset',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { firmId: claim.lawFirmId, reason },
+      });
+    });
+    if (claim.lawFirmReleasedAt && claim.lawFirmId) {
+      await this.notifyFirmOfCaseUpdate(claim, 'pack_updated');
+    }
+    return { reset: true };
+  }
+
+  /** "Case paused" / "pack updated" mail to the firm; never throws. */
+  private static async notifyFirmOfCaseUpdate(
+    claim: ClaimRow,
+    kind: 'paused' | 'pack_updated'
+  ): Promise<void> {
+    if (!claim.lawFirmId) return;
+    const firm = await this.getFirm(claim.lawFirmId);
+    const to = firm?.notificationEmail ?? firm?.contactEmail;
+    if (!firm || !to) return;
+    await sendLawFirmCaseUpdateEmail(to, {
+      firmName: firm.name,
+      claimantName: claimantName(claim) ?? 'a claimant',
+      claimId: claim.id,
+      caseUrl: portalCaseUrl(claim.id),
+      kind,
+      brand: mailBrandForClaim(claim),
+    }).catch(() => false);
   }
 
   /**

@@ -34,6 +34,14 @@ export type ClaimSubmissionHold =
   | 'package_generation_failed'
   | 'withdrawal_received';
 
+/** ATLAES check before the law firm (backend claim-review.ts). */
+export type ClaimReviewStatus = 'pending' | 'changes_requested' | 'approved';
+export const REVIEW_STATUS_LABELS: Record<ClaimReviewStatus, string> = {
+  pending: 'To check',
+  changes_requested: 'Correction requested',
+  approved: 'Checked',
+};
+
 export const SUBMISSION_HOLD_LABELS: Record<ClaimSubmissionHold, string> = {
   awaiting_provider_data: 'Waiting for provider data',
   manual_submission_required: 'Manual submission required',
@@ -58,6 +66,9 @@ export interface ClaimListItem {
   pensionProvider: string | null;
   submissionHold: ClaimSubmissionHold | null;
   submissionHoldReason: string | null;
+  /** ATLAES check before the law firm (null = not on that route). */
+  reviewStatus: ClaimReviewStatus | null;
+  fileFrom: string | null;
   submittedAt: string | null;
   createdAt: string;
   updatedAt: string;
@@ -179,6 +190,9 @@ export interface ClaimDetail {
   submissionHold: ClaimSubmissionHold | null;
   submissionHoldReason: string | null;
   submissionHoldAt: string | null;
+  reviewStatus: ClaimReviewStatus | null;
+  reviewStatusAt: string | null;
+  fileFrom: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -245,6 +259,7 @@ export async function getClaims(params?: {
   pensionType?: ClaimPensionType;
   caseType?: ClaimCaseType;
   submissionHold?: ClaimSubmissionHold | 'any';
+  reviewStatus?: ClaimReviewStatus | 'open';
   search?: string;
   sort?: ClaimSort;
   dir?: 'asc' | 'desc';
@@ -655,7 +670,9 @@ export interface AbmeldungAttachResult {
   fileName: string;
   read: AbmeldungRead | null;
   /** Pack fields the upload filled (only empty ones are filled). */
-  filled: Array<'germanStreet' | 'germanPostalCode' | 'germanCity' | 'moveOutDate'>;
+  filled: Array<
+    'germanStreet' | 'germanPostalCode' | 'germanCity' | 'moveOutDate'
+  >;
   packNote: string | null;
 }
 

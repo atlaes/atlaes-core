@@ -19,7 +19,11 @@ import { Hono } from 'hono';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+} from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import {
   auditLogs,
@@ -32,7 +36,10 @@ import { ClaimHoldService } from './claim-holds';
 import { BavLetterPackageService } from './bav-letters';
 import { ClaimPdfService } from './claim-pdf';
 import { LettershopService } from './lettershop';
-import { DEFAULT_LAW_FIRM_ID } from './law-firm';
+import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
+import { claimCase } from './client-updates/case-columns';
+import { preparingNoteFor } from './client-updates';
+import { ClaimReviewService } from './claim-review';
 import { drvPackClientFromClaim } from './law-firm-pack';
 import { DrvPackDataService } from './drv-pack-data-admin';
 import claimsRouter from '../routes/claims';
@@ -447,14 +454,24 @@ describe('submitting a DRV refund', () => {
     expect(claim.handlingRoute).toBe('law_firm');
     expect(claim.lawFirmId).toBe(DEFAULT_LAW_FIRM_ID);
     expect(claim.lawFirmCaseState).toBe('new');
-    expect(claim.lawFirmReleasedAt).not.toBeNull();
+    // Assigned, but the firm sees it only after the ATLAES check (15 Dec
+    // 2026, services/claim-review.ts).
+    expect(claim.reviewStatus).toBe('pending');
+    expect(claim.lawFirmReleasedAt).toBeNull();
     expect(claim.pdfS3Key).toBeNull();
     expect(l203).not.toHaveBeenCalled();
     expect(lettershop).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
     // The route is stored, so the firm's scope queries match the row.
     expect((await row(claimId)).handlingRoute).toBe('law_firm');
-    // Client-update handoff (T1) exactly once.
+    expect(await handoffTasks(claimId)).toHaveLength(0);
+    expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(0);
+
+    // Approved: released, client-update handoff (T1) exactly once.
+    const admin = await newUser('admin');
+    const approved = await ClaimReviewService.approve(claimId, admin.id);
+    expect(approved).toEqual({ released: true, block: null });
+    expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(1);
     expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(1);
 
@@ -490,8 +507,9 @@ describe('submitting a DRV refund', () => {
     ).filter((s) => (s.metadata as any)?.action === 'user_submission');
     expect(submissions).toHaveLength(1);
     expect(await audits(claimId, 'claim_submitted')).toHaveLength(1);
-    expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(1);
-    expect(await handoffTasks(claimId)).toHaveLength(1);
+    expect(await audits(claimId, 'claim_review_pending')).toHaveLength(1);
+    expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(0);
+    expect(await handoffTasks(claimId)).toHaveLength(0);
   });
 
   it('claimant edits are refused once submitted; foreign signatures always', async () => {
@@ -570,13 +588,258 @@ describe('bAV claim held at submission', () => {
     );
     generate.mockRestore();
 
+    // Hold cleared, but the ATLAES check is still open.
+    const cleared = await row(claimId);
+    expect(cleared.submissionHold).toBeNull();
+    expect(cleared.reviewStatus).toBe('pending');
+    expect(cleared.lawFirmReleasedAt).toBeNull();
+    expect(await handoffTasks(claimId)).toHaveLength(0);
+
+    await ClaimReviewService.approve(claimId, admin.id);
     const released = await row(claimId);
-    expect(released.submissionHold).toBeNull();
     expect(released.lawFirmReleasedAt).not.toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(1);
     expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(1);
     // Law-firm route: nothing goes to the lettershop.
     expect(lettershop).not.toHaveBeenCalled();
+  });
+});
+
+describe('ATLAES check before the law firm', () => {
+  async function submittedDrv() {
+    const { user, claimId } = await drvClaim();
+    await ClaimsApplicationService.submitClaim(claimId, user.id);
+    return { user, claimId, admin: await newUser('admin') };
+  }
+
+  async function claimDocs(claimId: string, role: string) {
+    return db
+      .select()
+      .from(claimDocuments)
+      .where(
+        and(
+          eq(claimDocuments.claimId, claimId),
+          eq(claimDocuments.documentRole, role)
+        )
+      );
+  }
+
+  it('the firm release is refused until the claim is approved', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await expect(
+      LawFirmService.releaseToFirm(claimId, admin.id)
+    ).rejects.toThrow(/not passed the ATLAES check/);
+    const state = await ClaimReviewService.getState(claimId);
+    expect(state.applicable).toBe(true);
+    expect(state.status).toBe('pending');
+    expect(state.release.block).toBe('review_pending');
+    expect(state.checklist.map((i) => i.key)).toContain('a1002');
+  });
+
+  it('a correction goes to the client, the upload replaces the document and reopens the check', async () => {
+    const { user, claimId, admin } = await submittedDrv();
+    const [oldA1002] = await claimDocs(claimId, 'certified_id_form');
+
+    const { taskId, withdrawn } = await ClaimReviewService.requestCorrection(
+      claimId,
+      admin.id,
+      {
+        message: 'Section A3 of the A1002 is not signed.',
+        documentRole: 'certified_id_form',
+        dueDate: '2027-01-15',
+      }
+    );
+    expect(withdrawn).toBe(false);
+    let state = await ClaimReviewService.getState(claimId);
+    expect(state.status).toBe('changes_requested');
+    expect(state.correction).toMatchObject({
+      taskId,
+      documentRole: 'certified_id_form',
+      dueDate: '2027-01-15',
+    });
+    expect(state.release.block).toBe('review_changes_requested');
+    // The client sees the task in their account.
+    const [task] = await db
+      .select({ task: claimCase.openCustomerTask })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId));
+    expect(task.task).toMatchObject({ id: taskId, source: 'review' });
+
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: user.id,
+        fileName: 'a1002-signed.pdf',
+        fileType: 'application/pdf',
+        fileSize: 2048,
+        s3Key: `test/${user.id}/a1002-signed.pdf`,
+        documentType: 'client_task_document',
+        status: 'completed',
+      })
+      .returning();
+    await ClaimReviewService.onCorrectionUploaded(
+      claimId,
+      task.task!,
+      doc.id,
+      user.id,
+      'a1002-signed.pdf'
+    );
+    const a1002 = await claimDocs(claimId, 'certified_id_form');
+    expect(a1002).toHaveLength(1);
+    expect(a1002[0].documentId).toBe(doc.id);
+    expect(a1002[0].documentId).not.toBe(oldA1002.documentId);
+    state = await ClaimReviewService.getState(claimId);
+    expect(state.status).toBe('pending');
+
+    // Approval closes the task and releases the case.
+    const result = await ClaimReviewService.approve(claimId, admin.id, {
+      checklist: { passport: true, a1002: true, bogus: true },
+    });
+    expect(result.released).toBe(true);
+    state = await ClaimReviewService.getState(claimId);
+    expect(state.status).toBe('approved');
+    expect(state.correction).toBeNull();
+    expect(state.checked).toEqual({ passport: true, a1002: true });
+    expect(state.approvedBy).toBe(admin.email);
+  });
+
+  it('a correction after release takes the case back and drops the pack; the re-release keeps one T1', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await ClaimReviewService.approve(claimId, admin.id);
+    await db
+      .update(claimsTable)
+      .set({
+        submissionPackS3Key: 'claims/x/pack.pdf',
+        submissionPackGeneratedAt: new Date(),
+        lawFirmDownloadedAt: new Date(),
+        lawFirmCaseState: 'downloaded',
+      })
+      .where(eq(claimsTable.id, claimId));
+
+    const { withdrawn } = await ClaimReviewService.requestCorrection(
+      claimId,
+      admin.id,
+      { message: 'Please upload a readable passport copy.' }
+    );
+    expect(withdrawn).toBe(true);
+    let r = await row(claimId);
+    expect(r.lawFirmReleasedAt).toBeNull();
+    expect(r.submissionPackS3Key).toBeNull();
+    expect(r.lawFirmDownloadedAt).toBeNull();
+    expect(r.lawFirmCaseState).toBe('new');
+    expect(await audits(claimId, 'law_firm_case_withdrawn')).toHaveLength(1);
+
+    await ClaimReviewService.closeCorrection(claimId, admin.id);
+    expect((await row(claimId)).reviewStatus).toBe('pending');
+    await ClaimReviewService.approve(claimId, admin.id);
+    r = await row(claimId);
+    expect(r.lawFirmReleasedAt).not.toBeNull();
+    expect(await handoffTasks(claimId)).toHaveLength(1);
+  });
+
+  it('nothing changes once the firm has sent the case', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await ClaimReviewService.approve(claimId, admin.id);
+    await db
+      .update(claimsTable)
+      .set({
+        submissionPackS3Key: 'claims/x/pack.pdf',
+        lawFirmSubmittedAt: new Date(),
+      })
+      .where(eq(claimsTable.id, claimId));
+    await expect(
+      ClaimReviewService.requestCorrection(claimId, admin.id, {
+        message: 'x',
+      })
+    ).rejects.toThrow(/already sent/);
+    await expect(
+      ClaimReviewService.resetPack(claimId, admin.id, 'x')
+    ).rejects.toThrow(/already sent/);
+  });
+
+  it('ops can discard the firm pack; the next download rebuilds it', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await ClaimReviewService.approve(claimId, admin.id);
+    await db
+      .update(claimsTable)
+      .set({
+        submissionPackS3Key: 'claims/x/pack.pdf',
+        submissionPackGeneratedAt: new Date(),
+        lawFirmDownloadedAt: new Date(),
+      })
+      .where(eq(claimsTable.id, claimId));
+    expect(
+      await ClaimReviewService.resetPack(claimId, admin.id, 'new scan')
+    ).toEqual({ reset: true });
+    const r = await row(claimId);
+    expect(r.submissionPackS3Key).toBeNull();
+    expect(r.lawFirmReleasedAt).not.toBeNull(); // still with the firm
+    expect(await audits(claimId, 'law_firm_pack_reset')).toHaveLength(1);
+    expect(await ClaimReviewService.resetPack(claimId, admin.id, '')).toEqual({
+      reset: false,
+    });
+  });
+
+  it('an approved claim waits for its filing date; the daily run releases it', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await ClaimReviewService.setFileFrom(claimId, admin.id, '2099-03-01');
+    const approved = await ClaimReviewService.approve(claimId, admin.id);
+    expect(approved).toEqual({ released: false, block: 'file_from' });
+    expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
+
+    await ClaimReviewService.runDaily(new Date('2099-02-28T08:00:00Z'));
+    expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
+    await ClaimReviewService.runDaily(new Date('2099-03-01T08:00:00Z'));
+    expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();
+  });
+
+  it('tells the client where the check stands while preparing', () => {
+    const fmt = (iso: string) => `[${iso}]`;
+    const base = {
+      handlingRoute: 'law_firm',
+      lawFirmReleasedAt: null,
+      fileFrom: null,
+    };
+    expect(preparingNoteFor({ ...base, reviewStatus: null }, fmt)).toBeNull();
+    expect(preparingNoteFor({ ...base, reviewStatus: 'pending' }, fmt)).toMatch(
+      /checking your documents/
+    );
+    expect(
+      preparingNoteFor({ ...base, reviewStatus: 'changes_requested' }, fmt)
+    ).toMatch(/correction/);
+    expect(
+      preparingNoteFor(
+        { ...base, reviewStatus: 'approved', fileFrom: '2099-03-01' },
+        fmt,
+        '2026-12-15'
+      )
+    ).toContain('[2099-03-01]');
+    expect(
+      preparingNoteFor(
+        { ...base, reviewStatus: 'approved', lawFirmReleasedAt: new Date() },
+        fmt
+      )
+    ).toMatch(/partner law firm/);
+  });
+
+  it('a correction is refused while another client task is open', async () => {
+    const { claimId, admin } = await submittedDrv();
+    await db
+      .update(claimCase)
+      .set({
+        openCustomerTask: {
+          id: '00000000-0000-4000-8000-000000000001',
+          text: 'Office asks for a payslip',
+          dueDate: null,
+          button: 'Upload requested documents',
+          contactLogId: null,
+          createdAt: new Date().toISOString(),
+        },
+      })
+      .where(eq(claimCase.id, claimId));
+    await expect(
+      ClaimReviewService.requestCorrection(claimId, admin.id, { message: 'x' })
+    ).rejects.toThrow(/another client task is open/);
   });
 });
 

@@ -117,6 +117,35 @@ function officeActionOf(row: ClaimCaseRow): NextOfficeAction | null {
   return (row.nextOfficeAction as NextOfficeAction | null) ?? null;
 }
 
+/**
+ * The account's "preparing" line from the ATLAES check (claim-review.ts):
+ * checking, waiting for a correction, waiting for the filing date, or with
+ * the law firm. Null when the claim has no check (direct route).
+ */
+export function preparingNoteFor(
+  row: Pick<
+    ClaimCaseRow,
+    'reviewStatus' | 'fileFrom' | 'lawFirmReleasedAt' | 'handlingRoute'
+  >,
+  formatDate: (iso: string) => string,
+  today = new Date().toISOString().slice(0, 10)
+): string | null {
+  switch (row.reviewStatus) {
+    case 'pending':
+      return "We're checking your documents. Once everything is in order, your application goes to our partner law firm, who files it with the pension office.";
+    case 'changes_requested':
+      return 'We need a correction from you before we can continue. Please see "Anything for you to do".';
+    case 'approved':
+      if (row.lawFirmReleasedAt)
+        return 'Your documents are checked and with our partner law firm, who will send your application to the pension office.';
+      if (row.fileFrom && row.fileFrom > today)
+        return `Your documents are checked. We'll file your application from ${formatDate(row.fileFrom)}, the first possible date. About two months before, we'll ask you to confirm that nothing has changed.`;
+      return 'Your documents are checked. Your application is on its way to our partner law firm.';
+    default:
+      return null;
+  }
+}
+
 function customerTaskOf(row: ClaimCaseRow): OpenCustomerTask | null {
   return (row.openCustomerTask as OpenCustomerTask | null) ?? null;
 }
@@ -151,6 +180,8 @@ export interface Actor {
 export interface AccountPanel {
   claimId: string;
   stage: ReturnType<typeof stageFor>;
+  /** ATLAES check / filing date / with the firm (preparing stage only). */
+  preparingNote: string | null;
   heading: string;
   intro: string | null;
   submissionDate: IsoDate | null;
@@ -303,6 +334,20 @@ export class ClientUpdatesService {
   ): Promise<{ taskId: string } | null> {
     const row = await this.requireCase(claimId);
     if (row.submissionDate) return null; // already posted; nothing to announce
+    // Released again (e.g. after a correction in the ATLAES check): one T1
+    // draft is enough.
+    const [earlier] = await db
+      .select({ id: clientUpdateTasks.id })
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, claimId),
+          eq(clientUpdateTasks.templateKey, 'T1'),
+          inArray(clientUpdateTasks.status, ['open', 'sent'])
+        )
+      )
+      .limit(1);
+    if (earlier) return { taskId: earlier.id };
     const handoff = isoFromDate(handoffDate)!;
     const promised = addDays(handoff, 14);
     await this.patchCase(claimId, {
@@ -1805,6 +1850,9 @@ export class ClientUpdatesService {
     return {
       claimId: row.id,
       stage,
+      // Where a submitted application stands before the firm posts it.
+      preparingNote:
+        stage === 'preparing' ? preparingNoteFor(row, formatLongDate) : null,
       heading: ACCOUNT_COPY.heading,
       intro: row.submissionDate
         ? fill(ACCOUNT_COPY.intro, {
@@ -1978,15 +2026,28 @@ export class ClientUpdatesService {
         documentsReceivedAt: new Date().toISOString(),
       },
     });
-    await sendOpsLawFirmActivityEmail({
-      brand: 'gpr',
-      subject: `Client uploaded requested documents: ${claimantName(row)}`,
-      summary: `${claimantName(row)} uploaded ${file.name} for "${task.text}".`,
-      detailLines: [
-        'Forward it to the office and log "documents forwarded" (E3) when done.',
-      ],
-      claimUrl: adminCaseUrl(row.id),
-    }).catch(() => false);
+    if (task.source === 'review') {
+      // A correction asked in the ATLAES check: back up for the check
+      // (and, with a role, the upload replaces that claim document).
+      const { ClaimReviewService } = await import('../claim-review');
+      await ClaimReviewService.onCorrectionUploaded(
+        row.id,
+        task,
+        doc.id,
+        userId,
+        file.name
+      );
+    } else {
+      await sendOpsLawFirmActivityEmail({
+        brand: 'gpr',
+        subject: `Client uploaded requested documents: ${claimantName(row)}`,
+        summary: `${claimantName(row)} uploaded ${file.name} for "${task.text}".`,
+        detailLines: [
+          'Forward it to the office and log "documents forwarded" (E3) when done.',
+        ],
+        claimUrl: adminCaseUrl(row.id),
+      }).catch(() => false);
+    }
     await this.audit(
       { id: userId, email: '' },
       'client_task_document_uploaded',

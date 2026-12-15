@@ -145,7 +145,9 @@ export function HomePanel({ data }: { data: AccountCase }) {
         lead={
           !preparing && data.submissionDate
             ? HOME_COPY.intro(office, formatLongDate(data.submissionDate))
-            : undefined
+            : preparing && data.preparingNote
+              ? data.preparingNote
+              : undefined
         }
       >
         {preparing ? HOME_COPY.preparingHeading : HOME_COPY.submittedHeading}
