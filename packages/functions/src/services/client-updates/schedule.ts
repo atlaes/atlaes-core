@@ -104,6 +104,13 @@ export const STATUS_ENQUIRY_MONTHS = 3;
 export const WRITTEN_REMINDER_REVIEW_MONTHS = 5;
 export const SENIOR_REVIEW_MONTHS = 6;
 export const POSTING_DATE_WARNING_DAYS = 7;
+/**
+ * Funds in but no Bescheid from the law firm this many days after the
+ * payment's value date → ops contact the pension office (the letter may
+ * be lost, not sent, or something else went wrong). Before that the
+ * Bescheid is usually still on its way.
+ */
+export const DECISION_AFTER_FUNDS_GRACE_DAYS = 7;
 
 export interface Milestones {
   submissionDate: IsoDate; // M0 day
@@ -264,6 +271,26 @@ export function isFundsBeforeDecision(
   return !!fundsReceivedAt && !decisionReceivedAt;
 }
 
+/** Day ops should contact the pension office about a missing Bescheid. */
+export function decisionChaseDate(fundsValueDate: IsoDate): IsoDate {
+  return addDays(fundsValueDate, DECISION_AFTER_FUNDS_GRACE_DAYS);
+}
+
+/**
+ * Funds received, no Bescheid on file and the grace period after the value
+ * date is over.
+ */
+export function isDecisionMissingAfterFunds(
+  decisionReceivedAt: IsoDate | null,
+  fundsReceivedAt: IsoDate | null,
+  today: IsoDate
+): boolean {
+  return (
+    isFundsBeforeDecision(decisionReceivedAt, fundsReceivedAt) &&
+    today >= decisionChaseDate(fundsReceivedAt!)
+  );
+}
+
 /**
  * All admin warnings for a case on `today`. An overdue office action never
  * suppresses the customer warning (both are listed); an unrelated contact
@@ -295,12 +322,13 @@ export function computeWarnings(
       detail: `${c.nextOfficeAction!.label} was due on ${c.nextOfficeAction!.dueDate}.`,
     });
   }
-  if (isFundsBeforeDecision(c.decisionReceivedAt, c.fundsReceivedAt)) {
+  if (
+    isDecisionMissingAfterFunds(c.decisionReceivedAt, c.fundsReceivedAt, today)
+  ) {
     out.push({
       kind: 'funds_before_decision',
-      since: c.fundsReceivedAt!,
-      detail:
-        'Funds arrived before the decision: reconcile the case; no decision-review e-mail without a decision.',
+      since: decisionChaseDate(c.fundsReceivedAt!),
+      detail: `Payment received (value date ${c.fundsReceivedAt}) but no Bescheid from the law firm after ${DECISION_AFTER_FUNDS_GRACE_DAYS} days: contact the pension office (letter lost or not sent?). No decision-review e-mail without a decision.`,
     });
   }
   return out;

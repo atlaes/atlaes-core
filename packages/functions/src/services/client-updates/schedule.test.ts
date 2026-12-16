@@ -214,6 +214,32 @@ describe('computeWarnings', () => {
       'funds_before_decision',
     ]);
   });
+  it('waits 7 days after the value date before flagging a missing Bescheid', () => {
+    const at = (today: string) =>
+      computeWarnings(
+        {
+          ...base,
+          nextClientUpdateDue: null,
+          fundsReceivedAt: '2026-09-20',
+          stoppedAt: '2026-09-20',
+        },
+        today
+      ).map((w) => w.kind);
+    expect(at('2026-09-26')).toEqual([]);
+    expect(at('2026-09-27')).toEqual(['funds_before_decision']);
+    expect(
+      computeWarnings(
+        {
+          ...base,
+          fundsReceivedAt: '2026-09-20',
+          decisionReceivedAt: '2026-09-22',
+          stoppedAt: '2026-09-20',
+        },
+        '2026-10-30'
+      ).map((w) => w.kind)
+    ).toEqual([]);
+  });
+
   it('a stopped sequence raises no update/office warnings', () => {
     const kinds = computeWarnings(
       {

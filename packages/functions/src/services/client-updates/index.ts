@@ -459,7 +459,11 @@ export class ClientUpdatesService {
   /**
    * Funds arrived: stop the sequence. Without a decision on file this is
    * the "funds before decision" reconciliation flag (no decision-review
-   * e-mail without a decision).
+   * e-mail without a decision). Ops are not alerted at once: the Bescheid
+   * usually follows within days. If the law firm has not uploaded it
+   * DECISION_AFTER_FUNDS_GRACE_DAYS after the value date, the daily run's
+   * warning and the pension-office follow-up list (services/follow-ups.ts)
+   * ask ops to contact the pension office.
    */
   static async onFundsReceived(
     claimId: string,
@@ -475,18 +479,6 @@ export class ClientUpdatesService {
       clientUpdateStopReason: row.clientUpdateStopReason ?? 'funds',
     });
     await this.cancelOpenTasks(claimId, 'funds received');
-    if (fundsBeforeDecision) {
-      await sendOpsLawFirmActivityEmail({
-        brand: 'gpr',
-        subject: `Funds before decision: ${claimantName(row)}`,
-        summary: `Funds were recorded for ${claimantName(row)} before a decision is on file.`,
-        detailLines: [
-          'Reconcile the case and explain the actual position to the client.',
-          'Do not send a decision-review e-mail with no decision to review.',
-        ],
-        claimUrl: adminCaseUrl(claimId),
-      }).catch(() => false);
-    }
     await this.audit(actor, 'client_updates_funds', claimId, {
       receivedAt: receivedAt.toISOString(),
       fundsBeforeDecision,

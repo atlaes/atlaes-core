@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import { buildFollowUps, type FollowUpCase } from './follow-ups';
+
+const base: FollowUpCase = {
+  id: 'c1',
+  firstName: 'Priya',
+  lastName: 'Sharma',
+  caseType: 'drv_refund',
+  lawFirmRef: '06152-26',
+  pensionOffice: 'DRV Bund',
+  communicationOwner: 'Trixie',
+  nextOfficeAction: null,
+  nextClientUpdateDue: null,
+  openCustomerTask: null,
+  decisionReceivedAt: null,
+  fundsReceivedAt: null,
+  clientUpdateStoppedAt: null,
+  draftReady: false,
+};
+
+const officeAction = (dueDate: string, status: 'open' | 'done' = 'open') => ({
+  id: 'a1',
+  type: 'status_enquiry' as const,
+  label: 'Call the pension office for a status',
+  dueDate,
+  owner: 'Karl',
+  status,
+});
+
+const today = '2026-12-16';
+
+describe('buildFollowUps', () => {
+  it('keeps the pension-office and client lists apart', () => {
+    const c: FollowUpCase = {
+      ...base,
+      nextOfficeAction: officeAction('2026-12-15'),
+      nextClientUpdateDue: '2026-12-16',
+    };
+    const office = buildFollowUps([c], 'office', 'due', today);
+    const client = buildFollowUps([c], 'client', 'due', today);
+    expect(office.map((i) => i.kind)).toEqual(['office_action']);
+    expect(office[0]).toMatchObject({ owner: 'Karl', overdueDays: 1 });
+    expect(client.map((i) => i.kind)).toEqual(['client_update']);
+    expect(client[0]).toMatchObject({ owner: 'Trixie', overdueDays: 0 });
+  });
+
+  it('filters by urgency: due (past + today), week, all', () => {
+    const cases: FollowUpCase[] = [
+      { ...base, id: 'past', nextOfficeAction: officeAction('2026-12-01') },
+      { ...base, id: 'today', nextOfficeAction: officeAction(today) },
+      { ...base, id: 'soon', nextOfficeAction: officeAction('2026-12-20') },
+      { ...base, id: 'later', nextOfficeAction: officeAction('2027-01-30') },
+    ];
+    const ids = (r: 'due' | 'week' | 'all') =>
+      buildFollowUps(cases, 'office', r, today).map((i) => i.claimId);
+    expect(ids('due')).toEqual(['past', 'today']);
+    expect(ids('week')).toEqual(['past', 'today', 'soon']);
+    expect(ids('all')).toEqual(['past', 'today', 'soon', 'later']);
+  });
+
+  it('drops done office actions', () => {
+    const c = { ...base, nextOfficeAction: officeAction('2026-12-01', 'done') };
+    expect(buildFollowUps([c], 'office', 'all', today)).toEqual([]);
+  });
+
+  it('chases a missing Bescheid 7 days after the payment value date', () => {
+    const c = { ...base, fundsReceivedAt: '2026-12-10' };
+    expect(buildFollowUps([c], 'office', 'due', today)).toEqual([]);
+    const all = buildFollowUps([c], 'office', 'all', today);
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({
+      kind: 'decision_missing',
+      dueDate: '2026-12-17',
+      overdueDays: -1,
+    });
+    expect(all[0].label).toContain('10.12.2026');
+    expect(
+      buildFollowUps([c], 'office', 'due', '2026-12-17').map((i) => i.kind)
+    ).toEqual(['decision_missing']);
+    // Bescheid on file → nothing to chase.
+    expect(
+      buildFollowUps(
+        [{ ...c, decisionReceivedAt: '2026-12-12' }],
+        'office',
+        'all',
+        today
+      )
+    ).toEqual([]);
+  });
+
+  it('lists the scheduled update only while the sequence runs, and open client tasks', () => {
+    const c: FollowUpCase = {
+      ...base,
+      nextClientUpdateDue: '2026-12-10',
+      draftReady: true,
+      openCustomerTask: {
+        id: 't1',
+        text: 'Upload the certified A1002',
+        dueDate: '2026-12-14',
+        button: 'Upload',
+        contactLogId: null,
+        createdAt: '2026-12-01',
+      },
+    };
+    const items = buildFollowUps([c], 'client', 'due', today);
+    expect(items.map((i) => i.kind)).toEqual([
+      'client_update',
+      'customer_task',
+    ]);
+    expect(items[0].label).toContain('draft ready');
+    expect(
+      buildFollowUps(
+        [{ ...c, clientUpdateStoppedAt: '2026-12-11' }],
+        'client',
+        'due',
+        today
+      ).map((i) => i.kind)
+    ).toEqual(['customer_task']);
+    expect(
+      buildFollowUps(
+        [
+          {
+            ...c,
+            nextClientUpdateDue: null,
+            openCustomerTask: {
+              ...c.openCustomerTask!,
+              documentsReceivedAt: '2026-12-13',
+            },
+          },
+        ],
+        'client',
+        'due',
+        today
+      )
+    ).toEqual([]);
+  });
+});

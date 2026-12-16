@@ -15,6 +15,7 @@ import {
   Building2,
   ClipboardCheck,
   Banknote,
+  CalendarClock,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -24,6 +25,7 @@ import {
   getUnmatchedPayments,
   UNMATCHED_PAYMENTS_KEY,
 } from '@/lib/reconciliation-api';
+import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
 
 /**
  * Persistent left rail for the ops side. Queues carry their count; the
@@ -44,6 +46,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
     queryFn: getUnmatchedPayments,
     refetchInterval: 60_000,
   });
+  const followUps = useQuery({
+    queryKey: FOLLOW_UP_COUNTS_KEY,
+    queryFn: getFollowUpCounts,
+    refetchInterval: 60_000,
+  });
+  const followUpsDue = followUps.data
+    ? followUps.data.office + followUps.data.client
+    : 0;
 
   const items = [
     {
@@ -59,6 +69,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: FileText,
       count: stats.data?.submitted,
       active: pathname.startsWith('/claims'),
+    },
+    {
+      href: '/follow-ups',
+      label: 'Follow-ups',
+      icon: CalendarClock,
+      count: followUpsDue || undefined,
+      active: pathname.startsWith('/follow-ups'),
     },
     {
       href: '/letters',
@@ -183,6 +200,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <Link href="/letters" className="text-gray-700">
               DRV letters
               {letters.data ? ` (${letters.data})` : ''}
+            </Link>
+            <Link href="/follow-ups" className="text-gray-700">
+              Follow-ups
+              {followUpsDue ? ` (${followUpsDue})` : ''}
             </Link>
             <Link href="/payments" className="text-gray-700">
               Unmatched payments
