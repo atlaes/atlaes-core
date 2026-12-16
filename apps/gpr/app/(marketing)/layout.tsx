@@ -4,6 +4,7 @@ import { SiteFooter } from '@/components/marketing/layout/SiteFooter';
 import { SITE_URL } from '@/content/registries/links';
 import { MOTION_ATTR } from '@/components/marketing/motion/flag';
 import { MotionObserver } from '@/components/marketing/motion/MotionObserver';
+import { ProvenExpertSeal } from '@/components/third-party/ProvenExpertSeal';
 import './marketing.css';
 
 export const metadata: Metadata = {
@@ -39,6 +40,7 @@ export default function MarketingLayout({
       </main>
       <SiteFooter />
       {MOTION_ATTR === 'on' ? <MotionObserver /> : null}
+      <ProvenExpertSeal />
     </div>
   );
 }
