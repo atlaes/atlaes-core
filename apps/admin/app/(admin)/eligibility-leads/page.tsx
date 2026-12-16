@@ -26,6 +26,7 @@ import {
   formatDate,
   type Tone,
 } from '@/components/ui';
+import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
 
 /**
  * GPR eligibility check (/check/3-step). The check runs in the visitor's
@@ -96,6 +97,7 @@ export default function EligibilityLeadsPage() {
         title="Eligibility leads"
         subtitle="Records from the GPR eligibility check. The check runs in the visitor's browser; these are the answers they gave when they asked for a review, a reminder or created an account."
       />
+      <EligibilityExclusionsCard />
       <div className="mb-4 flex gap-1 overflow-x-auto border-b border-gray-200">
         {TABS.map((t) => (
           <button

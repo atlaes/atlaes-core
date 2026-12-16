@@ -99,6 +99,7 @@ describe('admin ops settings', () => {
       'direct_dispatch_operator',
       'payout_timers',
       'payout_reviews',
+      'eligibility_exclusions',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

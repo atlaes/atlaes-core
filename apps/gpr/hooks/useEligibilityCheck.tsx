@@ -39,6 +39,11 @@ import {
 } from '@/lib/attribution';
 import { countryByCode, resolveCountry } from '@/lib/country-search';
 import {
+  loadServiceExclusions,
+  recordServiceExclusion,
+  useServiceExclusions,
+} from '@/lib/service-exclusions';
+import {
   FIRST_TABLE_YEAR,
   estimateRefund,
   monthSpan,
@@ -427,16 +432,37 @@ export function EligibilityProvider({
     if (residence) patch.residence = residence;
     setFormData((prev) => ({ ...prev, ...patch }));
     if (citizenship && residence && !isCalc) {
-      const block = countryBlock({ citizenship, residence });
-      if (block) {
-        setDecision(decide({ citizenship, residence }));
-        setCurrentStep(resultIndex);
-      } else {
-        setCurrentStep(1);
-      }
+      // The configured service exclusions decide too: wait for them (the
+      // defaults apply if they cannot be loaded).
+      void loadServiceExclusions().then(() => {
+        const block = countryBlock({ citizenship, residence });
+        if (block) {
+          setDecision(decide({ citizenship, residence }));
+          setCurrentStep(resultIndex);
+        } else {
+          setCurrentStep(1);
+        }
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Re-render once the configured exclusion list is in.
+  useServiceExclusions();
+
+  // Count every check that ends on a service exclusion (anonymous).
+  useEffect(() => {
+    if (!decision || decision.blockReason !== 'service-excluded') return;
+    recordServiceExclusion({
+      citizenship: formData.citizenship,
+      secondCitizenship: formData.showSecondCitizenship
+        ? formData.secondCitizenship
+        : null,
+      residence: formData.residence,
+      flow: flowType,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decision]);
 
   const calc = useMemo(() => calculatorFacts(calculatorData), [calculatorData]);
 

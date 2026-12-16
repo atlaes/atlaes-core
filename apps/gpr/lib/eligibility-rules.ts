@@ -79,6 +79,37 @@ export const EXYU4: string[] = ['BA', 'XK', 'ME', 'RS'];
 /** Residence here triggers question P (everyone, any citizenship). */
 export const LOCAL_ASK: string[] = ['TR', 'BA', 'XK', 'ME', 'RS', 'MK'];
 
+/**
+ * Service exclusions (Johannes, 16 Dec 2026): a citizenship + residence
+ * pair we do not take on at all, whatever the other answers. Moroccan and
+ * Tunisian nationals living in their own country are paid by the pension
+ * office directly, which does not fit the escrow and fee collection.
+ * Nationals of these countries living elsewhere go through the normal
+ * checks. The live list is configured in the admin (ops setting
+ * "eligibility_exclusions") and loaded with `setServiceExclusions`; these
+ * are the defaults until it has loaded.
+ */
+export interface ServiceExclusion {
+  citizenship: string;
+  residence: string;
+}
+
+export const DEFAULT_SERVICE_EXCLUSIONS: ServiceExclusion[] = [
+  { citizenship: 'MA', residence: 'MA' },
+  { citizenship: 'TN', residence: 'TN' },
+];
+
+let activeExclusions: ServiceExclusion[] = DEFAULT_SERVICE_EXCLUSIONS;
+
+/** Replace the exclusion list (the admin-configured one, once loaded). */
+export function setServiceExclusions(list: ServiceExclusion[]): void {
+  activeExclusions = list;
+}
+
+export function getServiceExclusions(): ServiceExclusion[] {
+  return activeExclusions;
+}
+
 export type LocalPensionAnswer = 'no' | 'yes-currently' | 'not-any-more';
 export type GermanMonthsAnswer = 'lt60' | '60plus';
 
@@ -89,7 +120,8 @@ export type BlockReason =
   | 'residence-israel'
   | 'residence-exyu'
   | 'local-insurance'
-  | 'sixty-months';
+  | 'sixty-months'
+  | 'service-excluded';
 
 export type EligibilityOutcome = 'PROCEED' | 'PROCEED_FROM_DATE' | 'NOT_NOW';
 
@@ -216,6 +248,27 @@ function sixtyCountryOf(a: {
 }
 
 /**
+ * The exclusion rule a citizenship (C1 or C2) + residence pair hits, or
+ * null.
+ */
+export function serviceExclusionOf(
+  a: {
+    citizenship: string;
+    secondCitizenship?: string | null;
+    residence: string;
+  },
+  list: ServiceExclusion[] = activeExclusions
+): ServiceExclusion | null {
+  if (!a.residence) return null;
+  const cits = citizenshipsOf(a);
+  for (const rule of list) {
+    if (rule.residence === a.residence && cits.indexOf(rule.citizenship) !== -1)
+      return rule;
+  }
+  return null;
+}
+
+/**
  * Step A1–A5: the tests that read only the countries. Used after step 1
  * (blocked → straight to the result, nothing else asked) and again after a
  * second citizenship is entered on step 2.
@@ -234,6 +287,8 @@ export function countryBlock(a: {
   if (inSet(r, EXYU4) && cits.some((c) => inSet(c, EXYU4))) {
     return 'residence-exyu'; // A5
   }
+  // After the filing rules, so a case they already block keeps its reason.
+  if (serviceExclusionOf(a)) return 'service-excluded';
   return null;
 }
 
@@ -369,6 +424,15 @@ export const RESULT_COPY = {
     send: 'Send',
     done: (m: string) => `Done — we write to you about two months before ${m}.`,
   },
+  /** Service exclusion (Johannes, 16 Dec 2026): no sign-up, no review. */
+  serviceExcluded: {
+    title: 'We’re currently unable to offer our service',
+    body: [
+      'Due to the payment requirements applicable to your claim, we’re currently unable to offer our pension refund service.',
+      'You may still be eligible for a refund and can apply directly through Deutsche Rentenversicherung.',
+    ],
+    button: 'Check another case',
+  },
   notNow: {
     title: 'This claim can currently not be filed with Germany Pension Refund',
     closing: 'Think your situation is different? Ask us for a free review.',
@@ -396,6 +460,8 @@ export function reasonLine(
       return 'For citizens of Bosnia and Herzegovina, Kosovo, Montenegro and Serbia, we do not file while they live in one of these four countries.';
     case 'local-insurance':
       return `We do not file while you pay into the state pension system of ${countryName(d.residence)}. The 24-month period starts when those contributions end — check again then.`;
+    case 'service-excluded':
+      return RESULT_COPY.serviceExcluded.body[0];
     case 'sixty-months':
       return `With 60 or more German contribution months, citizens of ${countryName(d.sixtyCountry || '')} keep their German pension entitlement for retirement age; we do not file contribution refunds in this case.`;
   }
