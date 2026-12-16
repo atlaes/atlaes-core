@@ -14,6 +14,11 @@
  * partner-attribution.ts): the first partner introduction wins, a later ad
  * never replaces it.
  *
+ * A partner widget's button (Johannes's gpr-refund-widget.html, served
+ * from widgets.atlaes.de inside a partner's page) adds `placement` (the
+ * embed's tag) and `embed_host` (the partner page's hostname): the browser
+ * only reports the widget host, which is ours. Both stay in that touch.
+ *
  * Internal navigation (same-site referrer, no params) is not a touch; a
  * reload of the same arrival within 30 minutes is not a new one.
  * `<AttributionCapture />` runs on every page (root layout); partner pages
@@ -53,6 +58,8 @@ interface AttributionFields {
   landingPage?: string;
   /** Partner route the visit came in on (`/Simple_Germany`). */
   entryPath?: string;
+  /** Widget placement the visit came through (touches only). */
+  placement?: string;
 }
 
 export interface AttributionTouch extends AttributionFields {
@@ -135,6 +142,39 @@ export function attributionToQuery(
   return params;
 }
 
+const HOSTNAME =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+/**
+ * Pure: the widget's `placement` and `embed_host` params (a partner page
+ * that embeds our widget). Hostnames only; our own hosts are ignored.
+ */
+export function widgetParams(search: string): {
+  placement?: string;
+  embedHost?: string;
+} {
+  const params = new URLSearchParams(
+    search.charAt(0) === '?' ? search.slice(1) : search
+  );
+  const out: { placement?: string; embedHost?: string } = {};
+  const placement = (params.get('placement') || '').trim();
+  if (placement) out.placement = clip(placement, 100);
+  const host = (params.get('embed_host') || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^www\./, '');
+  if (
+    host &&
+    host.length <= 253 &&
+    HOSTNAME.test(host) &&
+    !OWN_HOST.test(host)
+  ) {
+    out.embedHost = host;
+  }
+  return out;
+}
+
 /** Pure: the referrer's hostname when it is another site, else ''. */
 export function externalReferrerHost(
   referrer: string,
@@ -167,10 +207,12 @@ export function touchFor(input: {
   now?: Date;
 }): AttributionTouch | null {
   const params = parseAttributionParams(input.search);
-  const referrer = externalReferrerHost(input.referrer, input.host);
+  const widget = widgetParams(input.search);
+  const referrer =
+    widget.embedHost || externalReferrerHost(input.referrer, input.host);
   const entryPath = input.entryPath ? clip(input.entryPath, 200) : '';
   const partner = input.partner || null;
-  const hasParams = Object.keys(params).length > 0;
+  const hasParams = Object.keys(params).length > 0 || !!widget.placement;
   if (!hasParams && !referrer && !entryPath && !partner) return null;
   const defaults =
     partner && !params.utmSource ? PARTNER_UTM_DEFAULTS[partner] : null;
@@ -182,6 +224,7 @@ export function touchFor(input: {
   };
   if (referrer) touch.referrer = referrer;
   if (entryPath) touch.entryPath = entryPath;
+  if (widget.placement) touch.placement = widget.placement;
   if (partner) touch.partner = partner;
   return touch;
 }
@@ -190,6 +233,7 @@ const ARRIVAL_KEYS: Array<keyof AttributionFields> = [
   'landingPage',
   'entryPath',
   'referrer',
+  'placement',
   ...PARAM_FIELDS.map((p) => p[1]),
 ];
 
@@ -219,7 +263,8 @@ export function addTouch(
       at: now.toISOString(),
       landingPage: '/',
     };
-    const { at, ...fields } = first;
+    // A widget placement stays in its touch: forms send their own.
+    const { at, placement: _placement, ...fields } = first;
     return { ...fields, capturedAt: at, touches: [first] };
   }
   if (!touch) return existing;

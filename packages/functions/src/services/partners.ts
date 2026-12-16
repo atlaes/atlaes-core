@@ -129,14 +129,21 @@ function dropEmpty<T extends object>(o: T): T {
 /**
  * The credit for one incoming record: its `touches`, else the record's own
  * flat fields as one visit (widget leads, older clients). A widget's own
- * placement counts as evidence on that visit.
+ * placement counts as evidence on that one visit only; with touches, each
+ * visit carries its own placement (a partner widget's button).
  */
 export function creditFor(
   record: Record<string, unknown> | null | undefined,
   widgetPlacement?: string | null
 ): PartnerCredit {
+  const flat = !(
+    Array.isArray(record?.touches) && (record?.touches as unknown[]).length
+  );
   const touches = touchesOf(record).map((t) =>
-    dropEmpty({ ...t, placement: t.placement ?? widgetPlacement ?? null })
+    dropEmpty({
+      ...t,
+      placement: t.placement ?? (flat ? widgetPlacement : null) ?? null,
+    })
   );
   // Keep only the fields a touch has (the flat record carries lead data).
   const clean = touches.map((t) => {
