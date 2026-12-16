@@ -7,6 +7,7 @@ import {
   externalReferrerHost,
   parseAttributionParams,
   touchFor,
+  widgetParams,
   type Attribution,
 } from './attribution';
 
@@ -219,5 +220,54 @@ describe('touches', () => {
     const copy = cookieCopy(rec);
     expect(JSON.stringify(copy).length).toBeLessThanOrEqual(3500);
     expect(copy.touches?.[0].entryPath).toBe('/vg');
+  });
+});
+
+// A partner widget's button (gpr-refund-widget.html on widgets.atlaes.de).
+describe('widget clicks', () => {
+  const host = 'www.germanypensionrefund.com';
+  const t0 = new Date('2026-12-01T10:00:00.000Z');
+
+  it('reads placement and the embedding host, not the widget host', () => {
+    expect(
+      widgetParams(
+        '?placement=simplegermany-blog&embed_host=WWW.SimpleGermany.com.'
+      )
+    ).toEqual({
+      placement: 'simplegermany-blog',
+      embedHost: 'simplegermany.com',
+    });
+    expect(widgetParams('?embed_host=germanypensionrefund.com')).toEqual({});
+    expect(widgetParams('?embed_host=https://evil.example/x')).toEqual({});
+    const t = touchFor({
+      pathname: '/get-your-refund',
+      search:
+        '?via=refund-widget&placement=simplegermany-blog&embed_host=simplegermany.com',
+      referrer: 'https://widgets.atlaes.de/',
+      host,
+      now: t0,
+    });
+    expect(t).toEqual({
+      at: t0.toISOString(),
+      landingPage: '/get-your-refund',
+      via: 'refund-widget',
+      referrer: 'simplegermany.com',
+      placement: 'simplegermany-blog',
+    });
+  });
+
+  it('keeps the placement in its touch, not at the top', () => {
+    const rec = addTouch(
+      null,
+      touchFor({
+        pathname: '/',
+        search: '?placement=aab-guide',
+        referrer: '',
+        host,
+        now: t0,
+      })
+    );
+    expect(rec.placement).toBeUndefined();
+    expect(rec.touches?.[0].placement).toBe('aab-guide');
   });
 });

@@ -12,6 +12,14 @@ import {
   staffAttributionSchema,
 } from '../services/partners';
 import { PARTNER_REGISTER } from '../services/partner-attribution';
+import { z } from 'zod';
+import {
+  LEGACY_SHEETS,
+  importLegacySheet,
+  listIntroductions,
+  recordIntroduction,
+  staffIntroductionSchema,
+} from '../services/partner-introductions';
 
 /**
  * Referral-partner figures (GPR_Creet_Page_NewPlatform_Brief 2026-12-02
@@ -25,6 +33,13 @@ import { PARTNER_REGISTER } from '../services/partner-attribution';
  *   PUT /claims/:id/attribution { partner|null, placement?, reason,
  *     evidence?, introducedOn? } → staff record or correction for the
  *     person behind the claim (account + all their claims), audited.
+ *   GET /introductions?email=&partner= → introductions by e-mail
+ *     (services/partner-introductions.ts).
+ *   POST /introductions { email, partner, placement?, channel,
+ *     introducedOn, reference?, evidence? } → staff record an introduction
+ *     before (or apart from) an account; audited. AAB e-mails get AAB-E-nnn.
+ *   POST /introductions/import { sheet, csv, dryRun, dateOrder? } → the
+ *     Wix-era sheet export; dry run first. Sends no e-mails.
  */
 const partnersAdmin = new Hono();
 partnersAdmin.use('*', authMiddleware, requireRole('admin'));
@@ -96,5 +111,92 @@ partnersAdmin.put(
     }
   }
 );
+
+async function jsonBody(c: { req: { json(): Promise<unknown> } }) {
+  try {
+    return { ok: true as const, body: await c.req.json() };
+  } catch {
+    return { ok: false as const };
+  }
+}
+
+partnersAdmin.get('/introductions', async (c) => {
+  try {
+    const rows = await listIntroductions({
+      email: c.req.query('email') || undefined,
+      partner: c.req.query('partner') || undefined,
+      limit: Number(c.req.query('limit')) || undefined,
+    });
+    return c.json({ success: true, introductions: rows });
+  } catch (error) {
+    logger.error('Partner introductions list error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to load' }, 500);
+  }
+});
+
+partnersAdmin.post('/introductions', async (c) => {
+  const read = await jsonBody(c);
+  if (!read.ok) return c.json({ success: false, error: 'Invalid JSON' }, 400);
+  const parsed = staffIntroductionSchema.safeParse(read.body);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return c.json(
+      {
+        success: false,
+        error: issue ? `${issue.path.join('.')}: ${issue.message}` : 'Invalid',
+      },
+      400
+    );
+  }
+  try {
+    const saved = await recordIntroduction(
+      parsed.data,
+      (c.get('user') as { id: string }).id
+    );
+    return c.json({ success: true, introduction: saved });
+  } catch (error) {
+    if (String((error as { code?: string })?.code) === '23505') {
+      return c.json(
+        { success: false, error: 'That reference is already used' },
+        409
+      );
+    }
+    logger.error('Partner introduction save error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to save' }, 500);
+  }
+});
+
+const importSchema = z.object({
+  sheet: z.enum(LEGACY_SHEETS),
+  csv: z.string().min(1).max(20_000_000),
+  dryRun: z.boolean().default(true),
+  dateOrder: z.enum(['dmy', 'mdy']).optional(),
+});
+
+partnersAdmin.post('/introductions/import', async (c) => {
+  const read = await jsonBody(c);
+  if (!read.ok) return c.json({ success: false, error: 'Invalid JSON' }, 400);
+  const parsed = importSchema.safeParse(read.body);
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: parsed.error.issues[0]?.message ?? 'Invalid' },
+      400
+    );
+  }
+  try {
+    const result = await importLegacySheet(parsed.data.csv, parsed.data.sheet, {
+      dryRun: parsed.data.dryRun,
+      dateOrder: parsed.data.dateOrder,
+      actorId: (c.get('user') as { id: string }).id,
+    });
+    return c.json({ success: true, result });
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Not a sheet')) {
+      return c.json({ success: false, error: error.message }, 400);
+    }
+    logger.error('Legacy sheet import error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Import failed' }, 500);
+  }
+});
 
 export default partnersAdmin;

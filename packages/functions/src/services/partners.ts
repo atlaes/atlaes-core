@@ -13,7 +13,11 @@ import {
 import { z } from 'zod';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
-import { auditLogs, users } from '../drizzle/schema/shared';
+import {
+  auditLogs,
+  partnerIntroductions,
+  users,
+} from '../drizzle/schema/shared';
 import { leads } from '../drizzle/schema/leads';
 import { claimsTable } from '../drizzle/schema/claims';
 import { payoutReleases } from '../drizzle/schema/payout';
@@ -110,6 +114,15 @@ export const attributionExtraFields = {
 export interface StoredAttribution {
   touches: AttributionTouch[];
   resolution: AttributionResolution;
+  /** Set when the credit came from a partner introduction record. */
+  introduction?: {
+    id?: string;
+    source: 'staff' | 'legacy_import';
+    channel: string;
+    reference?: string | null;
+    sheet?: string;
+    introducedAt: string;
+  };
 }
 
 export interface PartnerCredit {
@@ -129,14 +142,21 @@ function dropEmpty<T extends object>(o: T): T {
 /**
  * The credit for one incoming record: its `touches`, else the record's own
  * flat fields as one visit (widget leads, older clients). A widget's own
- * placement counts as evidence on that visit.
+ * placement counts as evidence on that one visit only; with touches, each
+ * visit carries its own placement (a partner widget's button).
  */
 export function creditFor(
   record: Record<string, unknown> | null | undefined,
   widgetPlacement?: string | null
 ): PartnerCredit {
+  const flat = !(
+    Array.isArray(record?.touches) && (record?.touches as unknown[]).length
+  );
   const touches = touchesOf(record).map((t) =>
-    dropEmpty({ ...t, placement: t.placement ?? widgetPlacement ?? null })
+    dropEmpty({
+      ...t,
+      placement: t.placement ?? (flat ? widgetPlacement : null) ?? null,
+    })
   );
   // Keep only the fields a touch has (the flat record carries lead data).
   const clean = touches.map((t) => {
@@ -186,25 +206,47 @@ export async function adoptUserPartner(
 }
 
 /**
- * The credit of the first partner-credited eligibility lead for this
- * e-mail: how an account created from a magic link (the sign-up lead was
- * stored at the link request) inherits the introduction.
+ * The first valid introduction for this e-mail: the earliest of its
+ * partner-credited leads (eligibility check, contact form, capture box)
+ * and its partner introductions (staff records, imported Wix-era sheet
+ * rows). How an account created later inherits the introduction.
  */
 export async function partnerFromLeads(
   email: string
 ): Promise<PartnerCredit | null> {
-  const [row] = await db
+  const address = email.trim().toLowerCase();
+  const [lead] = await db
     .select({
       partner: leads.partner,
       placement: leads.placement,
       attribution: leads.attribution,
+      at: leads.createdAt,
     })
     .from(leads)
-    .where(
-      and(eq(leads.email, email.trim().toLowerCase()), isNotNull(leads.partner))
-    )
+    .where(and(eq(leads.email, address), isNotNull(leads.partner)))
     .orderBy(asc(leads.createdAt))
     .limit(1);
+  const [intro] = await db
+    .select({
+      id: partnerIntroductions.id,
+      partner: partnerIntroductions.partner,
+      placement: partnerIntroductions.placement,
+      attribution: partnerIntroductions.attribution,
+      at: partnerIntroductions.introducedAt,
+    })
+    .from(partnerIntroductions)
+    .where(
+      and(
+        eq(partnerIntroductions.email, address),
+        isNotNull(partnerIntroductions.partner)
+      )
+    )
+    .orderBy(asc(partnerIntroductions.introducedAt))
+    .limit(1);
+
+  const leadAt = lead?.at ? new Date(lead.at).getTime() : Infinity;
+  const introAt = intro?.at ? new Date(intro.at).getTime() : Infinity;
+  const row = introAt < leadAt ? intro : lead;
   const partner = normalizePartner(row?.partner);
   if (!row || !partner) return null;
   const stored = row.attribution as StoredAttribution | null;
@@ -235,6 +277,16 @@ export async function inheritPartnerFromLeads(
 ): Promise<void> {
   try {
     await adoptUserPartner(userId, await partnerFromLeads(email));
+    // Link the e-mail's introductions to the account (for the admin view).
+    await db
+      .update(partnerIntroductions)
+      .set({ userId, appliedAt: new Date() })
+      .where(
+        and(
+          eq(partnerIntroductions.email, email.trim().toLowerCase()),
+          isNull(partnerIntroductions.userId)
+        )
+      );
   } catch (error) {
     logger.warn('Could not tag the account with its partner', {
       error: error instanceof Error ? error.message : String(error),

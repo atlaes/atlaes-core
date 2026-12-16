@@ -99,3 +99,91 @@ export async function setClaimAttribution(
   );
   return data.attribution;
 }
+
+// ------------------------------------------------- introductions (0045)
+
+export type IntroductionChannel = 'email' | 'partner_case' | 'manual';
+export type ApplyOutcome =
+  | 'applied'
+  | 'no_account'
+  | 'already_credited'
+  | 'conflict';
+
+export interface Introduction {
+  id: string;
+  email: string;
+  partner: string | null;
+  placement: string | null;
+  channel: string;
+  source: 'staff' | 'legacy_import';
+  introducedAt: string;
+  reference: string | null;
+  evidence: string | null;
+  review: string[];
+  accountId: string | null;
+  accountPartner: string | null;
+}
+
+export interface IntroductionInput {
+  email: string;
+  partner: string;
+  placement: string | null;
+  channel: IntroductionChannel;
+  introducedOn: string;
+  reference: string | null;
+  evidence: string | null;
+}
+
+export interface RecordedIntroduction {
+  id: string;
+  reference: string | null;
+  outcome: ApplyOutcome;
+  currentPartner?: string;
+}
+
+export type LegacySheet = 'leads' | 'v0900' | 'wegzug';
+
+export interface LegacyImportResult {
+  sheet: LegacySheet;
+  dryRun: boolean;
+  total: number;
+  credited: number;
+  alreadyImported: number;
+  imported: number;
+  byPartner: Record<string, number>;
+  accounts: Record<ApplyOutcome, number>;
+  skipped: Array<{ row: number; reason: string }>;
+}
+
+export async function getIntroductions(filter: {
+  email?: string;
+  partner?: string;
+}): Promise<Introduction[]> {
+  const { data } = await apiClient.get('/admin/partners/introductions', {
+    params: {
+      email: filter.email || undefined,
+      partner: filter.partner || undefined,
+    },
+  });
+  return data.introductions;
+}
+
+export async function recordIntroduction(
+  input: IntroductionInput
+): Promise<RecordedIntroduction> {
+  const { data } = await apiClient.post('/admin/partners/introductions', input);
+  return data.introduction;
+}
+
+export async function importLegacySheet(input: {
+  sheet: LegacySheet;
+  csv: string;
+  dryRun: boolean;
+  dateOrder?: 'dmy' | 'mdy';
+}): Promise<LegacyImportResult> {
+  const { data } = await apiClient.post(
+    '/admin/partners/introductions/import',
+    input
+  );
+  return data.result;
+}

@@ -196,3 +196,50 @@ describe('touchesOf', () => {
     expect(touchesOf(null)).toEqual([]);
   });
 });
+
+// A partner widget's button: placement + the embedding page's host.
+describe('widget clicks', () => {
+  it('credits the widget placement on the partner page', () => {
+    const r = resolveAttribution([
+      { at: '2026-12-01T10:00:00Z', landingPage: '/get-your-refund' },
+      {
+        at: '2026-12-05T10:00:00Z',
+        landingPage: '/check/3-step',
+        via: 'refund-widget',
+        placement: 'simplegermany-blog',
+        referrer: 'simplegermany.com',
+      },
+    ]);
+    expect(r).toMatchObject({
+      partner: 'simplegermany',
+      placement: 'simplegermany-blog',
+      matchedBy: 'placement',
+      touchIndex: 1,
+      review: [],
+    });
+  });
+
+  it('falls back to the embedding host for a placement it does not know', () => {
+    const r = resolveAttribution([
+      {
+        landingPage: '/check/3-step',
+        via: 'refund-widget',
+        placement: 'expatica-guide',
+        referrer: 'expatica.com',
+      },
+    ]);
+    expect(r.partner).toBe('expatica');
+    expect(r.matchedBy).toBe('referrer_domain');
+    expect(r.review).toEqual([
+      'Widget placement not linked to a partner: expatica-guide',
+    ]);
+  });
+
+  it('raises nothing for our own pages’ widgets', () => {
+    const r = resolveAttribution([
+      { landingPage: '/check/3-step', placement: 'refund-calculator' },
+    ]);
+    expect(r.partner).toBeNull();
+    expect(r.review).toEqual([]);
+  });
+});

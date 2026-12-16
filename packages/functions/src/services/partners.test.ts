@@ -233,6 +233,24 @@ describe('partner tag on leads, accounts and claims', () => {
     await testClient`DELETE FROM gpr.leads WHERE email = ${email}`;
   });
 
+  it('stamps a form placement on a flat record only, not on every visit', () => {
+    const flat = creditFor({ utmSource: 'google' }, 'simplegermany-blog');
+    expect(flat.partner).toBe('simplegermany');
+    const withVisits = creditFor(
+      {
+        touches: [
+          { at: '2026-12-01T10:00:00Z', landingPage: '/', utmSource: 'google' },
+          { at: '2026-12-02T10:00:00Z', landingPage: '/contact-us' },
+        ],
+      },
+      'contact'
+    );
+    expect(withVisits.partner).toBeNull();
+    expect(
+      withVisits.attribution.touches.every((t) => t.placement === undefined)
+    ).toBe(true);
+  });
+
   it('keeps the account partner when a later claim names another', async () => {
     const user = await makeUser('first-intro');
     await ClaimsApplicationService.createClaim(

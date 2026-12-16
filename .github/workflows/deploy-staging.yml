@@ -159,6 +159,13 @@ jobs:
               exit 0
             fi
 
+            # A migration older than the last applied one would never run
+            # (routes/migrations.ts refuses); retrying cannot fix that.
+            if echo "$RESPONSE" | grep -q '"error":"migration order"'; then
+              echo "::error::Migration order: renumber the migration(s) named above after the last applied one."
+              exit 1
+            fi
+
             echo "Deployed container not yet on tag $EXPECTED_TAG — retrying in ${SLEEP_SECONDS}s..."
             LAST_RESPONSE="$RESPONSE"
             sleep "$SLEEP_SECONDS"

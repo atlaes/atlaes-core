@@ -119,7 +119,7 @@ export interface TouchMatch {
 export interface AttributionResolution {
   partner: string | null;
   placement: string | null;
-  matchedBy: MatchType | 'staff' | null;
+  matchedBy: MatchType | 'staff' | 'introduction' | null;
   /** Index of the credited touch in the touches given. */
   touchIndex: number | null;
   /** Reasons for a person to look at this attribution. */
@@ -273,6 +273,17 @@ const OWN_HOST =
 
 const TEST_SOURCES = ['testform', 'test', 'tes', 'testpartner'];
 
+/** Placements of our own pages' widgets and forms (no partner). */
+const OWN_PLACEMENTS = [
+  'refund-calculator',
+  'waiting-calculator',
+  'waiting-period-guide',
+  'office-finder',
+  'v0900',
+  'rentenbeitragserstattung',
+  'contact',
+];
+
 /** Widget placements (CSV placement ids) → partner. */
 function placementPartner(placement: string): string | null {
   const p = normaliseKey(placement).replace(/-/g, '');
@@ -402,6 +413,13 @@ function touchNotes(t: AttributionTouch): string[] {
   const host = normaliseHost(t.referrer);
   if (host && REVIEW_HOSTS.includes(host)) {
     notes.push(`Unknown referring site: ${host}`);
+  }
+  if (t.placement && !placementPartner(t.placement)) {
+    if (!OWN_PLACEMENTS.includes(t.placement.trim().toLowerCase())) {
+      notes.push(
+        `Widget placement not linked to a partner: ${t.placement.trim().slice(0, 100)}`
+      );
+    }
   }
   const medium = normaliseKey(t.utmMedium);
   if (medium === 'partner' && !normaliseKey(t.utmSource) && !t.placement) {
