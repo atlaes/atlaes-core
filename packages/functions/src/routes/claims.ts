@@ -21,7 +21,7 @@ import {
 } from '../drizzle/schema/claims';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { getPresignedUrl } from '../utils/s3';
-import { partnerField } from '../services/partners';
+import { partnerField, touchSchema, touchesField } from '../services/partners';
 import {
   buildClientA1002,
   ClientA1002Error,
@@ -37,22 +37,17 @@ const claims = new Hono();
 // applicationId (→ drv_refund) or nothing (→ drv_refund by request origin);
 // the VBL app passes nothing (→ vbl_refund, later bav_cashout when it saves
 // pensionType 'private').
-const attributionSchema = z
-  .object({
-    utmSource: z.string().max(200).optional(),
-    utmMedium: z.string().max(200).optional(),
-    utmCampaign: z.string().max(200).optional(),
-    utmTerm: z.string().max(200).optional(),
-    utmContent: z.string().max(200).optional(),
-    gclid: z.string().max(200).optional(),
-    fbclid: z.string().max(200).optional(),
-    via: z.string().max(200).optional(),
-    partner: partnerField,
-    referrer: z.string().max(2000).optional(),
-    landingPage: z.string().max(2000).optional(),
-    capturedAt: z.string().max(40).optional(),
-  })
-  .strip();
+// First visit's fields at the top, the visit list in `touches` (apps/gpr
+// lib/attribution.ts). Over-long or malformed values are clipped or
+// dropped; attribution never fails a claim.
+const attributionSchema = touchSchema.extend({
+  partner: partnerField,
+  capturedAt: z
+    .unknown()
+    .optional()
+    .transform((v) => (typeof v === 'string' ? v.slice(0, 40) : null)),
+  touches: touchesField,
+});
 
 // Authority certifying the identity confirmation form (GPR ID step). Free
 // text, so a later authority type needs no backend change; null clears.

@@ -516,9 +516,11 @@ export const claimsTable = claims.table(
     // First-touch marketing attribution captured by the GPR site (utm_*,
     // gclid, fbclid, via, referrer, landing page); see apps/gpr/lib/attribution.ts.
     attribution: jsonb('attribution'),
-    // Referral partner (services/partners.ts, migration 0040): from the
-    // attribution at creation, else the account's partner. Never changed.
+    // Referral partner (services/partners.ts, migration 0040): the
+    // account's partner (first introduction), else this claim's
+    // attribution. Changed only by an audited staff correction.
     partner: varchar('partner', { length: 40 }),
+    placement: varchar('placement', { length: 100 }),
 
     // Product discriminator: 'public' (VBL/ZVK refund) | 'private' (bAV
     // cash-out). Null on rows created before the column existed. Kept for

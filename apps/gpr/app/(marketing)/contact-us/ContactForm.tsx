@@ -45,6 +45,12 @@ export function contactPayload(input: {
     gclid: a.gclid,
     fbclid: a.fbclid,
     via: a.via,
+    entryPath: a.entryPath,
+    utmId: a.utmId,
+    gbraid: a.gbraid,
+    wbraid: a.wbraid,
+    msclkid: a.msclkid,
+    touches: a.touches,
     submittedAt: new Date().toISOString(),
     hp: input.hp,
   };

@@ -3,6 +3,8 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
+import { creditFor } from '../partners';
+import { referrerWithoutQuery } from '../partner-attribution';
 import {
   leadsConfig,
   guideKeyForType,
@@ -57,6 +59,13 @@ export interface CreateLeadInput {
   utmContent?: string | null;
   gclid?: string | null;
   fbclid?: string | null;
+  /** Partner attribution evidence kept in leads.attribution. */
+  entryPath?: string | null;
+  utmId?: string | null;
+  gbraid?: string | null;
+  wbraid?: string | null;
+  msclkid?: string | null;
+  touches?: unknown[];
   consentPrivacy?: boolean;
   consentMarketing?: boolean;
   submittedAt?: string | null; // ISO, client clock
@@ -116,9 +125,19 @@ export async function createLead(
     blank(input.widget) ??
     (guide ? leadsConfig.guides[guide].defaultWidget : 'REFUND-WIDGET');
 
+  // Partner attribution: the widget's placement is the strongest evidence;
+  // its own tag is kept when it names no partner (refund-calculator …).
+  const placement = blank(input.placement);
+  const credit = creditFor(
+    input as unknown as Record<string, unknown>,
+    placement
+  );
+
   const row: NewLead = {
     type: input.type,
-    placement: blank(input.placement),
+    placement: credit.partner ? credit.placement : placement,
+    partner: credit.partner,
+    attribution: credit.attribution,
     email: input.email.trim().toLowerCase(),
     firstName: blank(input.firstName),
     lastName: blank(input.lastName),
@@ -137,7 +156,7 @@ export async function createLead(
     incomeEntered: blank(input.incomeEntered),
     widget,
     via: blank(input.via),
-    referrer: blank(input.referrer),
+    referrer: referrerWithoutQuery(blank(input.referrer)),
     landingPage: blank(input.landingPage),
     utmSource: blank(input.utmSource),
     utmMedium: blank(input.utmMedium),
