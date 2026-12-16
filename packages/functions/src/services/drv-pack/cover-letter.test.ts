@@ -80,6 +80,22 @@ describe('cover letter plan', () => {
     expect(t).toContain('Verbindungsstelle: AUSTRALIEN');
   });
 
+  it('identifies the client by date of birth when the VSNR is unknown', async () => {
+    const { font, bold } = await fonts();
+    const t = texts(
+      buildCoverLetterPlan(
+        { ...base, vsnr: '', dateOfBirth: '12.03.1990' },
+        font,
+        bold
+      )
+    );
+    expect(t).toContain('Versicherungsnr.: nicht bekannt, geb. 12.03.1990');
+    const body = t.join(' ');
+    expect(body).toContain('Sharma, Priya, geboren am 12.03.1990, an.');
+    expect(body).toContain('Versicherungsnummer liegt unserer');
+    expect(body).not.toMatch(/Versicherungsnr\. ,/);
+  });
+
   it('keeps every op inside the A4 page', async () => {
     const { font, bold } = await fonts();
     for (const op of buildCoverLetterPlan(base, font, bold)) {

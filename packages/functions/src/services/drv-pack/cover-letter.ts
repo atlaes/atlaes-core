@@ -17,6 +17,7 @@ import { A4 } from '../claim-pdf/constants';
 import { wrapText } from '../claim-pdf/text-layout';
 import { loadGprAsset } from './assets';
 import { toPdfText } from '../../utils/pdf-text';
+import { VSNR_UNKNOWN_DE } from './register';
 
 export const VIVIDIUS = {
   name: 'Vividius Rechtsanwälte',
@@ -55,7 +56,9 @@ export interface CoverLetterInput {
   ourRef: string; // Aktenzeichen, e.g. "06152-26"
   date: Date;
   client: { lastName: string; firstName: string };
-  vsnr: string; // spaced as on record
+  vsnr: string; // spaced as on record; '' when the client has none
+  /** DD.MM.YYYY; identifies the client when the VSNR is unknown. */
+  dateOfBirth?: string;
   anlagen: string[]; // rendered bullets, in envelope order
 }
 
@@ -188,7 +191,9 @@ export function buildCoverLetterPlan(
   });
   ops.push({
     kind: 'text',
-    text: `Versicherungsnr.: ${input.vsnr}`,
+    text: input.vsnr
+      ? `Versicherungsnr.: ${input.vsnr}`
+      : `Versicherungsnr.: ${VSNR_UNKNOWN_DE}${input.dateOfBirth ? `, geb. ${input.dateOfBirth}` : ''}`,
     x: marginLeft,
     yTop: COVER.subjectTop + lineHeight,
     size: fontSize,
@@ -210,8 +215,14 @@ export function buildCoverLetterPlan(
 
   line('Sehr geehrte Damen und Herren,');
   blank();
+  const identifiedBy = input.vsnr
+    ? `Versicherungsnr. ${input.vsnr}`
+    : `geboren am ${input.dateOfBirth ?? ''}`;
+  const noVsnr = input.vsnr
+    ? ''
+    : ' Die Versicherungsnummer liegt unserer Mandantschaft nicht vor. Wir bitten, das Versicherungskonto anhand der Angaben im Antrag (Name, Geburtsdatum, Geburtsort und letzte Anschrift in Deutschland) zuzuordnen.';
   para(
-    `in der vorbezeichneten Angelegenheit zeigen wir die anwaltliche Vertretung von ${clientName}, Versicherungsnr. ${input.vsnr}, an. Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung bei Aufenthalt im Ausland (V0901) sowie die folgenden Dokumente:`
+    `in der vorbezeichneten Angelegenheit zeigen wir die anwaltliche Vertretung von ${clientName}, ${identifiedBy}, an.${noVsnr} Namens und in Vollmacht unserer Mandantschaft überreichen wir Ihnen beiliegend einen Antrag auf Beitragserstattung bei Aufenthalt im Ausland (V0901) sowie die folgenden Dokumente:`
   );
   blank();
   for (const a of input.anlagen) {
