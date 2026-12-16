@@ -119,7 +119,7 @@ export interface TouchMatch {
 export interface AttributionResolution {
   partner: string | null;
   placement: string | null;
-  matchedBy: MatchType | 'staff' | null;
+  matchedBy: MatchType | 'staff' | 'introduction' | null;
   /** Index of the credited touch in the touches given. */
   touchIndex: number | null;
   /** Reasons for a person to look at this attribution. */

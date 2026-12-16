@@ -28,6 +28,7 @@ import {
  */
 
 const MATCHED_BY: Record<string, string> = {
+  introduction: 'recorded introduction',
   entry_path: 'partner link',
   placement: 'widget placement',
   utm_source_medium: 'utm source + medium',
@@ -291,7 +292,9 @@ export function PartnerAttributionCard({
               Cancel
             </Button>
           </div>
-          <ErrorText error={save.error} fallback="Could not save" />
+          {save.isError && (
+            <ErrorText error={save.error} fallback="Could not save" />
+          )}
         </div>
       )}
     </div>

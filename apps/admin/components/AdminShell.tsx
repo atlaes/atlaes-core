@@ -14,6 +14,7 @@ import {
   Newspaper,
   Building2,
   ClipboardCheck,
+  Users,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -63,6 +64,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: ClipboardCheck,
       count: undefined,
       active: pathname.startsWith('/eligibility-leads'),
+    },
+    {
+      href: '/partners',
+      label: 'Partners',
+      icon: Users,
+      count: undefined,
+      active: pathname.startsWith('/partners'),
     },
     {
       href: '/law-firms',
@@ -169,6 +177,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
             </Link>
             <Link href="/eligibility-leads" className="text-gray-700">
               Eligibility leads
+            </Link>
+            <Link href="/partners" className="text-gray-700">
+              Partners
             </Link>
             <Link href="/law-firms" className="text-gray-700">
               Law firms
