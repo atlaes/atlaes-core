@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   countryBlock,
   decide,
   formatMonth,
   isComplete,
   reasonLine,
+  serviceExclusionOf,
+  setServiceExclusions,
+  DEFAULT_SERVICE_EXCLUSIONS,
+  RESULT_COPY,
   visibleQuestions,
   type EligibilityAnswers,
   type GermanMonthsAnswer,
@@ -482,5 +486,71 @@ describe('reason lines', () => {
         name
       )
     ).toContain('state pension system of Türkiye.');
+  });
+});
+
+describe('service exclusions (Johannes, 16 Dec 2026)', () => {
+  afterEach(() => setServiceExclusions(DEFAULT_SERVICE_EXCLUSIONS));
+
+  const countries = (citizenship: string, residence: string, c2?: string) => ({
+    citizenship,
+    secondCitizenship: c2 ?? null,
+    residence,
+  });
+
+  it('excludes Moroccans in Morocco and Tunisians in Tunisia', () => {
+    expect(countryBlock(countries('MA', 'MA'))).toBe('service-excluded');
+    expect(countryBlock(countries('TN', 'TN'))).toBe('service-excluded');
+    const d = decide(countries('MA', 'MA'), NOW);
+    expect(d.result).toBe('NOT_NOW');
+    expect(d.blockReason).toBe('service-excluded');
+    expect(isComplete(countries('TN', 'TN'))).toBe(true);
+  });
+
+  it('keeps nationals living elsewhere and foreigners living there in the normal checks', () => {
+    expect(countryBlock(countries('MA', 'AE'))).toBeNull();
+    expect(countryBlock(countries('TN', 'CA'))).toBeNull();
+    expect(countryBlock(countries('US', 'MA'))).toBeNull();
+    expect(countryBlock(countries('MA', 'TN'))).toBeNull();
+    const d = decide(
+      { ...countries('MA', 'AE'), lastContribution: ym('1/2020') },
+      NOW
+    );
+    expect(d.result).toBe('PROCEED');
+  });
+
+  it('counts a second citizenship', () => {
+    expect(countryBlock(countries('US', 'MA', 'MA'))).toBe('service-excluded');
+    expect(serviceExclusionOf(countries('US', 'TN', 'TN'))).toEqual({
+      citizenship: 'TN',
+      residence: 'TN',
+    });
+  });
+
+  it('leaves a filing-rule block its own reason', () => {
+    // A French citizen is blocked by citizenship before the exclusion.
+    expect(countryBlock(countries('FR', 'MA', 'MA'))).toBe('citizenship');
+  });
+
+  it('follows the configured list', () => {
+    setServiceExclusions([{ citizenship: 'DZ', residence: 'DZ' }]);
+    expect(countryBlock(countries('DZ', 'DZ'))).toBe('service-excluded');
+    expect(countryBlock(countries('MA', 'MA'))).toBeNull();
+    setServiceExclusions([]);
+    expect(countryBlock(countries('TN', 'TN'))).toBeNull();
+  });
+
+  it('uses the agreed copy', () => {
+    expect(RESULT_COPY.serviceExcluded.title).toBe(
+      'We’re currently unable to offer our service'
+    );
+    expect(RESULT_COPY.serviceExcluded.button).toBe('Check another case');
+    expect(
+      reasonLine(
+        'service-excluded',
+        { residence: 'MA', sixtyCountry: null },
+        (c) => c
+      )
+    ).toContain('Due to the payment requirements');
   });
 });
