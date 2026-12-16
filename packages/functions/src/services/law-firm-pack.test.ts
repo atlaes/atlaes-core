@@ -67,6 +67,18 @@ describe('drvPackClientFromClaim', () => {
     });
   });
 
+  it('carries the previous surnames (V0901 Geburtsname / Frühere Namen)', () => {
+    const m = drvPackClientFromClaim({
+      ...full,
+      birthName: 'Mokoena',
+      formerNames: 'Dlamini',
+    });
+    expect(m.client).toMatchObject({
+      birthName: 'Mokoena',
+      formerNames: 'Dlamini',
+    });
+  });
+
   it('lists what is missing instead of guessing', () => {
     const m = drvPackClientFromClaim({
       ...full,

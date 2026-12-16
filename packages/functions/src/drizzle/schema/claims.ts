@@ -600,6 +600,18 @@ export const claimsTable = claims.table(
     bankCity: varchar('bank_city', { length: 100 }),
     bankPostalCode: varchar('bank_postal_code', { length: 20 }),
     bankCountry: varchar('bank_country', { length: 100 }),
+    // GPR intake payout profiles (migration 0046, GPR-Payout-Fields-v2):
+    // the local clearing code of the currency profile (BSB, IFSC, ACH
+    // routing number, sort code, …; AUD also fills bsb), the account type
+    // (INR/IDR), the client's own currency choice (preferredCurrency is the
+    // proposed transfer currency: EUR on the fallback) and "Add bank
+    // details later".
+    bankRoutingCode: varchar('bank_routing_code', { length: 40 }),
+    bankAccountType: varchar('bank_account_type', { length: 20 }),
+    requestedCurrency: varchar('requested_currency', { length: 10 }),
+    bankDetailsDeferredAt: timestamp('bank_details_deferred_at', {
+      withTimezone: true,
+    }),
     // VBL bank-details step: the client asked us to open a free EUR account
     // for the payout instead of giving an account (migration 0033).
     eurAccountRequest: jsonb('eur_account_request').$type<EurAccountRequest>(),
@@ -708,6 +720,9 @@ export const claimsTable = claims.table(
     vsnrWaivedAt: timestamp('vsnr_waived_at', { withTimezone: true }),
     sex: varchar('sex', { length: 10 }), // 'male' | 'female' | 'none' | 'diverse'
     birthName: varchar('birth_name', { length: 255 }),
+    // Other previous surnames (V0901 section 2 "Frühere Namen", not on
+    // A1002); the passport step collects them with birthName (0046).
+    formerNames: varchar('former_names', { length: 255 }),
     phone: varchar('phone', { length: 50 }),
     germanContributionMonths: integer('german_contribution_months'),
     // Per-case V0901 answer overrides set by ops (5.1/6.1/6.3/8.1, see

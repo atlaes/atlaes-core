@@ -74,6 +74,7 @@ import {
   type RouteOptions,
 } from './providers';
 import { ecbReferenceRate } from './ecb';
+import { routingLabelFor } from './intake-profiles';
 import { normaliseCurrency } from './currency-routing';
 import { parsePeriodsFromOcr } from './periods';
 import { reviewReasons } from './review-flags';
@@ -292,9 +293,22 @@ function intakeAccount(c: ClaimRow): PayoutAccount {
     iban: c.iban ?? null,
     bic: c.swiftBic ?? null,
     accountNumber: c.accountNumber ?? null,
-    routingLabel: c.bsb ? 'BSB' : null,
-    routingValue: c.bsb ?? null,
+    ...intakeRouting(c),
   };
+}
+
+/** The intake's local clearing code (0046) or, on older claims, the BSB. */
+function intakeRouting(c: ClaimRow): {
+  routingLabel: string | null;
+  routingValue: string | null;
+} {
+  if (c.bankRoutingCode) {
+    return {
+      routingLabel: routingLabelFor(c.requestedCurrency || c.preferredCurrency),
+      routingValue: c.bankRoutingCode,
+    };
+  }
+  return { routingLabel: c.bsb ? 'BSB' : null, routingValue: c.bsb ?? null };
 }
 
 /** The ATLAES IBAN ops set in the admin (or the legacy env value). */

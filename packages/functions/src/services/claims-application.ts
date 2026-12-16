@@ -64,6 +64,8 @@ import {
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, creditFor, normalizePartner } from './partners';
 import { abmeldungFields } from './abmeldung-ocr';
+import { intakePlan } from './payout-flow/intake-profiles';
+import { countryCode } from './payout-flow/bank-validation';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -94,6 +96,10 @@ export interface ClaimPersonalInfo {
   passportNumber?: string;
   passportIssueDate?: string;
   passportExpiryDate?: string;
+  /** Surname at birth (A1002/V0901 "Geburtsname"). */
+  birthName?: string;
+  /** Other previous surnames (V0901 "Frühere Namen"). */
+  formerNames?: string;
 }
 
 export interface ClaimCurrentAddress {
@@ -137,6 +143,13 @@ export interface ClaimBankDetails {
   bankCity?: string;
   bankPostalCode?: string;
   bankCountry?: string;
+  /** Local clearing code of the currency profile (migration 0046). */
+  bankRoutingCode?: string;
+  bankAccountType?: string;
+  /** The client's own choice; preferredCurrency is the transfer currency. */
+  requestedCurrency?: string;
+  /** "Add bank details later": sets/clears bank_details_deferred_at. */
+  bankDetailsDeferred?: boolean;
 }
 
 // bAV cash-out intake (pensionType = 'private'). Mirrors the bAV column
@@ -225,6 +238,8 @@ export interface Claim {
   passportNumber: string | null;
   passportIssueDate: string | null;
   passportExpiryDate: string | null;
+  birthName: string | null;
+  formerNames: string | null;
 
   // Current Address
   currentAddressLine1: string | null;
@@ -301,6 +316,10 @@ export interface Claim {
   bankCity: string | null;
   bankPostalCode: string | null;
   bankCountry: string | null;
+  bankRoutingCode: string | null;
+  bankAccountType: string | null;
+  requestedCurrency: string | null;
+  bankDetailsDeferredAt: Date | null;
   eurAccountRequest: EurAccountRequest | null;
 
   // Signature
@@ -453,6 +472,8 @@ function mapRowToClaim(row: any): Claim {
     passportNumber: row.passportNumber,
     passportIssueDate: row.passportIssueDate,
     passportExpiryDate: row.passportExpiryDate,
+    birthName: row.birthName ?? null,
+    formerNames: row.formerNames ?? null,
     currentAddressLine1: row.currentAddressLine1,
     currentAddressLine2: row.currentAddressLine2,
     currentCity: row.currentCity,
@@ -514,6 +535,10 @@ function mapRowToClaim(row: any): Claim {
     bankCity: row.bankCity,
     bankPostalCode: row.bankPostalCode,
     bankCountry: row.bankCountry,
+    bankRoutingCode: row.bankRoutingCode ?? null,
+    bankAccountType: row.bankAccountType ?? null,
+    requestedCurrency: row.requestedCurrency ?? null,
+    bankDetailsDeferredAt: row.bankDetailsDeferredAt ?? null,
     eurAccountRequest: (row.eurAccountRequest ??
       null) as EurAccountRequest | null,
     signatureId: row.signatureId,
@@ -821,10 +846,23 @@ export class ClaimsApplicationService {
           ? { caseType: caseTypeForPensionType(data.pensionType) }
           : {};
 
+      // "Add bank details later" is a flag in the API and a timestamp in the
+      // table; saving an account clears it.
+      const { bankDetailsDeferred, ...columns } = data;
+      const deferralPatch =
+        bankDetailsDeferred === undefined
+          ? {}
+          : {
+              bankDetailsDeferredAt: bankDetailsDeferred
+                ? (existing.bankDetailsDeferredAt ?? new Date())
+                : null,
+            };
+
       const result = await db
         .update(claimsTable)
         .set({
-          ...data,
+          ...columns,
+          ...deferralPatch,
           ...caseTypePatch,
           ...(existing.caseType === 'drv_refund' ? drvPackPatch(data) : {}),
           updatedAt: new Date(),
@@ -1415,11 +1453,27 @@ export class ClaimsApplicationService {
         if (!claim.germanStreet) errors.push('German address is required');
         if (!claim.germanCity) errors.push('German city is required');
         if (!claim.moveOutDate) errors.push('Move out date is required');
-        if (!claim.accountHolderName)
-          errors.push('Bank account holder name is required');
-        if (!claim.bankName) errors.push('Bank name is required');
-        if (!claim.iban?.trim() && !claim.accountNumber?.trim())
-          errors.push('IBAN or account number is required');
+        // Payout account: optional when the client chose "Add bank details
+        // later" (the release step asks for it, GPR-Payout-Fields-v2
+        // flow.defer); an unmapped currency may be saved without a number.
+        if (!claim.bankDetailsDeferredAt) {
+          if (!claim.accountHolderName)
+            errors.push('Bank account holder name is required');
+          if (!claim.bankName) errors.push('Bank name is required');
+          const plan = intakePlan(
+            countryCode(claim.bankCountry) ?? '',
+            claim.requestedCurrency || claim.preferredCurrency
+          );
+          const numberNeeded = plan.fields.some(
+            (f) => f.required && f.key !== 'swiftBic' && f.key !== 'routing'
+          );
+          if (
+            (numberNeeded || plan.branch === 'incomplete') &&
+            !claim.iban?.trim() &&
+            !claim.accountNumber?.trim()
+          )
+            errors.push('IBAN or account number is required');
+        }
         if (
           claim.germanContributionMonths === null ||
           claim.germanContributionMonths === undefined

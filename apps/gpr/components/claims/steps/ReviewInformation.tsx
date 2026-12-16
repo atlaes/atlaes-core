@@ -16,6 +16,7 @@ import {
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { ClaimStepName } from '@/lib/claims-api';
+import { INTAKE_PROFILES } from '@/components/account/payout/intake-profiles';
 
 interface AccordionSectionProps {
   title: string;
@@ -237,6 +238,19 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                 )}
               </span>
             </div>
+            {(claim?.birthName || claim?.formerNames) && (
+              <div className="claims-review-item full-width">
+                <span className="claims-review-label">Previous surnames</span>
+                <span className="claims-review-value">
+                  {[
+                    claim.birthName && `At birth: ${claim.birthName}`,
+                    claim.formerNames && `Other: ${claim.formerNames}`,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
           </div>
         </AccordionSection>
 
@@ -336,60 +350,90 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
           isExpanded={expandedSections.has('bank')}
           onToggle={() => toggleSection('bank')}
           onEdit={() => handleEdit('bankDetails')}
-          isComplete={!!claim?.bankDetails?.accountHolderName}
+          isComplete={
+            !!claim?.bankDetails?.accountHolderName ||
+            !!claim?.bankDetailsDeferredAt
+          }
         >
-          <div className="claims-review-grid">
-            <div className="claims-review-item">
-              <span className="claims-review-label">Currency</span>
-              <span className="claims-review-value">
-                {claim?.preferredCurrency || 'Not selected'}
-              </span>
+          {claim?.bankDetailsDeferredAt ? (
+            <p className="claims-review-value">
+              You chose to add your bank details later. We&apos;ll ask for them
+              before your refund is paid out.
+            </p>
+          ) : (
+            <div className="claims-review-grid">
+              <div className="claims-review-item">
+                <span className="claims-review-label">Currency</span>
+                <span className="claims-review-value">
+                  {claim?.requestedCurrency &&
+                  claim.preferredCurrency &&
+                  claim.requestedCurrency !== claim.preferredCurrency
+                    ? `${claim.preferredCurrency} (you asked for ${claim.requestedCurrency})`
+                    : claim?.preferredCurrency || 'Not selected'}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Account Holder</span>
+                <span className="claims-review-value">
+                  {claim?.bankDetails?.accountHolderName || 'Not provided'}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Bank</span>
+                <span className="claims-review-value">
+                  {claim?.bankDetails?.bankName || 'Not provided'}
+                </span>
+              </div>
+              {claim?.bankDetails?.iban && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">IBAN</span>
+                  <span className="claims-review-value">
+                    {claim.bankDetails.iban}
+                  </span>
+                </div>
+              )}
+              {(claim?.bankRoutingCode || claim?.bankDetails?.bsb) && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">
+                    {INTAKE_PROFILES[
+                      (
+                        claim.requestedCurrency ||
+                        claim.preferredCurrency ||
+                        ''
+                      ).toUpperCase()
+                    ]?.routing?.label ?? 'BSB'}
+                  </span>
+                  <span className="claims-review-value">
+                    {claim.bankRoutingCode || claim.bankDetails?.bsb}
+                  </span>
+                </div>
+              )}
+              {claim?.bankAccountType && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">Account type</span>
+                  <span className="claims-review-value">
+                    {claim.bankAccountType}
+                  </span>
+                </div>
+              )}
+              {claim?.bankDetails?.accountNumber && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">Account Number</span>
+                  <span className="claims-review-value">
+                    {claim.bankDetails.accountNumber}
+                  </span>
+                </div>
+              )}
+              {claim?.bankDetails?.swiftBic && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">SWIFT/BIC</span>
+                  <span className="claims-review-value">
+                    {claim.bankDetails.swiftBic}
+                  </span>
+                </div>
+              )}
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Account Holder</span>
-              <span className="claims-review-value">
-                {claim?.bankDetails?.accountHolderName || 'Not provided'}
-              </span>
-            </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Bank</span>
-              <span className="claims-review-value">
-                {claim?.bankDetails?.bankName || 'Not provided'}
-              </span>
-            </div>
-            {claim?.bankDetails?.iban && (
-              <div className="claims-review-item">
-                <span className="claims-review-label">IBAN</span>
-                <span className="claims-review-value">
-                  {claim.bankDetails.iban}
-                </span>
-              </div>
-            )}
-            {claim?.bankDetails?.bsb && (
-              <div className="claims-review-item">
-                <span className="claims-review-label">BSB</span>
-                <span className="claims-review-value">
-                  {claim.bankDetails.bsb}
-                </span>
-              </div>
-            )}
-            {claim?.bankDetails?.accountNumber && (
-              <div className="claims-review-item">
-                <span className="claims-review-label">Account Number</span>
-                <span className="claims-review-value">
-                  {claim.bankDetails.accountNumber}
-                </span>
-              </div>
-            )}
-            {claim?.bankDetails?.swiftBic && (
-              <div className="claims-review-item">
-                <span className="claims-review-label">SWIFT/BIC</span>
-                <span className="claims-review-value">
-                  {claim.bankDetails.swiftBic}
-                </span>
-              </div>
-            )}
-          </div>
+          )}
         </AccordionSection>
 
         {/* Signature */}

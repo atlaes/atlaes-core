@@ -12,6 +12,7 @@ import { COUNTRY_NAME_DE } from './drv-pack/register';
 import type { PackClient } from './drv-pack/pack';
 import type { Sex } from './drv-pack/v0901-form';
 import { sanitizeV0901Overrides } from './drv-pack/v0901-answers';
+import { routingLabelFor } from './payout-flow/intake-profiles';
 import {
   mapV0901Bank,
   type ClientBankAccount,
@@ -42,6 +43,8 @@ export interface DrvClaimFields {
   vsnrWaivedAt?: Date | string | null;
   sex: string | null;
   birthName: string | null;
+  /** Other previous surnames (V0901 "Frühere Namen", migration 0046). */
+  formerNames?: string | null;
   phone: string | null;
   germanContributionMonths: number | null;
   /** Ops overrides of the V0901 answers (claims.v0901_answers). */
@@ -53,6 +56,10 @@ export interface DrvClaimFields {
   swiftBic?: string | null;
   accountNumber?: string | null;
   bsb?: string | null;
+  /** Local clearing code of the intake's currency profile (0046). */
+  bankRoutingCode?: string | null;
+  requestedCurrency?: string | null;
+  preferredCurrency?: string | null;
   bankStreet?: string | null;
   bankCity?: string | null;
   bankPostalCode?: string | null;
@@ -582,6 +589,7 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
     lastName: c.lastName!,
     firstName: c.firstName!,
     birthName: c.birthName,
+    formerNames: c.formerNames ?? null,
     dateOfBirth: c.dateOfBirth!,
     sex: c.sex as Sex,
     citizenshipLabel: c.nationality!,
@@ -620,6 +628,10 @@ export function clientBankFromClaim(c: DrvClaimFields): ClientBankAccount {
     swiftBic: c.swiftBic ?? null,
     accountNumber: c.accountNumber ?? null,
     bsb: c.bsb ?? null,
+    bankRoutingCode: c.bankRoutingCode ?? null,
+    bankRoutingLabel: c.bankRoutingCode
+      ? routingLabelFor(c.requestedCurrency || c.preferredCurrency)
+      : null,
     bankStreet: c.bankStreet ?? null,
     bankCity: c.bankCity ?? null,
     bankPostalCode: c.bankPostalCode ?? null,

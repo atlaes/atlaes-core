@@ -89,6 +89,11 @@ const updateClaimSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
+  // Previous surnames (passport step, migration 0046): surname at birth
+  // (A1002/V0901 "Geburtsname") and other previous surnames (V0901
+  // "Frühere Namen"). Empty string clears.
+  birthName: z.string().trim().max(255).optional(),
+  formerNames: z.string().trim().max(255).optional(),
 
   // Current Address
   currentAddressLine1: z.string().max(255).optional(),
@@ -209,6 +214,13 @@ const updateClaimSchema = z.object({
   bankCity: z.string().max(100).optional(),
   bankPostalCode: z.string().max(20).optional(),
   bankCountry: z.string().max(100).optional(),
+  // GPR intake payout profiles (migration 0046): local clearing code,
+  // account type, the client's own currency choice, and "Add bank details
+  // later" (true sets bank_details_deferred_at, false clears it).
+  bankRoutingCode: z.string().max(40).optional(),
+  bankAccountType: z.string().max(20).optional(),
+  requestedCurrency: z.string().max(10).optional(),
+  bankDetailsDeferred: z.boolean().optional(),
   // VBL: "open a free EUR account for me" instead of an own account
   // (migration 0033). null withdraws the request.
   eurAccountRequest: z
