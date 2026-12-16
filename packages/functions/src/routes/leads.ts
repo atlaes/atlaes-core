@@ -5,6 +5,7 @@ import { logger, toErrorMeta } from '../utils/logger';
 import { createLead } from '../services/leads';
 import { LEAD_TYPES } from '../services/leads/config';
 import { toContributionMonth } from '../services/leads/reminder';
+import { attributionExtraFields } from '../services/partners';
 
 /**
  * Public lead capture (replaces the Apps Script web app). The embedded
@@ -70,6 +71,9 @@ export const leadPayloadSchema = z.object({
   utmContent: str(255),
   gclid: str(255),
   fbclid: str(255),
+  // Partner attribution: entry route, extra click ids and the site's
+  // visit list (services/partner-attribution.ts).
+  ...attributionExtraFields,
   // Consent
   consentPrivacy: boolish,
   consentMarketing: boolish,
@@ -186,6 +190,12 @@ router.post('/', async (c) => {
         utmContent: p.utmContent,
         gclid: p.gclid,
         fbclid: p.fbclid,
+        entryPath: p.entryPath,
+        utmId: p.utmId,
+        gbraid: p.gbraid,
+        wbraid: p.wbraid,
+        msclkid: p.msclkid,
+        touches: p.touches,
         consentPrivacy: p.consentPrivacy,
         consentMarketing: p.consentMarketing,
         submittedAt: p.submittedAt,

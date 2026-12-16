@@ -1,3 +1,5 @@
+const { WIX_REDIRECTS } = require('./legacy-redirects');
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -70,6 +72,13 @@ const nextConfig = {
         destination: '/former-yugoslavia#serbia',
         permanent: true,
       },
+      // The old Wix site's redirects (legacy-redirects.js). Partner entry
+      // routes (/Simple_Germany, /vg …) are served by middleware.ts.
+      ...WIX_REDIRECTS.map(({ source, destination }) => ({
+        source,
+        destination,
+        permanent: true,
+      })),
     ];
   },
 };

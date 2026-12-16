@@ -32,6 +32,7 @@ import {
   MONTHS as CALC_MONTHS,
 } from '@/hooks/useGPRCalculator';
 import {
+  attributionPayload,
   captureAttribution,
   getAttribution,
   parseAttributionParams,
@@ -302,21 +303,12 @@ function prefillCode(v: string | null): string | null {
   return byName ? byName.code : null;
 }
 
-function attributionFields(a: Attribution | null) {
-  if (!a) return {};
-  return {
-    referrer: a.referrer,
-    landingPage: a.landingPage,
-    utmSource: a.utmSource,
-    utmMedium: a.utmMedium,
-    utmCampaign: a.utmCampaign,
-    utmTerm: a.utmTerm,
-    utmContent: a.utmContent,
-    gclid: a.gclid,
-    fbclid: a.fbclid,
-    via: a.via,
-    partner: a.partner,
-  };
+function attributionFields(a: Attribution | null, search = '') {
+  const { capturedAt: _capturedAt, ...fields } = attributionPayload(
+    a,
+    parseAttributionParams(search)
+  );
+  return fields;
 }
 
 /**
@@ -774,11 +766,9 @@ export function EligibilityProvider({
         d && d.fileFrom && d.result !== 'NOT_NOW'
           ? toFirstDayIso(d.fileFrom)
           : null,
-      // Stored first touch; this page's own params fill the gaps.
-      ...attributionFields({
-        ...parseAttributionParams(window.location.search),
-        ...(getAttribution() || { capturedAt: '' }),
-      } as Attribution),
+      // Stored first touch and every arrival since (lib/attribution.ts);
+      // this page's own params fill the gaps at the top.
+      ...attributionFields(getAttribution(), window.location.search),
       submittedAt: new Date().toISOString(),
     };
   }, [decision, answers, isEstimateMode, estimate, estimateFields, formData]);

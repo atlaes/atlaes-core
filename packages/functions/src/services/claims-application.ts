@@ -62,7 +62,7 @@ import {
   profiles,
 } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
-import { adoptUserPartner, normalizePartner } from './partners';
+import { adoptUserPartner, creditFor, normalizePartner } from './partners';
 import { abmeldungFields } from './abmeldung-ocr';
 
 // Types for completed steps tracking
@@ -667,20 +667,30 @@ export class ClaimsApplicationService {
     try {
       const resolvedCaseType =
         caseType ?? deriveCaseTypeOnCreate({ applicationId });
-      // Referral partner: this visit's tag, else the account's; the
-      // account adopts it if it had none (services/partners.ts).
-      const partner =
-        normalizePartner(attribution?.partner) ??
-        normalizePartner(
-          (
-            await db
-              .select({ partner: users.partner })
-              .from(users)
-              .where(eq(users.id, userId))
-              .limit(1)
-          )[0]?.partner
+      // Referral partner (services/partners.ts): the account's credit
+      // (first introduction) wins; else this claim's visits, which the
+      // account then adopts. A different partner on this claim's visits is
+      // noted for review, never credited.
+      const visit = creditFor(attribution);
+      const [account] = await db
+        .select({ partner: users.partner, placement: users.placement })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      const accountPartner = normalizePartner(account?.partner);
+      const partner = accountPartner ?? visit.partner;
+      const placement = accountPartner
+        ? (account?.placement ?? null)
+        : visit.placement;
+      if (accountPartner && visit.partner && visit.partner !== accountPartner) {
+        visit.attribution.resolution.review.push(
+          `Account came through ${accountPartner}; this claim's visits name ${visit.partner}`
         );
-      await adoptUserPartner(userId, partner);
+      }
+      await adoptUserPartner(userId, visit);
+      const storedAttribution = attribution
+        ? { ...attribution, resolution: visit.attribution.resolution }
+        : null;
       const result = await db.transaction(async (tx: any) => {
         // Create the claim
         const [newClaim] = await tx
@@ -689,8 +699,9 @@ export class ClaimsApplicationService {
             userId,
             applicationId: applicationId || null,
             caseType: resolvedCaseType,
-            attribution: attribution ?? null,
+            attribution: storedAttribution,
             partner,
+            placement,
             identityCertifyingAuthority:
               initial.identityCertifyingAuthority ?? null,
             status: 'draft',

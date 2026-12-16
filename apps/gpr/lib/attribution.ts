@@ -1,46 +1,71 @@
 'use client';
 
 /**
- * First-touch attribution (Homepage Build Sheet, build rule 8 / flow
- * behaviour 6): `utm_*`, `gclid`, `fbclid`, `via`, the page referrer and
- * the landing page are captured on the first visit and kept for 90 days in
- * a cookie and in localStorage. `getAttribution()` returns the record so
- * lead and claim creation can send it (camelCase keys = the lead endpoint's
- * `leadPayloadSchema`). `<AttributionCapture />` is the client component
- * marketing pages mount to run the capture.
+ * Attribution capture (Homepage Build Sheet rule 8; partner attribution,
+ * Johannes 16 Dec 2026 § 1).
  *
- * Partner pages (`/creet`, `/refundsib`, `/phoebe`; GPR_Creet_Page brief
- * 2026-12-02 § 3) mount `<AttributionCapture partner="…" />`: the visit
- * replaces the stored record and carries `partner`, so every lead, account
- * and claim of a flow started there is tagged. Without `utm_source` the
- * partner's default utm values are stored.
+ * Every arrival on the site is a "touch": the landing path (no query), the
+ * route a partner link came in on (`gpr_entry` cookie from middleware.ts),
+ * the external referring hostname (no path or query), the partner landing
+ * page, and the permitted utm values and click ids. The record keeps the
+ * first touch at the top (what forms always sent) and up to 20 touches in
+ * `touches`, for 90 days in localStorage and a cookie. The backend decides
+ * the partner from the touches (packages/functions services/
+ * partner-attribution.ts): the first partner introduction wins, a later ad
+ * never replaces it.
+ *
+ * Internal navigation (same-site referrer, no params) is not a touch; a
+ * reload of the same arrival within 30 minutes is not a new one.
+ * `<AttributionCapture />` runs on every page (root layout); partner pages
+ * (`/creet`, `/refundsib`, `/phoebe`) mount it with `partner` as well.
  */
 import { useEffect } from 'react';
 import Cookies from 'js-cookie';
 
 export const ATTRIBUTION_KEY = 'gpr_attribution';
 export const ATTRIBUTION_DAYS = 90;
+/** Set by middleware.ts on a partner entry route (legacy-redirects.js). */
+export const ENTRY_COOKIE = 'gpr_entry';
+const MAX_TOUCHES = 20;
+const SAME_ARRIVAL_MS = 30 * 60 * 1000;
+const COOKIE_MAX = 3500;
 
-export interface Attribution {
+export type PartnerId = 'creet' | 'refundsib' | 'phoebe';
+
+interface AttributionFields {
   utmSource?: string;
   utmMedium?: string;
   utmCampaign?: string;
   utmTerm?: string;
   utmContent?: string;
+  utmId?: string;
   gclid?: string;
+  gbraid?: string;
+  wbraid?: string;
+  msclkid?: string;
   fbclid?: string;
   via?: string;
-  /** Referral partner page the visit came through (`creet`, …). */
+  /** Partner landing page the visit went through (`creet`, …). */
   partner?: string;
-  /** `document.referrer` of the first visit (external referrers only). */
+  /** External referring hostname (no path, no query). */
   referrer?: string;
-  /** Path + query of the first page seen. */
+  /** Path of the first page of the visit (no query). */
   landingPage?: string;
-  /** ISO timestamp of the capture. */
-  capturedAt: string;
+  /** Partner route the visit came in on (`/Simple_Germany`). */
+  entryPath?: string;
 }
 
-export type PartnerId = 'creet' | 'refundsib' | 'phoebe';
+export interface AttributionTouch extends AttributionFields {
+  /** ISO timestamp of the arrival. */
+  at: string;
+}
+
+/** First touch at the top; every arrival in `touches` (oldest first). */
+export interface Attribution extends AttributionFields {
+  /** ISO timestamp of the first capture. */
+  capturedAt: string;
+  touches?: AttributionTouch[];
+}
 
 /** utm values stored for a partner visit that carries no `utm_source`. */
 export const PARTNER_UTM_DEFAULTS: Record<
@@ -52,14 +77,18 @@ export const PARTNER_UTM_DEFAULTS: Record<
   phoebe: null,
 };
 
-/** Query-string key → attribution field. */
-const PARAM_FIELDS: Array<[string, keyof Attribution]> = [
+/** Query-string key → attribution field (the permitted values only). */
+const PARAM_FIELDS: Array<[string, keyof AttributionFields]> = [
   ['utm_source', 'utmSource'],
   ['utm_medium', 'utmMedium'],
   ['utm_campaign', 'utmCampaign'],
   ['utm_term', 'utmTerm'],
   ['utm_content', 'utmContent'],
+  ['utm_id', 'utmId'],
   ['gclid', 'gclid'],
+  ['gbraid', 'gbraid'],
+  ['wbraid', 'wbraid'],
+  ['msclkid', 'msclkid'],
   ['fbclid', 'fbclid'],
   ['via', 'via'],
 ];
@@ -68,21 +97,27 @@ const PARAM_FIELDS: Array<[string, keyof Attribution]> = [
 export const ATTRIBUTION_QUERY_KEYS: string[] = PARAM_FIELDS.map((p) => p[0]);
 
 const MAX_PARAM = 255;
-const MAX_URL = 500;
+const MAX_PATH = 500;
+
+/** Our own sites: a referrer from here is internal navigation. */
+const OWN_HOST =
+  /(^|\.)(germanypensionrefund\.com|atlaes\.de|companypension\.de|localhost)$/;
 
 function clip(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
 }
 
 /** Pure: read the attribution params out of a query string. */
-export function parseAttributionParams(search: string): Partial<Attribution> {
+export function parseAttributionParams(
+  search: string
+): Partial<AttributionFields> {
   const params = new URLSearchParams(
     search.charAt(0) === '?' ? search.slice(1) : search
   );
-  const out: Partial<Attribution> = {};
+  const out: Partial<AttributionFields> = {};
   PARAM_FIELDS.forEach(([key, field]) => {
     const v = params.get(key);
-    if (v) out[field] = clip(v.trim(), MAX_PARAM);
+    if (v && v.trim()) out[field] = clip(v.trim(), MAX_PARAM);
   });
   return out;
 }
@@ -100,10 +135,125 @@ export function attributionToQuery(
   return params;
 }
 
-/** True when the referrer is another site (not this origin). */
-function isExternalReferrer(referrer: string, origin: string): boolean {
-  if (!referrer) return false;
-  return referrer.indexOf(origin) !== 0;
+/** Pure: the referrer's hostname when it is another site, else ''. */
+export function externalReferrerHost(
+  referrer: string,
+  currentHost: string
+): string {
+  if (!referrer) return '';
+  let host = '';
+  try {
+    host = new URL(referrer).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+  host = host.replace(/\.$/, '').replace(/^www\./, '');
+  const current = currentHost.toLowerCase().replace(/^www\./, '');
+  if (!host || host === current || OWN_HOST.test(host)) return '';
+  return clip(host, MAX_PARAM);
+}
+
+/**
+ * Pure: the touch of one page load, or null when it is not an arrival
+ * (internal navigation without params).
+ */
+export function touchFor(input: {
+  pathname: string;
+  search: string;
+  referrer: string;
+  host: string;
+  entryPath?: string | null;
+  partner?: PartnerId | null;
+  now?: Date;
+}): AttributionTouch | null {
+  const params = parseAttributionParams(input.search);
+  const referrer = externalReferrerHost(input.referrer, input.host);
+  const entryPath = input.entryPath ? clip(input.entryPath, 200) : '';
+  const partner = input.partner || null;
+  const hasParams = Object.keys(params).length > 0;
+  if (!hasParams && !referrer && !entryPath && !partner) return null;
+  const defaults =
+    partner && !params.utmSource ? PARTNER_UTM_DEFAULTS[partner] : null;
+  const touch: AttributionTouch = {
+    at: (input.now || new Date()).toISOString(),
+    landingPage: clip(input.pathname || '/', MAX_PATH),
+    ...(defaults || {}),
+    ...params,
+  };
+  if (referrer) touch.referrer = referrer;
+  if (entryPath) touch.entryPath = entryPath;
+  if (partner) touch.partner = partner;
+  return touch;
+}
+
+const ARRIVAL_KEYS: Array<keyof AttributionFields> = [
+  'landingPage',
+  'entryPath',
+  'referrer',
+  ...PARAM_FIELDS.map((p) => p[1]),
+];
+
+function sameArrival(a: AttributionTouch, b: AttributionTouch): boolean {
+  const close =
+    Math.abs(new Date(b.at).getTime() - new Date(a.at).getTime()) <
+    SAME_ARRIVAL_MS;
+  return close && ARRIVAL_KEYS.every((k) => (a[k] || '') === (b[k] || ''));
+}
+
+function touchOf(a: Attribution): AttributionTouch {
+  const { capturedAt, touches: _touches, ...fields } = a;
+  return { ...fields, at: capturedAt };
+}
+
+/**
+ * Pure: the record after this page load's touch. The first touch stays at
+ * the top; `partner` at the top is the first partner page seen.
+ */
+export function addTouch(
+  existing: Attribution | null,
+  touch: AttributionTouch | null,
+  now: Date = new Date()
+): Attribution {
+  if (!existing) {
+    const first: AttributionTouch = touch || {
+      at: now.toISOString(),
+      landingPage: '/',
+    };
+    const { at, ...fields } = first;
+    return { ...fields, capturedAt: at, touches: [first] };
+  }
+  if (!touch) return existing;
+  const touches = (
+    existing.touches && existing.touches.length
+      ? existing.touches
+      : [touchOf(existing)]
+  ).slice();
+  const last = touches[touches.length - 1];
+  if (sameArrival(last, touch)) {
+    // The same arrival seen again (reload, or the page's partner mount
+    // after the global one): only a partner page tag is added.
+    if (touch.partner && !last.partner) {
+      touches[touches.length - 1] = {
+        ...touch,
+        ...last,
+        partner: touch.partner,
+      };
+    } else {
+      return existing.touches ? existing : { ...existing, touches };
+    }
+  } else {
+    touches.push(touch);
+  }
+  const kept =
+    touches.length > MAX_TOUCHES
+      ? [touches[0], ...touches.slice(touches.length - MAX_TOUCHES + 1)]
+      : touches;
+  const firstPartner = kept.find((t) => t.partner)?.partner;
+  return {
+    ...existing,
+    ...(existing.partner || !firstPartner ? {} : { partner: firstPartner }),
+    touches: kept,
+  };
 }
 
 function parseStored(raw: string | null | undefined): Attribution | null {
@@ -134,15 +284,30 @@ function readCookie(): Attribution | null {
   }
 }
 
+/** Pure: a cookie-sized copy (first touch, partner touches, latest ones). */
+export function cookieCopy(a: Attribution): Attribution {
+  let copy = a;
+  let keep = 4;
+  while (JSON.stringify(copy).length > COOKIE_MAX && a.touches && keep >= 0) {
+    const list = a.touches;
+    const picked = list.filter(
+      (t, i) =>
+        i === 0 || !!t.partner || !!t.entryPath || i >= list.length - keep
+    );
+    copy = { ...a, touches: picked.slice(0, 1 + keep * 2) };
+    keep -= 1;
+  }
+  return copy;
+}
+
 function persist(a: Attribution): void {
-  const raw = JSON.stringify(a);
   try {
-    window.localStorage.setItem(ATTRIBUTION_KEY, raw);
+    window.localStorage.setItem(ATTRIBUTION_KEY, JSON.stringify(a));
   } catch {
     /* storage blocked — the cookie still carries it */
   }
   try {
-    Cookies.set(ATTRIBUTION_KEY, raw, {
+    Cookies.set(ATTRIBUTION_KEY, JSON.stringify(cookieCopy(a)), {
       expires: ATTRIBUTION_DAYS,
       sameSite: 'Lax',
       secure: window.location.protocol === 'https:',
@@ -153,78 +318,65 @@ function persist(a: Attribution): void {
   }
 }
 
-/** The stored first-touch record, or null before any capture. */
+/** The stored record, or null before any capture. */
 export function getAttribution(): Attribution | null {
   if (typeof window === 'undefined') return null;
-  return readLocalStorage() || readCookie();
+  const local = readLocalStorage();
+  const cookie = readCookie();
+  if (local && cookie) {
+    // Keep whichever saw more arrivals (another tab may have written).
+    return (cookie.touches?.length || 0) > (local.touches?.length || 0)
+      ? cookie
+      : local;
+  }
+  return local || cookie;
 }
 
-/**
- * Capture on first visit. An existing record wins (first touch); when only
- * one store still has it, the other is refilled so both expire together.
- */
+/** The partner entry route middleware.ts left, read once. */
+function takeEntryPath(): string | null {
+  try {
+    const v = Cookies.get(ENTRY_COOKIE);
+    if (v) Cookies.remove(ENTRY_COOKIE, { path: '/' });
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Record this page load (see the header); returns the stored record. */
+export function captureVisit(partner?: PartnerId): Attribution | null {
+  if (typeof window === 'undefined') return null;
+  const loc = window.location;
+  const existing = getAttribution();
+  const touch =
+    touchFor({
+      pathname: loc.pathname,
+      search: loc.search,
+      referrer: typeof document !== 'undefined' ? document.referrer : '',
+      host: loc.hostname,
+      entryPath: takeEntryPath(),
+      partner: partner || null,
+    }) ||
+    // A direct first visit still starts the record, on its own page.
+    (existing
+      ? null
+      : {
+          at: new Date().toISOString(),
+          landingPage: clip(loc.pathname, MAX_PATH),
+        });
+  const record = addTouch(existing, touch);
+  persist(record);
+  return record;
+}
+
+/** @deprecated Kept for callers of the first version: captureVisit(). */
 export function captureAttribution(): Attribution | null {
-  if (typeof window === 'undefined') return null;
-  const existing = readLocalStorage() || readCookie();
-  if (existing) {
-    persist(existing);
-    return existing;
-  }
-  const loc = window.location;
-  const referrer = typeof document !== 'undefined' ? document.referrer : '';
-  const record: Attribution = {
-    ...parseAttributionParams(loc.search),
-    landingPage: clip(loc.pathname + loc.search, MAX_URL),
-    capturedAt: new Date().toISOString(),
-  };
-  if (isExternalReferrer(referrer, loc.origin)) {
-    record.referrer = clip(referrer, MAX_URL);
-  }
-  persist(record);
-  return record;
+  return captureVisit();
 }
 
-/**
- * Pure: the record a partner-page visit stores. The URL's own params win;
- * with no `utm_source` the partner's defaults fill source, medium and
- * campaign.
- */
-export function partnerVisitRecord(
-  partner: PartnerId,
-  pathname: string,
-  search: string,
-  referrer: string,
-  origin: string,
-  now: Date = new Date()
-): Attribution {
-  const params = parseAttributionParams(search);
-  const defaults = params.utmSource ? null : PARTNER_UTM_DEFAULTS[partner];
-  const record: Attribution = {
-    ...(defaults || {}),
-    ...params,
-    partner,
-    landingPage: clip(pathname + search, MAX_URL),
-    capturedAt: now.toISOString(),
-  };
-  if (isExternalReferrer(referrer, origin)) {
-    record.referrer = clip(referrer, MAX_URL);
-  }
-  return record;
-}
-
-/** A partner-page visit replaces the stored record (see the header). */
+/** @deprecated Kept for callers of the first version: captureVisit(p). */
 export function capturePartnerVisit(partner: PartnerId): Attribution | null {
-  if (typeof window === 'undefined') return null;
-  const loc = window.location;
-  const record = partnerVisitRecord(
-    partner,
-    loc.pathname,
-    loc.search,
-    typeof document !== 'undefined' ? document.referrer : '',
-    loc.origin
-  );
-  persist(record);
-  return record;
+  return captureVisit(partner);
 }
 
 /**
@@ -234,8 +386,22 @@ export function capturePartnerVisit(partner: PartnerId): Attribution | null {
 export function handoffAttributionQuery(search: string): URLSearchParams {
   const current = parseAttributionParams(search);
   const stored = getAttribution();
-  const merged: Partial<Attribution> = { ...(stored || {}), ...current };
+  const merged: Partial<AttributionFields> = { ...(stored || {}), ...current };
   return attributionToQuery(merged);
+}
+
+/**
+ * The fields a lead or claim payload carries: the first touch's values
+ * and the touches. `extra` (this page's params) fills gaps at the top.
+ */
+export function attributionPayload(
+  a: Attribution | null,
+  extra: Partial<AttributionFields> = {}
+): Partial<Attribution> {
+  const base: Partial<Attribution> = { ...extra, ...(a || {}) };
+  return Object.fromEntries(
+    Object.entries(base).filter(([, v]) => v !== undefined && v !== '')
+  ) as Partial<Attribution>;
 }
 
 /** Mount once per marketing page; renders nothing. */
@@ -243,8 +409,7 @@ export function AttributionCapture({
   partner,
 }: { partner?: PartnerId } = {}): null {
   useEffect(() => {
-    if (partner) capturePartnerVisit(partner);
-    else captureAttribution();
+    captureVisit(partner);
   }, [partner]);
   return null;
 }
