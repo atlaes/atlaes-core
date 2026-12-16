@@ -68,9 +68,12 @@ export const leads = gpr.table(
     attestedAt: timestamp('attested_at', { withTimezone: true }),
 
     // Attribution
-    // Referral partner page the flow started on (services/partners.ts,
-    // migration 0040): 'creet' | 'refundsib' | 'phoebe'.
+    // Credited referral partner (services/partner-attribution.ts; ids in
+    // PARTNER_REGISTER). `placement` (above) is the widget's own tag or the
+    // resolved partner placement; `attribution` keeps the visits and the
+    // resolution: { touches, resolution } (migration 0043).
     partner: varchar('partner', { length: 40 }),
+    attribution: jsonb('attribution'),
     widget: varchar('widget', { length: 100 }),
     via: varchar('via', { length: 100 }),
     referrer: varchar('referrer', { length: 2000 }),

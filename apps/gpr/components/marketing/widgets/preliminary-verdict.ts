@@ -2,8 +2,9 @@
  * Hero flow-card instant hint: Step A1–A5 of the eligibility rule set
  * (`lib/eligibility-rules.ts`, GPR-ELIG-2026-11-10) — the blocking tests
  * that read only citizenship and residence. A blocked pair shows the
- * NOT_NOW title and its reason line (brief § 4 copy); anything else
- * continues into the funnel, where the later questions decide.
+ * NOT_NOW title and its reason line (brief § 4 copy), or for a service
+ * exclusion its own title and first line; anything else continues into
+ * the funnel, where the later questions decide.
  */
 import { countryLabel, resolveCountry } from '@/lib/country-search';
 import {
@@ -48,7 +49,10 @@ export function preliminaryHint(
     verdict: {
       code: block,
       status: 'no',
-      title: RESULT_COPY.notNow.title,
+      title:
+        block === 'service-excluded'
+          ? RESULT_COPY.serviceExcluded.title
+          : RESULT_COPY.notNow.title,
       body: reasonLine(
         block,
         { residence: res, sixtyCountry: null },

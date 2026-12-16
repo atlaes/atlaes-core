@@ -56,6 +56,9 @@ export const gprApp = new sst.aws.Nextjs('GPRApp', {
     // when the site moves from new. to the main domain.
     NEXT_PUBLIC_NOINDEX:
       production && process.env.GPR_ALLOW_INDEXING === 'true' ? '' : '1',
+    // CookieScript banner: the published version on production, the
+    // staging copy (unpublished changes) elsewhere (apps/gpr/lib/third-party).
+    NEXT_PUBLIC_COOKIESCRIPT: production ? 'live' : 'staging',
   },
   domain: gprDomain(),
 });

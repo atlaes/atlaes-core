@@ -27,8 +27,13 @@ export const users = shared.table('users', {
   // Logout: refresh tokens issued before this are refused (0038).
   sessionsRevokedAt: timestamp('sessions_revoked_at', { withTimezone: true }),
   // Referral partner the account came through (services/partners.ts,
-  // migration 0040). Set once, never overwritten.
+  // migration 0040). Set once, never overwritten; staff corrections are
+  // audited (partner_attribution_corrected).
   partner: varchar('partner', { length: 40 }),
+  // Placement within the partner and the evidence behind the credit:
+  // { touches, resolution } (services/partner-attribution.ts, 0043).
+  placement: varchar('placement', { length: 100 }),
+  attribution: jsonb('attribution'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),

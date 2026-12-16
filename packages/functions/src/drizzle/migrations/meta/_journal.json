@@ -276,10 +276,17 @@
       "breakpoints": true
     },
     {
-      "idx": 42,
+      "idx": 43,
       "version": "7",
-      "when": 1797400000000,
-      "tag": "0042_vsnr_waiver",
+      "when": 1797500000000,
+      "tag": "0043_partner_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0044_vsnr_waiver",
       "breakpoints": true
     }
   ]
