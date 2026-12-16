@@ -68,6 +68,11 @@ export const drvPackDataSchema = z
     germanStreet: optionalText(255),
     germanPostalCode: optionalText(20),
     germanCity: optionalText(100),
+    /**
+     * Let the pack go without a VSNR (the client has none; the DRV finds
+     * the account by name, birth data and the last German address).
+     */
+    vsnrWaived: z.boolean().optional(),
   })
   .strict();
 export type DrvPackDataInput = z.infer<typeof drvPackDataSchema>;
@@ -93,6 +98,8 @@ export interface DrvPackDataState {
   intake: { svNummer: string | null; gender: string | null };
   /** Labels the pack builder still reports as missing. */
   missing: string[];
+  /** When ops allowed the pack without a VSNR, or null. */
+  vsnrWaivedAt: string | null;
 }
 
 export class DrvPackDataError extends Error {
@@ -141,6 +148,9 @@ function stateOf(claim: ClaimRow): DrvPackDataState {
     values,
     intake: { svNummer: claim.svNummer, gender: claim.gender },
     missing: applicable ? drvPackClientFromClaim(claim).missing : [],
+    vsnrWaivedAt: claim.vsnrWaivedAt
+      ? new Date(claim.vsnrWaivedAt).toISOString()
+      : null,
   };
 }
 
@@ -160,17 +170,26 @@ export class DrvPackDataService {
     const reason = frozenReason(claim);
     if (reason) throw new DrvPackDataError(reason, 409);
 
-    const patch: Partial<Record<Field, string | number | null>> = {};
-    const before: Partial<Record<Field, unknown>> = {};
+    const now = new Date();
+    const patch: Partial<Record<Field, string | number | null>> & {
+      vsnrWaivedAt?: Date | null;
+    } = {};
+    const before: Partial<Record<Field | 'vsnrWaivedAt', unknown>> = {};
     for (const f of FIELDS) {
       if (input[f] === undefined) continue;
       if ((claim[f] ?? null) === input[f]) continue;
       patch[f] = input[f] as string | number | null;
       before[f] = claim[f] ?? null;
     }
+    if (
+      input.vsnrWaived !== undefined &&
+      input.vsnrWaived !== !!claim.vsnrWaivedAt
+    ) {
+      patch.vsnrWaivedAt = input.vsnrWaived ? now : null;
+      before.vsnrWaivedAt = claim.vsnrWaivedAt ?? null;
+    }
     if (Object.keys(patch).length === 0) return stateOf(claim);
 
-    const now = new Date();
     await db.transaction(async (tx: any) => {
       await tx
         .update(claimsTable)

@@ -7,7 +7,7 @@ import {
   recipientFromResolution,
   replyTypeFor,
 } from './pack';
-import { resolveCarrier } from './resolve-carrier';
+import { resolveCarrier, resolveCarrierForPack } from './resolve-carrier';
 
 async function onePagePdf(text: string): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -197,6 +197,34 @@ describe('buildSubmissionPack', () => {
     );
     // Both still list it on the cover letter.
     expect(withUpload.manifest.anlagen).toContain('Lebensbescheinigung');
+  });
+
+  it('builds every document without a VSNR (ops waiver)', async () => {
+    for (const [citizenshipIso, residenceIso, months] of [
+      ['NG', 'AE', 20],
+      ['CN', 'MX', 61],
+    ] as const) {
+      const resolution = resolveCarrierForPack({
+        lastOffice: 'UNKNOWN',
+        vsnr: '',
+        citizenship: citizenshipIso,
+        residence: residenceIso,
+      });
+      const pack = await buildSubmissionPack({
+        aktenzeichen: '06155-26',
+        date: new Date(),
+        client: {
+          ...sampleClient,
+          vsnr: '',
+          citizenshipIso,
+          residenceIso,
+          germanContributionMonths: months,
+        },
+        resolution,
+      });
+      expect(pack.manifest.documents.length).toBeGreaterThan(3);
+      if (citizenshipIso === 'NG') expect(resolution.rule).toBe('no_vsnr_bund');
+    }
   });
 
   it('uses the Willenserklärung and Spanish A1002 when the rules say so', async () => {

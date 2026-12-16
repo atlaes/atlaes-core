@@ -15,7 +15,7 @@ import { wrapText } from '../claim-pdf/text-layout';
 import { loadGprAsset } from './assets';
 import { drawComb, formatDateDe } from './acroform';
 import { VIVIDIUS } from './cover-letter';
-import { compactVsnr, formatVsnr } from './register';
+import { compactVsnr, vsnrForLetter } from './register';
 import { toPdfText } from '../../utils/pdf-text';
 
 interface Writer {
@@ -201,7 +201,7 @@ export async function renderWillenserklaerung(
   const pursue = data.pursueRefund ?? true;
   const box = (on: boolean) => (on ? '[X]' : '[  ]');
 
-  w.line(`Versicherungsnummer: ${formatVsnr(data.vsnr)}`);
+  w.line(`Versicherungsnummer: ${vsnrForLetter(data.vsnr)}`);
   w.blank();
   w.line('Willenserklärung zur Beitragserstattung', { bold: true, size: 14 });
   w.blank();
@@ -248,7 +248,8 @@ export interface RueckantwortData {
 export const RUECKANTWORT_LAYOUT = {
   vsnrComb: { left: 114.2, cell: 11.83, baselineTop: 87, size: 8 },
   placeDate: { x: 112, yTop: 440, size: 10 },
-  signature: { x: 350, yTop: 412, height: 28 },
+  // Bottom of the image rests just above the signature line (y 454).
+  signature: { x: 350, yTop: 425, height: 28 },
 } as const;
 
 export async function appendRueckantwort(

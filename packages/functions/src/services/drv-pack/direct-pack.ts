@@ -38,7 +38,7 @@ import {
   type ReplyType,
 } from './pack';
 import { renderPostalAuthority } from './postal-authority';
-import { formatVsnr } from './register';
+import { vsnrForLetter } from './register';
 import type { CarrierResolution } from './resolve-carrier';
 import { appendRueckantwort, renderWillenserklaerung } from './simple-docs';
 import {
@@ -152,7 +152,7 @@ export function directDocFields(
     clientFullName: `${c.firstName.trim()} ${c.lastName.trim()}`,
     clientResidentialAddress: residentialAddressLines(c),
     clientDateOfBirth: formatDateDe(c.dateOfBirth),
-    clientVsnr: formatVsnr(c.vsnr),
+    clientVsnr: vsnrForLetter(c.vsnr),
     drvName: recipient.carrierName,
     drvPostalAddress: [
       ...(recipient.verbindungsstelleCountryDe

@@ -635,6 +635,8 @@ export interface DrvPackDataState {
   values: DrvPackDataValues;
   intake: { svNummer: string | null; gender: string | null };
   missing: string[];
+  /** When ops allowed the pack without a VSNR, or null. */
+  vsnrWaivedAt: string | null;
 }
 
 export async function getDrvPackData(
@@ -648,7 +650,7 @@ export async function getDrvPackData(
 
 export async function setDrvPackData(
   claimId: string,
-  values: Partial<DrvPackDataValues>
+  values: Partial<DrvPackDataValues> & { vsnrWaived?: boolean }
 ): Promise<DrvPackDataState> {
   const { data } = await apiClient.put(
     `/admin/claims/${claimId}/drv-pack-data`,
