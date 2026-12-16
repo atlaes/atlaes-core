@@ -702,6 +702,10 @@ export const claimsTable = claims.table(
     // DRV refund pack data (V0901/A1310/A1002) not covered by the intake
     // fields above; collected in the account flow before release.
     vsnr: varchar('vsnr', { length: 20 }),
+    // Ops let the pack go without a VSNR (migration 0042): the client has
+    // none and the DRV finds the account by name, birth data and the last
+    // German address. Null = a VSNR is required.
+    vsnrWaivedAt: timestamp('vsnr_waived_at', { withTimezone: true }),
     sex: varchar('sex', { length: 10 }), // 'male' | 'female' | 'none' | 'diverse'
     birthName: varchar('birth_name', { length: 255 }),
     phone: varchar('phone', { length: 50 }),

@@ -46,7 +46,7 @@ import {
   drvDirectPackClientFromClaim,
   submissionPackKey,
 } from './law-firm-pack';
-import { resolveCarrier } from './drv-pack/resolve-carrier';
+import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import {
   buildDirectSubmissionPack,
   DirectPackIncompleteError,
@@ -473,7 +473,7 @@ export class DirectSubmissionService {
         400,
         mapping.missing
       );
-    const resolution = resolveCarrier({
+    const resolution = resolveCarrierForPack({
       lastOffice: 'UNKNOWN',
       vsnr: mapping.client.vsnr,
       citizenship: mapping.citizenshipIso!,

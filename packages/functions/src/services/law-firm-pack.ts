@@ -38,6 +38,8 @@ export interface DrvClaimFields {
   germanCity: string | null;
   moveOutDate: string | null;
   vsnr: string | null;
+  /** Set when ops allowed the pack without a VSNR. */
+  vsnrWaivedAt?: Date | string | null;
   sex: string | null;
   birthName: string | null;
   phone: string | null;
@@ -545,7 +547,9 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
   need('first name', c.firstName);
   need('last name', c.lastName);
   need('date of birth', c.dateOfBirth);
-  need('insurance number (VSNR)', c.vsnr);
+  // Ops can let the pack go without one (claims.vsnr_waived_at): the
+  // forms leave the field empty and the letters say "nicht bekannt".
+  if (!c.vsnrWaivedAt) need('insurance number (VSNR)', c.vsnr);
   // Rows filled before the wizard checked the format (migration 0037).
   if (c.vsnr && !/^\d{8}[A-Z]\d{3}$/.test(c.vsnr.replace(/\s+/g, '')))
     missing.push('insurance number (VSNR) in the format 12345678A123');
@@ -574,7 +578,7 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
     return { client: null, citizenshipIso, residenceIso, missing };
 
   const client: PackClient = {
-    vsnr: c.vsnr!,
+    vsnr: c.vsnr ?? '',
     lastName: c.lastName!,
     firstName: c.firstName!,
     birthName: c.birthName,

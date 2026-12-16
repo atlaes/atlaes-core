@@ -53,6 +53,7 @@ export type CarrierRule =
   | 'residence_liaison'
   | 'account_carrier'
   | 'account_carrier_prefix'
+  | 'no_vsnr_bund'
   | 'unresolved';
 
 export interface CarrierResolution {
@@ -234,4 +235,25 @@ export function resolveCarrier(input: ResolveCarrierInput): CarrierResolution {
       'Neither citizenship nor residence has a liaison office and the account carrier is unknown — ops to determine the office.',
     ],
   };
+}
+
+/**
+ * resolveCarrier for building a pack. A pack ops let go without a VSNR
+ * (claims.vsnr_waived_at) has no issuing prefix to route by; when no
+ * liaison office applies either, it goes to DRV Bund, which identifies the
+ * account from the personal data and forwards the file to the carrier that
+ * holds it.
+ */
+export function resolveCarrierForPack(
+  input: ResolveCarrierInput
+): CarrierResolution {
+  const r = resolveCarrier(input);
+  if (r.rule !== 'unresolved' || (input.vsnr ?? '').trim() !== '') return r;
+  return withEntry('BUND', CARRIER_DEFAULT_ENTRY.BUND, 'no_vsnr_bund', {
+    multiConnection: r.multiConnection,
+    implausiblePrefix: false,
+    notes: [
+      'No insurance number: sent to DRV Bund, which identifies the account from the personal data and forwards the file if another carrier holds it.',
+    ],
+  });
 }
