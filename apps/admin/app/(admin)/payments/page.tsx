@@ -1,0 +1,238 @@
+'use client';
+
+import { useState } from 'react';
+import Link from 'next/link';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  assignPayment,
+  dismissPayment,
+  getUnmatchedPayments,
+  searchPaymentCases,
+  UNMATCHED_PAYMENTS_KEY,
+  type ReconciliationCase,
+  type UnmatchedPayment,
+} from '@/lib/reconciliation-api';
+import {
+  Button,
+  EmptyState,
+  ErrorText,
+  Field,
+  PageHeader,
+  Spinner,
+  StatusDot,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
+
+/**
+ * Reconciliation queue: escrow receipts from the firms' account statements
+ * that matched no case automatically (no VSNR / Aktenzeichen, or several
+ * cases fit). Assigning one records E1 "Funds received" on the case — fee,
+ * invoice and the client's release step start from there.
+ */
+
+const eur = (n: number | null) =>
+  n == null
+    ? '—'
+    : new Intl.NumberFormat('en-GB', {
+        style: 'currency',
+        currency: 'EUR',
+      }).format(n);
+
+const caseLabel = (c: ReconciliationCase) =>
+  [c.name || 'Unnamed case', c.lawFirmRef ? `AZ ${c.lawFirmRef}` : null, c.vsnr]
+    .filter(Boolean)
+    .join(' · ');
+
+export default function PaymentsPage() {
+  const lines = useQuery({
+    queryKey: UNMATCHED_PAYMENTS_KEY,
+    queryFn: getUnmatchedPayments,
+  });
+
+  return (
+    <div>
+      <PageHeader
+        title="Unmatched payments"
+        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and starts the fee, invoice and client release step) or dismiss it if it is not a refund."
+      />
+      {lines.isLoading && <Spinner />}
+      {lines.isError && (
+        <ErrorText error={lines.error} fallback="Could not load payments" />
+      )}
+      {lines.data && lines.data.length === 0 && (
+        <EmptyState
+          title="No unmatched payments"
+          hint="Firms upload their account statements under Statement upload in the partner portal."
+        />
+      )}
+      <div className="space-y-3">
+        {lines.data?.map((l) => (
+          <PaymentCard key={l.id} line={l} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PaymentCard({ line: l }: { line: UnmatchedPayment }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border border-gray-200 bg-white">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full flex-col gap-2 px-4 py-3 text-left sm:flex-row sm:items-center sm:gap-4"
+      >
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-medium text-gray-900">
+            {eur(l.amount)} · {formatDate(l.valueDate)}
+          </p>
+          <p className="mt-0.5 break-words text-xs text-gray-600">
+            {l.reference || '(no reference)'}
+          </p>
+          <p className="mt-0.5 break-words text-xs text-gray-500">
+            {l.firm?.name ?? 'Unknown firm'} · {l.fileName} · line {l.lineNo}
+          </p>
+        </div>
+        <StatusDot tone="wait">{l.matchReasonText ?? 'Needs a case'}</StatusDot>
+      </button>
+      {open && <PaymentDetail line={l} />}
+    </div>
+  );
+}
+
+function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
+  const qc = useQueryClient();
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: UNMATCHED_PAYMENTS_KEY });
+  const [q, setQ] = useState('');
+  const [note, setNote] = useState('');
+  const [dismissNote, setDismissNote] = useState('');
+  const search = useQuery({
+    queryKey: ['admin-payment-cases', l.id, q],
+    queryFn: () => searchPaymentCases(l.id, q),
+    enabled: q.trim().length >= 2,
+  });
+  const assign = useMutation({
+    mutationFn: (claimId: string) => assignPayment(l.id, claimId, note.trim()),
+    onSuccess: refresh,
+  });
+  const dismiss = useMutation({
+    mutationFn: () => dismissPayment(l.id, dismissNote.trim()),
+    onSuccess: refresh,
+  });
+
+  const pick = (c: ReconciliationCase) => (
+    <li
+      key={c.claimId}
+      className="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between"
+    >
+      <Link
+        href={`/claims/${c.claimId}`}
+        target="_blank"
+        className="break-words text-sm text-brand-dark hover:underline"
+      >
+        {caseLabel(c)}
+      </Link>
+      <Button
+        size="sm"
+        variant="primary"
+        disabled={assign.isPending}
+        onClick={() => assign.mutate(c.claimId)}
+      >
+        Assign {eur(l.amount)} to this case
+      </Button>
+    </li>
+  );
+
+  return (
+    <div className="space-y-4 border-t border-gray-100 px-4 py-4">
+      {l.payer && (
+        <p className="text-sm text-gray-700">
+          <span className="text-gray-500">Payer:</span> {l.payer}
+        </p>
+      )}
+      {l.firmSuggestion && (
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span className="font-medium">The firm suggests:</span>{' '}
+          {l.firmSuggestion}
+        </p>
+      )}
+
+      <section className="space-y-2">
+        <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
+          Assign to a case
+        </h3>
+        {l.suggestions.length > 0 && (
+          <div>
+            <p className="text-xs text-gray-500">
+              Cases that fit the reference
+            </p>
+            <ul className="divide-y divide-gray-100">
+              {l.suggestions.map(pick)}
+            </ul>
+          </div>
+        )}
+        <Field
+          label={`Search ${l.firm?.name ?? 'the firm'}'s cases`}
+          htmlFor={`q-${l.id}`}
+        >
+          <input
+            id={`q-${l.id}`}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Name, VSNR or Aktenzeichen"
+            className={inputClass}
+          />
+        </Field>
+        {search.data && (
+          <ul className="divide-y divide-gray-100">
+            {search.data.length === 0 && (
+              <li className="py-2 text-sm text-gray-500">No case found.</li>
+            )}
+            {search.data.map(pick)}
+          </ul>
+        )}
+        <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
+          <input
+            id={`note-${l.id}`}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="e.g. AZ in the reference, checked against the Bescheid"
+            className={inputClass}
+          />
+        </Field>
+        {assign.isError && (
+          <ErrorText error={assign.error} fallback="Could not assign" />
+        )}
+      </section>
+
+      <section className="space-y-2 border-t border-gray-100 pt-3">
+        <Field
+          label="Not a refund? Dismiss with a note"
+          htmlFor={`dismiss-${l.id}`}
+        >
+          <input
+            id={`dismiss-${l.id}`}
+            value={dismissNote}
+            onChange={(e) => setDismissNote(e.target.value)}
+            placeholder="e.g. bank fee refund, wrong booking"
+            className={inputClass}
+          />
+        </Field>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={!dismissNote.trim() || dismiss.isPending}
+          onClick={() => dismiss.mutate()}
+        >
+          Dismiss
+        </Button>
+        {dismiss.isError && (
+          <ErrorText error={dismiss.error} fallback="Could not dismiss" />
+        )}
+      </section>
+    </div>
+  );
+}

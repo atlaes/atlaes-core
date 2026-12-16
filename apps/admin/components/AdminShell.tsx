@@ -14,11 +14,16 @@ import {
   Newspaper,
   Building2,
   ClipboardCheck,
+  Banknote,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { getStats } from '@/lib/admin-api';
 import { getLetterCount } from '@/lib/letters-api';
+import {
+  getUnmatchedPayments,
+  UNMATCHED_PAYMENTS_KEY,
+} from '@/lib/reconciliation-api';
 
 /**
  * Persistent left rail for the ops side. Queues carry their count; the
@@ -32,6 +37,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const letters = useQuery({
     queryKey: ['admin-letter-count'],
     queryFn: getLetterCount,
+    refetchInterval: 60_000,
+  });
+  const payments = useQuery({
+    queryKey: UNMATCHED_PAYMENTS_KEY,
+    queryFn: getUnmatchedPayments,
     refetchInterval: 60_000,
   });
 
@@ -56,6 +66,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: Inbox,
       count: letters.data,
       active: pathname.startsWith('/letters'),
+    },
+    {
+      href: '/payments',
+      label: 'Unmatched payments',
+      icon: Banknote,
+      count: payments.data?.length || undefined,
+      active: pathname.startsWith('/payments'),
     },
     {
       href: '/eligibility-leads',
@@ -166,6 +183,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <Link href="/letters" className="text-gray-700">
               DRV letters
               {letters.data ? ` (${letters.data})` : ''}
+            </Link>
+            <Link href="/payments" className="text-gray-700">
+              Unmatched payments
+              {payments.data?.length ? ` (${payments.data.length})` : ''}
             </Link>
             <Link href="/eligibility-leads" className="text-gray-700">
               Eligibility leads

@@ -71,6 +71,8 @@ export type LineStatus =
   | 'invalid';
 
 export type MatchReason =
+  | 'az+name'
+  | 'az'
   | 'vsnr+name'
   | 'vsnr'
   | 'name_only'

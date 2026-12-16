@@ -305,6 +305,62 @@ describe('matching', () => {
     });
   });
 
+  it('the firm Aktenzeichen picks the case when the name fits several (GPR test 15 Dec)', () => {
+    const acharya = [
+      ...cases,
+      {
+        claimId: 'acharya1',
+        firstName: 'Prabodh Kumar',
+        lastName: 'Acharya',
+        vsnr: null,
+        lawFirmRef: '06727-26',
+      },
+      {
+        claimId: 'acharya2',
+        firstName: 'Prabodh Kumar',
+        lastName: 'Acharya',
+        vsnr: null,
+        lawFirmRef: null,
+      },
+    ];
+    const ref = 'RV-EINMALIG Acharya Prabodh Kumar 000000000000000000-06727-26';
+    expect(matchStatementLine(ref, acharya)).toEqual({
+      claimId: 'acharya1',
+      reason: 'az+name',
+      suggestions: [],
+    });
+    expect(matchStatementLine('RV-EINMALIG 06727/26', acharya)).toMatchObject({
+      claimId: 'acharya1',
+      reason: 'az',
+    });
+    // Without the AZ it stays in the reconciliation queue as before.
+    expect(
+      matchStatementLine('RV-EINMALIG Acharya Prabodh Kumar', acharya)
+    ).toMatchObject({ claimId: null, reason: 'ambiguous' });
+  });
+
+  it('AZ is a whole token and loses to a VSNR of another case', () => {
+    const withRef = [
+      ...cases,
+      {
+        claimId: 'ref',
+        firstName: 'Ana',
+        lastName: 'Silva',
+        vsnr: null,
+        lawFirmRef: '06727-26',
+      },
+    ];
+    expect(matchStatementLine('RV 106727-26', withRef).reason).toBe('none');
+    expect(matchStatementLine('RV 06727-261', withRef).reason).toBe('none');
+    expect(
+      matchStatementLine('RV 23110591C118 06727-26', withRef)
+    ).toMatchObject({
+      claimId: null,
+      reason: 'ambiguous',
+      suggestions: ['ref', 'chen'],
+    });
+  });
+
   it('does not match a last name inside another word', () => {
     expect(matchStatementLine('CHENNAI MEI TRANSFER', cases).reason).toBe(
       'none'
