@@ -415,6 +415,45 @@ describe('submission validation by case type', () => {
     expect(v.errors).not.toContain('German address is required');
   });
 
+  it('drv_refund: "Add bank details later" lets the claim go without an account', async () => {
+    const { user, claimId } = await drvClaim({
+      accountHolderName: '',
+      bankName: '',
+      iban: '',
+      swiftBic: '',
+      bankDetailsDeferred: true,
+    });
+    const deferredAt = (await row(claimId)).bankDetailsDeferredAt;
+    expect(deferredAt).toBeInstanceOf(Date);
+    let v = await ClaimsApplicationService.validateForSubmission(
+      claimId,
+      user.id
+    );
+    expect(v.errors).toEqual([]);
+
+    // Saving the account afterwards clears the deferral; the checks apply.
+    await ClaimsApplicationService.updateClaim(claimId, user.id, {
+      bankCountry: 'AU',
+      requestedCurrency: 'AUD',
+      preferredCurrency: 'AUD',
+      accountHolderName: 'Juan Specimen',
+      bankName: 'Specimen Bank',
+      bankDetailsDeferred: false,
+    } as any);
+    expect((await row(claimId)).bankDetailsDeferredAt).toBeNull();
+    v = await ClaimsApplicationService.validateForSubmission(claimId, user.id);
+    expect(v.errors).toEqual(['IBAN or account number is required']);
+
+    // An unmapped currency (NGN in Nigeria) may go without a number.
+    await ClaimsApplicationService.updateClaim(claimId, user.id, {
+      bankCountry: 'NG',
+      requestedCurrency: 'NGN',
+      preferredCurrency: 'NGN',
+    } as any);
+    v = await ClaimsApplicationService.validateForSubmission(claimId, user.id);
+    expect(v.errors).toEqual([]);
+  });
+
   it('vbl_refund: no German-address or step checks, but the deposit', async () => {
     const { user, claimId } = await vblClaim(false);
     let v = await ClaimsApplicationService.validateForSubmission(

@@ -28,8 +28,10 @@ interface ClaimsStepContainerProps {
   continueText?: string;
   /** Show skip option (for optional steps) */
   showSkip?: boolean;
-  /** Custom skip handler */
-  onSkip?: () => void;
+  /** Custom skip handler (a returned promise is awaited, errors shown) */
+  onSkip?: () => Promise<void> | void;
+  /** Custom skip button text */
+  skipText?: string;
 }
 
 export default function ClaimsStepContainer({
@@ -46,6 +48,7 @@ export default function ClaimsStepContainer({
   continueText = 'Continue',
   showSkip = false,
   onSkip,
+  skipText = 'Skip this step',
 }: ClaimsStepContainerProps) {
   const { goToNextStep, goToPreviousStep } = useClaimsStore();
   const completeMutation = useCompleteStepMutation();
@@ -84,11 +87,21 @@ export default function ClaimsStepContainer({
     }
   };
 
-  const handleSkip = () => {
-    if (onSkip) {
-      onSkip();
-    } else {
+  const handleSkip = async () => {
+    if (!onSkip) {
       goToNextStep();
+      return;
+    }
+    setIsProcessing(true);
+    setError(null);
+    try {
+      await onSkip();
+    } catch (err) {
+      setError(
+        apiErrorMessage(err, 'Could not save this step. Please try again.')
+      );
+    } finally {
+      setIsProcessing(false);
     }
   };
 
@@ -134,7 +147,7 @@ export default function ClaimsStepContainer({
               className="claims-btn claims-btn-text"
               disabled={isProcessing || isLoading}
             >
-              Skip this step
+              {skipText}
             </button>
           )}
 
