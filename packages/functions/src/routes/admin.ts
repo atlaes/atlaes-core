@@ -15,6 +15,13 @@ import {
 import { getPresignedUrl } from '../utils/s3';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
+import {
+  FOLLOW_UP_LISTS,
+  FOLLOW_UP_RANGES,
+  FollowUpsService,
+  type FollowUpList,
+  type FollowUpRange,
+} from '../services/follow-ups';
 import { BavProviderService } from '../services/bav-letters/providers';
 import {
   V0901AnswersError,
@@ -639,6 +646,44 @@ admin.put('/claims/:id/v0901-answers', validateUuidParams('id'), async (c) => {
 
 // DRV pack data ops complete on a GPR case (VSNR, sex, contribution
 // months, move-out date, last German address) until the pack is frozen.
+// Follow-up lists: dated actions pulled out of the cases. ?list=office
+// (pension office) | client (client updates and tasks); ?range=due
+// (overdue + today) | week | all.
+admin.get('/follow-ups', async (c) => {
+  const list = c.req.query('list') ?? 'office';
+  const range = c.req.query('range') ?? 'due';
+  if (
+    !(FOLLOW_UP_LISTS as readonly string[]).includes(list) ||
+    !(FOLLOW_UP_RANGES as readonly string[]).includes(range)
+  ) {
+    return c.json({ success: false, error: 'Unknown list or range' }, 400);
+  }
+  try {
+    return c.json({
+      success: true,
+      ...(await FollowUpsService.list(
+        list as FollowUpList,
+        range as FollowUpRange
+      )),
+    });
+  } catch (error) {
+    logger.error('Admin follow-ups error', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to load follow-ups' }, 500);
+  }
+});
+
+admin.get('/follow-ups/counts', async (c) => {
+  try {
+    return c.json({
+      success: true,
+      due: await FollowUpsService.dueCounts(),
+    });
+  } catch (error) {
+    logger.error('Admin follow-up counts error', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to count follow-ups' }, 500);
+  }
+});
+
 admin.get('/claims/:id/drv-pack-data', validateUuidParams('id'), async (c) => {
   try {
     return c.json({

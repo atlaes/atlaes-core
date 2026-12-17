@@ -1,0 +1,259 @@
+/**
+ * Admin follow-up lists: the dated actions that sit inside each case,
+ * pulled into two queues so nobody has to open hundreds of claims to find
+ * today's work. Different people work them, so they stay apart:
+ *
+ * - office: calls / letters to the pension office. The case's next office
+ *   action (claims.next_office_action, set from the client-updates card)
+ *   and the missing-Bescheid chase: funds received but the law firm has not
+ *   uploaded the Bescheid DECISION_AFTER_FUNDS_GRACE_DAYS after the value
+ *   date.
+ * - client: the scheduled client update (next_client_update_due, with the
+ *   draft task once it is ready) and the date an open customer task is due.
+ *
+ * Every item carries its date; `range` narrows to what is due (overdue and
+ * today), due within a week, or everything scheduled.
+ */
+
+import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
+import type { ClaimCaseType } from '../drizzle/schema/claims';
+import { clientUpdateTasks } from '../drizzle/schema/client-updates';
+import type {
+  NextOfficeAction,
+  OpenCustomerTask,
+} from '../drizzle/schema/client-updates';
+import { claimCase } from './client-updates/case-columns';
+import {
+  addDays,
+  decisionChaseDate,
+  diffDays,
+  isFundsBeforeDecision,
+  todayIso,
+  type IsoDate,
+} from './client-updates/schedule';
+
+export const FOLLOW_UP_LISTS = ['office', 'client'] as const;
+export type FollowUpList = (typeof FOLLOW_UP_LISTS)[number];
+export const FOLLOW_UP_RANGES = ['due', 'week', 'all'] as const;
+export type FollowUpRange = (typeof FOLLOW_UP_RANGES)[number];
+
+export type FollowUpKind =
+  | 'office_action'
+  | 'decision_missing'
+  | 'client_update'
+  | 'customer_task';
+
+export interface FollowUpItem {
+  claimId: string;
+  claimant: string;
+  caseType: ClaimCaseType;
+  lawFirmRef: string | null;
+  pensionOffice: string | null;
+  kind: FollowUpKind;
+  /** What to do, in plain English. */
+  label: string;
+  dueDate: IsoDate;
+  /** Days past the due date (0 = today, negative = still ahead). */
+  overdueDays: number;
+  owner: string | null;
+}
+
+/** The case columns the lists read. */
+export interface FollowUpCase {
+  id: string;
+  firstName: string | null;
+  lastName: string | null;
+  caseType: ClaimCaseType;
+  lawFirmRef: string | null;
+  pensionOffice: string | null;
+  communicationOwner: string | null;
+  nextOfficeAction: NextOfficeAction | null;
+  nextClientUpdateDue: IsoDate | null;
+  openCustomerTask: OpenCustomerTask | null;
+  decisionReceivedAt: IsoDate | null;
+  fundsReceivedAt: IsoDate | null;
+  clientUpdateStoppedAt: IsoDate | null;
+  /** An open draft task exists for the scheduled update. */
+  draftReady: boolean;
+}
+
+const dateDe = (iso: IsoDate) => {
+  const [y, m, d] = iso.split('-');
+  return `${d}.${m}.${y}`;
+};
+
+function claimantName(c: FollowUpCase): string {
+  return [c.firstName, c.lastName].filter(Boolean).join(' ') || 'Unnamed';
+}
+
+/** Items of one list for a set of cases, soonest first. Pure. */
+export function buildFollowUps(
+  cases: FollowUpCase[],
+  list: FollowUpList,
+  range: FollowUpRange,
+  today: IsoDate
+): FollowUpItem[] {
+  const until =
+    range === 'due' ? today : range === 'week' ? addDays(today, 7) : null;
+  const out: FollowUpItem[] = [];
+  for (const c of cases) {
+    const push = (
+      kind: FollowUpKind,
+      dueDate: IsoDate,
+      label: string,
+      owner: string | null
+    ) => {
+      if (until && dueDate > until) return;
+      out.push({
+        claimId: c.id,
+        claimant: claimantName(c),
+        caseType: c.caseType,
+        lawFirmRef: c.lawFirmRef,
+        pensionOffice: c.pensionOffice,
+        kind,
+        label,
+        dueDate,
+        overdueDays: diffDays(dueDate, today),
+        owner,
+      });
+    };
+
+    if (list === 'office') {
+      const a = c.nextOfficeAction;
+      if (a?.dueDate && a.status !== 'done') {
+        push('office_action', a.dueDate, a.label, a.owner || null);
+      }
+      if (isFundsBeforeDecision(c.decisionReceivedAt, c.fundsReceivedAt)) {
+        push(
+          'decision_missing',
+          decisionChaseDate(c.fundsReceivedAt!),
+          `Payment received (value date ${dateDe(c.fundsReceivedAt!)}) but no Bescheid from the law firm: ask the pension office whether the decision was sent`,
+          null
+        );
+      }
+    } else {
+      if (c.nextClientUpdateDue && !c.clientUpdateStoppedAt) {
+        push(
+          'client_update',
+          c.nextClientUpdateDue,
+          c.draftReady
+            ? 'Scheduled client update: draft ready to send'
+            : 'Scheduled client update',
+          c.communicationOwner
+        );
+      }
+      const t = c.openCustomerTask;
+      if (t?.dueDate && !t.documentsReceivedAt) {
+        push(
+          'customer_task',
+          t.dueDate,
+          `Client task due: ${t.text}`,
+          c.communicationOwner
+        );
+      }
+    }
+  }
+  return out.sort(
+    (a, b) =>
+      a.dueDate.localeCompare(b.dueDate) || a.claimant.localeCompare(b.claimant)
+  );
+}
+
+const isoOf = (d: Date | string | null | undefined): IsoDate | null => {
+  if (!d) return null;
+  if (typeof d === 'string') return d.slice(0, 10);
+  return d.toISOString().slice(0, 10);
+};
+
+/** Claims that can still need an action (no drafts, no rejected cases). */
+async function loadCases(): Promise<FollowUpCase[]> {
+  const rows = await db
+    .select({
+      id: claimCase.id,
+      firstName: claimCase.firstName,
+      lastName: claimCase.lastName,
+      pensionOffice: claimCase.pensionOffice,
+      communicationOwner: claimCase.communicationOwner,
+      nextOfficeAction: claimCase.nextOfficeAction,
+      nextClientUpdateDue: claimCase.nextClientUpdateDue,
+      openCustomerTask: claimCase.openCustomerTask,
+      decisionReceivedAt: claimCase.decisionReceivedAt,
+      fundsReceivedAt: claimCase.fundsReceivedAt,
+      clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
+    })
+    .from(claimCase)
+    .where(notInArray(claimCase.status, ['draft', 'rejected']));
+  if (rows.length === 0) return [];
+  const ids = rows.map((r: { id: string }) => r.id);
+  const [meta, drafts] = await Promise.all([
+    db
+      .select({
+        id: claimsTable.id,
+        caseType: claimsTable.caseType,
+        pensionType: claimsTable.pensionType,
+        applicationId: claimsTable.applicationId,
+        lawFirmRef: claimsTable.lawFirmRef,
+      })
+      .from(claimsTable)
+      .where(inArray(claimsTable.id, ids)),
+    db
+      .select({ claimId: clientUpdateTasks.claimId })
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.status, 'open'),
+          eq(clientUpdateTasks.kind, 'client_update_draft'),
+          inArray(clientUpdateTasks.claimId, ids)
+        )
+      ),
+  ]);
+  const metaById = new Map(meta.map((m: { id: string }) => [m.id, m]));
+  const draftIds = new Set(drafts.map((d: { claimId: string }) => d.claimId));
+  return rows.map((r: (typeof rows)[number]) => {
+    const m = metaById.get(r.id) as (typeof meta)[number] | undefined;
+    return {
+      id: r.id,
+      firstName: r.firstName,
+      lastName: r.lastName,
+      caseType: resolveCaseType(m ?? {}),
+      lawFirmRef: m?.lawFirmRef ?? null,
+      pensionOffice: r.pensionOffice,
+      communicationOwner: r.communicationOwner,
+      nextOfficeAction: r.nextOfficeAction,
+      nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
+      openCustomerTask: r.openCustomerTask,
+      decisionReceivedAt: isoOf(r.decisionReceivedAt),
+      fundsReceivedAt: isoOf(r.fundsReceivedAt),
+      clientUpdateStoppedAt: isoOf(r.clientUpdateStoppedAt),
+      draftReady: draftIds.has(r.id),
+    };
+  });
+}
+
+export class FollowUpsService {
+  static async list(
+    list: FollowUpList,
+    range: FollowUpRange,
+    now: Date = new Date()
+  ): Promise<{ today: IsoDate; items: FollowUpItem[] }> {
+    const today = todayIso(now);
+    return {
+      today,
+      items: buildFollowUps(await loadCases(), list, range, today),
+    };
+  }
+
+  /** Items due today or overdue, per list (nav and tab badges). */
+  static async dueCounts(
+    now: Date = new Date()
+  ): Promise<Record<FollowUpList, number>> {
+    const today = todayIso(now);
+    const cases = await loadCases();
+    return {
+      office: buildFollowUps(cases, 'office', 'due', today).length,
+      client: buildFollowUps(cases, 'client', 'due', today).length,
+    };
+  }
+}
