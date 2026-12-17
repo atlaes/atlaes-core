@@ -234,7 +234,16 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
             </button>
 
             <p className="claims-submit-note">
-              By submitting, you agree to our Terms of Service and{' '}
+              By submitting, you agree to our{' '}
+              <a
+                href="/terms"
+                target="_blank"
+                rel="noopener"
+                className="claims-link"
+              >
+                Terms & Conditions
+              </a>{' '}
+              and{' '}
               <a
                 href="/privacy-policy"
                 target="_blank"
