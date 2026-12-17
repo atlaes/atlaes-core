@@ -31,6 +31,7 @@ import {
   type CoverLetterInput,
   type CoverLetterRecipient,
 } from './cover-letter';
+import { formatDateDe } from './acroform';
 import { CONTRACTING_STATES, formatVsnr } from './register';
 import type { CarrierResolution } from './resolve-carrier';
 import {
@@ -256,6 +257,7 @@ export async function buildSubmissionPack(
     date: input.date,
     client: { lastName: c.lastName, firstName: c.firstName },
     vsnr: formatVsnr(c.vsnr),
+    dateOfBirth: formatDateDe(c.dateOfBirth),
     anlagen,
   };
   await renderCoverLetter(out, cover);

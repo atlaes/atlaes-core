@@ -210,6 +210,17 @@ export function DrvPackDataCard({
     },
   });
 
+  // Saved on its own so unsaved edits in the form below stay put.
+  const waive = useMutation({
+    mutationFn: (vsnrWaived: boolean) =>
+      setDrvPackData(claimId, { vsnrWaived }),
+    onSuccess: (st: DrvPackDataState) => {
+      queryClient.setQueryData(key, st);
+      queryClient.invalidateQueries({ queryKey: ['admin-claim', claimId] });
+      onChanged?.();
+    },
+  });
+
   if (q.isLoading) return null;
   if (q.isError)
     return wrap(
@@ -255,21 +266,46 @@ export function DrvPackDataCard({
         </p>
       )}
       <fieldset disabled={locked} className="grid gap-3 sm:grid-cols-2">
-        <Field
-          label="Insurance number (VSNR)"
-          hint={
-            s.intake.svNummer
-              ? `Client typed: ${s.intake.svNummer}`
-              : 'The client did not give one'
-          }
-        >
-          <input
-            className={inputClass}
-            value={form.vsnr}
-            onChange={(e) => set({ vsnr: e.target.value.toUpperCase() })}
-            placeholder="12 345678 A 012"
-          />
-        </Field>
+        <div>
+          <Field
+            label="Insurance number (VSNR)"
+            hint={
+              s.intake.svNummer
+                ? `Client typed: ${s.intake.svNummer}`
+                : 'The client did not give one'
+            }
+          >
+            <input
+              className={inputClass}
+              value={form.vsnr}
+              onChange={(e) => set({ vsnr: e.target.value.toUpperCase() })}
+              placeholder="12 345678 A 012"
+            />
+          </Field>
+          {(!s.values.vsnr || s.vsnrWaivedAt) && (
+            <label className="mt-2 flex items-start gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={!!s.vsnrWaivedAt}
+                disabled={waive.isPending}
+                onChange={(e) => waive.mutate(e.target.checked)}
+              />
+              <span>
+                Send without an insurance number
+                <span className="block text-xs text-gray-500">
+                  The client has none and it cannot be found. The DRV finds the
+                  account from the name, date and place of birth and the last
+                  German address. The forms leave the field empty and the
+                  letters say “nicht bekannt”.
+                </span>
+              </span>
+            </label>
+          )}
+          {waive.isError && (
+            <ErrorText error={waive.error} fallback="Could not save" />
+          )}
+        </div>
         <Field
           label="Sex (V0901)"
           hint={

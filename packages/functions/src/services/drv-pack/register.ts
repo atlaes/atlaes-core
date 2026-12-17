@@ -416,6 +416,18 @@ export function formatVsnr(vsnr: string): string {
 }
 
 /**
+ * Printed in place of the number when ops let the pack go without one
+ * (claims.vsnr_waived_at): the DRV finds the account from name, date and
+ * place of birth and the last German address. Forms leave the field empty.
+ */
+export const VSNR_UNKNOWN_DE = 'nicht bekannt';
+
+/** formatVsnr, or VSNR_UNKNOWN_DE for a pack without a number. */
+export function vsnrForLetter(vsnr: string): string {
+  return formatVsnr(vsnr) || VSNR_UNKNOWN_DE;
+}
+
+/**
  * Carrier implied by the prefix range. Range rules apply to VALID
  * insurance numbers (owner ruling 25 Aug 2026): 38/39 + 80–89 → KBS,
  * 40–79 → Bund, other valid prefixes → regional carrier.

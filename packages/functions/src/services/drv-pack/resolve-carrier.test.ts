@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveCarrier } from './resolve-carrier';
+import { resolveCarrier, resolveCarrierForPack } from './resolve-carrier';
 
 describe('resolveCarrier — six-rule order', () => {
   it('1. KBS history wins over everything', () => {
@@ -134,6 +134,27 @@ describe('resolveCarrier — six-rule order', () => {
     });
     expect(r.carrier).toBeNull();
     expect(r.rule).toBe('unresolved');
+  });
+
+  it('sends a pack without a VSNR to DRV Bund when nothing else matches', () => {
+    const r = resolveCarrierForPack({
+      lastOffice: 'UNKNOWN',
+      vsnr: '',
+      citizenship: 'NG',
+      residence: 'AE',
+    });
+    expect(r.carrier).toBe('BUND');
+    expect(r.rule).toBe('no_vsnr_bund');
+    expect(r.entry).not.toBeNull();
+    // A liaison office still wins.
+    expect(
+      resolveCarrierForPack({
+        lastOffice: 'UNKNOWN',
+        vsnr: '',
+        citizenship: 'AU',
+        residence: 'AU',
+      }).rule
+    ).toBe('citizenship_liaison');
   });
 
   it('marks implausible prefixes and does not route on them', () => {

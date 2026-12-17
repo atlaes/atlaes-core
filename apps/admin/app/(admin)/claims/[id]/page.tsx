@@ -49,6 +49,7 @@ import {
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
 import { BavRecipientEditor, SubmissionHoldBanner } from '@/components/claim-hold';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
+import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
 
 const STAGE_REASON_LABELS: Record<string, string> = {
   contract_ended: 'Contract ended / not renewed',
@@ -473,6 +474,11 @@ export default function ClaimDetailPage() {
               </ol>
             )}
           </Section>
+
+          <PartnerAttributionCard
+            claimId={claim.id}
+            wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
+          />
 
           {isBav && <BavLetterSettingsCard claimId={claim.id} version={claim.updatedAt} onChanged={invalidate} />}
 

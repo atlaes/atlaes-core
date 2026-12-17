@@ -27,8 +27,13 @@ export const users = shared.table('users', {
   // Logout: refresh tokens issued before this are refused (0038).
   sessionsRevokedAt: timestamp('sessions_revoked_at', { withTimezone: true }),
   // Referral partner the account came through (services/partners.ts,
-  // migration 0040). Set once, never overwritten.
+  // migration 0040). Set once, never overwritten; staff corrections are
+  // audited (partner_attribution_corrected).
   partner: varchar('partner', { length: 40 }),
+  // Placement within the partner and the evidence behind the credit:
+  // { touches, resolution } (services/partner-attribution.ts, 0043).
+  placement: varchar('placement', { length: 100 }),
+  attribution: jsonb('attribution'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -94,6 +99,33 @@ export const auditLogs = shared.table('audit_logs', {
   details: jsonb('details'),
   ipAddress: varchar('ip_address', { length: 45 }),
   userAgent: text('user_agent'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+});
+
+// Partner introductions known before (or apart from) a visit to the site:
+// staff records (an All About Berlin e-mail, an Afarly case) and rows of the
+// old Wix-era Leads / V0900 / Wegzug sheets. Keyed by e-mail; an account
+// with that e-mail takes the earliest one (services/partners.ts). Imported
+// rows keep their sheet identity in legacy_id, so a re-import adds nothing.
+// Johannes, 16 Dec 2026, § 3 and § 5.3 (0045).
+export const partnerIntroductions = shared.table('partner_introductions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  email: varchar('email', { length: 255 }).notNull(),
+  partner: varchar('partner', { length: 40 }),
+  placement: varchar('placement', { length: 100 }),
+  // email | partner_case | manual (staff) · legacy_lead | legacy_guide (import)
+  channel: varchar('channel', { length: 30 }).notNull(),
+  source: varchar('source', { length: 20 }).notNull(), // staff | legacy_import
+  introducedAt: timestamp('introduced_at', { withTimezone: true }).notNull(),
+  // Shared reference the partner can reconcile by (AAB-E-001, Afarly case).
+  reference: varchar('reference', { length: 100 }),
+  legacyId: varchar('legacy_id', { length: 120 }),
+  // { touch, resolution } for imported rows; the evidence text for staff.
+  attribution: jsonb('attribution'),
+  evidence: text('evidence'),
+  createdBy: uuid('created_by'),
+  userId: uuid('user_id').references(() => users.id),
+  appliedAt: timestamp('applied_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 

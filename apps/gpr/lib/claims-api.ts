@@ -117,6 +117,10 @@ export interface Claim {
   passportNumber?: string;
   passportIssueDate?: string;
   passportExpiryDate?: string;
+  /** Surname at birth (A1002/V0901 "Geburtsname"). */
+  birthName?: string;
+  /** Other previous surnames (V0901 "Frühere Namen"). */
+  formerNames?: string;
 
   // Current Address
   currentAddressLine1?: string;
@@ -150,6 +154,13 @@ export interface Claim {
   bankCity?: string;
   bankPostalCode?: string;
   bankCountry?: string;
+  /** Local clearing code of the currency profile (BSB, IFSC, …). */
+  bankRoutingCode?: string;
+  bankAccountType?: string;
+  /** The client's own currency; preferredCurrency is the transfer one. */
+  requestedCurrency?: string;
+  /** Set when the client chose "Add bank details later". */
+  bankDetailsDeferredAt?: string | null;
 
   // Signature
   signatureId?: string;
@@ -274,6 +285,10 @@ export interface UpdateClaimRequestFlat {
   passportNumber?: string;
   passportIssueDate?: string;
   passportExpiryDate?: string;
+  /** Surname at birth (A1002/V0901 "Geburtsname"). */
+  birthName?: string;
+  /** Other previous surnames (V0901 "Frühere Namen"). */
+  formerNames?: string;
   currentAddressLine1?: string;
   currentAddressLine2?: string;
   currentCity?: string;
@@ -298,6 +313,11 @@ export interface UpdateClaimRequestFlat {
   bankCity?: string;
   bankPostalCode?: string;
   bankCountry?: string;
+  bankRoutingCode?: string;
+  bankAccountType?: string;
+  requestedCurrency?: string;
+  /** true = "Add bank details later"; false clears it. */
+  bankDetailsDeferred?: boolean;
   certifyingAuthority?: CertifyingAuthority;
   /** null clears the ID-step authority. */
   identityCertifyingAuthority?: CertifyingAuthority | null;

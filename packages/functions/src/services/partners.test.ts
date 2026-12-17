@@ -11,6 +11,7 @@ import partnersAdmin from '../routes/partners-admin';
 import { ClaimsApplicationService } from './claims-application';
 import {
   adoptUserPartner,
+  creditFor,
   currentQuarter,
   normalizePartner,
   parseQuarter,
@@ -57,10 +58,15 @@ const reviewBody = (email: string, partner: unknown) => ({
   blockReason: 'residence-india',
   answers,
   partner,
-  utmSource: 'creet',
-  utmMedium: 'tool',
-  utmCampaign: 'affiliates',
-  landingPage: '/creet',
+  // Only the partner visit carries the partner's utm values and page.
+  ...(partner === 'creet'
+    ? {
+        utmSource: 'creet',
+        utmMedium: 'tool',
+        utmCampaign: 'affiliates',
+        landingPage: '/creet',
+      }
+    : { utmSource: 'google', utmMedium: 'cpc', landingPage: '/' }),
 });
 
 const postLead = (body: unknown) =>
@@ -87,7 +93,7 @@ async function makeUser(label: string, role = 'user') {
 describe('partner helpers', () => {
   it('accepts only known partners', () => {
     expect(normalizePartner(' Creet ')).toBe('creet');
-    expect(normalizePartner('refundsib')).toBe('refundsib');
+    expect(normalizePartner('refundsib')).toBe('settleinberlin');
     expect(normalizePartner('phoebe')).toBe('phoebe');
     expect(normalizePartner('evil')).toBeNull();
     expect(normalizePartner(42)).toBeNull();
@@ -138,21 +144,23 @@ describe('partner tag on leads, accounts and claims', () => {
     const byEmail = Object.fromEntries(rows.map((r) => [r.email, r]));
     expect(byEmail[leadEmail].partner).toBe('creet');
     expect(byEmail[leadEmail].utm_source).toBe('creet');
+    expect(byEmail[plainEmail].utm_source).toBe('google');
     expect(byEmail[plainEmail].partner).toBeNull();
   });
 
   it('gives an account the partner of its lead, once', async () => {
-    expect(await partnerFromLeads(leadEmail.toUpperCase())).toBe('creet');
+    const credit = await partnerFromLeads(leadEmail.toUpperCase());
+    expect(credit).toMatchObject({ partner: 'creet', placement: 'creet' });
     expect(await partnerFromLeads(plainEmail)).toBeNull();
 
     const user = await makeUser('account');
-    await adoptUserPartner(user.id, 'creet');
-    await adoptUserPartner(user.id, 'phoebe'); // never overwritten
+    await adoptUserPartner(user.id, credit);
+    await adoptUserPartner(user.id, creditFor({ partner: 'phoebe' })); // never overwritten
     const [row] = await testDb
-      .select({ partner: users.partner })
+      .select({ partner: users.partner, placement: users.placement })
       .from(users)
       .where(eq(users.id, user.id));
-    expect(row.partner).toBe('creet');
+    expect(row).toEqual({ partner: 'creet', placement: 'creet' });
   });
 
   it('tags a claim from its attribution, else from the account', async () => {
@@ -161,7 +169,7 @@ describe('partner tag on leads, accounts and claims', () => {
       fresh.id,
       undefined,
       'drv_refund',
-      { utmSource: 'test', partner: 'creet' }
+      { utmSource: 'creet', partner: 'creet' }
     );
     const [c1] = await testDb
       .select({ partner: claimsTable.partner })
@@ -189,13 +197,158 @@ describe('partner tag on leads, accounts and claims', () => {
     expect(c2.partner).toBe('creet');
   });
 
+  it('keeps the visits and the resolution on the lead', async () => {
+    const email = `test-partner-touches-${stamp}@example.com`;
+    const res = await postLead({
+      ...reviewBody(email, null),
+      touches: [
+        {
+          at: '2026-12-01T10:00:00Z',
+          entryPath: '/vg',
+          utmSource: 'vg',
+          utmMedium: 'youtube',
+          landingPage: '/',
+        },
+        {
+          at: '2026-12-05T10:00:00Z',
+          utmSource: 'google',
+          utmMedium: 'cpc',
+          gclid: 'abc',
+          landingPage: '/',
+        },
+      ],
+    });
+    expect(res.status).toBe(201);
+    const [row] = await testClient<
+      { partner: string; placement: string; attribution: Json }[]
+    >`SELECT partner, placement, attribution FROM gpr.leads WHERE email = ${email}`;
+    expect(row.partner).toBe('vanakkamgermany');
+    expect(row.placement).toBe('vg-youtube');
+    expect(row.attribution.touches).toHaveLength(2);
+    expect(row.attribution.touches[1].gclid).toBe('abc');
+    expect(row.attribution.resolution).toMatchObject({
+      matchedBy: 'entry_path',
+      touchIndex: 0,
+    });
+    await testClient`DELETE FROM gpr.leads WHERE email = ${email}`;
+  });
+
+  it('stamps a form placement on a flat record only, not on every visit', () => {
+    const flat = creditFor({ utmSource: 'google' }, 'simplegermany-blog');
+    expect(flat.partner).toBe('simplegermany');
+    const withVisits = creditFor(
+      {
+        touches: [
+          { at: '2026-12-01T10:00:00Z', landingPage: '/', utmSource: 'google' },
+          { at: '2026-12-02T10:00:00Z', landingPage: '/contact-us' },
+        ],
+      },
+      'contact'
+    );
+    expect(withVisits.partner).toBeNull();
+    expect(
+      withVisits.attribution.touches.every((t) => t.placement === undefined)
+    ).toBe(true);
+  });
+
+  it('keeps the account partner when a later claim names another', async () => {
+    const user = await makeUser('first-intro');
+    await ClaimsApplicationService.createClaim(
+      user.id,
+      undefined,
+      'drv_refund',
+      {
+        utmSource: 'allaboutberlin',
+      }
+    );
+    const later = await ClaimsApplicationService.createClaim(
+      user.id,
+      undefined,
+      'drv_refund',
+      { touches: [{ utmSource: 'simplegermany', utmMedium: 'cpc' }] }
+    );
+    const [c] = await testDb
+      .select({
+        partner: claimsTable.partner,
+        placement: claimsTable.placement,
+        attribution: claimsTable.attribution,
+      })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, later.id));
+    expect(c).toMatchObject({ partner: 'allaboutberlin', placement: 'aab' });
+    expect((c.attribution as Json).resolution.review).toEqual([
+      "Account came through allaboutberlin; this claim's visits name simplegermany",
+    ]);
+  });
+
+  it('lets staff record an introduction, audited, automatic result kept', async () => {
+    const owner = await makeUser('staff-intro');
+    const claim = await ClaimsApplicationService.createClaim(
+      owner.id,
+      undefined,
+      'drv_refund',
+      { utmSource: 'google', utmMedium: 'cpc' }
+    );
+    const admin = await makeUser('staff-admin', 'admin');
+    const token = AuthService.generateTokens({
+      userId: admin.id,
+      email: admin.email,
+      emailVerified: true,
+      role: 'admin',
+    }).accessToken;
+    const put = (body: unknown) =>
+      app.request(`/api/admin/partners/claims/${claim.id}/attribution`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+    expect((await put({ partner: 'nobody', reason: 'x y z' })).status).toBe(
+      400
+    );
+    expect((await put({ partner: 'allaboutberlin', reason: '' })).status).toBe(
+      400
+    );
+    const res = await put({
+      partner: 'allaboutberlin',
+      placement: 'aab-email',
+      reason: 'E-mail introduction from AAB',
+      evidence: 'AAB-E-001',
+      introducedOn: '2026-12-10',
+    });
+    expect(res.status).toBe(200);
+    const body: Json = await res.json();
+    expect(body.attribution).toMatchObject({
+      partner: 'allaboutberlin',
+      placement: 'aab-email',
+    });
+    // The automatic result (no partner) stays on the claim.
+    expect(body.attribution.claimAttribution.resolution.partner).toBeNull();
+    const [u] = await testDb
+      .select({ partner: users.partner, attribution: users.attribution })
+      .from(users)
+      .where(eq(users.id, owner.id));
+    expect(u.partner).toBe('allaboutberlin');
+    expect((u.attribution as Json).staff[0]).toMatchObject({
+      evidence: 'AAB-E-001',
+      introducedOn: '2026-12-10',
+      actorId: admin.id,
+      previous: { partner: null, placement: null },
+    });
+    const audit =
+      await testClient`SELECT details FROM shared.audit_logs WHERE action = 'partner_attribution_corrected' AND user_id = ${admin.id}::uuid`;
+    expect(audit).toHaveLength(1);
+  });
+
   it('reports referrals, agreements, pending cases, refunds and fees per quarter', async () => {
     const owner = await makeUser('report');
     const claim = await ClaimsApplicationService.createClaim(
       owner.id,
       undefined,
       'drv_refund',
-      { partner: 'refundsib' }
+      { landingPage: '/refundsib' }
     );
     const now = new Date();
     await testDb
@@ -206,7 +359,7 @@ describe('partner tag on leads, accounts and claims', () => {
       owner.id,
       undefined,
       'drv_refund',
-      { partner: 'refundsib' }
+      { landingPage: '/refundsib' }
     );
     await testDb
       .update(claimsTable)
@@ -241,7 +394,7 @@ describe('partner tag on leads, accounts and claims', () => {
     );
     expect(res.status).toBe(200);
     const body: Json = await res.json();
-    const sib = body.rows.find((r: Json) => r.partner === 'refundsib');
+    const sib = body.rows.find((r: Json) => r.partner === 'settleinberlin');
     expect(sib.signedAgreements).toBeGreaterThanOrEqual(2);
     expect(sib.pendingCases).toBeGreaterThanOrEqual(1);
     expect(sib.completedRefunds).toBeGreaterThanOrEqual(1);

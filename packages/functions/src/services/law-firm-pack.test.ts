@@ -67,6 +67,18 @@ describe('drvPackClientFromClaim', () => {
     });
   });
 
+  it('carries the previous surnames (V0901 Geburtsname / Frühere Namen)', () => {
+    const m = drvPackClientFromClaim({
+      ...full,
+      birthName: 'Mokoena',
+      formerNames: 'Dlamini',
+    });
+    expect(m.client).toMatchObject({
+      birthName: 'Mokoena',
+      formerNames: 'Dlamini',
+    });
+  });
+
   it('lists what is missing instead of guessing', () => {
     const m = drvPackClientFromClaim({
       ...full,
@@ -84,6 +96,29 @@ describe('drvPackClientFromClaim', () => {
         'nationality as a recognised country',
       ])
     );
+  });
+
+  it('builds without a VSNR once ops allowed it', () => {
+    const blocked = drvPackClientFromClaim({ ...full, vsnr: null });
+    expect(blocked.missing).toEqual(['insurance number (VSNR)']);
+    const m = drvPackClientFromClaim({
+      ...full,
+      vsnr: null,
+      vsnrWaivedAt: new Date('2026-12-16T10:00:00Z'),
+    });
+    expect(m.missing).toEqual([]);
+    expect(m.client?.vsnr).toBe('');
+  });
+
+  it('still flags a malformed VSNR when the waiver is set', () => {
+    const m = drvPackClientFromClaim({
+      ...full,
+      vsnr: '12-34',
+      vsnrWaivedAt: new Date(),
+    });
+    expect(m.missing).toEqual([
+      'insurance number (VSNR) in the format 12345678A123',
+    ]);
   });
 });
 

@@ -53,3 +53,18 @@ describe('preliminaryHint (Step A1–A5)', () => {
     );
   });
 });
+
+describe('preliminaryHint (service exclusions)', () => {
+  it('shows the exclusion copy for Moroccans in Morocco', () => {
+    const h = preliminaryHint('Morocco', 'Morocco');
+    expect(h && h.kind === 'verdict' && h.verdict.code).toBe(
+      'service-excluded'
+    );
+    expect(h && h.kind === 'verdict' && h.verdict.title).toBe(
+      'We’re currently unable to offer our service'
+    );
+  });
+  it('lets Tunisians abroad continue', () => {
+    expect(preliminaryHint('Tunisia', 'Canada')).toEqual({ kind: 'continue' });
+  });
+});

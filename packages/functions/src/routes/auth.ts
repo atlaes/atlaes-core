@@ -25,7 +25,7 @@ import {
   createEligibilitySignup,
   eligibilityCheckSchema,
 } from '../services/leads/gpr-eligibility';
-import { adoptUserPartner, partnerFromLeads } from '../services/partners';
+import { inheritPartnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
@@ -87,6 +87,7 @@ auth.post('/register', zValidator('json', registrationSchema), async (c) => {
 
     // Create user
     const user = await UserService.createUser(data);
+    await inheritPartnerFromLeads(user.id, user.email);
 
     // Generate tokens
     const tokens = AuthService.generateTokens({
@@ -680,17 +681,8 @@ auth.post(
       }
 
       // Referral partner (services/partners.ts): an account without one
-      // takes the tag of its newest partner-tagged eligibility lead.
-      try {
-        await adoptUserPartner(user.id, await partnerFromLeads(user.email));
-      } catch (partnerError) {
-        logger.warn('Could not tag the account with its partner', {
-          error:
-            partnerError instanceof Error
-              ? partnerError.message
-              : String(partnerError),
-        });
-      }
+      // takes the credit of its first partner-credited eligibility lead.
+      await inheritPartnerFromLeads(user.id, user.email);
 
       // The link proves the address: verify the account, and if it was
       // registered with a password before (possibly by someone else),
@@ -888,6 +880,7 @@ auth.post(
         lastName,
         emailVerified,
       });
+      await inheritPartnerFromLeads(user.id, user.email);
 
       // Generate authentication tokens
       const authTokens = AuthService.generateTokens({
@@ -971,6 +964,7 @@ auth.post(
         lastName,
         emailVerified,
       });
+      await inheritPartnerFromLeads(user.id, user.email);
 
       // Generate authentication tokens
       const authTokens = AuthService.generateTokens({
@@ -1092,6 +1086,7 @@ auth.post(
         lastName,
         emailVerified: true, // Apple verifies email
       });
+      await inheritPartnerFromLeads(user.id, user.email);
 
       // Generate authentication tokens
       const authTokens = AuthService.generateTokens({

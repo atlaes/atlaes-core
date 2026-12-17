@@ -25,6 +25,9 @@ export interface ClientBankAccount {
   swiftBic?: string | null;
   accountNumber?: string | null;
   bsb?: string | null;
+  /** Local clearing code from the intake profile (BSB, IFSC, …; 0046). */
+  bankRoutingCode?: string | null;
+  bankRoutingLabel?: string | null;
   bankStreet?: string | null;
   bankCity?: string | null;
   bankPostalCode?: string | null;
@@ -221,7 +224,11 @@ export function mapV0901Bank(
     fields.BANK_AUSLAND_2 = iban ? `IBAN ${account}` : account;
     fields.BANK_AUSLAND_3 = [
       t(b.swiftBic) ? `SWIFT/BIC ${t(b.swiftBic).toUpperCase()}` : '',
-      t(b.bsb) ? `${country === 'AU' ? 'BSB' : 'Bank code'} ${t(b.bsb)}` : '',
+      t(b.bankRoutingCode)
+        ? `${t(b.bankRoutingLabel) || 'Bank code'} ${t(b.bankRoutingCode)}`
+        : t(b.bsb)
+          ? `${country === 'AU' ? 'BSB' : 'Bank code'} ${t(b.bsb)}`
+          : '',
     ]
       .filter(Boolean)
       .join(' · ');

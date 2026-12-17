@@ -13,6 +13,10 @@
  *   are the proposed defaults, configurable until confirmed.
  * - "payout_reviews": review links and the Trustpilot invitation address
  *   per product, used only in the arrival e-mail E5.
+ * - "eligibility_exclusions": citizenship + residence pairs the GPR
+ *   eligibility check turns away with "We're currently unable to offer our
+ *   service" (Johannes, 16 Dec 2026: Moroccans in Morocco, Tunisians in
+ *   Tunisia). Read publicly by the check (routes/eligibility-exclusions).
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -103,6 +107,52 @@ export const payoutReviewsSettingSchema = z.object({
 });
 export type PayoutReviewsSetting = z.output<typeof payoutReviewsSettingSchema>;
 
+const iso2 = (what: string) =>
+  z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(z.string().regex(/^[A-Z]{2}$/, `Choose the ${what}`));
+
+export const eligibilityExclusionSchema = z.object({
+  citizenship: iso2('citizenship'),
+  residence: iso2('country of residence'),
+  /** Why, for ops; never shown to visitors. */
+  note: line(200).nullable().default(null),
+});
+export type EligibilityExclusion = z.output<typeof eligibilityExclusionSchema>;
+
+export const eligibilityExclusionsSettingSchema = z.object({
+  rules: z
+    .array(eligibilityExclusionSchema)
+    .max(50)
+    .default([])
+    .refine(
+      (rules) =>
+        new Set(rules.map((r) => `${r.citizenship}/${r.residence}`)).size ===
+        rules.length,
+      'Each citizenship and residence pair can be listed once'
+    ),
+});
+export type EligibilityExclusionsSetting = z.output<
+  typeof eligibilityExclusionsSettingSchema
+>;
+
+export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
+  rules: [
+    {
+      citizenship: 'MA',
+      residence: 'MA',
+      note: 'Pension office pays the client directly: no escrow, fee not collected',
+    },
+    {
+      citizenship: 'TN',
+      residence: 'TN',
+      note: 'Pension office pays the client directly: no escrow, fee not collected',
+    },
+  ],
+};
+
 export const DEFAULT_PAYOUT_TIMERS: PayoutTimersSetting =
   payoutTimersSettingSchema.parse({});
 
@@ -160,6 +210,11 @@ const SETTINGS = {
     label: 'Review invitations (payout arrival e-mail)',
     schema: payoutReviewsSettingSchema,
     fallback: DEFAULT_PAYOUT_REVIEWS as unknown,
+  },
+  eligibility_exclusions: {
+    label: 'Eligibility check: countries we do not serve',
+    schema: eligibilityExclusionsSettingSchema,
+    fallback: DEFAULT_ELIGIBILITY_EXCLUSIONS as unknown,
   },
 } as const;
 
@@ -291,6 +346,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_PAYOUT_REVIEWS;
+    }
+  }
+
+  static async eligibilityExclusions(): Promise<EligibilityExclusionsSetting> {
+    try {
+      return view('eligibility_exclusions', await load())
+        .value as EligibilityExclusionsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_ELIGIBILITY_EXCLUSIONS;
     }
   }
 

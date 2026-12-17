@@ -58,6 +58,7 @@ export const BLOCK_REASON_LABELS: Record<string, string> = {
   'residence-exyu': 'Residence in a former Yugoslav state',
   'local-insurance': 'Local pension insurance',
   'sixty-months': '60+ German contribution months',
+  'service-excluded': 'Country we do not serve',
 };
 
 export const RESULT_LABELS: Record<string, string> = {
@@ -104,4 +105,18 @@ export async function setEligibilityLeadStatus(
     { status }
   );
   return data.lead;
+}
+
+/** Excluded checks per exclusion rule (anonymous counts). */
+export interface ExclusionStat {
+  citizenship: string;
+  residence: string;
+  total: number;
+  last30Days: number;
+  lastAt: string | null;
+}
+
+export async function getExclusionStats(): Promise<ExclusionStat[]> {
+  const { data } = await apiClient.get('/admin/eligibility-exclusions/stats');
+  return data.stats;
 }

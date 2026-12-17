@@ -12,6 +12,7 @@ import { COUNTRY_NAME_DE } from './drv-pack/register';
 import type { PackClient } from './drv-pack/pack';
 import type { Sex } from './drv-pack/v0901-form';
 import { sanitizeV0901Overrides } from './drv-pack/v0901-answers';
+import { routingLabelFor } from './payout-flow/intake-profiles';
 import {
   mapV0901Bank,
   type ClientBankAccount,
@@ -38,8 +39,12 @@ export interface DrvClaimFields {
   germanCity: string | null;
   moveOutDate: string | null;
   vsnr: string | null;
+  /** Set when ops allowed the pack without a VSNR. */
+  vsnrWaivedAt?: Date | string | null;
   sex: string | null;
   birthName: string | null;
+  /** Other previous surnames (V0901 "Frühere Namen", migration 0046). */
+  formerNames?: string | null;
   phone: string | null;
   germanContributionMonths: number | null;
   /** Ops overrides of the V0901 answers (claims.v0901_answers). */
@@ -51,6 +56,10 @@ export interface DrvClaimFields {
   swiftBic?: string | null;
   accountNumber?: string | null;
   bsb?: string | null;
+  /** Local clearing code of the intake's currency profile (0046). */
+  bankRoutingCode?: string | null;
+  requestedCurrency?: string | null;
+  preferredCurrency?: string | null;
   bankStreet?: string | null;
   bankCity?: string | null;
   bankPostalCode?: string | null;
@@ -545,7 +554,9 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
   need('first name', c.firstName);
   need('last name', c.lastName);
   need('date of birth', c.dateOfBirth);
-  need('insurance number (VSNR)', c.vsnr);
+  // Ops can let the pack go without one (claims.vsnr_waived_at): the
+  // forms leave the field empty and the letters say "nicht bekannt".
+  if (!c.vsnrWaivedAt) need('insurance number (VSNR)', c.vsnr);
   // Rows filled before the wizard checked the format (migration 0037).
   if (c.vsnr && !/^\d{8}[A-Z]\d{3}$/.test(c.vsnr.replace(/\s+/g, '')))
     missing.push('insurance number (VSNR) in the format 12345678A123');
@@ -574,10 +585,11 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
     return { client: null, citizenshipIso, residenceIso, missing };
 
   const client: PackClient = {
-    vsnr: c.vsnr!,
+    vsnr: c.vsnr ?? '',
     lastName: c.lastName!,
     firstName: c.firstName!,
     birthName: c.birthName,
+    formerNames: c.formerNames ?? null,
     dateOfBirth: c.dateOfBirth!,
     sex: c.sex as Sex,
     citizenshipLabel: c.nationality!,
@@ -616,6 +628,10 @@ export function clientBankFromClaim(c: DrvClaimFields): ClientBankAccount {
     swiftBic: c.swiftBic ?? null,
     accountNumber: c.accountNumber ?? null,
     bsb: c.bsb ?? null,
+    bankRoutingCode: c.bankRoutingCode ?? null,
+    bankRoutingLabel: c.bankRoutingCode
+      ? routingLabelFor(c.requestedCurrency || c.preferredCurrency)
+      : null,
     bankStreet: c.bankStreet ?? null,
     bankCity: c.bankCity ?? null,
     bankPostalCode: c.bankPostalCode ?? null,
