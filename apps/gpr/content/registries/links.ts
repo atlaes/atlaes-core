@@ -126,6 +126,12 @@ export const LINKS: Record<string, LinkTarget> = {
     live: true,
     note: 'Stream H1 — app/(marketing)/privacy-policy/page.tsx',
   },
+  '/terms': {
+    path: '/terms',
+    label: 'Terms & Conditions',
+    live: true,
+    note: 'app/(marketing)/terms/page.tsx (provisional text until the final version)',
+  },
   // --- guides, downloads, articles (Stream C) ----------------------------
   '/post/how-to-get-a-german-pension-refund': {
     path: '/post/how-to-get-a-german-pension-refund',

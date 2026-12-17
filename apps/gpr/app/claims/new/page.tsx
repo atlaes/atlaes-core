@@ -103,7 +103,12 @@ export default function NewClaimPage() {
 
           <p className="claims-intro-terms-text">
             By continuing, you agree to our{' '}
-            <a href="/terms" className="claims-link">
+            <a
+              href="/terms"
+              target="_blank"
+              rel="noopener"
+              className="claims-link"
+            >
               Terms & Conditions
             </a>
             .
