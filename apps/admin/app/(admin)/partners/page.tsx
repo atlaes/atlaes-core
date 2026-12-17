@@ -310,15 +310,13 @@ export default function PartnersPage() {
         ) : (
           <Table minWidth={900}>
             <TableHead>
-              <tr>
-                <Th>Introduced</Th>
-                <Th>E-mail</Th>
-                <Th>Partner</Th>
-                <Th>Source</Th>
-                <Th>Reference</Th>
-                <Th>Account</Th>
-                <Th>To check</Th>
-              </tr>
+              <Th>Introduced</Th>
+              <Th>E-mail</Th>
+              <Th>Partner</Th>
+              <Th>Source</Th>
+              <Th>Reference</Th>
+              <Th>Account</Th>
+              <Th>To check</Th>
             </TableHead>
             <TableBody>
               {list.data.map((i) => (
@@ -472,13 +470,11 @@ export default function PartnersPage() {
                 <div className="mt-2">
                   <Table minWidth={760}>
                     <TableHead>
-                      <tr>
-                        <Th>Row</Th>
-                        <Th>Introduced</Th>
-                        <Th>E-mail</Th>
-                        <Th>Partner</Th>
-                        <Th>To check</Th>
-                      </tr>
+                      <Th>Row</Th>
+                      <Th>Introduced</Th>
+                      <Th>E-mail</Th>
+                      <Th>Partner</Th>
+                      <Th>To check</Th>
                     </TableHead>
                     <TableBody>
                       {preview.rows.map((r) => (
