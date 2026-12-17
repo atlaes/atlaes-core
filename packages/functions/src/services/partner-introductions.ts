@@ -303,6 +303,8 @@ const COLUMN = {
 } as const;
 
 export interface LegacyRow {
+  /** Row number in the sheet (1 = header). */
+  row: number;
   legacyId: string;
   email: string;
   introducedAt: string;
@@ -520,6 +522,7 @@ export function parseLegacySheet(
     }
     seen.add(legacyId);
     rows.push({
+      row: rowNo,
       legacyId,
       email: email.data,
       introducedAt: at.toISOString(),
@@ -543,7 +546,21 @@ export interface LegacyImportResult {
   byPartner: Record<string, number>;
   accounts: Record<ApplyOutcome, number>;
   skipped: LegacyParse['skipped'];
+  /** The kept rows, first PREVIEW_ROWS of them, for a check before import. */
+  rows: LegacyPreviewRow[];
 }
+
+export interface LegacyPreviewRow {
+  row: number;
+  email: string;
+  introducedAt: string;
+  partner: string | null;
+  placement: string | null;
+  review: string[];
+  alreadyImported: boolean;
+}
+
+export const PREVIEW_ROWS = 200;
 
 const SHEET_LABEL: Record<LegacySheet, string> = {
   leads: 'Leads',
@@ -594,6 +611,15 @@ export async function importLegacySheet(
     byPartner,
     accounts,
     skipped: parsed.skipped,
+    rows: parsed.rows.slice(0, PREVIEW_ROWS).map((r) => ({
+      row: r.row,
+      email: r.email,
+      introducedAt: r.introducedAt,
+      partner: r.partner,
+      placement: r.placement,
+      review: r.review,
+      alreadyImported: existing.has(r.legacyId),
+    })),
   };
   if (opts.dryRun || !fresh.length) return result;
 
