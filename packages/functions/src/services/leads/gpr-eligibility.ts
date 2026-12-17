@@ -5,7 +5,8 @@ import { logger } from '../../utils/logger';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
-import { partnerField } from '../partners';
+import { attributionExtraFields, creditFor, partnerField } from '../partners';
+import { referrerWithoutQuery } from '../partner-attribution';
 import {
   formatFileFromLabel,
   renderEligibilityReminderEmail,
@@ -112,6 +113,9 @@ export const attributionSchema = {
   via: optStr(100),
   // Referral partner page the flow started on (services/partners.ts).
   partner: partnerField,
+  // Entry route, extra click ids and the visit list (partner attribution,
+  // services/partner-attribution.ts); kept in leads.attribution.
+  ...attributionExtraFields,
 };
 
 /**
@@ -261,6 +265,7 @@ function baseRow(
   check: CheckInput,
   meta: EligibilityLeadMeta
 ): NewLead {
+  const credit = creditFor(check as unknown as Record<string, unknown>);
   return {
     type,
     email: email.trim().toLowerCase(),
@@ -277,8 +282,10 @@ function baseRow(
     residence: check.answers.residence,
     lastContributionMonth: check.answers.effectiveLastMonth ?? null,
     via: check.via ?? null,
-    partner: check.partner ?? null,
-    referrer: check.referrer ?? null,
+    partner: credit.partner,
+    placement: credit.placement,
+    attribution: credit.attribution,
+    referrer: referrerWithoutQuery(check.referrer),
     landingPage: check.landingPage ?? null,
     utmSource: check.utmSource ?? null,
     utmMedium: check.utmMedium ?? null,

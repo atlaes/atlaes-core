@@ -306,4 +306,35 @@ describe('POST /api/migrations/run', () => {
       expect(await trackedMigrationCount()).toBe(readJournalEntries().length);
     });
   });
+  describe('an older migration merged after a newer one', () => {
+    // 2026-12-16: #158 (0043) reached staging before #154 (0042). Drizzle
+    // would skip 0042 without a word; the runner refuses instead.
+    beforeEach(async () => {
+      await dropAllSchemas();
+      await runMigrationsExpecting200();
+    });
+
+    it('refuses to run and names the migration that would be skipped', async () => {
+      const entries = readJournalEntries();
+      const middle = entries[entries.length - 2];
+      // Pretend it never ran (tracking row gone, schema untouched).
+      await sql`
+        DELETE FROM drizzle.__drizzle_migrations WHERE created_at = ${middle.when}
+      `;
+      const res = await postRun({ 'x-admin-token': env.ADMIN_MIGRATION_TOKEN });
+      expect(res.status).toBe(409);
+      const body = (await res.json()) as { skipped: string[] };
+      expect(body.skipped).toEqual([middle.tag]);
+    });
+
+    it('accepts a migration renumbered after it ran (same SQL)', async () => {
+      const entries = readJournalEntries();
+      const middle = entries[entries.length - 2];
+      await sql`
+        UPDATE drizzle.__drizzle_migrations SET created_at = ${middle.when - 1}
+        WHERE created_at = ${middle.when}
+      `;
+      await runMigrationsExpecting200();
+    });
+  });
 });

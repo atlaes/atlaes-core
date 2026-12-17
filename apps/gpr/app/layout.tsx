@@ -1,5 +1,8 @@
 import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
+import Script from 'next/script';
+import { cookieScriptSrc } from '@/lib/third-party';
+import { AttributionCapture } from '@/lib/attribution';
 import './globals.css';
 import { Providers } from './providers';
 
@@ -21,6 +24,16 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body className={inter.className}>
+        {/* Consent banner (CookieScript), loaded before the page is
+            interactive so it can block anything that needs consent. */}
+        <Script
+          id="cookiescript"
+          src={cookieScriptSrc()}
+          strategy="beforeInteractive"
+          charSet="UTF-8"
+        />
+        {/* Every arrival is recorded for attribution (lib/attribution.ts). */}
+        <AttributionCapture />
         <Providers>
           <div className="min-h-screen bg-gray-50">{children}</div>
         </Providers>

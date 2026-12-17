@@ -4,7 +4,8 @@ export type OpsSettingKey =
   | 'postal_agent'
   | 'direct_dispatch_operator'
   | 'payout_timers'
-  | 'payout_reviews';
+  | 'payout_reviews'
+  | 'eligibility_exclusions';
 
 /** Escrow payout e-mail timers per product (days unless noted). */
 export interface PayoutTimers {
@@ -31,6 +32,17 @@ export interface ProductReviews {
 export interface PayoutReviewsSetting {
   gpr: ProductReviews;
   bav: ProductReviews;
+}
+
+/** GPR eligibility check: citizenship + residence pairs we do not serve. */
+export interface EligibilityExclusion {
+  citizenship: string;
+  residence: string;
+  note: string | null;
+}
+
+export interface EligibilityExclusionsSetting {
+  rules: EligibilityExclusion[];
 }
 
 export interface PostalAgent {
@@ -80,12 +92,17 @@ export async function saveOpsSetting(
   value: PayoutReviewsSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'eligibility_exclusions',
+  value: EligibilityExclusionsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
     | DispatchOperator
     | PayoutTimersSetting
     | PayoutReviewsSetting
+    | EligibilityExclusionsSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

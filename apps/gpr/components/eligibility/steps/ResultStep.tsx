@@ -229,6 +229,43 @@ function ProceedFromDate() {
   );
 }
 
+/**
+ * Service exclusion (Johannes, 16 Dec 2026): the case is not taken on at
+ * all, so no sign-up and no free-review offer; only "Check another case".
+ */
+function ServiceExcluded() {
+  const { updateFormData, editAnswers } = useEligibilityCheck();
+  const c = RESULT_COPY.serviceExcluded;
+  return (
+    <div className="eligibility-result-content" data-testid="service-excluded">
+      <div className="eligibility-result-icon neutral" aria-hidden="true">
+        <Info className="w-8 h-8" />
+      </div>
+      <h2 className="eligibility-result-title">{c.title}</h2>
+      {c.body.map((p) => (
+        <p key={p} className="eligibility-result-description">
+          {p}
+        </p>
+      ))}
+      <button
+        type="button"
+        className="eligibility-btn-next"
+        onClick={() => {
+          updateFormData({
+            citizenship: '',
+            secondCitizenship: '',
+            showSecondCitizenship: false,
+            residence: '',
+          });
+          editAnswers();
+        }}
+      >
+        {c.button}
+      </button>
+    </div>
+  );
+}
+
 function NotNow() {
   const { decision, formData, submitReview } = useEligibilityCheck();
   const [firstName, setFirstName] = useState('');
@@ -395,7 +432,13 @@ export default function ResultStep() {
     <div className="eligibility-card eligibility-result-card">
       {decision.result === 'PROCEED' ? <Proceed /> : null}
       {decision.result === 'PROCEED_FROM_DATE' ? <ProceedFromDate /> : null}
-      {decision.result === 'NOT_NOW' ? <NotNow /> : null}
+      {decision.result === 'NOT_NOW' ? (
+        decision.blockReason === 'service-excluded' ? (
+          <ServiceExcluded />
+        ) : (
+          <NotNow />
+        )
+      ) : null}
     </div>
   );
 }

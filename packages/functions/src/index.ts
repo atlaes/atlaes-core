@@ -34,6 +34,9 @@ import leads from './routes/leads';
 import eligibilityLeads, {
   adminEligibilityLeads,
 } from './routes/eligibility-leads';
+import eligibilityExclusions, {
+  adminEligibilityExclusions,
+} from './routes/eligibility-exclusions';
 import account from './routes/account';
 import clientUpdatesAdmin from './routes/client-updates-admin';
 import payout from './routes/payout';
@@ -87,6 +90,7 @@ app.route('/api/migrations', migrations);
 app.route('/api/payments', payments);
 app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
+app.route('/api/eligibility-exclusions', eligibilityExclusions);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/account/payout', payout);
@@ -96,6 +100,7 @@ app.route('/api/admin/direct-submission', directSubmissionAdmin);
 app.route('/api/admin/review', claimReviewAdmin);
 app.route('/api/admin/blog', adminBlog);
 app.route('/api/admin/eligibility-leads', adminEligibilityLeads);
+app.route('/api/admin/eligibility-exclusions', adminEligibilityExclusions);
 app.route('/api/admin/partners', partnersAdmin);
 app.route('/api/blog', blog);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).

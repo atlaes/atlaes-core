@@ -16,6 +16,7 @@ export default defineConfig({
       'src/services/payout-flow/payout-flow.test.ts',
       'src/services/payout-flow/transfermate-sheet.test.ts',
       'src/services/payout-flow/escrow.test.ts',
+      'src/services/payout-flow/intake-profiles.test.ts',
       'src/services/payout-emails/**/*.test.ts',
     ],
     exclude: ['node_modules', 'dist'],

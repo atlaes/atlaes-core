@@ -128,6 +128,11 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
     passportExpiryDate: '',
     passportNumber: '',
   });
+  // Previous surnames (Johannes, Slack 16 Dec 2026): unticked by default;
+  // ticking reveals the surname at birth and any other previous surnames.
+  const [previousSurname, setPreviousSurname] = useState(false);
+  const [birthName, setBirthName] = useState('');
+  const [formerNames, setFormerNames] = useState('');
 
   // Initialize form data from claim when it loads
   useEffect(() => {
@@ -143,6 +148,9 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         passportExpiryDate: claim.passportExpiryDate || '',
         passportNumber: claim.passportNumber || '',
       });
+      setBirthName(claim.birthName || '');
+      setFormerNames(claim.formerNames || '');
+      setPreviousSurname(!!(claim.birthName || claim.formerNames));
     }
   }, [claim]);
 
@@ -275,6 +283,10 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         passportIssueDate: dateOrUndefined(formData.passportIssueDate),
         passportExpiryDate: dateOrUndefined(formData.passportExpiryDate),
         passportNumber: formData.passportNumber.trim(),
+        // Unticking clears both (A1002/V0901 "Geburtsname", V0901
+        // "Frühere Namen").
+        birthName: previousSurname ? birthName.trim() : '',
+        formerNames: previousSurname ? formerNames.trim() : '',
       },
     });
 
@@ -293,6 +305,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   // Everything the backend requires at submission, nationality and place of
   // birth included; the passport dates stay optional.
   const canSubmitDetails =
+    (!previousSurname || !!birthName.trim()) &&
     !!formData.firstName.trim() &&
     !!formData.lastName.trim() &&
     ISO_DATE.test(normalizeDateToISO(formData.dateOfBirth)) &&
@@ -405,6 +418,70 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
             />
           </div>
         </div>
+
+        {/* Previous surnames: right under the name (V0901 section 2) */}
+        <div className="claims-form-group">
+          <label className="claims-checkbox-label">
+            <input
+              type="checkbox"
+              checked={previousSurname}
+              onChange={(e) => setPreviousSurname(e.target.checked)}
+              className="claims-checkbox"
+              disabled={isSubmitting}
+            />
+            <div className="claims-checkbox-custom">
+              {previousSurname && (
+                <svg className="claims-checkbox-check" viewBox="0 0 12 12">
+                  <path
+                    d="M10 3L4.5 8.5L2 6"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    fill="none"
+                  />
+                </svg>
+              )}
+            </div>
+            <span className="claims-checkbox-text">
+              I have previously used a different surname
+            </span>
+          </label>
+        </div>
+        {previousSurname && (
+          <div style={{ paddingLeft: '2rem' }}>
+            <div className="claims-form-group">
+              <label className="claims-form-label" htmlFor="birthName">
+                Surname at birth (maiden name)
+              </label>
+              <input
+                id="birthName"
+                type="text"
+                className="claims-form-input"
+                placeholder="Enter your surname at birth"
+                value={birthName}
+                maxLength={255}
+                onChange={(e) => setBirthName(e.target.value)}
+              />
+            </div>
+            <div className="claims-form-group">
+              <label className="claims-form-label" htmlFor="formerNames">
+                Other previous surnames (optional)
+              </label>
+              <input
+                id="formerNames"
+                type="text"
+                className="claims-form-input"
+                placeholder="Enter any other surnames you have used"
+                value={formerNames}
+                maxLength={255}
+                onChange={(e) => setFormerNames(e.target.value)}
+              />
+            </div>
+            <p className="claims-help-text">
+              This helps the pension office find your record if you worked in
+              Germany under a different name.
+            </p>
+          </div>
+        )}
 
         {/* Row 2: Date of Birth / Gender */}
         <div className="claims-form-row">

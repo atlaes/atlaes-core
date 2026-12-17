@@ -32,12 +32,18 @@ import {
   MONTHS as CALC_MONTHS,
 } from '@/hooks/useGPRCalculator';
 import {
+  attributionPayload,
   captureAttribution,
   getAttribution,
   parseAttributionParams,
   type Attribution,
 } from '@/lib/attribution';
 import { countryByCode, resolveCountry } from '@/lib/country-search';
+import {
+  loadServiceExclusions,
+  recordServiceExclusion,
+  useServiceExclusions,
+} from '@/lib/service-exclusions';
 import {
   FIRST_TABLE_YEAR,
   estimateRefund,
@@ -297,21 +303,12 @@ function prefillCode(v: string | null): string | null {
   return byName ? byName.code : null;
 }
 
-function attributionFields(a: Attribution | null) {
-  if (!a) return {};
-  return {
-    referrer: a.referrer,
-    landingPage: a.landingPage,
-    utmSource: a.utmSource,
-    utmMedium: a.utmMedium,
-    utmCampaign: a.utmCampaign,
-    utmTerm: a.utmTerm,
-    utmContent: a.utmContent,
-    gclid: a.gclid,
-    fbclid: a.fbclid,
-    via: a.via,
-    partner: a.partner,
-  };
+function attributionFields(a: Attribution | null, search = '') {
+  const { capturedAt: _capturedAt, ...fields } = attributionPayload(
+    a,
+    parseAttributionParams(search)
+  );
+  return fields;
 }
 
 /**
@@ -427,16 +424,37 @@ export function EligibilityProvider({
     if (residence) patch.residence = residence;
     setFormData((prev) => ({ ...prev, ...patch }));
     if (citizenship && residence && !isCalc) {
-      const block = countryBlock({ citizenship, residence });
-      if (block) {
-        setDecision(decide({ citizenship, residence }));
-        setCurrentStep(resultIndex);
-      } else {
-        setCurrentStep(1);
-      }
+      // The configured service exclusions decide too: wait for them (the
+      // defaults apply if they cannot be loaded).
+      void loadServiceExclusions().then(() => {
+        const block = countryBlock({ citizenship, residence });
+        if (block) {
+          setDecision(decide({ citizenship, residence }));
+          setCurrentStep(resultIndex);
+        } else {
+          setCurrentStep(1);
+        }
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Re-render once the configured exclusion list is in.
+  useServiceExclusions();
+
+  // Count every check that ends on a service exclusion (anonymous).
+  useEffect(() => {
+    if (!decision || decision.blockReason !== 'service-excluded') return;
+    recordServiceExclusion({
+      citizenship: formData.citizenship,
+      secondCitizenship: formData.showSecondCitizenship
+        ? formData.secondCitizenship
+        : null,
+      residence: formData.residence,
+      flow: flowType,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [decision]);
 
   const calc = useMemo(() => calculatorFacts(calculatorData), [calculatorData]);
 
@@ -748,11 +766,9 @@ export function EligibilityProvider({
         d && d.fileFrom && d.result !== 'NOT_NOW'
           ? toFirstDayIso(d.fileFrom)
           : null,
-      // Stored first touch; this page's own params fill the gaps.
-      ...attributionFields({
-        ...parseAttributionParams(window.location.search),
-        ...(getAttribution() || { capturedAt: '' }),
-      } as Attribution),
+      // Stored first touch and every arrival since (lib/attribution.ts);
+      // this page's own params fill the gaps at the top.
+      ...attributionFields(getAttribution(), window.location.search),
       submittedAt: new Date().toISOString(),
     };
   }, [decision, answers, isEstimateMode, estimate, estimateFields, formData]);

@@ -76,7 +76,7 @@ import {
   type ReleaseBlock,
   type ReleaseGateInput,
 } from './claim-review-rules';
-import { resolveCarrier } from './drv-pack/resolve-carrier';
+import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
@@ -1347,7 +1347,7 @@ export class LawFirmService {
           `Invalid download: case data incomplete for the DRV pack (${mapping.missing.join(', ')})`
         );
       }
-      const resolution = resolveCarrier({
+      const resolution = resolveCarrierForPack({
         lastOffice: 'UNKNOWN',
         vsnr: mapping.client.vsnr,
         citizenship: mapping.citizenshipIso!,

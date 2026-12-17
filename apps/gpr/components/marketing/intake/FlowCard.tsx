@@ -20,6 +20,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { FUNNEL_ENTRY } from '@/content/registries/links';
 import { handoffAttributionQuery } from '@/lib/attribution';
+import { useServiceExclusions } from '@/lib/service-exclusions';
 import CountryCombobox from '@/components/eligibility/CountryCombobox';
 import {
   TOP_CITIZENSHIPS,
@@ -88,6 +89,8 @@ export function FlowCard() {
   const invalidCitizenship = touched && !citizenshipMatch;
   const invalidResidence = touched && !residenceMatch;
   const ready = Boolean(citizenshipMatch && residenceMatch);
+  // The admin-configured exclusions; re-renders the hint once loaded.
+  useServiceExclusions();
   const hint: PreliminaryHint | null = ready
     ? preliminaryHint(citizenshipMatch!, residenceMatch!)
     : null;
@@ -175,8 +178,8 @@ export function FlowCard() {
         labelClassName="mk-field-label"
         inputClassName="mk-input"
       />
-      {/* Preliminary hint: Step A1–A5 of lib/eligibility-rules.ts with the
-          NOT_NOW copy. */}
+      {/* Preliminary hint: Step A1–A5 and the service exclusions of
+          lib/eligibility-rules.ts with the NOT_NOW copy. */}
       <div
         className="mk-flow-hint"
         data-open={verdict ? 'true' : 'false'}

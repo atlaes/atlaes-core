@@ -182,6 +182,12 @@ export function CaptureBox({ type, placement, as = 'h2' }: CaptureBoxProps) {
       utmContent: attr.utmContent || '',
       gclid: attr.gclid || '',
       fbclid: attr.fbclid || '',
+      entryPath: attr.entryPath || '',
+      utmId: attr.utmId || '',
+      gbraid: attr.gbraid || '',
+      wbraid: attr.wbraid || '',
+      msclkid: attr.msclkid || '',
+      touches: attr.touches || [],
       hp,
     };
     try {

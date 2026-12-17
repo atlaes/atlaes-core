@@ -177,6 +177,24 @@ describe('V0901 section 11 mapping (client account)', () => {
     expect(m.fields.BANK_AUSLAND_3).toBe('SWIFT/BIC CTBAAU2S · BSB 062-000');
   });
 
+  it('names the routing code of the intake profile in 11.3 (Dec 2026)', () => {
+    const m = mapV0901Bank(
+      {
+        accountNumber: '50100123456789',
+        bankRoutingCode: 'HDFC0000001',
+        bankRoutingLabel: 'IFSC',
+        swiftBic: 'HDFCINBB',
+        bankName: 'Example Bank',
+        bankCountry: 'India',
+        accountHolderName: 'Priya Sharma',
+      },
+      'Priya Sharma'
+    );
+    expect(m.fields.BANK_AUSLAND_3).toBe(
+      'SWIFT/BIC HDFCINBB · IFSC HDFC0000001'
+    );
+  });
+
   it('reports missing bank data and never falls back to escrow', () => {
     const m = mapV0901Bank({});
     expect(m.branch).toBeNull();

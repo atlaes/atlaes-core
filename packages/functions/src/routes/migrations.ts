@@ -34,6 +34,19 @@ migrations.post('/run', async (c) => {
     // without populating the tracking table.
     await baselineAlreadyAppliedMigrations(migrationsFolder);
 
+    // Drizzle runs only journal entries newer than the last applied one, so
+    // an entry merged after a later-numbered one (0042 after 0043) would be
+    // skipped for good. Refuse instead, so the deploy fails loudly.
+    const skipped = await migrationsThatWouldBeSkipped(migrationsFolder);
+    if (skipped.length) {
+      const message = `Migration(s) ${skipped.join(', ')} are older than the last applied migration and would never run. Renumber them after it (a later \`when\` in meta/_journal.json).`;
+      logger.error(message);
+      return c.json(
+        { success: false, error: 'migration order', message, skipped },
+        409
+      );
+    }
+
     logger.info(`Running migrations from: ${migrationsFolder}`);
     await migrate(db, { migrationsFolder });
     logger.info('Migrations applied successfully');
@@ -250,6 +263,49 @@ async function baselineAlreadyAppliedMigrations(
     `);
     logger.info(`Baselined migration ${entry.tag} as already applied`);
   }
+}
+
+/**
+ * Journal entries the migrator would skip: not applied (neither their
+ * timestamp nor their SQL is tracked) but older than the last applied
+ * migration. Matching on either keeps a file renumbered after it ran, or
+ * edited after it ran, from being reported.
+ */
+export async function migrationsThatWouldBeSkipped(
+  migrationsFolder: string
+): Promise<string[]> {
+  const result = await db.execute(sql`
+    SELECT hash, created_at::bigint AS created_at
+    FROM drizzle.__drizzle_migrations;
+  `);
+  const rows = (
+    Array.isArray(result)
+      ? result
+      : ((result as { rows?: unknown[] }).rows ?? [])
+  ) as { hash: string; created_at: string | number | null }[];
+  if (!rows.length) return [];
+  const whens = new Set(rows.map((r) => Number(r.created_at)));
+  const hashes = new Set(rows.map((r) => r.hash));
+  const last = Math.max(...whens);
+
+  const journal = JSON.parse(
+    fs.readFileSync(
+      path.join(migrationsFolder, 'meta', '_journal.json'),
+      'utf8'
+    )
+  ) as { entries: { tag: string; when: number }[] };
+  return journal.entries
+    .filter((e) => e.when <= last && !whens.has(e.when))
+    .filter((e) => {
+      const text = fs.readFileSync(
+        path.join(migrationsFolder, `${e.tag}.sql`),
+        'utf8'
+      );
+      return !hashes.has(
+        crypto.createHash('sha256').update(text).digest('hex')
+      );
+    })
+    .map((e) => e.tag);
 }
 
 function readLastTracked(result: unknown): number {

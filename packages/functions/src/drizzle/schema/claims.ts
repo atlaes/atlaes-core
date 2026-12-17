@@ -516,9 +516,11 @@ export const claimsTable = claims.table(
     // First-touch marketing attribution captured by the GPR site (utm_*,
     // gclid, fbclid, via, referrer, landing page); see apps/gpr/lib/attribution.ts.
     attribution: jsonb('attribution'),
-    // Referral partner (services/partners.ts, migration 0040): from the
-    // attribution at creation, else the account's partner. Never changed.
+    // Referral partner (services/partners.ts, migration 0040): the
+    // account's partner (first introduction), else this claim's
+    // attribution. Changed only by an audited staff correction.
     partner: varchar('partner', { length: 40 }),
+    placement: varchar('placement', { length: 100 }),
 
     // Product discriminator: 'public' (VBL/ZVK refund) | 'private' (bAV
     // cash-out). Null on rows created before the column existed. Kept for
@@ -598,6 +600,18 @@ export const claimsTable = claims.table(
     bankCity: varchar('bank_city', { length: 100 }),
     bankPostalCode: varchar('bank_postal_code', { length: 20 }),
     bankCountry: varchar('bank_country', { length: 100 }),
+    // GPR intake payout profiles (migration 0046, GPR-Payout-Fields-v2):
+    // the local clearing code of the currency profile (BSB, IFSC, ACH
+    // routing number, sort code, …; AUD also fills bsb), the account type
+    // (INR/IDR), the client's own currency choice (preferredCurrency is the
+    // proposed transfer currency: EUR on the fallback) and "Add bank
+    // details later".
+    bankRoutingCode: varchar('bank_routing_code', { length: 40 }),
+    bankAccountType: varchar('bank_account_type', { length: 20 }),
+    requestedCurrency: varchar('requested_currency', { length: 10 }),
+    bankDetailsDeferredAt: timestamp('bank_details_deferred_at', {
+      withTimezone: true,
+    }),
     // VBL bank-details step: the client asked us to open a free EUR account
     // for the payout instead of giving an account (migration 0033).
     eurAccountRequest: jsonb('eur_account_request').$type<EurAccountRequest>(),
@@ -700,8 +714,15 @@ export const claimsTable = claims.table(
     // DRV refund pack data (V0901/A1310/A1002) not covered by the intake
     // fields above; collected in the account flow before release.
     vsnr: varchar('vsnr', { length: 20 }),
+    // Ops let the pack go without a VSNR (migration 0042): the client has
+    // none and the DRV finds the account by name, birth data and the last
+    // German address. Null = a VSNR is required.
+    vsnrWaivedAt: timestamp('vsnr_waived_at', { withTimezone: true }),
     sex: varchar('sex', { length: 10 }), // 'male' | 'female' | 'none' | 'diverse'
     birthName: varchar('birth_name', { length: 255 }),
+    // Other previous surnames (V0901 section 2 "Frühere Namen", not on
+    // A1002); the passport step collects them with birthName (0046).
+    formerNames: varchar('former_names', { length: 255 }),
     phone: varchar('phone', { length: 50 }),
     germanContributionMonths: integer('german_contribution_months'),
     // Per-case V0901 answer overrides set by ops (5.1/6.1/6.3/8.1, see

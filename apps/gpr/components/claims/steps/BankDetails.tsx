@@ -1,58 +1,73 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { Info } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
-import { useClaimQuery, useUpdateClaimMutation, useCompleteStepMutation } from '@/lib/queries/claims-queries';
+import {
+  useClaimQuery,
+  useUpdateClaimMutation,
+  useCompleteStepMutation,
+} from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { COUNTRY_OPTIONS } from '@/content/offices';
+import { countryCode } from '@/components/account/payout/bank-validation';
+import {
+  INTAKE_COPY,
+  intakePlan,
+  suggestedCurrency,
+  validateIntakeBank,
+  type IntakeBankResult,
+  type IntakeField,
+  type IntakeFieldKey,
+} from '@/components/account/payout/intake-profiles';
+import { CURRENCY_CODES, currencyLabel } from './currency-list';
 
-type Currency = 'EUR' | 'USD' | 'GBP' | 'AUD' | 'CHF' | 'CAD' | 'NZD';
+/**
+ * Payout account (claim intake, F2 O07b / S08). Johannes, Slack 16 Dec
+ * 2026, GPR-Payout-Fields-v2: bank country, currency, holder and bank
+ * name, plus the local details of the currency profile for that country.
+ * SWIFT/BIC, tax ID and phone are asked at the escrow release, except on
+ * the EUR SWIFT route. A currency we can't pay out proposes EUR (O07c);
+ * "Add bank details later" stays available. Rules:
+ * components/account/payout/intake-profiles.ts (shared with the backend).
+ */
 
-interface BankFormData {
-  preferredCurrency: Currency;
+type FormState = {
+  bankCountry: string;
+  currency: string;
   accountHolderName: string;
   bankName: string;
-  bankCountry: string;
-  bankCity: string;
-  // EUR fields
+  account: string;
+  routing: string;
+  accountType: string;
   iban: string;
-  // AUD fields
-  bsb: string;
-  accountNumber: string;
-  // Other currencies
   swiftBic: string;
-}
+  identifier: string;
+};
 
-const CURRENCIES: { code: Currency; label: string }[] = [
-  { code: 'EUR', label: 'Euro (EUR)' },
-  { code: 'USD', label: 'US Dollar (USD)' },
-  { code: 'GBP', label: 'British Pound (GBP)' },
-  { code: 'AUD', label: 'Australian Dollar (AUD)' },
-  { code: 'CHF', label: 'Swiss Franc (CHF)' },
-  { code: 'CAD', label: 'Canadian Dollar (CAD)' },
-  { code: 'NZD', label: 'New Zealand Dollar (NZD)' },
+type ErrorKey = keyof IntakeBankResult['errors'];
+
+const EMPTY: FormState = {
+  bankCountry: '',
+  currency: '',
+  accountHolderName: '',
+  bankName: '',
+  account: '',
+  routing: '',
+  accountType: '',
+  iban: '',
+  swiftBic: '',
+  identifier: '',
+};
+
+const ACCOUNT_KEYS: IntakeFieldKey[] = [
+  'account',
+  'routing',
+  'accountType',
+  'iban',
+  'swiftBic',
+  'identifier',
 ];
-
-/** ISO 13616 mod-97 check on a compact IBAN. */
-function isValidIban(raw: string): boolean {
-  const iban = raw.replace(/\s/g, '').toUpperCase();
-  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
-  const rearranged = iban.slice(4) + iban.slice(0, 4);
-  let remainder = 0;
-  for (const ch of rearranged) {
-    const value = ch >= 'A' ? (ch.charCodeAt(0) - 55).toString() : ch;
-    for (const digit of value) {
-      remainder = (remainder * 10 + Number(digit)) % 97;
-    }
-  }
-  return remainder === 1;
-}
-
-const SWIFT_BIC = /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/;
-
-// Full ISO list shared with the eligibility widgets (codes stored as before).
-const COUNTRIES = COUNTRY_OPTIONS;
 
 interface BankDetailsProps {
   claimId: string;
@@ -64,429 +79,365 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
   const completeMutation = useCompleteStepMutation();
   const { goToNextStep } = useClaimsStore();
 
-  const [formData, setFormData] = useState<BankFormData>({
-    preferredCurrency: 'EUR',
-    accountHolderName: '',
-    bankName: '',
-    bankCountry: '',
-    bankCity: '',
-    iban: '',
-    bsb: '',
-    accountNumber: '',
-    swiftBic: '',
-  });
+  const [form, setForm] = useState<FormState>(EMPTY);
+  const [currencyText, setCurrencyText] = useState('');
+  // The client chose a currency: stop suggesting one from the country.
+  const [currencyChosen, setCurrencyChosen] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<ErrorKey, string>>>({});
+  const [loaded, setLoaded] = useState(false);
 
-  const [errors, setErrors] = useState<Partial<Record<keyof BankFormData, string>>>({});
-  const [touched, setTouched] = useState<Partial<Record<keyof BankFormData, boolean>>>({});
-
-  // Initialize from claim data
   useEffect(() => {
-    if (claim) {
-      setFormData({
-        preferredCurrency: (claim.preferredCurrency as Currency) || 'EUR',
-        accountHolderName: claim.bankDetails?.accountHolderName || '',
-        bankName: claim.bankDetails?.bankName || '',
-        bankCountry: claim.bankDetails?.bankCountry || '',
-        bankCity: claim.bankDetails?.bankCity || '',
-        iban: claim.bankDetails?.iban || '',
-        bsb: claim.bankDetails?.bsb || '',
-        accountNumber: claim.bankDetails?.accountNumber || '',
-        swiftBic: claim.bankDetails?.swiftBic || '',
-      });
-    }
-  }, [claim]);
-
-  const handleChange = (field: keyof BankFormData, value: string) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-    if (errors[field]) {
-      setErrors((prev) => ({ ...prev, [field]: undefined }));
-    }
-  };
-
-  const handleBlur = (field: keyof BankFormData) => {
-    setTouched((prev) => ({ ...prev, [field]: true }));
-  };
-
-  // Format IBAN with spaces every 4 characters
-  const formatIban = (value: string): string => {
-    const cleaned = value.replace(/\s/g, '').toUpperCase();
-    return cleaned.match(/.{1,4}/g)?.join(' ') || cleaned;
-  };
-
-  const handleIbanChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = formatIban(e.target.value);
-    handleChange('iban', formatted);
-  };
-
-  // Format BSB as XXX-XXX
-  const formatBsb = (value: string): string => {
-    const digits = value.replace(/\D/g, '');
-    if (digits.length > 3) {
-      return `${digits.slice(0, 3)}-${digits.slice(3, 6)}`;
-    }
-    return digits;
-  };
-
-  const handleBsbChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const formatted = formatBsb(e.target.value);
-    handleChange('bsb', formatted);
-  };
-
-  const validate = (): boolean => {
-    const newErrors: Partial<Record<keyof BankFormData, string>> = {};
-
-    if (!formData.accountHolderName.trim()) {
-      newErrors.accountHolderName = 'Account holder name is required';
-    }
-    if (!formData.bankName.trim()) {
-      newErrors.bankName = 'Bank name is required';
-    }
-    if (!formData.bankCountry) {
-      newErrors.bankCountry = 'Bank country is required';
-    }
-    // The DRV payment section prints "bank name, city".
-    if (!formData.bankCity.trim()) {
-      newErrors.bankCity = 'Bank city is required';
-    }
-
-    // Currency-specific validation
-    if (formData.preferredCurrency === 'EUR') {
-      if (!formData.iban.trim()) {
-        newErrors.iban = 'IBAN is required for EUR payments';
-      } else if (!isValidIban(formData.iban)) {
-        newErrors.iban = 'Please check your IBAN; it is not valid';
-      }
-    } else if (formData.preferredCurrency === 'AUD') {
-      if (!formData.bsb.trim()) {
-        newErrors.bsb = 'BSB is required for AUD payments';
-      } else if (formData.bsb.replace(/\D/g, '').length !== 6) {
-        newErrors.bsb = 'BSB must be 6 digits';
-      }
-      if (!formData.accountNumber.trim()) {
-        newErrors.accountNumber = 'Account number is required';
-      }
-    } else {
-      // USD, GBP, CHF, CAD, NZD
-      if (!formData.accountNumber.trim()) {
-        newErrors.accountNumber = 'Account number is required';
-      }
-    }
-    // Every payment outside the euro goes by international transfer, which
-    // needs the bank's SWIFT/BIC (AUD included: the BSB alone is domestic).
-    // For EUR it is optional (non-German SEPA accounts print it on the form).
-    const bic = formData.swiftBic.trim().toUpperCase();
-    if (formData.preferredCurrency !== 'EUR' || bic) {
-      if (!bic) {
-        newErrors.swiftBic = 'SWIFT/BIC code is required';
-      } else if (!SWIFT_BIC.test(bic)) {
-        newErrors.swiftBic = 'SWIFT/BIC must be 8 or 11 letters and digits';
-      }
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
-  const handleContinue = async () => {
-    // Touch all relevant fields
-    setTouched({
-      preferredCurrency: true,
-      accountHolderName: true,
-      bankName: true,
-      bankCountry: true,
-      bankCity: true,
-      iban: formData.preferredCurrency === 'EUR',
-      bsb: formData.preferredCurrency === 'AUD',
-      accountNumber: formData.preferredCurrency !== 'EUR',
-      swiftBic: formData.preferredCurrency !== 'EUR',
+    if (!claim || loaded) return;
+    const stored = countryCode(claim.bankCountry) ?? '';
+    const residence = countryCode(claim.currentCountry) ?? '';
+    const bankCountry = stored || residence;
+    const currency = (
+      claim.requestedCurrency ||
+      claim.preferredCurrency ||
+      (bankCountry ? suggestedCurrency(bankCountry) : '') ||
+      ''
+    ).toUpperCase();
+    const number = claim.iban || claim.accountNumber || '';
+    setForm({
+      bankCountry,
+      currency,
+      accountHolderName:
+        claim.accountHolderName ||
+        [claim.firstName, claim.lastName].filter(Boolean).join(' '),
+      bankName: claim.bankName || '',
+      account: number,
+      routing: claim.bankRoutingCode || claim.bsb || '',
+      accountType: claim.bankAccountType || '',
+      iban: claim.iban || '',
+      swiftBic: claim.swiftBic || '',
+      identifier: number,
     });
+    setCurrencyText(currency ? currencyLabel(currency) : '');
+    setCurrencyChosen(!!(claim.requestedCurrency || claim.preferredCurrency));
+    setLoaded(true);
+  }, [claim, loaded]);
 
-    if (!validate()) return;
+  const plan = useMemo(
+    () => intakePlan(form.bankCountry, form.currency),
+    [form.bankCountry, form.currency]
+  );
 
-    await updateMutation.mutateAsync({
-      claimId,
-      data: {
-        preferredCurrency: formData.preferredCurrency,
-        bankDetails: {
-          accountHolderName: formData.accountHolderName,
-          bankName: formData.bankName,
-          bankCountry: formData.bankCountry,
-          bankCity: formData.bankCity.trim(),
-          // Fields the chosen currency does not use are cleared (''), so an
-          // IBAN left over from an earlier EUR choice cannot end up on the
-          // DRV form ahead of the new account number.
-          iban:
-            formData.preferredCurrency === 'EUR'
-              ? formData.iban.replace(/\s/g, '').toUpperCase()
-              : '',
-          bsb: formData.preferredCurrency === 'AUD' ? formData.bsb : '',
-          accountNumber:
-            formData.preferredCurrency !== 'EUR' ? formData.accountNumber.trim() : '',
-          swiftBic: formData.swiftBic.trim().toUpperCase(),
-        },
-      },
+  const set = (key: keyof FormState, value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    if (errors[key as ErrorKey])
+      setErrors((prev) => ({ ...prev, [key]: undefined }));
+  };
+
+  const onCountry = (code: string) => {
+    setForm((prev) => {
+      const next = { ...prev, bankCountry: code };
+      if (!currencyChosen) next.currency = suggestedCurrency(code) ?? '';
+      return next;
     });
+    if (!currencyChosen) {
+      const s = suggestedCurrency(code);
+      setCurrencyText(s ? currencyLabel(s) : '');
+    }
+    setErrors({});
+  };
 
-    await completeMutation.mutateAsync({ claimId, stepName: 'bankDetails' });
-    goToNextStep();
+  const onCurrencyText = (text: string) => {
+    setCurrencyText(text);
+    const code = text.trim().slice(0, 3).toUpperCase();
+    const known = CURRENCY_CODES.indexOf(code) >= 0;
+    setCurrencyChosen(true);
+    set('currency', known ? code : '');
+    if (known && text.trim().length === 3) setCurrencyText(currencyLabel(code));
+  };
+
+  /** "Use another account": clear the account, keep the person's name. */
+  const useAnotherAccount = () => {
+    setForm((prev) => ({
+      ...EMPTY,
+      accountHolderName: prev.accountHolderName,
+    }));
+    setCurrencyText('');
+    setCurrencyChosen(false);
+    setErrors({});
   };
 
   const isSubmitting = updateMutation.isPending || completeMutation.isPending;
 
-  const renderSwiftField = (required: boolean) => (
-    <div className="claims-form-group">
-      <label htmlFor="swiftBic" className="claims-label">
-        SWIFT/BIC Code{' '}
-        {required ? (
+  const handleContinue = async () => {
+    const result = validateIntakeBank(form);
+    if (!result.ok || !result.record) {
+      setErrors(result.errors);
+      return;
+    }
+    const r = result.record;
+    // The bank city was asked before Dec 2026; keep it while the bank stays.
+    const sameBank =
+      (claim?.bankName || '').trim() === r.bankName &&
+      (countryCode(claim?.bankCountry) ?? '') === r.bankCountry;
+    await updateMutation.mutateAsync({
+      claimId,
+      data: {
+        bankCountry: r.bankCountry,
+        requestedCurrency: r.requestedCurrency,
+        preferredCurrency: r.preferredCurrency,
+        accountHolderName: r.accountHolderName,
+        bankName: r.bankName,
+        // '' clears what an earlier choice left behind.
+        iban: r.iban,
+        accountNumber: r.accountNumber,
+        bankRoutingCode: r.bankRoutingCode,
+        bsb: r.bsb,
+        bankAccountType: r.bankAccountType,
+        swiftBic: r.swiftBic,
+        ...(sameBank ? {} : { bankCity: '' }),
+        bankDetailsDeferred: false,
+      },
+    });
+    await completeMutation.mutateAsync({ claimId, stepName: 'bankDetails' });
+    goToNextStep();
+  };
+
+  /** "Add bank details later": the release step asks for the account. */
+  const handleLater = async () => {
+    await updateMutation.mutateAsync({
+      claimId,
+      data: { bankDetailsDeferred: true },
+    });
+    await completeMutation.mutateAsync({ claimId, stepName: 'bankDetails' });
+    goToNextStep();
+  };
+
+  const valueOf = (key: IntakeFieldKey) => form[key as keyof FormState] ?? '';
+
+  const renderField = (f: IntakeField) => {
+    const id = `bank-${f.key}`;
+    const error = errors[f.key];
+    const label = (
+      <label htmlFor={id} className="claims-label">
+        {f.label}{' '}
+        {f.required ? (
           <span className="claims-required">*</span>
         ) : (
-          '(optional)'
+          !/\(/.test(f.label) && '(optional)'
         )}
       </label>
-      <input
-        type="text"
-        id="swiftBic"
-        value={formData.swiftBic}
-        onChange={(e) => handleChange('swiftBic', e.target.value.toUpperCase())}
-        onBlur={() => handleBlur('swiftBic')}
-        placeholder="e.g., AAAAAABBCCC"
-        className={`claims-input ${touched.swiftBic && errors.swiftBic ? 'error' : ''}`}
-        maxLength={11}
-        disabled={isSubmitting}
-      />
-      {touched.swiftBic && errors.swiftBic && (
-        <span className="claims-error-text">{errors.swiftBic}</span>
-      )}
-    </div>
-  );
-
-  const renderCurrencyFields = () => {
-    if (formData.preferredCurrency === 'EUR') {
+    );
+    if (f.options) {
       return (
-        <>
-        <div className="claims-form-group">
-          <label htmlFor="iban" className="claims-label">
-            IBAN <span className="claims-required">*</span>
-          </label>
-          <input
-            type="text"
-            id="iban"
-            value={formData.iban}
-            onChange={handleIbanChange}
-            onBlur={() => handleBlur('iban')}
-            placeholder="DE89 3704 0044 0532 0130 00"
-            className={`claims-input ${touched.iban && errors.iban ? 'error' : ''}`}
+        <div className="claims-form-group" key={f.key}>
+          {label}
+          <select
+            id={id}
+            value={valueOf(f.key)}
+            onChange={(e) => set(f.key as keyof FormState, e.target.value)}
+            className={`claims-select ${error ? 'error' : ''}`}
             disabled={isSubmitting}
-          />
-          {touched.iban && errors.iban && (
-            <span className="claims-error-text">{errors.iban}</span>
-          )}
+          >
+            <option value="">Select</option>
+            {f.options.map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+          {f.hint && <span className="claims-help-text">{f.hint}</span>}
+          {error && <span className="claims-error-text">{error}</span>}
         </div>
-        {renderSwiftField(false)}
-        </>
       );
     }
-
-    if (formData.preferredCurrency === 'AUD') {
-      return (
-        <>
-          <div className="claims-form-row">
-            <div className="claims-form-group">
-              <label htmlFor="bsb" className="claims-label">
-                BSB <span className="claims-required">*</span>
-              </label>
-              <input
-                type="text"
-                id="bsb"
-                value={formData.bsb}
-                onChange={handleBsbChange}
-                onBlur={() => handleBlur('bsb')}
-                placeholder="XXX-XXX"
-                className={`claims-input ${touched.bsb && errors.bsb ? 'error' : ''}`}
-                maxLength={7}
-                disabled={isSubmitting}
-              />
-              {touched.bsb && errors.bsb && (
-                <span className="claims-error-text">{errors.bsb}</span>
-              )}
-            </div>
-
-            <div className="claims-form-group">
-              <label htmlFor="accountNumber" className="claims-label">
-                Account Number <span className="claims-required">*</span>
-              </label>
-              <input
-                type="text"
-                id="accountNumber"
-                value={formData.accountNumber}
-                onChange={(e) => handleChange('accountNumber', e.target.value)}
-                onBlur={() => handleBlur('accountNumber')}
-                placeholder="Account number"
-                className={`claims-input ${touched.accountNumber && errors.accountNumber ? 'error' : ''}`}
-                disabled={isSubmitting}
-              />
-              {touched.accountNumber && errors.accountNumber && (
-                <span className="claims-error-text">{errors.accountNumber}</span>
-              )}
-            </div>
-          </div>
-          {renderSwiftField(true)}
-        </>
-      );
-    }
-
-    // USD, GBP, CHF, CAD, NZD
+    const upper =
+      f.key === 'iban' || f.key === 'swiftBic' || f.key === 'routing';
     return (
-      <>
-        {renderSwiftField(true)}
-
-        <div className="claims-form-group">
-          <label htmlFor="accountNumber" className="claims-label">
-            Account Number <span className="claims-required">*</span>
-          </label>
-          <input
-            type="text"
-            id="accountNumber"
-            value={formData.accountNumber}
-            onChange={(e) => handleChange('accountNumber', e.target.value)}
-            onBlur={() => handleBlur('accountNumber')}
-            placeholder="Account number"
-            className={`claims-input ${touched.accountNumber && errors.accountNumber ? 'error' : ''}`}
-            disabled={isSubmitting}
-          />
-          {touched.accountNumber && errors.accountNumber && (
-            <span className="claims-error-text">{errors.accountNumber}</span>
-          )}
-        </div>
-      </>
+      <div className="claims-form-group" key={f.key}>
+        {label}
+        <input
+          type="text"
+          id={id}
+          value={valueOf(f.key)}
+          onChange={(e) =>
+            set(
+              f.key as keyof FormState,
+              upper ? e.target.value.toUpperCase() : e.target.value
+            )
+          }
+          className={`claims-input ${error ? 'error' : ''}`}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={isSubmitting}
+        />
+        {f.hint && <span className="claims-help-text">{f.hint}</span>}
+        {error && <span className="claims-error-text">{error}</span>}
+      </div>
     );
   };
+
+  const fallbackActions = (
+    <p className="claims-notice-text" style={{ marginTop: '0.5rem' }}>
+      <button
+        type="button"
+        className="claims-btn-link"
+        onClick={useAnotherAccount}
+        disabled={isSubmitting}
+      >
+        {INTAKE_COPY.actions[0]}
+      </button>
+      {' · '}
+      <button
+        type="button"
+        className="claims-btn-link"
+        onClick={() => void handleLater()}
+        disabled={isSubmitting}
+      >
+        {INTAKE_COPY.actions[1]}
+      </button>
+    </p>
+  );
+
+  const notice = (() => {
+    if (!plan.notice) return null;
+    if (plan.branch === 'unmapped' || plan.branch === 'eur') {
+      return (
+        <div className="claims-info-box claims-form-group">
+          <p className="claims-info-box-text" style={{ fontStyle: 'normal' }}>
+            <Info className="w-4 h-4 inline mr-1 text-blue-500" />
+            {plan.notice.body}
+          </p>
+        </div>
+      );
+    }
+    return (
+      <div className="claims-notice claims-form-group" role="status">
+        <AlertTriangle className="w-5 h-5 claims-notice-icon" />
+        <div className="claims-notice-content">
+          {plan.notice.title && (
+            <p className="claims-notice-title">{plan.notice.title}</p>
+          )}
+          <p className="claims-notice-text">{plan.notice.body}</p>
+          {fallbackActions}
+        </div>
+      </div>
+    );
+  })();
+
+  // The holder and bank name sit with the account fields; a review case
+  // shows only the notice.
+  const showAccount = plan.branch !== 'incomplete' && plan.canSave;
+  const accountFields = plan.fields.filter((f) => ACCOUNT_KEYS.includes(f.key));
 
   return (
     <ClaimsStepContainer
       claimId={claimId}
       stepName="bankDetails"
-      title="Bank Details"
-      description="Enter your bank account details for receiving your pension refund."
-      canContinue={!isSubmitting}
+      title="Where would you like to receive your refund?"
+      description="Your refund is first paid into our partner law firm's escrow account. Enter the bank account where you would like to receive your money. You'll be able to confirm or update these details before authorising your payout."
+      canContinue={!isSubmitting && plan.canSave}
       onContinue={handleContinue}
+      continueText="Save and continue"
+      showSkip
+      skipText="Add bank details later"
+      onSkip={handleLater}
     >
-      <div className="claims-bank-section">
-        <div className="claims-info-box">
-          <Info className="w-5 h-5 text-blue-500" />
-          <p>
-            Your refund will be sent directly to this bank account. Please ensure all details are correct
-            to avoid payment delays.
-          </p>
+      <form className="claims-form" onSubmit={(e) => e.preventDefault()}>
+        <div className="claims-form-group">
+          <label htmlFor="bank-country" className="claims-label">
+            Bank account country <span className="claims-required">*</span>
+          </label>
+          <select
+            id="bank-country"
+            value={form.bankCountry}
+            onChange={(e) => onCountry(e.target.value)}
+            className={`claims-select ${errors.bankCountry ? 'error' : ''}`}
+            disabled={isSubmitting}
+          >
+            <option value="">Select country</option>
+            {COUNTRY_OPTIONS.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {errors.bankCountry && plan.canSave && (
+            <span className="claims-error-text">{errors.bankCountry}</span>
+          )}
         </div>
 
-        <form className="claims-form" onSubmit={(e) => e.preventDefault()}>
-          <div className="claims-form-group">
-            <label htmlFor="preferredCurrency" className="claims-label">
-              Preferred Currency <span className="claims-required">*</span>
-            </label>
-            <select
-              id="preferredCurrency"
-              value={formData.preferredCurrency}
-              onChange={(e) => handleChange('preferredCurrency', e.target.value as Currency)}
-              className="claims-select"
-              disabled={isSubmitting}
-            >
-              {CURRENCIES.map((currency) => (
-                <option key={currency.code} value={currency.code}>
-                  {currency.label}
-                </option>
-              ))}
-            </select>
-          </div>
+        <div className="claims-form-group">
+          <label htmlFor="bank-currency" className="claims-label">
+            Preferred currency <span className="claims-required">*</span>
+          </label>
+          <input
+            id="bank-currency"
+            list="bank-currency-options"
+            value={currencyText}
+            onChange={(e) => onCurrencyText(e.target.value)}
+            onBlur={() =>
+              setCurrencyText(form.currency ? currencyLabel(form.currency) : '')
+            }
+            placeholder="Search for a currency"
+            className={`claims-input ${errors.currency ? 'error' : ''}`}
+            autoComplete="off"
+            disabled={isSubmitting}
+          />
+          <datalist id="bank-currency-options">
+            {CURRENCY_CODES.map((code) => (
+              <option key={code} value={currencyLabel(code)} />
+            ))}
+          </datalist>
+          {plan.branch === 'unsupported' && (
+            <span className="claims-help-text">
+              Your refund will be sent in: EUR
+            </span>
+          )}
+          {errors.currency && (
+            <span className="claims-error-text">{errors.currency}</span>
+          )}
+        </div>
 
-          <div className="claims-form-group">
-            <label htmlFor="accountHolderName" className="claims-label">
-              Account Holder Name <span className="claims-required">*</span>
-            </label>
-            <input
-              type="text"
-              id="accountHolderName"
-              value={formData.accountHolderName}
-              onChange={(e) => handleChange('accountHolderName', e.target.value)}
-              onBlur={() => handleBlur('accountHolderName')}
-              placeholder="Name as it appears on your bank account"
-              className={`claims-input ${touched.accountHolderName && errors.accountHolderName ? 'error' : ''}`}
-              disabled={isSubmitting}
-            />
-            {touched.accountHolderName && errors.accountHolderName && (
-              <span className="claims-error-text">{errors.accountHolderName}</span>
-            )}
-          </div>
+        {notice}
 
-          <div className="claims-form-row">
+        {showAccount && (
+          <>
             <div className="claims-form-group">
-              <label htmlFor="bankName" className="claims-label">
-                Bank Name <span className="claims-required">*</span>
+              <label htmlFor="bank-holder" className="claims-label">
+                Account holder <span className="claims-required">*</span>
               </label>
               <input
                 type="text"
-                id="bankName"
-                value={formData.bankName}
-                onChange={(e) => handleChange('bankName', e.target.value)}
-                onBlur={() => handleBlur('bankName')}
-                placeholder="e.g., Commonwealth Bank"
-                className={`claims-input ${touched.bankName && errors.bankName ? 'error' : ''}`}
+                id="bank-holder"
+                value={form.accountHolderName}
+                onChange={(e) => set('accountHolderName', e.target.value)}
+                placeholder="Name as it appears on your bank account"
+                className={`claims-input ${errors.accountHolderName ? 'error' : ''}`}
                 disabled={isSubmitting}
               />
-              {touched.bankName && errors.bankName && (
+              {errors.accountHolderName && (
+                <span className="claims-error-text">
+                  {errors.accountHolderName}
+                </span>
+              )}
+            </div>
+
+            <div className="claims-form-group">
+              <label htmlFor="bank-name" className="claims-label">
+                Bank name <span className="claims-required">*</span>
+              </label>
+              <input
+                type="text"
+                id="bank-name"
+                value={form.bankName}
+                onChange={(e) => set('bankName', e.target.value)}
+                className={`claims-input ${errors.bankName ? 'error' : ''}`}
+                disabled={isSubmitting}
+              />
+              {errors.bankName && (
                 <span className="claims-error-text">{errors.bankName}</span>
               )}
             </div>
 
-            <div className="claims-form-group">
-              <label htmlFor="bankCountry" className="claims-label">
-                Bank Country <span className="claims-required">*</span>
-              </label>
-              <select
-                id="bankCountry"
-                value={formData.bankCountry}
-                onChange={(e) => handleChange('bankCountry', e.target.value)}
-                onBlur={() => handleBlur('bankCountry')}
-                className={`claims-select ${touched.bankCountry && errors.bankCountry ? 'error' : ''}`}
-                disabled={isSubmitting}
-              >
-                <option value="">Select country</option>
-                {COUNTRIES.map((country) => (
-                  <option key={country.code} value={country.code}>
-                    {country.name}
-                  </option>
-                ))}
-              </select>
-              {touched.bankCountry && errors.bankCountry && (
-                <span className="claims-error-text">{errors.bankCountry}</span>
-              )}
-            </div>
-          </div>
-
-          <div className="claims-form-group">
-            <label htmlFor="bankCity" className="claims-label">
-              Bank City <span className="claims-required">*</span>
-            </label>
-            <input
-              type="text"
-              id="bankCity"
-              value={formData.bankCity}
-              onChange={(e) => handleChange('bankCity', e.target.value)}
-              onBlur={() => handleBlur('bankCity')}
-              placeholder="City of your bank or branch"
-              className={`claims-input ${touched.bankCity && errors.bankCity ? 'error' : ''}`}
-              disabled={isSubmitting}
-            />
-            {touched.bankCity && errors.bankCity && (
-              <span className="claims-error-text">{errors.bankCity}</span>
-            )}
-          </div>
-
-          {/* Currency-specific fields */}
-          {renderCurrencyFields()}
-        </form>
-      </div>
+            {accountFields.map(renderField)}
+          </>
+        )}
+      </form>
     </ClaimsStepContainer>
   );
 }
