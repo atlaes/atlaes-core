@@ -13,6 +13,11 @@ export type { ParsedPlace };
 // missing or the script fails to load, the hook is a no-op and the plain
 // text input continues to work unchanged — no hard dependency.
 //
+// Privacy (GPR lawyer's review, 17 Dec 2026): nothing is loaded from Google
+// until the customer focuses or taps the address field, and the stylesheet
+// the Maps script adds from fonts.googleapis.com is dropped, so no font is
+// fetched from Google (the suggestion list uses the page font).
+//
 // Task 11 (item 17): the attach effect used to run once, keyed off the
 // *identity* of the RefObject passed in. A plain `useRef` never changes
 // identity, so if the underlying <input> DOM node wasn't attached yet at
@@ -34,6 +39,40 @@ interface Options {
 // Hoist loader state so multiple mounts share a single script tag.
 let loaderPromise: Promise<void> | null = null;
 
+const GOOGLE_FONTS_URL = /^https?:\/\/fonts\.(googleapis|gstatic)\.com\//i;
+const GOOGLE_FONTS_CSS = /fonts\.(googleapis|gstatic)\.com/i;
+
+/** A <link> or <style> that would load a font from Google. */
+export const isGoogleFontNode = (node: unknown): boolean => {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as { tagName?: string; href?: string; textContent?: string };
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'LINK') return GOOGLE_FONTS_URL.test(el.href || '');
+  if (tag === 'STYLE') return GOOGLE_FONTS_CSS.test(el.textContent || '');
+  return false;
+};
+
+let fontGuarded = false;
+
+// The Maps script inserts its font stylesheet into <head>; skip that node.
+const guardGoogleFonts = () => {
+  if (fontGuarded || typeof document === 'undefined') return;
+  fontGuarded = true;
+  const head = document.head;
+  const insertBefore = head.insertBefore;
+  const appendChild = head.appendChild;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (head as any).insertBefore = function (node: Node, child: Node | null) {
+    if (isGoogleFontNode(node)) return node;
+    return insertBefore.call(this, node, child);
+  };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  (head as any).appendChild = function (node: Node) {
+    if (isGoogleFontNode(node)) return node;
+    return appendChild.call(this, node);
+  };
+};
+
 const loadGoogleMapsSdk = (apiKey: string): Promise<void> => {
   if (typeof window === 'undefined') return Promise.reject(new Error('SSR'));
 
@@ -41,6 +80,7 @@ const loadGoogleMapsSdk = (apiKey: string): Promise<void> => {
   if ((window as any).google?.maps?.places) return Promise.resolve();
   if (loaderPromise) return loaderPromise;
 
+  guardGoogleFonts();
   loaderPromise = new Promise((resolve, reject) => {
     const existing = document.querySelector<HTMLScriptElement>(
       'script[data-google-maps-sdk]'
@@ -119,43 +159,64 @@ export const useGooglePlacesAutocomplete = (
     };
     node.addEventListener('input', onInput);
 
-    loadGoogleMapsSdk(apiKey)
-      .then(() => {
-        if (cancelled || !node) return;
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const google = (window as any).google;
-        if (!google?.maps?.places?.Autocomplete) return;
+    const attach = () =>
+      loadGoogleMapsSdk(apiKey)
+        .then(() => {
+          if (cancelled || !node) return;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const google = (window as any).google;
+          if (!google?.maps?.places?.Autocomplete) return;
 
-        const restrict = countryRef.current;
-        autocomplete = new google.maps.places.Autocomplete(node, {
-          types: ['address'],
-          fields: ['address_components', 'formatted_address'],
-          ...(restrict
-            ? { componentRestrictions: { country: restrict.toLowerCase() } }
-            : {}),
-        });
-        attachedNodeRef.current = node;
-        // Testable seam: autocomplete itself can't be e2e-tested (external
-        // Google API), but this attribute lets a test or manual check
-        // confirm the hook actually attached to the node.
-        node.dataset.placesAutocomplete = 'attached';
+          const restrict = countryRef.current;
+          autocomplete = new google.maps.places.Autocomplete(node, {
+            types: ['address'],
+            fields: ['address_components', 'formatted_address'],
+            ...(restrict
+              ? { componentRestrictions: { country: restrict.toLowerCase() } }
+              : {}),
+          });
+          attachedNodeRef.current = node;
+          // Testable seam: autocomplete itself can't be e2e-tested (external
+          // Google API), but this attribute lets a test or manual check
+          // confirm the hook actually attached to the node.
+          node.dataset.placesAutocomplete = 'attached';
 
-        listener = autocomplete.addListener('place_changed', () => {
-          const place = autocomplete.getPlace();
-          if (!place?.address_components) return;
-          const parsed = parsePlace(place.address_components, typed);
-          // No street in the result (city-only pick): keep what was typed.
-          if (!parsed.streetAndNumber) parsed.streetAndNumber = typed.trim();
-          callbackRef.current(parsed);
+          listener = autocomplete.addListener('place_changed', () => {
+            const place = autocomplete.getPlace();
+            if (!place?.address_components) return;
+            const parsed = parsePlace(place.address_components, typed);
+            // No street in the result (city-only pick): keep what was typed.
+            if (!parsed.streetAndNumber) parsed.streetAndNumber = typed.trim();
+            callbackRef.current(parsed);
+          });
+        })
+        .catch(() => {
+          // Silent fallback — the input still works as a plain text field.
         });
-      })
-      .catch(() => {
-        // Silent fallback — the input still works as a plain text field.
-      });
+
+    // Load Google only once the customer reaches for the field (already
+    // loaded: attach straight away).
+    const onFirstUse = () => {
+      node.removeEventListener('focus', onFirstUse);
+      node.removeEventListener('pointerdown', onFirstUse);
+      attach();
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (
+      (window as any).google?.maps?.places ||
+      document.activeElement === node
+    ) {
+      attach();
+    } else {
+      node.addEventListener('focus', onFirstUse);
+      node.addEventListener('pointerdown', onFirstUse);
+    }
 
     return () => {
       cancelled = true;
       node.removeEventListener('input', onInput);
+      node.removeEventListener('focus', onFirstUse);
+      node.removeEventListener('pointerdown', onFirstUse);
       if (listener && listener.remove) listener.remove();
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const google = (window as any).google;

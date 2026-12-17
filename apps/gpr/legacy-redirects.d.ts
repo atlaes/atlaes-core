@@ -12,4 +12,4 @@ export const PARTNER_ENTRY_ROUTES: Record<string, PartnerEntryRoute>;
 export function partnerEntryRoute(
   pathname: string
 ): (PartnerEntryRoute & { path: string }) | null;
-export const ENTRY_COOKIE: string;
+export const ENTRY_PARAM: string;

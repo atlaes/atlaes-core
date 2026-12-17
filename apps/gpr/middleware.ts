@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { ENTRY_COOKIE, partnerEntryRoute } from './legacy-redirects';
+import { ENTRY_PARAM, partnerEntryRoute } from './legacy-redirects';
 
 /**
  * Language rule (item 17): the `de.` host serves the German view of the
@@ -15,9 +15,10 @@ import { ENTRY_COOKIE, partnerEntryRoute } from './legacy-redirects';
  *
  * Partner entry routes (`/Simple_Germany`, `/vg` …; legacy-redirects.js)
  * redirect here to the page and utm values Wix used, keeping any other
- * incoming params (click ids). The route itself goes along in the short
- * `gpr_entry` cookie so the attribution can credit it (lib/attribution.ts).
- * 302 and no-store: a cached redirect would skip the cookie.
+ * incoming params (click ids). The route itself goes along as the
+ * `gpr_entry` URL parameter so the attribution can credit it once the
+ * visitor consents (lib/attribution.ts). No cookie: it would be set before
+ * consent. 302 and no-store, so the redirect is never cached.
  */
 const WWW_ORIGIN = 'https://www.germanypensionrefund.com';
 
@@ -39,14 +40,9 @@ export function middleware(req: NextRequest) {
     Object.entries(entry.query as Record<string, string>).forEach(([k, v]) =>
       url.searchParams.set(k, v)
     );
+    url.searchParams.set(ENTRY_PARAM, entry.path);
     const res = NextResponse.redirect(url, 302);
     res.headers.set('Cache-Control', 'no-store');
-    res.cookies.set(ENTRY_COOKIE, entry.path, {
-      maxAge: 30 * 60,
-      path: '/',
-      sameSite: 'lax',
-      secure: url.protocol === 'https:',
-    });
     return res;
   }
   const prefixed = LOCALE_PREFIX.exec(normalise(req.nextUrl.pathname));

@@ -5,7 +5,8 @@
  * Johannes 16 Dec 2026 § 1).
  *
  * Every arrival on the site is a "touch": the landing path (no query), the
- * route a partner link came in on (`gpr_entry` cookie from middleware.ts),
+ * route a partner link came in on (`gpr_entry` URL parameter from
+ * middleware.ts),
  * the external referring hostname (no path or query), the partner landing
  * page, and the permitted utm values and click ids. The record keeps the
  * first touch at the top (what forms always sent) and up to 20 touches in
@@ -21,16 +22,34 @@
  *
  * Internal navigation (same-site referrer, no params) is not a touch; a
  * reload of the same arrival within 30 minutes is not a new one.
+ *
+ * Consent (lawyer's review, 17 Dec 2026): nothing is written to the cookie
+ * or localStorage until the visitor has accepted the CookieScript category
+ * `targeting` (lib/consent.ts). Before that the touches of the current page
+ * view are kept in memory only, and written when the visitor accepts on
+ * that page. Rejection, or a later withdrawal in the banner's settings,
+ * deletes the cookie and the localStorage entry; without consent
+ * `getAttribution()` returns null, so forms send only the current URL's
+ * parameters.
  * `<AttributionCapture />` runs on every page (root layout); partner pages
  * (`/creet`, `/refundsib`, `/phoebe`) mount it with `partner` as well.
  */
 import { useEffect } from 'react';
 import Cookies from 'js-cookie';
+import {
+  ATTRIBUTION_CATEGORY,
+  consentGranted,
+  hasConsent,
+  onConsentChange,
+  type ConsentState,
+} from './consent';
 
 export const ATTRIBUTION_KEY = 'gpr_attribution';
 export const ATTRIBUTION_DAYS = 90;
-/** Set by middleware.ts on a partner entry route (legacy-redirects.js). */
-export const ENTRY_COOKIE = 'gpr_entry';
+/** Added by middleware.ts on a partner entry route (legacy-redirects.js). */
+export const ENTRY_PARAM = 'gpr_entry';
+/** The cookie that carried the entry route before 17 Dec 2026 (removed). */
+const OLD_ENTRY_COOKIE = 'gpr_entry';
 const MAX_TOUCHES = 20;
 const SAME_ARRIVAL_MS = 30 * 60 * 1000;
 const COOKIE_MAX = 3500;
@@ -363,9 +382,7 @@ function persist(a: Attribution): void {
   }
 }
 
-/** The stored record, or null before any capture. */
-export function getAttribution(): Attribution | null {
-  if (typeof window === 'undefined') return null;
+function readStored(): Attribution | null {
   const local = readLocalStorage();
   const cookie = readCookie();
   if (local && cookie) {
@@ -377,41 +394,110 @@ export function getAttribution(): Attribution | null {
   return local || cookie;
 }
 
-/** The partner entry route middleware.ts left, read once. */
-function takeEntryPath(): string | null {
+/** The stored record, or null before any capture or without consent. */
+export function getAttribution(): Attribution | null {
+  if (typeof window === 'undefined') return null;
+  if (!hasConsent(ATTRIBUTION_CATEGORY)) return null;
+  return readStored();
+}
+
+/** Deletes the cookie and the localStorage entry (no or withdrawn consent). */
+export function clearStoredAttribution(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const v = Cookies.get(ENTRY_COOKIE);
-    if (v) Cookies.remove(ENTRY_COOKIE, { path: '/' });
-    return v || null;
+    window.localStorage.removeItem(ATTRIBUTION_KEY);
   } catch {
-    return null;
+    /* storage blocked: nothing stored */
+  }
+  try {
+    if (Cookies.get(ATTRIBUTION_KEY) !== undefined)
+      Cookies.remove(ATTRIBUTION_KEY, { path: '/' });
+    if (Cookies.get(OLD_ENTRY_COOKIE) !== undefined)
+      Cookies.remove(OLD_ENTRY_COOKIE, { path: '/' });
+  } catch {
+    /* cookies blocked: nothing stored */
   }
 }
 
-/** Record this page load (see the header); returns the stored record. */
+/** Pure: the partner entry route middleware.ts put in the query string. */
+export function entryPathFrom(search: string): string | null {
+  const v = new URLSearchParams(
+    search.charAt(0) === '?' ? search.slice(1) : search
+  ).get(ENTRY_PARAM);
+  return v && v.trim() ? clip(v.trim(), 200) : null;
+}
+
+/**
+ * Touches seen before consent, in memory only (this page view). `direct`:
+ * the fallback touch of a visit with no source, which only starts a record.
+ */
+let pending: Array<{ touch: AttributionTouch; direct: boolean }> = [];
+
+/** Writes the touches seen before consent; call only with consent. */
+function flushPending(): Attribution | null {
+  if (!pending.length) return readStored();
+  let record = readStored();
+  pending.forEach((p) => {
+    if (p.direct && record) return;
+    record = addTouch(record, p.touch);
+  });
+  pending = [];
+  if (record) persist(record);
+  return record;
+}
+
+/** A consent decision: write what was held back, or delete what is stored. */
+export function applyConsent(state: ConsentState | null): void {
+  if (consentGranted(state, ATTRIBUTION_CATEGORY)) flushPending();
+  else clearStoredAttribution();
+}
+
+let listening = false;
+function listenForConsent(): void {
+  if (listening || typeof window === 'undefined') return;
+  listening = true;
+  onConsentChange(applyConsent);
+}
+
+/**
+ * Record this page load (see the header); returns the stored record, or
+ * null while there is no consent (the touch is then held in memory).
+ */
 export function captureVisit(partner?: PartnerId): Attribution | null {
   if (typeof window === 'undefined') return null;
+  listenForConsent();
   const loc = window.location;
-  const existing = getAttribution();
-  const touch =
-    touchFor({
-      pathname: loc.pathname,
-      search: loc.search,
-      referrer: typeof document !== 'undefined' ? document.referrer : '',
-      host: loc.hostname,
-      entryPath: takeEntryPath(),
-      partner: partner || null,
-    }) ||
-    // A direct first visit still starts the record, on its own page.
-    (existing
-      ? null
-      : {
-          at: new Date().toISOString(),
-          landingPage: clip(loc.pathname, MAX_PATH),
-        });
-  const record = addTouch(existing, touch);
+  const touch = touchFor({
+    pathname: loc.pathname,
+    search: loc.search,
+    referrer: typeof document !== 'undefined' ? document.referrer : '',
+    host: loc.hostname,
+    entryPath: entryPathFrom(loc.search),
+    partner: partner || null,
+  });
+  // A direct first visit still starts the record, on its own page.
+  const direct: AttributionTouch = {
+    at: new Date().toISOString(),
+    landingPage: clip(loc.pathname, MAX_PATH),
+  };
+  if (!hasConsent(ATTRIBUTION_CATEGORY)) {
+    clearStoredAttribution();
+    pending.push(
+      touch ? { touch, direct: false } : { touch: direct, direct: true }
+    );
+    if (pending.length > MAX_TOUCHES) pending = pending.slice(-MAX_TOUCHES);
+    return null;
+  }
+  flushPending();
+  const existing = readStored();
+  const record = addTouch(existing, touch || (existing ? null : direct));
   persist(record);
   return record;
+}
+
+/** Test seam: forget the touches held in memory. */
+export function _resetPendingForTests(): void {
+  pending = [];
 }
 
 /** @deprecated Kept for callers of the first version: captureVisit(). */

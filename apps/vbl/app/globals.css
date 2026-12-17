@@ -46,3 +46,11 @@ body {
     animation: none;
   }
 }
+
+/* Google Places suggestions (hooks/useGooglePlacesAutocomplete.ts): Google's
+   own font is not loaded, so the list uses the page font. */
+.pac-container,
+.pac-item,
+.pac-item-query {
+  font-family: inherit;
+}

@@ -9,8 +9,9 @@
  * the original for the record.
  *
  * PARTNER_ENTRY_ROUTES: partner links. Served by middleware.ts, which adds
- * the Wix utm values and remembers the path the visitor came in on (the
- * `gpr_entry` cookie, read once by lib/attribution.ts), so the partner is
+ * the Wix utm values and the path the visitor came in on (the `gpr_entry`
+ * URL parameter, read by lib/attribution.ts; no cookie, as it would be set
+ * before consent), so the partner is
  * credited by route as well as by utm values. /Simple_Germany keeps its
  * capital letters (Wix matched it case-sensitively); any case is accepted.
  */
@@ -126,12 +127,12 @@ function partnerEntryRoute(pathname) {
   return key ? { path: key, ...PARTNER_ENTRY_ROUTES[key] } : null;
 }
 
-/** Cookie that carries the entry route to lib/attribution.ts (30 min). */
-const ENTRY_COOKIE = 'gpr_entry';
+/** URL parameter that carries the entry route to lib/attribution.ts. */
+const ENTRY_PARAM = 'gpr_entry';
 
 module.exports = {
   WIX_REDIRECTS,
   PARTNER_ENTRY_ROUTES,
   partnerEntryRoute,
-  ENTRY_COOKIE,
+  ENTRY_PARAM,
 };
