@@ -4,6 +4,11 @@
  * the firm's candidate cases.
  *
  * Rules:
+ *  - The firm's own file number (Aktenzeichen, claims.law_firm_ref, e.g.
+ *    "06727-26") of exactly one case in the reference → matched ("az+name"
+ *    or "az"), unless a VSNR in the reference points at a different case
+ *    (then "ambiguous"). DRV puts the firm's AZ on its refund payments and
+ *    test cases often carry a dummy VSNR, so this is the surest key.
  *  - VSNR found in the reference (spaces ignored) for exactly one case →
  *    matched ("vsnr+name" when the case's last name is also there, else
  *    "vsnr").
@@ -20,9 +25,13 @@ export interface MatchCandidate {
   firstName: string | null;
   lastName: string | null;
   vsnr: string | null;
+  /** The firm's Aktenzeichen for the case ("Unser Zeichen"). */
+  lawFirmRef?: string | null;
 }
 
 export type MatchReason =
+  | 'az+name'
+  | 'az'
   | 'vsnr+name'
   | 'vsnr'
   | 'name_only'
@@ -64,6 +73,17 @@ export function containsName(normRef: string, name: string | null): boolean {
   return parts.every((p) => normRef.includes(` ${p} `));
 }
 
+/**
+ * The firm's file number appears as its own token sequence: "06727-26"
+ * matches "…-06727-26" and "06727/26", not "106727-26" or "06727-261".
+ */
+export function containsRef(normRef: string, ref: string | null | undefined) {
+  if (!ref) return false;
+  const norm = normalizeText(ref);
+  if (norm.replace(/\s+/g, '').length < 5) return false;
+  return normRef.includes(norm);
+}
+
 export function matchStatementLine(
   reference: string,
   candidates: MatchCandidate[],
@@ -77,6 +97,23 @@ export function matchStatementLine(
     const v = c.vsnr ? compact(c.vsnr) : '';
     return v.length >= 10 && compactRef.includes(v);
   });
+
+  const byAz = candidates.filter((c) => containsRef(normRef, c.lawFirmRef));
+  if (byAz.length === 1) {
+    const c = byAz[0];
+    if (byVsnr.length && !byVsnr.some((v) => v.claimId === c.claimId)) {
+      return {
+        claimId: null,
+        reason: 'ambiguous',
+        suggestions: [c, ...byVsnr].map((x) => x.claimId),
+      };
+    }
+    return {
+      claimId: c.claimId,
+      reason: containsName(normRef, c.lastName) ? 'az+name' : 'az',
+      suggestions: [],
+    };
+  }
   if (byVsnr.length === 1) {
     const c = byVsnr[0];
     return {
@@ -125,6 +162,8 @@ export function matchStatementLine(
 }
 
 export const MATCH_REASON_TEXT: Record<MatchReason, string> = {
+  'az+name': 'Aktenzeichen and name in reference',
+  az: 'Aktenzeichen in reference',
   'vsnr+name': 'VSNR and name in reference',
   vsnr: 'VSNR in reference',
   name_only: 'Name only — needs ATLAES confirmation',
