@@ -153,6 +153,18 @@ export interface LegacyImportResult {
   byPartner: Record<string, number>;
   accounts: Record<ApplyOutcome, number>;
   skipped: Array<{ row: number; reason: string }>;
+  /** Kept rows (first 200) to check before importing. */
+  rows: LegacyPreviewRow[];
+}
+
+export interface LegacyPreviewRow {
+  row: number;
+  email: string;
+  introducedAt: string;
+  partner: string | null;
+  placement: string | null;
+  review: string[];
+  alreadyImported: boolean;
 }
 
 export async function getIntroductions(filter: {

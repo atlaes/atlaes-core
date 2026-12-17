@@ -124,10 +124,12 @@ describe('Wix-era sheet rows', () => {
     ].join('\n');
     const parsed = parseLegacySheet(csv, 'leads');
     expect(parsed.total).toBe(7);
-    expect(parsed.rows.map((r) => [r.email, r.partner, r.placement])).toEqual([
-      ['one@example.com', 'simplegermany', 'simplegermany-cpc'],
-      ['two@example.com', 'settleinberlin', 'refundsib'],
-      ['six@example.com', 'allaboutberlin', 'aab-untagged'],
+    expect(
+      parsed.rows.map((r) => [r.row, r.email, r.partner, r.placement])
+    ).toEqual([
+      [2, 'one@example.com', 'simplegermany', 'simplegermany-cpc'],
+      [3, 'two@example.com', 'settleinberlin', 'refundsib'],
+      [7, 'six@example.com', 'allaboutberlin', 'aab-untagged'],
     ]);
     expect(parsed.rows[2].review).toEqual([
       'Untagged link from allaboutberlin.com',
@@ -363,6 +365,12 @@ describe('partner introductions', () => {
       byPartner: { simplegermany: 1, settleinberlin: 1 },
     });
     expect(
+      dry.rows.map((r) => [r.row, r.partner, r.placement, r.alreadyImported])
+    ).toEqual([
+      [2, 'simplegermany', 'simplegermany-blog', false],
+      [3, 'settleinberlin', 'refundsib', false],
+    ]);
+    expect(
       (await testDb.select().from(users).where(eq(users.id, existing.id)))[0]
         .partner
     ).toBeNull();
@@ -395,6 +403,7 @@ describe('partner introductions', () => {
       actorId: adminId,
     });
     expect(again).toMatchObject({ imported: 0, alreadyImported: 2 });
+    expect(again.rows.every((r) => r.alreadyImported)).toBe(true);
 
     // The new address signs up later and takes the imported introduction.
     const later = await makeUser('legacy-new');

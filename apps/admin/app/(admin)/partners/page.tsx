@@ -1,7 +1,12 @@
 'use client';
 
-import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   getIntroductions,
   getPartnerRegister,
@@ -51,6 +56,8 @@ const CHANNELS: Array<[IntroductionChannel, string]> = [
   ['manual', 'Other documented introduction'],
 ];
 
+const SEARCH_DELAY_MS = 300;
+
 const today = () => new Date().toISOString().slice(0, 10);
 
 export default function PartnersPage() {
@@ -93,9 +100,20 @@ export default function PartnersPage() {
 
   // -------------------------------------------------------------- list
   const [search, setSearch] = useState({ email: '', partner: '' });
+  // The e-mail box asks the API once typing pauses, not on every key.
+  const [emailQuery, setEmailQuery] = useState('');
+  useEffect(() => {
+    const t = setTimeout(
+      () => setEmailQuery(search.email),
+      search.email ? SEARCH_DELAY_MS : 0
+    );
+    return () => clearTimeout(t);
+  }, [search.email]);
+  const query = { email: emailQuery, partner: search.partner };
   const list = useQuery({
-    queryKey: ['admin-introductions', search],
-    queryFn: () => getIntroductions(search),
+    queryKey: ['admin-introductions', query],
+    queryFn: () => getIntroductions(query),
+    placeholderData: keepPreviousData,
   });
 
   // ------------------------------------------------------------ import
@@ -292,15 +310,13 @@ export default function PartnersPage() {
         ) : (
           <Table minWidth={900}>
             <TableHead>
-              <tr>
-                <Th>Introduced</Th>
-                <Th>E-mail</Th>
-                <Th>Partner</Th>
-                <Th>Source</Th>
-                <Th>Reference</Th>
-                <Th>Account</Th>
-                <Th>To check</Th>
-              </tr>
+              <Th>Introduced</Th>
+              <Th>E-mail</Th>
+              <Th>Partner</Th>
+              <Th>Source</Th>
+              <Th>Reference</Th>
+              <Th>Account</Th>
+              <Th>To check</Th>
             </TableHead>
             <TableBody>
               {list.data.map((i) => (
@@ -444,6 +460,60 @@ export default function PartnersPage() {
                 .map(([p, n]) => `${label(p)} ${n}`)
                 .join(' · ') || 'No partner rows'}
             </p>
+            {preview.rows.length > 0 && (
+              <details className="mt-1" open={preview.dryRun}>
+                <summary className="cursor-pointer text-gray-500">
+                  {preview.credited > preview.rows.length
+                    ? `First ${preview.rows.length} of ${preview.credited} rows kept`
+                    : `${preview.rows.length} rows kept`}
+                </summary>
+                <div className="mt-2">
+                  <Table minWidth={760}>
+                    <TableHead>
+                      <Th>Row</Th>
+                      <Th>Introduced</Th>
+                      <Th>E-mail</Th>
+                      <Th>Partner</Th>
+                      <Th>To check</Th>
+                    </TableHead>
+                    <TableBody>
+                      {preview.rows.map((r) => (
+                        <tr
+                          key={r.row}
+                          className="border-t border-gray-100 align-top"
+                        >
+                          <Td>{r.row}</Td>
+                          <Td>{formatDate(r.introducedAt)}</Td>
+                          <Td>{r.email}</Td>
+                          <Td>
+                            {r.partner ? label(r.partner) : '—'}
+                            {r.placement ? (
+                              <span className="text-gray-400">
+                                {' '}
+                                · {r.placement}
+                              </span>
+                            ) : null}
+                          </Td>
+                          <Td>
+                            {r.alreadyImported && (
+                              <span className="block text-gray-400">
+                                already imported
+                              </span>
+                            )}
+                            {r.review.map((n) => (
+                              <span key={n} className="block text-amber-700">
+                                {n}
+                              </span>
+                            ))}
+                            {!r.alreadyImported && !r.review.length && '—'}
+                          </Td>
+                        </tr>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </details>
+            )}
             {!preview.dryRun && (
               <p>
                 Accounts: {preview.accounts.applied} credited now,{' '}
