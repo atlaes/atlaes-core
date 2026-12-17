@@ -6,11 +6,11 @@
  * unmatched credits go to the ATLAES reconciliation queue.
  */
 
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
-import { auditLogs, users } from '../../drizzle/schema/shared';
+import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   statementImports,
@@ -89,6 +89,26 @@ export interface LastUpload {
 const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim();
 
+export interface ReconciliationCase {
+  claimId: string;
+  name: string;
+  vsnr: string | null;
+  lawFirmRef: string | null;
+}
+
+const reconciliationCase = (c: {
+  id: string;
+  firstName: string | null;
+  lastName: string | null;
+  vsnr: string | null;
+  lawFirmRef: string | null;
+}): ReconciliationCase => ({
+  claimId: c.id,
+  name: nameOf(c),
+  vsnr: c.vsnr,
+  lawFirmRef: c.lawFirmRef,
+});
+
 export class StatementImportService {
   static async lastUpload(firmId: string): Promise<LastUpload | null> {
     const [row] = await db
@@ -144,6 +164,7 @@ export class StatementImportService {
         firstName: claimsTable.firstName,
         lastName: claimsTable.lastName,
         vsnr: claimsTable.vsnr,
+        lawFirmRef: claimsTable.lawFirmRef,
       })
       .from(claimsTable)
       .where(
@@ -403,16 +424,23 @@ export class StatementImportService {
     (StatementLineView & {
       importId: string;
       fileName: string;
-      suggestions: { claimId: string; name: string; vsnr: string | null }[];
+      /** ATLAES view only (firmId null): whose escrow account received it. */
+      firm: { id: string; name: string } | null;
+      suggestions: ReconciliationCase[];
     })[]
   > {
     const rows = await db
-      .select({ line: statementLines, fileName: statementImports.fileName })
+      .select({
+        line: statementLines,
+        fileName: statementImports.fileName,
+        firmName: lawFirms.name,
+      })
       .from(statementLines)
       .innerJoin(
         statementImports,
         eq(statementImports.id, statementLines.importId)
       )
+      .leftJoin(lawFirms, eq(lawFirms.id, statementLines.lawFirmId))
       .where(
         firmId
           ? and(
@@ -434,6 +462,7 @@ export class StatementImportService {
               firstName: claimsTable.firstName,
               lastName: claimsTable.lastName,
               vsnr: claimsTable.vsnr,
+              lawFirmRef: claimsTable.lawFirmRef,
             })
             .from(claimsTable)
             .where(inArray(claimsTable.id, suggestionIds))
@@ -444,13 +473,59 @@ export class StatementImportService {
         ...v,
         importId: r.line.importId,
         fileName: r.fileName,
+        firm: firmId
+          ? null
+          : { id: r.line.lawFirmId, name: r.firmName ?? 'Unknown firm' },
         // Candidate cases are for ATLAES only; the firm never browses data.
         suggestions: (r.line.suggestedClaimIds ?? [])
           .map((id) => sugg.find((s) => s.id === id))
           .filter(Boolean)
-          .map((s) => ({ claimId: s!.id, name: nameOf(s!), vsnr: s!.vsnr })),
+          .map((s) => reconciliationCase(s!)),
       };
     });
+  }
+
+  /**
+   * ATLAES: cases of the firm that received the funds, by name, VSNR or
+   * Aktenzeichen — the only cases assign() accepts for this line.
+   */
+  static async searchCases(
+    lineId: string,
+    q: string
+  ): Promise<ReconciliationCase[]> {
+    const [line] = await db
+      .select({ lawFirmId: statementLines.lawFirmId })
+      .from(statementLines)
+      .where(eq(statementLines.id, lineId))
+      .limit(1);
+    if (!line) throw new Error('Line not found');
+    const term = q.trim();
+    if (term.length < 2) return [];
+    const like = `%${term.replace(/[%_\\]/g, (m) => `\\${m}`)}%`;
+    const compactTerm = `%${term.replace(/\s+/g, '').toUpperCase()}%`;
+    const rows = await db
+      .select({
+        id: claimsTable.id,
+        firstName: claimsTable.firstName,
+        lastName: claimsTable.lastName,
+        vsnr: claimsTable.vsnr,
+        lawFirmRef: claimsTable.lawFirmRef,
+      })
+      .from(claimsTable)
+      .where(
+        and(
+          eq(claimsTable.lawFirmId, line.lawFirmId),
+          ne(claimsTable.status, 'draft'),
+          or(
+            sql`(coalesce(${claimsTable.firstName}, '') || ' ' || coalesce(${claimsTable.lastName}, '')) ilike ${like}`,
+            sql`${claimsTable.lawFirmRef} ilike ${like}`,
+            sql`upper(replace(coalesce(${claimsTable.vsnr}, ''), ' ', '')) like ${compactTerm}`
+          )
+        )
+      )
+      .orderBy(desc(claimsTable.updatedAt))
+      .limit(20);
+    return rows.map(reconciliationCase);
   }
 
   /** "Suggest a case" — the firm adds a hint; ATLAES decides. */

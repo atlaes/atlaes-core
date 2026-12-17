@@ -322,6 +322,22 @@ adminPayouts.get('/reconciliation', async (c) => {
   }
 });
 
+adminPayouts.get(
+  '/reconciliation/:id/cases',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const cases = await StatementImportService.searchCases(
+        c.req.param('id') as string,
+        c.req.query('q') ?? ''
+      );
+      return c.json({ success: true, cases });
+    } catch (error) {
+      return fail(c, error, 'Failed to search cases');
+    }
+  }
+);
+
 adminPayouts.post(
   '/reconciliation/:id/assign',
   validateUuidParams('id'),
