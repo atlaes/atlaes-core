@@ -53,6 +53,7 @@ import {
   type PayoutEmailVars,
   type PayoutProduct,
 } from './templates';
+import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -453,7 +454,7 @@ export class PayoutEmailService {
       fromName: sender.fromName,
       to: snap.email,
       bcc: inviteReview ? (reviews?.trustpilotBcc ?? null) : null,
-      replyTo: snap.managerEmail,
+      replyTo: clientReplyTo(snap.managerEmail, mailBrandForClaim(snap.claim)),
       subject: parts.subject,
       html: renderPayoutEmailHtml(content),
       text: renderPayoutEmailText(content),

@@ -87,18 +87,14 @@ describe('unresolvedPlaceholders', () => {
 });
 
 describe('ClientMessagesService.getContext', () => {
-  it('replies go to the case owner, then the first ops address, then support', async () => {
+  it('replies go to the case owner, else the brand mailbox, never the ops list', async () => {
     mocks.claimRows = [claim({ communicationOwnerEmail: 'anna@atlaes.de' })];
     expect((await ClientMessagesService.getContext(CLAIM))?.replyTo).toBe(
       'anna@atlaes.de'
     );
 
+    // OPS_NOTIFICATION_EMAIL is set (beforeEach) but is internal only.
     mocks.claimRows = [claim()];
-    expect((await ClientMessagesService.getContext(CLAIM))?.replyTo).toBe(
-      'ops@example.com'
-    );
-
-    mocks.env.OPS_NOTIFICATION_EMAIL = undefined;
     expect((await ClientMessagesService.getContext(CLAIM))?.replyTo).toBe(
       'refund@germanypensionrefund.com'
     );
@@ -136,13 +132,13 @@ describe('ClientMessagesService.send', () => {
     expect(result).toMatchObject({
       sent: true,
       to: 'client@example.com',
-      replyTo: 'ops@example.com',
+      replyTo: 'refund@germanypensionrefund.com',
     });
     expect(mocks.sendEmail).toHaveBeenCalledWith('client@example.com', {
       subject: 'Your documents',
       body: 'Dear Ana,\n\nWe received your payslip.\n\nKind regards,\nJohannes',
       brand: 'gpr',
-      replyTo: 'ops@example.com',
+      replyTo: 'refund@germanypensionrefund.com',
     });
 
     const timeline = mocks.inserts.find((i) => i.table === claimWorkflowStates);

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { defaultMailBrand, mailBrandForClaim } from './mail-brand';
+import {
+  clientReplyTo,
+  defaultMailBrand,
+  mailBrandForClaim,
+} from './mail-brand';
 import {
   generateContractWithdrawalEmailText,
   gprBrandedEmail,
@@ -10,6 +14,21 @@ import {
   renderPayoutEmailText,
 } from './gpr-payout/email-templates/layout';
 import { buildWithdrawalDeclaration } from './contract-withdrawal';
+
+describe('clientReplyTo', () => {
+  it('uses the case owner when one is set (first address of a list)', () => {
+    expect(clientReplyTo('anna@atlaes.de', 'gpr')).toBe('anna@atlaes.de');
+    expect(clientReplyTo(' a@x.de ; b@x.de', 'gpr')).toBe('a@x.de');
+  });
+
+  it("otherwise the brand's mailbox", () => {
+    expect(clientReplyTo(null, 'gpr')).toBe('refund@germanypensionrefund.com');
+    expect(clientReplyTo('  ', 'gpr')).toBe('refund@germanypensionrefund.com');
+    expect(clientReplyTo(undefined, 'companypension')).toBe(
+      'support@companypension.de'
+    );
+  });
+});
 
 describe('mail brand', () => {
   it('follows the claim: DRV refunds are GPR, the rest CompanyPension', () => {
