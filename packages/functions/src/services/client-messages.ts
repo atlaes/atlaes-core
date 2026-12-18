@@ -13,11 +13,15 @@
 import { eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
-import { env } from '../utils/env';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { claimCase } from './client-updates/case-columns';
-import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
+import {
+  MAIL_BRANDS,
+  clientReplyTo,
+  mailBrandForClaim,
+  type MailBrand,
+} from './mail-brand';
 import { sendClientMessageEmail } from './email';
 
 export const CLIENT_MESSAGE_LIMITS = { subject: 200, body: 10000 } as const;
@@ -66,14 +70,6 @@ async function loadClaim(claimId: string) {
   return row ?? null;
 }
 
-function firstAddress(value: string | null | undefined): string | null {
-  const first = value
-    ?.split(/[,;]/)
-    .map((s) => s.trim())
-    .find(Boolean);
-  return first || null;
-}
-
 /** Placeholders like {{firstName}} left in the text by mistake. */
 export function unresolvedPlaceholders(text: string): string[] {
   return [
@@ -91,10 +87,7 @@ export class ClientMessagesService {
     const brand = mailBrandForClaim(claim);
     return {
       to: claim.email ?? null,
-      replyTo:
-        firstAddress(claim.communicationOwnerEmail) ??
-        firstAddress(env.OPS_NOTIFICATION_EMAIL) ??
-        MAIL_BRANDS[brand].supportEmail,
+      replyTo: clientReplyTo(claim.communicationOwnerEmail, brand),
       brand,
       fromName: MAIL_BRANDS[brand].name,
     };

@@ -77,6 +77,7 @@ import {
 import { ACCOUNT_COPY, BUTTON_UPLOAD, TEMPLATES } from './emails/templates';
 import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { clientReplyTo } from '../mail-brand';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -1240,8 +1241,7 @@ export class ClientUpdatesService {
       paragraphs,
       button: buttonLabel ? { label: buttonLabel, url: accountUrl() } : null,
       fromName: `${this.owner(row)} — Germany Pension Refund`,
-      replyTo:
-        row.communicationOwnerEmail || env.OPS_NOTIFICATION_EMAIL || null,
+      replyTo: clientReplyTo(row.communicationOwnerEmail, 'gpr'),
     });
     if (!ok) {
       return {

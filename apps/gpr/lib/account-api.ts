@@ -52,6 +52,13 @@ export interface AccountOpenTask {
   /** YYYY-MM-DD */
   dueDate: string | null;
   button: AccountTaskButton;
+  /**
+   * YYYY-MM-DD: the client has already uploaded for this task. It stays
+   * open until ATLAES has checked the file (and either closes it or asks
+   * again with a new task), so the account shows "received" instead of
+   * asking again.
+   */
+  receivedAt: string | null;
 }
 
 export interface AccountLatestEntry {
@@ -213,6 +220,7 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
     text: str(v.text) || '',
     dueDate: isoDate(v.dueDate),
     button: taskButtonOf(v.button),
+    receivedAt: isoDate(v.documentsReceivedAt),
   };
 }
 

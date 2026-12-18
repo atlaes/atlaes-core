@@ -32,6 +32,23 @@ export const MAIL_BRANDS: Record<MailBrand, MailBrandInfo> = {
   },
 };
 
+/**
+ * Reply-To of a mail to a client: the case owner set on the claim, else the
+ * brand's mailbox (refund@germanypensionrefund.com for GPR). Never the
+ * internal OPS_NOTIFICATION_EMAIL list: that is for notices to the team,
+ * and replies sent there went to a personal inbox (Johannes, 18 Dec 2026).
+ */
+export function clientReplyTo(
+  ownerEmail: string | null | undefined,
+  brand: MailBrand
+): string {
+  const owner = ownerEmail
+    ?.split(/[,;]/)
+    .map((s) => s.trim())
+    .find(Boolean);
+  return owner || MAIL_BRANDS[brand].supportEmail;
+}
+
 /** Brand of a mail with no claim behind it. */
 export function defaultMailBrand(
   override: MailBrand | undefined = env.MAIL_BRAND
