@@ -50,6 +50,8 @@ export function buildInvoiceInput(
   return {
     customer: {
       name,
+      firstName: claim.firstName?.trim() || null,
+      lastName: claim.lastName?.trim() || null,
       street: street || null,
       zip: claim.currentPostalCode,
       city: claim.currentCity,

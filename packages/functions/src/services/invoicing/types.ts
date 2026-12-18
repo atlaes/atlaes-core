@@ -7,6 +7,14 @@
 
 export interface InvoiceCustomer {
   name: string;
+  /** The person's names, for the Lexware contact (lastName is required there). */
+  firstName?: string | null;
+  lastName?: string | null;
+  /**
+   * The client's contact in the provider, when one is on record: the
+   * invoice references it and still carries this invoice's address.
+   */
+  contactId?: string | null;
   street?: string | null;
   zip?: string | null;
   city?: string | null;
@@ -80,5 +88,14 @@ export interface InvoiceProvider {
     input: CreateInvoiceInput,
     hooks?: CreateHooks
   ): Promise<CreatedInvoice>;
+  /**
+   * Creates the client as a contact and returns its id, kept per client
+   * and reused for later invoices. Absent when the provider has none.
+   */
+  createContact?(customer: InvoiceCustomer): Promise<string>;
+  /**
+   * Payments are not read from the provider: the platform knows "paid"
+   * from escrow, and Lexware is not connected to the bank.
+   */
   markPaid(providerId: string, paidOn: string): Promise<MarkPaidResult>;
 }

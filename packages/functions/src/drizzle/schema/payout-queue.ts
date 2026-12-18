@@ -212,6 +212,36 @@ export const invoices = claims.table(
   })
 );
 
+/**
+ * The client's contact in the invoice provider (migration 0048). Created
+ * once with the first invoice and reused, because the Lexware key may not
+ * search contacts. Per account and invoice name, so a surviving-spouse
+ * claim under the same account in another name gets its own contact.
+ */
+export const invoiceContacts = claims.table(
+  'invoice_contacts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id),
+    provider: varchar('provider', { length: 20 }).notNull(), // 'lexoffice'
+    /** Lower-cased invoice name: the key together with user and provider. */
+    customerKey: varchar('customer_key', { length: 255 }).notNull(),
+    providerContactId: varchar('provider_contact_id', {
+      length: 100,
+    }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+  },
+  (t) => ({
+    clientIdx: uniqueIndex('invoice_contacts_client_idx').on(
+      t.userId,
+      t.provider,
+      t.customerKey
+    ),
+  })
+);
+
 export const PAYOUT_LINE_KINDS = ['atlaes', 'client'] as const;
 export type PayoutLineKind = (typeof PAYOUT_LINE_KINDS)[number];
 /** Transfer method shown in the SEPA/SWIFT column. */
@@ -263,4 +293,5 @@ export type StatementImportRow = typeof statementImports.$inferSelect;
 export type StatementLineRow = typeof statementLines.$inferSelect;
 export type FundsReceiptRow = typeof fundsReceipts.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
+export type InvoiceContactRow = typeof invoiceContacts.$inferSelect;
 export type PayoutLineRow = typeof payoutLines.$inferSelect;
