@@ -19,7 +19,7 @@ import {
   extraBeneficiaryFields,
   TRANSFERMATE_CURRENCIES,
 } from './currency-routing';
-import { RELEASE_FIGMA as T } from './copy';
+import { RELEASE_FIGMA as T, releaseBankHint } from './copy';
 import { FeePanel } from './FeePanel';
 import { Footer, PayoutFrame, Question, releaseTitle } from './PayoutFrame';
 import { ReleaseClosed } from './ReleaseClosed';
@@ -273,7 +273,7 @@ export function ReleaseBank({ data }: { data: PayoutState }) {
           <h2 id="pay-bank-title" className="pay-card-title">
             {T.bankTitle}
           </h2>
-          <span className="pay-card-hint">{T.bankHint}</span>
+          <span className="pay-card-hint">{releaseBankHint(release)}</span>
         </div>
 
         <FieldBox
