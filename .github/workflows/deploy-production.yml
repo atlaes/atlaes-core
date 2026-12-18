@@ -74,7 +74,6 @@ jobs:
           LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}
           LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
           LETTERSHOP_API_KEY: ${{ secrets.LETTERSHOP_API_KEY }}
-          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
           NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
         run: |
           missing=0
@@ -126,7 +125,8 @@ jobs:
             missing=1
           fi
           # Optional: features that stay off (and log) without them.
-          [ -z "$LEXOFFICE_API_KEY" ] && echo "::warning::LEXOFFICE_API_KEY not set: payout invoices stay pending"
+          # The Lexware key comes from AWS Secrets Manager (LEXOFFICE_API_KEY,
+          # resources/services/index.ts); the deploy fails if it is missing.
           [ -z "$LETTERSHOP_API_KEY" ] && echo "::warning::LETTERSHOP_API_KEY not set: claim letters are not sent"
           [ -z "$NEXT_PUBLIC_GOOGLE_MAPS_API_KEY" ] && echo "::warning::NEXT_PUBLIC_GOOGLE_MAPS_API_KEY not set: no address suggestions"
           echo "Account $account; hosts $GPR_HOST, $ADMIN_HOST, $API_HOST; Lettershop mode ${LETTERSHOP_MODE:-test}"
@@ -217,8 +217,6 @@ jobs:
           STRIPE_EVENT_SOURCE: ${{ vars.STRIPE_EVENT_SOURCE }}
           # test (default) until real letters should be printed and billed.
           LETTERSHOP_MODE: ${{ vars.LETTERSHOP_MODE }}
-          # Creates real invoices.
-          LEXOFFICE_API_KEY: ${{ secrets.LEXOFFICE_API_KEY }}
           NEXT_PUBLIC_GOOGLE_MAPS_API_KEY: ${{ secrets.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY }}
           OPS_NOTIFICATION_EMAIL: ${{ vars.OPS_NOTIFICATION_EMAIL }}
           LEADS_NOTIFY_EMAIL: ${{ vars.LEADS_NOTIFY_EMAIL }}

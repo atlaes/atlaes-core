@@ -58,6 +58,15 @@ describe('invoice amounts (brief Part 2 §1 check figures)', () => {
       lexofficeApiKey: 'k',
     });
   });
+
+  it('takes the key out of a whole Secrets Manager JSON value', () => {
+    const cfg = (v: string) =>
+      invoicingConfig({ LEXOFFICE_API_KEY: v }).lexofficeApiKey;
+    expect(cfg(' {"LEXOFFICE_API_KEY":" abc123 "} ')).toBe('abc123');
+    // Never sends the JSON itself, or a broken one, to Lexware as a key.
+    expect(cfg('{"OTHER":"abc123"}')).toBeNull();
+    expect(cfg('{"LEXOFFICE_API_KEY":')).toBeNull();
+  });
 });
 
 describe('invoice input + Lexoffice voucher', () => {
