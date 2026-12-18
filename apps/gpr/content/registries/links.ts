@@ -130,7 +130,7 @@ export const LINKS: Record<string, LinkTarget> = {
     path: '/terms',
     label: 'Terms & Conditions',
     live: true,
-    note: 'app/(marketing)/terms/page.tsx (provisional text until the final version)',
+    note: 'app/(marketing)/terms/page.tsx; version in content/terms-version.ts',
   },
   // --- guides, downloads, articles (Stream C) ----------------------------
   '/post/how-to-get-a-german-pension-refund': {

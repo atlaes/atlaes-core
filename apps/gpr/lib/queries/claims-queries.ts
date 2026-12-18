@@ -8,6 +8,7 @@ import claimsApi, {
   UploadDocumentResult,
   ValidationResult,
 } from '../claims-api';
+import { TERMS_VERSION_ID } from '@/content/terms-version';
 
 // ============================================================================
 // Query Keys
@@ -293,7 +294,9 @@ export function useSubmitClaimMutation() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (claimId: string) => claimsApi.submitClaim(claimId),
+    // FinalConfirmation's note: "By submitting, you agree to our Terms".
+    mutationFn: (claimId: string) =>
+      claimsApi.submitClaim(claimId, TERMS_VERSION_ID),
     // The detail cache is left alone: writing the submitted claim into it
     // would swap the wizard for the status page at once and unmount the
     // success pop-up. FinalConfirmation updates it when the pop-up closes.

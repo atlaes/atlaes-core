@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { validateUuidParams } from '../middleware/validate-uuid';
+import { clientIp } from '../middleware/rate-limiter';
 import {
   ClaimsApplicationService,
   ClaimData,
@@ -58,12 +59,27 @@ const identityCertifyingAuthoritySchema = z
   .nullable()
   .optional();
 
+// The Terms & Conditions version the page showed when the client agreed
+// (TERMS_VERSION_ID in apps/gpr/content/pages/terms.ts, e.g. 2026-12-17).
+const termsVersionSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(40)
+  .regex(/^[\w.-]+$/, 'Invalid terms version');
+
 const createClaimSchema = z.object({
   applicationId: z.string().uuid().optional(),
   caseType: z.enum(CLAIM_CASE_TYPES).optional(),
   attribution: attributionSchema.nullable().optional(),
   identityCertifyingAuthority: identityCertifyingAuthoritySchema,
+  termsVersion: termsVersionSchema.optional(),
 });
+
+// Optional so clients that send no body (VBL, older GPR bundles) still submit.
+const submitClaimSchema = z
+  .object({ termsVersion: termsVersionSchema.optional() })
+  .strict();
 
 // Update claim schema (all fields optional for partial updates)
 const updateClaimSchema = z.object({
@@ -338,6 +354,7 @@ claims.post(
         caseType,
         attribution,
         identityCertifyingAuthority,
+        termsVersion,
       } = c.req.valid('json');
 
       const claim = await ClaimsApplicationService.createClaim(
@@ -349,7 +366,8 @@ claims.post(
           origin: c.req.header('origin') ?? c.req.header('referer'),
         }),
         attribution ?? null,
-        { identityCertifyingAuthority: identityCertifyingAuthority || null }
+        { identityCertifyingAuthority: identityCertifyingAuthority || null },
+        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null
       );
 
       logger.info(`Claim created: ${claim.id} for user: ${user.id}`);
@@ -1048,9 +1066,26 @@ claims.post(
       const user = c.get('user');
       const claimId = c.req.param('id');
 
+      // The body is optional: an empty or missing body is no acceptance.
+      const raw = await c.req.text();
+      let body: unknown = {};
+      if (raw.trim()) {
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          return c.json({ success: false, error: 'Invalid JSON body' }, 400);
+        }
+      }
+      const parsed = submitClaimSchema.safeParse(body);
+      if (!parsed.success) {
+        return c.json({ success: false, error: 'Invalid terms version' }, 400);
+      }
+      const { termsVersion } = parsed.data;
+
       const claim = await ClaimsApplicationService.submitClaim(
         claimId,
-        user.id
+        user.id,
+        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null
       );
 
       logger.info(`Claim submitted: ${claimId} by user: ${user.id}`);

@@ -271,6 +271,9 @@ export interface CreateClaimRequest {
    * request origin, which fails for hosts it does not know. */
   caseType: ClaimCaseType;
   applicationId?: string;
+  /** The Terms & Conditions version the client agreed to on the claim
+   * start screen (TERMS_VERSION_ID); stored with the claim. */
+  termsVersion?: string;
 }
 
 // Flat update request (matches API)
@@ -628,9 +631,13 @@ export const claimsApi = {
     return response.data.validation;
   },
 
-  // Submit claim
-  async submitClaim(claimId: string): Promise<Claim> {
-    const response = await apiClient.post(`/claims/${claimId}/submit`);
+  // Submit claim. The submit step says "By submitting, you agree to our
+  // Terms & Conditions": the version shown is stored with the claim.
+  async submitClaim(claimId: string, termsVersion?: string): Promise<Claim> {
+    const response = await apiClient.post(
+      `/claims/${claimId}/submit`,
+      termsVersion ? { termsVersion } : {}
+    );
     return transformClaimResponse(response.data.claim);
   },
 };
