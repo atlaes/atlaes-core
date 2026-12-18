@@ -4,6 +4,8 @@
  * the Figma frames (section B, 08–13).
  */
 
+import type { PayoutRelease } from '@/lib/payout-api';
+
 /** Part 3 B — verbatim. */
 export const ENTGELT_EXPLAINER = {
   title: 'What does Entgelt mean?',
@@ -69,11 +71,32 @@ export const RELEASE_FIGMA = {
   amountCol: 'Amount',
   bankTitle: 'Bank details',
   bankHint: 'Pre-filled from your application',
+  /** Nothing to pre-fill: the client chose "Add bank details later". */
+  bankHintDeferred: 'You chose to add these later',
+  /** Nothing to pre-fill, for another reason (e.g. an older claim). */
+  bankHintEmpty: 'Add the account for your payout',
   sepaCheck:
     'Checked: valid IBAN · account currency EUR → paid by SEPA, no route choice needed.',
   reviewNotice:
     'If you change your bank details, name an account holder other than yourself, or use an account in a country other than your residence or nationality, we send a notice to your registered email and ATLAES reviews the payout details before the transfer.',
 };
+
+/**
+ * Hint on the release bank-details card (Figma 10 / 23 / 31): "Pre-filled"
+ * only when there is an account to show; otherwise say why the fields are
+ * empty.
+ */
+export function releaseBankHint(
+  release: Pick<PayoutRelease, 'account' | 'prefill' | 'bankDetailsDeferred'>
+): string {
+  const p = release.prefill;
+  if (release.account || p.iban || p.accountNumber || p.routingValue) {
+    return RELEASE_FIGMA.bankHint;
+  }
+  return release.bankDetailsDeferred
+    ? RELEASE_FIGMA.bankHintDeferred
+    : RELEASE_FIGMA.bankHintEmpty;
+}
 
 /** Part 3 F — verbatim, with the placeholders filled. Provisional copy. */
 export const ROUTE_COPY = {

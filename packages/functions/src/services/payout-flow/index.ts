@@ -197,6 +197,8 @@ export interface ReleaseView {
   account: PayoutAccount | null;
   /** Intake bank details (prefill when `account` is null). */
   prefill: PayoutAccount;
+  /** The client chose "Add bank details later" at intake (PR #160). */
+  bankDetailsDeferred: boolean;
   route: PayoutRouteCode | null;
   routeChoice: PayoutRouteChoiceLog | null;
   reviewRequired: boolean;
@@ -352,6 +354,7 @@ function releaseView(
     }),
     account: (r.account as PayoutAccount | null) ?? null,
     prefill: intakeAccount(c),
+    bankDetailsDeferred: !!c.bankDetailsDeferredAt,
     route: (r.route as PayoutRouteCode | null) ?? null,
     routeChoice: (r.routeChoice as PayoutRouteChoiceLog | null) ?? null,
     reviewRequired: r.reviewRequired,
