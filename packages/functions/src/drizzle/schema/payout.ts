@@ -54,14 +54,24 @@ export const payoutDecisions = claims.table(
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
     documentId: uuid('document_id').references(() => documents.id),
-    // Date the law firm received the letter (receipt stamp); the objection
-    // deadline runs from here. Fallback: intake timestamp.
+    // Date the letter was received (receipt stamp). Fallback: intake
+    // timestamp. Never the basis of a GPR objection deadline.
     receivedAt: date('received_at').notNull(),
     decisionDate: date('decision_date'),
     office: varchar('office', { length: 255 }),
     refundAmountEur: decimal('refund_amount_eur', { precision: 12, scale: 2 }),
     periods: jsonb('periods').$type<PayoutDecisionPeriod[]>().default([]),
-    objectionDeadline: date('objection_deadline').notNull(),
+    // Formal objection deadline. GPR: only valid with deadlineVerifiedAt
+    // (entered as verified by Vividius, never calculated; older rows hold
+    // an unverified estimate). bAV: calculated, internal.
+    objectionDeadline: date('objection_deadline'),
+    // Migration 0050: verified by Vividius, separate from receivedAt.
+    notificationDate: date('notification_date'),
+    deadlineVerifiedAt: timestamp('deadline_verified_at', {
+      withTimezone: true,
+    }),
+    deadlineVerifiedBy: uuid('deadline_verified_by'),
+    // Requested review date (independent of the formal deadline).
     clientReviewBy: date('client_review_by').notNull(),
     // Raw OCR result (details, confidence, missingFields, model).
     extraction: jsonb('extraction'),

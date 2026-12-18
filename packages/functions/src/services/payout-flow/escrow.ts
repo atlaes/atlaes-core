@@ -32,7 +32,12 @@ import {
 import { PayoutEmailService, PAYOUT_TASK_LABELS } from '../payout-emails';
 import { expectedArrival } from '../payout-emails/planner';
 import { OpsSettingsService } from '../ops-settings';
-import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
+import {
+  formalDeadline,
+  isIsoDate,
+  todayBerlin,
+  type IsoDate,
+} from './deadlines';
 import { normaliseCurrency } from './currency-routing';
 import { readinessGap, readinessGated } from './readiness';
 import {
@@ -286,7 +291,7 @@ export class PayoutEscrowService {
         releaseId: null,
         urgent: false,
         detail:
-          'The client uploaded a copy of the decision. Check it, record who received it and when, verify the review due date and publish it.',
+          'The client uploaded a copy of the decision. Check it, record who received it and when, verify the notification date and the objection deadline with Vividius and publish it.',
       }
     );
     return { decisionId: view.id };
@@ -720,6 +725,21 @@ export class PayoutEscrowService {
             decisionId: pending.id,
             uploadedAt: iso(pending.createdAt),
             documentUrl: pendingUrl,
+          }
+        : null,
+      // The published decision and its verified deadline (editable).
+      decision: published
+        ? {
+            decisionId: published.id,
+            receivedAt: published.receivedAt,
+            reviewBy: published.clientReviewBy,
+            reviewOutcome: published.reviewOutcome ?? null,
+            notificationDate: published.notificationDate ?? null,
+            formalDeadline:
+              claim.caseType === 'bav_cashout'
+                ? null
+                : formalDeadline(published, todayBerlin()),
+            deadlineVerifiedAt: iso(published.deadlineVerifiedAt),
           }
         : null,
       hold: claim.payoutHoldAt

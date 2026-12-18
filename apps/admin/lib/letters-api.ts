@@ -116,6 +116,9 @@ export type CompleteInput =
   | {
       action: 'record_decision';
       receivedAt?: string | null;
+      /** Verified by Vividius; both or neither. */
+      notificationDate?: string | null;
+      objectionDeadline?: string | null;
       note?: string | null;
     }
   | {

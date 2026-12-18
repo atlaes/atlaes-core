@@ -12,6 +12,8 @@ import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
+import { PayoutFlowService } from '../services/payout-flow';
+import { readinessGated } from '../services/payout-flow/readiness';
 import {
   CLIENT_MESSAGE_LIMITS,
   ClientMessagesService,
@@ -294,7 +296,11 @@ router.post('/claims/:id/handoff', validateUuidParams('id'), async (c) => {
 
 const eventSchema = z.object({ receivedAt: isoDate.optional() });
 
-/** POST /claims/:id/decision { receivedAt? } — stops the sequence. */
+/** Spec v1.5: GPR keeps the CS updates until the payout invitation. */
+const keepsSequence = async (claimId: string) =>
+  readinessGated(await PayoutFlowService.getClaim(claimId));
+
+/** POST /claims/:id/decision { receivedAt? } — stops the sequence (GPR escrow: keeps it). */
 router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, eventSchema);
   if (!parsed.ok) return parsed.res;
@@ -304,7 +310,8 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
       parsed.data.receivedAt
         ? new Date(`${parsed.data.receivedAt}T12:00:00Z`)
         : new Date(),
-      actorOf(c)
+      actorOf(c),
+      { keepSequence: await keepsSequence(c.req.param('id')) }
     );
     return c.json({ success: true });
   } catch (error) {
@@ -312,7 +319,7 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
   }
 });
 
-/** POST /claims/:id/funds { receivedAt? } — stops the sequence; flags funds before decision. */
+/** POST /claims/:id/funds { receivedAt? } — as above; flags funds before decision. */
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, eventSchema);
   if (!parsed.ok) return parsed.res;
@@ -322,7 +329,8 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       parsed.data.receivedAt
         ? new Date(`${parsed.data.receivedAt}T12:00:00Z`)
         : new Date(),
-      actorOf(c)
+      actorOf(c),
+      { keepSequence: await keepsSequence(c.req.param('id')) }
     );
     return c.json({ success: true, ...result });
   } catch (error) {

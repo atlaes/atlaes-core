@@ -1031,6 +1031,68 @@ export async function sendLawFirmCaseUpdateEmail(
 }
 
 /**
+ * Formal objection deadline of a DRV decision is unverified, close or
+ * past (payout spec v1.5): the firm gets the alert together with the
+ * assigned ATLAES admin. Replies go to ATLAES.
+ */
+export async function sendLawFirmDeadlineEmail(
+  to: string,
+  details: {
+    claimantName: string;
+    claimId: string;
+    lawFirmRef: string | null;
+    caseUrl: string;
+    /** The client's review answer, if any. */
+    status: string | null;
+    deadline: { status: string; date: string | null } | null;
+    replyTo?: string | null;
+    brand?: MailBrand;
+  }
+): Promise<boolean> {
+  const brand = details.brand ?? defaultMailBrand();
+  const name = MAIL_BRANDS[brand].name;
+  const ref = details.lawFirmRef
+    ? `, your reference ${details.lawFirmRef}`
+    : '';
+  const caseLabel = `${details.claimantName} (case ${details.claimId.slice(0, 8)}${ref})`;
+  const date = details.deadline?.date
+    ? formatReminderDate(details.deadline.date)
+    : null;
+  const state = details.deadline?.status;
+  const [subject, heading, text] =
+    state === 'passed'
+      ? [
+          `Urgent: objection deadline passed? ${details.claimantName}`,
+          'The recorded objection deadline appears to have passed',
+          `For ${caseLabel} the recorded formal objection deadline was ${date}. Please tell us today whether this date is correct and how to proceed.`,
+        ]
+      : state === 'verified'
+        ? [
+            `Urgent: objection deadline ${date}, ${details.claimantName}`,
+            `The objection deadline is ${date}`,
+            `For ${caseLabel} the formal objection deadline is ${date}. The client has ${details.status === 'disputed' ? 'reported a problem with the decision' : 'not confirmed the decision yet'}.`,
+          ]
+        : [
+            `Urgent: please verify the objection deadline, ${details.claimantName}`,
+            'Please verify the objection deadline',
+            `The refund decision for ${caseLabel} is on file, but the formal objection deadline has not been verified. Please check it now and reply with the notification date and the deadline.`,
+          ];
+  return sendBrandedEmail(
+    to,
+    {
+      brand,
+      signature: `Your ${name} team`,
+      replyTo: details.replyTo ?? null,
+      subject,
+      heading,
+      paragraphs: [text],
+      cta: { label: 'Open the case', url: details.caseUrl },
+    },
+    'law-firm deadline alert'
+  );
+}
+
+/**
  * ATLAES checked the client's documents and needs a correction (e.g. the
  * A1002 is not signed). The client uploads it against the task in their
  * account.

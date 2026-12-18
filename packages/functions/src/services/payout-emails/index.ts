@@ -10,12 +10,22 @@
  * the daily cron for the timers. Never throws to the caller.
  */
 
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  notLike,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { env } from '../../utils/env';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
-import { documents, users } from '../../drizzle/schema/shared';
+import { documents, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
@@ -24,6 +34,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import {
+  DEADLINE_TASK_KINDS,
   payoutEmailLog,
   payoutTasks,
   type PayoutTaskKind,
@@ -34,8 +45,14 @@ import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
 import { OpsSettingsService } from '../ops-settings';
-import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import {
+  formalDeadline,
+  todayBerlin,
+  type IsoDate,
+} from '../payout-flow/deadlines';
 import { readinessGated } from '../payout-flow/readiness';
+import { refreshReviewDate } from '../payout-flow/review-date';
+import { sendLawFirmDeadlineEmail } from '../email';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -119,7 +136,13 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
   decision_upload: 'Client uploaded a decision: verify and publish',
+  deadline_unverified: 'Objection deadline not verified',
+  deadline_short: 'Objection deadline is close',
+  deadline_passed: 'Objection deadline appears to have passed',
 };
+
+const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
+  (DEADLINE_TASK_KINDS as readonly string[]).includes(kind);
 
 interface Snapshot {
   claim: ClaimRow;
@@ -139,13 +162,27 @@ export class PayoutEmailService {
     now: Date = new Date()
   ): Promise<PlannedAction[]> {
     try {
-      const snap = await this.snapshot(claimId, now);
+      let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
+      // About to be invited (GPR): give the client a current review date.
+      if (
+        snap.plan.gated &&
+        snap.decision &&
+        snap.plan.releases.some(
+          (r) => r.status === 'open' && r.matched && !r.invitedOn
+        ) &&
+        (await refreshReviewDate(snap.decision, snap.plan.today))
+      )
+        snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
+      await this.retireDeadlineTasks(claimId, actions);
       for (const a of actions) {
         try {
-          if (a.kind === 'task') await this.openTask(snap, a);
-          else await this.sendEmail(snap, a);
+          if (a.kind === 'task') {
+            const opened = await this.openTask(snap, a);
+            if (opened && isDeadlineTask(a.task))
+              await this.alertLawFirm(snap, a);
+          } else await this.sendEmail(snap, a);
         } catch (error) {
           logger.error('Payout e-mails: action failed', {
             claimId,
@@ -326,6 +363,8 @@ export class PayoutEmailService {
               reviewOutcome:
                 (published.reviewOutcome as 'confirmed' | 'disputed' | null) ??
                 null,
+              formal:
+                product === 'gpr' ? formalDeadline(published, today) : null,
             }
           : null,
         pendingUpload,
@@ -341,6 +380,84 @@ export class PayoutEmailService {
   }
 
   // ---------------- tasks ----------------
+
+  /**
+   * A deadline alert ends when the case no longer calls for it (date
+   * verified or corrected, newer decision, client confirmed). Its key is
+   * freed, so the same state alerts again if it comes back.
+   */
+  private static async retireDeadlineTasks(
+    claimId: string,
+    actions: PlannedAction[]
+  ): Promise<void> {
+    const current = new Set(
+      actions.flatMap((a) =>
+        a.kind === 'task' && isDeadlineTask(a.task) ? [a.key] : []
+      )
+    );
+    const rows = await db
+      .select()
+      .from(payoutTasks)
+      .where(
+        and(
+          eq(payoutTasks.claimId, claimId),
+          inArray(payoutTasks.kind, [...DEADLINE_TASK_KINDS]),
+          notLike(payoutTasks.dedupeKey, 'retired:%')
+        )
+      );
+    for (const row of rows) {
+      if (current.has(row.dedupeKey)) continue;
+      await db
+        .update(payoutTasks)
+        .set({
+          dedupeKey: `retired:${row.id}`,
+          ...(row.status === 'open'
+            ? {
+                status: 'done',
+                resolvedAt: new Date(),
+                resolutionNote: 'No longer applies',
+              }
+            : {}),
+        })
+        .where(eq(payoutTasks.id, row.id));
+    }
+  }
+
+  /** Deadline alert to the firm that handles the case (spec v1.5). */
+  private static async alertLawFirm(
+    snap: Snapshot,
+    a: Extract<PlannedAction, { kind: 'task' }>
+  ): Promise<void> {
+    const { claim } = snap;
+    const [firm] = claim.lawFirmId
+      ? await db
+          .select()
+          .from(lawFirms)
+          .where(eq(lawFirms.id, claim.lawFirmId))
+          .limit(1)
+      : [];
+    const to = firm?.notificationEmail ?? firm?.contactEmail;
+    const sent = to
+      ? await sendLawFirmDeadlineEmail(to, {
+          claimantName:
+            [claim.firstName, claim.lastName].filter(Boolean).join(' ') ||
+            'a claimant',
+          claimId: claim.id,
+          lawFirmRef: claim.lawFirmRef ?? null,
+          caseUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/portal/claims/${claim.id}`,
+          status: snap.decision?.reviewOutcome ?? null,
+          deadline: snap.plan.decision?.formal ?? null,
+          replyTo: snap.managerEmail || env.OPS_NOTIFICATION_EMAIL || null,
+          brand: mailBrandForClaim(claim),
+        }).catch(() => false)
+      : false;
+    if (!sent)
+      logger.warn('Payout: deadline alert not mailed to the law firm', {
+        claimId: claim.id,
+        task: a.task,
+        hasAddress: !!to,
+      });
+  }
 
   /** Open an admin task once per dedupe key; notify ops on creation. */
   static async openTask(

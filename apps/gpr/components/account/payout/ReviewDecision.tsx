@@ -15,6 +15,7 @@ import {
   REVIEW_COPY,
   REVIEW_FIGMA as T,
 } from './copy';
+import { FormalDeadline } from './FormalDeadline';
 import {
   Footer,
   NothingOpen,
@@ -197,9 +198,9 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
           <p className="pay-warn-title">
             {T.bannerTitle(formatShortDate(decision.clientReviewBy))}
           </p>
-          <p className="pay-warn-text">{T.bannerText}</p>
         </div>
       </div>
+      <FormalDeadline decision={decision} />
 
       <Question title={T.title} lead={T.lead} />
 

@@ -230,6 +230,8 @@ const completeSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('record_decision'),
     receivedAt: isoDate.nullable().optional(),
+    notificationDate: isoDate.nullable().optional(),
+    objectionDeadline: isoDate.nullable().optional(),
     note: note.nullable().optional(),
   }),
   z.object({

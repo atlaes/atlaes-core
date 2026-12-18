@@ -113,11 +113,15 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
     const decisionDate = str('decisionDate');
     const atlaesReceivedAt = str('atlaesReceivedAt');
     const reviewBy = str('reviewBy');
+    const notificationDate = str('notificationDate');
+    const objectionDeadline = str('objectionDeadline');
     for (const [k, v] of Object.entries({
       receivedAt,
       decisionDate,
       atlaesReceivedAt,
       reviewBy,
+      notificationDate,
+      objectionDeadline,
     }))
       if (v && !isoDate.safeParse(v).success)
         return bad(c, { [k]: 'YYYY-MM-DD' });
@@ -151,6 +155,8 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         recipient: recipient as DecisionRecipient | null,
         atlaesReceivedAt,
         reviewBy,
+        notificationDate,
+        objectionDeadline,
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
@@ -172,6 +178,9 @@ const correctionSchema = z.object({
   recipient: z.enum(DECISION_RECIPIENTS).nullable().optional(),
   atlaesReceivedAt: isoDate.optional(),
   reviewBy: isoDate.optional(),
+  // Verified by Vividius; both null = no longer verified.
+  notificationDate: isoDate.nullable().optional(),
+  objectionDeadline: isoDate.nullable().optional(),
 });
 
 router.patch(
@@ -372,6 +381,9 @@ const publishSchema = z.object({
   atlaesReceivedAt: isoDate.nullish(),
   reviewBy: isoDate.nullish(),
   recipient: z.enum(DECISION_RECIPIENTS).nullish(),
+  // Verified by Vividius; entered together or not at all.
+  notificationDate: isoDate.nullish(),
+  objectionDeadline: isoDate.nullish(),
 });
 
 router.post(

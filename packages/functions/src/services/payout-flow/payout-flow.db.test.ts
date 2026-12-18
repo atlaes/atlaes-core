@@ -100,7 +100,7 @@ afterAll(async () => {
 });
 
 describe('payout flow (db)', () => {
-  it('records the decision with deadlines and shows the review task', async () => {
+  it('records the decision with a review date and shows the review task', async () => {
     const file = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'bescheid.pdf', {
       type: 'application/pdf',
     });
@@ -122,7 +122,8 @@ describe('payout flow (db)', () => {
       },
       { id: adminId }
     );
-    expect(d.objectionDeadline).toBe('2026-10-21');
+    // Never calculated from the receipt date (spec v1.5).
+    expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
     expect(d.clientReviewBy).toBe('2026-10-14');
     // Spec v1.5: nothing reaches the client before the funds are matched.
     const st = await PayoutFlowService.getClientState(userId);
@@ -315,7 +316,7 @@ describe('payout flow (db)', () => {
       { file, receivedAt: '2026-01-31', runExtraction: false },
       { id: adminId }
     );
-    expect(d.objectionDeadline).toBe('2026-02-28');
+    expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
     // No amount on the decision: staff match it, with a reason.
     await expect(
       PayoutFlowService.reportMissing(userId, d.id, 'x', [])
@@ -341,7 +342,8 @@ describe('payout flow (db)', () => {
       .select()
       .from(payoutCustomerInputs)
       .where(eq(payoutCustomerInputs.id, inputId));
-    expect(input.objectionDeadline).toBe('2026-02-28');
+    // Unverified: staff are told to check, no estimated date is stored.
+    expect(input.objectionDeadline).toBeNull();
     expect(input.documentIds).toHaveLength(1);
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.decision?.reviewOutcome).toBe('disputed');

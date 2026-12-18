@@ -59,8 +59,19 @@ export const PAYOUT_TASK_KINDS = [
   'payment_not_received',
   'email_fields_missing',
   'decision_upload',
+  // Spec v1.5 §4: formal objection deadline of a DRV decision.
+  'deadline_unverified',
+  'deadline_short',
+  'deadline_passed',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
+
+/** Deadline alerts: also mailed to the law firm, never to the client. */
+export const DEADLINE_TASK_KINDS = [
+  'deadline_unverified',
+  'deadline_short',
+  'deadline_passed',
+] as const satisfies readonly PayoutTaskKind[];
 
 export const payoutTasks = claims.table(
   'payout_tasks',

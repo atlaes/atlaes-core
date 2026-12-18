@@ -12,11 +12,13 @@ import {
   publishDecision,
   recordOnwardTransfer,
   resolvePayoutTask,
+  saveDecisionDeadline,
   setContactPause,
   setDecisionDirect,
   setExpectedArrival,
   setPayoutHold,
   type DecisionRecipient,
+  type EscrowDecision,
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
@@ -221,6 +223,16 @@ export function EscrowPayoutCard({
             claimId={claimId}
             today={s.today}
             upload={s.pendingUpload}
+            withDeadline={s.readinessGated}
+            onDone={refresh}
+          />
+        )}
+        {s.decision?.formalDeadline && (
+          <DecisionDeadline
+            key={`${s.decision.decisionId}:${s.decision.deadlineVerifiedAt}`}
+            claimId={claimId}
+            today={s.today}
+            decision={s.decision}
             onDone={refresh}
           />
         )}
@@ -347,14 +359,148 @@ export function EscrowPayoutCard({
   );
 }
 
-function PublishUpload({
+/** The two dates Vividius verifies; entered together. */
+function DeadlineFields({
+  id,
+  today,
+  notificationDate,
+  objectionDeadline,
+  onNotificationDate,
+  onObjectionDeadline,
+}: {
+  id: string;
+  today: string;
+  notificationDate: string;
+  objectionDeadline: string;
+  onNotificationDate: (v: string) => void;
+  onObjectionDeadline: (v: string) => void;
+}) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <Field
+        label="Notification date"
+        htmlFor={`${id}-notified`}
+        hint="Verified by Vividius"
+      >
+        <input
+          id={`${id}-notified`}
+          type="date"
+          max={today}
+          value={notificationDate}
+          onChange={(e) => onNotificationDate(e.target.value)}
+          className={inputClass}
+        />
+      </Field>
+      <Field
+        label="Formal objection deadline"
+        htmlFor={`${id}-deadline`}
+        hint="Verified by Vividius, never calculated"
+      >
+        <input
+          id={`${id}-deadline`}
+          type="date"
+          value={objectionDeadline}
+          onChange={(e) => onObjectionDeadline(e.target.value)}
+          className={inputClass}
+        />
+      </Field>
+    </div>
+  );
+}
+
+const oneDateMissing = (a: string, b: string) => !a !== !b;
+
+/**
+ * Formal objection deadline of the published decision. Until both dates
+ * are entered the client is told to check the decision, and the admin and
+ * Vividius have an open alert.
+ */
+function DecisionDeadline({
   claimId,
   today,
-  upload,
+  decision,
   onDone,
 }: {
   claimId: string;
   today: string;
+  decision: EscrowDecision;
+  onDone: () => void;
+}) {
+  const f = decision.formalDeadline!;
+  const [notificationDate, setNotificationDate] = useState(
+    f.status === 'unverified' ? '' : (decision.notificationDate ?? '')
+  );
+  const [deadline, setDeadline] = useState(f.date ?? '');
+  const save = useMutation({
+    mutationFn: () =>
+      saveDecisionDeadline(claimId, decision.decisionId, {
+        notificationDate: notificationDate || null,
+        objectionDeadline: deadline || null,
+      }),
+    onSuccess: onDone,
+  });
+  const clears = f.status !== 'unverified' && !notificationDate && !deadline;
+  const unchanged =
+    deadline === (f.date ?? '') &&
+    notificationDate ===
+      (f.status === 'unverified' ? '' : (decision.notificationDate ?? ''));
+  return (
+    <div className="space-y-2 rounded-md border border-gray-200 p-3">
+      <StatusDot tone={f.status === 'verified' ? 'good' : 'bad'}>
+        {f.status === 'unverified'
+          ? 'Objection deadline not verified'
+          : f.status === 'passed'
+            ? `Objection deadline ${formatDate(f.date)} appears to have passed`
+            : `Objection deadline ${formatDate(f.date)}`}
+      </StatusDot>
+      <p className="text-xs text-gray-600">
+        {f.status === 'unverified'
+          ? 'The client sees “Check the objection deadline in your decision now”. Ask Vividius for both dates and enter them here.'
+          : 'The client sees this date.'}{' '}
+        Review requested by {formatDate(decision.reviewBy)}
+        {decision.reviewOutcome === 'confirmed'
+          ? ' · client confirmed the decision'
+          : decision.reviewOutcome === 'disputed'
+            ? ' · client reported a problem'
+            : ''}
+        .
+      </p>
+      <DeadlineFields
+        id="dec"
+        today={today}
+        notificationDate={notificationDate}
+        objectionDeadline={deadline}
+        onNotificationDate={setNotificationDate}
+        onObjectionDeadline={setDeadline}
+      />
+      <Button
+        disabled={
+          save.isPending ||
+          unchanged ||
+          oneDateMissing(notificationDate, deadline)
+        }
+        onClick={() => save.mutate()}
+      >
+        {clears ? 'Mark as not verified' : 'Save verified dates'}
+      </Button>
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save the dates" />
+      )}
+    </div>
+  );
+}
+
+function PublishUpload({
+  claimId,
+  today,
+  upload,
+  withDeadline,
+  onDone,
+}: {
+  claimId: string;
+  today: string;
+  /** DRV decisions carry a formal objection deadline; bAV does not. */
+  withDeadline: boolean;
   upload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -366,6 +512,8 @@ function PublishUpload({
   const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(today);
   const [reviewBy, setReviewBy] = useState('');
   const [recipient, setRecipient] = useState<DecisionRecipient>('client');
+  const [notificationDate, setNotificationDate] = useState('');
+  const [deadline, setDeadline] = useState('');
   const publish = useMutation({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
@@ -373,6 +521,8 @@ function PublishUpload({
         atlaesReceivedAt: atlaesReceivedAt || null,
         reviewBy: reviewBy || null,
         recipient,
+        notificationDate: notificationDate || null,
+        objectionDeadline: deadline || null,
       }),
     onSuccess: onDone,
   });
@@ -396,7 +546,10 @@ function PublishUpload({
       </p>
       <p className="text-xs text-gray-600">
         Check the letter, record who received it and when, and verify the review
-        date. Publishing shows it to the client and starts the review.
+        date.{' '}
+        {withDeadline
+          ? 'Enter the objection deadline once Vividius verified it; without it the case gets an urgent alert. The client sees the decision when the refund is matched.'
+          : 'Publishing shows it to the client and starts the review.'}
       </p>
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Received by" htmlFor="pub-recipient">
@@ -445,9 +598,23 @@ function PublishUpload({
           />
         </Field>
       </div>
+      {withDeadline && (
+        <DeadlineFields
+          id="pub"
+          today={today}
+          notificationDate={notificationDate}
+          objectionDeadline={deadline}
+          onNotificationDate={setNotificationDate}
+          onObjectionDeadline={setDeadline}
+        />
+      )}
       <Button
         variant="primary"
-        disabled={publish.isPending || !receivedAt}
+        disabled={
+          publish.isPending ||
+          !receivedAt ||
+          oneDateMissing(notificationDate, deadline)
+        }
         onClick={() => publish.mutate()}
       >
         Verify and publish
