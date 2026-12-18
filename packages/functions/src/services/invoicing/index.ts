@@ -56,6 +56,16 @@ export function setInvoiceProviderForTests(p: InvoiceProvider | null): void {
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
+export class InvoicingError extends Error {
+  constructor(
+    message: string,
+    readonly status: 404 | 409
+  ) {
+    super(message);
+    this.name = 'InvoicingError';
+  }
+}
+
 export class InvoicingService {
   /** Create (or return the existing) invoice for a funds receipt. */
   static async createForReceipt(
@@ -213,6 +223,51 @@ export class InvoicingService {
         });
       }
     }
+  }
+
+  /**
+   * Admin "Create invoice in Lexware" on a release: issues the invoice for
+   * the release's funds receipt, or re-runs one that stayed pending (no key
+   * at the time, Lexware down). The number always comes from Lexware; ops
+   * never type one. Refused while Lexware is not connected, so the click
+   * cannot leave another pending row behind.
+   */
+  static async issueForRelease(
+    releaseId: string,
+    actorId: string | null
+  ): Promise<InvoiceRow> {
+    const [receipt] = await db
+      .select({ id: fundsReceipts.id })
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.payoutReleaseId, releaseId))
+      .orderBy(desc(fundsReceipts.createdAt))
+      .limit(1);
+    if (!receipt) {
+      throw new InvoicingError('No funds receipt for this release', 404);
+    }
+    const [latest] = await db
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.fundsReceiptId, receipt.id),
+          eq(invoices.kind, 'invoice')
+        )
+      )
+      .orderBy(desc(invoices.createdAt))
+      .limit(1);
+    if (latest && (latest.status === 'issued' || latest.status === 'paid')) {
+      return latest;
+    }
+    if ((await getInvoiceProvider()).name !== 'lexoffice') {
+      throw new InvoicingError(
+        'Lexware is not connected. Add the API key under Settings, then create the invoice.',
+        409
+      );
+    }
+    return latest?.status === 'pending'
+      ? this.retryPending(latest.id, actorId)
+      : this.issue(receipt.id, actorId);
   }
 
   /** Re-run a pending invoice (provider was down / key added later). */

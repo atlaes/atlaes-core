@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   clearReleaseReview,
   cancelRelease,
+  createReleaseInvoice,
   downloadTransferMateCsv,
   getEscrow,
   publishDecision,
@@ -14,7 +15,6 @@ import {
   setDecisionDirect,
   setExpectedArrival,
   setPayoutHold,
-  setReleaseInvoiceNumber,
   type DecisionRecipient,
   type EscrowRelease,
   type EscrowTransfer,
@@ -462,20 +462,21 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
 };
 
 /**
- * One release: funds, status, the invoice number the client's payment
- * instruction needs (entered by hand when Lexoffice is not connected) and
- * the "payout details need review" gate. A signed release under review is
+ * One release: funds, status, the Lexware invoice whose number the client's
+ * payment instruction needs (Lexware assigns it; ops can only ask Lexware
+ * to create the invoice) and the "payout details need review" gate. A signed release under review is
  * not queued for the law firm until it is marked reviewed.
  */
 function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
-  const [invoice, setInvoice] = useState('');
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
-    onSuccess: () => {
-      setInvoice('');
-      onDone();
-    },
+    onSuccess: onDone,
   });
+  const inv = r.invoice;
+  const issued = inv?.status === 'issued' || inv?.status === 'paid';
+  // A number on the release with no Lexware invoice behind it was typed in
+  // by hand before this was locked down.
+  const handTyped = !!r.invoiceNumber && !issued;
   return (
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -491,34 +492,41 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
             : 'Waiting for the client to sign'}
         </StatusDot>
         <span className="text-gray-500">
-          Invoice {r.invoiceNumber ?? 'missing'}
+          {issued
+            ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
+            : 'No Lexware invoice yet'}
         </span>
       </div>
-      {r.status === 'open' && !r.invoiceNumber && (
-        <div className="flex flex-wrap items-end gap-2">
-          <Field
-            label="Invoice number"
-            htmlFor={`inv-${r.releaseId}`}
-            hint="Needed before the client can sign; Lexoffice fills it when connected."
-          >
-            <input
-              id={`inv-${r.releaseId}`}
-              value={invoice}
-              onChange={(e) => setInvoice(e.target.value)}
-              maxLength={50}
-              className={inputClass}
-            />
-          </Field>
-          <Button
-            disabled={act.isPending || !invoice.trim()}
-            onClick={() =>
-              act.mutate(() =>
-                setReleaseInvoiceNumber(r.releaseId, invoice.trim())
-              )
-            }
-          >
-            Save invoice number
-          </Button>
+      {!issued && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          {handTyped && (
+            <p>
+              The number {r.invoiceNumber} was entered by hand and does not
+              exist in Lexware.
+            </p>
+          )}
+          {inv?.error && <p className="text-xs">Lexware: {inv.error}</p>}
+          {r.status === 'open' ? (
+            <>
+              <p className="text-xs">
+                The client can sign the payment instruction once Lexware has
+                created the invoice. Lexware assigns the number.
+              </p>
+              <Button
+                disabled={act.isPending}
+                onClick={() =>
+                  act.mutate(() => createReleaseInvoice(r.releaseId))
+                }
+              >
+                {act.isPending ? 'Creating...' : 'Create invoice in Lexware'}
+              </Button>
+            </>
+          ) : (
+            <p className="text-xs">
+              The client already signed. Create the invoice in Lexware directly
+              and tell Karl, so the record can be corrected.
+            </p>
+          )}
         </div>
       )}
       {r.reviewPending && (
