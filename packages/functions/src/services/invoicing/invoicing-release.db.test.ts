@@ -10,7 +10,7 @@ import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
-import { invoices } from '../../drizzle/schema/payout-queue';
+import { invoiceContacts, invoices } from '../../drizzle/schema/payout-queue';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
@@ -108,6 +108,23 @@ const writeOnly: InvoiceProvider = {
   },
   async markPaid() {
     return { synced: false };
+  },
+};
+
+// Lexware with contacts: records the contact each invoice references.
+let contactCreates = 0;
+let contactFails = false;
+const usedContacts: (string | null)[] = [];
+const withContacts: InvoiceProvider = {
+  ...lexware,
+  async createContact() {
+    if (contactFails) throw new Error('Lexoffice POST /contacts failed: 403');
+    contactCreates++;
+    return `ct-${tag}-${contactCreates}`;
+  },
+  async createInvoice(input) {
+    usedContacts.push(input.customer.contactId ?? null);
+    return lexware.createInvoice(input);
   },
 };
 
@@ -270,6 +287,49 @@ describe('InvoicingService.issueForRelease', () => {
         )
       );
     expect(live).toHaveLength(1);
+  });
+
+  it("creates a client's Lexware contact once and reuses it", async () => {
+    const one = await claimWithFunds(5);
+    const two = await claimWithFunds(6);
+    const other = await claimWithFunds(7);
+    // Claims 5 and 6 are the same client (same account, same name).
+    await db
+      .update(claimsTable)
+      .set({ lastName: `Dlamini${tag}5` })
+      .where(eq(claimsTable.id, two.claimId));
+    setInvoiceProviderForTests(withContacts);
+    contactFails = false;
+    const creates = contactCreates;
+    usedContacts.length = 0;
+
+    await InvoicingService.issueForRelease(one.releaseId, null);
+    await InvoicingService.issueForRelease(two.releaseId, null);
+    await InvoicingService.issueForRelease(other.releaseId, null);
+
+    expect(contactCreates).toBe(creates + 2);
+    expect(usedContacts[0]).toBe(`ct-${tag}-${creates + 1}`);
+    expect(usedContacts[1]).toBe(usedContacts[0]);
+    expect(usedContacts[2]).toBe(`ct-${tag}-${creates + 2}`);
+    const stored = await db
+      .select()
+      .from(invoiceContacts)
+      .where(eq(invoiceContacts.userId, userId));
+    expect(stored.map((c) => c.customerKey).sort()).toEqual([
+      `amara dlamini${tag}5`.toLowerCase(),
+      `amara dlamini${tag}7`.toLowerCase(),
+    ]);
+  });
+
+  it('still issues the invoice when the contact cannot be created', async () => {
+    const { releaseId } = await claimWithFunds(8);
+    setInvoiceProviderForTests(withContacts);
+    contactFails = true;
+    usedContacts.length = 0;
+    const inv = await InvoicingService.issueForRelease(releaseId, null);
+    expect(inv.status).toBe('issued');
+    expect(usedContacts).toEqual([null]);
+    contactFails = false;
   });
 
   it('404s for a release without a funds receipt', async () => {

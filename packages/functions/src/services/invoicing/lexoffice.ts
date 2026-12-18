@@ -11,10 +11,14 @@
  *    stays 'pending' with its id, and a retry only reads it again.
  *  - Cancellation: POST /v1/credit-notes?finalize=true&precedingSalesVoucherId={id}
  *    (a credit note linked to the invoice; Lexoffice's cancellation path).
- *  - Payment status: the public API has no endpoint to book a payment;
- *    Lexoffice sets "paid" when the bank transaction is assigned there.
- *    `markPaid` therefore only reads GET /v1/payments/{id} and reports
- *    whether Lexoffice already shows it as paid.
+ *  - Contact: POST /v1/contacts creates the client as a customer once; the
+ *    id is stored per client and reused (the key may not search contacts).
+ *    A voucher references it with address.contactId and still sends this
+ *    invoice's name and address, which Lexware keeps for that voucher only.
+ *  - Payment status: never read from Lexware (GET /v1/payments is blocked
+ *    for the key on purpose). The platform knows "paid" from escrow, and
+ *    ATLAES's Lexware is not connected to the bank, so it would always
+ *    show the invoice as open.
  *
  * Rate limit: 2 requests/second — one retry after 1 s on HTTP 429.
  */
@@ -23,6 +27,7 @@ import type {
   CreateHooks,
   CreateInvoiceInput,
   CreatedInvoice,
+  InvoiceCustomer,
   InvoiceProvider,
   MarkPaidResult,
 } from './types';
@@ -58,6 +63,7 @@ export function buildLexofficeVoucher(
     archived: false,
     voucherDate: lexofficeDate(input.voucherDate),
     address: {
+      ...(customer.contactId ? { contactId: customer.contactId } : {}),
       name: customer.name,
       ...(customer.street ? { street: customer.street } : {}),
       ...(customer.zip ? { zip: customer.zip } : {}),
@@ -81,6 +87,29 @@ export function buildLexofficeVoucher(
     shippingConditions: {
       shippingDate: lexofficeDate(input.voucherDate),
       shippingType: 'service',
+    },
+  };
+}
+
+/** POST /v1/contacts body: the client as a person with the customer role. */
+export function buildLexofficeContact(customer: InvoiceCustomer) {
+  const lastName = customer.lastName?.trim() || customer.name;
+  const firstName = customer.lastName?.trim()
+    ? customer.firstName?.trim() || null
+    : null;
+  return {
+    version: 0,
+    roles: { customer: {} },
+    person: { ...(firstName ? { firstName } : {}), lastName },
+    addresses: {
+      billing: [
+        {
+          ...(customer.street ? { street: customer.street } : {}),
+          ...(customer.zip ? { zip: customer.zip } : {}),
+          ...(customer.city ? { city: customer.city } : {}),
+          countryCode: customer.countryCode,
+        },
+      ],
     },
   };
 }
@@ -256,25 +285,19 @@ export class LexofficeInvoiceProvider implements InvoiceProvider {
     return this.readBack('credit-notes', created.id);
   }
 
-  async markPaid(providerId: string, paidOn: string): Promise<MarkPaidResult> {
-    try {
-      const p = await this.json<{
-        paymentStatus?: string;
-        openAmount?: number;
-      }>(`/payments/${providerId}`);
-      if (p.paymentStatus === 'balanced' || p.openAmount === 0) {
-        return { synced: true, note: 'Lexoffice shows the invoice as paid' };
-      }
-      return {
-        synced: false,
-        note: `Paid ${paidOn} on the platform; Lexoffice books the payment when the bank transaction is assigned there (status ${p.paymentStatus ?? 'unknown'})`,
-      };
-    } catch (e) {
-      return {
-        synced: false,
-        note:
-          e instanceof Error ? e.message : 'Lexoffice payment lookup failed',
-      };
-    }
+  async createContact(customer: InvoiceCustomer): Promise<string> {
+    const created = await this.json<{ id: string }>('/contacts', {
+      method: 'POST',
+      body: buildLexofficeContact(customer),
+    });
+    return created.id;
+  }
+
+  /** Nothing is asked of Lexware: see "Payment status" above. */
+  async markPaid(_providerId: string, paidOn: string): Promise<MarkPaidResult> {
+    return {
+      synced: false,
+      note: `Paid ${paidOn} on the platform (escrow); payments are not synced to Lexware`,
+    };
   }
 }

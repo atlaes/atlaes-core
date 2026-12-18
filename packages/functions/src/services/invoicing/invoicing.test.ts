@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { computeFeeSplit } from '../drv-pack/fee';
 import { invoicingConfig } from './config';
 import { buildInvoiceInput, invoiceAmount } from './build';
-import { buildLexofficeVoucher, LexofficeInvoiceProvider } from './lexoffice';
+import {
+  buildLexofficeContact,
+  buildLexofficeVoucher,
+  LexofficeInvoiceProvider,
+} from './lexoffice';
 import { NoopInvoiceProvider } from './noop';
 import { toCountryCode } from './country';
 
@@ -81,6 +85,8 @@ describe('invoice input + Lexoffice voucher', () => {
   it('client name and address from the case', () => {
     expect(input.customer).toEqual({
       name: 'Anita Sharma',
+      firstName: 'Anita',
+      lastName: 'Sharma',
       street: '12 MG Road, Flat 4',
       zip: '560001',
       city: 'Bengaluru',
@@ -287,28 +293,74 @@ describe('invoice input + Lexoffice voucher', () => {
     await expect(p.createInvoice(input)).rejects.toThrow(/400/);
   });
 
-  it('markPaid reports whether Lexoffice already shows it paid', async () => {
-    const mk = (body: object) =>
-      new LexofficeInvoiceProvider({
-        apiKey: 'k',
-        fetchImpl: (async () => new Response(JSON.stringify(body))) as never,
-      });
+  it('markPaid asks nothing of Lexware (payments are blocked on purpose)', async () => {
+    const fetchImpl = vi.fn();
+    const res = await new LexofficeInvoiceProvider({
+      apiKey: 'k',
+      fetchImpl: fetchImpl as never,
+    }).markPaid('x', '2026-09-21');
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(res.synced).toBe(false);
+    expect(res.note).toMatch(/2026-09-21/);
+  });
+
+  it('creates the client as a person contact with the customer role', async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ id: 'ct-1', version: 1 }));
+    };
+    const p = new LexofficeInvoiceProvider({
+      apiKey: 'k',
+      baseUrl: 'https://lx.test/v1',
+      fetchImpl: fetchImpl as never,
+    });
+    expect(await p.createContact(input.customer)).toBe('ct-1');
+    expect(calls).toEqual([
+      {
+        url: 'https://lx.test/v1/contacts',
+        body: {
+          version: 0,
+          roles: { customer: {} },
+          person: { firstName: 'Anita', lastName: 'Sharma' },
+          addresses: {
+            billing: [
+              {
+                street: '12 MG Road, Flat 4',
+                zip: '560001',
+                city: 'Bengaluru',
+                countryCode: 'IN',
+              },
+            ],
+          },
+        },
+      },
+    ]);
+  });
+
+  it('a contact without a last name uses the full name', () => {
     expect(
-      (
-        await mk({ paymentStatus: 'balanced', openAmount: 0 }).markPaid(
-          'x',
-          '2026-09-21'
-        )
-      ).synced
-    ).toBe(true);
-    expect(
-      (
-        await mk({ paymentStatus: 'openRevenue', openAmount: 117.75 }).markPaid(
-          'x',
-          '2026-09-21'
-        )
-      ).synced
-    ).toBe(false);
+      buildLexofficeContact({ name: 'Unknown client', countryCode: 'DE' })
+        .person
+    ).toEqual({ lastName: 'Unknown client' });
+  });
+
+  it('a voucher references the contact and keeps its own address', () => {
+    const v = buildLexofficeVoucher({
+      ...input,
+      customer: { ...input.customer, contactId: 'ct-1' },
+    });
+    expect(v.address).toEqual({
+      contactId: 'ct-1',
+      name: 'Anita Sharma',
+      street: '12 MG Road, Flat 4',
+      zip: '560001',
+      city: 'Bengaluru',
+      countryCode: 'IN',
+    });
+    expect(buildLexofficeVoucher(input).address).not.toHaveProperty(
+      'contactId'
+    );
   });
 
   it('no-op provider records a pending invoice', async () => {

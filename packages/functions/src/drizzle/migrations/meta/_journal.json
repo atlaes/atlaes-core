@@ -309,6 +309,13 @@
       "when": 1797900000000,
       "tag": "0047_terms_acceptance",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1798000000000,
+      "tag": "0048_invoice_contacts",
+      "breakpoints": true
     }
   ]
 }
