@@ -20,7 +20,11 @@ import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { documents } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
-import { payoutLines } from '../../drizzle/schema/payout-queue';
+import {
+  fundsReceipts,
+  invoices,
+  payoutLines,
+} from '../../drizzle/schema/payout-queue';
 import {
   payoutTasks,
   type PayoutTaskKind,
@@ -641,6 +645,42 @@ export class PayoutEscrowService {
       .from(payoutReleases)
       .where(eq(payoutReleases.claimId, claimId))
       .orderBy(desc(payoutReleases.createdAt));
+    // Latest Lexware invoice per release (through its funds receipt).
+    const invoiceRows = releases.length
+      ? await db
+          .select({
+            releaseId: fundsReceipts.payoutReleaseId,
+            status: invoices.status,
+            invoiceNumber: invoices.invoiceNumber,
+            lastError: invoices.lastError,
+            createdAt: invoices.createdAt,
+          })
+          .from(invoices)
+          .innerJoin(
+            fundsReceipts,
+            eq(invoices.fundsReceiptId, fundsReceipts.id)
+          )
+          .where(
+            and(
+              eq(invoices.kind, 'invoice'),
+              inArray(
+                fundsReceipts.payoutReleaseId,
+                releases.map((r) => r.id)
+              )
+            )
+          )
+          .orderBy(desc(invoices.createdAt))
+      : [];
+    const invoiceOf = (releaseId: string) => {
+      const row = invoiceRows.find((i) => i.releaseId === releaseId);
+      return row
+        ? {
+            status: row.status,
+            invoiceNumber: row.invoiceNumber ?? null,
+            error: row.status === 'pending' ? (row.lastError ?? null) : null,
+          }
+        : null;
+    };
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
     let pendingUrl: string | null = null;
     if (pending?.documentId) {
@@ -688,8 +728,8 @@ export class PayoutEscrowService {
           receiptStatusAt: iso(r.receiptStatusAt),
         })),
       // Every live release, for the admin controls that unblock it: the
-      // invoice number (needed before the client can sign; Lexoffice sets
-      // it when configured) and the payout-details review (holds the
+      // Lexware invoice (its number is needed before the client can sign)
+      // and the payout-details review (holds the
       // transfer lines until cleared).
       releases: releases
         .filter((r) => r.status !== 'cancelled')
@@ -699,6 +739,7 @@ export class PayoutEscrowService {
           amountReceivedEur: Number(r.amountReceivedEur),
           valueDate: r.valueDate ?? null,
           invoiceNumber: r.invoiceNumber ?? null,
+          invoice: invoiceOf(r.id),
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
