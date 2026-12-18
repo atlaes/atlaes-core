@@ -20,7 +20,9 @@ export const REVIEW_COPY = {
     'Without payslips showing that contributions were paid for the missing period, an objection will fail and will not be filed.',
   reportReceived:
     'Your report is being reviewed manually; we will contact you.',
-  notifiedWhenFunds: 'You will be notified as soon as the funds have arrived.',
+  // Payout spec v1.5: the review only opens once the funds are matched, so
+  // the old "notified when the funds arrive" wait no longer applies.
+  nextStepByEmail: 'We’ll email you about the next step.',
 };
 
 /** Figma 08 / 09 chrome. */

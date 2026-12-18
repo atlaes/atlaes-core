@@ -28,6 +28,7 @@ function release(over: Partial<PlannerRelease> = {}): PlannerRelease {
     fundsRecordedOn: '2026-11-03',
     invitedOn: null,
     signable: true,
+    matched: true,
     route: 'A',
     queued: false,
     clientLinePaidOn: null,
@@ -51,6 +52,8 @@ function kase(over: Partial<PlannerCase> = {}): PlannerCase {
     decisionDirectToClient: false,
     sent: new Set(),
     timers,
+    // The 30 Oct 2026 flow (CompanyPension); GPR's v1.5 gate is below.
+    gated: false,
     ...over,
   };
 }
@@ -403,5 +406,98 @@ describe('payout e-mail planner (spec acceptance checks)', () => {
 
   it('adds working days across a weekend', () => {
     expect(addWorkingDays('2026-11-06', 2)).toBe('2026-11-10');
+  });
+});
+
+describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
+  const gpr = (over: Partial<PlannerCase> = {}) =>
+    kase({ gated: true, ...over });
+
+  it('funds only: no client e-mail, ever; staff get the missing-decision task', () => {
+    const a = planPayoutActions(
+      gpr({
+        decision: null,
+        today: '2026-11-20',
+        releases: [release({ matched: false })],
+      })
+    );
+    expect(emails(a)).toEqual([]);
+    expect(tasks(a)).toEqual(['missing_decision']);
+  });
+
+  it('funds only, decision known to have gone to the client: still no EM', () => {
+    const a = planPayoutActions(
+      gpr({
+        decision: null,
+        decisionDirectToClient: true,
+        releases: [release({ matched: false })],
+      })
+    );
+    expect(emails(a)).toEqual([]);
+  });
+
+  it('decision only: no review-only e-mail, even when the review date is near', () => {
+    const a = planPayoutActions(gpr({ today: '2026-11-20', releases: [] }));
+    expect(emails(a)).toEqual([]);
+    expect(tasks(a)).toEqual(
+      expect.arrayContaining(['missing_funds', 'review_late_document'])
+    );
+  });
+
+  it('both present but not matched (mismatch, no amount): zero invitations', () => {
+    const a = planPayoutActions(
+      gpr({ releases: [release({ matched: false })] })
+    );
+    expect(emails(a)).toEqual([]);
+  });
+
+  it('matched: exactly one combined invitation E1R per release', () => {
+    const a = planPayoutActions(gpr({ releases: [release()] }));
+    expect(emails(a)).toEqual(['E1R']);
+    const inv = a.find((x) => x.kind === 'email')!;
+    expect(inv.key).toBe('E1:r1');
+    expect(inv.kind === 'email' && inv.marksInvitation).toBe(true);
+    const again = planPayoutActions(
+      gpr({ releases: [release()], sent: new Set(['E1:r1']) })
+    );
+    expect(emails(again)).toEqual([]);
+  });
+
+  it('matched but internal checks open (no invoice yet) or on hold: waits', () => {
+    expect(
+      emails(
+        planPayoutActions(gpr({ releases: [release({ signable: false })] }))
+      )
+    ).toEqual([]);
+    expect(
+      emails(
+        planPayoutActions(gpr({ payoutHold: true, releases: [release()] }))
+      )
+    ).toEqual([]);
+  });
+
+  it('reminders after the invitation use E2R, never the escrow wording', () => {
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-10',
+        releases: [release({ invitedOn: '2026-11-03' })],
+        sent: new Set(['E1:r1', 'RI:d1']),
+      })
+    );
+    expect(emails(a)).toEqual(['E2R']);
+  });
+
+  it('E2R after a completed review asks only for the signature', () => {
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-10',
+        decision: { ...decision, reviewOutcome: 'confirmed' },
+        releases: [release({ invitedOn: '2026-11-03' })],
+        sent: new Set(['E1:r1', 'RI:d1']),
+      })
+    );
+    const r = a.find((x) => x.kind === 'email');
+    expect(r && r.kind === 'email' && r.template).toBe('E2R');
+    expect(r && r.kind === 'email' && r.reviewDone).toBe(true);
   });
 });

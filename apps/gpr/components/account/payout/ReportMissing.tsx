@@ -60,7 +60,7 @@ export function ReportMissing({ data }: { data: PayoutState }) {
           />
         ) : (
           <>
-            <p className="pay-lead">{REVIEW_COPY.notifiedWhenFunds}</p>
+            <p className="pay-lead">{REVIEW_COPY.nextStepByEmail}</p>
             <Footer
               backHref="/account"
               cta="Back to your account"

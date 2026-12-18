@@ -73,7 +73,7 @@ export function ReleaseClosed({ data }: { data: PayoutState }) {
         <>
           <Question
             title="Release your refund"
-            lead={REVIEW_COPY.notifiedWhenFunds}
+            lead={REVIEW_COPY.nextStepByEmail}
           />
           <Footer
             backHref="/account"

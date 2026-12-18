@@ -16,6 +16,10 @@
  *   POST  /releases/:id/invoice           create the invoice in Lexware (number
  *                                          from Lexware, never typed in)
  *   POST  /releases/:id/clear-review      clears "payout details need review"
+ *   POST  /releases/:id/match             { note? } — staff match the latest
+ *                                          published decision to these funds
+ *                                          (spec v1.5); note required when the
+ *                                          amounts differ
  *   POST  /releases/:id/cancel            cancels an unsigned release
  *   GET   /customer-inputs                open missing-period reports
  *   POST  /customer-inputs/:id/resolve    { note? }
@@ -285,6 +289,22 @@ router.post(
     }
   }
 );
+
+router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      note?: unknown;
+    };
+    await PayoutFlowService.matchRelease(
+      pid(c, 'id'),
+      { note: typeof body.note === 'string' ? body.note : null },
+      actorOf(c)
+    );
+    return c.json({ success: true });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout match release');
+  }
+});
 
 router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
   try {

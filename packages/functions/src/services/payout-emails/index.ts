@@ -35,6 +35,7 @@ import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { readinessGated } from '../payout-flow/readiness';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -282,6 +283,7 @@ export class PayoutEmailService {
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
         invitedOn: berlinDate(r.invitedAt),
         signable: !!(r.invoiceNumber && claim.lawFirmRef && atlaesIban),
+        matched: !!r.matchedAt,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
         clientLinePaidOn:
@@ -333,6 +335,7 @@ export class PayoutEmailService {
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
+        gated: readinessGated(claim),
       },
     };
   }
@@ -496,6 +499,19 @@ export class PayoutEmailService {
         .set({ invitedAt: now, updatedAt: now })
         .where(eq(payoutReleases.id, release.id));
     }
+    // Spec v1.5: the regular CS updates ran until now; the payout e-mails
+    // take over from the invitation.
+    if (a.marksInvitation && snap.plan.gated) {
+      try {
+        const { ClientUpdatesService } = await import('../client-updates');
+        await ClientUpdatesService.onPayoutInvited(claim.id, now);
+      } catch (error) {
+        logger.error('Payout e-mails: client-update stop failed', {
+          claimId: claim.id,
+          ...toErrorMeta(error),
+        });
+      }
+    }
     return true;
   }
 
@@ -545,6 +561,7 @@ export class PayoutEmailService {
         ? formatLongDate(release.expectedArrivalDate)
         : undefined,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
+      reviewDone: !!a.reviewDone,
       ...e5,
     };
   }
