@@ -9,14 +9,15 @@
  *
  * The page itself does not say it is provisional. Replace the whole file
  * when the final text arrives: keep PATH and the exported names and update
- * TERMS_VERSION. Open questions for the lawyer are in TERMS_REVIEW below;
- * they are not rendered.
+ * TERMS_VERSION_ID and TERMS_VERSION in content/terms-version.ts (each
+ * claim stores the version the client agreed to). Open questions for the
+ * lawyer are in TERMS_REVIEW below; they are not rendered.
  */
 import type { Block } from '@/content/types';
 
 export const PATH = '/terms';
 
-export const TERMS_VERSION = 'Last updated: 17 December 2026';
+export { TERMS_VERSION, TERMS_VERSION_ID } from '@/content/terms-version';
 
 export const TERMS_META = {
   title: 'Terms and Conditions | Germany Pension Refund',

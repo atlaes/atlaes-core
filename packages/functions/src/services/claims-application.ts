@@ -217,6 +217,31 @@ export interface ClaimData
   confirmationAuthorizationAccepted?: boolean;
 }
 
+/**
+ * A Terms & Conditions acceptance as the client sent it: the version label
+ * the page showed (TERMS_VERSION_ID in apps/gpr/content/pages/terms.ts)
+ * and the request's client address. The time is the server's.
+ */
+export interface TermsAcceptance {
+  version: string;
+  ip: string | null;
+}
+
+/** The claim columns and audit-log fields for an acceptance made now. */
+function termsAcceptanceRecord(acceptance: TermsAcceptance, at: Date) {
+  return {
+    columns: {
+      termsVersion: acceptance.version,
+      termsAcceptedAt: at,
+      termsAcceptedIp: acceptance.ip,
+    },
+    details: {
+      termsVersion: acceptance.version,
+      termsAcceptedAt: at.toISOString(),
+    },
+  };
+}
+
 export interface Claim {
   id: string;
   userId: string;
@@ -335,6 +360,11 @@ export interface Claim {
   // Confirmations
   confirmationAccuracyAccepted: boolean | null;
   confirmationAuthorizationAccepted: boolean | null;
+
+  // Terms & Conditions acceptance (0047). The address is admin-only
+  // (getClaimAsAdmin adds termsAcceptedIp).
+  termsVersion: string | null;
+  termsAcceptedAt: Date | null;
 
   // Payment
   paymentStatus: string | null;
@@ -549,6 +579,8 @@ function mapRowToClaim(row: any): Claim {
     identityVerifiedAt: row.identityVerifiedAt,
     confirmationAccuracyAccepted: row.confirmationAccuracyAccepted,
     confirmationAuthorizationAccepted: row.confirmationAuthorizationAccepted,
+    termsVersion: row.termsVersion ?? null,
+    termsAcceptedAt: row.termsAcceptedAt ?? null,
     paymentStatus: row.paymentStatus,
     stripePaymentId: row.stripePaymentId,
     paidAt: row.paidAt,
@@ -687,9 +719,13 @@ export class ClaimsApplicationService {
     applicationId?: string,
     caseType?: ClaimCaseType,
     attribution?: Record<string, unknown> | null,
-    initial: Pick<ClaimData, 'identityCertifyingAuthority'> = {}
+    initial: Pick<ClaimData, 'identityCertifyingAuthority'> = {},
+    termsAcceptance: TermsAcceptance | null = null
   ): Promise<Claim> {
     try {
+      const terms = termsAcceptance
+        ? termsAcceptanceRecord(termsAcceptance, new Date())
+        : null;
       const resolvedCaseType =
         caseType ?? deriveCaseTypeOnCreate({ applicationId });
       // Referral partner (services/partners.ts): the account's credit
@@ -729,6 +765,7 @@ export class ClaimsApplicationService {
             placement,
             identityCertifyingAuthority:
               initial.identityCertifyingAuthority ?? null,
+            ...(terms?.columns ?? {}),
             status: 'draft',
             workflowState: 'personal_info',
             completedSteps: {},
@@ -758,7 +795,12 @@ export class ClaimsApplicationService {
           action: 'claim_created',
           resource: 'claim',
           resourceId: newClaim.id,
-          details: { applicationId, caseType: resolvedCaseType },
+          details: {
+            applicationId,
+            caseType: resolvedCaseType,
+            ...(terms?.details ?? {}),
+          },
+          ipAddress: termsAcceptance?.ip ?? null,
         });
 
         return newClaim;
@@ -1526,7 +1568,11 @@ export class ClaimsApplicationService {
    * flip is conditional on status = 'draft', so a double click or a retried
    * request cannot submit — and dispatch — the same claim twice.
    */
-  static async submitClaim(claimId: string, userId: string): Promise<Claim> {
+  static async submitClaim(
+    claimId: string,
+    userId: string,
+    termsAcceptance: TermsAcceptance | null = null
+  ): Promise<Claim> {
     try {
       const current = await this.getClaim(claimId, userId);
       if (!current) {
@@ -1556,6 +1602,13 @@ export class ClaimsApplicationService {
         );
       }
 
+      // "By submitting, you agree": this acceptance concluded the contract,
+      // so it replaces the one from the claim start.
+      const submittedAt = new Date();
+      const terms = termsAcceptance
+        ? termsAcceptanceRecord(termsAcceptance, submittedAt)
+        : null;
+
       const result = await db.transaction(async (tx: any) => {
         // Update claim status — only if it is still a draft (see above).
         const [updatedClaim] = await tx
@@ -1563,7 +1616,8 @@ export class ClaimsApplicationService {
           .set({
             status: 'submitted',
             workflowState: 'submitted',
-            submittedAt: new Date(),
+            submittedAt,
+            ...(terms?.columns ?? {}),
             workflowHistory: sql`${claimsTable.workflowHistory} || ${JSON.stringify(
               [
                 {
@@ -1603,7 +1657,11 @@ export class ClaimsApplicationService {
           action: 'claim_submitted',
           resource: 'claim',
           resourceId: claimId,
-          details: { submittedAt: new Date().toISOString() },
+          details: {
+            submittedAt: submittedAt.toISOString(),
+            ...(terms?.details ?? {}),
+          },
+          ipAddress: termsAcceptance?.ip ?? null,
         });
 
         return updatedClaim;
@@ -2220,7 +2278,9 @@ export class ClaimsApplicationService {
   /**
    * Get a claim by ID without ownership check (admin only)
    */
-  static async getClaimAsAdmin(claimId: string): Promise<Claim | null> {
+  static async getClaimAsAdmin(
+    claimId: string
+  ): Promise<(Claim & { termsAcceptedIp: string | null }) | null> {
     try {
       const result = await db
         .select()
@@ -2232,7 +2292,10 @@ export class ClaimsApplicationService {
         return null;
       }
 
-      return mapRowToClaim(result[0]);
+      return {
+        ...mapRowToClaim(result[0]),
+        termsAcceptedIp: result[0].termsAcceptedIp ?? null,
+      };
     } catch (error) {
       logger.error('Error getting claim as admin:', error);
       throw new Error('Failed to get claim');

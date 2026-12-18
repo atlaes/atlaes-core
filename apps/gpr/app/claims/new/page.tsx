@@ -7,6 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { apiErrorMessage } from '@/lib/api';
 import { claimsApi } from '@/lib/claims-api';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
+import { TERMS_VERSION_ID } from '@/content/terms-version';
 import '@/app/claims.css';
 
 type IntroStep = 'terms' | 'documents';
@@ -32,7 +33,11 @@ export default function NewClaimPage() {
     try {
       setIsCreating(true);
       setError(null);
-      const newClaim = await claimsApi.createClaim({ caseType: 'drv_refund' });
+      // Only reachable after "Yes, I agree" on the terms screen.
+      const newClaim = await claimsApi.createClaim({
+        caseType: 'drv_refund',
+        termsVersion: TERMS_VERSION_ID,
+      });
       router.push(`/claims/${newClaim.id}`);
     } catch (err) {
       setError(apiErrorMessage(err, 'Failed to create claim'));
