@@ -102,8 +102,29 @@ function lettershopMode(): LettershopMode {
   return raw;
 }
 
+// Lexware Office (invoicing) key, production: the AWS Secrets Manager
+// secret LEXOFFICE_API_KEY, created in the console as key/value
+// {"LEXOFFICE_API_KEY": "<key>"}. ECS reads that field into the container's
+// LEXOFFICE_API_KEY when a task starts, so a changed key needs a restart
+// (redeploy). The deploy fails if the secret is missing; a task would not
+// start without it. A key saved in admin Settings → Lexware Office still
+// wins over this one (services/integration-settings.ts). Other stages keep
+// the GitHub secret.
+const LEXOFFICE_SECRET_NAME = 'LEXOFFICE_API_KEY';
+const lexofficeSecret = isProduction
+  ? aws.secretsmanager.getSecretOutput({ name: LEXOFFICE_SECRET_NAME })
+  : undefined;
+
 export const backend = new sst.aws.Service('AtlaesBackend', {
   cluster,
+  ...(lexofficeSecret
+    ? {
+        ssm: {
+          // <secret ARN>:<JSON key>:<version stage>:<version id>
+          LEXOFFICE_API_KEY: $interpolate`${lexofficeSecret.arn}:LEXOFFICE_API_KEY::`,
+        },
+      }
+    : {}),
   image: {
     context: 'packages/functions',
     dockerfile: 'Dockerfile',
@@ -147,9 +168,13 @@ export const backend = new sst.aws.Service('AtlaesBackend', {
     // The previous JWT_SECRET, only while 2FA secrets enrolled under it
     // (ciphertext kid "jwt") still exist; see services/totp/secret-box.ts.
     TOTP_LEGACY_JWT_SECRET: process.env.TOTP_LEGACY_JWT_SECRET ?? '',
-    // Lexoffice invoicing for payouts. GitHub environment secret; unset =
-    // no-op provider (invoices stay pending).
-    LEXOFFICE_API_KEY: process.env.LEXOFFICE_API_KEY ?? '',
+    // Lexoffice invoicing for payouts. Production: from AWS Secrets
+    // Manager (ssm above; ECS refuses the same name in both lists). Other
+    // stages: GitHub environment secret. Unset = no-op provider (invoices
+    // stay pending).
+    ...(lexofficeSecret
+      ? {}
+      : { LEXOFFICE_API_KEY: process.env.LEXOFFICE_API_KEY ?? '' }),
     ADMIN_MIGRATION_TOKEN: adminMigrationToken.value,
     MISTRAL_API_KEY: mistralApiKey.value,
     MISTRAL_OCR_MODEL: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest',
