@@ -31,6 +31,15 @@ describe('payout readiness (spec v1.5 §A)', () => {
     expect(readinessGated({ caseType: 'bav_cashout' })).toBe(false);
   });
 
+  it('does not gate the direct route: the DRV pays the client', () => {
+    expect(
+      readinessGated({ caseType: 'drv_refund', handlingRoute: 'direct' })
+    ).toBe(false);
+    expect(
+      readinessGated({ caseType: 'drv_refund', handlingRoute: 'law_firm' })
+    ).toBe(true);
+  });
+
   it('matches amounts to the cent only', () => {
     expect(amountsMatch('4250.00', '4250')).toBe(true);
     expect(amountsMatch(7499.52, '7499.52')).toBe(true);

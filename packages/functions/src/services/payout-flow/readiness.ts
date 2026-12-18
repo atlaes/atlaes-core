@@ -11,7 +11,9 @@
  * 30 Oct 2026 escrow flow, where decision and funds open independently.
  */
 
-export interface ReadinessClaim {
+import { isDirectDrvRefund, type RouteRow } from '../drv-pack/route';
+
+export interface ReadinessClaim extends RouteRow {
   caseType: string | null;
 }
 
@@ -29,9 +31,13 @@ export interface ReadinessRelease {
   matchedAt: Date | null;
 }
 
-/** GPR (DRV refund) releases wait for the match; bAV does not. */
+/**
+ * GPR escrow payouts wait for the match. Not gated: bAV, and the direct
+ * route (the DRV pays the client, so there are no escrow funds to match;
+ * the decision alone opens its review).
+ */
 export function readinessGated(claim: ReadinessClaim): boolean {
-  return claim.caseType !== 'bav_cashout';
+  return claim.caseType !== 'bav_cashout' && !isDirectDrvRefund(claim);
 }
 
 const cents = (v: string | number) => Math.round(Number(v) * 100);
