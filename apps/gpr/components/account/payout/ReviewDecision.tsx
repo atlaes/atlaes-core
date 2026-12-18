@@ -143,7 +143,7 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
           <span className="pay-ok-tick" aria-hidden="true">
             ✓
           </span>
-          <p>{REVIEW_COPY.notifiedWhenFunds}</p>
+          <p>{REVIEW_COPY.nextStepByEmail}</p>
         </div>
         <Footer
           backHref="/account"

@@ -79,6 +79,12 @@ import { normaliseCurrency } from './currency-routing';
 import { parsePeriodsFromOcr } from './periods';
 import { reviewReasons } from './review-flags';
 import {
+  autoMatchTarget,
+  readinessGap,
+  readinessGated,
+  releaseOpenToClient,
+} from './readiness';
+import {
   countryCode,
   validateBankDetails,
   type BankDetailsInput,
@@ -205,6 +211,9 @@ export interface ReleaseView {
   signedAt: string | null;
   zeDocumentNumber: string | null;
   blockers: string[];
+  /** The decision this release pays out (spec v1.5 match). */
+  decisionId: string | null;
+  matchedAt: string | null;
 }
 
 export interface ClientPayoutTask {
@@ -328,6 +337,8 @@ function signingBlockers(
   // Escrow payout spec (30 Oct 2026): payout authorisation needs the
   // published decision and no payout hold.
   if (!decisionPublished) out.push('decision_missing');
+  // Spec v1.5: a GPR release waits until the decision is matched to it.
+  if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
   if (!r.account) out.push('bank_details_missing');
   if (!r.route) out.push('route_missing');
@@ -360,6 +371,8 @@ function releaseView(
     reviewRequired: r.reviewRequired,
     signedAt: r.signedAt ? r.signedAt.toISOString() : null,
     zeDocumentNumber: r.zeDocumentNumber ?? null,
+    decisionId: r.decisionId ?? null,
+    matchedAt: r.matchedAt ? r.matchedAt.toISOString() : null,
     blockers:
       r.status === 'open'
         ? signingBlockers(c, r, atlaesIban, decisionPublished)
@@ -522,6 +535,17 @@ export class PayoutFlowService {
     return d ?? null;
   }
 
+  private static async decisionById(id: string): Promise<DecisionRow | null> {
+    const [d] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(eq(payoutDecisions.id, id), isNotNull(payoutDecisions.publishedAt))
+      )
+      .limit(1);
+    return d ?? null;
+  }
+
   /** A client-uploaded decision waiting for admin verification. */
   static async pendingClientUpload(
     claimId: string
@@ -578,6 +602,9 @@ export class PayoutFlowService {
     // on an open release (a signed one stays viewable).
     if (release.status === 'open' && isDirectDrvRefund(claim))
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
+    // Spec v1.5: closed until matched, also through a saved link.
+    if (!releaseOpenToClient(readinessGated(claim), release))
+      throw new PayoutFlowError('Release not found', 404);
     return { claim, release };
   }
 
@@ -599,6 +626,21 @@ export class PayoutFlowService {
       )
       .limit(1);
     if (!decision) throw new PayoutFlowError('Decision not found', 404);
+    // Spec v1.5: a GPR decision opens with the release it is matched to.
+    if (readinessGated(claim)) {
+      const [linked] = await db
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(
+          and(
+            eq(payoutReleases.claimId, claim.id),
+            eq(payoutReleases.decisionId, decisionId),
+            isNotNull(payoutReleases.matchedAt)
+          )
+        )
+        .limit(1);
+      if (!linked) throw new PayoutFlowError('Decision not found', 404);
+    }
     return { claim, decision };
   }
 
@@ -661,10 +703,14 @@ export class PayoutFlowService {
   ): Promise<void> {
     try {
       const { ClientUpdatesService } = await import('../client-updates');
+      // Spec v1.5: GPR keeps the regular CS updates until the payout
+      // invitation; the decision alone no longer ends the sequence.
+      const claim = await this.getClaim(claimId);
       await ClientUpdatesService.onDecision(
         claimId,
         new Date(`${input.receivedAt}T12:00:00Z`),
-        actor ? { id: actor.id, email: actor.email ?? '' } : null
+        actor ? { id: actor.id, email: actor.email ?? '' } : null,
+        { keepSequence: readinessGated(claim) }
       );
     } catch (error) {
       logger.error('Payout: client-update decision hook failed', {
@@ -674,6 +720,12 @@ export class PayoutFlowService {
     }
     await this.checkAmountMismatch(claimId).catch((error) =>
       logger.error('Payout: amount check failed', {
+        claimId,
+        ...toErrorMeta(error),
+      })
+    );
+    await this.matchReleases(claimId, actor).catch((error) =>
+      logger.error('Payout: release match failed', {
         claimId,
         ...toErrorMeta(error),
       })
@@ -773,7 +825,8 @@ export class PayoutFlowService {
       await ClientUpdatesService.onFundsReceived(
         claimId,
         new Date(`${input.valueDate}T12:00:00Z`),
-        actor ? { id: actor.id, email: actor.email ?? '' } : null
+        actor ? { id: actor.id, email: actor.email ?? '' } : null,
+        { keepSequence: readinessGated(claim) }
       );
     } catch (error) {
       logger.error('Payout: client-update funds hook failed', {
@@ -783,6 +836,12 @@ export class PayoutFlowService {
     }
     await this.checkAmountMismatch(claimId).catch((error) =>
       logger.error('Payout: amount check failed', {
+        claimId,
+        ...toErrorMeta(error),
+      })
+    );
+    await this.matchReleases(claimId, actor).catch((error) =>
+      logger.error('Payout: release match failed', {
         claimId,
         ...toErrorMeta(error),
       })
@@ -818,11 +877,118 @@ export class PayoutFlowService {
         detailLines: [
           `Decision (OCR/admin): €${Number(decision.refundAmountEur).toFixed(2)}.`,
           `Received in escrow: €${received.toFixed(2)}.`,
-          'Non-blocking: release and payout continue on the received amount.',
+          readinessGated(claim)
+            ? 'The client is not invited until staff match the decision to the funds in the admin (Escrow payout → Match).'
+            : 'Non-blocking: release and payout continue on the received amount.',
         ],
         claimUrl: adminCaseUrl(claimId),
       }).catch(() => false);
     }
+  }
+
+  /**
+   * Spec v1.5 §A: match the published decision to the waiting release when
+   * the amounts agree to the cent and nothing is ambiguous. Anything else
+   * stays for staff (matchRelease). Only GPR releases wait for a match.
+   */
+  static async matchReleases(
+    claimId: string,
+    actor: Actor | null = null
+  ): Promise<string | null> {
+    const claim = await this.getClaim(claimId);
+    if (!readinessGated(claim) || isDirectDrvRefund(claim)) return null;
+    const decision = await this.latestDecision(claimId, true);
+    const target = autoMatchTarget(decision, await this.releases(claimId));
+    if (!decision || !target) return null;
+    const [row] = await db
+      .update(payoutReleases)
+      .set({
+        decisionId: decision.id,
+        matchedAt: new Date(),
+        matchedBy: 'auto',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, target.id),
+          eq(payoutReleases.status, 'open'),
+          isNull(payoutReleases.matchedAt)
+        )
+      )
+      .returning();
+    if (!row) return null;
+    await this.audit(actor, 'payout_release_matched', claimId, {
+      releaseId: row.id,
+      decisionId: decision.id,
+      amountEur: row.amountReceivedEur,
+      matchedBy: 'auto',
+    });
+    return row.id;
+  }
+
+  /**
+   * ATLAES Admin: staff confirm that the open release pays out the latest
+   * published decision (amounts differ, the decision has no amount, or a
+   * further payment). Opens the payout to the client; the invitation goes
+   * out once.
+   */
+  static async matchRelease(
+    releaseId: string,
+    input: { note?: string | null },
+    actor: Actor
+  ): Promise<void> {
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!r) throw new PayoutFlowError('Release not found', 404);
+    if (r.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    if (r.matchedAt)
+      throw new PayoutFlowError('This release is already matched', 409);
+    const decision = await this.latestDecision(r.claimId, true);
+    if (!decision)
+      throw new PayoutFlowError(
+        'Publish the decision before matching it to the funds',
+        409,
+        'decision_missing'
+      );
+    const gap = readinessGap(decision, r);
+    const note = input.note?.trim() || null;
+    if (gap && !note)
+      throw new PayoutFlowError(
+        'Explain why the decision and the funds belong together (the amounts do not match to the cent)',
+        400,
+        'note_required'
+      );
+    const [row] = await db
+      .update(payoutReleases)
+      .set({
+        decisionId: decision.id,
+        matchedAt: new Date(),
+        matchedBy: actor.id,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, releaseId),
+          eq(payoutReleases.status, 'open'),
+          isNull(payoutReleases.matchedAt)
+        )
+      )
+      .returning();
+    if (!row) throw new PayoutFlowError('This release is already matched', 409);
+    await this.audit(actor, 'payout_release_matched', r.claimId, {
+      releaseId,
+      decisionId: decision.id,
+      amountEur: r.amountReceivedEur,
+      decisionAmountEur: decision.refundAmountEur,
+      gap,
+      note,
+      matchedBy: 'staff',
+    });
+    await PayoutEmailService.run(r.claimId);
   }
 
   // ---------------- admin: decision (E2) ----------------
@@ -1049,8 +1215,12 @@ export class PayoutFlowService {
       decisionId,
       patch,
     });
-    if (patch.refundAmountEur !== undefined)
+    if (patch.refundAmountEur !== undefined) {
       await this.checkAmountMismatch(claimId).catch(() => undefined);
+      // A corrected amount can be what the match waited for.
+      if (row.publishedAt)
+        await this.matchReleases(claimId, actor).catch(() => null);
+    }
     if (row.publishedAt) await PayoutEmailService.run(claimId);
     return decisionView(row);
   }
@@ -1431,12 +1601,25 @@ export class PayoutFlowService {
     const atlaesIban = await currentAtlaesIban();
     const claim = await this.claimForUser(userId);
     const direct = isDirectDrvRefund(claim);
-    // Only a published (admin-verified) decision is shown.
-    const decision = await this.latestDecision(claim.id, true);
-    const rows = await this.releases(claim.id);
+    const gated = !direct && readinessGated(claim);
+    const allRows = await this.releases(claim.id);
+    // Spec v1.5: a GPR release, and its decision, reach the client only once
+    // matched; until then the payout is internal (no task, banner, screen).
+    const rows = gated
+      ? allRows.filter((r) => releaseOpenToClient(true, r))
+      : allRows;
     // The direct route has no escrow release; a stale one (created before a
     // route change) is never offered for signing.
     const release = direct ? null : this.currentRelease(rows);
+    // Only a published (admin-verified) decision is shown; under the gate
+    // the one matched to the visible release.
+    let decision: DecisionRow | null = null;
+    if (!gated) decision = await this.latestDecision(claim.id, true);
+    else if (release) {
+      decision = release.decisionId
+        ? await this.decisionById(release.decisionId)
+        : await this.latestDecision(claim.id, true);
+    }
     const [report] = await db
       .select()
       .from(payoutCustomerInputs)
@@ -1473,7 +1656,8 @@ export class PayoutFlowService {
     const extra = await PayoutEscrowService.clientExtras(
       claim,
       rows,
-      !!decision
+      !!decision,
+      gated
     );
     tasks.push(...extra.tasks);
     return {

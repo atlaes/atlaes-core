@@ -7,8 +7,14 @@
  * re-checked; the e-mail log's event keys make every milestone and every
  * reminder occurrence go out once.
  *
+ * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026,
+ * `gated`): nothing reaches the client before the decision is matched to
+ * the funds (no E1B, no EM); then one combined invitation E1R per release
+ * and its reminder E2R. Internal tasks run as before. CompanyPension keeps
+ * the 30 Oct flow.
+ *
  * Event keys:
- *   E1:<release>        payout invitation, E1A or E1C (one per payout)
+ *   E1:<release>        payout invitation, E1R (GPR) or E1A/E1C (one per payout)
  *   E1B:<decision>      review-only fallback
  *   RI:<decision>       marker: the review was invited (E1A or E1B)
  *   EM:<release>        missing-decision request
@@ -47,6 +53,8 @@ export interface PlannerRelease {
   invitedOn: IsoDate | null;
   /** Internal prerequisites done (invoice, Aktenzeichen, ATLAES account). */
   signable: boolean;
+  /** Spec v1.5: the published decision is matched to these funds. */
+  matched: boolean;
   route: 'A' | 'B' | 'C' | null;
   /** Payout lines exist in the law firm's queue. */
   queued: boolean;
@@ -78,6 +86,11 @@ export interface PlannerCase {
   decisionDirectToClient: boolean;
   /** Event keys already in the e-mail log. */
   sent: ReadonlySet<string>;
+  /**
+   * Spec v1.5 (GPR): the client hears nothing of the payout until the
+   * decision is matched to the funds, then gets one combined invitation.
+   */
+  gated: boolean;
   timers: PayoutTimers;
 }
 
@@ -95,6 +108,8 @@ export type PlannedAction =
       inviteReview?: boolean;
       /** E2A/E1A after the review date: the "as soon as possible" text. */
       reviewOverdue?: boolean;
+      /** E2R: the review is done, only the signature is open. */
+      reviewDone?: boolean;
     }
   | {
       kind: 'task';
@@ -172,12 +187,21 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
 
   // 1. Payout invitation: decision published, funds matched, calculation
   //    ready, no hold. E1A while the review is outstanding, else E1C.
+  //    Gated (GPR): only once the decision is matched to these funds, and
+  //    always the one combined invitation E1R.
   let invitationNow = false;
-  if (open && d && !c.payoutHold && open.signable && !c.contactPaused) {
+  if (
+    open &&
+    d &&
+    !c.payoutHold &&
+    open.signable &&
+    !c.contactPaused &&
+    (!c.gated || open.matched)
+  ) {
     const key = `E1:${open.id}`;
     if (!has(key)) {
       invitationNow = true;
-      email(reviewOpen ? 'E1A' : 'E1C', key, open.id, {
+      email(c.gated ? 'E1R' : reviewOpen ? 'E1A' : 'E1C', key, open.id, {
         alsoKeys: reviewOpen ? [`RI:${d.id}`] : [],
         marksInvitation: true,
         reviewOverdue: reviewOpen && reviewPassed,
@@ -197,7 +221,8 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         `No funds matched ${since} days after the decision was received (${d.atlaesReceivedAt}). Check unmatched receipts and bank records, then follow up with the law firm and the payer.`
       );
     if (reviewOpen && !reviewInvited && (fallbackDue || lateDue)) {
-      if (!c.contactPaused)
+      // Gated: no review-only e-mail; the decision waits for the funds.
+      if (!c.contactPaused && !c.gated)
         email('E1B', `E1B:${d.id}`, null, { alsoKeys: [`RI:${d.id}`] });
       if (lateDue)
         task(
@@ -224,7 +249,9 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         `Funds were matched on ${first.fundsRecordedOn} but no verified decision is on file after ${since} days. Obtain a copy through the law firm or the issuing institution if the client cannot upload it.`,
         first.id
       );
+    // Gated: no client contact on funds alone; staff chase the decision.
     if (
+      !c.gated &&
       !c.pendingUpload &&
       !c.contactPaused &&
       (due || c.decisionDirectToClient)
@@ -250,10 +277,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         !reviewPassed &&
         diffDays(c.today, d!.reviewBy) <= t.reviewReminderDaysBefore;
       combinedReview = reviewReminderDue;
-      email(reviewOpen ? 'E2A' : 'E2C', `E2:${open.id}:${latest}`, open.id, {
-        alsoKeys: [...earlier, ...(reviewReminderDue ? [`E2B:${d!.id}`] : [])],
-        reviewOverdue: reviewOpen && reviewPassed,
-      });
+      email(
+        c.gated ? 'E2R' : reviewOpen ? 'E2A' : 'E2C',
+        `E2:${open.id}:${latest}`,
+        open.id,
+        {
+          alsoKeys: [
+            ...earlier,
+            ...(reviewReminderDue ? [`E2B:${d!.id}`] : []),
+          ],
+          reviewOverdue: reviewOpen && reviewPassed,
+          reviewDone: !reviewOpen,
+        }
+      );
     }
   }
 

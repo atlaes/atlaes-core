@@ -4,15 +4,22 @@
  * fields are filled from the case and the product fields below, so the
  * same templates serve Germany Pension Refund and CompanyPension.
  *
+ * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026): one
+ * combined invitation E1R once the decision is matched to the funds, and
+ * its reminder E2R. Neither mentions escrow status or processing time.
+ * E1A/E1B/E1C/E2A/E2C/EM stay for CompanyPension.
+ *
  * Pure: `payoutEmail()` returns subject, preheader and blocks; the layout
  * (`email-templates/layout.ts`) renders HTML and text.
  */
 
 import type { PayoutEmailBlock } from '../gpr-payout/email-templates/layout';
 
-export const PAYOUT_TEMPLATE_VERSION = 'v1.0-2026-10-30';
+export const PAYOUT_TEMPLATE_VERSION = 'v1.5-2026-12-18';
 
 export const PAYOUT_TEMPLATES = [
+  'E1R',
+  'E2R',
   'E1A',
   'E1B',
   'E1C',
@@ -78,6 +85,8 @@ export interface PayoutEmailVars {
     decisionUpload: string;
     receipt: string;
   };
+  /** E2R: the review is done, only the payment instruction is open. */
+  reviewDone?: boolean;
   /** E3: an assigned manager writes "I'm sorry", a team "We're sorry". */
   hasManager?: boolean;
   /** E4A */
@@ -153,6 +162,58 @@ export function payoutEmail(
       : 'Please review the decision as soon as possible and contact us if you need help.';
 
   switch (template) {
+    case 'E1R':
+      // Spec v1.5 "Combined invitation", verbatim. The layout adds the
+      // case contact's sign-off.
+      return {
+        template,
+        subject: 'Your refund statement is ready to review',
+        preheader: 'Good news! Your German pension refund has been granted.',
+        blocks: [
+          hi,
+          p('Good news! Your German pension refund has been granted.'),
+          p(
+            'Please review your official refund statement and check that all employment periods are correct and complete.'
+          ),
+          p(
+            'You can then choose how you would like to receive your refund and sign your payment instruction.'
+          ),
+          btn('Review my refund', v.links.review),
+          p(
+            'You can also sign in to Germany Pension Refund as usual and open your case.'
+          ),
+        ],
+      };
+    case 'E2R':
+      return {
+        template,
+        subject: v.reviewDone
+          ? 'Reminder: please sign your payment instruction'
+          : 'Reminder: your refund statement is ready to review',
+        preheader: v.reviewDone
+          ? 'Choose how to receive your refund and sign online.'
+          : 'Your German pension refund has been granted.',
+        blocks: [
+          hi,
+          p(
+            v.reviewDone
+              ? 'Thank you for reviewing your refund statement.'
+              : 'Your German pension refund has been granted, and your official refund statement is waiting in your account.'
+          ),
+          p(
+            v.reviewDone
+              ? 'Please choose how you would like to receive your refund and sign your payment instruction.'
+              : `Please review it ${v.reviewDeadline ? `by ${v.reviewDeadline}` : 'as soon as possible'} and check that all employment periods are correct and complete. You can then choose how you would like to receive your refund and sign your payment instruction.`
+          ),
+          btn(
+            v.reviewDone ? 'Continue to my payout' : 'Review my refund',
+            v.reviewDone ? v.links.payout : v.links.review
+          ),
+          p(
+            'If anything is unclear or you need help, just reply to this email.'
+          ),
+        ],
+      };
     case 'E1A':
       return {
         template,

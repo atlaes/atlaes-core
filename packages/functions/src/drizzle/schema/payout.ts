@@ -228,6 +228,12 @@ export const payoutReleases = claims.table(
     // Migration 0032. First payout invitation (E1A/E1C): reminders and the
     // 30-day follow-up count from here.
     invitedAt: timestamp('invited_at', { withTimezone: true }),
+    // Migration 0049 (spec v1.5): the decision this release pays out and
+    // when it was matched to the credit ('auto', 'backfill' or the admin's
+    // id). A GPR release stays closed to the client until matched.
+    decisionId: uuid('decision_id').references(() => payoutDecisions.id),
+    matchedAt: timestamp('matched_at', { withTimezone: true }),
+    matchedBy: varchar('matched_by', { length: 40 }),
     // Route B: the TransferMate onward payment (the law firm's transfer to
     // the collection account is only the funding).
     onwardAmount: decimal('onward_amount', { precision: 14, scale: 2 }),

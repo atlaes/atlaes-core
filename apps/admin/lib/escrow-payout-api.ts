@@ -52,10 +52,20 @@ export interface EscrowRelease {
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
   reviewClearedAt: string | null;
+  /** Payout spec v1.5: GPR releases open once matched to the decision. */
+  readiness: {
+    gated: boolean;
+    matchedAt: string | null;
+    matchedBy: 'auto' | 'backfill' | 'staff' | null;
+    gap: 'decision_missing' | 'amount_missing' | 'amount_mismatch' | null;
+    decisionAmountEur: number | null;
+  };
 }
 
 export interface EscrowView {
   today: string;
+  /** GPR (spec v1.5): no client payout contact before the match. */
+  readinessGated: boolean;
   pendingUpload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -163,6 +173,15 @@ export async function createReleaseInvoice(releaseId: string) {
 /** Clears "payout details need review"; a signed release is then queued. */
 export async function clearReleaseReview(releaseId: string) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/clear-review`);
+}
+
+/**
+ * Matches the latest published decision to this release (spec v1.5); the
+ * client is then invited once. A reason is required when the amounts
+ * differ.
+ */
+export async function matchRelease(releaseId: string, note: string | null) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, { note });
 }
 
 /**

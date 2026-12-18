@@ -12,14 +12,14 @@
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { documents } from '../../drizzle/schema/shared';
-import { payoutReleases } from '../../drizzle/schema/payout';
+import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
@@ -34,6 +34,7 @@ import { expectedArrival } from '../payout-emails/planner';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
 import { normaliseCurrency } from './currency-routing';
+import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
   PayoutFlowError,
@@ -104,7 +105,12 @@ export class PayoutEscrowService {
   static async clientExtras(
     claim: ClaimRow,
     rows: ReleaseRow[],
-    decisionPublished: boolean
+    decisionPublished: boolean,
+    /**
+     * Payout spec v1.5 (GPR): no client contact before the match, so no
+     * "upload your decision" request either; staff chase it internally.
+     */
+    gated = false
   ): Promise<{
     tasks: ClientPayoutTask[];
     decisionRequest: {
@@ -123,6 +129,7 @@ export class PayoutEscrowService {
       (l) => l.template === 'EM'
     );
     const open =
+      !gated &&
       !decisionPublished &&
       live.length > 0 &&
       (requested || !!claim.decisionDirectToClientAt);
@@ -173,6 +180,7 @@ export class PayoutEscrowService {
                 fundsRecordedOn: signed.valueDate,
                 invitedOn: null,
                 signable: true,
+                matched: true,
                 route,
                 queued: true,
                 clientLinePaidOn: paidOn,
@@ -681,6 +689,19 @@ export class PayoutEscrowService {
           }
         : null;
     };
+    // Spec v1.5: GPR releases wait for the decision to be matched to them.
+    const gated = readinessGated(claim);
+    const [published] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(
+          eq(payoutDecisions.claimId, claimId),
+          isNotNull(payoutDecisions.publishedAt)
+        )
+      )
+      .orderBy(desc(payoutDecisions.createdAt))
+      .limit(1);
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
     let pendingUrl: string | null = null;
     if (pending?.documentId) {
@@ -693,6 +714,7 @@ export class PayoutEscrowService {
     }
     return {
       today: todayBerlin(),
+      readinessGated: gated,
       pendingUpload: pending
         ? {
             decisionId: pending.id,
@@ -743,6 +765,21 @@ export class PayoutEscrowService {
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
+          readiness: {
+            gated,
+            matchedAt: iso(r.matchedAt),
+            matchedBy:
+              r.matchedBy === 'auto' || r.matchedBy === 'backfill'
+                ? r.matchedBy
+                : r.matchedBy
+                  ? 'staff'
+                  : null,
+            gap: gated ? readinessGap(published ?? null, r) : null,
+            decisionAmountEur:
+              published?.refundAmountEur != null
+                ? Number(published.refundAmountEur)
+                : null,
+          },
         })),
       emails: emails.map((e) => ({
         id: e.id,

@@ -8,6 +8,7 @@ import {
   createReleaseInvoice,
   downloadTransferMateCsv,
   getEscrow,
+  matchRelease,
   publishDecision,
   recordOnwardTransfer,
   resolvePayoutTask,
@@ -30,6 +31,8 @@ import {
 } from '@/components/ui';
 
 const TEMPLATE_LABELS: Record<string, string> = {
+  E1R: 'E1R payout invitation (decision matched)',
+  E2R: 'E2R payout reminder',
   E1A: 'E1A review + release invitation',
   E1B: 'E1B review only (late decision)',
   E1C: 'E1C release invitation',
@@ -203,8 +206,9 @@ export function EscrowPayoutCard({
               act.mutate(() => setDecisionDirect(claimId, e.target.checked))
             }
           />
-          The decision went to the client directly (sends the decision request
-          EM now)
+          {s.readinessGated
+            ? 'The decision went to the client directly (no automatic e-mail: ask the client for a copy)'
+            : 'The decision went to the client directly (sends the decision request EM now)'}
         </label>
         {s.decisionNotReceivedAt && (
           <p className="text-xs text-amber-700">
@@ -529,6 +533,13 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
           )}
         </div>
       )}
+      {r.status === 'open' && r.readiness.gated && (
+        <Readiness
+          r={r}
+          busy={act.isPending}
+          onMatch={(note) => act.mutate(() => matchRelease(r.releaseId, note))}
+        />
+      )}
       {r.reviewPending && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           <p className="font-medium">
@@ -584,6 +595,73 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
+    </div>
+  );
+}
+
+const MATCHED_BY: Record<string, string> = {
+  auto: 'amounts agree to the cent',
+  backfill: 'case already in progress',
+  staff: 'matched by staff',
+};
+
+/**
+ * Payout spec v1.5: a GPR release stays closed to the client (no e-mail,
+ * task or screen) until the published decision is matched to these funds.
+ */
+function Readiness({
+  r,
+  busy,
+  onMatch,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onMatch: (note: string | null) => void;
+}) {
+  const x = r.readiness;
+  if (x.matchedAt)
+    return (
+      <p className="text-xs text-gray-500">
+        Decision matched {formatDate(x.matchedAt, true)}
+        {x.matchedBy ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})` : ''}. The
+        client can open the payout; the invitation goes out once.
+      </p>
+    );
+  const decision =
+    x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
+  const text =
+    x.gap === 'decision_missing'
+      ? 'No published decision yet. The client hears nothing about the payout until the decision is published and matched to these funds.'
+      : x.gap === 'amount_missing'
+        ? 'The decision has no refund amount on file. Enter it on the decision (an exact match opens the payout by itself), or match by hand.'
+        : x.gap === 'amount_mismatch'
+          ? `The decision says ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
+          : 'Waiting for staff to match the decision to these funds.';
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+      <p className="font-medium">Not open to the client yet</p>
+      <p className="text-xs">{text}</p>
+      {x.gap !== 'decision_missing' && (
+        <Button
+          variant="primary"
+          disabled={busy}
+          onClick={() => {
+            if (x.gap) {
+              const note = window.prompt(
+                'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+              );
+              if (note && note.trim()) onMatch(note.trim());
+            } else if (
+              window.confirm(
+                'Match the latest published decision to these funds? The client is invited once.'
+              )
+            )
+              onMatch(null);
+          }}
+        >
+          Match decision to these funds
+        </Button>
       )}
     </div>
   );

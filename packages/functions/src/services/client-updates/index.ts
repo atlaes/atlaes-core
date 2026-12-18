@@ -17,14 +17,17 @@
  *   - `onDecision` / `onFundsReceived` from wherever ops record those.
  */
 
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { env } from '../../utils/env';
 import { uploadFile, getPresignedUrl } from '../../utils/s3';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
-import { claimDocuments } from '../../drizzle/schema/claims';
+import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
+import { isDirectDrvRefund } from '../drv-pack/route';
+import { readinessGated } from '../payout-flow/readiness';
 import {
   clientContactLog,
   clientLetters,
@@ -437,23 +440,55 @@ export class ClientUpdatesService {
     return { submissionDate: posted, nextClientUpdateDue: nextDue };
   }
 
-  /** A decision arrived: stop the waiting sequence (A2/A3 take over). */
+  /**
+   * A decision arrived: stop the waiting sequence (A2/A3 take over).
+   * `keepSequence` (GPR, payout spec v1.5): record the date only; the
+   * regular updates continue until the payout invitation (onPayoutInvited).
+   */
   static async onDecision(
     claimId: string,
     receivedAt: Date = new Date(),
-    actor: Actor | null = null
+    actor: Actor | null = null,
+    opts: { keepSequence?: boolean } = {}
   ): Promise<void> {
     const row = await this.requireCase(claimId);
     await this.patchCase(claimId, {
       decisionReceivedAt: receivedAt,
       // Funds already in → reconciled now that the decision exists.
       fundsBeforeDecision: false,
-      clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? receivedAt,
-      clientUpdateStopReason: row.clientUpdateStopReason ?? 'decision',
+      ...(opts.keepSequence
+        ? {}
+        : {
+            clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? receivedAt,
+            clientUpdateStopReason: row.clientUpdateStopReason ?? 'decision',
+          }),
     });
-    await this.cancelOpenTasks(claimId, 'decision received');
+    if (!opts.keepSequence)
+      await this.cancelOpenTasks(claimId, 'decision received');
     await this.audit(actor, 'client_updates_decision', claimId, {
       receivedAt: receivedAt.toISOString(),
+      keepSequence: !!opts.keepSequence,
+    });
+  }
+
+  /**
+   * Payout spec v1.5: the one payout invitation went out (decision matched
+   * to the funds). From here the payout e-mails speak to the client, so the
+   * regular waiting updates end.
+   */
+  static async onPayoutInvited(
+    claimId: string,
+    invitedAt: Date = new Date()
+  ): Promise<void> {
+    const row = await this.requireCase(claimId);
+    if (row.clientUpdateStoppedAt) return;
+    await this.patchCase(claimId, {
+      clientUpdateStoppedAt: invitedAt,
+      clientUpdateStopReason: 'payout_invitation',
+    });
+    await this.cancelOpenTasks(claimId, 'payout invitation sent');
+    await this.audit(null, 'client_updates_payout_invited', claimId, {
+      invitedAt: invitedAt.toISOString(),
     });
   }
 
@@ -469,20 +504,27 @@ export class ClientUpdatesService {
   static async onFundsReceived(
     claimId: string,
     receivedAt: Date = new Date(),
-    actor: Actor | null = null
+    actor: Actor | null = null,
+    opts: { keepSequence?: boolean } = {}
   ): Promise<{ fundsBeforeDecision: boolean }> {
     const row = await this.requireCase(claimId);
     const fundsBeforeDecision = !row.decisionReceivedAt;
     await this.patchCase(claimId, {
       fundsReceivedAt: receivedAt,
       fundsBeforeDecision,
-      clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? receivedAt,
-      clientUpdateStopReason: row.clientUpdateStopReason ?? 'funds',
+      ...(opts.keepSequence
+        ? {}
+        : {
+            clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? receivedAt,
+            clientUpdateStopReason: row.clientUpdateStopReason ?? 'funds',
+          }),
     });
-    await this.cancelOpenTasks(claimId, 'funds received');
+    if (!opts.keepSequence)
+      await this.cancelOpenTasks(claimId, 'funds received');
     await this.audit(actor, 'client_updates_funds', claimId, {
       receivedAt: receivedAt.toISOString(),
       fundsBeforeDecision,
+      keepSequence: !!opts.keepSequence,
     });
     return { fundsBeforeDecision };
   }
@@ -1699,13 +1741,42 @@ export class ClientUpdatesService {
     return row ?? null;
   }
 
+  /**
+   * Payout spec v1.5 (GPR escrow): the decision and the funds stay internal
+   * until the decision is matched to the funds; the account shows neither
+   * (stage, activity, decision PDF) before that.
+   */
+  private static async payoutVisible(claimId: string): Promise<boolean> {
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim || !readinessGated(claim) || isDirectDrvRefund(claim))
+      return true;
+    const [matched] = await db
+      .select({ id: payoutReleases.id })
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.claimId, claimId),
+          isNotNull(payoutReleases.matchedAt)
+        )
+      )
+      .limit(1);
+    return !!matched;
+  }
+
   static async getAccountCase(userId: string): Promise<AccountPanel | null> {
     const row = await this.findCaseForUser(userId);
     if (!row) return null;
+    const payoutVisible = await this.payoutVisible(row.id);
     const stage = stageFor({
       submissionDate: row.submissionDate,
-      decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
-      fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
+      decisionReceivedAt: payoutVisible
+        ? isoFromDate(row.decisionReceivedAt)
+        : null,
+      fundsReceivedAt: payoutVisible ? isoFromDate(row.fundsReceivedAt) : null,
     });
     const office = row.pensionOffice || row.drvOffice || 'the pension office';
     const fill = (s: string, v: Record<string, string>) =>
@@ -1794,13 +1865,13 @@ export class ClientUpdatesService {
         text: `You uploaded ${d.document.fileName}`,
       });
     }
-    if (row.decisionReceivedAt)
+    if (row.decisionReceivedAt && payoutVisible)
       activity.push({
         date: toIsoDate(row.decisionReceivedAt),
         kind: 'decision',
         text: 'The decision arrived.',
       });
-    if (row.fundsReceivedAt)
+    if (row.fundsReceivedAt && payoutVisible)
       activity.push({
         date: toIsoDate(row.fundsReceivedAt),
         kind: 'funds',
@@ -1811,7 +1882,9 @@ export class ClientUpdatesService {
     const withUrl = async (s3Key: string) =>
       getPresignedUrl(s3Key, 900).catch(() => null);
     const documentsOut: AccountPanel['documents'] = [];
-    for (const d of claimDocs)
+    for (const d of claimDocs) {
+      if (!payoutVisible && d.cd.documentRole === 'drv_refund_decision')
+        continue;
       documentsOut.push({
         id: d.document.id,
         fileName: d.document.fileName,
@@ -1822,6 +1895,7 @@ export class ClientUpdatesService {
         createdAt: d.document.createdAt,
         url: await withUrl(d.document.s3Key),
       });
+    }
     for (const l of letters)
       documentsOut.push({
         id: l.document.id,

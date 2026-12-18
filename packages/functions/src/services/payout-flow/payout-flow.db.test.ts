@@ -124,9 +124,13 @@ describe('payout flow (db)', () => {
     );
     expect(d.objectionDeadline).toBe('2026-10-21');
     expect(d.clientReviewBy).toBe('2026-10-14');
+    // Spec v1.5: nothing reaches the client before the funds are matched.
     const st = await PayoutFlowService.getClientState(userId);
-    expect(st.tasks.map((t) => t.kind)).toEqual(['review_decision']);
-    expect(st.decision?.periods).toHaveLength(1);
+    expect(st.tasks).toEqual([]);
+    expect(st.decision).toBeNull();
+    await expect(
+      PayoutFlowService.confirmDecision(userId, d.id)
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it('records funds (E1) and opens the release task with panel C', async () => {
@@ -135,11 +139,13 @@ describe('payout flow (db)', () => {
       valueDate: '2026-09-22',
     });
     expect(Number(r.clientAmountEur)).toBe(27101.9);
+    // Same amount as the decision to the cent: matched automatically.
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.tasks.map((t) => t.kind)).toEqual([
       'review_decision',
       'release_refund',
     ]);
+    expect(st.decision?.periods).toHaveLength(1);
     expect(st.release?.panel.variant).toBe('standard');
     expect(st.release?.blockers).toEqual(
       expect.arrayContaining(['bank_details_missing', 'invoice_missing'])
@@ -310,6 +316,18 @@ describe('payout flow (db)', () => {
       { id: adminId }
     );
     expect(d.objectionDeadline).toBe('2026-02-28');
+    // No amount on the decision: staff match it, with a reason.
+    await expect(
+      PayoutFlowService.reportMissing(userId, d.id, 'x', [])
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      PayoutFlowService.matchRelease(r.id, {}, { id: adminId })
+    ).rejects.toMatchObject({ status: 400 });
+    await PayoutFlowService.matchRelease(
+      r.id,
+      { note: 'Second decision covers the 2019 period' },
+      { id: adminId }
+    );
     const slip = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'payslip.pdf', {
       type: 'application/pdf',
     });
