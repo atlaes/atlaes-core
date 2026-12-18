@@ -16,6 +16,7 @@ import { auditLogs } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   fundsReceipts,
+  invoiceContacts,
   invoices,
   type InvoiceRow,
 } from '../../drizzle/schema/payout-queue';
@@ -26,7 +27,11 @@ import { buildInvoiceInput } from './build';
 import { LexofficeInvoiceProvider } from './lexoffice';
 import { NoopInvoiceProvider } from './noop';
 import { resolveLexofficeKey } from '../integration-settings';
-import type { CreatedInvoice, InvoiceProvider } from './types';
+import type {
+  CreatedInvoice,
+  CreateInvoiceInput,
+  InvoiceProvider,
+} from './types';
 
 export * from './types';
 export { invoicingConfig } from './config';
@@ -118,6 +123,11 @@ export class InvoicingService {
       cfg,
       voucherDate
     );
+    const contactError = await this.attachContact(
+      provider,
+      claim.userId,
+      input
+    );
 
     const [row] = await db
       .insert(invoices)
@@ -164,9 +174,64 @@ export class InvoicingService {
         invoiceNumber: updated.invoiceNumber,
         grossAmount: updated.grossAmount,
         error: updated.lastError,
+        contactId: input.customer.contactId ?? null,
+        ...(contactError ? { contactError } : {}),
       },
     });
     return updated;
+  }
+
+  /**
+   * The client's contact in the provider: the stored one, else created
+   * now and stored, so every later voucher of the client references the
+   * same contact. When creating it fails the voucher still goes out with
+   * its own address (no contact); the error is returned for the audit log.
+   */
+  private static async attachContact(
+    provider: InvoiceProvider,
+    userId: string,
+    input: CreateInvoiceInput
+  ): Promise<string | null> {
+    if (!provider.createContact) return null;
+    const customerKey = input.customer.name.trim().toLowerCase().slice(0, 255);
+    const where = and(
+      eq(invoiceContacts.userId, userId),
+      eq(invoiceContacts.provider, provider.name),
+      eq(invoiceContacts.customerKey, customerKey)
+    );
+    const [known] = await db
+      .select({ id: invoiceContacts.providerContactId })
+      .from(invoiceContacts)
+      .where(where)
+      .limit(1);
+    if (known) {
+      input.customer.contactId = known.id;
+      return null;
+    }
+    let contactId: string;
+    try {
+      contactId = await provider.createContact(input.customer);
+    } catch (error) {
+      logger.error('[Invoicing] contact creation failed', toErrorMeta(error));
+      return error instanceof Error ? error.message : 'Contact creation failed';
+    }
+    await db
+      .insert(invoiceContacts)
+      .values({
+        userId,
+        provider: provider.name,
+        customerKey,
+        providerContactId: contactId,
+      })
+      .onConflictDoNothing();
+    // Another request may have stored one first: use the stored contact.
+    const [stored] = await db
+      .select({ id: invoiceContacts.providerContactId })
+      .from(invoiceContacts)
+      .where(where)
+      .limit(1);
+    input.customer.contactId = stored?.id ?? contactId;
+    return null;
   }
 
   /**
@@ -465,6 +530,9 @@ export class InvoicingService {
       grossAmount: Number(row.grossAmount),
       taxRatePercent: Number(row.taxRatePercent),
     };
+    if (row.providerId) {
+      await this.attachContact(provider, claim.userId, input);
+    }
 
     const [cancelRow] = await db
       .insert(invoices)
