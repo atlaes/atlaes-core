@@ -10,8 +10,29 @@
  *  - INVOICE_LINE_ITEM_NAME: line text on the Lexoffice invoice.
  *  - INVOICE_DEREGISTRATION_LINE_ITEM_NAME: text of the separate line for
  *    the deregistration surcharge (drv-pack/fee.ts), same VAT rate.
- *  - LEXOFFICE_API_KEY / LEXOFFICE_API_BASE_URL.
+ *  - LEXOFFICE_API_KEY / LEXOFFICE_API_BASE_URL. In production the key
+ *    comes from the AWS Secrets Manager secret LEXOFFICE_API_KEY
+ *    (resources/services/index.ts).
  */
+
+/**
+ * The key itself, also when the whole Secrets Manager value arrives
+ * instead of its field: {"LEXOFFICE_API_KEY": "<key>"}.
+ */
+function lexofficeKey(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  if (value.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(value) as Record<string, unknown>;
+      const inner = parsed.LEXOFFICE_API_KEY;
+      return typeof inner === 'string' && inner.trim() ? inner.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+  return value;
+}
 
 export type InvoiceAmountBasis = 'atlaes_share' | 'fee';
 
@@ -42,7 +63,7 @@ export function invoicingConfig(
     deregistrationLineItemName:
       envVars.INVOICE_DEREGISTRATION_LINE_ITEM_NAME?.trim() ||
       'Zusatzleistung: Abmeldung in Deutschland',
-    lexofficeApiKey: envVars.LEXOFFICE_API_KEY?.trim() || null,
+    lexofficeApiKey: lexofficeKey(envVars.LEXOFFICE_API_KEY),
     lexofficeBaseUrl:
       envVars.LEXOFFICE_API_BASE_URL?.trim() || 'https://api.lexware.io/v1',
   };
