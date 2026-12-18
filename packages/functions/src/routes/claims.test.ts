@@ -229,6 +229,72 @@ describe('Claims Routes', () => {
 
       expect(res.status).toBe(401);
     });
+
+    it('records the terms version, time and client address', async () => {
+      const { userId, token } = await createTestUserWithToken();
+      const before = Date.now();
+
+      const res = await request(
+        'POST',
+        '/api/claims',
+        { caseType: 'drv_refund', termsVersion: '2026-12-17' },
+        {
+          Authorization: `Bearer ${token}`,
+          // The ALB appends the real address last; the first is forgeable.
+          'X-Forwarded-For': '10.9.9.9, 203.0.113.7',
+        }
+      );
+      const data = (await res.json()) as any;
+
+      expect(res.status).toBe(200);
+      createdClaimIds.push(data.claim.id);
+      expect(data.claim.termsVersion).toBe('2026-12-17');
+      expect(new Date(data.claim.termsAcceptedAt).getTime()).toBeGreaterThanOrEqual(
+        before - 1000
+      );
+      // The address is admin-only.
+      expect(data.claim.termsAcceptedIp).toBeUndefined();
+
+      const [row] = await testDb
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, data.claim.id));
+      expect(row.termsAcceptedIp).toBe('203.0.113.7');
+
+      const [log] = await testClient`
+        SELECT details, ip_address FROM shared.audit_logs
+        WHERE user_id = ${userId}::uuid AND action = 'claim_created'
+      `;
+      expect(log.details.termsVersion).toBe('2026-12-17');
+      expect(log.ip_address).toBe('203.0.113.7');
+    });
+
+    it('leaves the terms fields empty when no version is sent', async () => {
+      const { token } = await createTestUserWithToken();
+
+      const res = await request('POST', '/api/claims', {}, {
+        Authorization: `Bearer ${token}`,
+      });
+      const data = (await res.json()) as any;
+
+      expect(res.status).toBe(200);
+      createdClaimIds.push(data.claim.id);
+      expect(data.claim.termsVersion).toBeNull();
+      expect(data.claim.termsAcceptedAt).toBeNull();
+    });
+
+    it('rejects a malformed terms version', async () => {
+      const { token } = await createTestUserWithToken();
+
+      const res = await request(
+        'POST',
+        '/api/claims',
+        { termsVersion: '<script>' },
+        { Authorization: `Bearer ${token}` }
+      );
+
+      expect(res.status).toBe(400);
+    });
   });
 
   // ============================================================
@@ -828,6 +894,51 @@ describe('Claims Routes', () => {
       expect([404, 500]).toContain(res.status);
       const data = await res.json() as any;
       expect(data.success).toBe(false);
+    });
+
+    it('rejects a malformed terms version before submitting', async () => {
+      const { token } = await createTestUserWithToken();
+      const createRes = await request('POST', '/api/claims', {}, {
+        Authorization: `Bearer ${token}`,
+      });
+      const createData = (await createRes.json()) as any;
+      createdClaimIds.push(createData.claim.id);
+
+      for (const body of [{ termsVersion: '' }, { termsVersion: 'a b' }, { other: 1 }]) {
+        const res = await request(
+          'POST',
+          `/api/claims/${createData.claim.id}/submit`,
+          body,
+          { Authorization: `Bearer ${token}` }
+        );
+        expect(res.status).toBe(400);
+        expect(((await res.json()) as any).error).toBe('Invalid terms version');
+      }
+    });
+
+    it('accepts a terms version on an incomplete claim and still validates', async () => {
+      const { token } = await createTestUserWithToken();
+      const createRes = await request('POST', '/api/claims', {}, {
+        Authorization: `Bearer ${token}`,
+      });
+      const createData = (await createRes.json()) as any;
+      createdClaimIds.push(createData.claim.id);
+
+      const res = await request(
+        'POST',
+        `/api/claims/${createData.claim.id}/submit`,
+        { termsVersion: '2026-12-17' },
+        { Authorization: `Bearer ${token}` }
+      );
+
+      // Validation, not the body, rejects it; nothing is recorded.
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as any).error).toMatch(/validation failed/);
+      const [row] = await testDb
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, createData.claim.id));
+      expect(row.termsVersion).toBeNull();
     });
   });
 

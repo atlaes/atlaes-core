@@ -551,6 +551,7 @@ export default function ClaimDetailPage() {
                 <Row label="Identity verified" value={claim.identityVerifiedAt ? `${formatDate(claim.identityVerifiedAt)}${claim.certifyingAuthority ? ` by ${claim.certifyingAuthority.replace(/_/g, ' ')}` : ''}` : null} />
                 <Row label="Signature certified by" value={claim.certifyingAuthority?.replace(/_/g, ' ')} />
                 <Row label="ID form certified by" value={claim.identityCertifyingAuthority?.replace(/_/g, ' ')} />
+                <Row label="Terms accepted" value={claim.termsAcceptedAt ? `Version ${claim.termsVersion ?? 'unknown'}, ${formatDate(claim.termsAcceptedAt, true)}${claim.termsAcceptedIp ? ` from ${claim.termsAcceptedIp}` : ''}` : null} />
               </div>
             </dl>
           </Section>

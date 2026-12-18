@@ -642,6 +642,12 @@ export const claimsTable = claims.table(
       'confirmation_authorization_accepted'
     ).default(false),
 
+    // Terms & Conditions acceptance (migration 0047): set at the claim start
+    // ("Yes, I agree") and again on submit, which concluded the contract.
+    termsVersion: varchar('terms_version', { length: 40 }),
+    termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
+    termsAcceptedIp: varchar('terms_accepted_ip', { length: 45 }),
+
     // Payment tracking (VBL/GPR parity)
     paymentStatus: varchar('payment_status', { length: 50 }).default('pending'),
     stripePaymentId: varchar('stripe_payment_id', { length: 255 }),

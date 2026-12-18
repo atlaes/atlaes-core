@@ -126,6 +126,11 @@ export interface ClaimDetail {
   identityVerifiedAt: string | null;
   confirmationAccuracyAccepted: boolean | null;
   confirmationAuthorizationAccepted: boolean | null;
+  /** Terms & Conditions version the client last agreed to (claim start or
+   * submit), when, and from which address (migration 0047). */
+  termsVersion: string | null;
+  termsAcceptedAt: string | null;
+  termsAcceptedIp: string | null;
   paymentStatus: string | null;
   stripePaymentId: string | null;
   paidAt: string | null;
