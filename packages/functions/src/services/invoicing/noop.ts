@@ -28,6 +28,15 @@ export class NoopInvoiceProvider implements InvoiceProvider {
     };
   }
 
+  async readInvoice(providerId: string): Promise<CreatedInvoice> {
+    return {
+      status: 'pending',
+      providerId,
+      invoiceNumber: null,
+      error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
+    };
+  }
+
   async createCancellation(
     original: { providerId: string; invoiceNumber: string | null },
     input: CreateInvoiceInput

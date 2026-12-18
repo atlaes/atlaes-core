@@ -37,6 +37,9 @@ const notConnected: InvoiceProvider = {
       error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
     };
   },
+  async readInvoice() {
+    throw new Error('not used');
+  },
   async createCancellation() {
     throw new Error('not used');
   },
@@ -55,6 +58,50 @@ const lexware: InvoiceProvider = {
       providerId: `lx-${tag}-${seq}`,
       invoiceNumber: `RE-${tag}-${seq}`,
     };
+  },
+  async readInvoice() {
+    throw new Error('not used');
+  },
+  async createCancellation() {
+    throw new Error('not used');
+  },
+  async markPaid() {
+    return { synced: false };
+  },
+};
+
+// A key that may create invoices but not read them: the invoice exists in
+// Lexware, its number does not come back. Reads work again once `canRead`.
+let readCalls = 0;
+let canRead = false;
+const writeOnly: InvoiceProvider = {
+  name: 'lexoffice',
+  async createInvoice(_input, hooks) {
+    lexwareCalls++;
+    seq++;
+    const id = `lx-${tag}-${seq}`;
+    await hooks?.onCreated?.(id);
+    return {
+      status: 'pending',
+      providerId: id,
+      invoiceNumber: null,
+      error: `Created in Lexware (id ${id}), but reading its number failed: 403`,
+    };
+  },
+  async readInvoice(providerId) {
+    readCalls++;
+    return canRead
+      ? {
+          status: 'issued',
+          providerId,
+          invoiceNumber: `RE-${providerId.slice(3)}`,
+        }
+      : {
+          status: 'pending',
+          providerId,
+          invoiceNumber: null,
+          error: 'reading its number failed: 403',
+        };
   },
   async createCancellation() {
     throw new Error('not used');
@@ -179,6 +226,50 @@ describe('InvoicingService.issueForRelease', () => {
     const inv = await InvoicingService.issueForRelease(releaseId, null);
     expect(inv.status).toBe('issued');
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+  });
+
+  it('never creates a second invoice when only reading the number failed', async () => {
+    const { claimId, releaseId } = await claimWithFunds(4);
+    setInvoiceProviderForTests(writeOnly);
+    canRead = false;
+    const creates = lexwareCalls;
+
+    const first = await InvoicingService.issueForRelease(releaseId, null);
+    expect(first.status).toBe('pending');
+    expect(first.providerId).toMatch(new RegExp(`^lx-${tag}-`));
+    expect(first.lastError).toMatch(/Created in Lexware/);
+    expect(lexwareCalls).toBe(creates + 1);
+
+    // Clicked again while reads still fail: read again, nothing created.
+    const reads = readCalls;
+    const second = await InvoicingService.issueForRelease(releaseId, null);
+    expect(second.id).toBe(first.id);
+    expect(second.status).toBe('pending');
+    expect(readCalls).toBe(reads + 1);
+    expect(lexwareCalls).toBe(creates + 1);
+
+    // Reads work (new key): the same Lexware invoice gets its number.
+    canRead = true;
+    const third = await InvoicingService.issueForRelease(releaseId, null);
+    expect(third.id).toBe(first.id);
+    expect(third).toMatchObject({
+      status: 'issued',
+      providerId: first.providerId,
+      invoiceNumber: `RE-${first.providerId!.slice(3)}`,
+      lastError: null,
+    });
+    expect(lexwareCalls).toBe(creates + 1);
+    expect((await release(releaseId)).invoiceNumber).toBe(third.invoiceNumber);
+    const live = await db
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.claimId, claimId),
+          eq(invoices.providerId, first.providerId!)
+        )
+      );
+    expect(live).toHaveLength(1);
   });
 
   it('404s for a release without a funds receipt', async () => {

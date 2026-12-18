@@ -194,6 +194,66 @@ describe('invoice input + Lexoffice voucher', () => {
     expect(auth.Authorization).toBe('Bearer secret');
   });
 
+  it('keeps the id when the invoice was created but cannot be read', async () => {
+    const posts: string[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        posts.push(url);
+        return new Response(JSON.stringify({ id: 'lx-9' }));
+      }
+      return new Response('{"message":"Insufficient scope"}', {
+        status: 403,
+      });
+    };
+    const p = new LexofficeInvoiceProvider({
+      apiKey: 'k',
+      baseUrl: 'https://lx.test/v1',
+      fetchImpl: fetchImpl as never,
+    });
+    const recorded: string[] = [];
+    const res = await p.createInvoice(input, {
+      onCreated: async (id) => {
+        recorded.push(id);
+      },
+    });
+    expect(recorded).toEqual(['lx-9']);
+    expect(res).toMatchObject({
+      status: 'pending',
+      providerId: 'lx-9',
+      invoiceNumber: null,
+    });
+    expect(res.error).toMatch(/Created in Lexware \(id lx-9\).*403/);
+    expect(posts).toHaveLength(1);
+
+    // Reading it again creates nothing.
+    const again = await p.readInvoice('lx-9');
+    expect(again).toMatchObject({ status: 'pending', providerId: 'lx-9' });
+    expect(posts).toHaveLength(1);
+  });
+
+  it('a failing onCreated hook does not lose the created invoice', async () => {
+    const fetchImpl = async (url: string, init: RequestInit) =>
+      init.method === 'POST'
+        ? new Response(JSON.stringify({ id: 'lx-7' }))
+        : url.endsWith('/invoices/lx-7')
+          ? new Response(JSON.stringify({ voucherNumber: 'RE-7' }))
+          : new Response(new Uint8Array([37]));
+    const p = new LexofficeInvoiceProvider({
+      apiKey: 'k',
+      fetchImpl: fetchImpl as never,
+    });
+    const res = await p.createInvoice(input, {
+      onCreated: async () => {
+        throw new Error('db down');
+      },
+    });
+    expect(res).toMatchObject({
+      status: 'issued',
+      providerId: 'lx-7',
+      invoiceNumber: 'RE-7',
+    });
+  });
+
   it('cancellation is a credit note linked to the invoice', async () => {
     const urls: string[] = [];
     const fetchImpl = async (url: string) => {

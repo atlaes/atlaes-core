@@ -135,7 +135,9 @@ export class InvoicingService {
 
     let created: CreatedInvoice;
     try {
-      created = await provider.createInvoice(input);
+      created = await provider.createInvoice(input, {
+        onCreated: (providerId) => this.recordProviderId(row.id, providerId),
+      });
     } catch (error) {
       logger.error('[Invoicing] invoice creation failed', toErrorMeta(error));
       created = {
@@ -167,6 +169,20 @@ export class InvoicingService {
     return updated;
   }
 
+  /**
+   * The provider created the voucher: keep its id on the row at once, so a
+   * later retry reads that voucher instead of creating a second one.
+   */
+  private static async recordProviderId(
+    invoiceId: string,
+    providerId: string
+  ): Promise<void> {
+    await db
+      .update(invoices)
+      .set({ providerId })
+      .where(eq(invoices.id, invoiceId));
+  }
+
   private static async applyCreated(
     row: InvoiceRow,
     created: CreatedInvoice
@@ -185,7 +201,8 @@ export class InvoicingService {
       .update(invoices)
       .set({
         status: created.status,
-        providerId: created.providerId,
+        // Never clear an id recorded when the provider created the voucher.
+        ...(created.providerId ? { providerId: created.providerId } : {}),
         invoiceNumber: created.invoiceNumber,
         pdfS3Key,
         lastError: created.error ?? null,
@@ -270,7 +287,11 @@ export class InvoicingService {
       : this.issue(receipt.id, actorId);
   }
 
-  /** Re-run a pending invoice (provider was down / key added later). */
+  /**
+   * Re-run a pending invoice (provider was down / key added later). One
+   * that already exists in Lexware (its id is on the row; only reading its
+   * number failed) is read again, never created a second time.
+   */
   static async retryPending(
     invoiceId: string,
     actorId: string | null
@@ -288,6 +309,7 @@ export class InvoicingService {
     ) {
       throw new Error('Invalid state: only pending invoices can be retried');
     }
+    if (row.providerId) return this.readBack(row, actorId);
     await db
       .update(invoices)
       .set({
@@ -297,6 +319,44 @@ export class InvoicingService {
       })
       .where(eq(invoices.id, row.id));
     return this.issue(row.fundsReceiptId, actorId);
+  }
+
+  /** Reads number and PDF of an invoice that already exists in Lexware. */
+  private static async readBack(
+    row: InvoiceRow,
+    actorId: string | null
+  ): Promise<InvoiceRow> {
+    const provider = await getInvoiceProvider();
+    const updated = await this.applyCreated(
+      row,
+      await provider.readInvoice(row.providerId as string)
+    );
+    if (updated.invoiceNumber && updated.fundsReceiptId) {
+      const [receipt] = await db
+        .select({ payoutReleaseId: fundsReceipts.payoutReleaseId })
+        .from(fundsReceipts)
+        .where(eq(fundsReceipts.id, updated.fundsReceiptId))
+        .limit(1);
+      await this.propagateNumber(
+        updated,
+        receipt?.payoutReleaseId ?? null,
+        actorId
+      );
+    }
+    await db.insert(auditLogs).values({
+      userId: actorId,
+      action: 'invoice_read_back',
+      resource: 'claim',
+      resourceId: row.claimId,
+      details: {
+        invoiceId: row.id,
+        providerId: row.providerId,
+        status: updated.status,
+        invoiceNumber: updated.invoiceNumber,
+        error: updated.lastError,
+      },
+    });
+    return updated;
   }
 
   /** ATLAES payout line marked paid → invoice paid. */
@@ -426,7 +486,11 @@ export class InvoicingService {
       try {
         created = await provider.createCancellation(
           { providerId: row.providerId, invoiceNumber: row.invoiceNumber },
-          input
+          input,
+          {
+            onCreated: (providerId) =>
+              this.recordProviderId(cancelRow.id, providerId),
+          }
         );
       } catch (error) {
         logger.error('[Invoicing] cancellation failed', toErrorMeta(error));
