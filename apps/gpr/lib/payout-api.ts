@@ -67,6 +67,8 @@ export interface PayoutRelease {
   panel: FeePanel;
   account: PayoutAccount | null;
   prefill: PayoutAccount;
+  /** The client chose "Add bank details later" at intake. */
+  bankDetailsDeferred?: boolean;
   route: PayoutRoute | null;
   routeChoice: { option: 1 | 2 | 3 } | null;
   reviewRequired: boolean;
