@@ -13,7 +13,8 @@
  *   PUT   /claims/:id/deregistration-surcharge  { enabled, reason? } — EUR 50
  *                                          surcharge flag (no Abmeldebestätigung);
  *                                          409 once funds are recorded
- *   PUT   /releases/:id/invoice           { invoiceNumber }
+ *   POST  /releases/:id/invoice           create the invoice in Lexware (number
+ *                                          from Lexware, never typed in)
  *   POST  /releases/:id/clear-review      clears "payout details need review"
  *   POST  /releases/:id/cancel            cancels an unsigned release
  *   GET   /customer-inputs                open missing-period reports
@@ -47,6 +48,7 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
+import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
   DECISION_RECIPIENTS,
   type DecisionRecipient,
@@ -247,20 +249,27 @@ router.put(
   }
 );
 
-router.put('/releases/:id/invoice', validateUuidParams('id'), async (c) => {
-  const parsed = z
-    .object({ invoiceNumber: z.string().trim().min(1).max(50) })
-    .safeParse(await json(c));
-  if (!parsed.success) return bad(c, parsed.error.flatten());
+// Creates the release's invoice in Lexware (or re-runs a pending one).
+// Lexware assigns the number; there is no way to enter one by hand.
+router.post('/releases/:id/invoice', validateUuidParams('id'), async (c) => {
   try {
-    await PayoutFlowService.setInvoiceNumber(
+    const invoice = await InvoicingService.issueForRelease(
       pid(c, 'id'),
-      parsed.data.invoiceNumber,
-      actorOf(c)
+      actorOf(c).id
     );
-    return c.json({ success: true });
+    return c.json({
+      success: true,
+      invoice: {
+        status: invoice.status,
+        invoiceNumber: invoice.invoiceNumber,
+        error: invoice.lastError,
+      },
+    });
   } catch (error) {
-    return payoutFail(c, error, 'Admin payout invoice number');
+    if (error instanceof InvoicingError) {
+      return c.json({ success: false, error: error.message }, error.status);
+    }
+    return payoutFail(c, error, 'Admin payout invoice');
   }
 });
 

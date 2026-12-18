@@ -1,0 +1,192 @@
+/**
+ * Admin "Create invoice in Lexware" on a release: the number always comes
+ * from Lexware. Refused while Lexware is not connected; re-runs a pending
+ * invoice; replaces a number that was typed in by hand on an open release;
+ * never creates a second invoice for the same receipt.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { users } from '../../drizzle/schema/shared';
+import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
+import { invoices } from '../../drizzle/schema/payout-queue';
+import { clearPayoutAccountCache } from '../payout-accounts';
+import { FundsService } from '../payout-queue/funds';
+import { PayoutFlowService } from '../payout-flow';
+import { PayoutEscrowService } from '../payout-flow/escrow';
+import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
+import {
+  InvoicingError,
+  InvoicingService,
+  setInvoiceProviderForTests,
+  type InvoiceProvider,
+} from '.';
+
+const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
+let seq = 700;
+let lexwareCalls = 0;
+
+const notConnected: InvoiceProvider = {
+  name: 'none',
+  async createInvoice() {
+    return {
+      status: 'pending',
+      providerId: null,
+      invoiceNumber: null,
+      error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
+    };
+  },
+  async createCancellation() {
+    throw new Error('not used');
+  },
+  async markPaid() {
+    return { synced: false };
+  },
+};
+
+const lexware: InvoiceProvider = {
+  name: 'lexoffice',
+  async createInvoice() {
+    lexwareCalls++;
+    seq++;
+    return {
+      status: 'issued',
+      providerId: `lx-${tag}-${seq}`,
+      invoiceNumber: `RE-${tag}-${seq}`,
+    };
+  },
+  async createCancellation() {
+    throw new Error('not used');
+  },
+  async markPaid() {
+    return { synced: false };
+  },
+};
+
+let userId = '';
+
+async function claimWithFunds(n: number) {
+  const [claim] = await db
+    .insert(claimsTable)
+    .values({
+      userId,
+      firstName: 'Amara',
+      lastName: `Dlamini${tag}${n}`,
+      vsnr: `${20 + n}150390D${600 + n}`,
+      lawFirmId: DEFAULT_LAW_FIRM_ID,
+      handlingRoute: 'law_firm',
+      currentCountry: 'South Africa',
+    })
+    .returning();
+  setInvoiceProviderForTests(notConnected);
+  const funds = await FundsService.recordFundsReceived({
+    claimId: claim.id,
+    amountEur: 4200,
+    valueDate: '2026-12-15',
+  });
+  return { claimId: claim.id, releaseId: funds.payoutReleaseId };
+}
+
+async function release(releaseId: string) {
+  const [r] = await db
+    .select()
+    .from(payoutReleases)
+    .where(eq(payoutReleases.id, releaseId));
+  return r;
+}
+
+beforeAll(async () => {
+  process.env.ATLAES_IBAN = 'DE02100100100006820101';
+  clearPayoutAccountCache();
+  const [u] = await db
+    .insert(users)
+    .values({ email: `inv-release-${tag}@example.com`, emailVerified: true })
+    .returning();
+  userId = u.id;
+});
+
+afterAll(() => {
+  setInvoiceProviderForTests(null);
+});
+
+describe('InvoicingService.issueForRelease', () => {
+  it('refuses while Lexware is not connected and adds no invoice row', async () => {
+    const { claimId, releaseId } = await claimWithFunds(1);
+    const before = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.claimId, claimId));
+    expect(before).toHaveLength(1);
+    expect(before[0].status).toBe('pending');
+
+    const err = await InvoicingService.issueForRelease(releaseId, null).catch(
+      (e: unknown) => e
+    );
+    expect(err).toBeInstanceOf(InvoicingError);
+    expect((err as InvoicingError).status).toBe(409);
+    const after = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.claimId, claimId));
+    expect(after).toHaveLength(1);
+  });
+
+  it('re-runs the pending invoice in Lexware and puts its number on the release', async () => {
+    const { claimId, releaseId } = await claimWithFunds(2);
+    const view = await PayoutEscrowService.adminView(claimId);
+    expect(view.releases[0].invoice).toMatchObject({
+      status: 'pending',
+      invoiceNumber: null,
+    });
+    expect(view.releases[0].invoice?.error).toMatch(/LEXOFFICE_API_KEY/);
+
+    setInvoiceProviderForTests(lexware);
+    const calls = lexwareCalls;
+    const inv = await InvoicingService.issueForRelease(releaseId, null);
+    expect(inv.status).toBe('issued');
+    expect(inv.invoiceNumber).toMatch(new RegExp(`^RE-${tag}-`));
+    expect(lexwareCalls).toBe(calls + 1);
+    expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+
+    // The superseded pending row is cancelled; one live invoice remains.
+    const live = await db
+      .select()
+      .from(invoices)
+      .where(and(eq(invoices.claimId, claimId), eq(invoices.status, 'issued')));
+    expect(live).toHaveLength(1);
+
+    const after = await PayoutEscrowService.adminView(claimId);
+    expect(after.releases[0].invoice).toMatchObject({
+      status: 'issued',
+      invoiceNumber: inv.invoiceNumber,
+      error: null,
+    });
+
+    // A second click returns the same invoice, no new Lexware call.
+    const again = await InvoicingService.issueForRelease(releaseId, null);
+    expect(again.id).toBe(inv.id);
+    expect(lexwareCalls).toBe(calls + 1);
+  });
+
+  it('replaces a number typed in by hand on an open release', async () => {
+    const { releaseId } = await claimWithFunds(3);
+    // How releases got numbers before the admin field was removed.
+    await PayoutFlowService.setInvoiceNumber(releaseId, 'HAND-123');
+    expect((await release(releaseId)).invoiceNumber).toBe('HAND-123');
+
+    setInvoiceProviderForTests(lexware);
+    const inv = await InvoicingService.issueForRelease(releaseId, null);
+    expect(inv.status).toBe('issued');
+    expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+  });
+
+  it('404s for a release without a funds receipt', async () => {
+    const err = await InvoicingService.issueForRelease(
+      '00000000-0000-4000-8000-000000000000',
+      null
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(InvoicingError);
+    expect((err as InvoicingError).status).toBe(404);
+  });
+});

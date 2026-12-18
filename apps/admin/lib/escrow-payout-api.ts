@@ -43,6 +43,12 @@ export interface EscrowRelease {
   amountReceivedEur: number;
   valueDate: string | null;
   invoiceNumber: string | null;
+  /** Latest Lexware invoice for the release; null until one was attempted. */
+  invoice: {
+    status: 'pending' | 'issued' | 'paid' | 'cancelled';
+    invoiceNumber: string | null;
+    error: string | null;
+  } | null;
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
   reviewClearedAt: string | null;
@@ -146,14 +152,12 @@ export async function setExpectedArrival(
   });
 }
 
-/** Lexoffice invoice number by hand (the client signs only once it exists). */
-export async function setReleaseInvoiceNumber(
-  releaseId: string,
-  invoiceNumber: string
-) {
-  await apiClient.put(`/admin/payout/releases/${releaseId}/invoice`, {
-    invoiceNumber,
-  });
+/**
+ * Creates the release's invoice in Lexware, or re-runs one that stayed
+ * pending. Lexware assigns the number; it cannot be typed in.
+ */
+export async function createReleaseInvoice(releaseId: string) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/invoice`);
 }
 
 /** Clears "payout details need review"; a signed release is then queued. */
