@@ -48,8 +48,8 @@ export default function TaskUploadPage() {
                 Thank you — we have your documents.
               </p>
               <p className="acc-card-muted">
-                We&apos;ll take it from here and let you know once they have
-                been passed on.
+                We&apos;re checking them and will let you know if we need
+                anything else.
               </p>
             </div>
           </div>
@@ -96,6 +96,22 @@ export default function TaskUploadPage() {
       <PageTitle>{BUTTON_LABEL}</PageTitle>
 
       <form onSubmit={submit} noValidate className="acc-form">
+        {task.receivedAt ? (
+          <Card>
+            <div className="acc-success">
+              <CheckCircle className="acc-success-icon" aria-hidden />
+              <div className="acc-card-body">
+                <p className="acc-tl-title">
+                  We received your file on {formatLongDate(task.receivedAt)}.
+                </p>
+                <p className="acc-card-muted">
+                  We&apos;re checking it and will let you know if we need
+                  anything else. Only add a file here if something was missing.
+                </p>
+              </div>
+            </div>
+          </Card>
+        ) : null}
         <div className="acc-task-box">
           {task.dueDate ? (
             <p className="acc-banner-title">
@@ -129,7 +145,11 @@ export default function TaskUploadPage() {
             ← Back to your application
           </Link>
           <Button type="submit" size="lg" disabled={busy}>
-            {busy ? 'Uploading…' : BUTTON_LABEL}
+            {busy
+              ? 'Uploading…'
+              : task.receivedAt
+                ? 'Add this file'
+                : BUTTON_LABEL}
           </Button>
         </div>
       </form>

@@ -28,6 +28,10 @@ export const HOME_COPY = {
   anythingToDo: {
     heading: 'Anything for you to do',
     nothing: "Nothing at the moment. We'll let you know if that changes.",
+    received: (date: string) =>
+      `Thank you, we received your file on ${date}. We're checking it and will let you know if we need anything else.`,
+    yourRequest: 'What we asked for',
+    addAnother: 'Add another file',
   },
   whatNext: {
     heading: 'What we are doing next',
@@ -88,6 +92,28 @@ function TaskCard({ task }: { task: AccountOpenTask | null }) {
     );
   }
   const button = taskButton(task);
+  if (task.receivedAt) {
+    // Uploaded already: ATLAES checks it, then closes the task or asks
+    // again (a new task). Don't ask the client a second time meanwhile.
+    return (
+      <Card title={HOME_COPY.anythingToDo.heading}>
+        <span className="acc-chip acc-chip-ok">Received</span>
+        <p>
+          {HOME_COPY.anythingToDo.received(formatLongDate(task.receivedAt))}
+        </p>
+        <p className="acc-card-muted">
+          {HOME_COPY.anythingToDo.yourRequest}: {task.text}
+        </p>
+        {button ? (
+          <div className="acc-actions">
+            <TextLink href={button.href}>
+              {HOME_COPY.anythingToDo.addAnother}
+            </TextLink>
+          </div>
+        ) : null}
+      </Card>
+    );
+  }
   return (
     <Card title={HOME_COPY.anythingToDo.heading}>
       {task.dueDate ? (
@@ -137,7 +163,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
 
   return (
     <Column>
-      {task ? <TaskBanner task={task} /> : null}
+      {task && !task.receivedAt ? <TaskBanner task={task} /> : null}
       <PayoutTaskBanners />
 
       <PageTitle
