@@ -6,6 +6,9 @@
  *  - Invoice: POST /v1/invoices?finalize=true → { id }; GET /v1/invoices/{id}
  *    → voucherNumber (the sequential number Lexoffice assigns);
  *    GET /v1/invoices/{id}/file (Accept: any type, as documented) → PDF.
+ *    The id is handed to the caller right after the POST: when the read
+ *    fails (a key that may create but not read, Lexware down) the invoice
+ *    stays 'pending' with its id, and a retry only reads it again.
  *  - Cancellation: POST /v1/credit-notes?finalize=true&precedingSalesVoucherId={id}
  *    (a credit note linked to the invoice; Lexoffice's cancellation path).
  *  - Payment status: the public API has no endpoint to book a payment;
@@ -17,6 +20,7 @@
  */
 
 import type {
+  CreateHooks,
   CreateInvoiceInput,
   CreatedInvoice,
   InvoiceProvider,
@@ -180,39 +184,76 @@ export class LexofficeInvoiceProvider implements InvoiceProvider {
     }
   }
 
-  async createInvoice(input: CreateInvoiceInput): Promise<CreatedInvoice> {
+  /**
+   * Reads number and PDF of a voucher that exists in Lexoffice. A failed
+   * read resolves 'pending' with the id kept, so the caller can read again
+   * later instead of creating another voucher.
+   */
+  private async readBack(
+    resource: 'invoices' | 'credit-notes',
+    id: string
+  ): Promise<CreatedInvoice> {
+    try {
+      const voucher = await this.json<{ voucherNumber?: string }>(
+        `/${resource}/${id}`
+      );
+      return {
+        status: voucher.voucherNumber ? 'issued' : 'pending',
+        providerId: id,
+        invoiceNumber: voucher.voucherNumber ?? null,
+        pdf: await this.pdf(`/${resource}/${id}/file`),
+        ...(voucher.voucherNumber
+          ? {}
+          : { error: 'Lexoffice has not assigned a number yet' }),
+      };
+    } catch (error) {
+      return {
+        status: 'pending',
+        providerId: id,
+        invoiceNumber: null,
+        error: `Created in Lexware (id ${id}), but reading its number failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      };
+    }
+  }
+
+  /** Records the new id; a failure there must not lose the voucher. */
+  private async created(id: string, hooks?: CreateHooks): Promise<void> {
+    try {
+      await hooks?.onCreated?.(id);
+    } catch {
+      // The id is still returned to the caller with the result.
+    }
+  }
+
+  async createInvoice(
+    input: CreateInvoiceInput,
+    hooks?: CreateHooks
+  ): Promise<CreatedInvoice> {
     const created = await this.json<{ id: string }>('/invoices?finalize=true', {
       method: 'POST',
       body: buildLexofficeVoucher(input, this.opts.unitName),
     });
-    const invoice = await this.json<{ voucherNumber?: string }>(
-      `/invoices/${created.id}`
-    );
-    return {
-      status: invoice.voucherNumber ? 'issued' : 'pending',
-      providerId: created.id,
-      invoiceNumber: invoice.voucherNumber ?? null,
-      pdf: await this.pdf(`/invoices/${created.id}/file`),
-    };
+    await this.created(created.id, hooks);
+    return this.readBack('invoices', created.id);
+  }
+
+  async readInvoice(providerId: string): Promise<CreatedInvoice> {
+    return this.readBack('invoices', providerId);
   }
 
   async createCancellation(
     original: { providerId: string; invoiceNumber: string | null },
-    input: CreateInvoiceInput
+    input: CreateInvoiceInput,
+    hooks?: CreateHooks
   ): Promise<CreatedInvoice> {
     const created = await this.json<{ id: string }>(
       `/credit-notes?finalize=true&precedingSalesVoucherId=${encodeURIComponent(original.providerId)}`,
       { method: 'POST', body: buildLexofficeVoucher(input, this.opts.unitName) }
     );
-    const note = await this.json<{ voucherNumber?: string }>(
-      `/credit-notes/${created.id}`
-    );
-    return {
-      status: note.voucherNumber ? 'issued' : 'pending',
-      providerId: created.id,
-      invoiceNumber: note.voucherNumber ?? null,
-      pdf: await this.pdf(`/credit-notes/${created.id}/file`),
-    };
+    await this.created(created.id, hooks);
+    return this.readBack('credit-notes', created.id);
   }
 
   async markPaid(providerId: string, paidOn: string): Promise<MarkPaidResult> {

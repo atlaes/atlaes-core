@@ -47,6 +47,15 @@ export interface CreatedInvoice {
   error?: string | null;
 }
 
+/**
+ * Called as soon as the provider has created the voucher, before anything
+ * else can fail, so its id is on record and a retry never creates a second
+ * one.
+ */
+export interface CreateHooks {
+  onCreated?: (providerId: string) => Promise<void>;
+}
+
 export interface MarkPaidResult {
   /** True when the provider recorded the payment. */
   synced: boolean;
@@ -55,11 +64,21 @@ export interface MarkPaidResult {
 
 export interface InvoiceProvider {
   readonly name: 'lexoffice' | 'none';
-  createInvoice(input: CreateInvoiceInput): Promise<CreatedInvoice>;
+  /**
+   * Creates the invoice. When it was created but reading it back failed,
+   * resolves 'pending' with the providerId set (never throws then).
+   */
+  createInvoice(
+    input: CreateInvoiceInput,
+    hooks?: CreateHooks
+  ): Promise<CreatedInvoice>;
+  /** Number and PDF of an invoice created earlier; nothing is created. */
+  readInvoice(providerId: string): Promise<CreatedInvoice>;
   /** Cancellation document (credit note) referencing an issued invoice. */
   createCancellation(
     original: { providerId: string; invoiceNumber: string | null },
-    input: CreateInvoiceInput
+    input: CreateInvoiceInput,
+    hooks?: CreateHooks
   ): Promise<CreatedInvoice>;
   markPaid(providerId: string, paidOn: string): Promise<MarkPaidResult>;
 }
