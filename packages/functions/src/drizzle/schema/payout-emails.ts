@@ -63,6 +63,8 @@ export const PAYOUT_TASK_KINDS = [
   'deadline_unverified',
   'deadline_short',
   'deadline_passed',
+  // Spec v1.5 screen 1: periods on file do not add up to the amount.
+  'periods_check',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

@@ -1,28 +1,111 @@
 /**
- * Payout-flow copy. Brief texts (platform brief 2026-09-16, Part 2 §2 and
- * Part 3 B, C, F) are verbatim; labels/chrome without a brief text follow
- * the Figma frames (section B, 08–13).
+ * Payout-flow copy. The review screens (1, 1a) follow "Refund decision &
+ * payout release" v1.5 (18 Dec 2026; Figma section G). The release screens
+ * still carry the platform brief of 2026-09-16 (Part 3 C, F, verbatim) and
+ * Figma section B, 10–13.
  */
 
 import type { PayoutRelease } from '@/lib/payout-api';
 
-/** Part 3 B — verbatim. */
+/** Refund decision & payout release v1.5 (18 Dec 2026), screen 1. */
 export const ENTGELT_EXPLAINER = {
-  title: 'What does Entgelt mean?',
-  text: 'Entgelt is the earnings figure used to calculate your pension contributions for the period shown. It is subject to a statutory limit called the Beitragsbemessungsgrenze (contribution ceiling). If your salary exceeded that limit, the Entgelt column shows the capped amount. This is why the figure can be lower than your actual gross salary; the difference alone does not mean contributions are missing. Your refund is calculated from the refundable contributions, not from the Entgelt figure itself: only your own (employee) share of the contributions is refundable; the employer’s share is not.',
+  title: 'Why might “Entgelt” be lower than my pay?',
+  text: '“Entgelt” is the earnings figure used to calculate pension contributions. An earnings cap applies, so it may be lower than your gross pay. This alone doesn’t mean contributions are missing.',
 };
 
-/** Part 2 §2 — verbatim. */
+/** Spec v1.5, screen 1 — verbatim, except the labels marked as chrome. */
 export const REVIEW_COPY = {
-  optionA: 'Confirm periods and amounts',
-  optionB: 'Report missing periods or amounts',
-  payslipNotice:
-    'Without payslips showing that contributions were paid for the missing period, an objection will fail and will not be filed.',
-  reportReceived:
-    'Your report is being reviewed manually; we will contact you.',
-  // Payout spec v1.5: the review only opens once the funds are matched, so
-  // the old "notified when the funds arrive" wait no longer applies.
+  title: 'Review your refund decision',
+  approved: 'Refund approved by the pension office',
+  /** Chrome: bAV decisions come from the pension provider. */
+  approvedProvider: 'Refund approved',
+  beforeFees: 'Before service fees',
+  reviewBy: (date: string) => `Please review by ${date}`,
+  lead: 'Check the periods when you paid German pension contributions, especially the first and last months of each job.',
+  openDocument: 'Open the official decision',
+  documentMeta: (pages: number | null) =>
+    pages ? `Bescheid · ${pages} page${pages === 1 ? '' : 's'}` : 'Bescheid',
+  /** Chrome. */
+  download: 'Download',
+  tableTitle: 'Periods and amounts',
+  colPeriod: 'Period',
+  colEntgelt: 'Earnings (Entgelt)',
+  colContributions: 'Contributions',
+  total: 'Total refund',
+  tableNote: 'The official decision is the original record.',
+  eitherWayTitle: 'Your payout can go ahead either way.',
+  eitherWay:
+    'Reporting an issue won’t hold up the approved refund. If we receive an additional refund, we’ll arrange a separate payout.',
+  question: 'Do the periods and amounts look right?',
+  optionConfirm: 'Everything looks right',
+  optionReport: 'A period or amount may be wrong',
+  ctaConfirm: 'Confirm and continue',
+  ctaReport: 'Report an issue',
+  /** Chrome: no payout step follows (direct route, or bAV before funds). */
+  ctaConfirmOnly: 'Confirm',
+  ctaNone: 'Continue',
+  chooseOne: 'Please choose one of the two options.',
   nextStepByEmail: 'We’ll email you about the next step.',
+};
+
+/** Spec v1.5, screen 1a — verbatim, except the labels marked as chrome. */
+export const REPORT_COPY = {
+  title: 'Report a missing period or amount',
+  descriptionLabel: 'Which period or amount looks wrong?',
+  descriptionHint: 'Include the employer and the affected months.',
+  descriptionPlaceholder:
+    'My last month at Example GmbH was October 2021. The decision only lists contributions up to September.',
+  uploadTitle: 'Upload your payslips',
+  uploadText:
+    'Please upload the payslips for the months in question. Look for a pension deduction under “Rentenversicherung” or “RV” in the employee column.',
+  choose: 'Choose payslips',
+  chooseHint: 'PDF, JPG or PNG · Up to 10 MB per file',
+  uploaded: 'Uploaded',
+  addMore: '+ Add more files',
+  remove: 'Remove',
+  tryAgain: 'Try again',
+  uploadFailed: 'This file was not uploaded.',
+  removeFailed: 'The file could not be removed. Please try again.',
+  noPayslips: 'I don’t have the relevant payslips',
+  exempt:
+    'Some jobs are exempt from pension contributions. If no pension contributions were deducted from your pay, the gap may be correct.',
+  askEmployer:
+    'Ask your former employer for copies or upload a payroll record showing your pension deductions for the months in question.',
+  otherRecord: 'Upload another record',
+  noEvidence: 'I don’t have evidence of the deduction at the moment.',
+  noEvidenceNote:
+    'You can still report the issue and continue with your payout. We need evidence before we can consider helping with the missing contributions.',
+  submit: 'Submit report and continue to payout',
+  /** Chrome: no payout step follows. */
+  submitOnly: 'Submit report',
+  back: 'Back to your decision',
+  draftNotSaved:
+    'Your text could not be saved yet. Please keep this page open until you submit.',
+  submitFailed: 'Your report did not go through. Please try again.',
+};
+
+/** Spec v1.5, after a report was submitted — verbatim. */
+export const ACK_COPY = {
+  received: {
+    title: 'Report received',
+    text: 'We’ve saved your report. No objection has been filed through this form.',
+  },
+  needed: {
+    title: 'Evidence needed',
+    text: 'We’ve recorded your concern. You can add documents in your account. The objection deadline still applies.',
+  },
+  add: 'Add documents',
+};
+
+/** Chrome of the "Add documents" screen (no frame in section G). */
+export const DOCUMENTS_COPY = {
+  lead: 'Add payslips or a payroll record showing your pension deductions for the months in question.',
+  yourReport: 'Your report',
+  drop: 'Choose payslips or drag them here',
+  send: 'Send documents',
+  sent: 'We’ve added your documents to your report.',
+  choose: 'Please choose a file.',
+  failed: 'Your documents were not sent. Please try again.',
 };
 
 /** Formal objection deadline (refund decision & payout release v1.5). */
@@ -35,44 +118,6 @@ export const DEADLINE_COPY = {
     'Filing objections is outside our service. This report does not file an objection or extend the deadline. To object, follow the instructions in your decision without waiting for our reply or for payslips.',
   open: 'View the instructions in your decision',
   openFailed: 'The document could not be opened.',
-};
-
-/** Figma 08 / 09 chrome. */
-export const REVIEW_FIGMA = {
-  title: 'Review your refund decision',
-  lead: 'Your refund decision (Bescheid) has arrived at our partner law firm. Please check that all your employment periods in Germany are listed.',
-  bannerTitle: (date: string) => `Please review by ${date}`,
-  pdfTitle: (office: string | null) =>
-    `Bescheid — ${office || 'Deutsche Rentenversicherung'}`,
-  pdfMeta: (pages: number | null) =>
-    pages
-      ? `PDF preview · ${pages} page${pages === 1 ? '' : 's'}`
-      : 'PDF preview',
-  pdfOpen: 'Open full size ↗',
-  tableTitle: 'Periods and amounts on your decision',
-  colPeriod: 'Period',
-  colEntgelt: 'Entgelt (€)',
-  colContributions: 'Contributions (€)',
-  total: 'Total refund amount',
-  tableNote:
-    'Extracted from the decision letter for your convenience; the PDF above is the official document.',
-  question: 'Does the decision list all your employment periods in Germany?',
-  optionAText:
-    'All my employment periods in Germany are listed and the amounts look right.',
-  optionBText:
-    'Something is missing or wrong. I will describe it and upload the payslips for those periods.',
-  missingTitle: 'Report missing periods or amounts',
-  missingLead:
-    'Describe what is missing or wrong on the decision, and upload the payslips for those periods.',
-  missingLabel: 'What is missing or wrong?',
-  missingPlaceholder:
-    'e.g. My employment at [employer] in [city] from March 2019 to August 2019 is not listed.',
-  missingHint: 'Employer, city and the months concerned help us check faster.',
-  payslipsLabel: 'Payslips for the missing periods',
-  dropTitle: 'Drop payslips here or browse',
-  dropHint: 'PDF, JPG or PNG · several files at once · up to 10 MB each',
-  addMore: '+ Add more files',
-  submit: 'Submit report',
 };
 
 /** Figma 10 / 13 chrome (panel rows come from the backend, text C). */

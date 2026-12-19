@@ -114,7 +114,7 @@ export function SignInstruction({ data }: { data: PayoutState }) {
   };
 
   return (
-    <PayoutFrame title={releaseTitle(3)} step={3}>
+    <PayoutFrame title={releaseTitle(4)} step={4}>
       <Question title={T.title} lead={T.lead} />
 
       <article className="pay-doc" aria-label={T.docLabel}>

@@ -47,6 +47,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
+import { DecisionReportService } from '../services/payout-flow/decision-report';
 import {
   PayoutEmailService,
   PAYOUT_TASK_LABELS,
@@ -351,7 +352,7 @@ router.post(
       .safeParse(await json(c));
     if (!parsed.success) return bad(c, parsed.error.flatten());
     try {
-      await PayoutFlowService.resolveCustomerInput(
+      await DecisionReportService.resolve(
         pid(c, 'id'),
         parsed.data.note ?? null,
         actorOf(c)

@@ -54,7 +54,7 @@ export function RoutePanel({ data }: { data: PayoutState }) {
   const o = routes.data;
   if (routes.isPending || !o) {
     return (
-      <PayoutFrame title={releaseTitle(2)} step={2}>
+      <PayoutFrame title={releaseTitle(3)} step={3}>
         {routes.isError ? (
           <p className="pay-error" role="alert">
             {apiErrorMessage(
@@ -133,7 +133,7 @@ export function RoutePanel({ data }: { data: PayoutState }) {
   };
 
   return (
-    <PayoutFrame title={releaseTitle(2)} step={2}>
+    <PayoutFrame title={releaseTitle(3)} step={3}>
       <Question title={F.title} lead={F.lead(x)} />
       <div className="pay-info">
         <p>{F.info(cur)}</p>

@@ -30,6 +30,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   sql,
 } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -58,6 +59,7 @@ import {
   invoices,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
+import { payoutTasks } from '../../drizzle/schema/payout-emails';
 import { computeFeeSplit, deregistrationSurchargeFor } from '../drv-pack/fee';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
@@ -94,7 +96,12 @@ import {
 import { ecbReferenceRate } from './ecb';
 import { routingLabelFor } from './intake-profiles';
 import { normaliseCurrency } from './currency-routing';
-import { parsePeriodsFromOcr } from './periods';
+import {
+  checkPeriods,
+  parsePeriodsFromOcr,
+  type PeriodsCheck,
+} from './periods';
+import type { ReportDraftView, ReportView } from './decision-report';
 import { reviewReasons } from './review-flags';
 import {
   autoMatchTarget,
@@ -179,7 +186,7 @@ function documentNumber(now = new Date()): string {
   return `ZE-${now.getUTCFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-function claimantName(
+export function claimantName(
   c: Pick<ClaimRow, 'firstName' | 'lastName' | 'id'>
 ): string {
   return (
@@ -198,7 +205,9 @@ export interface DecisionView {
   decisionDate: IsoDate | null;
   office: string | null;
   refundAmountEur: number | null;
+  /** Client: only rows that passed the check; staff see all of them. */
   periods: PayoutDecisionPeriod[];
+  periodsCheck: PeriodsCheck;
   /**
    * GPR: the formal objection deadline as verified by Vividius, or
    * "unverified" (the client checks the decision). null for bAV.
@@ -264,8 +273,10 @@ export interface ClientPayoutState {
   tasks: ClientPayoutTask[];
   decision: DecisionView | null;
   release: ReleaseView | null;
-  /** Latest missing-period report (screen 09 "after submitting"). */
-  report: { id: string; createdAt: string | null; status: string } | null;
+  /** Unfinished report on the shown decision (screen 1a). */
+  reportDraft: ReportDraftView | null;
+  /** Latest submitted report; documents can still be added to it. */
+  report: ReportView | null;
   /**
    * Funds are in but no verified decision (EM): the client can upload the
    * letter or say it has not arrived.
@@ -296,7 +307,7 @@ export interface ClientTransferView {
  * A DRV decision has a formal objection deadline Vividius verifies; the
  * bAV provider's letter keeps the 30 Oct 2026 dates.
  */
-function hasFormalDeadline(c: Pick<ClaimRow, 'caseType'>): boolean {
+export function hasFormalDeadline(c: Pick<ClaimRow, 'caseType'>): boolean {
   return c.caseType !== 'bav_cashout';
 }
 
@@ -338,13 +349,15 @@ function decisionView(
   claim: Pick<ClaimRow, 'caseType'>
 ): DecisionView {
   const ext = (d.extraction ?? {}) as { pageCount?: number };
+  const periods = (d.periods ?? []) as PayoutDecisionPeriod[];
   return {
     id: d.id,
     receivedAt: d.receivedAt,
     decisionDate: d.decisionDate ?? null,
     office: d.office ?? null,
     refundAmountEur: n(d.refundAmountEur),
-    periods: (d.periods ?? []) as PayoutDecisionPeriod[],
+    periods,
+    periodsCheck: checkPeriods(periods, n(d.refundAmountEur)),
     formalDeadline: hasFormalDeadline(claim)
       ? formalDeadline(d, todayBerlin())
       : null,
@@ -359,6 +372,15 @@ function decisionView(
     source: d.source,
     publishedAt: d.publishedAt ? d.publishedAt.toISOString() : null,
   };
+}
+
+/** The client never sees rows that do not match the approved amount. */
+function clientDecisionView(
+  d: DecisionRow,
+  claim: Pick<ClaimRow, 'caseType'>
+): DecisionView {
+  const v = decisionView(d, claim);
+  return v.periodsCheck === 'ok' ? v : { ...v, periods: [] };
 }
 
 function intakeAccount(c: ClaimRow): PayoutAccount {
@@ -677,7 +699,7 @@ export class PayoutFlowService {
     return { claim, release };
   }
 
-  private static async decisionForUser(
+  static async decisionForUser(
     userId: string,
     decisionId: string
   ): Promise<{ claim: ClaimRow; decision: DecisionRow }> {
@@ -1223,6 +1245,7 @@ export class PayoutFlowService {
     });
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
+    await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
       { decisionId: row.id, receivedAt },
@@ -1335,8 +1358,55 @@ export class PayoutFlowService {
       if (row.publishedAt)
         await this.matchReleases(claimId, actor).catch(() => null);
     }
-    if (row.publishedAt) await PayoutEmailService.run(claimId);
+    if (row.publishedAt) {
+      await this.flagPeriods(claim, row);
+      await PayoutEmailService.run(claimId);
+    }
     return decisionView(row, claim);
+  }
+
+  /**
+   * Spec v1.5 screen 1: periods that do not add up to the approved amount
+   * are kept from the client and checked by staff against the decision.
+   * The task closes once the corrected rows add up.
+   */
+  private static async flagPeriods(
+    claim: ClaimRow,
+    d: DecisionRow
+  ): Promise<void> {
+    if (!hasFormalDeadline(claim)) return;
+    const key = `periods_check:${d.id}`;
+    try {
+      const check = checkPeriods(d.periods ?? [], n(d.refundAmountEur));
+      if (check === 'check')
+        await PayoutEmailService.openTask(
+          { claim, managerEmail: null },
+          {
+            task: 'periods_check',
+            key,
+            releaseId: null,
+            urgent: false,
+            detail:
+              'The periods read from the decision do not add up to the approved amount. The client sees the decision and the amount, but no table. Compare the rows with the decision and correct them.',
+          }
+        );
+      else
+        await db
+          .update(payoutTasks)
+          .set({
+            status: 'done',
+            resolvedAt: new Date(),
+            resolutionNote: 'The periods add up',
+          })
+          .where(
+            and(eq(payoutTasks.dedupeKey, key), eq(payoutTasks.status, 'open'))
+          );
+    } catch (error) {
+      logger.error('Payout: periods check failed', {
+        claimId: claim.id,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /**
@@ -1425,6 +1495,7 @@ export class PayoutFlowService {
       objectionDeadline: row.objectionDeadline,
       deadlineVerified: !!row.deadlineVerifiedAt,
     });
+    await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
       { decisionId, receivedAt: row.receivedAt },
@@ -1446,7 +1517,12 @@ export class PayoutFlowService {
       db
         .select()
         .from(payoutCustomerInputs)
-        .where(eq(payoutCustomerInputs.claimId, claimId))
+        .where(
+          and(
+            eq(payoutCustomerInputs.claimId, claimId),
+            ne(payoutCustomerInputs.status, 'draft')
+          )
+        )
         .orderBy(desc(payoutCustomerInputs.createdAt)),
     ]);
     return {
@@ -1712,27 +1788,6 @@ export class PayoutFlowService {
     );
   }
 
-  static async resolveCustomerInput(
-    inputId: string,
-    note: string | null,
-    actor: Actor
-  ): Promise<void> {
-    const [r] = await db
-      .update(payoutCustomerInputs)
-      .set({
-        status: 'done',
-        resolvedAt: new Date(),
-        resolvedBy: actor.id,
-        resolutionNote: note,
-      })
-      .where(eq(payoutCustomerInputs.id, inputId))
-      .returning();
-    if (!r) throw new PayoutFlowError('Report not found', 404);
-    await this.audit(actor, 'payout_customer_input_resolved', r.claimId, {
-      inputId,
-    });
-  }
-
   // ---------------- client ----------------
 
   static async getClientState(userId: string): Promise<ClientPayoutState> {
@@ -1758,12 +1813,12 @@ export class PayoutFlowService {
         ? await this.decisionById(release.decisionId)
         : await this.latestDecision(claim.id, true);
     }
-    const [report] = await db
-      .select()
-      .from(payoutCustomerInputs)
-      .where(eq(payoutCustomerInputs.claimId, claim.id))
-      .orderBy(desc(payoutCustomerInputs.createdAt))
-      .limit(1);
+    const { DecisionReportService } = await import('./decision-report');
+    const report = await DecisionReportService.latest(claim.id);
+    const reportDraft =
+      decision && !decision.reviewOutcome
+        ? await DecisionReportService.draft(decision.id)
+        : null;
 
     const tasks: ClientPayoutTask[] = [];
     if (decision && !decision.reviewOutcome) {
@@ -1772,14 +1827,19 @@ export class PayoutFlowService {
         id: decision.id,
         title: 'Review your refund decision',
         dueDate: decision.clientReviewBy,
-        href: '/account/payout/review',
+        // A started report is resumed where the client left it.
+        href: reportDraft
+          ? '/account/payout/review/missing'
+          : '/account/payout/review',
       });
     }
     // Payout authorisation: decision published, funds matched, no hold.
+    // Spec v1.5 (GPR): one journey, so the review comes first.
     if (
       release &&
       release.status === 'open' &&
       decision &&
+      (!gated || decision.reviewOutcome) &&
       !claim.payoutHoldAt
     ) {
       tasks.push({
@@ -1804,154 +1864,61 @@ export class PayoutFlowService {
       zeApplicable: !direct,
       client: { firstName: claim.firstName, lastName: claim.lastName },
       tasks,
-      decision: decision ? decisionView(decision, claim) : null,
+      decision: decision ? clientDecisionView(decision, claim) : null,
       release: release
         ? releaseView(claim, release, atlaesIban, !!decision)
         : null,
       decisionRequest: extra.decisionRequest,
       transfer: direct ? null : extra.transfer,
-      report: report
-        ? {
-            id: report.id,
-            createdAt: report.createdAt ? report.createdAt.toISOString() : null,
-            status: report.status,
-          }
-        : null,
+      reportDraft,
+      report,
     };
   }
 
   static async decisionDocumentUrl(
     userId: string,
-    decisionId: string
+    decisionId: string,
+    download = false
   ): Promise<string | null> {
     const { decision } = await this.decisionForUser(userId, decisionId);
     if (!decision.documentId) return null;
     const [doc] = await db
-      .select({ s3Key: documents.s3Key })
+      .select({ s3Key: documents.s3Key, fileName: documents.fileName })
       .from(documents)
       .where(eq(documents.id, decision.documentId))
       .limit(1);
-    return doc ? getPresignedUrl(doc.s3Key, 900) : null;
+    return doc
+      ? getPresignedUrl(doc.s3Key, 900, download ? doc.fileName : undefined)
+      : null;
   }
 
-  /** Option A "Confirm periods and amounts" → event "Bescheid confirmed". */
+  /** "Everything looks right" → event "Bescheid confirmed". */
   static async confirmDecision(
     userId: string,
     decisionId: string
   ): Promise<void> {
-    const { claim, decision } = await this.decisionForUser(userId, decisionId);
-    if (decision.reviewOutcome)
-      throw new PayoutFlowError('This review is no longer open', 409);
-    await db
+    const { claim } = await this.decisionForUser(userId, decisionId);
+    const [row] = await db
       .update(payoutDecisions)
       .set({
         reviewOutcome: 'confirmed',
         reviewedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(payoutDecisions.id, decisionId));
+      .where(
+        and(
+          eq(payoutDecisions.id, decisionId),
+          isNull(payoutDecisions.reviewOutcome)
+        )
+      )
+      .returning({ id: payoutDecisions.id });
+    if (!row) throw new PayoutFlowError('This review is no longer open', 409);
+    const { DecisionReportService } = await import('./decision-report');
+    await DecisionReportService.discardDraft(decisionId);
     await this.audit({ id: userId }, 'payout_bescheid_confirmed', claim.id, {
       decisionId,
     });
     await PayoutEmailService.run(claim.id);
-  }
-
-  /**
-   * Option B "Report missing periods or amounts" → event "Bescheid
-   * disputed": customer-input record + internal ATLAES task carrying the
-   * objection deadline; ops notified. No automatic objection.
-   */
-  static async reportMissing(
-    userId: string,
-    decisionId: string,
-    description: string,
-    files: File[]
-  ): Promise<{ inputId: string }> {
-    const { claim, decision } = await this.decisionForUser(userId, decisionId);
-    if (decision.reviewOutcome)
-      throw new PayoutFlowError('This review is no longer open', 409);
-    const text = description.trim();
-    if (!text)
-      throw new PayoutFlowError('Please describe what is missing or wrong.');
-    if (text.length > 5000)
-      throw new PayoutFlowError('Description is too long.');
-    if (files.length > 20)
-      throw new PayoutFlowError('Too many files (max 20).');
-    files.forEach((f) => checkUpload(f));
-    // Only a verified date is passed on (bAV: the calculated one).
-    const deadline = hasFormalDeadline(claim)
-      ? formalDeadline(decision, todayBerlin()).date
-      : decision.objectionDeadline;
-    const deadlineText =
-      deadline ?? 'not verified yet, check with Vividius now';
-    const documentIds: string[] = [];
-    for (const f of files) {
-      documentIds.push(
-        await this.storeFile(
-          claim,
-          'payslips',
-          {
-            name: f.name,
-            type: f.type,
-            bytes: Buffer.from(await f.arrayBuffer()),
-          },
-          'payslip',
-          'payslip'
-        )
-      );
-    }
-    const [input] = await db
-      .insert(payoutCustomerInputs)
-      .values({
-        claimId: claim.id,
-        decisionId,
-        kind: 'missing_periods',
-        description: text,
-        documentIds,
-        objectionDeadline: deadline,
-        createdBy: userId,
-      })
-      .returning();
-    await db
-      .update(payoutDecisions)
-      .set({
-        reviewOutcome: 'disputed',
-        reviewedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutDecisions.id, decisionId));
-    await sendOpsLawFirmActivityEmail({
-      brand: mailBrandForClaim(claim),
-      subject: `Missing periods reported: ${claimantName(claim)}`,
-      summary: `${claimantName(claim)} reported missing periods or amounts on the refund decision.`,
-      detailLines: [
-        `Objection deadline: ${deadlineText}.`,
-        `Payslips uploaded: ${documentIds.length}.`,
-        `Client's description: ${text}`,
-        'Review manually; no automatic objection and no promise to the client.',
-      ],
-      claimUrl: adminCaseUrl(claim.id),
-    }).catch(() => false);
-    await this.audit({ id: userId }, 'payout_bescheid_disputed', claim.id, {
-      decisionId,
-      inputId: input.id,
-      documentIds,
-      objectionDeadline: deadline,
-    });
-    // A reported issue is an admin task, never agreement; it does not
-    // block payout authorisation by itself (admin can set a payout hold).
-    await PayoutEmailService.openTask(
-      { claim, managerEmail: null },
-      {
-        task: 'review_issue',
-        key: `review_issue:${input.id}`,
-        releaseId: null,
-        urgent: false,
-        detail: `The client reported missing or wrong periods/amounts (objection deadline: ${deadlineText}). Set a payout hold if the payout must wait.`,
-      }
-    ).catch(() => false);
-    await PayoutEmailService.run(claim.id);
-    return { inputId: input.id };
   }
 
   /**
@@ -2301,6 +2268,18 @@ export class PayoutFlowService {
     const { claim, release } = await this.releaseForUser(userId, releaseId);
     if (release.status !== 'open')
       throw new PayoutFlowError('This release is no longer open', 409);
+    // Spec v1.5: confirming or reporting an issue comes before the payout.
+    if (readinessGated(claim)) {
+      const decision = release.decisionId
+        ? await this.decisionById(release.decisionId)
+        : await this.latestDecision(claim.id, true);
+      if (decision && !decision.reviewOutcome)
+        throw new PayoutFlowError(
+          'Please review your refund decision first',
+          409,
+          'review_open'
+        );
+    }
     const blockers = signingBlockers(
       claim,
       release,

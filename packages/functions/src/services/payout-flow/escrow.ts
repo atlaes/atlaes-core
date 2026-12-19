@@ -39,6 +39,8 @@ import {
   type IsoDate,
 } from './deadlines';
 import { normaliseCurrency } from './currency-routing';
+import { DecisionReportService } from './decision-report';
+import { checkPeriods } from './periods';
 import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
@@ -708,15 +710,19 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
-    let pendingUrl: string | null = null;
-    if (pending?.documentId) {
+    const urlOf = async (documentId: string | null | undefined) => {
+      if (!documentId) return null;
       const [doc] = await db
         .select({ s3Key: documents.s3Key })
         .from(documents)
-        .where(eq(documents.id, pending.documentId))
+        .where(eq(documents.id, documentId))
         .limit(1);
-      pendingUrl = doc ? await getPresignedUrl(doc.s3Key, 900) : null;
-    }
+      return doc ? getPresignedUrl(doc.s3Key, 900) : null;
+    };
+    const publishedAmount =
+      published?.refundAmountEur != null
+        ? Number(published.refundAmountEur)
+        : null;
     return {
       today: todayBerlin(),
       readinessGated: gated,
@@ -724,7 +730,7 @@ export class PayoutEscrowService {
         ? {
             decisionId: pending.id,
             uploadedAt: iso(pending.createdAt),
-            documentUrl: pendingUrl,
+            documentUrl: await urlOf(pending.documentId),
           }
         : null,
       // The published decision and its verified deadline (editable).
@@ -740,8 +746,18 @@ export class PayoutEscrowService {
                 ? null
                 : formalDeadline(published, todayBerlin()),
             deadlineVerifiedAt: iso(published.deadlineVerifiedAt),
+            documentUrl: await urlOf(published.documentId),
+            refundAmountEur: publishedAmount,
+            periods: published.periods ?? [],
+            // Not 'ok': the client sees no table (spec v1.5, screen 1).
+            periodsCheck: checkPeriods(
+              published.periods ?? [],
+              publishedAmount
+            ),
           }
         : null,
+      // Client reports on the decision, newest first.
+      reports: await DecisionReportService.forAdmin(claimId),
       hold: claim.payoutHoldAt
         ? { reason: claim.payoutHoldReason, at: iso(claim.payoutHoldAt) }
         : null,
@@ -795,10 +811,7 @@ export class PayoutEscrowService {
                   ? 'staff'
                   : null,
             gap: gated ? readinessGap(published ?? null, r) : null,
-            decisionAmountEur:
-              published?.refundAmountEur != null
-                ? Number(published.refundAmountEur)
-                : null,
+            decisionAmountEur: publishedAmount,
           },
         })),
       emails: emails.map((e) => ({

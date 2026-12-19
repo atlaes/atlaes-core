@@ -139,6 +139,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   deadline_unverified: 'Objection deadline not verified',
   deadline_short: 'Objection deadline is close',
   deadline_passed: 'Objection deadline appears to have passed',
+  periods_check: 'Check the periods on the decision',
 };
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>

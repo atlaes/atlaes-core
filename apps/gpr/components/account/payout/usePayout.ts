@@ -57,6 +57,25 @@ export function usePayoutView(redirectTo: string): PayoutView {
   return { state: 'ready', data: query.data };
 }
 
+/**
+ * Payout steps 2–4: a client who has not reviewed the decision yet (saved
+ * link) is taken to the review first, unless the payout is already open.
+ */
+export function useReleaseView(redirectTo: string): PayoutView {
+  const router = useRouter();
+  const view = usePayoutView(redirectTo);
+  const tasks = view.state === 'ready' ? view.data.tasks : [];
+  const review = tasks.some((t) => t.kind === 'release_refund')
+    ? null
+    : (tasks.find((t) => t.kind === 'review_decision')?.href ?? null);
+  const closed =
+    view.state === 'ready' && view.data.release?.status === 'open' && !!review;
+  useEffect(() => {
+    if (closed && review) router.replace(review);
+  }, [closed, review, router]);
+  return closed ? { state: 'loading' } : view;
+}
+
 export function useInvalidatePayout() {
   const qc = useQueryClient();
   return () =>
@@ -74,14 +93,27 @@ export function useConfirmDecision() {
   });
 }
 
-export function useReportMissing() {
+export function useSubmitReport() {
   const invalidate = useInvalidatePayout();
   return useMutation({
     mutationFn: (v: {
       decisionId: string;
       description: string;
-      files: File[];
-    }) => payoutApi.reportMissing(v.decisionId, v.description, v.files),
+      noEvidence: boolean;
+    }) =>
+      payoutApi.submitReport(v.decisionId, {
+        description: v.description,
+        noEvidence: v.noEvidence,
+      }),
+    onSuccess: () => invalidate(),
+  });
+}
+
+export function useAddReportDocuments() {
+  const invalidate = useInvalidatePayout();
+  return useMutation({
+    mutationFn: (v: { reportId: string; files: File[] }) =>
+      payoutApi.addReportDocuments(v.reportId, v.files),
     onSuccess: () => invalidate(),
   });
 }

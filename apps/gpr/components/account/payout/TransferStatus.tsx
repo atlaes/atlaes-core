@@ -9,6 +9,7 @@ import payoutApi, {
 } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { Footer, NothingOpen, PayoutFrame, Question } from './PayoutFrame';
+import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { useConfirmReceipt } from './usePayout';
 
 export const RECEIPT_TITLE = 'Your payout';
@@ -141,6 +142,8 @@ export function TransferStatus({ data }: { data: PayoutState }) {
           </p>
         </div>
       ) : null}
+
+      {data.report ? <ReportAcknowledgement report={data.report} /> : null}
 
       {error ? (
         <p className="pay-error" role="alert">
