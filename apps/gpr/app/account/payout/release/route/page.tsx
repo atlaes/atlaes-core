@@ -6,12 +6,12 @@ import {
   PayoutStateView,
   releaseTitle,
 } from '@/components/account/payout/PayoutFrame';
-import { usePayoutView } from '@/components/account/payout/usePayout';
+import { useReleaseView } from '@/components/account/payout/usePayout';
 
 function Screen() {
-  const view = usePayoutView('/account/payout/release/route');
+  const view = useReleaseView('/account/payout/release/route');
   if (view.state !== 'ready')
-    return <PayoutStateView view={view} title={releaseTitle(2)} />;
+    return <PayoutStateView view={view} title={releaseTitle(3)} />;
   return <RoutePanel data={view.data} />;
 }
 

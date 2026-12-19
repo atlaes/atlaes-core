@@ -154,14 +154,12 @@ describe('payout readiness gate (db)', () => {
     expect(rel.matchedBy).toBe(adminId);
   });
 
-  it('after the match: review and release open, one combined invitation', async () => {
+  it('after the match: the review opens, one combined invitation', async () => {
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.decision?.id).toBe(decisionId);
     expect(st.release?.id).toBe(releaseId);
-    expect(st.tasks.map((t) => t.kind)).toEqual([
-      'review_decision',
-      'release_refund',
-    ]);
+    // The payout task follows once the decision is reviewed (one journey).
+    expect(st.tasks.map((t) => t.kind)).toEqual(['review_decision']);
     expect(await sentTemplates()).toEqual(['E1R']);
     await PayoutEmailService.run(claimId);
     expect(await sentTemplates()).toEqual(['E1R']);

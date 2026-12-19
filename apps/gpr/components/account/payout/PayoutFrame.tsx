@@ -4,16 +4,24 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { apiErrorMessage } from '@/lib/account-api';
+import type { PayoutState } from '@/lib/payout-api';
 import type { PayoutView } from './usePayout';
 
 const HELP_HREF = '/contact-us';
 
-export const RELEASE_STEPS = ['Bank details', 'Payout route', 'Sign'] as const;
+/** Progress of the whole journey (spec v1.5 §B). */
+export const JOURNEY_STEPS = [
+  'Decision',
+  'Your refund',
+  'Payout method',
+  'Review & sign',
+] as const;
+export type JourneyStep = 1 | 2 | 3 | 4;
 
 /**
  * Task chrome for the payout screens (Figma B 08–13): 72px top bar with
  * the wordmark, the task title in the centre, Help / Save & exit on the
- * right; body column 640 with the optional release progress (3 steps).
+ * right; body column 640 with the progress of the journey (4 steps).
  */
 export function PayoutFrame({
   title,
@@ -21,8 +29,8 @@ export function PayoutFrame({
   children,
 }: {
   title: string;
-  /** 1–3 for the release steps; omitted on the review screens. */
-  step?: 1 | 2 | 3;
+  /** Omitted outside the journey (no payout follows, after signing). */
+  step?: JourneyStep;
   children: ReactNode;
 }) {
   return (
@@ -45,7 +53,7 @@ export function PayoutFrame({
       <div className="pay-body">
         {step ? (
           <ol className="pay-progress" aria-label="Progress">
-            {RELEASE_STEPS.map((label, i) => (
+            {JOURNEY_STEPS.map((label, i) => (
               <li
                 key={label}
                 data-on={i < step ? 'true' : 'false'}
@@ -62,11 +70,21 @@ export function PayoutFrame({
   );
 }
 
-export function releaseTitle(step: 1 | 2 | 3): string {
-  return `Release your refund · Step ${step} of 3 · ${RELEASE_STEPS[step - 1]}`;
+export function releaseTitle(step: JourneyStep): string {
+  return `Release your refund · Step ${step} of 4 · ${JOURNEY_STEPS[step - 1]}`;
 }
 
-export const REVIEW_TITLE = 'Task · Review your refund decision';
+export const REVIEW_TITLE = 'Review your refund decision';
+
+/** Step 1 of the journey, or a task of its own when no payout follows. */
+export function reviewChrome(data: PayoutState): {
+  title: string;
+  step?: JourneyStep;
+} {
+  return data.release
+    ? { title: releaseTitle(1), step: 1 }
+    : { title: REVIEW_TITLE };
+}
 
 export function Question({ title, lead }: { title: string; lead?: ReactNode }) {
   return (

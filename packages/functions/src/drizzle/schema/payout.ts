@@ -5,9 +5,9 @@
  *  - `payout_decisions`: one row per Bescheid (E2). Extracted figures,
  *    admin corrections, the objection deadline and the client's review
  *    outcome (confirmed / disputed).
- *  - `payout_customer_inputs`: what the client reported on "Report missing
- *    periods" (free text + payslips) — the internal ATLAES task carrying
- *    the objection deadline.
+ *  - `payout_customer_inputs`: what the client reported on "Report a missing
+ *    period or amount" (free text + payslips), as a draft until submitted,
+ *    then the internal ATLAES task carrying the objection deadline.
  *  - `payout_releases`: one row per funds event (E1). Fee split, bank
  *    details, route choice log, the signed Zahlungserklärung and its audit
  *    record. A later additional payment is a new row (new invoice, new ZE).
@@ -25,10 +25,11 @@ import {
   jsonb,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { claims, claimsTable } from './claims';
 import { documents, users } from './shared';
 
@@ -117,7 +118,11 @@ export const payoutCustomerInputs = claims.table(
     description: text('description').notNull(),
     documentIds: jsonb('document_ids').$type<string[]>().default([]),
     objectionDeadline: date('objection_deadline'),
-    status: varchar('status', { length: 20 }).notNull().default('open'), // open | done
+    status: varchar('status', { length: 20 }).notNull().default('open'), // draft | open | done
+    // Migration 0051 (spec v1.5, screen 1a). A draft is the client's
+    // unfinished report; staff never see it.
+    noEvidence: boolean('no_evidence').notNull().default(false),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
     createdBy: uuid('created_by').references(() => users.id),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolvedBy: uuid('resolved_by').references(() => users.id),
@@ -126,6 +131,9 @@ export const payoutCustomerInputs = claims.table(
   },
   (table) => ({
     claimIdx: index('payout_customer_inputs_claim_id_idx').on(table.claimId),
+    draftUq: uniqueIndex('payout_customer_inputs_draft_uq')
+      .on(table.decisionId)
+      .where(sql`${table.status} = 'draft'`),
   })
 );
 

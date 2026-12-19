@@ -1,6 +1,6 @@
 /**
  * Client payout flow API (`/api/account/payout/*`, backend
- * routes/payout.ts). Review the refund decision (Figma 08/09), release
+ * routes/payout.ts). Review the refund decision (Figma G02/G03), release
  * the refund (10/11/13), sign the payment instruction (12).
  */
 import apiClient from './api';
@@ -18,6 +18,7 @@ export interface PayoutDecision {
   decisionDate: string | null;
   office: string | null;
   refundAmountEur: number | null;
+  /** Empty unless the rows add up to the approved amount. */
   periods: PayoutPeriod[];
   /** Verified by the law firm, or "unverified"; null when not a DRV decision. */
   formalDeadline: {
@@ -30,6 +31,29 @@ export interface PayoutDecision {
   reviewedAt: string | null;
   hasDocument: boolean;
   pageCount: number | null;
+}
+
+export interface ReportFile {
+  id: string;
+  name: string;
+  size: number | null;
+}
+
+/** Unfinished "Report a missing period or amount". */
+export interface ReportDraft {
+  description: string;
+  noEvidence: boolean;
+  files: ReportFile[];
+}
+
+export interface PayoutReport {
+  id: string;
+  decisionId: string | null;
+  createdAt: string | null;
+  status: string;
+  description: string;
+  evidence: 'received' | 'needed';
+  files: ReportFile[];
 }
 
 export interface FeePanelRow {
@@ -96,11 +120,15 @@ export interface PayoutTask {
 
 export interface PayoutState {
   claimId: string;
+  /** 'direct_to_client': the DRV pays the client, no payout steps. */
+  payoutRoute: 'escrow' | 'direct_to_client';
   client: { firstName: string | null; lastName: string | null };
   tasks: PayoutTask[];
   decision: PayoutDecision | null;
   release: PayoutRelease | null;
-  report: { id: string; createdAt: string | null; status: string } | null;
+  reportDraft: ReportDraft | null;
+  /** Latest submitted report; documents can be added at any time. */
+  report: PayoutReport | null;
   /** Funds are in but no verified decision: upload it or say it is missing. */
   decisionRequest: {
     open: boolean;
@@ -178,24 +206,64 @@ export const payoutApi = {
     const { data } = await apiClient.get(BASE);
     return data as PayoutState;
   },
-  async decisionDocumentUrl(decisionId: string): Promise<string | null> {
+  async decisionDocumentUrl(
+    decisionId: string,
+    download = false
+  ): Promise<string | null> {
     const { data } = await apiClient.get(
-      `${BASE}/decision/${decisionId}/document`
+      `${BASE}/decision/${decisionId}/document`,
+      { params: download ? { download: 1 } : undefined }
     );
     return (data?.url as string | null) ?? null;
   },
   async confirmDecision(decisionId: string): Promise<void> {
     await apiClient.post(`${BASE}/decision/${decisionId}/confirm`);
   },
-  async reportMissing(
+  async saveReportDraft(
     decisionId: string,
-    description: string,
-    files: File[]
+    draft: { description: string; noEvidence: boolean }
+  ): Promise<void> {
+    await apiClient.put(`${BASE}/decision/${decisionId}/report-draft`, draft);
+  },
+  async uploadReportFile(
+    decisionId: string,
+    file: File,
+    onProgress: (percent: number) => void
+  ): Promise<ReportFile> {
+    const form = new FormData();
+    form.append('file', file);
+    const { data } = await apiClient.post(
+      `${BASE}/decision/${decisionId}/report-draft/files`,
+      form,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) =>
+          onProgress(e.total ? Math.round((e.loaded / e.total) * 100) : 0),
+      }
+    );
+    return data.file as ReportFile;
+  },
+  async removeReportFile(decisionId: string, fileId: string): Promise<void> {
+    await apiClient.delete(
+      `${BASE}/decision/${decisionId}/report-draft/files/${fileId}`
+    );
+  },
+  /** Submits the draft; its files are already uploaded. */
+  async submitReport(
+    decisionId: string,
+    report: { description: string; noEvidence: boolean }
   ): Promise<void> {
     const form = new FormData();
-    form.append('description', description);
-    files.forEach((f) => form.append('files', f));
+    form.append('description', report.description);
+    form.append('noEvidence', String(report.noEvidence));
     await apiClient.post(`${BASE}/decision/${decisionId}/report`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  async addReportDocuments(reportId: string, files: File[]): Promise<void> {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
+    await apiClient.post(`${BASE}/report/${reportId}/documents`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },

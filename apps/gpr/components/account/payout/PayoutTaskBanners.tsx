@@ -3,6 +3,7 @@
 import type { PayoutTask } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { LinkButton } from '../primitives';
+import { ACK_COPY } from './copy';
 import { usePayoutStateQuery } from './usePayout';
 
 /**
@@ -20,7 +21,10 @@ const BUTTON: Record<PayoutTask['kind'], string> = {
 export function PayoutTaskBanners() {
   const query = usePayoutStateQuery(true);
   const tasks = query.data?.tasks ?? [];
-  if (!tasks.length) return null;
+  // A report stays open for documents until the team has checked it.
+  const report = query.data?.report;
+  const reportOpen = !!report && report.status !== 'done';
+  if (!tasks.length && !reportOpen) return null;
   return (
     <>
       {tasks.map((t) => (
@@ -40,6 +44,19 @@ export function PayoutTaskBanners() {
           </LinkButton>
         </div>
       ))}
+      {report && reportOpen ? (
+        <div className="acc-banner" role="status">
+          <div className="acc-banner-text">
+            <p className="acc-banner-title">
+              {ACK_COPY[report.evidence].title}
+            </p>
+            <p className="acc-banner-body">{ACK_COPY[report.evidence].text}</p>
+          </div>
+          <LinkButton href="/account/payout/documents" size="sm">
+            {ACK_COPY.add}
+          </LinkButton>
+        </div>
+      ) : null}
     </>
   );
 }

@@ -22,6 +22,7 @@ import {
 import { RELEASE_FIGMA as T, releaseBankHint } from './copy';
 import { FeePanel } from './FeePanel';
 import { Footer, PayoutFrame, Question, releaseTitle } from './PayoutFrame';
+import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { ReleaseClosed } from './ReleaseClosed';
 import { useInvalidatePayout } from './usePayout';
 
@@ -261,7 +262,10 @@ export function ReleaseBank({ data }: { data: PayoutState }) {
   );
 
   return (
-    <PayoutFrame title={releaseTitle(1)} step={1}>
+    <PayoutFrame title={releaseTitle(2)} step={2}>
+      {data.report && data.report.decisionId === data.decision?.id ? (
+        <ReportAcknowledgement report={data.report} />
+      ) : null}
       <Question title={T.title} lead={T.lead} />
       <FeePanel panel={release.panel} />
 
