@@ -22,7 +22,16 @@
  *     → account / route; ze_document_id + ze_s3_key = the signed ZE).
  */
 
-import { and, asc, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  sql,
+} from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
@@ -65,7 +74,16 @@ import { PayoutAccountsService } from '../payout-accounts';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
-import { isIsoDate, reviewDates, todayBerlin, type IsoDate } from './deadlines';
+import {
+  capReviewDate,
+  formalDeadline,
+  isIsoDate,
+  reviewDates,
+  todayBerlin,
+  verifiedDatesProblem,
+  type FormalDeadline,
+  type IsoDate,
+} from './deadlines';
 import { buildFeePanel, SMALL_REFUND_FLAG, type FeePanel } from './fee-panel';
 import {
   buildRouteOptions,
@@ -181,7 +199,12 @@ export interface DecisionView {
   office: string | null;
   refundAmountEur: number | null;
   periods: PayoutDecisionPeriod[];
-  objectionDeadline: IsoDate;
+  /**
+   * GPR: the formal objection deadline as verified by Vividius, or
+   * "unverified" (the client checks the decision). null for bAV.
+   */
+  formalDeadline: FormalDeadline | null;
+  /** Requested review date; separate from the formal deadline. */
   clientReviewBy: IsoDate;
   reviewOutcome: string | null;
   reviewedAt: string | null;
@@ -269,7 +292,51 @@ export interface ClientTransferView {
   receiptStatus: string | null;
 }
 
-function decisionView(d: DecisionRow): DecisionView {
+/**
+ * A DRV decision has a formal objection deadline Vividius verifies; the
+ * bAV provider's letter keeps the 30 Oct 2026 dates.
+ */
+function hasFormalDeadline(c: Pick<ClaimRow, 'caseType'>): boolean {
+  return c.caseType !== 'bav_cashout';
+}
+
+interface VerifiedDatesInput {
+  /** Notification date and formal deadline as verified by Vividius. */
+  notificationDate?: IsoDate | null;
+  objectionDeadline?: IsoDate | null;
+}
+
+/** The verified dates to store, or null when none were entered. */
+function verifiedDates(
+  claim: Pick<ClaimRow, 'caseType'>,
+  input: VerifiedDatesInput,
+  actor: Actor
+) {
+  const notificationDate = input.notificationDate || null;
+  const objectionDeadline = input.objectionDeadline || null;
+  if (!notificationDate && !objectionDeadline) return null;
+  if (!hasFormalDeadline(claim))
+    throw new PayoutFlowError(
+      'A verified objection deadline applies to DRV decisions only'
+    );
+  const problem = verifiedDatesProblem(
+    notificationDate,
+    objectionDeadline,
+    todayBerlin()
+  );
+  if (problem) throw new PayoutFlowError(problem, 400, 'deadline_invalid');
+  return {
+    notificationDate,
+    objectionDeadline,
+    deadlineVerifiedAt: new Date(),
+    deadlineVerifiedBy: actor.id,
+  };
+}
+
+function decisionView(
+  d: DecisionRow,
+  claim: Pick<ClaimRow, 'caseType'>
+): DecisionView {
   const ext = (d.extraction ?? {}) as { pageCount?: number };
   return {
     id: d.id,
@@ -278,7 +345,9 @@ function decisionView(d: DecisionRow): DecisionView {
     office: d.office ?? null,
     refundAmountEur: n(d.refundAmountEur),
     periods: (d.periods ?? []) as PayoutDecisionPeriod[],
-    objectionDeadline: d.objectionDeadline,
+    formalDeadline: hasFormalDeadline(claim)
+      ? formalDeadline(d, todayBerlin())
+      : null,
     clientReviewBy: d.clientReviewBy,
     reviewOutcome: d.reviewOutcome ?? null,
     reviewedAt: d.reviewedAt ? d.reviewedAt.toISOString() : null,
@@ -896,7 +965,7 @@ export class PayoutFlowService {
     actor: Actor | null = null
   ): Promise<string | null> {
     const claim = await this.getClaim(claimId);
-    if (!readinessGated(claim) || isDirectDrvRefund(claim)) return null;
+    if (!readinessGated(claim)) return null;
     const decision = await this.latestDecision(claimId, true);
     const target = autoMatchTarget(decision, await this.releases(claimId));
     if (!decision || !target) return null;
@@ -995,9 +1064,10 @@ export class PayoutFlowService {
 
   /**
    * Attach a Bescheid, run OCR, store the decision record. Admin values
-   * override extracted ones. Objection deadline = receivedAt + 1 month;
-   * client review-by = deadline − 7 days unless admin supplies the
-   * verified date (bAV: never a DRV deadline by default).
+   * override extracted ones. GPR: the formal objection deadline is only
+   * stored when Vividius verified it (with the notification date), never
+   * calculated (spec v1.5). The requested review date starts from the
+   * receipt date unless admin supplies one.
    *
    * Escrow payout spec (30 Oct 2026): `receivedAt` is the actual
    * recipient's receipt date, `atlaesReceivedAt` ATLAES's own (the
@@ -1017,6 +1087,8 @@ export class PayoutFlowService {
       recipient?: DecisionRecipient | null;
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
       publish?: boolean;
       source?: 'admin' | 'client_upload';
       /** A client's pages merged into one PDF may exceed the 10MB limit. */
@@ -1026,6 +1098,7 @@ export class PayoutFlowService {
   ): Promise<DecisionView> {
     const claim = await this.getClaim(claimId);
     checkUpload(input.file, input.maxBytes);
+    const verified = verifiedDates(claim, input, actor);
     const bytes = Buffer.from(await input.file.arrayBuffer());
     const documentId = await this.storeFile(
       claim,
@@ -1111,8 +1184,18 @@ export class PayoutFlowService {
         refundAmountEur:
           amount !== null && Number.isFinite(amount) ? amount.toFixed(2) : null,
         periods: input.periods ?? ocrPeriods,
-        objectionDeadline: dates.objectionDeadline,
-        clientReviewBy: dates.clientReviewBy,
+        objectionDeadline: hasFormalDeadline(claim)
+          ? null
+          : dates.objectionDeadline,
+        ...(verified ?? {}),
+        clientReviewBy:
+          verified && !input.reviewBy
+            ? capReviewDate(
+                dates.clientReviewBy,
+                verified.objectionDeadline,
+                todayBerlin()
+              )
+            : dates.clientReviewBy,
         extraction: { ...(extraction ?? {}), pageCount },
         extractionError,
         recipient:
@@ -1132,17 +1215,20 @@ export class PayoutFlowService {
       atlaesReceivedAt,
       source,
       published: publish,
-      ...dates,
+      clientReviewBy: row.clientReviewBy,
+      notificationDate: row.notificationDate,
+      objectionDeadline: row.objectionDeadline,
+      deadlineVerified: !!row.deadlineVerifiedAt,
       extractionError,
     });
     // An unpublished decision is not a client-facing event yet.
-    if (!publish) return decisionView(row);
+    if (!publish) return decisionView(row, claim);
     await this.onDecisionRecorded(
       claimId,
       { decisionId: row.id, receivedAt },
       actor
     );
-    return decisionView(row);
+    return decisionView(row, claim);
   }
 
   /** Admin corrections of the extracted values. */
@@ -1159,9 +1245,13 @@ export class PayoutFlowService {
       atlaesReceivedAt?: IsoDate;
       /** Admin-verified review due date (kept on later receivedAt edits). */
       reviewBy?: IsoDate;
+      /** Both null: the recorded deadline was wrong, unverified again. */
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
+    const claim = await this.getClaim(claimId);
     const [d] = await db
       .select()
       .from(payoutDecisions)
@@ -1183,8 +1273,32 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Invalid receivedAt');
       const dates = reviewDates(patch.receivedAt);
       set.receivedAt = patch.receivedAt;
-      set.objectionDeadline = dates.objectionDeadline;
+      // GPR: the receipt date never moves the formal deadline.
+      if (!hasFormalDeadline(claim))
+        set.objectionDeadline = dates.objectionDeadline;
       if (!d.reviewDueVerifiedAt) set.clientReviewBy = dates.clientReviewBy;
+    }
+    const deadlineTouched =
+      patch.notificationDate !== undefined ||
+      patch.objectionDeadline !== undefined;
+    if (deadlineTouched) {
+      const verified = verifiedDates(claim, patch, actor);
+      if (verified) {
+        Object.assign(set, verified);
+        if (!d.reviewDueVerifiedAt && !d.reviewOutcome)
+          set.clientReviewBy = capReviewDate(
+            set.clientReviewBy ?? d.clientReviewBy,
+            verified.objectionDeadline,
+            todayBerlin()
+          );
+      } else if (hasFormalDeadline(claim)) {
+        Object.assign(set, {
+          notificationDate: null,
+          objectionDeadline: null,
+          deadlineVerifiedAt: null,
+          deadlineVerifiedBy: null,
+        });
+      }
     }
     if (patch.reviewBy !== undefined) {
       if (!isIsoDate(patch.reviewBy))
@@ -1222,7 +1336,7 @@ export class PayoutFlowService {
         await this.matchReleases(claimId, actor).catch(() => null);
     }
     if (row.publishedAt) await PayoutEmailService.run(claimId);
-    return decisionView(row);
+    return decisionView(row, claim);
   }
 
   /**
@@ -1237,9 +1351,12 @@ export class PayoutFlowService {
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
       recipient?: DecisionRecipient | null;
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
+    const claim = await this.getClaim(claimId);
     const [d] = await db
       .select()
       .from(payoutDecisions)
@@ -1268,8 +1385,18 @@ export class PayoutFlowService {
     if (input.receivedAt) {
       const dates = reviewDates(input.receivedAt);
       set.receivedAt = input.receivedAt;
-      set.objectionDeadline = dates.objectionDeadline;
+      if (!hasFormalDeadline(claim))
+        set.objectionDeadline = dates.objectionDeadline;
       set.clientReviewBy = dates.clientReviewBy;
+    }
+    const verified = verifiedDates(claim, input, actor);
+    if (verified) {
+      Object.assign(set, verified);
+      set.clientReviewBy = capReviewDate(
+        set.clientReviewBy ?? d.clientReviewBy,
+        verified.objectionDeadline,
+        todayBerlin()
+      );
     }
     if (input.reviewBy) {
       set.clientReviewBy = input.reviewBy;
@@ -1294,13 +1421,16 @@ export class PayoutFlowService {
       decisionId,
       reviewBy: row.clientReviewBy,
       atlaesReceivedAt: row.atlaesReceivedAt,
+      notificationDate: row.notificationDate,
+      objectionDeadline: row.objectionDeadline,
+      deadlineVerified: !!row.deadlineVerifiedAt,
     });
     await this.onDecisionRecorded(
       claimId,
       { decisionId, receivedAt: row.receivedAt },
       actor
     );
-    return decisionView(row);
+    return decisionView(row, claim);
   }
 
   static async getAdminState(claimId: string) {
@@ -1333,7 +1463,9 @@ export class PayoutFlowService {
       },
       deregistrationSurcharge: deregistrationSurchargeView(claim, rows),
       decisions: decisions.map((d) => ({
-        ...decisionView(d),
+        ...decisionView(d, claim),
+        notificationDate: d.notificationDate ?? null,
+        deadlineVerifiedAt: d.deadlineVerifiedAt,
         extraction: d.extraction,
         extractionError: d.extractionError,
       })),
@@ -1567,11 +1699,17 @@ export class PayoutFlowService {
   }
 
   static async listOpenCustomerInputs() {
-    return db
-      .select()
-      .from(payoutCustomerInputs)
-      .where(eq(payoutCustomerInputs.status, 'open'))
-      .orderBy(asc(payoutCustomerInputs.objectionDeadline));
+    return (
+      db
+        .select()
+        .from(payoutCustomerInputs)
+        .where(eq(payoutCustomerInputs.status, 'open'))
+        // No verified deadline first: it needs checking now.
+        .orderBy(
+          sql`${payoutCustomerInputs.objectionDeadline} asc nulls first`,
+          asc(payoutCustomerInputs.createdAt)
+        )
+    );
   }
 
   static async resolveCustomerInput(
@@ -1666,7 +1804,7 @@ export class PayoutFlowService {
       zeApplicable: !direct,
       client: { firstName: claim.firstName, lastName: claim.lastName },
       tasks,
-      decision: decision ? decisionView(decision) : null,
+      decision: decision ? decisionView(decision, claim) : null,
       release: release
         ? releaseView(claim, release, atlaesIban, !!decision)
         : null,
@@ -1740,6 +1878,12 @@ export class PayoutFlowService {
     if (files.length > 20)
       throw new PayoutFlowError('Too many files (max 20).');
     files.forEach((f) => checkUpload(f));
+    // Only a verified date is passed on (bAV: the calculated one).
+    const deadline = hasFormalDeadline(claim)
+      ? formalDeadline(decision, todayBerlin()).date
+      : decision.objectionDeadline;
+    const deadlineText =
+      deadline ?? 'not verified yet, check with Vividius now';
     const documentIds: string[] = [];
     for (const f of files) {
       documentIds.push(
@@ -1764,7 +1908,7 @@ export class PayoutFlowService {
         kind: 'missing_periods',
         description: text,
         documentIds,
-        objectionDeadline: decision.objectionDeadline,
+        objectionDeadline: deadline,
         createdBy: userId,
       })
       .returning();
@@ -1781,7 +1925,7 @@ export class PayoutFlowService {
       subject: `Missing periods reported: ${claimantName(claim)}`,
       summary: `${claimantName(claim)} reported missing periods or amounts on the refund decision.`,
       detailLines: [
-        `Objection deadline: ${decision.objectionDeadline}.`,
+        `Objection deadline: ${deadlineText}.`,
         `Payslips uploaded: ${documentIds.length}.`,
         `Client's description: ${text}`,
         'Review manually; no automatic objection and no promise to the client.',
@@ -1792,7 +1936,7 @@ export class PayoutFlowService {
       decisionId,
       inputId: input.id,
       documentIds,
-      objectionDeadline: decision.objectionDeadline,
+      objectionDeadline: deadline,
     });
     // A reported issue is an admin task, never agreement; it does not
     // block payout authorisation by itself (admin can set a payout hold).
@@ -1803,7 +1947,7 @@ export class PayoutFlowService {
         key: `review_issue:${input.id}`,
         releaseId: null,
         urgent: false,
-        detail: `The client reported missing or wrong periods/amounts (objection deadline ${decision.objectionDeadline}). Set a payout hold if the payout must wait.`,
+        detail: `The client reported missing or wrong periods/amounts (objection deadline: ${deadlineText}). Set a payout hold if the payout must wait.`,
       }
     ).catch(() => false);
     await PayoutEmailService.run(claim.id);

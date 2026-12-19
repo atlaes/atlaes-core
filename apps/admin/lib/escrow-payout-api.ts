@@ -62,10 +62,30 @@ export interface EscrowRelease {
   };
 }
 
+/** Formal objection deadline as verified by Vividius; never calculated. */
+export interface FormalDeadline {
+  status: 'verified' | 'passed' | 'unverified';
+  date: string | null;
+}
+
+export interface EscrowDecision {
+  decisionId: string;
+  receivedAt: string;
+  /** Review date requested from the client (separate from the deadline). */
+  reviewBy: string;
+  reviewOutcome: 'confirmed' | 'disputed' | null;
+  notificationDate: string | null;
+  /** null for bAV. */
+  formalDeadline: FormalDeadline | null;
+  deadlineVerifiedAt: string | null;
+}
+
 export interface EscrowView {
   today: string;
   /** GPR (spec v1.5): no client payout contact before the match. */
   readinessGated: boolean;
+  /** Latest published decision. */
+  decision: EscrowDecision | null;
   pendingUpload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -117,12 +137,23 @@ export async function publishDecision(
     atlaesReceivedAt: string | null;
     reviewBy: string | null;
     recipient: DecisionRecipient | null;
+    notificationDate?: string | null;
+    objectionDeadline?: string | null;
   }
 ) {
   await apiClient.post(
     `${base(claimId)}/decision/${decisionId}/publish`,
     input
   );
+}
+
+/** Dates verified by Vividius; both null = no longer verified. */
+export async function saveDecisionDeadline(
+  claimId: string,
+  decisionId: string,
+  input: { notificationDate: string | null; objectionDeadline: string | null }
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, input);
 }
 
 export async function recordOnwardTransfer(

@@ -412,6 +412,8 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
     'record_decision' | 'notify_client' | 'mark_handled'
   >(preferred);
   const [receivedAt, setReceivedAt] = useState(l.createdAt.slice(0, 10));
+  const [notificationDate, setNotificationDate] = useState('');
+  const [objectionDeadline, setObjectionDeadline] = useState('');
   const [customerAction, setCustomerAction] = useState('');
   const [due, setDue] = useState('');
   const [source, setSource] = useState<'customer' | 'file'>('customer');
@@ -422,7 +424,13 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       completeLetter(
         l.id,
         action === 'record_decision'
-          ? { action, receivedAt, note: note.trim() || null }
+          ? {
+              action,
+              receivedAt,
+              notificationDate: notificationDate || null,
+              objectionDeadline: objectionDeadline || null,
+              note: note.trim() || null,
+            }
           : action === 'notify_client'
             ? {
                 action,
@@ -437,7 +445,7 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
   });
   const ready =
     action === 'record_decision'
-      ? !!receivedAt
+      ? !!receivedAt && !notificationDate === !objectionDeadline
       : action === 'notify_client'
         ? !!customerAction.trim()
         : !!note.trim();
@@ -471,9 +479,9 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       {action === 'record_decision' && (
         <>
           <p className="text-sm text-gray-600">
-            Records this Bescheid on the case (objection deadline and client
-            review run from the date the firm received it) and starts the payout
-            flow.
+            Records this Bescheid on the case. Enter the notification date and
+            the formal objection deadline once Vividius verified both; they are
+            never calculated. Without them the case gets an urgent alert.
           </p>
           <Field label="Received by the firm on" htmlFor={`rec-${l.id}`}>
             <input
@@ -485,6 +493,33 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
               className={inputClass}
             />
           </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field
+              label="Notification date (verified)"
+              htmlFor={`notified-${l.id}`}
+            >
+              <input
+                id={`notified-${l.id}`}
+                type="date"
+                max={todayIso()}
+                value={notificationDate}
+                onChange={(e) => setNotificationDate(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+            <Field
+              label="Formal objection deadline (verified)"
+              htmlFor={`deadline-${l.id}`}
+            >
+              <input
+                id={`deadline-${l.id}`}
+                type="date"
+                value={objectionDeadline}
+                onChange={(e) => setObjectionDeadline(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+          </div>
         </>
       )}
       {action === 'notify_client' && (

@@ -19,7 +19,12 @@ export interface PayoutDecision {
   office: string | null;
   refundAmountEur: number | null;
   periods: PayoutPeriod[];
-  objectionDeadline: string;
+  /** Verified by the law firm, or "unverified"; null when not a DRV decision. */
+  formalDeadline: {
+    status: 'verified' | 'passed' | 'unverified';
+    date: string | null;
+  } | null;
+  /** The review date we ask for; separate from the formal deadline. */
   clientReviewBy: string;
   reviewOutcome: 'confirmed' | 'disputed' | null;
   reviewedAt: string | null;

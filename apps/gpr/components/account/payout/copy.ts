@@ -25,13 +25,23 @@ export const REVIEW_COPY = {
   nextStepByEmail: 'We’ll email you about the next step.',
 };
 
+/** Formal objection deadline (refund decision & payout release v1.5). */
+export const DEADLINE_COPY = {
+  verified: (date: string) => `Formal objection deadline · ${date}`,
+  unverified: 'Check the objection deadline in your decision now',
+  passed: (date: string) =>
+    `The recorded objection deadline was ${date}. Please contact our partner law firm, Vividius, promptly.`,
+  report:
+    'Filing objections is outside our service. This report does not file an objection or extend the deadline. To object, follow the instructions in your decision without waiting for our reply or for payslips.',
+  open: 'View the instructions in your decision',
+  openFailed: 'The document could not be opened.',
+};
+
 /** Figma 08 / 09 chrome. */
 export const REVIEW_FIGMA = {
   title: 'Review your refund decision',
   lead: 'Your refund decision (Bescheid) has arrived at our partner law firm. Please check that all your employment periods in Germany are listed.',
-  bannerTitle: (date: string) => `Review by ${date}`,
-  bannerText:
-    'The deadline for a formal objection is based on when our partner law firm received the decision.',
+  bannerTitle: (date: string) => `Please review by ${date}`,
   pdfTitle: (office: string | null) =>
     `Bescheid — ${office || 'Deutsche Rentenversicherung'}`,
   pdfMeta: (pages: number | null) =>

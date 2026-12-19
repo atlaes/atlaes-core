@@ -19,6 +19,7 @@ const decision = {
   atlaesReceivedAt: '2026-11-02',
   reviewBy: '2026-11-25',
   reviewOutcome: null,
+  formal: null,
 } as const;
 
 function release(over: Partial<PlannerRelease> = {}): PlannerRelease {
@@ -439,9 +440,8 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
   it('decision only: no review-only e-mail, even when the review date is near', () => {
     const a = planPayoutActions(gpr({ today: '2026-11-20', releases: [] }));
     expect(emails(a)).toEqual([]);
-    expect(tasks(a)).toEqual(
-      expect.arrayContaining(['missing_funds', 'review_late_document'])
-    );
+    // The review date is renewed when the payout opens, so it is not late.
+    expect(tasks(a)).toEqual(['missing_funds']);
   });
 
   it('both present but not matched (mismatch, no amount): zero invitations', () => {
@@ -499,5 +499,69 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     const r = a.find((x) => x.kind === 'email');
     expect(r && r.kind === 'email' && r.template).toBe('E2R');
     expect(r && r.kind === 'email' && r.reviewDone).toBe(true);
+  });
+});
+
+describe('formal objection deadline alerts (spec v1.5)', () => {
+  const at = (
+    formal: PlannerCase['decision'] extends infer D
+      ? D extends { formal: infer F }
+        ? F
+        : never
+      : never,
+    over: Partial<PlannerCase> = {}
+  ) =>
+    planPayoutActions(
+      kase({ gated: true, decision: { ...decision, formal }, ...over })
+    );
+
+  it('unverified: urgent alert at once, with no funds and no client e-mail', () => {
+    const a = at({ status: 'unverified', date: null });
+    expect(emails(a)).toEqual([]);
+    expect(a).toEqual([
+      expect.objectContaining({
+        task: 'deadline_unverified',
+        key: 'deadline_unverified:d1',
+        urgent: true,
+      }),
+    ]);
+  });
+
+  it('verified: alerts from 14 days before, not earlier', () => {
+    // today is 2026-11-03
+    expect(tasks(at({ status: 'verified', date: '2026-11-18' }))).toEqual([]);
+    expect(tasks(at({ status: 'verified', date: '2026-11-17' }))).toEqual([
+      'deadline_short',
+    ]);
+  });
+
+  it('passed: alerts; a hold or contact pause never delays it', () => {
+    expect(
+      tasks(
+        at(
+          { status: 'passed', date: '2026-11-01' },
+          { payoutHold: true, contactPaused: true }
+        )
+      )
+    ).toEqual(['deadline_passed']);
+  });
+
+  it('stays on while the client disputes, ends once confirmed', () => {
+    const formal = { status: 'verified', date: '2026-11-10' } as const;
+    const outcome = (reviewOutcome: 'confirmed' | 'disputed') =>
+      tasks(at(formal, { decision: { ...decision, formal, reviewOutcome } }));
+    expect(outcome('disputed')).toEqual(['deadline_short']);
+    expect(outcome('confirmed')).toEqual([]);
+  });
+
+  it('GPR review is not overdue while the client cannot open it', () => {
+    const late = { today: '2026-12-01' };
+    const formal = { status: 'verified', date: '2027-01-15' } as const;
+    expect(
+      tasks(at(formal, { ...late, releases: [release({ matched: false })] }))
+    ).not.toContain('review_overdue');
+    expect(tasks(at(formal, { ...late, releases: [release()] }))).toContain(
+      'review_overdue'
+    );
   });
 });

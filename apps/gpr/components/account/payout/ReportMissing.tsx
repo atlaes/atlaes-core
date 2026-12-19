@@ -7,6 +7,7 @@ import type { PayoutState } from '@/lib/payout-api';
 import { fileBadge, validateAccountFile } from '../Dropzone';
 import { formatFileSize } from '../format';
 import { REVIEW_COPY, REVIEW_FIGMA as T } from './copy';
+import { FormalDeadline } from './FormalDeadline';
 import {
   Footer,
   NothingOpen,
@@ -105,6 +106,7 @@ export function ReportMissing({ data }: { data: PayoutState }) {
   return (
     <PayoutFrame title={REVIEW_TITLE}>
       <Question title={T.missingTitle} lead={T.missingLead} />
+      <FormalDeadline decision={decision} report />
       <form onSubmit={submit} noValidate className="pay-col">
         <div className="pay-field">
           <label htmlFor="pay-missing" className="pay-label">

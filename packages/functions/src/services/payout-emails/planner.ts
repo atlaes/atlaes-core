@@ -28,6 +28,7 @@
 
 import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
+import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { PayoutProduct, PayoutTemplate } from './templates';
 import {
   addDays,
@@ -44,7 +45,12 @@ export interface PlannerDecision {
   /** Verified review due date shown to the client. */
   reviewBy: IsoDate;
   reviewOutcome: 'confirmed' | 'disputed' | null;
+  /** Formal objection deadline (DRV decisions); null for bAV. */
+  formal: FormalDeadline | null;
 }
+
+/** A verified deadline this close counts as short (days). */
+export const SHORT_DEADLINE_DAYS = 14;
 
 export interface PlannerRelease {
   id: string;
@@ -184,6 +190,41 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   const reviewOpen = !!d && !d.reviewOutcome;
   const reviewPassed = !!d && c.today > d.reviewBy;
   const reviewInvited = !!d && has(`RI:${d.id}`);
+  // Gated: the client can review only once a release is matched, and the
+  // review date is brought up to date then. Before that it is not "late".
+  const reviewable = !c.gated || live.some((r) => r.matched);
+
+  // 0. Formal objection deadline (spec v1.5): alert staff and the law firm
+  //    at once, whether or not funds have arrived and despite any hold or
+  //    contact pause. Internal only: it never opens the payout or causes a
+  //    client e-mail. Over once the client confirmed the decision.
+  if (d?.formal && d.reviewOutcome !== 'confirmed') {
+    const { status, date } = d.formal;
+    if (status === 'unverified')
+      task(
+        'deadline_unverified',
+        `deadline_unverified:${d.id}`,
+        'No verified objection deadline is on file for this decision. Check the notification date and the formal objection deadline with Vividius now and record both on the claim.',
+        null,
+        true
+      );
+    else if (status === 'passed')
+      task(
+        'deadline_passed',
+        `deadline_passed:${d.id}:${date}`,
+        `The recorded formal objection deadline (${date}) appears to have passed. Clarify the next step with Vividius now.`,
+        null,
+        true
+      );
+    else if (date && diffDays(c.today, date) <= SHORT_DEADLINE_DAYS)
+      task(
+        'deadline_short',
+        `deadline_short:${d.id}:${date}`,
+        `The formal objection deadline is ${date}, ${diffDays(c.today, date)} days away, and the client has not confirmed the decision.`,
+        null,
+        true
+      );
+  }
 
   // 1. Payout invitation: decision published, funds matched, calculation
   //    ready, no hold. E1A while the review is outstanding, else E1C.
@@ -224,7 +265,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       // Gated: no review-only e-mail; the decision waits for the funds.
       if (!c.contactPaused && !c.gated)
         email('E1B', `E1B:${d.id}`, null, { alsoKeys: [`RI:${d.id}`] });
-      if (lateDue)
+      if (lateDue && reviewable)
         task(
           'review_late_document',
           `review_late:${d.id}`,
@@ -308,7 +349,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     email('E2B', `E2B:${d.id}`, null);
 
   // 6. Review due date passed: urgent admin task; silence is no acceptance.
-  if (d && reviewOpen && reviewPassed)
+  if (d && reviewOpen && reviewPassed && reviewable)
     task(
       'review_overdue',
       `review_overdue:${d.id}`,

@@ -178,3 +178,53 @@ describe('payout readiness gate (db)', () => {
       ).toBe(true);
   });
 });
+
+describe('direct route is not gated (db)', () => {
+  let directUser = '';
+  let directClaim = '';
+
+  beforeAll(async () => {
+    const [u] = await db
+      .insert(users)
+      .values({ email: `rdy-direct-${tag}@example.com`, emailVerified: true })
+      .returning();
+    directUser = u.id;
+    const [c] = await db
+      .insert(claimsTable)
+      .values({
+        userId: directUser,
+        status: 'submitted',
+        caseType: 'drv_refund',
+        handlingRoute: 'direct',
+        firstName: 'Jo',
+        lastName: 'Example',
+      })
+      .returning();
+    directClaim = c.id;
+  });
+
+  afterAll(async () => {
+    if (directClaim)
+      await db.delete(claimsTable).where(eq(claimsTable.id, directClaim));
+  });
+
+  it('the decision alone opens the review and ends the CS updates', async () => {
+    const d = await PayoutFlowService.recordDecision(
+      directClaim,
+      { file: pdf(), receivedAt: todayBerlin(), runExtraction: false },
+      admin()
+    );
+    const st = await PayoutFlowService.getClientState(directUser);
+    expect(st.payoutRoute).toBe('direct_to_client');
+    expect(st.decision?.id).toBe(d.id);
+    const [cs] = await db
+      .select({ reason: claimCase.clientUpdateStopReason })
+      .from(claimCase)
+      .where(eq(claimCase.id, directClaim));
+    expect(cs.reason).toBe('decision');
+    // Was a 404 while the gate covered the direct route too.
+    await PayoutFlowService.confirmDecision(directUser, d.id);
+    const after = await PayoutFlowService.getClientState(directUser);
+    expect(after.decision?.reviewOutcome).toBe('confirmed');
+  });
+});
