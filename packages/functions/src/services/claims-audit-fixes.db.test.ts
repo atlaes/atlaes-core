@@ -28,9 +28,11 @@ import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import {
   auditLogs,
   documents,
+  lawFirms,
   signatures,
   users,
 } from '../drizzle/schema/shared';
+import { logger } from '../utils/logger';
 import { ClaimsApplicationService } from './claims-application';
 import { ClaimHoldService } from './claim-holds';
 import { BavLetterPackageService } from './bav-letters';
@@ -819,6 +821,59 @@ describe('ATLAES check before the law firm', () => {
     expect(await ClaimReviewService.resetPack(claimId, admin.id, '')).toEqual({
       reset: false,
     });
+  });
+
+  it('release, withdrawal and pack reset tell the internal team, never the firm', async () => {
+    // The firm has an address on file; without SES the mailer logs every
+    // recipient, and the ops notice logs its subject (no ops mailbox here).
+    const firmAddress = `firm-${Date.now()}@example.com`;
+    await db
+      .update(lawFirms)
+      .set({ contactEmail: firmAddress, notificationEmail: firmAddress })
+      .where(eq(lawFirms.id, DEFAULT_LAW_FIRM_ID));
+    const info = vi.spyOn(logger, 'info');
+    try {
+      const { claimId, admin } = await submittedDrv();
+      const downloaded = {
+        submissionPackS3Key: 'claims/x/pack.pdf',
+        submissionPackGeneratedAt: new Date(),
+        lawFirmDownloadedAt: new Date(),
+      };
+      await ClaimReviewService.approve(claimId, admin.id);
+      await db
+        .update(claimsTable)
+        .set(downloaded)
+        .where(eq(claimsTable.id, claimId));
+      await ClaimReviewService.resetPack(claimId, admin.id, 'new scan');
+      await db
+        .update(claimsTable)
+        .set(downloaded)
+        .where(eq(claimsTable.id, claimId));
+      await ClaimReviewService.requestCorrection(claimId, admin.id, {
+        message: 'Please upload a readable passport copy.',
+      });
+
+      const logged = info.mock.calls.map(([message, meta]) =>
+        JSON.stringify([message, meta])
+      );
+      expect(logged.filter((l) => l.includes(firmAddress))).toEqual([]);
+      const opsSubjects = info.mock.calls
+        .filter(([message]) =>
+          String(message).includes('law-firm activity not mailed')
+        )
+        .map(([, meta]) => (meta as { subject: string }).subject);
+      expect(opsSubjects).toEqual([
+        expect.stringMatching(/^Released to .+: /),
+        expect.stringMatching(/^Submission pack reset: /),
+        expect.stringMatching(/^Withdrawn from .+: /),
+      ]);
+    } finally {
+      info.mockRestore();
+      await db
+        .update(lawFirms)
+        .set({ contactEmail: null, notificationEmail: null })
+        .where(eq(lawFirms.id, DEFAULT_LAW_FIRM_ID));
+    }
   });
 
   it('an approved claim waits for its filing date; the daily run releases it', async () => {

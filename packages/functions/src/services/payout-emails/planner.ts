@@ -404,11 +404,12 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       (r) => r.matched && (!d || !r.decisionId || r.decisionId === d.id)
     );
 
-  // 0. Formal objection deadline (spec v1.5): alert staff and the law firm
-  //    at once, whether or not funds have arrived and despite any hold or
-  //    contact pause. Internal only: it never opens the payout or causes a
-  //    client e-mail. Over once the client confirmed the decision, signed
-  //    the payout of it (cases from before v1.5) or the case is closed.
+  // 0. Formal objection deadline (spec v1.5): alert staff at once,
+  //    whether or not funds have arrived and despite any hold or contact
+  //    pause. Internal only: it never opens the payout or causes an e-mail
+  //    to the client or the law firm (an admin contacts the firm). Over
+  //    once the client confirmed the decision, signed the payout of it
+  //    (cases from before v1.5) or the case is closed.
   const paidOut =
     !!d &&
     live.some(
