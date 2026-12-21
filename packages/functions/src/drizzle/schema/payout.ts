@@ -29,6 +29,7 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
 import { claims, claimsTable } from './claims';
@@ -62,6 +63,11 @@ export const payoutDecisions = claims.table(
     decisionDate: date('decision_date'),
     office: varchar('office', { length: 255 }),
     refundAmountEur: decimal('refund_amount_eur', { precision: 12, scale: 2 }),
+    // Migration 0056. A further decision on the case: whether the stated
+    // amount is the additional amount alone or the revised total, and what
+    // had been awarded before. Set by staff, never guessed.
+    awardBasis: varchar('award_basis', { length: 20 }), // additional | cumulative
+    priorAwardEur: decimal('prior_award_eur', { precision: 12, scale: 2 }),
     periods: jsonb('periods').$type<PayoutDecisionPeriod[]>().default([]),
     // Formal objection deadline. GPR: only valid with deadlineVerifiedAt
     // (entered as verified by Vividius, never calculated; older rows hold
@@ -264,6 +270,16 @@ export const payoutReleases = claims.table(
     })
       .notNull()
       .default('0'),
+    // Migration 0056. Additional refund: the payout before this one and
+    // the fees charged by then, which this split was reconciled against.
+    previousReleaseId: uuid('previous_release_id').references(
+      (): AnyPgColumn => payoutReleases.id
+    ),
+    priorFees: jsonb('prior_fees').$type<{
+      percentageFee: number;
+      lawFirmFee: number;
+      deregistration: number;
+    }>(),
     // Lexoffice invoice number (invoicing stream); required before signing.
     invoiceNumber: varchar('invoice_number', { length: 50 }),
     // Client's confirmation.

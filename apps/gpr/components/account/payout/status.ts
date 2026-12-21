@@ -9,6 +9,7 @@ import type {
   PayoutDelay,
   PayoutState,
   PayoutTransfer,
+  RefundHistoryEntry,
 } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { REFUND_COPY, eur } from './copy';
@@ -22,6 +23,7 @@ export const RECEIVED_COPY = {
     'You’ll receive an email once your transfer is on its way, including the payment confirmation and expected arrival date, where available.',
   nothing: 'There’s nothing more you need to do.',
   download: 'Download signed instruction',
+  confirmation: 'Download payment confirmation',
   back: 'Back to my case',
 };
 
@@ -117,6 +119,23 @@ export function payoutStatus(t: PayoutTransfer): PayoutStatusText {
       RECEIVED_COPY.nothing,
     ],
   };
+}
+
+/** Chip of one payout in the refund history. */
+export function historyStatus(
+  h: Pick<RefundHistoryEntry, 'open' | 'transfer'>
+): {
+  key: StatusKey | 'open';
+  label: string;
+} {
+  if (h.open)
+    return { key: 'open', label: h.open === 'review' ? 'Review' : 'To sign' };
+  if (!h.transfer) return { key: 'processing', label: 'In progress' };
+  const { key } = payoutStatus(h.transfer);
+  if (key === 'checking') return { key, label: 'Being checked' };
+  return h.transfer.stage === 'sent'
+    ? { key: 'received', label: 'Paid' }
+    : { key: 'processing', label: 'In progress' };
 }
 
 /** Status line on the account page. */

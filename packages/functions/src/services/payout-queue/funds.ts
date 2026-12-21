@@ -3,7 +3,8 @@
  * amount and value date from the statement are authoritative.
  *
  *  1. funds_receipts row: statement origin + frozen fee split
- *     (computeFeeSplit incl. the small-refund rule) + the Bescheid amount
+ *     (computeFeeSplit incl. the small-refund rule; an additional refund is
+ *     reconciled with the fees already charged) + the Bescheid amount
  *     at that moment and the mismatch flag (snapshot for reconciliation).
  *  2. PayoutFlowService.onFundsRecorded (stream P1): release row, small-
  *     refund / mismatch flags on the claim, ClientUpdatesService
@@ -23,16 +24,19 @@ import {
   fundsReceipts,
   type FundsReceiptRow,
 } from '../../drizzle/schema/payout-queue';
-import {
-  computeFeeSplit,
-  deregistrationSurchargeFor,
-  type FeeSplit,
-} from '../drv-pack/fee';
+import type { FeeSplit } from '../drv-pack/fee';
 import { payoutFeeConfig } from './config';
 import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
-import { PayoutFlowError } from '../payout-flow';
+import {
+  needsInvoice,
+  PayoutFlowError,
+  PayoutFlowService,
+  splitReceivedFunds,
+} from '../payout-flow';
+import { awardState } from '../payout-flow/additional-award';
+import { readinessGated } from '../payout-flow/readiness';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 
 export { isAmountMismatch };
@@ -81,25 +85,27 @@ export class FundsService {
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
 
     const cfg = payoutFeeConfig();
-    const split = computeFeeSplit(input.amountEur, cfg, {
-      deregistrationSurchargeEur: deregistrationSurchargeFor(
-        claim.deregistrationSurcharge,
-        cfg
-      ),
-    });
+    // The same split the release gets: earlier payouts are not touched by
+    // recording these funds.
+    const earlier = await PayoutFlowService.releases(claim.id);
+    const { split } = splitReceivedFunds(claim, earlier, input.amountEur);
 
     const [decision] = await db
-      .select({ amount: payoutDecisions.refundAmountEur })
+      .select()
       .from(payoutDecisions)
       .where(eq(payoutDecisions.claimId, claim.id))
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     const decisionAmount =
-      decision?.amount != null ? Number(decision.amount) : null;
-    const amountMismatch = isAmountMismatch(
-      decisionAmount,
-      split.amountReceived
-    );
+      decision?.refundAmountEur != null
+        ? Number(decision.refundAmountEur)
+        : null;
+    // Additional refund: compare with what the decision newly awards.
+    const payable =
+      decision && readinessGated(claim)
+        ? awardState(decision, earlier).payableEur
+        : decisionAmount;
+    const amountMismatch = isAmountMismatch(payable, split.amountReceived);
 
     // Release flow first: it validates the event and owns the client side.
     const payoutReleaseId = await notifyPayoutFlowFundsRecorded({
@@ -160,13 +166,19 @@ export class FundsService {
     // Invoice (Lexoffice) — the number must exist before the ZE.
     let invoiceNumber: string | null = null;
     let invoiceStatus: string | null = null;
+    // None for an additional refund once the fee cap is used up.
+    const [release] = (await PayoutFlowService.releases(claim.id)).filter(
+      (r) => r.id === payoutReleaseId
+    );
     try {
-      const inv = await InvoicingService.createForReceipt(
-        receipt.id,
-        input.actorId ?? null
-      );
-      invoiceNumber = inv.invoiceNumber;
-      invoiceStatus = inv.status;
+      if (!release || needsInvoice(release)) {
+        const inv = await InvoicingService.createForReceipt(
+          receipt.id,
+          input.actorId ?? null
+        );
+        invoiceNumber = inv.invoiceNumber;
+        invoiceStatus = inv.status;
+      }
     } catch (error) {
       logger.error('[Funds] invoice step failed', toErrorMeta(error));
     }

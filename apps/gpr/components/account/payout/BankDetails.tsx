@@ -64,7 +64,7 @@ export function BankDetails({ data }: { data: PayoutState }) {
   if (!open) return <ReleaseClosed data={data} />;
   if (!o || !offered || !route || !o.destination)
     return (
-      <PayoutFrame title={releaseTitle(3)} step={3}>
+      <PayoutFrame title={releaseTitle(3, data.release?.additional)} step={3}>
         {query.isError ? (
           <p className="pay-error" role="alert">
             {apiErrorMessage(query.error, METHOD_COPY.loadFailed)}
@@ -188,7 +188,7 @@ function Details({
   );
 
   return (
-    <PayoutFrame title={releaseTitle(3)} step={3}>
+    <PayoutFrame title={releaseTitle(3, release.additional)} step={3}>
       <div className="pay-strip">
         <span>
           {methodTitle(route, d)}

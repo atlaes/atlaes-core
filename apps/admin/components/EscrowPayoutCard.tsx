@@ -26,6 +26,7 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
@@ -242,6 +243,14 @@ export function EscrowPayoutCard({
             key={`${s.decision.decisionId}:${s.decision.deadlineVerifiedAt}`}
             claimId={claimId}
             today={s.today}
+            decision={s.decision}
+            onDone={refresh}
+          />
+        )}
+        {s.decision && (
+          <DecisionAmount
+            key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
+            claimId={claimId}
             decision={s.decision}
             onDone={refresh}
           />
@@ -726,6 +735,7 @@ function ReleaseRow({
         </span>
         <span className="text-gray-500">
           received {formatDate(r.valueDate)}
+          {r.additional ? ' · additional refund' : ''}
         </span>
         <StatusDot tone={r.status === 'signed' ? 'good' : 'wait'}>
           {r.status === 'signed'
@@ -735,10 +745,27 @@ function ReleaseRow({
         <span className="text-gray-500">
           {issued
             ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
-            : 'No Lexware invoice yet'}
+            : r.invoiceNeeded
+              ? 'No Lexware invoice yet'
+              : 'No invoice: the maximum fee is already paid'}
         </span>
       </div>
-      {!issued && (
+      {r.additional && (
+        <p className="text-xs text-gray-500">
+          {r.additional.priorFees
+            ? `Earlier payouts already charged ${euro(r.additional.priorFees.percentageFee)} service fee${
+                r.additional.priorFees.lawFirmFee > 0
+                  ? `, including ${euro(r.additional.priorFees.lawFirmFee)} for the law firm`
+                  : ''
+              }${
+                r.additional.priorFees.deregistration > 0
+                  ? `, plus ${euro(r.additional.priorFees.deregistration)} deregistration`
+                  : ''
+              }. This payout: ${euro(r.clientAmountEur)} to the client.`
+            : 'Recorded without the fees of the earlier payout, so it is held. Cancel this release and record the funds again.'}
+        </p>
+      )}
+      {!issued && r.invoiceNeeded && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           {handTyped && (
             <p>
@@ -1029,25 +1056,31 @@ function Readiness({
   const decision =
     x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
   const text =
-    x.gap === 'decision_missing'
-      ? 'No published decision yet. The client hears nothing about the payout until the decision is published and matched to these funds.'
-      : x.gap === 'amount_missing'
-        ? 'The decision has no refund amount on file. Enter it on the decision (an exact match opens the payout by itself), or match by hand.'
-        : x.gap === 'amount_mismatch'
-          ? `The decision says ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
-          : 'Waiting for staff to match the decision to these funds.';
+    x.gap === 'decision_paid'
+      ? 'The published decision was already paid out. Upload and publish the further decision for this credit. If the credit belongs to the earlier decision after all, match by hand with a reason.'
+      : x.gap === 'award_unclear'
+        ? 'Record on the decision above whether it states the additional amount or the revised total.'
+        : x.gap === 'decision_missing'
+          ? 'No published decision yet. The client hears nothing about the payout until the decision is published and matched to these funds.'
+          : x.gap === 'amount_missing'
+            ? 'The decision has no refund amount on file. Enter it on the decision above (an exact match opens the payout by itself), or match by hand.'
+            : x.gap === 'amount_mismatch'
+              ? `The decision ${r.additional ? 'newly awards' : 'says'} ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
+              : 'Waiting for staff to match the decision to these funds.';
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">Not open to the client yet</p>
       <p className="text-xs">{text}</p>
-      {x.gap !== 'decision_missing' && (
+      {x.gap !== 'decision_missing' && x.gap !== 'award_unclear' && (
         <Button
           variant="primary"
           disabled={busy}
           onClick={() => {
             if (x.gap) {
               const note = window.prompt(
-                'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                x.gap === 'decision_paid'
+                  ? 'Why does this credit belong to the decision that was already paid out?'
+                  : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
               );
               if (note && note.trim()) onMatch(note.trim());
             } else if (

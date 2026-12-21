@@ -312,6 +312,7 @@ export class PayoutQueueService {
         atlaesShare: n(release.atlaesShareEur),
         clientAmount: n(release.clientAmountEur),
         deregistrationSurcharge: n(release.deregistrationSurchargeEur),
+        additional: !!release.previousReleaseId,
         invoiceNumber,
         route,
         account: release.account ?? null,

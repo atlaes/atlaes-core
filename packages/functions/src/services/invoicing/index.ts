@@ -123,6 +123,9 @@ export class InvoicingService {
       cfg,
       voucherDate
     );
+    // Additional refund after the fee cap was used up: nothing to invoice.
+    if (!(input.grossAmount > 0))
+      throw new InvoicingError('This payout has no fee to invoice', 409);
     const contactError = await this.attachContact(
       provider,
       claim.userId,

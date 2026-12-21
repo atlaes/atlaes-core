@@ -103,7 +103,7 @@ export function SignInstruction({ data }: { data: PayoutState }) {
   if (!open) return <ReleaseClosed data={data} />;
   if (!z || redirect)
     return (
-      <PayoutFrame title={releaseTitle(4)} step={4}>
+      <PayoutFrame title={releaseTitle(4, data.release?.additional)} step={4}>
         {preview.isError ? (
           <>
             <p className="pay-error" role="alert">
@@ -138,7 +138,7 @@ export function SignInstruction({ data }: { data: PayoutState }) {
       .map((b) => BLOCKER_TEXT[b])
       .filter((r, i, all) => r && all.indexOf(r) === i);
     return (
-      <PayoutFrame title={releaseTitle(4)} step={4}>
+      <PayoutFrame title={releaseTitle(4, data.release?.additional)} step={4}>
         <Question title={T.title} lead={T.lead} />
         <div className="pay-warn" role="status">
           <div>
@@ -283,7 +283,7 @@ function Review({
   };
 
   return (
-    <PayoutFrame title={releaseTitle(4)} step={4}>
+    <PayoutFrame title={releaseTitle(4, release.additional)} step={4}>
       <Question title={T.title} lead={T.lead} />
       {changed ? (
         <div className="pay-warn" role="alert">

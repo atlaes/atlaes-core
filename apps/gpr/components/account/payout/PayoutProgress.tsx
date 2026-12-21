@@ -9,6 +9,7 @@ import payoutApi, {
 } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { PayoutFrame } from './PayoutFrame';
+import { RefundHistory } from './RefundHistory';
 import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { SIGN_COPY, eur, money, rateText } from './copy';
 import {
@@ -20,11 +21,11 @@ import {
 import { useConfirmReceipt } from './usePayout';
 
 const T = {
-  done: 'Release your refund · Done',
+  done: (additional: boolean) =>
+    `Release your ${additional ? 'additional ' : ''}refund · Done`,
   payout: 'Your account · Refund payout',
   received: 'I’ve received my refund',
   problem: 'Report a problem',
-  confirmation: 'Download payment confirmation',
   /** Chrome. */
   saving: 'Saving…',
   notArrivedTitle: 'Hasn’t your refund arrived?',
@@ -155,6 +156,8 @@ export function PayoutProgress({
   const status = payoutStatus(t);
   const preparing = status.key === 'preparing';
   const chip = CHIP[status.key];
+  const additional = !!data.history.find((h) => h.releaseId === t.releaseId)
+    ?.additional;
 
   const open = async (load: () => Promise<string | null>) => {
     setError(null);
@@ -181,7 +184,7 @@ export function PayoutProgress({
   };
 
   return (
-    <PayoutFrame title={preparing ? T.done : T.payout}>
+    <PayoutFrame title={preparing ? T.done(additional) : T.payout}>
       <div className="pay-question">
         {preparing || status.key === 'received' ? (
           <span className="pay-done" aria-hidden="true">
@@ -229,7 +232,7 @@ export function PayoutProgress({
                 )
               }
             >
-              {T.confirmation}
+              {RECEIVED_COPY.confirmation}
               {t.parts.length > 1 ? ` (${c.part} of ${t.parts.length})` : ''}
             </button>
           ))
@@ -241,7 +244,7 @@ export function PayoutProgress({
               void open(() => payoutApi.transferReceiptUrl(t.releaseId))
             }
           >
-            {T.confirmation}
+            {RECEIVED_COPY.confirmation}
           </button>
         ) : null}
         <button
@@ -320,6 +323,12 @@ export function PayoutProgress({
           )}
         </>
       ) : null}
+
+      <RefundHistory
+        entries={data.history}
+        shown={t.releaseId}
+        onOpen={(load) => void open(load)}
+      />
     </PayoutFrame>
   );
 }

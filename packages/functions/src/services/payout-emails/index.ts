@@ -358,7 +358,8 @@ export class PayoutEmailService {
     const timers = (await OpsSettingsService.payoutTimers())[product];
     const today = todayBerlin(now);
 
-    const { releaseFigureProblems } = await import('../payout-flow');
+    const { needsInvoice, releaseFigureProblems } =
+      await import('../payout-flow');
     const figures = new Map<string, string[]>();
     for (const r of releases) {
       if (r.status !== 'open') continue;
@@ -412,9 +413,11 @@ export class PayoutEmailService {
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
         invitedOn: berlinDate(r.invitedAt),
         signable:
-          !!(r.invoiceNumber && claim.lawFirmRef && atlaesIban) &&
+          !!(claim.lawFirmRef && atlaesIban) &&
+          (!!r.invoiceNumber || !needsInvoice(r)) &&
           !figures.has(r.id),
         matched: !!r.matchedAt,
+        decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
         // A split payment counts as sent once every part is.
@@ -869,6 +872,7 @@ export class PayoutEmailService {
       sentOn: sentOn ? formatLongDate(sentOn) : undefined,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
       reviewDone: !!a.reviewDone,
+      additional: !!release?.previousReleaseId,
       ...e5,
     };
   }

@@ -48,10 +48,17 @@ import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
 import { checkPeriods } from './periods';
 import { REFUND_TASK_KINDS } from './refund-documents';
+import {
+  awardFigures,
+  awardState,
+  suggestedPriorAward,
+  type AwardBasis,
+} from './additional-award';
 import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
   PayoutFlowError,
+  needsInvoice,
   PayoutFlowService,
   type Actor,
   type ClientPayoutTask,
@@ -913,7 +920,7 @@ export class PayoutEscrowService {
     };
     // Spec v1.5: GPR releases wait for the decision to be matched to them.
     const gated = readinessGated(claim);
-    const [published] = await db
+    const decisions = await db
       .select()
       .from(payoutDecisions)
       .where(
@@ -922,8 +929,9 @@ export class PayoutEscrowService {
           isNotNull(payoutDecisions.publishedAt)
         )
       )
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
+      .orderBy(desc(payoutDecisions.createdAt));
+    const published = decisions.at(0);
+    const award = gated && published ? awardState(published, releases) : null;
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
     const clientLines = await db
       .select()
@@ -977,6 +985,20 @@ export class PayoutEscrowService {
             deadlineVerifiedAt: iso(published.deadlineVerifiedAt),
             documentUrl: await urlOf(published.documentId),
             refundAmountEur: publishedAmount,
+            // Further decision on a case already paid out (spec v1.5).
+            award:
+              published && award && award.kind !== 'first'
+                ? {
+                    state: award.kind,
+                    basis: (published.awardBasis as AwardBasis | null) ?? null,
+                    priorAwardEur:
+                      published.priorAwardEur !== null
+                        ? Number(published.priorAwardEur)
+                        : null,
+                    suggestedPriorEur: suggestedPriorAward(decisions, releases),
+                    figures: awardFigures(published),
+                  }
+                : null,
             periods: published.periods ?? [],
             // Not 'ok': the client sees no table (spec v1.5, screen 1).
             periodsCheck: checkPeriods(
@@ -1047,7 +1069,13 @@ export class PayoutEscrowService {
           status: r.status,
           amountReceivedEur: Number(r.amountReceivedEur),
           valueDate: r.valueDate ?? null,
+          // Additional refund: what earlier payouts already charged.
+          additional: r.previousReleaseId
+            ? { priorFees: r.priorFees ?? null }
+            : null,
+          clientAmountEur: Number(r.clientAmountEur),
           invoiceNumber: r.invoiceNumber ?? null,
+          invoiceNeeded: needsInvoice(r),
           invoice: invoiceOf(r.id),
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
@@ -1076,8 +1104,8 @@ export class PayoutEscrowService {
                 : r.matchedBy
                   ? 'staff'
                   : null,
-            gap: gated ? readinessGap(published ?? null, r) : null,
-            decisionAmountEur: publishedAmount,
+            gap: gated ? readinessGap(published ?? null, r, releases) : null,
+            decisionAmountEur: award?.payableEur ?? publishedAmount,
           },
         })),
       emails: emails.map((e) => ({

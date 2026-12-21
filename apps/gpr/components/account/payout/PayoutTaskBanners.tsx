@@ -3,7 +3,7 @@
 import type { PayoutTask } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { LinkButton } from '../primitives';
-import { ACK_COPY } from './copy';
+import { ACK_COPY, REVIEW_COPY } from './copy';
 import { accountStatus } from './status';
 import { usePayoutStateQuery } from './usePayout';
 
@@ -45,7 +45,9 @@ export function PayoutTaskBanners() {
             <p className="acc-banner-body">{t.title}</p>
           </div>
           <LinkButton href={t.href} size="sm">
-            {BUTTON[t.kind]}
+            {t.kind === 'review_decision' && query.data?.decision?.award
+              ? REVIEW_COPY.award.title
+              : BUTTON[t.kind]}
           </LinkButton>
         </div>
       ))}

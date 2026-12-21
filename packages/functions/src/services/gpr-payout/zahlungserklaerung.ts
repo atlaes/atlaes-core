@@ -6,8 +6,11 @@
  *
  * Positions: 1 ATLAES amount to the ATLAES IBAN with the invoice number
  * as Verwendungszweck; 2 Vividius fee retained (omitted for a small
- * refund, the rest renumbered); 3 remaining amount with the clause of the
+ * refund or once retained, the rest renumbered); 3 remaining amount with the clause of the
  * chosen method and only the bank details that method needs.
+ *
+ * An additional refund gets its own instruction: it names the additional
+ * amount and leaves out what earlier payouts already settled.
  *
  * The route clauses are proposed wording that Vividius has to approve.
  *
@@ -19,6 +22,7 @@ import { PDFDocument, PDFFont, StandardFonts, rgb } from 'pdf-lib';
 import { A4 } from '../claim-pdf/constants';
 import { wrapText } from '../claim-pdf/text-layout';
 import type { BankAddress } from '../payout-flow/bank-validation';
+import type { PriorFees } from '../payout-flow/additional-award';
 import {
   computeFeeSplit,
   type FeeConfig,
@@ -75,6 +79,8 @@ export interface ZahlungserklaerungInput {
   feeConfig?: FeeConfig;
   /** Deregistration surcharge frozen on the release (0 = none). */
   deregistrationSurchargeEur?: number;
+  /** Additional refund: the fees charged by the earlier payouts. */
+  priorFees?: PriorFees | null;
 }
 
 export interface ZeSection {
@@ -255,13 +261,18 @@ export function buildZahlungserklaerungText(
 ): ZahlungserklaerungText {
   const split = computeFeeSplit(input.amountReceivedEur, input.feeConfig, {
     deregistrationSurchargeEur: input.deregistrationSurchargeEur ?? 0,
+    prior: input.priorFees,
   });
   const surcharge = split.deregistrationSurcharge;
   const name = `${input.firstName} ${input.lastName}`;
   const de = (n: number) => `${EUR_DE.format(n)} EUR`;
   const en = (n: number) => `€${EUR_EN.format(n)}`;
-  const small = split.smallRefund;
-  const last = small ? 2 : 3;
+  const additional = !!input.priorFees;
+  // Positions without an amount are left out and the rest renumbered.
+  const toAtlaes = split.atlaesShare > 0;
+  const retained = split.lawFirmFee > 0;
+  const second = toAtlaes ? 2 : 1;
+  const last = retained ? second + 1 : second;
   const sig = input.signature;
 
   const german: ZeSection[] = [
@@ -272,26 +283,37 @@ export function buildZahlungserklaerungText(
     {
       lines: [
         'Ich habe Vividius Rechtsanwälte Geldempfangsvollmacht für mein Beitragserstattungsverfahren gegenüber der Deutschen Rentenversicherung erteilt.',
-        `Ich weise Vividius Rechtsanwälte an, den von der Deutschen Rentenversicherung bewilligten Erstattungsbetrag von ${de(input.amountReceivedEur)} wie folgt auszuzahlen.`,
-      ],
-    },
-    {
-      lines: [
-        `1. Überweisung an ATLAES GmbH · ${de(split.atlaesShare)}`,
-        `IBAN ${input.atlaesIban} · Verwendungszweck ${input.invoiceNumber}`,
-        ...(surcharge > 0
+        ...(additional
           ? [
-              `Darin enthalten: Deregistrierung in Deutschland · ${de(surcharge)} einschließlich Umsatzsteuer`,
+              'Ich weise Vividius Rechtsanwälte an, den von der Deutschen Rentenversicherung bewilligten zusätzlichen Erstattungsbetrag wie folgt auszuzahlen.',
+              `Zusätzlicher Erstattungsbetrag · ${de(input.amountReceivedEur)}`,
             ]
-          : []),
+          : [
+              `Ich weise Vividius Rechtsanwälte an, den von der Deutschen Rentenversicherung bewilligten Erstattungsbetrag von ${de(input.amountReceivedEur)} wie folgt auszuzahlen.`,
+            ]),
       ],
     },
-    ...(small
+    ...(toAtlaes
+      ? [
+          {
+            lines: [
+              `1. Überweisung an ATLAES GmbH · ${de(split.atlaesShare)}`,
+              `IBAN ${input.atlaesIban} · Verwendungszweck ${input.invoiceNumber}`,
+              ...(surcharge > 0
+                ? [
+                    `Darin enthalten: Deregistrierung in Deutschland · ${de(surcharge)} einschließlich Umsatzsteuer`,
+                  ]
+                : []),
+            ],
+          },
+        ]
+      : []),
+    ...(!retained
       ? []
       : [
           {
             lines: [
-              `2. Vergütung Vividius Rechtsanwälte · ${de(split.lawFirmFee)} einschließlich Umsatzsteuer`,
+              `${second}. Vergütung Vividius Rechtsanwälte · ${de(split.lawFirmFee)} einschließlich Umsatzsteuer`,
               'Dieser Betrag ist als Vergütung für die Rechtsdienstleistung von Vividius einzubehalten.',
             ],
           },
@@ -315,26 +337,37 @@ export function buildZahlungserklaerungText(
     {
       lines: [
         'I have authorised Vividius Rechtsanwälte to receive payments on my behalf in my contribution refund procedure with Deutsche Rentenversicherung.',
-        `I instruct Vividius Rechtsanwälte to pay out the refund of ${en(input.amountReceivedEur)} approved by Deutsche Rentenversicherung as follows.`,
-      ],
-    },
-    {
-      lines: [
-        `1. Transfer to ATLAES GmbH · ${en(split.atlaesShare)}`,
-        `IBAN ${input.atlaesIban} · Payment reference ${input.invoiceNumber}`,
-        ...(surcharge > 0
+        ...(additional
           ? [
-              `Including the German deregistration service · ${en(surcharge)} including VAT`,
+              'I instruct Vividius Rechtsanwälte to pay out the additional refund approved by Deutsche Rentenversicherung as follows.',
+              `Additional refund amount · ${en(input.amountReceivedEur)}`,
             ]
-          : []),
+          : [
+              `I instruct Vividius Rechtsanwälte to pay out the refund of ${en(input.amountReceivedEur)} approved by Deutsche Rentenversicherung as follows.`,
+            ]),
       ],
     },
-    ...(small
+    ...(toAtlaes
+      ? [
+          {
+            lines: [
+              `1. Transfer to ATLAES GmbH · ${en(split.atlaesShare)}`,
+              `IBAN ${input.atlaesIban} · Payment reference ${input.invoiceNumber}`,
+              ...(surcharge > 0
+                ? [
+                    `Including the German deregistration service · ${en(surcharge)} including VAT`,
+                  ]
+                : []),
+            ],
+          },
+        ]
+      : []),
+    ...(!retained
       ? []
       : [
           {
             lines: [
-              `2. Payment to Vividius Rechtsanwälte · ${en(split.lawFirmFee)} including VAT`,
+              `${second}. Payment to Vividius Rechtsanwälte · ${en(split.lawFirmFee)} including VAT`,
               'Vividius will retain this amount as payment for its legal service.',
             ],
           },

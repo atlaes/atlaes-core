@@ -21,7 +21,7 @@ export function RefundBreakdown({ data }: { data: PayoutState }) {
       : null;
 
   return (
-    <PayoutFrame title={releaseTitle(2)} step={2}>
+    <PayoutFrame title={releaseTitle(2, data.release?.additional)} step={2}>
       {report ? <ReportAcknowledgement report={report} /> : null}
       {b ? (
         <>

@@ -38,6 +38,13 @@ export interface PayoutDecision {
   reviewedAt: string | null;
   hasDocument: boolean;
   pageCount: number | null;
+  /** Further decision after an earlier payout; null for a first refund. */
+  award: {
+    priorEur: number;
+    totalEur: number;
+    /** The newly payable amount. */
+    additionalEur: number;
+  } | null;
 }
 
 export interface ReportFile {
@@ -97,6 +104,8 @@ export interface PayoutRelease {
   signedAt: string | null;
   zeDocumentNumber: string | null;
   delay: PayoutDelay | null;
+  /** A further refund on the case, after an earlier payout. */
+  additional: boolean;
   blockers: string[];
 }
 
@@ -132,6 +141,19 @@ export interface PayoutState {
   /** GPR journey of 18 Dec 2026; CompanyPension keeps the earlier one. */
   gated: boolean;
   /** After signing: where the payout stands. */
+  transfer: PayoutTransfer | null;
+  /** Every payout of the case; empty while there is only one. */
+  history: RefundHistoryEntry[];
+}
+
+export interface RefundHistoryEntry {
+  releaseId: string;
+  additional: boolean;
+  decisionDate: string | null;
+  /** null while staff check the figures. */
+  amountEur: number | null;
+  /** What the client still has to do; null once signed. */
+  open: 'review' | 'release' | null;
   transfer: PayoutTransfer | null;
 }
 

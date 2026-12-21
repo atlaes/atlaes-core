@@ -89,6 +89,8 @@ export interface PayoutEmailVars {
     decisionUpload: string;
     receipt: string;
   };
+  /** E1R, E2R: an additional refund after an earlier payout. */
+  additional?: boolean;
   /** E2R: the review is done, only the payment instruction is open. */
   reviewDone?: boolean;
   /** E3: an assigned manager writes "I'm sorry", a team "We're sorry". */
@@ -172,18 +174,24 @@ export function payoutEmail(
     v.reviewDeadline
       ? `${prefix} by ${v.reviewDeadline}.`
       : 'Please review the decision as soon as possible and contact us if you need help.';
+  const award = v.additional
+    ? 'An additional German pension refund'
+    : 'Your German pension refund';
+  const granted = `Good news! ${award} has been granted.`;
 
   switch (template) {
     case 'E1R':
-      // Spec v1.5 "Combined invitation", verbatim. The layout adds the
-      // case contact's sign-off.
+      // Spec v1.5 "Combined invitation", verbatim except for an additional
+      // refund. The layout adds the case contact's sign-off.
       return {
         template,
-        subject: 'Your refund statement is ready to review',
-        preheader: 'Good news! Your German pension refund has been granted.',
+        subject: v.additional
+          ? 'Your additional refund is ready to review'
+          : 'Your refund statement is ready to review',
+        preheader: granted,
         blocks: [
           hi,
-          p('Good news! Your German pension refund has been granted.'),
+          p(granted),
           p(
             'Please review your official refund statement and check that all employment periods are correct and complete.'
           ),
@@ -201,16 +209,18 @@ export function payoutEmail(
         template,
         subject: v.reviewDone
           ? 'Reminder: please sign your payment instruction'
-          : 'Reminder: your refund statement is ready to review',
+          : v.additional
+            ? 'Reminder: your additional refund is ready to review'
+            : 'Reminder: your refund statement is ready to review',
         preheader: v.reviewDone
           ? 'Choose how to receive your refund and sign online.'
-          : 'Your German pension refund has been granted.',
+          : `${award} has been granted.`,
         blocks: [
           hi,
           p(
             v.reviewDone
               ? 'Thank you for reviewing your refund statement.'
-              : 'Your German pension refund has been granted, and your official refund statement is waiting in your account.'
+              : `${award} has been granted, and your official refund statement is waiting in your account.`
           ),
           p(
             v.reviewDone
