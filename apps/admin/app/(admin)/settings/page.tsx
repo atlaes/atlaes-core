@@ -24,6 +24,7 @@ import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
+import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -40,6 +41,7 @@ export default function SettingsPage() {
         subtitle="Integrations, payout accounts and the direct-route postal authority the platform uses. API keys are stored encrypted and are never shown again after saving."
       />
       <div className="max-w-2xl space-y-6">
+        <PayoutSigningCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />

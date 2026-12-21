@@ -474,6 +474,7 @@ export class PayoutEmailService {
         pendingUpload,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
+        signingPaused: await OpsSettingsService.signingPaused(),
         contactPaused,
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),

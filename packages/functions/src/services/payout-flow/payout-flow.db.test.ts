@@ -17,6 +17,8 @@ import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { PayoutFlowService } from '.';
 import { DecisionReportService } from './decision-report';
 import { clearPayoutAccountCache } from '../payout-accounts';
+import { OpsSettingsService, clearOpsSettingsCache } from '../ops-settings';
+import { opsSettings } from '../../drizzle/schema/ops-settings';
 
 const tag = Math.random().toString(36).slice(2, 8);
 let userId = '';
@@ -296,6 +298,33 @@ describe('payout flow (db)', () => {
     expect(preview.text!.german.flatMap((s) => s.lines).join('\n')).toContain(
       'Verwendungszweck RE-2026-0415'
     );
+    // Paused by another container, so this one still has "open" cached: the
+    // document already on the client's screen is refused, nothing is stored.
+    expect(await OpsSettingsService.signingPaused()).toBe(false);
+    await db
+      .insert(opsSettings)
+      .values({ key: 'payout_signing', value: { paused: true } });
+    try {
+      await expect(
+        PayoutFlowService.sign(userId, id, {
+          signatureDataUrl: png(),
+          ip: null,
+          version: preview.version!,
+        })
+      ).rejects.toMatchObject({ status: 409, code: 'signing_paused' });
+      const paused = await PayoutFlowService.previewZe(userId, id);
+      expect(paused).toMatchObject({
+        text: null,
+        version: null,
+        blockers: ['signing_paused'],
+      });
+      const state = await PayoutFlowService.getClientState(userId);
+      expect(state.release?.status).toBe('open');
+      expect(state.tasks.map((t) => t.kind)).not.toContain('release_refund');
+    } finally {
+      await db.delete(opsSettings).where(eq(opsSettings.key, 'payout_signing'));
+      clearOpsSettingsCache();
+    }
     const res = await PayoutFlowService.sign(userId, id, {
       signatureDataUrl: png(),
       ip: '203.0.113.9',
