@@ -205,8 +205,11 @@ export default function LawFirmsPage() {
                 </p>
                 <p className="mt-1 text-xs text-gray-500">
                   {firm.notificationEmail || firm.contactEmail
-                    ? `New-case notices go to ${firm.notificationEmail ?? firm.contactEmail}`
-                    : 'No notification email set, so new-case notices are not sent.'}
+                    ? `E-mail on file: ${firm.notificationEmail ?? firm.contactEmail}. `
+                    : ''}
+                  The platform does not e-mail the firm on its own. Case
+                  notices and deadline alerts go to the internal team; an
+                  admin contacts the firm.
                 </p>
               </div>
             )}

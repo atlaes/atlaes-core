@@ -136,7 +136,8 @@ export const lawFirms = shared.table('law_firms', {
   id: uuid('id').defaultRandom().primaryKey(),
   name: varchar('name', { length: 255 }).notNull(),
   contactEmail: varchar('contact_email', { length: 255 }),
-  // Where "new case" notifications go; falls back to contactEmail.
+  // On file for admins only. Nothing is sent here: the platform does not
+  // e-mail the firm on its own (services/email.ts).
   notificationEmail: varchar('notification_email', { length: 255 }),
   street: varchar('street', { length: 255 }),
   postalCode: varchar('postal_code', { length: 20 }),

@@ -39,12 +39,7 @@ import {
   type LawFirmCaseState,
   type LawFirmSubmissionChannel,
 } from '../drizzle/schema/claims';
-import {
-  sendLawFirmCaseUpdateEmail,
-  sendLawFirmInviteEmail,
-  sendLawFirmNewCaseEmail,
-  sendOpsLawFirmActivityEmail,
-} from './email';
+import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
@@ -407,15 +402,11 @@ function adminClaimUrl(claimId: string): string {
   return `${env.ADMIN_URL.replace(/\/$/, '')}/claims/${claimId}`;
 }
 
-function portalCaseUrl(claimId: string): string {
-  return `${env.ADMIN_URL.replace(/\/$/, '')}/portal/claims/${claimId}`;
-}
-
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
 
-/** How the "new case" mail names the case. */
+/** How the "released to the firm" notice names the case. */
 const NEW_CASE_KIND: Record<ClaimCaseType, string> = {
   bav_cashout: 'bAV cash-out',
   drv_refund: 'DRV refund',
@@ -777,7 +768,7 @@ export class LawFirmService {
     }
     const claim = await ClaimsApplicationService.getClaimAsAdmin(claimId);
     const firm = await this.getFirm(row.lawFirmId);
-    if (firm && claim) await this.notifyFirmOfNewCase(firm, claim);
+    if (firm && claim) await this.notifyOpsOfNewCase(firm, claim);
     return { released: true, block: null };
   }
 
@@ -802,21 +793,26 @@ export class LawFirmService {
     await this.releaseIfReady(claimId, actorId);
   }
 
-  /** "New case" mail to the firm; never throws. */
-  private static async notifyFirmOfNewCase(
+  /**
+   * "Released to the firm" notice for the internal team; never throws. The
+   * firm itself is not e-mailed: only an admin contacts it.
+   */
+  private static async notifyOpsOfNewCase(
     firm: LawFirmSummary,
     claim: Claim
   ): Promise<void> {
-    const to = firm.notificationEmail ?? firm.contactEmail;
-    if (!to) return;
-    await sendLawFirmNewCaseEmail(to, {
-      firmName: firm.name,
-      claimantName: claimantName(claim) ?? 'a claimant',
-      claimId: claim.id,
-      caseUrl: portalCaseUrl(claim.id),
-      lawFirmRef: claim.lawFirmRef,
-      caseKind: NEW_CASE_KIND[resolveCaseType(claim)],
+    const name = claimantName(claim) ?? claim.id.slice(0, 8);
+    await sendOpsLawFirmActivityEmail({
       brand: mailBrandForClaim(claim),
+      subject: `Released to ${firm.name}: ${name}`,
+      summary: `The ${NEW_CASE_KIND[resolveCaseType(claim)]} case of ${name} is now in the portal of ${firm.name}.`,
+      detailLines: [
+        claim.lawFirmRef
+          ? `AZ ${claim.lawFirmRef}.`
+          : 'No AZ recorded yet; the firm enters it in the portal.',
+        `${firm.name} has not been e-mailed about this case. If the firm should hear of it now, an admin contacts it.`,
+      ],
+      claimUrl: adminClaimUrl(claim.id),
     }).catch(() => false);
   }
 
@@ -1657,7 +1653,7 @@ export class LawFirmService {
       });
     });
     if (claim.lawFirmReleasedAt && claim.lawFirmId) {
-      await this.notifyFirmOfCaseUpdate(claim, 'paused');
+      await this.notifyOpsOfCaseUpdate(claim, 'paused');
     }
     return { withdrawn: true };
   }
@@ -1696,27 +1692,41 @@ export class LawFirmService {
       });
     });
     if (claim.lawFirmReleasedAt && claim.lawFirmId) {
-      await this.notifyFirmOfCaseUpdate(claim, 'pack_updated');
+      await this.notifyOpsOfCaseUpdate(claim, 'pack_updated');
     }
     return { reset: true };
   }
 
-  /** "Case paused" / "pack updated" mail to the firm; never throws. */
-  private static async notifyFirmOfCaseUpdate(
+  /**
+   * "Case withdrawn" / "pack reset" notice for the internal team; never
+   * throws. The firm itself is not e-mailed: only an admin contacts it,
+   * which matters when the firm already holds a download.
+   */
+  private static async notifyOpsOfCaseUpdate(
     claim: ClaimRow,
     kind: 'paused' | 'pack_updated'
   ): Promise<void> {
     if (!claim.lawFirmId) return;
     const firm = await this.getFirm(claim.lawFirmId);
-    const to = firm?.notificationEmail ?? firm?.contactEmail;
-    if (!firm || !to) return;
-    await sendLawFirmCaseUpdateEmail(to, {
-      firmName: firm.name,
-      claimantName: claimantName(claim) ?? 'a claimant',
-      claimId: claim.id,
-      caseUrl: portalCaseUrl(claim.id),
-      kind,
+    if (!firm) return;
+    const name = claimantName(claim) ?? claim.id.slice(0, 8);
+    const paused = kind === 'paused';
+    const downloaded = claim.lawFirmDownloadedAt
+      ? `${firm.name} downloaded the earlier pack on ${claim.lawFirmDownloadedAt.toISOString().slice(0, 10)}.`
+      : `${firm.name} had not downloaded a pack.`;
+    await sendOpsLawFirmActivityEmail({
       brand: mailBrandForClaim(claim),
+      subject: paused
+        ? `Withdrawn from ${firm.name}: ${name}`
+        : `Submission pack reset: ${name}`,
+      summary: paused
+        ? `The case of ${name} was taken out of the portal of ${firm.name}.`
+        : `The submission pack of ${name} was reset; the next download builds a new one.`,
+      detailLines: [
+        downloaded,
+        `${firm.name} has not been e-mailed. If it must not send the earlier pack, an admin tells it.`,
+      ],
+      claimUrl: adminClaimUrl(claim.id),
     }).catch(() => false);
   }
 

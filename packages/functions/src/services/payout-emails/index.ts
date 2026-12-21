@@ -27,7 +27,7 @@ import { db } from '../../utils/db';
 import { env } from '../../utils/env';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
-import { documents, lawFirms, users } from '../../drizzle/schema/shared';
+import { documents, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
@@ -68,7 +68,6 @@ import {
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
 import { refreshReviewDate } from '../payout-flow/review-date';
-import { sendLawFirmDeadlineEmail } from '../email';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -174,9 +173,6 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   ...REFUND_TASK_KINDS,
 ];
 
-const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
-  (DEADLINE_TASK_KINDS as readonly string[]).includes(kind);
-
 interface Snapshot {
   claim: ClaimRow;
   manager: string | null;
@@ -216,9 +212,9 @@ export class PayoutEmailService {
       for (const a of actions) {
         try {
           if (a.kind === 'task') {
+            // Deadline alerts are internal: the task notice goes to the
+            // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
-            if (opened && isDeadlineTask(a.task))
-              await this.alertLawFirm(snap, a);
             if (
               a.escalate &&
               (await RefundDocumentsService.markEscalated(a.key, a.detail))
@@ -596,42 +592,6 @@ export class PayoutEmailService {
         ...toErrorMeta(error),
       });
     }
-  }
-
-  /** Deadline alert to the firm that handles the case (spec v1.5). */
-  private static async alertLawFirm(
-    snap: Snapshot,
-    a: Extract<PlannedAction, { kind: 'task' }>
-  ): Promise<void> {
-    const { claim } = snap;
-    const [firm] = claim.lawFirmId
-      ? await db
-          .select()
-          .from(lawFirms)
-          .where(eq(lawFirms.id, claim.lawFirmId))
-          .limit(1)
-      : [];
-    const to = firm?.notificationEmail ?? firm?.contactEmail;
-    const sent = to
-      ? await sendLawFirmDeadlineEmail(to, {
-          claimantName:
-            [claim.firstName, claim.lastName].filter(Boolean).join(' ') ||
-            'a claimant',
-          claimId: claim.id,
-          lawFirmRef: claim.lawFirmRef ?? null,
-          caseUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/portal/claims/${claim.id}`,
-          status: snap.decision?.reviewOutcome ?? null,
-          deadline: snap.plan.decision?.formal ?? null,
-          replyTo: snap.managerEmail || env.OPS_NOTIFICATION_EMAIL || null,
-          brand: mailBrandForClaim(claim),
-        }).catch(() => false)
-      : false;
-    if (!sent)
-      logger.warn('Payout: deadline alert not mailed to the law firm', {
-        claimId: claim.id,
-        task: a.task,
-        hasAddress: !!to,
-      });
   }
 
   /** Escalation of a missing refund document; the task stays the same. */
