@@ -1080,6 +1080,7 @@ export class PayoutEscrowService {
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
+          accountConfirmedAt: iso(r.accountConfirmedAt),
           method: payoutMethodView(claim, r),
           delay: activeDelay(r),
           priority: r.priorityRequestedAt

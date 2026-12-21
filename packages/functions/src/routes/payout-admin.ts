@@ -308,8 +308,16 @@ router.post(
   '/releases/:id/clear-review',
   validateUuidParams('id'),
   async (c) => {
+    const parsed = z
+      .object({ accountConfirmedAt: z.string().nullable() })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
     try {
-      await PayoutFlowService.clearReview(pid(c, 'id'), actorOf(c));
+      await PayoutFlowService.clearReview(
+        pid(c, 'id'),
+        actorOf(c),
+        parsed.data.accountConfirmedAt
+      );
       return c.json({ success: true });
     } catch (error) {
       return payoutFail(c, error, 'Admin payout clear review');

@@ -180,19 +180,25 @@ lawFirmPayouts.post('/lines/:id/paid', validateUuidParams('id'), async (c) => {
     const { firm } = c.get('firm');
     const parsed = await body(
       c,
-      z
-        .object({
-          paidOn: isoDate.optional(),
-          confirmOverrun: z.boolean().optional(),
-        })
-        .nullable()
+      z.object({
+        paidOn: isoDate.optional(),
+        confirmOverrun: z.boolean().optional(),
+        // Required: a page opened before the line changed must not
+        // record another amount than the one transferred.
+        seen: z.object({
+          amount: z.number().positive(),
+          part: z.number().int().positive(),
+          parts: z.number().int().positive(),
+        }),
+      })
     );
     if (!parsed.success) return invalid(c, parsed);
     const result = await PayoutQueueService.markLinePaid({
       firmId: firm.id,
       lineId: c.req.param('id') as string,
-      paidOn: parsed.data?.paidOn ?? null,
-      confirmOverrun: parsed.data?.confirmOverrun,
+      paidOn: parsed.data.paidOn ?? null,
+      seen: parsed.data.seen,
+      confirmOverrun: parsed.data.confirmOverrun,
       actorId: c.get('user').id,
       ip: portalClientIp(c),
     });
@@ -306,9 +312,16 @@ lawFirmPayouts.get(
   async (c) => {
     try {
       const { firm } = c.get('firm');
+      const release = z
+        .string()
+        .uuid()
+        .optional()
+        .safeParse(c.req.query('release'));
+      if (!release.success) return invalid(c, release);
       const result = await PayoutQueueService.getDownload({
         firmId: firm.id,
         claimId: c.req.param('id') as string,
+        releaseId: release.data ?? null,
         kind: c.req.param('kind') as 'ze' | 'bescheid',
         actorId: c.get('user').id,
         ip: portalClientIp(c),

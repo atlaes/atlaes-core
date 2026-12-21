@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_REFUND_DOCUMENTS } from '../ops-settings';
 import {
   caseReference,
+  refundCase,
   refundItems,
   refundTask,
   type RefundCase,
@@ -203,5 +204,34 @@ describe('refundTask', () => {
     expect(caseReference({ id: 'abcdef12-0000', lawFirmRef: null })).toBe(
       'ABCDEF12'
     );
+  });
+});
+
+describe('cases closed before v1.5', () => {
+  const rows = (status: string, releases: object[] = []) =>
+    refundItems(
+      refundCase({
+        claimId: 'c1',
+        today: '2026-12-21',
+        closures: new Set(),
+        days: DEFAULT_REFUND_DOCUMENTS,
+        decision: {
+          id: 'd1',
+          refundAmountEur: '4250.00',
+          receivedAt: '2026-10-01',
+          atlaesReceivedAt: null,
+          createdAt: new Date('2026-10-01T10:00:00Z'),
+          awardBasis: null,
+          priorAwardEur: null,
+        },
+        releases,
+        status,
+        fundsReceivedAt: null,
+        decisionReceivedAt: null,
+      } as unknown as Parameters<typeof refundCase>[0])
+    );
+  it('a finished case without a payout here is not chased', () => {
+    expect(rows('completed')).toEqual([]);
+    expect(rows('submitted')).toMatchObject([{ kind: 'payment' }]);
   });
 });

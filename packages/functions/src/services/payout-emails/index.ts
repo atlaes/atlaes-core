@@ -211,7 +211,7 @@ export class PayoutEmailService {
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
-      await this.retireStateTasks(claimId, actions);
+      await this.retireStateTasks(claimId, actions, !!snap.decision);
       await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
@@ -370,26 +370,27 @@ export class PayoutEmailService {
     const gated = readinessGated(claim);
     const closures = await OpsSettingsService.closures();
     const days = await OpsSettingsService.refundDocuments();
-    const refundTasks = gated
-      ? refundItems(
-          refundCase({
-            claimId,
-            today,
-            closures,
-            days,
-            decision: published,
-            releases,
-            status: claim.status,
-            fundsReceivedAt: cc?.fundsReceivedAt ?? null,
-            decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+    const refundTasks =
+      gated && !['draft', 'rejected'].includes(claim.status ?? '')
+        ? refundItems(
+            refundCase({
+              claimId,
+              today,
+              closures,
+              days,
+              decision: published,
+              releases,
+              status: claim.status,
+              fundsReceivedAt: cc?.fundsReceivedAt ?? null,
+              decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+            })
+          ).flatMap((item) => {
+            const task = refundTask(item, caseReference(claim), days);
+            return task
+              ? [{ key: item.key, releaseId: item.releaseId, ...task }]
+              : [];
           })
-        ).flatMap((item) => {
-          const task = refundTask(item, caseReference(claim), days);
-          return task
-            ? [{ key: item.key, releaseId: item.releaseId, ...task }]
-            : [];
-        })
-      : [];
+        : [];
     const confirmations = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
@@ -482,6 +483,10 @@ export class PayoutEmailService {
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
         gated,
+        closed:
+          claim.status === 'rejected' ||
+          (claim.status === 'completed' &&
+            !releases.some((r) => r.status !== 'cancelled')),
         closures,
         refundTasks,
       },
@@ -497,7 +502,8 @@ export class PayoutEmailService {
    */
   private static async retireStateTasks(
     claimId: string,
-    actions: PlannedAction[]
+    actions: PlannedAction[],
+    decisionOnFile: boolean
   ): Promise<void> {
     const current = new Set(
       actions.flatMap((a) =>
@@ -516,6 +522,10 @@ export class PayoutEmailService {
       );
     for (const row of rows) {
       if (current.has(row.dedupeKey)) continue;
+      // Opened by the client ("I have not received it"), not by the
+      // planner: over when a decision is on file.
+      if (!decisionOnFile && row.dedupeKey.startsWith('decision_not_received:'))
+        continue;
       await db
         .update(payoutTasks)
         .set({

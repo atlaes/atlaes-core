@@ -209,6 +209,21 @@ describe('payout queue: order, limit and split transfers', () => {
     expect(c.lines[1].reference).toBe(`Beitragserstattung Earlier ${tag} 2/2`);
   });
 
+  it('records only the amount the firm had on screen', async () => {
+    const [p1] = (await queue()).cases[0].lines;
+    const record = (amount: number, parts: number) =>
+      PayoutQueueService.markLinePaid({
+        firmId,
+        lineId: p1.id,
+        paidOn: today,
+        seen: { amount, part: 1, parts },
+        actorId: staffId,
+      });
+    await expect(record(40_000, 2)).rejects.toThrow(/has changed/);
+    await expect(record(50_000, 3)).rejects.toThrow(/has changed/);
+    expect((await queue()).cases[0].lines[0].status).toBe('open');
+  });
+
   it('keeps the case open after part 1 and pays each part once', async () => {
     const [p1, p2] = (await queue()).cases[0].lines;
     await expect(pay(p2.id)).rejects.toThrow(/earlier part/);

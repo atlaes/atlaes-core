@@ -85,6 +85,8 @@ export interface EscrowRelease {
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
   reviewClearedAt: string | null;
+  /** When the client saved the bank details shown. */
+  accountConfirmedAt: string | null;
   /** What the client asked for (spec v1.5, screen 3). */
   method: {
     route: 'A' | 'B' | 'C' | null;
@@ -416,8 +418,14 @@ export async function createReleaseInvoice(releaseId: string) {
 }
 
 /** Clears "payout details need review"; a signed release is then queued. */
-export async function clearReleaseReview(releaseId: string) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/clear-review`);
+export async function clearReleaseReview(
+  releaseId: string,
+  accountConfirmedAt: string | null
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/clear-review`, {
+    // The details on screen; refused if the client changed them since.
+    accountConfirmedAt,
+  });
 }
 
 /**

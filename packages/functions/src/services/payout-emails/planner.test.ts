@@ -700,3 +700,83 @@ describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
     ).toEqual([]);
   });
 });
+
+describe('first run on cases from before v1.5', () => {
+  const late = {
+    ...decision,
+    decisionDate: '2026-10-20',
+    formal: { status: 'unverified', date: null },
+  } as unknown as PlannerCase['decision'];
+  const of = (a: PlannedAction[]) => ({
+    tasks: a.flatMap((x) => (x.kind === 'task' ? [x.task] : [])),
+    mails: a.flatMap((x) => (x.kind === 'email' ? [x.template] : [])),
+  });
+  const gpr = (over: Partial<PlannerCase>) =>
+    of(planPayoutActions(kase({ gated: true, decision: late, ...over })));
+
+  it('no deadline alert once the case is closed or the payout signed', () => {
+    expect(gpr({}).tasks).toContain('deadline_unverified');
+    expect(gpr({ closed: true }).tasks).not.toContain('deadline_unverified');
+    const signed = { status: 'signed', signedOn: '2026-11-20' } as const;
+    const at = (r: Partial<PlannerRelease>) =>
+      gpr({ today: '2026-12-21', releases: [release({ ...signed, ...r })] });
+    expect(at({ decisionId: 'd1' }).tasks).not.toContain('deadline_unverified');
+    expect(at({ decisionId: null }).tasks).not.toContain('deadline_unverified');
+    // A further decision after that payout has its own deadline.
+    expect(at({ decisionId: 'd0' }).tasks).toContain('deadline_unverified');
+    expect(at({ signedOn: '2026-10-30' }).tasks).toContain(
+      'deadline_unverified'
+    );
+  });
+
+  it('no review reminder while the decision is closed to the client', () => {
+    const over = { today: '2026-11-23', sent: new Set(['RI:d1']) };
+    expect(gpr(over).mails).not.toContain('E2B');
+    expect(
+      gpr({ ...over, releases: [release({ decisionId: 'd1' })] }).mails
+    ).toContain('E1R');
+  });
+
+  it('no signature reminder for a release held for staff', () => {
+    const at = (r: Partial<PlannerRelease>) =>
+      gpr({
+        today: '2026-12-10',
+        sent: new Set(['E1:r1', 'RI:d1']),
+        releases: [release({ invitedOn: '2026-12-02', ...r })],
+      }).mails;
+    expect(at({})).toEqual(['E2R']);
+    expect(at({ signable: false })).toEqual([]);
+    expect(at({ matched: false })).toEqual([]);
+  });
+
+  it('"was sent" only while it is news, the staff task stays', () => {
+    const at = (today: string, r: Partial<PlannerRelease> = {}) =>
+      gpr({
+        today,
+        sent: new Set(['E3:r1']),
+        releases: [
+          release({
+            status: 'signed',
+            signedOn: '2026-11-20',
+            decisionId: 'd1',
+            route: 'B',
+            onward: {
+              transferDate: '2026-12-01',
+              hasReceipt: false,
+              expectedArrival: null,
+            },
+            ...r,
+          }),
+        ],
+      });
+    expect(at('2026-12-15').mails).toEqual(['E4D']);
+    expect(at('2026-12-16').mails).toEqual([]);
+    expect(at('2026-12-16').tasks).toContain('confirmation_pending');
+    expect(
+      at('2026-12-02', {
+        receiptStatus: 'confirmed',
+        receiptStatusOn: '2026-11-01',
+      }).mails
+    ).toEqual([]);
+  });
+});

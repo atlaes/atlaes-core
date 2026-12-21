@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   currencyName,
   lastFour,
+  managedCurrency,
   planMethods,
   prefillFor,
   releaseFields,
@@ -46,16 +47,15 @@ describe('payout methods (spec v1.5, screen 3)', () => {
     expect(states(at('US', 'USD'))).toEqual(['B:ready', 'C:ready', 'A:ready']);
   });
 
-  it('PHP and QAR are supported; staff check their bank fields first', () => {
+  it('PHP is supported; staff check its bank fields first', () => {
     expect(planMethods(at('PH', 'PHP')).unsupportedCurrency).toBeNull();
     expect(states(at('PH', 'PHP'))[0]).toBe('B:check');
-    expect(states(at('QA', 'QAR'))[0]).toBe('B:check');
     expect(states(at('PH', 'PHP'), true)[0]).toBe('B:ready');
   });
 
   it('a currency outside its own country is checked, never hidden', () => {
     expect(states(at('PH', 'USD'))[0]).toBe('B:check');
-    expect(states(at('BD', 'BDT'))[0]).toBe('B:check');
+    expect(states(at('CN', 'CNY'))[0]).toBe('B:check');
   });
 
   it('keeps a currency we cannot send visible next to the fallbacks', () => {
@@ -63,6 +63,19 @@ describe('payout methods (spec v1.5, screen 3)', () => {
     expect(p.unsupportedCurrency).toBe('VES');
     expect(p.methods.map((m) => m.route)).not.toContain('B');
     expect(p.methods.map((m) => m.route)).toContain('A');
+  });
+
+  it('offers no conversion without a reference rate to estimate it', () => {
+    for (const [country, cur] of [
+      ['AE', 'AED'],
+      ['QA', 'QAR'],
+      ['KE', 'KES'],
+    ]) {
+      const p = planMethods(at(country, cur), true);
+      expect(p.unsupportedCurrency).toBe(cur);
+      expect(p.methods.map((m) => m.route)).not.toContain('B');
+      expect(p.methods.length).toBeGreaterThan(0);
+    }
   });
 
   it('offers nothing for a bank country under review', () => {
@@ -80,7 +93,8 @@ describe('payout methods (spec v1.5, screen 3)', () => {
       if (cur === 'EUR') continue;
       const p = INTAKE_PROFILES[cur];
       const plan = planMethods(at(p?.bankCountry ?? 'AU', cur));
-      expect(plan.methods[0]?.route, cur).toBe('B');
+      if (managedCurrency(cur)) expect(plan.methods[0]?.route, cur).toBe('B');
+      else expect(plan.methods.at(-1)?.route, cur).toBe('A');
     }
   });
 });

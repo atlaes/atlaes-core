@@ -16,8 +16,11 @@ import {
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
+  ne,
+  or,
   sql,
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -519,7 +522,8 @@ export class PayoutQueueService {
             .where(
               and(
                 inArray(payoutDecisions.claimId, claimIds),
-                sql`${payoutDecisions.documentId} IS NOT NULL`
+                isNotNull(payoutDecisions.publishedAt),
+                isNotNull(payoutDecisions.documentId)
               )
             )
         ).map((r) => r.claimId)
@@ -562,7 +566,7 @@ export class PayoutQueueService {
           lawFirmFee: figures.lawFirmFee,
           atlaesShare: figures.atlaesShare,
           sumOk: sumCheck(figures),
-          hasZe: !!(r.zeS3Key || claim?.payoutZeS3Key),
+          hasZe: !!r.zeS3Key,
           hasBescheid: bescheidClaims.has(r.claimId),
           onHold: !!claim?.payoutHoldAt,
           priority: !!r.priorityRequestedAt,
@@ -969,6 +973,8 @@ export class PayoutQueueService {
     firmId: string;
     lineId: string;
     paidOn?: string | null;
+    /** What the firm saw and transferred; refused if the line changed. */
+    seen?: { amount: number; part: number; parts: number };
     /** The day goes over the limit and the firm confirmed it did. */
     confirmOverrun?: boolean;
     actorId: string;
@@ -1002,6 +1008,17 @@ export class PayoutQueueService {
       .where(eq(claimsTable.id, line.claimId))
       .limit(1);
     if (hold?.at) throw new PayoutOnHoldError();
+    const changed = () =>
+      new PayoutQueueError(
+        'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.'
+      );
+    if (
+      input.seen &&
+      (round2(input.seen.amount) !== round2(n(line.amount)) ||
+        input.seen.part !== line.part ||
+        input.seen.parts !== line.parts)
+    )
+      throw changed();
     const limit = dailyTransferLimitEur();
     if (n(line.amount) > limit)
       throw new PayoutQueueError(
@@ -1037,13 +1054,23 @@ export class PayoutQueueService {
         paidBy: input.actorId,
         paidAt: new Date(),
       })
-      .where(and(eq(payoutLines.id, line.id), eq(payoutLines.status, 'open')))
+      .where(
+        and(
+          eq(payoutLines.id, line.id),
+          eq(payoutLines.status, 'open'),
+          // Not split again since it was read.
+          eq(payoutLines.amount, line.amount),
+          eq(payoutLines.part, line.part),
+          eq(payoutLines.parts, line.parts)
+        )
+      )
       .returning();
     if (!updated) {
       const [fresh] = await db
         .select()
         .from(payoutLines)
         .where(eq(payoutLines.id, line.id));
+      if (fresh?.status !== 'paid') throw changed();
       return { line: fresh, caseClosed: false, invoicePaid: false };
     }
 
@@ -1312,6 +1339,8 @@ export class PayoutQueueService {
   static async getDownload(input: {
     firmId: string;
     claimId: string;
+    /** The payout the documents belong to; a case can have several. */
+    releaseId?: string | null;
     kind: 'ze' | 'bescheid';
     actorId: string;
     ip?: string | null;
@@ -1322,7 +1351,10 @@ export class PayoutQueueService {
       .where(
         and(
           eq(payoutLines.claimId, input.claimId),
-          eq(payoutLines.lawFirmId, input.firmId)
+          eq(payoutLines.lawFirmId, input.firmId),
+          input.releaseId
+            ? eq(payoutLines.payoutReleaseId, input.releaseId)
+            : undefined
         )
       )
       .limit(1);
@@ -1340,6 +1372,9 @@ export class PayoutQueueService {
         .where(
           and(
             eq(payoutReleases.claimId, input.claimId),
+            input.releaseId
+              ? eq(payoutReleases.id, input.releaseId)
+              : undefined,
             eq(payoutReleases.status, 'signed')
           )
         )
@@ -1350,14 +1385,29 @@ export class PayoutQueueService {
         .from(claimsTable)
         .where(eq(claimsTable.id, input.claimId))
         .limit(1);
-      key = release?.key ?? claim?.key ?? null;
+      // The claim names the latest instruction, not necessarily this one.
+      key = release?.key ?? (input.releaseId ? null : claim?.key) ?? null;
       fileName = `Zahlungserklaerung${release?.num ? `_${release.num}` : ''}.pdf`;
     } else {
+      const [linked] = input.releaseId
+        ? await db
+            .select({ decisionId: payoutReleases.decisionId })
+            .from(payoutReleases)
+            .where(eq(payoutReleases.id, input.releaseId))
+            .limit(1)
+        : [];
       const [dec] = await db
         .select({ key: documents.s3Key, name: documents.fileName })
         .from(payoutDecisions)
         .innerJoin(documents, eq(documents.id, payoutDecisions.documentId))
-        .where(eq(payoutDecisions.claimId, input.claimId))
+        .where(
+          and(
+            eq(payoutDecisions.claimId, input.claimId),
+            linked?.decisionId
+              ? eq(payoutDecisions.id, linked.decisionId)
+              : isNotNull(payoutDecisions.publishedAt)
+          )
+        )
         .orderBy(desc(payoutDecisions.createdAt))
         .limit(1);
       if (dec) {
@@ -1411,7 +1461,17 @@ export class PayoutQueueService {
       })
       .from(fundsReceipts)
       .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
-      .where(eq(fundsReceipts.smallRefund, true))
+      .leftJoin(
+        payoutReleases,
+        eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
+      )
+      .where(
+        and(
+          eq(fundsReceipts.smallRefund, true),
+          // Funds recorded wrongly and cancelled are recorded again.
+          or(isNull(payoutReleases.id), ne(payoutReleases.status, 'cancelled'))
+        )
+      )
       .orderBy(asc(fundsReceipts.valueDate));
     const esc = (v: string) =>
       /[";\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
