@@ -71,6 +71,10 @@ export const PAYOUT_TASK_KINDS = [
   'payout_options_check',
   // Spec v1.5 part C: the law firm took back a recorded transfer.
   'transfer_corrected',
+  // Spec v1.5 screens 5 and 6: preparation after the signature.
+  'preparation_check',
+  'delay_update_due',
+  'confirmation_pending',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

@@ -203,7 +203,7 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
 documentsRouter.get('/', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
-    const { eq } = await import('drizzle-orm');
+    const { and, eq, isNull, ne, or } = await import('drizzle-orm');
 
     const userDocuments = await db
       .select({
@@ -216,7 +216,16 @@ documentsRouter.get('/', authMiddleware, async (c) => {
         createdAt: documents.createdAt,
       })
       .from(documents)
-      .where(eq(documents.userId, user.id))
+      .where(
+        and(
+          eq(documents.userId, user.id),
+          // Transfer evidence: shown on the payout once staff published it.
+          or(
+            isNull(documents.documentType),
+            ne(documents.documentType, 'payment_confirmation')
+          )
+        )
+      )
       .orderBy(documents.createdAt);
 
     return c.json({

@@ -4,6 +4,7 @@ import type { PayoutTask } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { LinkButton } from '../primitives';
 import { ACK_COPY } from './copy';
+import { accountStatus } from './status';
 import { usePayoutStateQuery } from './usePayout';
 
 /**
@@ -20,11 +21,15 @@ const BUTTON: Record<PayoutTask['kind'], string> = {
 
 export function PayoutTaskBanners() {
   const query = usePayoutStateQuery(true);
-  const tasks = query.data?.tasks ?? [];
+  // GPR: the payout has its own status line, which also asks for receipt.
+  const transfer = query.data?.gated ? query.data.transfer : null;
+  const tasks = (query.data?.tasks ?? []).filter(
+    (t) => !transfer || t.kind !== 'confirm_receipt'
+  );
   // A report stays open for documents until the team has checked it.
   const report = query.data?.report;
   const reportOpen = !!report && report.status !== 'done';
-  if (!tasks.length && !reportOpen) return null;
+  if (!tasks.length && !reportOpen && !transfer) return null;
   return (
     <>
       {tasks.map((t) => (
@@ -44,6 +49,18 @@ export function PayoutTaskBanners() {
           </LinkButton>
         </div>
       ))}
+      {transfer ? (
+        <div className="acc-banner" role="status">
+          <div className="acc-banner-text">
+            <p className="acc-banner-body">{accountStatus(transfer)}</p>
+          </div>
+          <LinkButton href="/account/payout/receipt" size="sm">
+            {transfer.confirmations.length && !transfer.receiptStatus
+              ? 'View payment confirmation'
+              : 'View my payout'}
+          </LinkButton>
+        </div>
+      ) : null}
       {report && reportOpen ? (
         <div className="acc-banner" role="status">
           <div className="acc-banner-text">

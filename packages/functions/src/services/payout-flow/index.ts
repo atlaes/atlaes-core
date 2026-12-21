@@ -98,6 +98,8 @@ import {
   type RefundBreakdown,
   type ReleaseFigures,
 } from './refund-breakdown';
+import { activeDelay, type PayoutDelay } from './confirmations';
+import type { ClientTransferView } from './transfer-view';
 import type { PayoutRouteCode } from './providers';
 import { ecbReferenceRate } from './ecb';
 import { buildQuote, quoteDiffers, quoteExpired } from './quote';
@@ -266,6 +268,8 @@ export interface ReleaseView {
   /** The decision this release pays out (spec v1.5 match). */
   decisionId: string | null;
   matchedAt: string | null;
+  /** Told to the client in place of the usual estimate. */
+  delay: PayoutDelay | null;
 }
 
 /** Screen 3: where the refund can go and how (spec v1.5). */
@@ -317,21 +321,10 @@ export interface ClientPayoutState {
     uploadedAt: string | null;
     notReceivedAt: string | null;
   };
-  /** After signing: where the payout stands (escrow spec 30 Oct 2026). */
+  /** GPR: spec v1.5 of 18 Dec 2026. CompanyPension keeps the 30 Oct flow. */
+  gated: boolean;
+  /** After signing: where the payout stands. */
   transfer: ClientTransferView | null;
-}
-
-export interface ClientTransferView {
-  releaseId: string;
-  route: PayoutRouteCode | null;
-  /** queued → sent (own bank) / funding (TransferMate, onward pending). */
-  stage: 'queued' | 'funding' | 'sent';
-  sentOn: IsoDate | null;
-  amountSent: number | null;
-  currency: string;
-  expectedArrival: IsoDate | null;
-  hasReceipt: boolean;
-  receiptStatus: string | null;
 }
 
 /**
@@ -636,6 +629,7 @@ async function releaseView(
     zeDocumentNumber: r.zeDocumentNumber ?? null,
     decisionId: r.decisionId ?? null,
     matchedAt: r.matchedAt ? r.matchedAt.toISOString() : null,
+    delay: activeDelay(r),
     blockers,
   };
 }
@@ -2135,6 +2129,7 @@ export class PayoutFlowService {
         ? await releaseView(claim, release, atlaesIban, !!decision)
         : null,
       decisionRequest: extra.decisionRequest,
+      gated,
       transfer: direct ? null : extra.transfer,
       reportDraft,
       report,

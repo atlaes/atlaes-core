@@ -6,6 +6,7 @@ import { REFUND_COPY as T } from './copy';
 import { Disclosure } from './Disclosure';
 import { PayoutFrame, Question, releaseTitle } from './PayoutFrame';
 import { ReleaseClosed } from './ReleaseClosed';
+import { whenText } from './status';
 import { ReportAcknowledgement } from './ReportAcknowledgement';
 
 /** Screen 2 · Your refund (spec v1.5; Figma G04 / G04b). */
@@ -49,7 +50,7 @@ export function RefundBreakdown({ data }: { data: PayoutState }) {
           <div className="pay-callout" role="note">
             <div>
               <p className="pay-warn-title">{T.whenTitle}</p>
-              <p className="pay-warn-text">{T.when}</p>
+              <p className="pay-warn-text">{whenText(data)}</p>
             </div>
           </div>
         </>

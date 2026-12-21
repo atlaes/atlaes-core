@@ -27,6 +27,7 @@ import {
 import { Disclosure } from './Disclosure';
 import { PayoutFrame, Question, releaseTitle } from './PayoutFrame';
 import { ReleaseClosed } from './ReleaseClosed';
+import { whenText } from './status';
 import { lastFour } from './release-methods';
 import { SignaturePad, type SignaturePadHandle } from './SignaturePad';
 import { payoutKeys, useInvalidatePayout } from './usePayout';
@@ -168,7 +169,15 @@ export function SignInstruction({ data }: { data: PayoutState }) {
       </PayoutFrame>
     );
   }
-  return <Review release={open} preview={z} text={z.text} reload={reload} />;
+  return (
+    <Review
+      release={open}
+      preview={z}
+      text={z.text}
+      when={whenText(data)}
+      reload={reload}
+    />
+  );
 }
 
 const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
@@ -177,11 +186,13 @@ function Review({
   release,
   preview: z,
   text,
+  when,
   reload,
 }: {
   release: PayoutRelease;
   preview: ZePreview;
   text: NonNullable<ZePreview['text']>;
+  when: string;
   reload: () => Promise<void>;
 }) {
   const router = useRouter();
@@ -294,7 +305,7 @@ function Review({
       <div className="pay-callout" role="note">
         <div>
           <p className="pay-warn-title">{REFUND_COPY.whenTitle}</p>
-          <p className="pay-warn-text">{REFUND_COPY.when}</p>
+          <p className="pay-warn-text">{when}</p>
         </div>
       </div>
 

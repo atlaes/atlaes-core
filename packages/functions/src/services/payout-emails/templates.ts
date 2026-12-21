@@ -28,6 +28,10 @@ export const PAYOUT_TEMPLATES = [
   'E2C',
   'EM',
   'E3',
+  'E3R',
+  'ED',
+  'E4D',
+  'E4R',
   'E4A',
   'E4B',
   'E5',
@@ -94,6 +98,10 @@ export interface PayoutEmailVars {
   transferDate?: string;
   bankName?: string | null;
   accountEnding?: string | null;
+  /** E3R, ED: why it takes longer and when the next update comes. */
+  delay?: { reason: string; updateBy: string } | null;
+  /** E4D: the day the last transfer went to the client's bank. */
+  sentOn?: string;
   /** E4B */
   finalAmount?: string;
   onwardTransferDate?: string;
@@ -131,6 +139,10 @@ export function requiredFields(
     case 'E2A':
     case 'E2C':
       return ['amountReceived'];
+    case 'ED':
+      return ['delay'];
+    case 'E4D':
+      return ['sentOn'];
     case 'E4A':
       return ['amountSent', 'transferDate'];
     case 'E4B':
@@ -391,6 +403,76 @@ export function payoutEmail(
             'We’ll email you again once your transfer has been made. The time it takes to reach your account will depend on your chosen payment route and receiving bank.'
           ),
           p('If you have any questions, just reply to this email.'),
+        ],
+      };
+    // GPR after the signature (spec v1.5, screens 5 and 6), verbatim.
+    case 'E3R':
+      return {
+        template,
+        subject: 'We’ve received your signed payment instruction',
+        preheader: 'Your part is done — we’ll take it from here.',
+        blocks: [
+          hi,
+          p('Your part is done — we’ll take it from here.'),
+          p(
+            'Thank you for signing your payment instruction. We’ll now prepare your payout.'
+          ),
+          p(
+            `${
+              v.delay
+                ? `Preparing your payout may take longer than usual. ${v.delay.reason} We’ll update you by ${v.delay.updateBy}.`
+                : 'This usually takes around 10 working days.'
+            } You’ll receive an email once your transfer is on its way, including the payment confirmation and expected arrival date, where available.`
+          ),
+          p('There’s nothing more you need to do.'),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'ED':
+      return {
+        template,
+        subject: 'An update on your payout',
+        preheader: 'Your payout is taking longer than expected.',
+        blocks: [
+          hi,
+          p(
+            `Your payout is taking longer than expected. ${v.delay?.reason ?? ''} We’ll update you by ${v.delay?.updateBy ?? ''}, or sooner if your transfer is on its way.`
+          ),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'E4D':
+      return {
+        template,
+        subject: 'Your transfer is on its way',
+        preheader: `Your payment was sent on ${v.sentOn}.`,
+        blocks: [
+          hi,
+          p(
+            `Your payment was sent on ${v.sentOn}. We’ll add the confirmation to your account as soon as it’s available.`
+          ),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'E4R':
+      return {
+        template,
+        subject: 'Your payment confirmation is available',
+        preheader: 'Good news! Your refund transfer has been processed.',
+        blocks: [
+          hi,
+          p(
+            'Good news! Your refund transfer has been processed. You can now view the payment confirmation in your account.'
+          ),
+          ...(v.expectedArrival
+            ? [p(`Expected arrival · ${v.expectedArrival}`)]
+            : []),
+          p(
+            v.expectedArrival
+              ? 'Please let us know when the funds arrive. If they haven’t arrived shortly after the expected date, reply to this email and we’ll check for you.'
+              : 'Please let us know when the funds arrive. If you have any concerns, reply to this email and we’ll check for you.'
+          ),
+          btn('View payment confirmation', v.links.receipt),
         ],
       };
     case 'E4A': {

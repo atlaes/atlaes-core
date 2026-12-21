@@ -26,7 +26,8 @@
  *                                        of the decision (admin verifies)
  *   POST /decision-not-received         EM: "I have not received it"
  *   POST /release/:id/receipt           { status: confirmed | not_received } (E5)
- *   GET  /release/:id/transfer-receipt  { url } TransferMate receipt (route B)
+ *   GET  /release/:id/transfer-receipt  { url } payment confirmation (GPR:
+ *                                        once published; ?part=2)
  */
 
 import { Hono, type Context } from 'hono';
@@ -401,7 +402,8 @@ router.get(
     try {
       const url = await PayoutEscrowService.clientReceiptUrl(
         userId(c),
-        pid(c, 'id')
+        pid(c, 'id'),
+        Number(c.req.query('part')) || 1
       );
       if (!url) return c.json({ success: false, error: 'No receipt yet' }, 404);
       return c.json({ success: true, url });

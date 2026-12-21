@@ -26,6 +26,7 @@ import {
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
   ErrorText,
@@ -47,6 +48,10 @@ const TEMPLATE_LABELS: Record<string, string> = {
   E2C: 'E2C combined reminder',
   EM: 'EM decision request',
   E3: 'E3 payout queued',
+  E3R: 'E3R instruction received',
+  ED: 'ED delay update',
+  E4D: 'E4D transfer on its way',
+  E4R: 'E4R payment confirmation available',
   E4A: 'E4A payment sent',
   E4B: 'E4B TransferMate payment sent',
   E5: 'E5 arrival check',
@@ -259,7 +264,14 @@ export function EscrowPayoutCard({
             Releases
           </h3>
           {(s.releases ?? []).map((r) => (
-            <ReleaseRow key={r.releaseId} r={r} onDone={refresh} />
+            <ReleaseRow
+              key={r.releaseId}
+              claimId={claimId}
+              today={s.today}
+              r={r}
+              transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
+              onDone={refresh}
+            />
           ))}
         </div>
       )}
@@ -277,15 +289,27 @@ export function EscrowPayoutCard({
               </Button>
             )}
           </div>
-          {s.transfers.map((t) => (
-            <TransferRow
-              key={t.releaseId}
-              claimId={claimId}
-              today={s.today}
-              t={t}
-              onDone={refresh}
-            />
-          ))}
+          {s.transfers.map((t) =>
+            s.readinessGated ? (
+              <TransferProgress
+                key={t.releaseId}
+                claimId={claimId}
+                today={s.today}
+                t={t}
+                release={s.releases.find((x) => x.releaseId === t.releaseId)}
+                routeLabel={t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+                onDone={refresh}
+              />
+            ) : (
+              <TransferRow
+                key={t.releaseId}
+                claimId={claimId}
+                today={s.today}
+                t={t}
+                onDone={refresh}
+              />
+            )
+          )}
         </div>
       )}
 
@@ -652,7 +676,24 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
  * to create the invoice) and the "payout details need review" gate. A signed release under review is
  * not queued for the law firm until it is marked reviewed.
  */
-function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
+function ReleaseRow({
+  claimId,
+  today,
+  r,
+  transfer,
+  onDone,
+}: {
+  claimId: string;
+  today: string;
+  r: EscrowRelease;
+  transfer: EscrowTransfer | undefined;
+  onDone: () => void;
+}) {
+  // A delay is told until the money is on its way, or while it is missing.
+  const sent =
+    r.method.route === 'B'
+      ? !!transfer?.onwardTransferDate
+      : !!r.transfer?.completedOn;
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: onDone,
@@ -734,6 +775,10 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
         }
         onPlan={() => act.mutate(() => setTransferPlan(r.releaseId))}
       />
+      {r.readiness.gated &&
+        (!sent || transfer?.receiptStatus === 'not_received') && (
+          <DelayNote claimId={claimId} today={today} r={r} onDone={onDone} />
+        )}
       {r.reviewPending && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           <p className="font-medium">

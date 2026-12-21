@@ -13,6 +13,11 @@
  * and its reminder E2R. Internal tasks run as before. CompanyPension keeps
  * the 30 Oct flow.
  *
+ * After the signature (screens 5 and 6) GPR counts working days from the
+ * signed instruction: day 8 asks the owner to check, day 10 calls for a
+ * delay update. The client hears of the actual dispatch only, and of the
+ * confirmation once staff published it.
+ *
  * Event keys:
  *   E1:<release>        payout invitation, E1R (GPR) or E1A/E1C (one per payout)
  *   E1B:<decision>      review-only fallback
@@ -22,7 +27,10 @@
  *   E2B:<decision>      review reminder before the due date
  *   E3:<release>        authorisation received, payout queued
  *   E4:<release>        transfer sent (E4A own bank, E4B TransferMate)
+ *   ED:<release>:<date> delay update promising the next one by <date>
+ *   E4D:<release>       GPR: sent, confirmation to follow
  *   E5:<release>        arrival check / thank-you
+ *   E5T:<release>       GPR: thank-you after the client confirmed receipt
  *   REVIEWINV:<claim>   marker: review invitation sent (once per client)
  */
 
@@ -30,6 +38,12 @@ import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { PayoutProduct, PayoutTemplate } from './templates';
+import {
+  NO_CLOSURES,
+  businessDayOnOrAfter,
+  businessDaysElapsed,
+  type Closures,
+} from '../working-days';
 import {
   addDays,
   diffDays,
@@ -48,6 +62,12 @@ export interface PlannerDecision {
   /** Formal objection deadline (DRV decisions); null for bAV. */
   formal: FormalDeadline | null;
 }
+
+/** Preparation of a signed payout (spec v1.5, working days). */
+export const PREPARATION_CHECK_DAY = 8;
+export const PREPARATION_UPDATE_DAY = 10;
+/** A receipt or a thank-you later than this (days) would be odd. */
+const PROMPT_DAYS = 7;
 
 /** A verified deadline this close counts as short (days). */
 export const SHORT_DEADLINE_DAYS = 14;
@@ -74,6 +94,14 @@ export interface PlannerRelease {
   /** Admin-entered expected arrival for a direct payment. */
   expectedArrival: IsoDate | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
+  receiptStatusOn?: IsoDate | null;
+  signedOn?: IsoDate | null;
+  /** Every transfer has a confirmation staff published. */
+  confirmed?: boolean;
+  /** Day the law firm's queue plans the (last) client transfer for. */
+  forecastOn?: IsoDate | null;
+  /** The client was told to expect the next update by this day. */
+  delayUpdateBy?: IsoDate | null;
 }
 
 export interface PlannerCase {
@@ -98,6 +126,8 @@ export interface PlannerCase {
    */
   gated: boolean;
   timers: PayoutTimers;
+  /** Closed days besides weekends. */
+  closures?: Closures;
 }
 
 export type PlannedAction =
@@ -138,7 +168,9 @@ export function addWorkingDays(date: IsoDate, n: number): IsoDate {
 
 /** Expected arrival at the client's bank, or null (E5 unscheduled). */
 export function expectedArrival(
-  r: PlannerRelease,
+  r: Pick<PlannerRelease, 'route' | 'expectedArrival' | 'clientLinePaidOn'> & {
+    onward: Pick<PlannerRelease['onward'], 'expectedArrival'>;
+  },
   timers: PayoutTimers
 ): IsoDate | null {
   if (r.route === 'B') return r.onward.expectedArrival;
@@ -146,6 +178,152 @@ export function expectedArrival(
   if (r.clientLinePaidOn && timers.directArrivalWorkingDays !== null)
     return addWorkingDays(r.clientLinePaidOn, timers.directArrivalWorkingDays);
   return null;
+}
+
+type PlanEmail = (
+  template: PayoutTemplate,
+  key: string,
+  releaseId: string | null,
+  extra?: Partial<Extract<PlannedAction, { kind: 'email' }>>
+) => void;
+type PlanTask = (
+  kind: PayoutTaskKind,
+  key: string,
+  detail: string,
+  releaseId?: string | null,
+  urgent?: boolean
+) => void;
+
+/** Day the money left for the client's own bank; funding does not count. */
+export function dispatchedOn(
+  r: Pick<PlannerRelease, 'route' | 'onward' | 'clientLinePaidOn'>
+): IsoDate | null {
+  return r.route === 'B' ? r.onward.transferDate : r.clientLinePaidOn;
+}
+
+/** Spec v1.5, screens 5 and 6: from the signature to the arrival. */
+function planSignedPayout(
+  c: PlannerCase,
+  r: PlannerRelease,
+  email: PlanEmail,
+  task: PlanTask
+): void {
+  const closures = c.closures ?? NO_CLOSURES;
+  const has = (key: string) => c.sent.has(key);
+  const sentOn = dispatchedOn(r);
+  const delay = r.delayUpdateBy ?? null;
+  const updateMissed = () => {
+    if (delay && delay < c.today)
+      task(
+        'delay_update_due',
+        `delay_due:${r.id}:${delay}`,
+        `The client was promised an update on the payout by ${delay}. Check the status and send a new update.`,
+        r.id,
+        true
+      );
+  };
+
+  // Under investigation: no completion, confirmation or review request.
+  if (r.receiptStatus === 'not_received') {
+    task(
+      'payment_not_received',
+      `not_received:${r.id}${r.receiptStatusOn ? `:${r.receiptStatusOn}` : ''}`,
+      'The payment was reported missing or was returned. The client sees “We’re checking your transfer”. Investigate it and set the date of your next update to the client.',
+      r.id,
+      true
+    );
+    updateMissed();
+    return;
+  }
+
+  if (!sentOn) {
+    const delayKey = `ED:${r.id}:${delay}`;
+    if (!has(`E3:${r.id}`)) {
+      // The receipt already carries a delay known before the signature.
+      if (r.signedOn && diffDays(r.signedOn, c.today) <= PROMPT_DAYS)
+        email('E3R', `E3:${r.id}`, r.id, { alsoKeys: delay ? [delayKey] : [] });
+      else if (delay && delay >= c.today) email('ED', delayKey, r.id);
+    } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
+
+    if (r.route === 'B' && r.clientLinePaidOn)
+      task(
+        'transfer_record_incomplete',
+        `onward:${r.id}`,
+        `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the payment to the client as soon as TransferMate confirms it. The funding alone does not tell the client that the money is on its way.`,
+        r.id
+      );
+
+    if (delay) return updateMissed();
+    if (!r.signedOn) return;
+    const day = businessDaysElapsed(r.signedOn, c.today, closures);
+    if (day >= PREPARATION_UPDATE_DAY)
+      task(
+        'delay_update_due',
+        `delay_due:${r.id}`,
+        `Working day ${PREPARATION_UPDATE_DAY} after the signature (${r.signedOn}) has come and the transfer to the client is not confirmed. Check the status and send the client an update.`,
+        r.id,
+        true
+      );
+    else if (day >= PREPARATION_CHECK_DAY)
+      task(
+        'preparation_check',
+        `prep_check:${r.id}`,
+        `Working day ${PREPARATION_CHECK_DAY} after the signature (${r.signedOn}) has come and the transfer to the client is not confirmed. Check the status with the law firm${r.route === 'B' ? ' and the payment partner' : ''}.`,
+        r.id
+      );
+    else if (
+      r.forecastOn &&
+      businessDaysElapsed(r.signedOn, r.forecastOn, closures) >
+        PREPARATION_UPDATE_DAY
+    )
+      task(
+        'preparation_check',
+        `prep_forecast:${r.id}`,
+        `The law firm’s queue plans this transfer for ${r.forecastOn}, later than the usual ${PREPARATION_UPDATE_DAY} working days after the signature (${r.signedOn}). Tell the client early if the wait is likely.`,
+        r.id
+      );
+    return;
+  }
+
+  // Sent. Weekends and closures: the notice goes on the next working day.
+  if (!has(`E4:${r.id}`)) {
+    const due = c.today >= businessDayOnOrAfter(sentOn, closures);
+    if (r.confirmed) {
+      if (due)
+        email('E4R', `E4:${r.id}`, r.id, {
+          alsoKeys: has(`E4D:${r.id}`) ? [] : [`E4D:${r.id}`],
+        });
+    } else {
+      if (due) email('E4D', `E4D:${r.id}`, r.id);
+      task(
+        'confirmation_pending',
+        `confirmation:${r.id}`,
+        `The transfer to the client went out on ${sentOn}. Upload the payment confirmation, check it and publish it.`,
+        r.id
+      );
+    }
+  }
+
+  // Feedback is asked for separately, and only after the client confirmed.
+  if (r.receiptStatus === 'confirmed') {
+    if (
+      r.receiptStatusOn &&
+      diffDays(r.receiptStatusOn, c.today) <= PROMPT_DAYS &&
+      !has(`REVIEWINV:${c.claimId}`)
+    )
+      email('E5', `E5T:${r.id}`, r.id, {
+        inviteReview: true,
+        alsoKeys: [`E5:${r.id}`, `REVIEWINV:${c.claimId}`],
+      });
+    return;
+  }
+  const arrival = expectedArrival(r, c.timers);
+  if (
+    arrival &&
+    (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
+    c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
+  )
+    email('E5', `E5:${r.id}`, r.id, { inviteReview: false });
 }
 
 export function planPayoutActions(c: PlannerCase): PlannedAction[] {
@@ -373,6 +551,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
 
   for (const r of live) {
     if (r.status !== 'signed') continue;
+    if (c.gated) {
+      planSignedPayout(c, r, email, task);
+      continue;
+    }
     // 8. E3 once the signed instruction is stored and the payout queued.
     if (r.queued && !r.clientLinePaidOn) email('E3', `E3:${r.id}`, r.id);
 

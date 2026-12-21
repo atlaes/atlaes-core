@@ -36,6 +36,11 @@
  *   POST  /claims/:id/releases/:releaseId/onward  multipart { amount?, currency?,
  *                                          transferDate?, expectedArrival?, receipt? }
  *   PUT   /claims/:id/releases/:releaseId/arrival { date: YYYY-MM-DD | null }
+ *   PUT   /claims/:id/releases/:releaseId/delay { reason, updateBy } | null (GPR)
+ *   POST  /claims/:id/releases/:releaseId/onward-returned { reason }
+ *   POST  /claims/:id/releases/:releaseId/confirmations multipart; private
+ *   POST  /claims/:id/releases/:releaseId/confirmations/:confirmationId/publish
+ *   POST  /claims/:id/releases/:releaseId/confirmations/:confirmationId/withdraw { reason }
  *   GET   /tasks                          open payout tasks (all cases)
  *   POST  /tasks/:id/resolve              { note? }
  */
@@ -534,6 +539,127 @@ router.put(
       return c.json({ success: true });
     } catch (error) {
       return payoutFail(c, error, 'Admin expected arrival');
+    }
+  }
+);
+
+router.put(
+  '/claims/:id/releases/:releaseId/delay',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: z.string().max(400), updateBy: isoDate })
+      .nullable()
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.setDelay(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout delay');
+    }
+  }
+);
+
+const reasonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
+
+router.post(
+  '/claims/:id/releases/:releaseId/onward-returned',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = reasonSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.onwardReturned(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin onward returned');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    try {
+      const form = await c.req.formData();
+      const str = (k: string) => {
+        const v = form.get(k);
+        return typeof v === 'string' && v.trim() ? v.trim() : null;
+      };
+      const num = (k: string) => {
+        const v = str(k);
+        return v === null ? null : Number(v.replace(',', '.'));
+      };
+      const file = form.get('file');
+      const id = await PayoutEscrowService.addConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        {
+          part: num('part') ?? 1,
+          amount: num('amount'),
+          currency: str('currency'),
+          reference: str('reference'),
+          transferDate: str('transferDate'),
+          rate: num('rate'),
+          chargesEur: num('chargesEur'),
+          file: file && typeof file !== 'string' ? file : null,
+        },
+        actorOf(c)
+      );
+      return c.json({ success: true, id });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payment confirmation');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations/:confirmationId/publish',
+  validateUuidParams('id', 'releaseId', 'confirmationId'),
+  async (c) => {
+    try {
+      await PayoutEscrowService.publishConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        pid(c, 'confirmationId'),
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin publish confirmation');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations/:confirmationId/withdraw',
+  validateUuidParams('id', 'releaseId', 'confirmationId'),
+  async (c) => {
+    const parsed = reasonSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.withdrawConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        pid(c, 'confirmationId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin withdraw confirmation');
     }
   }
 );

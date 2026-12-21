@@ -22,6 +22,7 @@ import {
   date,
   decimal,
   index,
+  integer,
   jsonb,
   text,
   timestamp,
@@ -322,6 +323,12 @@ export const payoutReleases = claims.table(
       () => users.id
     ),
     priorityReason: varchar('priority_reason', { length: 300 }),
+    // Migration 0054. Told to the client in place of the usual estimate:
+    // why it takes longer and when the next update comes.
+    delayReason: varchar('delay_reason', { length: 300 }),
+    delayUpdateBy: date('delay_update_by'),
+    delaySetAt: timestamp('delay_set_at', { withTimezone: true }),
+    delaySetBy: uuid('delay_set_by'),
     receiptStatus: varchar('receipt_status', { length: 20 }), // confirmed | not_received
     receiptStatusAt: timestamp('receipt_status_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
@@ -330,6 +337,46 @@ export const payoutReleases = claims.table(
   (table) => ({
     claimIdx: index('payout_releases_claim_id_idx').on(table.claimId),
     statusIdx: index('payout_releases_status_idx').on(table.status),
+  })
+);
+
+/**
+ * Evidence of a transfer to the client (migration 0054). Private until
+ * staff publish it; a withdrawn one stays on file.
+ */
+export const payoutConfirmations = claims.table(
+  'payout_confirmations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    releaseId: uuid('release_id')
+      .notNull()
+      .references(() => payoutReleases.id, { onDelete: 'cascade' }),
+    part: integer('part').notNull().default(1),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id),
+    sha256: varchar('sha256', { length: 64 }).notNull(),
+    // As shown on the document.
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    currency: varchar('currency', { length: 3 }).notNull(),
+    reference: varchar('reference', { length: 140 }).notNull(),
+    transferDate: date('transfer_date').notNull(),
+    rate: decimal('rate', { precision: 18, scale: 8 }),
+    chargesEur: decimal('charges_eur', { precision: 12, scale: 2 }),
+    uploadedBy: uuid('uploaded_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    publishedBy: uuid('published_by'),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBy: uuid('withdrawn_by'),
+  },
+  (t) => ({
+    releasePartUq: uniqueIndex('payout_confirmations_release_part_uq')
+      .on(t.releaseId, t.part)
+      .where(sql`${t.withdrawnAt} IS NULL`),
+    shaIdx: index('payout_confirmations_sha_idx').on(t.sha256),
   })
 );
 
