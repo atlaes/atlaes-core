@@ -33,6 +33,7 @@ import {
   type PayoutAccount,
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 import {
   DEADLINE_TASK_KINDS,
   payoutEmailLog,
@@ -142,6 +143,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   periods_check: 'Check the periods on the decision',
   figures_check: 'Check the fees and the payout amount',
   payout_options_check: 'Check the payout options for the client’s account',
+  transfer_corrected: 'Law firm corrected a recorded transfer',
 };
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
@@ -154,7 +156,8 @@ interface Snapshot {
   email: string | null;
   decision: DecisionRow | null;
   releases: ReleaseRow[];
-  lines: Map<string, typeof payoutLines.$inferSelect>;
+  /** The client's transfer per release, across its parts. */
+  transfers: Map<string, ClientTransfer>;
   plan: PlannerCase;
   /** Open releases whose figures are held for staff, with the reasons. */
   figureProblems: Map<string, string[]>;
@@ -284,31 +287,20 @@ export class PayoutEmailService {
           .select()
           .from(payoutLines)
           .where(
-            and(
-              inArray(
-                payoutLines.payoutReleaseId,
-                releases.map((r) => r.id)
-              ),
-              eq(payoutLines.kind, 'client')
+            inArray(
+              payoutLines.payoutReleaseId,
+              releases.map((r) => r.id)
             )
           )
       : [];
-    const lines = new Map(lineRows.map((l) => [l.payoutReleaseId, l]));
-    const queuedIds = new Set(
-      releases.length
-        ? (
-            await db
-              .selectDistinct({ id: payoutLines.payoutReleaseId })
-              .from(payoutLines)
-              .where(
-                inArray(
-                  payoutLines.payoutReleaseId,
-                  releases.map((r) => r.id)
-                )
-              )
-          ).map((r) => r.id)
-        : []
-    );
+    const queuedIds = new Set(lineRows.map((l) => l.payoutReleaseId));
+    const transfers = new Map<string, ClientTransfer>();
+    for (const id of queuedIds) {
+      const t = clientTransfer(
+        lineRows.filter((l) => l.payoutReleaseId === id)
+      );
+      if (t) transfers.set(id, t);
+    }
     const sentRows = await db
       .select({ key: payoutEmailLog.eventKey })
       .from(payoutEmailLog)
@@ -327,7 +319,6 @@ export class PayoutEmailService {
     }
 
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
-      const line = lines.get(r.id);
       return {
         id: r.id,
         status: r.status as PlannerRelease['status'],
@@ -339,8 +330,8 @@ export class PayoutEmailService {
         matched: !!r.matchedAt,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
-        clientLinePaidOn:
-          line?.status === 'paid' ? (line.paidOn ?? null) : null,
+        // A split payment counts as sent once every part is.
+        clientLinePaidOn: transfers.get(r.id)?.completedOn ?? null,
         onward: {
           transferDate: r.onwardTransferDate ?? null,
           hasReceipt: !!r.onwardReceiptDocumentId,
@@ -365,7 +356,7 @@ export class PayoutEmailService {
       email: u?.email ?? null,
       decision: published,
       releases,
-      lines,
+      transfers,
       figureProblems: figures,
       plan: {
         claimId,
@@ -717,7 +708,7 @@ export class PayoutEmailService {
   ): PayoutEmailVars {
     const { claim, decision } = snap;
     const base = accountBase();
-    const line = release ? snap.lines.get(release.id) : undefined;
+    const sent = release ? snap.transfers.get(release.id) : undefined;
     const account = (release?.account as PayoutAccount | null) ?? null;
     return {
       product: snap.plan.product,
@@ -736,8 +727,10 @@ export class PayoutEmailService {
         receipt: `${base}/payout/receipt`,
       },
       hasManager,
-      amountSent: line ? formatMoney(Number(line.amount)) : undefined,
-      transferDate: line?.paidOn ? formatLongDate(line.paidOn) : undefined,
+      amountSent: sent ? formatMoney(sent.total) : undefined,
+      transferDate: sent?.completedOn
+        ? formatLongDate(sent.completedOn)
+        : undefined,
       bankName: account?.bank || null,
       accountEnding: accountEnding(account),
       finalAmount:

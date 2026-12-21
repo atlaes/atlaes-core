@@ -18,6 +18,8 @@ import {
   setDecisionDirect,
   setExpectedArrival,
   setPayoutHold,
+  setReleasePriority,
+  setTransferPlan,
   type DecisionRecipient,
   type EscrowDecision,
   type EscrowRelease,
@@ -724,6 +726,14 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
         busy={act.isPending}
         onClear={() => act.mutate(() => clearReleaseDestination(r.releaseId))}
       />
+      <TransferLine
+        r={r}
+        busy={act.isPending}
+        onPriority={(reason) =>
+          act.mutate(() => setReleasePriority(r.releaseId, reason))
+        }
+        onPlan={() => act.mutate(() => setTransferPlan(r.releaseId))}
+      />
       {r.reviewPending && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           <p className="font-medium">
@@ -779,6 +789,95 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
+    </div>
+  );
+}
+
+const euro = (n: number) =>
+  new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(
+    n
+  );
+
+/** The law firm's transfer to the client, and the priority request. */
+function TransferLine({
+  r,
+  busy,
+  onPriority,
+  onPlan,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onPriority: (reason: string | null) => void;
+  onPlan: () => void;
+}) {
+  const t = r.transfer;
+  return (
+    <div className="space-y-2">
+      {t && (t.parts.length > 1 || t.sent > 0) && (
+        <p className="text-xs text-gray-500">
+          {t.completedOn
+            ? `Law firm sent ${euro(t.total)}`
+            : t.sent > 0
+              ? `Partially transferred: ${euro(t.sent)} of ${euro(t.total)}`
+              : `Goes out in ${t.parts.length} transfers`}
+          {': '}
+          {t.parts
+            .map(
+              (p) =>
+                `${euro(p.amount)} ${p.paidOn ? `on ${formatDate(p.paidOn)}` : 'open'}`
+            )
+            .join(', ')}
+          .
+        </p>
+      )}
+      {t?.needsPlan && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          <p className="text-xs">
+            {euro(t.total)} needs more than two days at the law firm’s daily
+            limit. It cannot be sent until you approve separate transfers.
+          </p>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Split ${euro(t.total)} into transfers on consecutive working days, starting today or the next working day?`
+                )
+              )
+                onPlan();
+            }}
+          >
+            Approve separate transfers
+          </Button>
+        </div>
+      )}
+      {r.priority ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+          <span>
+            Priority payout requested {formatDate(r.priority.at, true)}
+            {r.priority.reason ? `: ${r.priority.reason}` : ''}. The law firm
+            sees the request, not the reason.
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => onPriority(null)}>
+            Clear request
+          </Button>
+        </div>
+      ) : (
+        !t?.completedOn && (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              const reason = window.prompt(
+                'Why should this payout go first? The law firm sees that priority is requested, not the reason. The queue order does not change.'
+              );
+              if (reason?.trim()) onPriority(reason.trim());
+            }}
+          >
+            Request priority payout
+          </Button>
+        )
       )}
     </div>
   );

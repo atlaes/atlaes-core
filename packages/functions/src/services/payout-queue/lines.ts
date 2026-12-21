@@ -10,7 +10,10 @@
 
 import { round2 } from '../drv-pack/fee';
 import type { PayoutAccount } from '../../drizzle/schema/payout';
-import type { PayoutLineKind } from '../../drizzle/schema/payout-queue';
+import type {
+  PayoutLineKind,
+  PayoutLineRow,
+} from '../../drizzle/schema/payout-queue';
 import type { AtlaesAccount } from './config';
 
 export type RouteCode = 'A' | 'B' | 'C';
@@ -87,6 +90,64 @@ export function clientReference(clientName: string): string {
   return `Beitragserstattung ${clientName}`.slice(0, 140);
 }
 
+/** Reference of one part of a split transfer: "… 1/2". */
+export function partReference(
+  base: string,
+  part: number,
+  parts: number
+): string {
+  const suffix = ` ${part}/${parts}`;
+  return `${base.slice(0, 140 - suffix.length)}${suffix}`;
+}
+
+export const stripPartReference = (reference: string): string =>
+  reference.replace(/ \d{1,2}\/\d{1,2}$/, '');
+
+/** What the client's transfer looks like across its parts. */
+export interface ClientTransfer {
+  total: number;
+  sent: number;
+  /** Last transfer date once every part is sent, otherwise null. */
+  completedOn: string | null;
+  parts: {
+    id: string;
+    part: number;
+    amount: number;
+    paidOn: string | null;
+    reference: string;
+  }[];
+}
+
+export function clientTransfer(
+  lines: readonly PayoutLineRow[]
+): ClientTransfer | null {
+  const parts = lines
+    .filter((l) => l.kind === 'client')
+    .sort((a, b) => a.part - b.part)
+    .map((l) => ({
+      id: l.id,
+      part: l.part,
+      amount: Number(l.amount),
+      paidOn: l.status === 'paid' ? l.paidOn : null,
+      reference: l.reference,
+    }));
+  if (!parts.length) return null;
+  const paid = parts.filter((p) => p.paidOn);
+  const sum = (x: typeof parts) => round2(x.reduce((s, p) => s + p.amount, 0));
+  return {
+    total: sum(parts),
+    sent: sum(paid),
+    completedOn:
+      paid.length === parts.length
+        ? (paid
+            .map((p) => p.paidOn as string)
+            .sort()
+            .pop() ?? null)
+        : null,
+    parts,
+  };
+}
+
 /** "12 Example Road, 600001 Chennai, Tamil Nadu, IN". */
 export function bankAddressLine(acc: PayoutAccount): string {
   const b = acc.bankAddress;
@@ -131,21 +192,21 @@ export function buildPayoutLines(input: {
       `Incl. ${fmtEur(f.deregistrationSurcharge ?? 0)} deregistration service`
     );
 
-  const lines: PayoutLineDraft[] = [
-    {
-      kind: 'atlaes',
-      route: null,
-      recipient: atlaes.holder,
-      amount: round2(f.atlaesShare),
-      account: atlaes.iban ?? MISSING.atlaesIban,
-      bic: atlaes.bic,
-      bank: atlaes.bank,
-      transferMethod: 'SEPA',
-      reference: f.invoiceNumber ?? MISSING.invoice,
-      currency: 'EUR',
-      remarks: atlaesRemarks.join(' · ') || null,
-    },
-  ];
+  const atlaesLine: PayoutLineDraft = {
+    kind: 'atlaes',
+    route: null,
+    recipient: atlaes.holder,
+    amount: round2(f.atlaesShare),
+    account: atlaes.iban ?? MISSING.atlaesIban,
+    bic: atlaes.bic,
+    bank: atlaes.bank,
+    transferMethod: 'SEPA',
+    reference: f.invoiceNumber ?? MISSING.invoice,
+    currency: 'EUR',
+    remarks: atlaesRemarks.join(' · ') || null,
+  };
+  // A small refund can leave nothing for ATLAES: no transfer then.
+  const lines = atlaesLine.amount > 0 ? [atlaesLine] : [];
 
   const acc = f.account;
   const route: RouteCode = f.route ?? 'A';

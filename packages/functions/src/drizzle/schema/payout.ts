@@ -313,6 +313,15 @@ export const payoutReleases = claims.table(
     onwardRecordedBy: uuid('onward_recorded_by'),
     // Expected arrival at the client's bank (E5 runs from here).
     expectedArrivalDate: date('expected_arrival_date'),
+    // Migration 0053. "Priority payout requested", set by staff for this
+    // payout only. It changes no order, limit or check.
+    priorityRequestedAt: timestamp('priority_requested_at', {
+      withTimezone: true,
+    }),
+    priorityRequestedBy: uuid('priority_requested_by').references(
+      () => users.id
+    ),
+    priorityReason: varchar('priority_reason', { length: 300 }),
     receiptStatus: varchar('receipt_status', { length: 20 }), // confirmed | not_received
     receiptStatusAt: timestamp('receipt_status_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),

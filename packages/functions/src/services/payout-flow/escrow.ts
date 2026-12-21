@@ -39,6 +39,8 @@ import {
   type IsoDate,
 } from './deadlines';
 import { normaliseCurrency } from './currency-routing';
+import { clientTransfer } from '../payout-queue/lines';
+import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
 import { checkPeriods } from './periods';
 import { readinessGap, readinessGated } from './readiness';
@@ -154,17 +156,13 @@ export class PayoutEscrowService {
     const signed = [...live].reverse().find((r) => r.status === 'signed');
     let transfer: ClientTransferView | null = null;
     if (signed) {
-      const [line] = await db
-        .select()
-        .from(payoutLines)
-        .where(
-          and(
-            eq(payoutLines.payoutReleaseId, signed.id),
-            eq(payoutLines.kind, 'client')
-          )
-        )
-        .limit(1);
-      const paidOn = line?.status === 'paid' ? (line.paidOn ?? null) : null;
+      const sent = clientTransfer(
+        await db
+          .select()
+          .from(payoutLines)
+          .where(eq(payoutLines.payoutReleaseId, signed.id))
+      );
+      const paidOn = sent?.completedOn ?? null;
       const route = (signed.route as PayoutRouteCode | null) ?? null;
       const product = productOf(claim);
       const timers = (await OpsSettingsService.payoutTimers())[product];
@@ -222,9 +220,7 @@ export class PayoutEscrowService {
               ? signed.onwardAmount !== null
                 ? Number(signed.onwardAmount)
                 : null
-              : line
-                ? Number(line.amount)
-                : null,
+              : (sent?.total ?? null),
         currency:
           route === 'B' && stage === 'sent'
             ? (signed.onwardCurrency ?? signed.account?.currency ?? 'EUR')
@@ -711,6 +707,17 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
+    const clientLines = await db
+      .select()
+      .from(payoutLines)
+      .where(
+        and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
+      );
+    const transferOf = (releaseId: string) =>
+      clientTransfer(
+        clientLines.filter((l) => l.payoutReleaseId === releaseId)
+      );
+    const limit = dailyTransferLimitEur();
     const urlOf = async (documentId: string | null | undefined) => {
       if (!documentId) return null;
       const [doc] = await db
@@ -803,6 +810,19 @@ export class PayoutEscrowService {
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
           method: payoutMethodView(claim, r),
+          priority: r.priorityRequestedAt
+            ? { reason: r.priorityReason, at: iso(r.priorityRequestedAt) }
+            : null,
+          // The law firm's transfer(s) to the client or to the provider.
+          transfer: (() => {
+            const t = transferOf(r.id);
+            return t
+              ? {
+                  ...t,
+                  needsPlan: t.parts.length === 1 && t.total > 2 * limit,
+                }
+              : null;
+          })(),
           readiness: {
             gated,
             matchedAt: iso(r.matchedAt),
