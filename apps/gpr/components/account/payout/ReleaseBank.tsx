@@ -20,9 +20,7 @@ import {
   TRANSFERMATE_CURRENCIES,
 } from './currency-routing';
 import { RELEASE_FIGMA as T, releaseBankHint } from './copy';
-import { FeePanel } from './FeePanel';
 import { Footer, PayoutFrame, Question, releaseTitle } from './PayoutFrame';
-import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { ReleaseClosed } from './ReleaseClosed';
 import { useInvalidatePayout } from './usePayout';
 
@@ -160,7 +158,7 @@ function FieldBox({
   );
 }
 
-/** Figma 10 (standard) / 13 (small refund) · Release your refund — bank details. */
+/** Payout method step · bank details (Figma 10). */
 export function ReleaseBank({ data }: { data: PayoutState }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -194,6 +192,9 @@ export function ReleaseBank({ data }: { data: PayoutState }) {
     return <ReleaseClosed data={data} />;
   }
 
+  const available = release.breakdown?.rows.find(
+    (r) => r.kind === 'total'
+  )?.amount;
   const currency = (form.currency || '').toUpperCase();
   const route = currency === 'EUR' ? 'A' : 'B';
   const fields = bankFieldsFor(form.country, route).filter(
@@ -262,12 +263,8 @@ export function ReleaseBank({ data }: { data: PayoutState }) {
   );
 
   return (
-    <PayoutFrame title={releaseTitle(2)} step={2}>
-      {data.report && data.report.decisionId === data.decision?.id ? (
-        <ReportAcknowledgement report={data.report} />
-      ) : null}
-      <Question title={T.title} lead={T.lead} />
-      <FeePanel panel={release.panel} />
+    <PayoutFrame title={releaseTitle(3)} step={3}>
+      <Question title={T.title} lead={available ? T.lead(available) : null} />
 
       <section
         className="pay-card pay-card-bank"
@@ -393,7 +390,7 @@ export function ReleaseBank({ data }: { data: PayoutState }) {
       ) : null}
 
       <Footer
-        backHref="/account"
+        backHref="/account/payout/release"
         cta={busy ? 'Saving…' : 'Continue'}
         onCta={() => void submit()}
         disabled={busy}

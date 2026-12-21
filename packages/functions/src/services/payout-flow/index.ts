@@ -61,6 +61,8 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
 import { computeFeeSplit, deregistrationSurchargeFor } from '../drv-pack/fee';
+import { invoiceAmount } from '../invoicing/build';
+import { invoicingConfig } from '../invoicing/config';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
 import {
@@ -86,7 +88,13 @@ import {
   type FormalDeadline,
   type IsoDate,
 } from './deadlines';
-import { buildFeePanel, SMALL_REFUND_FLAG, type FeePanel } from './fee-panel';
+import {
+  buildRefundBreakdown,
+  figureProblems,
+  SMALL_REFUND_FLAG,
+  type RefundBreakdown,
+  type ReleaseFigures,
+} from './refund-breakdown';
 import {
   buildRouteOptions,
   routeForOption,
@@ -102,7 +110,7 @@ import {
   type PeriodsCheck,
 } from './periods';
 import type { ReportDraftView, ReportView } from './decision-report';
-import { reviewReasons } from './review-flags';
+import { holderIsClient, reviewReasons } from './review-flags';
 import {
   autoMatchTarget,
   readinessGap,
@@ -110,7 +118,10 @@ import {
   releaseOpenToClient,
 } from './readiness';
 import {
+  compact,
   countryCode,
+  isValidIban,
+  SEPA_COUNTRIES,
   validateBankDetails,
   type BankDetailsInput,
   type BankValidationResult,
@@ -231,7 +242,10 @@ export interface ReleaseView {
   status: string;
   valueDate: IsoDate;
   amountReceivedEur: number;
-  panel: FeePanel;
+  /** Screen 2 figures; null while `figures_check` holds the release. */
+  breakdown: RefundBreakdown | null;
+  /** Own EUR account at a SEPA bank on file: no method choice needed. */
+  sepaReady: boolean;
   account: PayoutAccount | null;
   /** Intake bank details (prefill when `account` is null). */
   prefill: PayoutAccount;
@@ -418,13 +432,82 @@ async function currentAtlaesIban(): Promise<string | null> {
   return (await PayoutAccountsService.get('atlaes'))?.iban ?? null;
 }
 
-function signingBlockers(
+function releaseFigures(r: ReleaseRow): ReleaseFigures {
+  return {
+    amountReceived: Number(r.amountReceivedEur),
+    fee: Number(r.feeEur),
+    deregistration: Number(r.deregistrationSurchargeEur ?? 0),
+    lawFirmFee: Number(r.lawFirmFeeEur),
+    atlaesShare: Number(r.atlaesShareEur),
+    clientAmount: Number(r.clientAmountEur),
+    capped: r.feeCapped,
+    smallRefund: r.smallRefund,
+  };
+}
+
+/** Why the figures of a release are held for staff (spec v1.5, screen 2). */
+export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
+  const figures = releaseFigures(r);
+  const [invoice] = r.invoiceNumber
+    ? await db
+        .select({ gross: invoices.grossAmount })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.claimId, r.claimId),
+            eq(invoices.invoiceNumber, r.invoiceNumber),
+            eq(invoices.kind, 'invoice'),
+            isNull(invoices.cancelledAt)
+          )
+        )
+        .orderBy(desc(invoices.createdAt))
+        .limit(1)
+    : [];
+  return figureProblems(
+    figures,
+    payoutFeeConfig(),
+    invoice
+      ? {
+          gross: Number(invoice.gross),
+          expected: invoiceAmount(
+            { ...figures, valueDate: r.valueDate },
+            invoicingConfig()
+          ),
+        }
+      : null
+  );
+}
+
+/**
+ * The saved account can take the refund by SEPA without a method choice:
+ * the client's own EUR account with a valid IBAN from a SEPA country, and
+ * nothing that staff would have to check first.
+ */
+function sepaReady(c: ClaimRow, r: ReleaseRow): boolean {
+  const a = (r.account as PayoutAccount | null) ?? intakeAccount(c);
+  return (
+    (a.currency ?? '').toUpperCase() === 'EUR' &&
+    isValidIban(a.iban) &&
+    SEPA_COUNTRIES.has(compact(a.iban).slice(0, 2)) &&
+    !!a.accountHolder &&
+    holderIsClient(a.accountHolder, {
+      firstName: c.firstName,
+      lastName: c.lastName,
+      residenceCountry: c.currentCountry,
+      nationality: c.nationality,
+    }) &&
+    !r.reviewRequired
+  );
+}
+
+async function signingBlockers(
   c: ClaimRow,
   r: ReleaseRow,
   atlaesIban: string | null,
   decisionPublished = true
-): string[] {
+): Promise<string[]> {
   const out: string[] = [];
+  if ((await releaseFigureProblems(r)).length) out.push('figures_check');
   // Escrow payout spec (30 Oct 2026): payout authorisation needs the
   // published decision and no payout hold.
   if (!decisionPublished) out.push('decision_missing');
@@ -439,21 +522,25 @@ function signingBlockers(
   return out;
 }
 
-function releaseView(
+async function releaseView(
   c: ClaimRow,
   r: ReleaseRow,
   atlaesIban: string | null,
   decisionPublished = true
-): ReleaseView {
-  const cfg = payoutFeeConfig();
+): Promise<ReleaseView> {
+  const blockers =
+    r.status === 'open'
+      ? await signingBlockers(c, r, atlaesIban, decisionPublished)
+      : [];
   return {
     id: r.id,
     status: r.status,
     valueDate: r.valueDate,
     amountReceivedEur: Number(r.amountReceivedEur),
-    panel: buildFeePanel(Number(r.amountReceivedEur), cfg, {
-      deregistrationSurchargeEur: Number(r.deregistrationSurchargeEur ?? 0),
-    }),
+    breakdown: blockers.includes('figures_check')
+      ? null
+      : buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
+    sepaReady: sepaReady(c, r),
     account: (r.account as PayoutAccount | null) ?? null,
     prefill: intakeAccount(c),
     bankDetailsDeferred: !!c.bankDetailsDeferredAt,
@@ -464,10 +551,7 @@ function releaseView(
     zeDocumentNumber: r.zeDocumentNumber ?? null,
     decisionId: r.decisionId ?? null,
     matchedAt: r.matchedAt ? r.matchedAt.toISOString() : null,
-    blockers:
-      r.status === 'open'
-        ? signingBlockers(c, r, atlaesIban, decisionPublished)
-        : [],
+    blockers,
   };
 }
 
@@ -1545,12 +1629,14 @@ export class PayoutFlowService {
         extraction: d.extraction,
         extractionError: d.extractionError,
       })),
-      releases: rows.map((r) => ({
-        ...releaseView(claim, r, atlaesIban),
-        invoiceNumber: r.invoiceNumber,
-        reviewReasons: r.reviewReasons,
-        auditRecord: r.auditRecord,
-      })),
+      releases: await Promise.all(
+        rows.map(async (r) => ({
+          ...(await releaseView(claim, r, atlaesIban)),
+          invoiceNumber: r.invoiceNumber,
+          reviewReasons: r.reviewReasons,
+          auditRecord: r.auditRecord,
+        }))
+      ),
       customerInputs: inputs,
     };
   }
@@ -1866,7 +1952,7 @@ export class PayoutFlowService {
       tasks,
       decision: decision ? clientDecisionView(decision, claim) : null,
       release: release
-        ? releaseView(claim, release, atlaesIban, !!decision)
+        ? await releaseView(claim, release, atlaesIban, !!decision)
         : null,
       decisionRequest: extra.decisionRequest,
       transfer: direct ? null : extra.transfer,
@@ -1941,7 +2027,10 @@ export class PayoutFlowService {
     const route: PayoutRouteCode = currency === 'EUR' ? 'A' : 'B';
     const validation = validateBankDetails(input, route);
     if (!validation.ok || !validation.account) {
-      return { validation, release: releaseView(claim, release, atlaesIban) };
+      return {
+        validation,
+        release: await releaseView(claim, release, atlaesIban),
+      };
     }
     const account: PayoutAccount = validation.account;
     const reasons: PayoutReviewReason[] = reviewReasons(
@@ -2028,7 +2117,10 @@ export class PayoutFlowService {
         })
       );
     }
-    return { validation, release: releaseView(claim, updated, atlaesIban) };
+    return {
+      validation,
+      release: await releaseView(claim, updated, atlaesIban),
+    };
   }
 
   private static async notifyDetailsReview(
@@ -2111,7 +2203,7 @@ export class PayoutFlowService {
     const route = routeForOption(option);
     if (route === 'A' && account.currency !== 'EUR') {
       return {
-        release: releaseView(claim, release, atlaesIban),
+        release: await releaseView(claim, release, atlaesIban),
         needsEurAccount: true,
       };
     }
@@ -2143,7 +2235,7 @@ export class PayoutFlowService {
       );
       if (!v.ok)
         return {
-          release: releaseView(claim, release, atlaesIban),
+          release: await releaseView(claim, release, atlaesIban),
           needsEurAccount: false,
           errors: v.errors,
         };
@@ -2171,7 +2263,7 @@ export class PayoutFlowService {
       ...log,
     });
     return {
-      release: releaseView(claim, updated, atlaesIban),
+      release: await releaseView(claim, updated, atlaesIban),
       needsEurAccount: false,
     };
   }
@@ -2245,7 +2337,7 @@ export class PayoutFlowService {
         german: mapSections(text.german),
         english: mapSections(text.english),
       },
-      blockers: signingBlockers(
+      blockers: await signingBlockers(
         claim,
         release,
         atlaesIban,
@@ -2280,7 +2372,7 @@ export class PayoutFlowService {
           'review_open'
         );
     }
-    const blockers = signingBlockers(
+    const blockers = await signingBlockers(
       claim,
       release,
       atlaesIban,
@@ -2401,7 +2493,7 @@ export class PayoutFlowService {
     }
     await PayoutEmailService.run(claim.id);
     return {
-      release: releaseView(claim, updated, atlaesIban),
+      release: await releaseView(claim, updated, atlaesIban),
       url: await getPresignedUrl(s3Key, 900),
     };
   }

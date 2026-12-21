@@ -65,6 +65,8 @@ export const PAYOUT_TASK_KINDS = [
   'deadline_passed',
   // Spec v1.5 screen 1: periods on file do not add up to the amount.
   'periods_check',
+  // Spec v1.5 screen 2: the fee split does not add up or match the invoice.
+  'figures_check',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

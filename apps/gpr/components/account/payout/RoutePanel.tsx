@@ -39,7 +39,7 @@ export function RoutePanel({ data }: { data: PayoutState }) {
   const redirect =
     release && release.status === 'open'
       ? !release.account
-        ? '/account/payout/release'
+        ? '/account/payout/release/bank'
         : routes.data && !routes.data.choiceNeeded
           ? '/account/payout/release/sign'
           : null
@@ -112,7 +112,7 @@ export function RoutePanel({ data }: { data: PayoutState }) {
     try {
       const res = await payoutApi.chooseRoute(release.id, choice);
       if (res.needsEurAccount) {
-        router.push('/account/payout/release?eur=1');
+        router.push('/account/payout/release/bank?eur=1');
         return;
       }
       if (!res.ok) {
@@ -204,7 +204,7 @@ export function RoutePanel({ data }: { data: PayoutState }) {
       ) : null}
 
       <Footer
-        backHref="/account/payout/release"
+        backHref="/account/payout/release/bank"
         cta={busy ? 'Saving…' : 'Continue'}
         onCta={() => void submit()}
         disabled={busy}

@@ -28,7 +28,7 @@ const invoiceInputs: CreateInvoiceInput[] = [];
 
 interface AdminBody {
   deregistrationSurcharge: Record<string, unknown>;
-  releases: { panel: { rows: { label: string; value: number }[] } }[];
+  releases: { breakdown: { rows: { label: string; value: number }[] } }[];
 }
 
 const fakeProvider: InvoiceProvider = {
@@ -239,13 +239,9 @@ describe('admin deregistration surcharge', () => {
       appliedEur: 50,
       locked: true,
     });
-    const rows = body.releases[0].panel.rows;
-    expect(rows.map((r) => r.value)).toEqual([
-      3038.49, 296.25, 50, 178.5, 117.75, 2692.24,
-    ]);
-    expect(rows[2].label).toBe(
-      'Optional service — German deregistration, including VAT'
-    );
+    const rows = body.releases[0].breakdown.rows;
+    expect(rows.map((r) => r.value)).toEqual([3038.49, 296.25, 50, 2692.24]);
+    expect(rows[2].label).toBe('German deregistration service (including VAT)');
     const put = await call(
       'PUT',
       `/claims/${claimId}/deregistration-surcharge`,

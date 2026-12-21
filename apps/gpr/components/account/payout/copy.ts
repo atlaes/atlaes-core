@@ -1,8 +1,8 @@
 /**
  * Payout-flow copy. The review screens (1, 1a) follow "Refund decision &
- * payout release" v1.5 (18 Dec 2026; Figma section G). The release screens
- * still carry the platform brief of 2026-09-16 (Part 3 C, F, verbatim) and
- * Figma section B, 10–13.
+ * payout release" v1.5 (18 Dec 2026; Figma section G), as does screen 2.
+ * The payout method and signing screens still carry the platform brief of
+ * 2026-09-16 (Part 3 F, verbatim) and Figma section B, 11–12.
  */
 
 import type { PayoutRelease } from '@/lib/payout-api';
@@ -120,12 +120,31 @@ export const DEADLINE_COPY = {
   openFailed: 'The document could not be opened.',
 };
 
-/** Figma 10 / 13 chrome (panel rows come from the backend, text C). */
+/** Spec v1.5, screen 2 — verbatim, except the labels marked as chrome. */
+export const REFUND_COPY = {
+  title: 'Your refund breakdown',
+  lead: 'Below you’ll find a breakdown of your approved refund, the applicable service fee and the amount available for payout.',
+  coverTitle: 'What does the service fee cover?',
+  cover:
+    'Your service fee covers the preparation and coordination of your application, legal review and submission, and the handling of your refund through the law firm’s escrow account.',
+  allocation: (a: { serviceFee: string; lawFirm: string; atlaes: string }) =>
+    `Of your ${a.serviceFee} service fee, ${a.lawFirm} goes to Vividius Rechtsanwälte and ${a.atlaes} to ATLAES GmbH, the company behind Germany Pension Refund. Both amounts are already included.`,
+  costs:
+    'Depending on your payout method, currency conversion costs or bank charges may apply. You’ll see your options next.',
+  whenTitle: 'When will I receive my refund?',
+  when: 'Once you’ve signed your payment instruction, we’ll prepare your payout. Please allow around 10 working days for this process. We’ll email you as soon as your transfer is on its way.',
+  cta: 'Continue to payout options',
+  ctaSepa: 'Check bank details',
+  back: 'Back',
+  /** Chrome: staff check the figures first. */
+  heldTitle: 'We’re checking your refund amounts',
+  held: 'We’ll email you when you can continue. There’s nothing you need to do.',
+};
+
+/** Bank details step. */
 export const RELEASE_FIGMA = {
-  title: 'Release your refund',
-  lead: 'Your refund has arrived in our partner law firm’s escrow account. Confirm your bank details, then sign the payment instruction on screen. Our fee is deducted directly from your refund — there is nothing to pay separately.',
-  descriptionCol: 'Description',
-  amountCol: 'Amount',
+  title: 'Check your bank details',
+  lead: (x: string) => `You have ${x} available for payout.`,
   bankTitle: 'Bank details',
   bankHint: 'Pre-filled from your application',
   /** Nothing to pre-fill: the client chose "Add bank details later". */
