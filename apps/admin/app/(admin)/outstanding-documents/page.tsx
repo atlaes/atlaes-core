@@ -1,0 +1,383 @@
+'use client';
+
+import { useState } from 'react';
+import Link from 'next/link';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowUpRight, FileClock } from 'lucide-react';
+import {
+  OUTSTANDING_COUNT_KEY,
+  OUTSTANDING_KEY,
+  getOutstandingRefunds,
+  recordRefundFollowUp,
+  type OutstandingRefund,
+} from '@/lib/refund-documents-api';
+import {
+  Button,
+  EmptyState,
+  ErrorText,
+  Field,
+  PageHeader,
+  Pill,
+  Spinner,
+  Table,
+  TableBody,
+  TableHead,
+  Td,
+  Th,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
+
+/**
+ * Outstanding refund documents (refund decision & payout release v1.5,
+ * part C). The list is computed from the cases, so an item disappears by
+ * itself once the missing side is matched; staff only record what they did.
+ */
+
+type Filter = 'all' | 'today' | 'escalated';
+
+const euro = (n: number | null) =>
+  n === null
+    ? ''
+    : new Intl.NumberFormat('en-GB', {
+        style: 'currency',
+        currency: 'EUR',
+      }).format(n);
+
+const present = (i: OutstandingRefund) =>
+  i.kind === 'payment'
+    ? ['Decision', euro(i.amountEur)]
+    : ['Payment', euro(i.amountEur)];
+
+const missing = (i: OutstandingRefund) =>
+  i.kind === 'decision'
+    ? 'Decision (Bescheid)'
+    : i.kind === 'payment'
+      ? 'Payment'
+      : 'Match with the decision';
+
+function Status({ i }: { i: OutstandingRefund }) {
+  if (i.phase === 'escalated') return <Pill tone="bad">Escalated</Pill>;
+  if (i.phase === 'reconcile') return <Pill tone="bad">Reconcile</Pill>;
+  if (i.phase === 'due') return <Pill tone="wait">Due</Pill>;
+  return (
+    <Pill tone="neutral">
+      {i.kind === 'payment' ? 'Awaiting payment' : 'Awaiting decision'}
+    </Pill>
+  );
+}
+
+function help(i: OutstandingRefund): string {
+  if (i.kind === 'reconcile')
+    return i.otherAmountEur === null
+      ? 'The decision is on file without a refund amount. Enter it on the case, or confirm the match there.'
+      : i.otherAmountEur === i.amountEur
+        ? 'The amounts agree, but it is unclear which payment the decision belongs to. Confirm the match on the case.'
+        : `The decision awards ${euro(i.otherAmountEur)}. Check both and confirm the match, or correct the record, on the case.`;
+  const wait =
+    i.phase === 'waiting'
+      ? `Nothing to do before ${formatDate(i.alertOn)}.`
+      : i.kind === 'decision'
+        ? 'Check the unmatched documents first, then ask Vividius or your usual contact for a copy.'
+        : 'Check the unmatched payments before asking anyone.';
+  return i.unverifiedUpload
+    ? `A decision was uploaded and is not verified yet. Check it on the case. ${wait}`
+    : wait;
+}
+
+export default function OutstandingDocumentsPage() {
+  const [filter, setFilter] = useState<Filter>('all');
+  const [open, setOpen] = useState<string | null>(null);
+  const q = useQuery({
+    queryKey: OUTSTANDING_KEY,
+    queryFn: getOutstandingRefunds,
+  });
+  const all = q.data?.items ?? [];
+  const lists: Record<Filter, OutstandingRefund[]> = {
+    all,
+    today: all.filter((i) => i.dueToday),
+    escalated: all.filter((i) => i.phase === 'escalated'),
+  };
+  const items = lists[filter];
+
+  return (
+    <div>
+      <PageHeader
+        title="Outstanding refund documents"
+        subtitle="One side of an approved GPR refund has arrived without the other. The client is not contacted while only one side is present. Working days (Berlin) from the arrival of the first item."
+      />
+      <div className="mb-3 inline-flex rounded-md border border-gray-300 bg-white p-0.5">
+        {(
+          [
+            ['all', 'All'],
+            ['today', 'Due today'],
+            ['escalated', 'Escalated'],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setFilter(key)}
+            aria-pressed={filter === key}
+            className={`rounded px-2.5 py-1 text-sm ${
+              filter === key
+                ? 'bg-brand-light font-medium text-brand-dark'
+                : 'text-gray-600 hover:text-gray-900'
+            }`}
+          >
+            {label} <span className="tabular-nums">{lists[key].length}</span>
+          </button>
+        ))}
+      </div>
+
+      {q.isLoading ? (
+        <Spinner full />
+      ) : q.isError ? (
+        <ErrorText
+          error={q.error}
+          fallback="Could not load the outstanding documents"
+        />
+      ) : items.length === 0 ? (
+        <div className="border-t border-gray-200">
+          <EmptyState
+            icon={<FileClock className="h-8 w-8" />}
+            title={
+              filter === 'all'
+                ? 'No Bescheid or payment is missing'
+                : filter === 'today'
+                  ? 'Nothing to follow up today'
+                  : 'Nothing escalated'
+            }
+          />
+        </div>
+      ) : (
+        <Table minWidth={980}>
+          <TableHead>
+            <Th>Case</Th>
+            <Th>Present</Th>
+            <Th>Missing</Th>
+            <Th>Arrived</Th>
+            <Th>Owner</Th>
+            <Th>Last follow-up</Th>
+            <Th>Next follow-up</Th>
+            <Th>Status</Th>
+            <Th align="right"></Th>
+          </TableHead>
+          <TableBody>
+            {items.map((i) => (
+              <Row
+                key={i.key}
+                i={i}
+                today={q.data!.today}
+                open={open === i.key}
+                toggle={() => setOpen(open === i.key ? null : i.key)}
+              />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+      <p className="mt-3 text-xs text-gray-500">
+        An item closes by itself when the missing side is recorded and matched.
+        The alert days, the escalation days and the team lead are under
+        Settings.
+      </p>
+    </div>
+  );
+}
+
+function Row({
+  i,
+  today,
+  open,
+  toggle,
+}: {
+  i: OutstandingRefund;
+  today: string;
+  open: boolean;
+  toggle: () => void;
+}) {
+  const [what, amount] = present(i);
+  const overdue = i.nextFollowUpOn && i.nextFollowUpOn <= today;
+  return (
+    <>
+      <tr className="align-top hover:bg-gray-50">
+        <Td>
+          <div className="font-medium text-gray-900">{i.reference}</div>
+          <div className="text-xs text-gray-500">{i.client}</div>
+        </Td>
+        <Td className="text-gray-900">
+          <div>{what}</div>
+          <div className="text-xs tabular-nums text-gray-500">{amount}</div>
+        </Td>
+        <Td className="text-gray-900">{missing(i)}</Td>
+        <Td className="whitespace-nowrap">
+          <div className="tabular-nums text-gray-900">
+            {formatDate(i.receivedOn)}
+          </div>
+          <div className="text-xs text-gray-500">
+            Working day {i.workingDay}
+          </div>
+        </Td>
+        <Td className="text-gray-700">{i.owner ?? 'Unassigned'}</Td>
+        <Td nowrap={false} className="max-w-[14rem] text-gray-700">
+          {i.lastFollowUp ? (
+            <>
+              <div className="line-clamp-2">{i.lastFollowUp.action}</div>
+              <div className="text-xs text-gray-500">
+                {formatDate(i.lastFollowUp.at)}
+              </div>
+            </>
+          ) : (
+            '—'
+          )}
+        </Td>
+        <Td className="whitespace-nowrap tabular-nums text-gray-900">
+          {i.nextFollowUpOn ? (
+            <span className={overdue ? 'text-red-700' : ''}>
+              {i.nextFollowUpOn === today
+                ? 'Today'
+                : formatDate(i.nextFollowUpOn)}
+            </span>
+          ) : i.phase === 'waiting' ? (
+            formatDate(i.alertOn)
+          ) : (
+            'Today'
+          )}
+        </Td>
+        <Td>
+          <Status i={i} />
+        </Td>
+        <Td align="right" className="whitespace-nowrap">
+          <Button size="sm" aria-expanded={open} onClick={toggle}>
+            {open ? 'Close' : 'Follow up'}
+          </Button>
+          <Link
+            href={`/claims/${i.claimId}`}
+            className="ml-3 inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark"
+          >
+            Open <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </Td>
+      </tr>
+      {open && (
+        <tr className="bg-gray-50">
+          <td colSpan={9} className="px-3 py-4">
+            <FollowUpForm i={i} today={today} onDone={toggle} />
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+const plusDay = (iso: string) => {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
+function FollowUpForm({
+  i,
+  today,
+  onDone,
+}: {
+  i: OutstandingRefund;
+  today: string;
+  onDone: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [action, setAction] = useState('');
+  const [next, setNext] = useState('');
+  const [owner, setOwner] = useState(i.owner ?? '');
+  const newOwner = owner.trim() !== (i.owner ?? '') ? owner.trim() : '';
+  const save = useMutation({
+    mutationFn: () =>
+      recordRefundFollowUp(i.claimId, {
+        key: i.key,
+        ...(action.trim() ? { action: action.trim() } : {}),
+        ...(newOwner ? { owner: newOwner } : {}),
+        ...(next ? { nextFollowUpOn: next } : {}),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: OUTSTANDING_KEY });
+      queryClient.invalidateQueries({ queryKey: OUTSTANDING_COUNT_KEY });
+      onDone();
+    },
+  });
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <p className="text-sm text-gray-700">{help(i)}</p>
+        <Field label="What was done">
+          <textarea
+            rows={2}
+            maxLength={1000}
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Next follow-up">
+            <input
+              type="date"
+              min={plusDay(today)}
+              required={!!action.trim()}
+              value={next}
+              onChange={(e) => setNext(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Owner">
+            <input
+              maxLength={100}
+              value={owner}
+              onChange={(e) => setOwner(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+        </div>
+        {save.isError && (
+          <ErrorText error={save.error} fallback="Could not save" />
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          disabled={save.isPending || (!action.trim() && !newOwner)}
+        >
+          {save.isPending ? 'Saving…' : 'Save follow-up'}
+        </Button>
+      </form>
+      <div>
+        <h3 className="text-xs font-medium text-gray-500">History</h3>
+        {i.history.length === 0 ? (
+          <p className="mt-1 text-sm text-gray-500">Nothing recorded yet.</p>
+        ) : (
+          <ul className="mt-1 space-y-2 text-sm">
+            {i.history.map((h) => (
+              <li key={h.id}>
+                <div className="text-gray-900">
+                  {h.action ?? `Assigned to ${h.owner}`}
+                </div>
+                <div className="text-xs text-gray-500">
+                  {formatDate(h.at, true)}
+                  {h.by ? ` · ${h.by}` : ''}
+                  {h.action && h.owner ? ` · assigned to ${h.owner}` : ''}
+                  {h.nextFollowUpOn
+                    ? ` · next ${formatDate(h.nextFollowUpOn)}`
+                    : ''}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -77,6 +77,16 @@ export function deregistrationSurchargeFor(
 export interface FeeSplitOptions {
   /** EUR added to the fee for the deregistration service (0 = none). */
   deregistrationSurchargeEur?: number;
+  /**
+   * Additional refund on a case already paid out (spec v1.5): the cap
+   * covers the whole case, and neither the law-firm fee nor the
+   * deregistration service is charged again.
+   */
+  prior?: {
+    percentageFee: number;
+    lawFirmFee: number;
+    deregistration: number;
+  } | null;
 }
 
 export function computeFeeSplit(
@@ -88,14 +98,19 @@ export function computeFeeSplit(
     throw new Error('amountReceived must be a positive number');
   }
   const raw = round2(amountReceived * cfg.rate);
-  const capped = raw > cfg.capEur;
-  const percentageFee = capped ? round2(cfg.capEur) : raw;
-  const smallRefund = percentageFee <= cfg.lawFirmFeeEur;
-  const lawFirmFee = smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
+  const prior = opts.prior ?? null;
+  const cap = Math.max(0, round2(cfg.capEur - (prior?.percentageFee ?? 0)));
+  const capped = raw > cap;
+  const percentageFee = capped ? cap : raw;
+  const lawFirmPaid = (prior?.lawFirmFee ?? 0) > 0;
+  const smallRefund = !lawFirmPaid && percentageFee <= cfg.lawFirmFeeEur;
+  const lawFirmFee = lawFirmPaid || smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
   const deregistrationSurcharge = Math.max(
     0,
     Math.min(
-      round2(opts.deregistrationSurchargeEur ?? 0),
+      (prior?.deregistration ?? 0) > 0
+        ? 0
+        : round2(opts.deregistrationSurchargeEur ?? 0),
       round2(amountReceived - percentageFee)
     )
   );

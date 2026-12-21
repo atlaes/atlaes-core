@@ -705,6 +705,8 @@ export class LawFirmLettersService {
       | {
           action: 'record_decision';
           receivedAt?: string | null;
+          notificationDate?: string | null;
+          objectionDeadline?: string | null;
           note?: string | null;
         }
       | {
@@ -736,9 +738,11 @@ export class LawFirmLettersService {
         claimId,
         {
           file,
-          // The objection deadline runs from the firm's receipt; the upload
-          // day is the closest we know unless ATLAES enters it.
+          // The upload day is the closest we know unless ATLAES enters it.
+          // The objection deadline never follows from it.
           receivedAt: input.receivedAt || dayOf(letter.createdAt),
+          notificationDate: input.notificationDate,
+          objectionDeadline: input.objectionDeadline,
         },
         actor
       );

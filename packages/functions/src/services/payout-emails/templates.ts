@@ -4,15 +4,22 @@
  * fields are filled from the case and the product fields below, so the
  * same templates serve Germany Pension Refund and CompanyPension.
  *
+ * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026): one
+ * combined invitation E1R once the decision is matched to the funds, and
+ * its reminder E2R. Neither mentions escrow status or processing time.
+ * E1A/E1B/E1C/E2A/E2C/EM stay for CompanyPension.
+ *
  * Pure: `payoutEmail()` returns subject, preheader and blocks; the layout
  * (`email-templates/layout.ts`) renders HTML and text.
  */
 
 import type { PayoutEmailBlock } from '../gpr-payout/email-templates/layout';
 
-export const PAYOUT_TEMPLATE_VERSION = 'v1.0-2026-10-30';
+export const PAYOUT_TEMPLATE_VERSION = 'v1.5-2026-12-18';
 
 export const PAYOUT_TEMPLATES = [
+  'E1R',
+  'E2R',
   'E1A',
   'E1B',
   'E1C',
@@ -21,6 +28,10 @@ export const PAYOUT_TEMPLATES = [
   'E2C',
   'EM',
   'E3',
+  'E3R',
+  'ED',
+  'E4D',
+  'E4R',
   'E4A',
   'E4B',
   'E5',
@@ -78,6 +89,10 @@ export interface PayoutEmailVars {
     decisionUpload: string;
     receipt: string;
   };
+  /** E1R, E2R: an additional refund after an earlier payout. */
+  additional?: boolean;
+  /** E2R: the review is done, only the payment instruction is open. */
+  reviewDone?: boolean;
   /** E3: an assigned manager writes "I'm sorry", a team "We're sorry". */
   hasManager?: boolean;
   /** E4A */
@@ -85,6 +100,10 @@ export interface PayoutEmailVars {
   transferDate?: string;
   bankName?: string | null;
   accountEnding?: string | null;
+  /** E3R, ED: why it takes longer and when the next update comes. */
+  delay?: { reason: string; updateBy: string } | null;
+  /** E4D: the day the last transfer went to the client's bank. */
+  sentOn?: string;
   /** E4B */
   finalAmount?: string;
   onwardTransferDate?: string;
@@ -122,6 +141,10 @@ export function requiredFields(
     case 'E2A':
     case 'E2C':
       return ['amountReceived'];
+    case 'ED':
+      return ['delay'];
+    case 'E4D':
+      return ['sentOn'];
     case 'E4A':
       return ['amountSent', 'transferDate'];
     case 'E4B':
@@ -151,8 +174,68 @@ export function payoutEmail(
     v.reviewDeadline
       ? `${prefix} by ${v.reviewDeadline}.`
       : 'Please review the decision as soon as possible and contact us if you need help.';
+  const award = v.additional
+    ? 'An additional German pension refund'
+    : 'Your German pension refund';
+  const granted = `Good news! ${award} has been granted.`;
 
   switch (template) {
+    case 'E1R':
+      // Spec v1.5 "Combined invitation", verbatim except for an additional
+      // refund. The layout adds the case contact's sign-off.
+      return {
+        template,
+        subject: v.additional
+          ? 'Your additional refund is ready to review'
+          : 'Your refund statement is ready to review',
+        preheader: granted,
+        blocks: [
+          hi,
+          p(granted),
+          p(
+            'Please review your official refund statement and check that all employment periods are correct and complete.'
+          ),
+          p(
+            'You can then choose how you would like to receive your refund and sign your payment instruction.'
+          ),
+          btn('Review my refund', v.links.review),
+          p(
+            'You can also sign in to Germany Pension Refund as usual and open your case.'
+          ),
+        ],
+      };
+    case 'E2R':
+      return {
+        template,
+        subject: v.reviewDone
+          ? 'Reminder: please sign your payment instruction'
+          : v.additional
+            ? 'Reminder: your additional refund is ready to review'
+            : 'Reminder: your refund statement is ready to review',
+        preheader: v.reviewDone
+          ? 'Choose how to receive your refund and sign online.'
+          : `${award} has been granted.`,
+        blocks: [
+          hi,
+          p(
+            v.reviewDone
+              ? 'Thank you for reviewing your refund statement.'
+              : `${award} has been granted, and your official refund statement is waiting in your account.`
+          ),
+          p(
+            v.reviewDone
+              ? 'Please choose how you would like to receive your refund and sign your payment instruction.'
+              : `Please review it ${v.reviewDeadline ? `by ${v.reviewDeadline}` : 'as soon as possible'} and check that all employment periods are correct and complete. You can then choose how you would like to receive your refund and sign your payment instruction.`
+          ),
+          btn(
+            v.reviewDone ? 'Continue to my payout' : 'Review my refund',
+            v.reviewDone ? v.links.payout : v.links.review
+          ),
+          p(
+            'If anything is unclear or you need help, just reply to this email.'
+          ),
+        ],
+      };
     case 'E1A':
       return {
         template,
@@ -330,6 +413,76 @@ export function payoutEmail(
             'We’ll email you again once your transfer has been made. The time it takes to reach your account will depend on your chosen payment route and receiving bank.'
           ),
           p('If you have any questions, just reply to this email.'),
+        ],
+      };
+    // GPR after the signature (spec v1.5, screens 5 and 6), verbatim.
+    case 'E3R':
+      return {
+        template,
+        subject: 'We’ve received your signed payment instruction',
+        preheader: 'Your part is done — we’ll take it from here.',
+        blocks: [
+          hi,
+          p('Your part is done — we’ll take it from here.'),
+          p(
+            'Thank you for signing your payment instruction. We’ll now prepare your payout.'
+          ),
+          p(
+            `${
+              v.delay
+                ? `Preparing your payout may take longer than usual. ${v.delay.reason} We’ll update you by ${v.delay.updateBy}.`
+                : 'This usually takes around 10 working days.'
+            } You’ll receive an email once your transfer is on its way, including the payment confirmation and expected arrival date, where available.`
+          ),
+          p('There’s nothing more you need to do.'),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'ED':
+      return {
+        template,
+        subject: 'An update on your payout',
+        preheader: 'Your payout is taking longer than expected.',
+        blocks: [
+          hi,
+          p(
+            `Your payout is taking longer than expected. ${v.delay?.reason ?? ''} We’ll update you by ${v.delay?.updateBy ?? ''}, or sooner if your transfer is on its way.`
+          ),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'E4D':
+      return {
+        template,
+        subject: 'Your transfer is on its way',
+        preheader: `Your payment was sent on ${v.sentOn}.`,
+        blocks: [
+          hi,
+          p(
+            `Your payment was sent on ${v.sentOn}. We’ll add the confirmation to your account as soon as it’s available.`
+          ),
+          btn('View my payout', v.links.receipt),
+        ],
+      };
+    case 'E4R':
+      return {
+        template,
+        subject: 'Your payment confirmation is available',
+        preheader: 'Good news! Your refund transfer has been processed.',
+        blocks: [
+          hi,
+          p(
+            'Good news! Your refund transfer has been processed. You can now view the payment confirmation in your account.'
+          ),
+          ...(v.expectedArrival
+            ? [p(`Expected arrival · ${v.expectedArrival}`)]
+            : []),
+          p(
+            v.expectedArrival
+              ? 'Please let us know when the funds arrive. If they haven’t arrived shortly after the expected date, reply to this email and we’ll check for you.'
+              : 'Please let us know when the funds arrive. If you have any concerns, reply to this email and we’ll check for you.'
+          ),
+          btn('View payment confirmation', v.links.receipt),
         ],
       };
     case 'E4A': {

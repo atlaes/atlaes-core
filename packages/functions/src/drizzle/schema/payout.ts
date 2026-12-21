@@ -5,9 +5,9 @@
  *  - `payout_decisions`: one row per Bescheid (E2). Extracted figures,
  *    admin corrections, the objection deadline and the client's review
  *    outcome (confirmed / disputed).
- *  - `payout_customer_inputs`: what the client reported on "Report missing
- *    periods" (free text + payslips) — the internal ATLAES task carrying
- *    the objection deadline.
+ *  - `payout_customer_inputs`: what the client reported on "Report a missing
+ *    period or amount" (free text + payslips), as a draft until submitted,
+ *    then the internal ATLAES task carrying the objection deadline.
  *  - `payout_releases`: one row per funds event (E1). Fee split, bank
  *    details, route choice log, the signed Zahlungserklärung and its audit
  *    record. A later additional payment is a new row (new invoice, new ZE).
@@ -22,13 +22,16 @@ import {
   date,
   decimal,
   index,
+  integer,
   jsonb,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { claims, claimsTable } from './claims';
 import { documents, users } from './shared';
 
@@ -54,14 +57,29 @@ export const payoutDecisions = claims.table(
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
     documentId: uuid('document_id').references(() => documents.id),
-    // Date the law firm received the letter (receipt stamp); the objection
-    // deadline runs from here. Fallback: intake timestamp.
+    // Date the letter was received (receipt stamp). Fallback: intake
+    // timestamp. Never the basis of a GPR objection deadline.
     receivedAt: date('received_at').notNull(),
     decisionDate: date('decision_date'),
     office: varchar('office', { length: 255 }),
     refundAmountEur: decimal('refund_amount_eur', { precision: 12, scale: 2 }),
+    // Migration 0056. A further decision on the case: whether the stated
+    // amount is the additional amount alone or the revised total, and what
+    // had been awarded before. Set by staff, never guessed.
+    awardBasis: varchar('award_basis', { length: 20 }), // additional | cumulative
+    priorAwardEur: decimal('prior_award_eur', { precision: 12, scale: 2 }),
     periods: jsonb('periods').$type<PayoutDecisionPeriod[]>().default([]),
-    objectionDeadline: date('objection_deadline').notNull(),
+    // Formal objection deadline. GPR: only valid with deadlineVerifiedAt
+    // (entered as verified by Vividius, never calculated; older rows hold
+    // an unverified estimate). bAV: calculated, internal.
+    objectionDeadline: date('objection_deadline'),
+    // Migration 0050: verified by Vividius, separate from receivedAt.
+    notificationDate: date('notification_date'),
+    deadlineVerifiedAt: timestamp('deadline_verified_at', {
+      withTimezone: true,
+    }),
+    deadlineVerifiedBy: uuid('deadline_verified_by'),
+    // Requested review date (independent of the formal deadline).
     clientReviewBy: date('client_review_by').notNull(),
     // Raw OCR result (details, confidence, missingFields, model).
     extraction: jsonb('extraction'),
@@ -107,7 +125,11 @@ export const payoutCustomerInputs = claims.table(
     description: text('description').notNull(),
     documentIds: jsonb('document_ids').$type<string[]>().default([]),
     objectionDeadline: date('objection_deadline'),
-    status: varchar('status', { length: 20 }).notNull().default('open'), // open | done
+    status: varchar('status', { length: 20 }).notNull().default('open'), // draft | open | done
+    // Migration 0051 (spec v1.5, screen 1a). A draft is the client's
+    // unfinished report; staff never see it.
+    noEvidence: boolean('no_evidence').notNull().default(false),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
     createdBy: uuid('created_by').references(() => users.id),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolvedBy: uuid('resolved_by').references(() => users.id),
@@ -116,6 +138,9 @@ export const payoutCustomerInputs = claims.table(
   },
   (table) => ({
     claimIdx: index('payout_customer_inputs_claim_id_idx').on(table.claimId),
+    draftUq: uniqueIndex('payout_customer_inputs_draft_uq')
+      .on(table.decisionId)
+      .where(sql`${table.status} = 'draft'`),
   })
 );
 
@@ -133,6 +158,49 @@ export interface PayoutAccount {
   /** Conversion route extras some currencies need (owner routing file). */
   taxId?: string | null;
   phone?: string | null;
+  /** Release step v1.5 (services/payout-flow/release-methods.ts). */
+  accountType?: string | null;
+  region?: string | null;
+  postalCode?: string | null;
+  /** SWIFT only: the bank's address. */
+  bankAddress?: {
+    street: string;
+    city: string;
+    postalCode: string | null;
+    region: string | null;
+  } | null;
+}
+
+/** Estimate of a managed conversion as shown to the client (spec v1.5, 3). */
+export interface PayoutQuote {
+  source: 'ECB';
+  /** Date of the reference rate (YYYY-MM-DD). */
+  rateDate: string;
+  currency: string;
+  /** Euro amount the whole calculation is based on. */
+  amountEur: number;
+  /** Units of `currency` per euro, before and after the conversion cost. */
+  referenceRate: number;
+  clientRate: number;
+  tier: number;
+  costEur: number;
+  /** Rounded to the currency's minor unit. */
+  estimate: number;
+  quotedAt: string;
+  expiresAt: string;
+  pricingVersion: string;
+}
+
+/** Where the client wants the refund, before bank details (0052). */
+export interface PayoutRouting {
+  destination: { country: string; currency: string };
+  /** Staff verified managed conversion for this country and currency. */
+  cleared?: {
+    country: string;
+    currency: string;
+    by: string;
+    at: string;
+  } | null;
 }
 
 /** What the client saw when choosing the route (brief Part 2 §3, last bullet). */
@@ -148,6 +216,10 @@ export interface PayoutRouteChoiceLog {
   referenceRateDate: string | null;
   shownAt: string; // ISO timestamp
   disclosureVersion: string;
+  /** Managed conversion: the estimate the client saw. */
+  quote?: PayoutQuote | null;
+  /** SWIFT: when the client confirmed the account can receive euros. */
+  eurReceiptConfirmedAt?: string | null;
 }
 
 export interface PayoutReviewReason {
@@ -198,6 +270,16 @@ export const payoutReleases = claims.table(
     })
       .notNull()
       .default('0'),
+    // Migration 0056. Additional refund: the payout before this one and
+    // the fees charged by then, which this split was reconciled against.
+    previousReleaseId: uuid('previous_release_id').references(
+      (): AnyPgColumn => payoutReleases.id
+    ),
+    priorFees: jsonb('prior_fees').$type<{
+      percentageFee: number;
+      lawFirmFee: number;
+      deregistration: number;
+    }>(),
     // Lexoffice invoice number (invoicing stream); required before signing.
     invoiceNumber: varchar('invoice_number', { length: 50 }),
     // Client's confirmation.
@@ -207,6 +289,8 @@ export const payoutReleases = claims.table(
     }),
     route: varchar('route', { length: 1 }), // 'A' SEPA | 'B' SummitFX | 'C' SWIFT
     routeChoice: jsonb('route_choice').$type<PayoutRouteChoiceLog>(),
+    // Migration 0052: destination chosen on screen 3.
+    routing: jsonb('routing').$type<PayoutRouting>(),
     reviewRequired: boolean('review_required').notNull().default(false),
     reviewReasons: jsonb('review_reasons')
       .$type<PayoutReviewReason[]>()
@@ -228,6 +312,12 @@ export const payoutReleases = claims.table(
     // Migration 0032. First payout invitation (E1A/E1C): reminders and the
     // 30-day follow-up count from here.
     invitedAt: timestamp('invited_at', { withTimezone: true }),
+    // Migration 0049 (spec v1.5): the decision this release pays out and
+    // when it was matched to the credit ('auto', 'backfill' or the admin's
+    // id). A GPR release stays closed to the client until matched.
+    decisionId: uuid('decision_id').references(() => payoutDecisions.id),
+    matchedAt: timestamp('matched_at', { withTimezone: true }),
+    matchedBy: varchar('matched_by', { length: 40 }),
     // Route B: the TransferMate onward payment (the law firm's transfer to
     // the collection account is only the funding).
     onwardAmount: decimal('onward_amount', { precision: 14, scale: 2 }),
@@ -240,6 +330,21 @@ export const payoutReleases = claims.table(
     onwardRecordedBy: uuid('onward_recorded_by'),
     // Expected arrival at the client's bank (E5 runs from here).
     expectedArrivalDate: date('expected_arrival_date'),
+    // Migration 0053. "Priority payout requested", set by staff for this
+    // payout only. It changes no order, limit or check.
+    priorityRequestedAt: timestamp('priority_requested_at', {
+      withTimezone: true,
+    }),
+    priorityRequestedBy: uuid('priority_requested_by').references(
+      () => users.id
+    ),
+    priorityReason: varchar('priority_reason', { length: 300 }),
+    // Migration 0054. Told to the client in place of the usual estimate:
+    // why it takes longer and when the next update comes.
+    delayReason: varchar('delay_reason', { length: 300 }),
+    delayUpdateBy: date('delay_update_by'),
+    delaySetAt: timestamp('delay_set_at', { withTimezone: true }),
+    delaySetBy: uuid('delay_set_by'),
     receiptStatus: varchar('receipt_status', { length: 20 }), // confirmed | not_received
     receiptStatusAt: timestamp('receipt_status_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
@@ -248,6 +353,46 @@ export const payoutReleases = claims.table(
   (table) => ({
     claimIdx: index('payout_releases_claim_id_idx').on(table.claimId),
     statusIdx: index('payout_releases_status_idx').on(table.status),
+  })
+);
+
+/**
+ * Evidence of a transfer to the client (migration 0054). Private until
+ * staff publish it; a withdrawn one stays on file.
+ */
+export const payoutConfirmations = claims.table(
+  'payout_confirmations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    releaseId: uuid('release_id')
+      .notNull()
+      .references(() => payoutReleases.id, { onDelete: 'cascade' }),
+    part: integer('part').notNull().default(1),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id),
+    sha256: varchar('sha256', { length: 64 }).notNull(),
+    // As shown on the document.
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    currency: varchar('currency', { length: 3 }).notNull(),
+    reference: varchar('reference', { length: 140 }).notNull(),
+    transferDate: date('transfer_date').notNull(),
+    rate: decimal('rate', { precision: 18, scale: 8 }),
+    chargesEur: decimal('charges_eur', { precision: 12, scale: 2 }),
+    uploadedBy: uuid('uploaded_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    publishedAt: timestamp('published_at', { withTimezone: true }),
+    publishedBy: uuid('published_by'),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBy: uuid('withdrawn_by'),
+  },
+  (t) => ({
+    releasePartUq: uniqueIndex('payout_confirmations_release_part_uq')
+      .on(t.releaseId, t.part)
+      .where(sql`${t.withdrawnAt} IS NULL`),
+    shaIdx: index('payout_confirmations_sha_idx').on(t.sha256),
   })
 );
 

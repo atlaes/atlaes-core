@@ -123,6 +123,46 @@ describe('TransferMate sheet row', () => {
     expect(usd[21]).toBe('021000021');
   });
 
+  it('uses the confirmed account type and splits nine Canadian digits', () => {
+    const row = (account: Record<string, unknown>) =>
+      transferMateSheetRow({
+        amountEur: 1,
+        account: {
+          accountHolder: 'Ana Gómez',
+          bank: 'Bank',
+          accountNumber: '1234567',
+          ...account,
+        } as never,
+        client: { ...client, country: 'India' },
+      });
+    const inr = row({
+      country: 'IN',
+      currency: 'INR',
+      accountType: 'Non-Resident',
+    });
+    expect(inr[16]).toBe('Non-Resident');
+    const cad = row({
+      country: 'CA',
+      currency: 'CAD',
+      routingLabel: 'Canadian routing number',
+      routingValue: '000301234',
+      region: 'Ontario',
+      postalCode: 'M5H 2N2',
+    });
+    expect([cad[22], cad[23]]).toEqual(['01234', '003']);
+    expect(cad.join('|')).toContain('Ontario');
+    expect(cad.join('|')).toContain('M5H 2N2');
+    // Eight digits: the order is not certain, so staff read the note.
+    const eight = row({
+      country: 'CA',
+      currency: 'CAD',
+      routingLabel: 'Canadian routing number',
+      routingValue: '01234003',
+    });
+    expect([eight[22], eight[23]]).toEqual(['', '']);
+    expect(eight[12]).toBe('Canadian routing number: 01234003');
+  });
+
   it('country names map to ISO codes', () => {
     expect(countryCode('Colombia')).toBe('CO');
     expect(countryCode('united states')).toBe('US');

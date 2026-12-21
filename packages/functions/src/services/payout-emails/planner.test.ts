@@ -19,6 +19,7 @@ const decision = {
   atlaesReceivedAt: '2026-11-02',
   reviewBy: '2026-11-25',
   reviewOutcome: null,
+  formal: null,
 } as const;
 
 function release(over: Partial<PlannerRelease> = {}): PlannerRelease {
@@ -28,6 +29,7 @@ function release(over: Partial<PlannerRelease> = {}): PlannerRelease {
     fundsRecordedOn: '2026-11-03',
     invitedOn: null,
     signable: true,
+    matched: true,
     route: 'A',
     queued: false,
     clientLinePaidOn: null,
@@ -51,6 +53,8 @@ function kase(over: Partial<PlannerCase> = {}): PlannerCase {
     decisionDirectToClient: false,
     sent: new Set(),
     timers,
+    // The 30 Oct 2026 flow (CompanyPension); GPR's v1.5 gate is below.
+    gated: false,
     ...over,
   };
 }
@@ -403,5 +407,376 @@ describe('payout e-mail planner (spec acceptance checks)', () => {
 
   it('adds working days across a weekend', () => {
     expect(addWorkingDays('2026-11-06', 2)).toBe('2026-11-10');
+  });
+});
+
+describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
+  const gpr = (over: Partial<PlannerCase> = {}) =>
+    kase({ gated: true, ...over });
+  // Working-day rules: payout-flow/refund-documents.test.ts.
+  const refundTask = (task: 'missing_decision' | 'missing_funds') => ({
+    key: `${task}:x`,
+    releaseId: null,
+    task,
+    title: '',
+    detail: '',
+    escalate: false,
+  });
+
+  it('funds only: no client e-mail, ever; staff get the missing-decision task', () => {
+    const a = planPayoutActions(
+      gpr({
+        decision: null,
+        today: '2026-11-20',
+        releases: [release({ matched: false })],
+        refundTasks: [refundTask('missing_decision')],
+      })
+    );
+    expect(emails(a)).toEqual([]);
+    expect(tasks(a)).toEqual(['missing_decision']);
+  });
+
+  it('funds only, decision known to have gone to the client: still no EM', () => {
+    const a = planPayoutActions(
+      gpr({
+        decision: null,
+        decisionDirectToClient: true,
+        releases: [release({ matched: false })],
+      })
+    );
+    expect(emails(a)).toEqual([]);
+  });
+
+  it('decision only: no review-only e-mail, even when the review date is near', () => {
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-20',
+        releases: [],
+        refundTasks: [refundTask('missing_funds')],
+      })
+    );
+    expect(emails(a)).toEqual([]);
+    // The review date is renewed when the payout opens, so it is not late.
+    expect(tasks(a)).toEqual(['missing_funds']);
+  });
+
+  it('both present but not matched (mismatch, no amount): zero invitations', () => {
+    const a = planPayoutActions(
+      gpr({ releases: [release({ matched: false })] })
+    );
+    expect(emails(a)).toEqual([]);
+  });
+
+  it('matched: exactly one combined invitation E1R per release', () => {
+    const a = planPayoutActions(gpr({ releases: [release()] }));
+    expect(emails(a)).toEqual(['E1R']);
+    const inv = a.find((x) => x.kind === 'email')!;
+    expect(inv.key).toBe('E1:r1');
+    expect(inv.kind === 'email' && inv.marksInvitation).toBe(true);
+    const again = planPayoutActions(
+      gpr({ releases: [release()], sent: new Set(['E1:r1']) })
+    );
+    expect(emails(again)).toEqual([]);
+  });
+
+  it('matched but internal checks open (no invoice yet) or on hold: waits', () => {
+    expect(
+      emails(
+        planPayoutActions(gpr({ releases: [release({ signable: false })] }))
+      )
+    ).toEqual([]);
+    expect(
+      emails(
+        planPayoutActions(gpr({ payoutHold: true, releases: [release()] }))
+      )
+    ).toEqual([]);
+  });
+
+  it('reminders after the invitation use E2R, never the escrow wording', () => {
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-10',
+        releases: [release({ invitedOn: '2026-11-03' })],
+        sent: new Set(['E1:r1', 'RI:d1']),
+      })
+    );
+    expect(emails(a)).toEqual(['E2R']);
+  });
+
+  it('E2R after a completed review asks only for the signature', () => {
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-10',
+        decision: { ...decision, reviewOutcome: 'confirmed' },
+        releases: [release({ invitedOn: '2026-11-03' })],
+        sent: new Set(['E1:r1', 'RI:d1']),
+      })
+    );
+    const r = a.find((x) => x.kind === 'email');
+    expect(r && r.kind === 'email' && r.template).toBe('E2R');
+    expect(r && r.kind === 'email' && r.reviewDone).toBe(true);
+  });
+});
+
+describe('formal objection deadline alerts (spec v1.5)', () => {
+  const at = (
+    formal: PlannerCase['decision'] extends infer D
+      ? D extends { formal: infer F }
+        ? F
+        : never
+      : never,
+    over: Partial<PlannerCase> = {}
+  ) =>
+    planPayoutActions(
+      kase({ gated: true, decision: { ...decision, formal }, ...over })
+    );
+
+  it('unverified: urgent alert at once, with no funds and no client e-mail', () => {
+    const a = at({ status: 'unverified', date: null });
+    expect(emails(a)).toEqual([]);
+    expect(a).toEqual([
+      expect.objectContaining({
+        task: 'deadline_unverified',
+        key: 'deadline_unverified:d1',
+        urgent: true,
+      }),
+    ]);
+  });
+
+  it('verified: alerts from 14 days before, not earlier', () => {
+    // today is 2026-11-03
+    expect(tasks(at({ status: 'verified', date: '2026-11-18' }))).toEqual([]);
+    expect(tasks(at({ status: 'verified', date: '2026-11-17' }))).toEqual([
+      'deadline_short',
+    ]);
+  });
+
+  it('passed: alerts; a hold or contact pause never delays it', () => {
+    expect(
+      tasks(
+        at(
+          { status: 'passed', date: '2026-11-01' },
+          { payoutHold: true, contactPaused: true }
+        )
+      )
+    ).toEqual(['deadline_passed']);
+  });
+
+  it('stays on while the client disputes, ends once confirmed', () => {
+    const formal = { status: 'verified', date: '2026-11-10' } as const;
+    const outcome = (reviewOutcome: 'confirmed' | 'disputed') =>
+      tasks(at(formal, { decision: { ...decision, formal, reviewOutcome } }));
+    expect(outcome('disputed')).toEqual(['deadline_short']);
+    expect(outcome('confirmed')).toEqual([]);
+  });
+
+  it('GPR review is not overdue while the client cannot open it', () => {
+    const late = { today: '2026-12-01' };
+    const formal = { status: 'verified', date: '2027-01-15' } as const;
+    expect(
+      tasks(at(formal, { ...late, releases: [release({ matched: false })] }))
+    ).not.toContain('review_overdue');
+    expect(tasks(at(formal, { ...late, releases: [release()] }))).toContain(
+      'review_overdue'
+    );
+  });
+});
+
+describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
+  const signed = (over: Partial<PlannerRelease> = {}) =>
+    release({
+      status: 'signed',
+      signedOn: '2026-12-02',
+      queued: true,
+      ...over,
+    });
+  const at = (
+    today: string,
+    r: Partial<PlannerRelease>,
+    sent: string[] = ['E3:r1'],
+    over: Partial<PlannerCase> = {}
+  ) =>
+    planPayoutActions(
+      kase({
+        gated: true,
+        today,
+        decision: { ...decision, reviewOutcome: 'confirmed' },
+        releases: [signed(r)],
+        sent: new Set(sent),
+        ...over,
+      })
+    );
+
+  it('receipt at once, also when the queue is not filled yet', () => {
+    expect(emails(at('2026-12-02', { queued: false }, []))).toEqual(['E3R']);
+    // A payout signed long before this flow gets no late receipt.
+    expect(emails(at('2026-12-14', {}, []))).toEqual([]);
+  });
+
+  it('a delay known before the signature is in the receipt, not repeated', () => {
+    const [a] = at('2026-12-02', { delayUpdateBy: '2026-12-20' }, []);
+    expect(a).toMatchObject({
+      template: 'E3R',
+      alsoKeys: ['ED:r1:2026-12-20'],
+    });
+    expect(
+      at('2026-12-16', { delayUpdateBy: '2026-12-20' }, [
+        'E3:r1',
+        'ED:r1:2026-12-20',
+      ])
+    ).toEqual([]);
+  });
+
+  it('closures move day 8 and day 10', () => {
+    const closures = new Set(['2026-12-08']);
+    expect(tasks(at('2026-12-14', {}))).toEqual(['preparation_check']);
+    expect(tasks(at('2026-12-14', {}, ['E3:r1'], { closures }))).toEqual([]);
+    expect(tasks(at('2026-12-16', {}))).toEqual(['delay_update_due']);
+    expect(tasks(at('2026-12-16', {}, ['E3:r1'], { closures }))).toEqual([
+      'preparation_check',
+    ]);
+  });
+
+  it('warns early when the queue plans the transfer too late', () => {
+    expect(tasks(at('2026-12-03', { forecastOn: '2026-12-16' }))).toEqual([]);
+    expect(tasks(at('2026-12-03', { forecastOn: '2026-12-17' }))).toEqual([
+      'preparation_check',
+    ]);
+  });
+
+  it('confirmation already published at dispatch: that notice only', () => {
+    const [a, ...rest] = at('2026-12-07', {
+      clientLinePaidOn: '2026-12-07',
+      confirmed: true,
+    });
+    expect(rest).toEqual([]);
+    expect(a).toMatchObject({
+      template: 'E4R',
+      key: 'E4:r1',
+      alsoKeys: ['E4D:r1'],
+    });
+  });
+
+  it('a payment on Saturday is notified on Monday', () => {
+    const r = { clientLinePaidOn: '2026-12-05' };
+    expect(emails(at('2026-12-05', r))).toEqual([]);
+    expect(emails(at('2026-12-07', r))).toEqual(['E4D']);
+  });
+
+  it('arrival check without a review request; thanks once confirmed', () => {
+    const r = {
+      clientLinePaidOn: '2026-12-07',
+      expectedArrival: '2026-12-09',
+      confirmed: true,
+    };
+    const sent = ['E3:r1', 'E4:r1', 'E4D:r1'];
+    expect(at('2026-12-11', r, sent)).toEqual([
+      expect.objectContaining({ template: 'E5', inviteReview: false }),
+    ]);
+    const done = {
+      ...r,
+      receiptStatus: 'confirmed' as const,
+      receiptStatusOn: '2026-12-10',
+    };
+    expect(at('2026-12-10', done, sent)).toEqual([
+      expect.objectContaining({
+        template: 'E5',
+        key: 'E5T:r1',
+        inviteReview: true,
+      }),
+    ]);
+    // Answers from before this flow are not thanked weeks later.
+    expect(at('2026-12-30', done, sent)).toEqual([]);
+  });
+
+  it('payouts of the 30 Oct flow already announced stay quiet', () => {
+    expect(
+      at('2026-12-21', { clientLinePaidOn: '2026-12-07' }, [
+        'E3:r1',
+        'E4:r1',
+        'E5:r1',
+        'REVIEWINV:c1',
+      ])
+    ).toEqual([]);
+  });
+});
+
+describe('first run on cases from before v1.5', () => {
+  const late = {
+    ...decision,
+    decisionDate: '2026-10-20',
+    formal: { status: 'unverified', date: null },
+  } as unknown as PlannerCase['decision'];
+  const of = (a: PlannedAction[]) => ({
+    tasks: a.flatMap((x) => (x.kind === 'task' ? [x.task] : [])),
+    mails: a.flatMap((x) => (x.kind === 'email' ? [x.template] : [])),
+  });
+  const gpr = (over: Partial<PlannerCase>) =>
+    of(planPayoutActions(kase({ gated: true, decision: late, ...over })));
+
+  it('no deadline alert once the case is closed or the payout signed', () => {
+    expect(gpr({}).tasks).toContain('deadline_unverified');
+    expect(gpr({ closed: true }).tasks).not.toContain('deadline_unverified');
+    const signed = { status: 'signed', signedOn: '2026-11-20' } as const;
+    const at = (r: Partial<PlannerRelease>) =>
+      gpr({ today: '2026-12-21', releases: [release({ ...signed, ...r })] });
+    expect(at({ decisionId: 'd1' }).tasks).not.toContain('deadline_unverified');
+    expect(at({ decisionId: null }).tasks).not.toContain('deadline_unverified');
+    // A further decision after that payout has its own deadline.
+    expect(at({ decisionId: 'd0' }).tasks).toContain('deadline_unverified');
+    expect(at({ signedOn: '2026-10-30' }).tasks).toContain(
+      'deadline_unverified'
+    );
+  });
+
+  it('no review reminder while the decision is closed to the client', () => {
+    const over = { today: '2026-11-23', sent: new Set(['RI:d1']) };
+    expect(gpr(over).mails).not.toContain('E2B');
+    expect(
+      gpr({ ...over, releases: [release({ decisionId: 'd1' })] }).mails
+    ).toContain('E1R');
+  });
+
+  it('no signature reminder for a release held for staff', () => {
+    const at = (r: Partial<PlannerRelease>) =>
+      gpr({
+        today: '2026-12-10',
+        sent: new Set(['E1:r1', 'RI:d1']),
+        releases: [release({ invitedOn: '2026-12-02', ...r })],
+      }).mails;
+    expect(at({})).toEqual(['E2R']);
+    expect(at({ signable: false })).toEqual([]);
+    expect(at({ matched: false })).toEqual([]);
+  });
+
+  it('"was sent" only while it is news, the staff task stays', () => {
+    const at = (today: string, r: Partial<PlannerRelease> = {}) =>
+      gpr({
+        today,
+        sent: new Set(['E3:r1']),
+        releases: [
+          release({
+            status: 'signed',
+            signedOn: '2026-11-20',
+            decisionId: 'd1',
+            route: 'B',
+            onward: {
+              transferDate: '2026-12-01',
+              hasReceipt: false,
+              expectedArrival: null,
+            },
+            ...r,
+          }),
+        ],
+      });
+    expect(at('2026-12-15').mails).toEqual(['E4D']);
+    expect(at('2026-12-16').mails).toEqual([]);
+    expect(at('2026-12-16').tasks).toContain('confirmation_pending');
+    expect(
+      at('2026-12-02', {
+        receiptStatus: 'confirmed',
+        receiptStatusOn: '2026-11-01',
+      }).mails
+    ).toEqual([]);
   });
 });

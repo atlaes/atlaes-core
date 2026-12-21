@@ -1,6 +1,22 @@
 import apiClient from './api';
 
 /** Escrow payout controls on a claim (backend escrow spec 30 Oct 2026). */
+export interface EscrowConfirmation {
+  id: string;
+  part: number;
+  amount: number;
+  currency: string;
+  reference: string;
+  transferDate: string;
+  rate: number | null;
+  chargesEur: number | null;
+  /** null: private, the client does not see it. */
+  publishedAt: string | null;
+  documentUrl: string | null;
+  /** Why it cannot be published. */
+  problems: string[];
+}
+
 export interface EscrowTransfer {
   releaseId: string;
   route: 'A' | 'B' | 'C' | null;
@@ -13,6 +29,10 @@ export interface EscrowTransfer {
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
   receiptStatusAt: string | null;
+  accountEnding: string | null;
+  /** GPR (spec v1.5): one confirmation per transfer. */
+  partsToConfirm: number;
+  confirmations: EscrowConfirmation[];
 }
 
 export interface EscrowEmail {
@@ -30,6 +50,8 @@ export interface EscrowTask {
   kind: string;
   label: string;
   urgent: boolean;
+  /** Ends when the missing item is matched, not by hand. */
+  closesItself?: boolean;
   detail: string | null;
   status: 'open' | 'done';
   createdAt: string | null;
@@ -42,7 +64,18 @@ export interface EscrowRelease {
   status: 'open' | 'signed';
   amountReceivedEur: number;
   valueDate: string | null;
+  clientAmountEur: number;
+  /** Additional refund: fees the earlier payouts already charged. */
+  additional: {
+    priorFees: {
+      percentageFee: number;
+      lawFirmFee: number;
+      deregistration: number;
+    } | null;
+  } | null;
   invoiceNumber: string | null;
+  /** false once earlier payouts used up the fee cap. */
+  invoiceNeeded: boolean;
   /** Latest Lexware invoice for the release; null until one was attempted. */
   invoice: {
     status: 'pending' | 'issued' | 'paid' | 'cancelled';
@@ -52,10 +85,120 @@ export interface EscrowRelease {
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
   reviewClearedAt: string | null;
+  /** When the client saved the bank details shown. */
+  accountConfirmedAt: string | null;
+  /** What the client asked for (spec v1.5, screen 3). */
+  method: {
+    route: 'A' | 'B' | 'C' | null;
+    destination: { country: string; currency: string } | null;
+    restricted: boolean;
+    /** Managed conversion waits for staff to confirm it for the account. */
+    needsClearance: boolean;
+    estimate: {
+      currency: string;
+      estimate: number;
+      clientRate: number;
+      costEur: number;
+      rateDate: string;
+    } | null;
+  };
+  /** Told to the client in place of the usual estimate. */
+  delay: { reason: string; updateBy: string } | null;
+  /** "Priority payout requested", shown to the law firm. */
+  priority: { reason: string | null; at: string | null } | null;
+  /** The law firm's transfer(s) for the client; null until queued. */
+  transfer: {
+    total: number;
+    sent: number;
+    completedOn: string | null;
+    parts: {
+      id: string;
+      part: number;
+      amount: number;
+      paidOn: string | null;
+      reference: string;
+    }[];
+    /** Over two days' limit: staff set the plan. */
+    needsPlan: boolean;
+  } | null;
+  /** Payout spec v1.5: GPR releases open once matched to the decision. */
+  readiness: {
+    gated: boolean;
+    matchedAt: string | null;
+    matchedBy: 'auto' | 'backfill' | 'staff' | null;
+    gap:
+      | 'decision_missing'
+      | 'decision_paid'
+      | 'award_unclear'
+      | 'amount_missing'
+      | 'amount_mismatch'
+      | null;
+    /** Additional award: the newly payable amount. */
+    decisionAmountEur: number | null;
+  };
+}
+
+/** Formal objection deadline as verified by Vividius; never calculated. */
+export interface FormalDeadline {
+  status: 'verified' | 'passed' | 'unverified';
+  date: string | null;
+}
+
+export type AwardBasis = 'additional' | 'cumulative';
+
+export interface EscrowDecision {
+  decisionId: string;
+  receivedAt: string;
+  /** Review date requested from the client (separate from the deadline). */
+  reviewBy: string;
+  reviewOutcome: 'confirmed' | 'disputed' | null;
+  notificationDate: string | null;
+  /** null for bAV. */
+  formalDeadline: FormalDeadline | null;
+  deadlineVerifiedAt: string | null;
+  documentUrl: string | null;
+  refundAmountEur: number | null;
+  /** The case was paid out before; null for a first refund. */
+  award: {
+    state: 'paid' | 'unclear' | 'additional';
+    basis: AwardBasis | null;
+    priorAwardEur: number | null;
+    suggestedPriorEur: number | null;
+    figures: {
+      priorEur: number;
+      totalEur: number;
+      additionalEur: number;
+    } | null;
+  } | null;
+  periods: DecisionPeriod[];
+  /** The client sees the table only when this is 'ok'. */
+  periodsCheck: 'ok' | 'check' | 'none';
+}
+
+export interface DecisionPeriod {
+  from: string;
+  to: string;
+  entgeltEur: number | null;
+  contributionsEur: number | null;
+}
+
+/** What the client reported on "Report a missing period or amount". */
+export interface DecisionReport {
+  id: string;
+  createdAt: string | null;
+  status: 'open' | 'done';
+  description: string;
+  evidence: 'received' | 'needed';
+  files: { id: string; name: string; url: string | null }[];
 }
 
 export interface EscrowView {
   today: string;
+  /** GPR (spec v1.5): no client payout contact before the match. */
+  readinessGated: boolean;
+  /** Latest published decision. */
+  decision: EscrowDecision | null;
+  reports: DecisionReport[];
   pendingUpload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -107,12 +250,51 @@ export async function publishDecision(
     atlaesReceivedAt: string | null;
     reviewBy: string | null;
     recipient: DecisionRecipient | null;
+    notificationDate?: string | null;
+    objectionDeadline?: string | null;
   }
 ) {
   await apiClient.post(
     `${base(claimId)}/decision/${decisionId}/publish`,
     input
   );
+}
+
+/** Dates verified by Vividius; both null = no longer verified. */
+export async function saveDecisionDeadline(
+  claimId: string,
+  decisionId: string,
+  input: { notificationDate: string | null; objectionDeadline: string | null }
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, input);
+}
+
+export async function saveDecisionPeriods(
+  claimId: string,
+  decisionId: string,
+  periods: DecisionPeriod[]
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, { periods });
+}
+
+/** Basis and earlier award only for a further decision on the case. */
+export async function saveDecisionAmount(
+  claimId: string,
+  decisionId: string,
+  input: {
+    refundAmountEur: number | null;
+    awardBasis?: AwardBasis | null;
+    priorAwardEur?: number | null;
+  }
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, input);
+}
+
+/** Checked: also closes the report's payout tasks. */
+export async function resolveReport(reportId: string) {
+  await apiClient.post(`/admin/payout/customer-inputs/${reportId}/resolve`, {
+    note: null,
+  });
 }
 
 export async function recordOnwardTransfer(
@@ -142,6 +324,81 @@ export async function recordOnwardTransfer(
   });
 }
 
+/** The payment partner's transfer came back. */
+export async function reportOnwardReturned(
+  claimId: string,
+  releaseId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/onward-returned`,
+    { reason }
+  );
+}
+
+/** null clears it. After the signature the client also gets an e-mail. */
+export async function setPayoutDelay(
+  claimId: string,
+  releaseId: string,
+  delay: { reason: string; updateBy: string } | null
+) {
+  await apiClient.put(
+    `${base(claimId)}/releases/${releaseId}/delay`,
+    JSON.stringify(delay),
+    { headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+/** Evidence of a transfer; private until published. */
+export async function addConfirmation(
+  claimId: string,
+  releaseId: string,
+  input: {
+    part: number;
+    amount: string;
+    currency: string;
+    reference: string;
+    transferDate: string;
+    rate: string;
+    chargesEur: string;
+    file: File;
+  }
+) {
+  const form = new FormData();
+  const { file, part, ...fields } = input;
+  form.append('part', String(part));
+  for (const [k, v] of Object.entries(fields)) if (v) form.append(k, v);
+  form.append('file', file);
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  );
+}
+
+/** "Publish & notify client". */
+export async function publishConfirmation(
+  claimId: string,
+  releaseId: string,
+  id: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations/${id}/publish`
+  );
+}
+
+export async function withdrawConfirmation(
+  claimId: string,
+  releaseId: string,
+  id: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations/${id}/withdraw`,
+    { reason }
+  );
+}
+
 export async function setExpectedArrival(
   claimId: string,
   releaseId: string,
@@ -161,8 +418,46 @@ export async function createReleaseInvoice(releaseId: string) {
 }
 
 /** Clears "payout details need review"; a signed release is then queued. */
-export async function clearReleaseReview(releaseId: string) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/clear-review`);
+export async function clearReleaseReview(
+  releaseId: string,
+  accountConfirmedAt: string | null
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/clear-review`, {
+    // The details on screen; refused if the client changed them since.
+    accountConfirmedAt,
+  });
+}
+
+/**
+ * Matches the latest published decision to this release (spec v1.5); the
+ * client is then invited once. A reason is required when the amounts
+ * differ.
+ */
+export async function matchRelease(releaseId: string, note: string | null) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, { note });
+}
+
+/** Managed conversion is available for the country and currency asked for. */
+export async function clearReleaseDestination(releaseId: string) {
+  await apiClient.post(
+    `/admin/payout/releases/${releaseId}/clear-destination`,
+    {}
+  );
+}
+
+/** One payout only; null clears it. Never shown to the client. */
+export async function setReleasePriority(
+  releaseId: string,
+  reason: string | null
+) {
+  await apiClient.put(`/admin/payouts/releases/${releaseId}/priority`, {
+    reason,
+  });
+}
+
+/** Splits a transfer that needs more than two days at the daily limit. */
+export async function setTransferPlan(releaseId: string) {
+  await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
 }
 
 /**

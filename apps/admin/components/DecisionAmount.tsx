@@ -1,0 +1,191 @@
+'use client';
+
+import { useState } from 'react';
+import { useMutation } from '@tanstack/react-query';
+import {
+  saveDecisionAmount,
+  type AwardBasis,
+  type EscrowDecision,
+} from '@/lib/escrow-payout-api';
+import {
+  Button,
+  ErrorText,
+  Field,
+  StatusDot,
+  inputClass,
+} from '@/components/ui';
+
+const euro = new Intl.NumberFormat('en-GB', {
+  style: 'currency',
+  currency: 'EUR',
+});
+const text = (n: number | null) => (n === null ? '' : n.toFixed(2));
+const amount = (v: string): number | null =>
+  v.trim() === '' || !Number.isFinite(Number(v)) ? null : Number(v);
+
+/**
+ * Refund amount of the published decision. After an earlier payout of the
+ * case it also needs to be clear whether the decision states the additional
+ * amount or the revised total: only the difference is paid out, and the
+ * client is not invited before this is recorded.
+ */
+export function DecisionAmount({
+  claimId,
+  decision,
+  onDone,
+}: {
+  claimId: string;
+  decision: EscrowDecision;
+  onDone: () => void;
+}) {
+  const a = decision.award;
+  const further = !!a && a.state !== 'paid';
+  const [editing, setEditing] = useState(false);
+  const open = editing || a?.state === 'unclear';
+  const [stated, setStated] = useState(text(decision.refundAmountEur));
+  const [basis, setBasis] = useState<AwardBasis | ''>(a?.basis ?? '');
+  const [prior, setPrior] = useState(
+    text(a?.priorAwardEur ?? a?.suggestedPriorEur ?? null)
+  );
+  const save = useMutation({
+    mutationFn: () =>
+      saveDecisionAmount(claimId, decision.decisionId, {
+        refundAmountEur: amount(stated),
+        ...(further
+          ? { awardBasis: basis || null, priorAwardEur: amount(prior) }
+          : {}),
+      }),
+    onSuccess: () => {
+      setEditing(false);
+      onDone();
+    },
+  });
+
+  const s = amount(stated);
+  const p = amount(prior);
+  const additional =
+    s === null || p === null || !basis
+      ? null
+      : Math.round((basis === 'cumulative' ? s - p : s) * 100) / 100;
+  const incomplete =
+    s === null || (further && (additional === null || additional <= 0));
+
+  return (
+    <div className="space-y-2 rounded-md border border-gray-200 p-3">
+      <StatusDot
+        tone={
+          decision.refundAmountEur === null
+            ? 'bad'
+            : a?.state === 'unclear'
+              ? 'bad'
+              : 'good'
+        }
+      >
+        {decision.refundAmountEur === null
+          ? 'No refund amount on the decision yet'
+          : a?.state === 'unclear'
+            ? `Further decision over ${euro.format(decision.refundAmountEur)}: what is it?`
+            : a?.figures
+              ? `Additional refund ${euro.format(a.figures.additionalEur)}`
+              : `Refund amount ${euro.format(decision.refundAmountEur)}`}
+      </StatusDot>
+      {a?.state === 'unclear' && (
+        <p className="text-xs text-gray-600">
+          A refund was already paid out on this case. Check the decision: does
+          it state only the additional amount, or the revised total? The client
+          is not invited until this is recorded.
+        </p>
+      )}
+      {a?.figures && !open && (
+        <p className="text-xs text-gray-600">
+          Awarded before {euro.format(a.figures.priorEur)} · new total{' '}
+          {euro.format(a.figures.totalEur)}. The client sees all three amounts.
+        </p>
+      )}
+      {open ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Amount on the decision (€)" htmlFor="award-stated">
+              <input
+                id="award-stated"
+                type="number"
+                min="0"
+                step="0.01"
+                value={stated}
+                onChange={(e) => setStated(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+            {further && (
+              <>
+                <Field label="This amount is" htmlFor="award-basis">
+                  <select
+                    id="award-basis"
+                    value={basis}
+                    onChange={(e) => setBasis(e.target.value as AwardBasis)}
+                    className={inputClass}
+                  >
+                    <option value="">Choose…</option>
+                    <option value="additional">the additional amount</option>
+                    <option value="cumulative">the revised total</option>
+                  </select>
+                </Field>
+                <Field label="Awarded before (€)" htmlFor="award-prior">
+                  <input
+                    id="award-prior"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={prior}
+                    onChange={(e) => setPrior(e.target.value)}
+                    className={inputClass}
+                  />
+                </Field>
+              </>
+            )}
+          </div>
+          {further && additional !== null && (
+            <p
+              className={`text-xs ${additional > 0 ? 'text-gray-600' : 'text-red-700'}`}
+            >
+              {additional > 0
+                ? `Newly payable: ${euro.format(additional)}. The payout opens by itself if the credit is exactly this amount.`
+                : 'The revised total has to be higher than the amount awarded before.'}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={save.isPending || incomplete}
+              onClick={() => save.mutate()}
+            >
+              {save.isPending ? 'Saving...' : 'Save amount'}
+            </Button>
+            {editing && (
+              <Button
+                size="sm"
+                disabled={save.isPending}
+                onClick={() => {
+                  setStated(text(decision.refundAmountEur));
+                  setEditing(false);
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+          </div>
+        </>
+      ) : (
+        <Button size="sm" onClick={() => setEditing(true)}>
+          {decision.refundAmountEur === null
+            ? 'Enter the amount'
+            : 'Correct the amount'}
+        </Button>
+      )}
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save the amount" />
+      )}
+    </div>
+  );
+}

@@ -16,6 +16,10 @@
  *   POST  /releases/:id/invoice           create the invoice in Lexware (number
  *                                          from Lexware, never typed in)
  *   POST  /releases/:id/clear-review      clears "payout details need review"
+ *   POST  /releases/:id/match             { note? } — staff match the latest
+ *                                          published decision to these funds
+ *                                          (spec v1.5); note required when the
+ *                                          amounts differ
  *   POST  /releases/:id/cancel            cancels an unsigned release
  *   GET   /customer-inputs                open missing-period reports
  *   POST  /customer-inputs/:id/resolve    { note? }
@@ -32,8 +36,17 @@
  *   POST  /claims/:id/releases/:releaseId/onward  multipart { amount?, currency?,
  *                                          transferDate?, expectedArrival?, receipt? }
  *   PUT   /claims/:id/releases/:releaseId/arrival { date: YYYY-MM-DD | null }
+ *   PUT   /claims/:id/releases/:releaseId/delay { reason, updateBy } | null (GPR)
+ *   POST  /claims/:id/releases/:releaseId/onward-returned { reason }
+ *   POST  /claims/:id/releases/:releaseId/confirmations multipart; private
+ *   POST  /claims/:id/releases/:releaseId/confirmations/:confirmationId/publish
+ *   POST  /claims/:id/releases/:releaseId/confirmations/:confirmationId/withdraw { reason }
  *   GET   /tasks                          open payout tasks (all cases)
  *   POST  /tasks/:id/resolve              { note? }
+ *   GET   /outstanding                    GPR: missing Bescheide and payments
+ *   GET   /outstanding/count              of these, to act on today
+ *   POST  /outstanding/:id/follow-up      { key, action?, owner?, nextFollowUpOn? }
+ *                                          (:id = claim); never resolves an item
  */
 
 import { Hono, type Context } from 'hono';
@@ -42,7 +55,13 @@ import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
+import { AWARD_BASES } from '../services/payout-flow/additional-award';
+import {
+  RefundDocumentsError,
+  RefundDocumentsService,
+} from '../services/payout-flow/refund-documents';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
+import { DecisionReportService } from '../services/payout-flow/decision-report';
 import {
   PayoutEmailService,
   PAYOUT_TASK_LABELS,
@@ -109,11 +128,15 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
     const decisionDate = str('decisionDate');
     const atlaesReceivedAt = str('atlaesReceivedAt');
     const reviewBy = str('reviewBy');
+    const notificationDate = str('notificationDate');
+    const objectionDeadline = str('objectionDeadline');
     for (const [k, v] of Object.entries({
       receivedAt,
       decisionDate,
       atlaesReceivedAt,
       reviewBy,
+      notificationDate,
+      objectionDeadline,
     }))
       if (v && !isoDate.safeParse(v).success)
         return bad(c, { [k]: 'YYYY-MM-DD' });
@@ -147,6 +170,8 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         recipient: recipient as DecisionRecipient | null,
         atlaesReceivedAt,
         reviewBy,
+        notificationDate,
+        objectionDeadline,
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
@@ -164,10 +189,16 @@ const correctionSchema = z.object({
   decisionDate: isoDate.nullable().optional(),
   office: z.string().max(255).nullable().optional(),
   refundAmountEur: z.number().nonnegative().nullable().optional(),
+  // Further decision: what its amount stands for, and the earlier award.
+  awardBasis: z.enum(AWARD_BASES).nullable().optional(),
+  priorAwardEur: z.number().positive().nullable().optional(),
   periods: z.array(periodSchema).optional(),
   recipient: z.enum(DECISION_RECIPIENTS).nullable().optional(),
   atlaesReceivedAt: isoDate.optional(),
   reviewBy: isoDate.optional(),
+  // Verified by Vividius; both null = no longer verified.
+  notificationDate: isoDate.nullable().optional(),
+  objectionDeadline: isoDate.nullable().optional(),
 });
 
 router.patch(
@@ -277,14 +308,52 @@ router.post(
   '/releases/:id/clear-review',
   validateUuidParams('id'),
   async (c) => {
+    const parsed = z
+      .object({ accountConfirmedAt: z.string().nullable() })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
     try {
-      await PayoutFlowService.clearReview(pid(c, 'id'), actorOf(c));
+      await PayoutFlowService.clearReview(
+        pid(c, 'id'),
+        actorOf(c),
+        parsed.data.accountConfirmedAt
+      );
       return c.json({ success: true });
     } catch (error) {
       return payoutFail(c, error, 'Admin payout clear review');
     }
   }
 );
+
+/** Managed conversion verified for the client's country and currency. */
+router.post(
+  '/releases/:id/clear-destination',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      await PayoutFlowService.clearDestination(pid(c, 'id'), actorOf(c));
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout clear destination');
+    }
+  }
+);
+
+router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      note?: unknown;
+    };
+    await PayoutFlowService.matchRelease(
+      pid(c, 'id'),
+      { note: typeof body.note === 'string' ? body.note : null },
+      actorOf(c)
+    );
+    return c.json({ success: true });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout match release');
+  }
+});
 
 router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
   try {
@@ -322,7 +391,7 @@ router.post(
       .safeParse(await json(c));
     if (!parsed.success) return bad(c, parsed.error.flatten());
     try {
-      await PayoutFlowService.resolveCustomerInput(
+      await DecisionReportService.resolve(
         pid(c, 'id'),
         parsed.data.note ?? null,
         actorOf(c)
@@ -352,6 +421,9 @@ const publishSchema = z.object({
   atlaesReceivedAt: isoDate.nullish(),
   reviewBy: isoDate.nullish(),
   recipient: z.enum(DECISION_RECIPIENTS).nullish(),
+  // Verified by Vividius; entered together or not at all.
+  notificationDate: isoDate.nullish(),
+  objectionDeadline: isoDate.nullish(),
 });
 
 router.post(
@@ -491,6 +563,127 @@ router.put(
   }
 );
 
+router.put(
+  '/claims/:id/releases/:releaseId/delay',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: z.string().max(400), updateBy: isoDate })
+      .nullable()
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.setDelay(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout delay');
+    }
+  }
+);
+
+const reasonSchema = z.object({ reason: z.string().trim().min(1).max(500) });
+
+router.post(
+  '/claims/:id/releases/:releaseId/onward-returned',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = reasonSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.onwardReturned(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin onward returned');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    try {
+      const form = await c.req.formData();
+      const str = (k: string) => {
+        const v = form.get(k);
+        return typeof v === 'string' && v.trim() ? v.trim() : null;
+      };
+      const num = (k: string) => {
+        const v = str(k);
+        return v === null ? null : Number(v.replace(',', '.'));
+      };
+      const file = form.get('file');
+      const id = await PayoutEscrowService.addConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        {
+          part: num('part') ?? 1,
+          amount: num('amount'),
+          currency: str('currency'),
+          reference: str('reference'),
+          transferDate: str('transferDate'),
+          rate: num('rate'),
+          chargesEur: num('chargesEur'),
+          file: file && typeof file !== 'string' ? file : null,
+        },
+        actorOf(c)
+      );
+      return c.json({ success: true, id });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payment confirmation');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations/:confirmationId/publish',
+  validateUuidParams('id', 'releaseId', 'confirmationId'),
+  async (c) => {
+    try {
+      await PayoutEscrowService.publishConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        pid(c, 'confirmationId'),
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin publish confirmation');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/confirmations/:confirmationId/withdraw',
+  validateUuidParams('id', 'releaseId', 'confirmationId'),
+  async (c) => {
+    const parsed = reasonSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.withdrawConfirmation(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        pid(c, 'confirmationId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin withdraw confirmation');
+    }
+  }
+);
+
 router.get('/tasks', async (c) => {
   try {
     const rows = await PayoutEmailService.tasks({ open: true });
@@ -518,6 +711,15 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
     .safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
   try {
+    if (await RefundDocumentsService.closesItself(pid(c, 'id')))
+      return c.json(
+        {
+          success: false,
+          error:
+            'This task closes when the missing item is matched. Record a follow-up under Outstanding documents.',
+        },
+        409
+      );
     const ok = await PayoutEmailService.resolveTask(
       pid(c, 'id'),
       actorOf(c).id,
@@ -529,5 +731,52 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
     return payoutFail(c, error, 'Admin resolve payout task');
   }
 });
+
+router.get('/outstanding', async (c) => {
+  try {
+    return c.json({ success: true, ...(await RefundDocumentsService.list()) });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin outstanding refund documents');
+  }
+});
+
+router.get('/outstanding/count', async (c) => {
+  try {
+    return c.json({
+      success: true,
+      due: await RefundDocumentsService.dueCount(),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin outstanding refund documents count');
+  }
+});
+
+router.post(
+  '/outstanding/:id/follow-up',
+  validateUuidParams('id'),
+  async (c) => {
+    const parsed = z
+      .object({
+        key: z.string().min(1).max(200),
+        action: z.string().trim().max(1000).nullish(),
+        owner: z.string().trim().max(100).nullish(),
+        nextFollowUpOn: isoDate.nullish(),
+      })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await RefundDocumentsService.record(
+        pid(c, 'id'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      if (error instanceof RefundDocumentsError)
+        return c.json({ success: false, error: error.message }, error.status);
+      return payoutFail(c, error, 'Admin refund follow-up');
+    }
+  }
+);
 
 export default router;

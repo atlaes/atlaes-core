@@ -1,8 +1,16 @@
 /**
- * Review-task dates (platform brief Part 2 §2): objection deadline = date
- * the Bescheid was received at the law firm + one month (owner decision);
- * the client sees the deadline minus 7 days. Pure date arithmetic on
- * ISO calendar dates (YYYY-MM-DD), no time zones involved.
+ * Dates of a refund decision. Pure date arithmetic on ISO calendar dates
+ * (YYYY-MM-DD), no time zones involved.
+ *
+ * Two separate dates (payout spec v1.5, 18 Dec 2026):
+ *  - the formal objection deadline. GPR: entered as verified by Vividius,
+ *    never calculated from receipt, payment, upload or login. Without a
+ *    verified date the client is told to check the decision.
+ *  - the requested review date, our own request to the client. First set
+ *    from the receipt date (receipt + 1 month - 7 days) and brought up to
+ *    date when the payout opens, since funds can arrive much later.
+ *
+ * bAV keeps the 30 Oct 2026 dates (`reviewDates`), internal only.
  */
 
 export type IsoDate = string;
@@ -59,6 +67,80 @@ export function reviewDates(receivedAtFirm: IsoDate): {
     objectionDeadline: objectionDeadline(receivedAtFirm),
     clientReviewBy: clientReviewBy(receivedAtFirm),
   };
+}
+
+/** Days the client gets for the review when the payout opens. */
+export const REVIEW_WINDOW_DAYS = 14;
+
+/**
+ * Keeps the requested review date 7 days before a verified deadline (on the
+ * deadline itself when fewer days are left). A passed deadline no longer
+ * limits it: the review stays available.
+ */
+export function capReviewDate(
+  reviewBy: IsoDate,
+  deadline: IsoDate | null,
+  today: IsoDate
+): IsoDate {
+  if (!deadline || deadline <= today) return reviewBy;
+  const lead = addDaysIso(deadline, -CLIENT_REVIEW_LEAD_DAYS);
+  const latest = lead > today ? lead : deadline;
+  return reviewBy > latest ? latest : reviewBy;
+}
+
+/**
+ * The review date when the payout opens: an admin-entered date that is
+ * still ahead stays; otherwise at least REVIEW_WINDOW_DAYS from today,
+ * within a verified deadline.
+ */
+export function currentReviewDate(input: {
+  today: IsoDate;
+  reviewBy: IsoDate;
+  setByAdmin: boolean;
+  deadline: IsoDate | null;
+}): IsoDate {
+  const { today, reviewBy, setByAdmin, deadline } = input;
+  if (setByAdmin && reviewBy > today) return reviewBy;
+  const window = addDaysIso(today, REVIEW_WINDOW_DAYS);
+  return capReviewDate(reviewBy > window ? reviewBy : window, deadline, today);
+}
+
+export type FormalDeadlineStatus = 'verified' | 'passed' | 'unverified';
+
+export interface FormalDeadline {
+  status: FormalDeadlineStatus;
+  /** The verified date; null while unverified (an estimate never shows). */
+  date: IsoDate | null;
+}
+
+/** "Passed" only compares the recorded date; no statement about rights. */
+export function formalDeadline(
+  d: { objectionDeadline: IsoDate | null; deadlineVerifiedAt: Date | null },
+  today: IsoDate
+): FormalDeadline {
+  if (!d.deadlineVerifiedAt || !d.objectionDeadline)
+    return { status: 'unverified', date: null };
+  return {
+    status: today > d.objectionDeadline ? 'passed' : 'verified',
+    date: d.objectionDeadline,
+  };
+}
+
+/** Why the two verified dates cannot be stored, or null. */
+export function verifiedDatesProblem(
+  notificationDate: IsoDate | null,
+  deadline: IsoDate | null,
+  today: IsoDate
+): string | null {
+  if (!notificationDate || !deadline)
+    return 'Enter both the notification date and the formal objection deadline verified by Vividius';
+  if (!isIsoDate(notificationDate)) return 'Invalid notification date';
+  if (!isIsoDate(deadline)) return 'Invalid objection deadline';
+  if (notificationDate > today)
+    return 'The notification date cannot be in the future';
+  if (deadline <= notificationDate)
+    return 'The objection deadline must be after the notification date';
+  return null;
 }
 
 export function isIsoDate(v: unknown): v is IsoDate {

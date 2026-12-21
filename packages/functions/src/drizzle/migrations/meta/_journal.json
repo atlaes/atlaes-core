@@ -316,6 +316,69 @@
       "when": 1798000000000,
       "tag": "0048_invoice_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1798100000000,
+      "tag": "0049_payout_readiness",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798200000000,
+      "tag": "0050_decision_deadline",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1798300000000,
+      "tag": "0051_decision_report_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0052_payout_routing",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0053_payout_queue_parts",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0054_payout_confirmations",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0055_refund_documents",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798800000000,
+      "tag": "0056_additional_awards",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1798900000000,
+      "tag": "0057_payout_backfill_fixes",
+      "breakpoints": true
     }
   ]
 }

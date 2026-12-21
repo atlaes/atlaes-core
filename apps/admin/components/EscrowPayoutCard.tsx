@@ -1,24 +1,34 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  clearReleaseDestination,
   clearReleaseReview,
   cancelRelease,
   createReleaseInvoice,
   downloadTransferMateCsv,
   getEscrow,
+  matchRelease,
   publishDecision,
   recordOnwardTransfer,
   resolvePayoutTask,
+  saveDecisionDeadline,
   setContactPause,
   setDecisionDirect,
   setExpectedArrival,
   setPayoutHold,
+  setReleasePriority,
+  setTransferPlan,
   type DecisionRecipient,
+  type EscrowDecision,
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { DecisionAmount } from './DecisionAmount';
+import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
   ErrorText,
@@ -30,6 +40,8 @@ import {
 } from '@/components/ui';
 
 const TEMPLATE_LABELS: Record<string, string> = {
+  E1R: 'E1R payout invitation (decision matched)',
+  E2R: 'E2R payout reminder',
   E1A: 'E1A review + release invitation',
   E1B: 'E1B review only (late decision)',
   E1C: 'E1C release invitation',
@@ -38,6 +50,10 @@ const TEMPLATE_LABELS: Record<string, string> = {
   E2C: 'E2C combined reminder',
   EM: 'EM decision request',
   E3: 'E3 payout queued',
+  E3R: 'E3R instruction received',
+  ED: 'ED delay update',
+  E4D: 'E4D transfer on its way',
+  E4R: 'E4R payment confirmation available',
   E4A: 'E4A payment sent',
   E4B: 'E4B TransferMate payment sent',
   E5: 'E5 arrival check',
@@ -203,8 +219,9 @@ export function EscrowPayoutCard({
               act.mutate(() => setDecisionDirect(claimId, e.target.checked))
             }
           />
-          The decision went to the client directly (sends the decision request
-          EM now)
+          {s.readinessGated
+            ? 'The decision went to the client directly (no automatic e-mail: ask the client for a copy)'
+            : 'The decision went to the client directly (sends the decision request EM now)'}
         </label>
         {s.decisionNotReceivedAt && (
           <p className="text-xs text-amber-700">
@@ -217,10 +234,38 @@ export function EscrowPayoutCard({
             claimId={claimId}
             today={s.today}
             upload={s.pendingUpload}
+            withDeadline={s.readinessGated}
+            onDone={refresh}
+          />
+        )}
+        {s.decision?.formalDeadline && (
+          <DecisionDeadline
+            key={`${s.decision.decisionId}:${s.decision.deadlineVerifiedAt}`}
+            claimId={claimId}
+            today={s.today}
+            decision={s.decision}
+            onDone={refresh}
+          />
+        )}
+        {s.decision && (
+          <DecisionAmount
+            key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
+            claimId={claimId}
+            decision={s.decision}
+            onDone={refresh}
+          />
+        )}
+        {s.decision && (
+          <DecisionPeriods
+            key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}
+            claimId={claimId}
+            decision={s.decision}
             onDone={refresh}
           />
         )}
       </div>
+
+      <DecisionReports reports={s.reports ?? []} onDone={refresh} />
 
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (
@@ -229,7 +274,14 @@ export function EscrowPayoutCard({
             Releases
           </h3>
           {(s.releases ?? []).map((r) => (
-            <ReleaseRow key={r.releaseId} r={r} onDone={refresh} />
+            <ReleaseRow
+              key={r.releaseId}
+              claimId={claimId}
+              today={s.today}
+              r={r}
+              transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
+              onDone={refresh}
+            />
           ))}
         </div>
       )}
@@ -247,15 +299,27 @@ export function EscrowPayoutCard({
               </Button>
             )}
           </div>
-          {s.transfers.map((t) => (
-            <TransferRow
-              key={t.releaseId}
-              claimId={claimId}
-              today={s.today}
-              t={t}
-              onDone={refresh}
-            />
-          ))}
+          {s.transfers.map((t) =>
+            s.readinessGated ? (
+              <TransferProgress
+                key={t.releaseId}
+                claimId={claimId}
+                today={s.today}
+                t={t}
+                release={s.releases.find((x) => x.releaseId === t.releaseId)}
+                routeLabel={t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+                onDone={refresh}
+              />
+            ) : (
+              <TransferRow
+                key={t.releaseId}
+                claimId={claimId}
+                today={s.today}
+                t={t}
+                onDone={refresh}
+              />
+            )
+          )}
         </div>
       )}
 
@@ -278,26 +342,40 @@ export function EscrowPayoutCard({
                   <p className="mt-1 text-xs text-gray-600">{t.detail}</p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <input
-                    aria-label="Resolution note"
-                    value={taskNote[t.id] ?? ''}
-                    onChange={(e) =>
-                      setTaskNote({ ...taskNote, [t.id]: e.target.value })
-                    }
-                    placeholder="Note (optional)"
-                    className={`${inputClass} max-w-xs`}
-                  />
-                  <Button
-                    size="sm"
-                    disabled={act.isPending}
-                    onClick={() =>
-                      act.mutate(() =>
-                        resolvePayoutTask(t.id, taskNote[t.id]?.trim() || null)
-                      )
-                    }
-                  >
-                    Mark done
-                  </Button>
+                  {t.closesItself ? (
+                    <Link
+                      href="/outstanding-documents"
+                      className="text-xs text-brand-dark underline"
+                    >
+                      Record a follow-up
+                    </Link>
+                  ) : (
+                    <>
+                      <input
+                        aria-label="Resolution note"
+                        value={taskNote[t.id] ?? ''}
+                        onChange={(e) =>
+                          setTaskNote({ ...taskNote, [t.id]: e.target.value })
+                        }
+                        placeholder="Note (optional)"
+                        className={`${inputClass} max-w-xs`}
+                      />
+                      <Button
+                        size="sm"
+                        disabled={act.isPending}
+                        onClick={() =>
+                          act.mutate(() =>
+                            resolvePayoutTask(
+                              t.id,
+                              taskNote[t.id]?.trim() || null
+                            )
+                          )
+                        }
+                      >
+                        Mark done
+                      </Button>
+                    </>
+                  )}
                   <span className="text-xs text-gray-400">
                     opened {formatDate(t.createdAt, true)}
                   </span>
@@ -343,14 +421,148 @@ export function EscrowPayoutCard({
   );
 }
 
-function PublishUpload({
+/** The two dates Vividius verifies; entered together. */
+function DeadlineFields({
+  id,
+  today,
+  notificationDate,
+  objectionDeadline,
+  onNotificationDate,
+  onObjectionDeadline,
+}: {
+  id: string;
+  today: string;
+  notificationDate: string;
+  objectionDeadline: string;
+  onNotificationDate: (v: string) => void;
+  onObjectionDeadline: (v: string) => void;
+}) {
+  return (
+    <div className="grid gap-2 sm:grid-cols-2">
+      <Field
+        label="Notification date"
+        htmlFor={`${id}-notified`}
+        hint="Verified by Vividius"
+      >
+        <input
+          id={`${id}-notified`}
+          type="date"
+          max={today}
+          value={notificationDate}
+          onChange={(e) => onNotificationDate(e.target.value)}
+          className={inputClass}
+        />
+      </Field>
+      <Field
+        label="Formal objection deadline"
+        htmlFor={`${id}-deadline`}
+        hint="Verified by Vividius, never calculated"
+      >
+        <input
+          id={`${id}-deadline`}
+          type="date"
+          value={objectionDeadline}
+          onChange={(e) => onObjectionDeadline(e.target.value)}
+          className={inputClass}
+        />
+      </Field>
+    </div>
+  );
+}
+
+const oneDateMissing = (a: string, b: string) => !a !== !b;
+
+/**
+ * Formal objection deadline of the published decision. Until both dates
+ * are entered the client is told to check the decision, and the admin and
+ * Vividius have an open alert.
+ */
+function DecisionDeadline({
   claimId,
   today,
-  upload,
+  decision,
   onDone,
 }: {
   claimId: string;
   today: string;
+  decision: EscrowDecision;
+  onDone: () => void;
+}) {
+  const f = decision.formalDeadline!;
+  const [notificationDate, setNotificationDate] = useState(
+    f.status === 'unverified' ? '' : (decision.notificationDate ?? '')
+  );
+  const [deadline, setDeadline] = useState(f.date ?? '');
+  const save = useMutation({
+    mutationFn: () =>
+      saveDecisionDeadline(claimId, decision.decisionId, {
+        notificationDate: notificationDate || null,
+        objectionDeadline: deadline || null,
+      }),
+    onSuccess: onDone,
+  });
+  const clears = f.status !== 'unverified' && !notificationDate && !deadline;
+  const unchanged =
+    deadline === (f.date ?? '') &&
+    notificationDate ===
+      (f.status === 'unverified' ? '' : (decision.notificationDate ?? ''));
+  return (
+    <div className="space-y-2 rounded-md border border-gray-200 p-3">
+      <StatusDot tone={f.status === 'verified' ? 'good' : 'bad'}>
+        {f.status === 'unverified'
+          ? 'Objection deadline not verified'
+          : f.status === 'passed'
+            ? `Objection deadline ${formatDate(f.date)} appears to have passed`
+            : `Objection deadline ${formatDate(f.date)}`}
+      </StatusDot>
+      <p className="text-xs text-gray-600">
+        {f.status === 'unverified'
+          ? 'The client sees “Check the objection deadline in your decision now”. Ask Vividius for both dates and enter them here.'
+          : 'The client sees this date.'}{' '}
+        Review requested by {formatDate(decision.reviewBy)}
+        {decision.reviewOutcome === 'confirmed'
+          ? ' · client confirmed the decision'
+          : decision.reviewOutcome === 'disputed'
+            ? ' · client reported a problem'
+            : ''}
+        .
+      </p>
+      <DeadlineFields
+        id="dec"
+        today={today}
+        notificationDate={notificationDate}
+        objectionDeadline={deadline}
+        onNotificationDate={setNotificationDate}
+        onObjectionDeadline={setDeadline}
+      />
+      <Button
+        disabled={
+          save.isPending ||
+          unchanged ||
+          oneDateMissing(notificationDate, deadline)
+        }
+        onClick={() => save.mutate()}
+      >
+        {clears ? 'Mark as not verified' : 'Save verified dates'}
+      </Button>
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save the dates" />
+      )}
+    </div>
+  );
+}
+
+function PublishUpload({
+  claimId,
+  today,
+  upload,
+  withDeadline,
+  onDone,
+}: {
+  claimId: string;
+  today: string;
+  /** DRV decisions carry a formal objection deadline; bAV does not. */
+  withDeadline: boolean;
   upload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -362,6 +574,8 @@ function PublishUpload({
   const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(today);
   const [reviewBy, setReviewBy] = useState('');
   const [recipient, setRecipient] = useState<DecisionRecipient>('client');
+  const [notificationDate, setNotificationDate] = useState('');
+  const [deadline, setDeadline] = useState('');
   const publish = useMutation({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
@@ -369,6 +583,8 @@ function PublishUpload({
         atlaesReceivedAt: atlaesReceivedAt || null,
         reviewBy: reviewBy || null,
         recipient,
+        notificationDate: notificationDate || null,
+        objectionDeadline: deadline || null,
       }),
     onSuccess: onDone,
   });
@@ -392,7 +608,10 @@ function PublishUpload({
       </p>
       <p className="text-xs text-gray-600">
         Check the letter, record who received it and when, and verify the review
-        date. Publishing shows it to the client and starts the review.
+        date.{' '}
+        {withDeadline
+          ? 'Enter the objection deadline once Vividius verified it; without it the case gets an urgent alert. The client sees the decision when the refund is matched.'
+          : 'Publishing shows it to the client and starts the review.'}
       </p>
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Received by" htmlFor="pub-recipient">
@@ -441,9 +660,23 @@ function PublishUpload({
           />
         </Field>
       </div>
+      {withDeadline && (
+        <DeadlineFields
+          id="pub"
+          today={today}
+          notificationDate={notificationDate}
+          objectionDeadline={deadline}
+          onNotificationDate={setNotificationDate}
+          onObjectionDeadline={setDeadline}
+        />
+      )}
       <Button
         variant="primary"
-        disabled={publish.isPending || !receivedAt}
+        disabled={
+          publish.isPending ||
+          !receivedAt ||
+          oneDateMissing(notificationDate, deadline)
+        }
         onClick={() => publish.mutate()}
       >
         Verify and publish
@@ -467,7 +700,24 @@ const REVIEW_REASON_LABEL: Record<string, string> = {
  * to create the invoice) and the "payout details need review" gate. A signed release under review is
  * not queued for the law firm until it is marked reviewed.
  */
-function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
+function ReleaseRow({
+  claimId,
+  today,
+  r,
+  transfer,
+  onDone,
+}: {
+  claimId: string;
+  today: string;
+  r: EscrowRelease;
+  transfer: EscrowTransfer | undefined;
+  onDone: () => void;
+}) {
+  // A delay is told until the money is on its way, or while it is missing.
+  const sent =
+    r.method.route === 'B'
+      ? !!transfer?.onwardTransferDate
+      : !!r.transfer?.completedOn;
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: onDone,
@@ -485,6 +735,7 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
         </span>
         <span className="text-gray-500">
           received {formatDate(r.valueDate)}
+          {r.additional ? ' · additional refund' : ''}
         </span>
         <StatusDot tone={r.status === 'signed' ? 'good' : 'wait'}>
           {r.status === 'signed'
@@ -494,10 +745,27 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
         <span className="text-gray-500">
           {issued
             ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
-            : 'No Lexware invoice yet'}
+            : r.invoiceNeeded
+              ? 'No Lexware invoice yet'
+              : 'No invoice: the maximum fee is already paid'}
         </span>
       </div>
-      {!issued && (
+      {r.additional && (
+        <p className="text-xs text-gray-500">
+          {r.additional.priorFees
+            ? `Earlier payouts already charged ${euro(r.additional.priorFees.percentageFee)} service fee${
+                r.additional.priorFees.lawFirmFee > 0
+                  ? `, including ${euro(r.additional.priorFees.lawFirmFee)} for the law firm`
+                  : ''
+              }${
+                r.additional.priorFees.deregistration > 0
+                  ? `, plus ${euro(r.additional.priorFees.deregistration)} deregistration`
+                  : ''
+              }. This payout: ${euro(r.clientAmountEur)} to the client.`
+            : 'Recorded without the fees of the earlier payout, so it is held. Cancel this release and record the funds again.'}
+        </p>
+      )}
+      {!issued && r.invoiceNeeded && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           {handTyped && (
             <p>
@@ -529,6 +797,30 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
           )}
         </div>
       )}
+      {r.status === 'open' && r.readiness.gated && (
+        <Readiness
+          r={r}
+          busy={act.isPending}
+          onMatch={(note) => act.mutate(() => matchRelease(r.releaseId, note))}
+        />
+      )}
+      <PayoutMethodLine
+        r={r}
+        busy={act.isPending}
+        onClear={() => act.mutate(() => clearReleaseDestination(r.releaseId))}
+      />
+      <TransferLine
+        r={r}
+        busy={act.isPending}
+        onPriority={(reason) =>
+          act.mutate(() => setReleasePriority(r.releaseId, reason))
+        }
+        onPlan={() => act.mutate(() => setTransferPlan(r.releaseId))}
+      />
+      {r.readiness.gated &&
+        (!sent || transfer?.receiptStatus === 'not_received') && (
+          <DelayNote claimId={claimId} today={today} r={r} onDone={onDone} />
+        )}
       {r.reviewPending && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           <p className="font-medium">
@@ -554,7 +846,9 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
                   'Confirm the payout details were checked with the client and are correct.'
                 )
               )
-                act.mutate(() => clearReleaseReview(r.releaseId));
+                act.mutate(() =>
+                  clearReleaseReview(r.releaseId, r.accountConfirmedAt)
+                );
             }}
           >
             Mark details reviewed
@@ -584,6 +878,223 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
+    </div>
+  );
+}
+
+const euro = (n: number) =>
+  new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(
+    n
+  );
+
+/** The law firm's transfer to the client, and the priority request. */
+function TransferLine({
+  r,
+  busy,
+  onPriority,
+  onPlan,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onPriority: (reason: string | null) => void;
+  onPlan: () => void;
+}) {
+  const t = r.transfer;
+  return (
+    <div className="space-y-2">
+      {t && (t.parts.length > 1 || t.sent > 0) && (
+        <p className="text-xs text-gray-500">
+          {t.completedOn
+            ? `Law firm sent ${euro(t.total)}`
+            : t.sent > 0
+              ? `Partially transferred: ${euro(t.sent)} of ${euro(t.total)}`
+              : `Goes out in ${t.parts.length} transfers`}
+          {': '}
+          {t.parts
+            .map(
+              (p) =>
+                `${euro(p.amount)} ${p.paidOn ? `on ${formatDate(p.paidOn)}` : 'open'}`
+            )
+            .join(', ')}
+          .
+        </p>
+      )}
+      {t?.needsPlan && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          <p className="text-xs">
+            {euro(t.total)} needs more than two days at the law firm’s daily
+            limit. It cannot be sent until you approve separate transfers.
+          </p>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Split ${euro(t.total)} into transfers on consecutive working days, starting today or the next working day?`
+                )
+              )
+                onPlan();
+            }}
+          >
+            Approve separate transfers
+          </Button>
+        </div>
+      )}
+      {r.priority ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+          <span>
+            Priority payout requested {formatDate(r.priority.at, true)}
+            {r.priority.reason ? `: ${r.priority.reason}` : ''}. The law firm
+            sees the request, not the reason.
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => onPriority(null)}>
+            Clear request
+          </Button>
+        </div>
+      ) : (
+        !t?.completedOn && (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              const reason = window.prompt(
+                'Why should this payout go first? The law firm sees that priority is requested, not the reason. The queue order does not change.'
+              );
+              if (reason?.trim()) onPriority(reason.trim());
+            }}
+          >
+            Request priority payout
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
+/** Bank country, currency and method the client asked for. */
+function PayoutMethodLine({
+  r,
+  busy,
+  onClear,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onClear: () => void;
+}) {
+  const { destination: d, route, estimate: e, ...m } = r.method;
+  if (!d) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-gray-500">
+        Payout: {d.currency} to a bank in {d.country}
+        {route ? ` · ${ROUTE_LABEL[route]}` : ' · no method confirmed yet'}
+        {e
+          ? ` · estimate ${e.currency} ${e.estimate.toFixed(2)} at ${e.clientRate} (${formatDate(e.rateDate)}), cost €${e.costEur.toFixed(2)} in the rate`
+          : ''}
+      </p>
+      {m.restricted && r.status === 'open' && (
+        <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+          Payouts to this country or claim are on hold. The client sees “We need
+          to check your payout options” and cannot continue.
+        </p>
+      )}
+      {m.needsClearance && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          <p className="font-medium">Check the conversion for this account</p>
+          <p className="text-xs">
+            Ask SummitFX whether {d.currency} can be paid to a bank in{' '}
+            {d.country} and which bank details it needs. The client can already
+            use the other methods. Allowing it sends the client one e-mail that
+            they can continue.
+          </p>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Allow conversion to ${d.currency} for this payout? The client gets an e-mail.`
+                )
+              )
+                onClear();
+            }}
+          >
+            Allow managed conversion
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const MATCHED_BY: Record<string, string> = {
+  auto: 'amounts agree to the cent',
+  backfill: 'case already in progress',
+  staff: 'matched by staff',
+};
+
+/**
+ * Payout spec v1.5: a GPR release stays closed to the client (no e-mail,
+ * task or screen) until the published decision is matched to these funds.
+ */
+function Readiness({
+  r,
+  busy,
+  onMatch,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onMatch: (note: string | null) => void;
+}) {
+  const x = r.readiness;
+  if (x.matchedAt)
+    return (
+      <p className="text-xs text-gray-500">
+        Decision matched {formatDate(x.matchedAt, true)}
+        {x.matchedBy ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})` : ''}. The
+        client can open the payout; the invitation goes out once.
+      </p>
+    );
+  const decision =
+    x.decisionAmountEur !== null ? `€${x.decisionAmountEur.toFixed(2)}` : null;
+  const text =
+    x.gap === 'decision_paid'
+      ? 'The published decision was already paid out. Upload and publish the further decision for this credit. If the credit belongs to the earlier decision after all, match by hand with a reason.'
+      : x.gap === 'award_unclear'
+        ? 'Record on the decision above whether it states the additional amount or the revised total.'
+        : x.gap === 'decision_missing'
+          ? 'No published decision yet. The client hears nothing about the payout until the decision is published and matched to these funds.'
+          : x.gap === 'amount_missing'
+            ? 'The decision has no refund amount on file. Enter it on the decision above (an exact match opens the payout by itself), or match by hand.'
+            : x.gap === 'amount_mismatch'
+              ? `The decision ${r.additional ? 'newly awards' : 'says'} ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
+              : 'Waiting for staff to match the decision to these funds.';
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+      <p className="font-medium">Not open to the client yet</p>
+      <p className="text-xs">{text}</p>
+      {x.gap !== 'decision_missing' && x.gap !== 'award_unclear' && (
+        <Button
+          variant="primary"
+          disabled={busy}
+          onClick={() => {
+            if (x.gap) {
+              const note = window.prompt(
+                x.gap === 'decision_paid'
+                  ? 'Why does this credit belong to the decision that was already paid out?'
+                  : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+              );
+              if (note && note.trim()) onMatch(note.trim());
+            } else if (
+              window.confirm(
+                'Match the latest published decision to these funds? The client is invited once.'
+              )
+            )
+              onMatch(null);
+          }}
+        >
+          Match decision to these funds
+        </Button>
       )}
     </div>
   );

@@ -10,7 +10,7 @@ import payoutApi, { type PayoutState } from '@/lib/payout-api';
 export const payoutKeys = {
   all: ['payout'] as const,
   state: () => [...payoutKeys.all, 'state'] as const,
-  routes: (id: string) => [...payoutKeys.all, 'routes', id] as const,
+  options: (id: string) => [...payoutKeys.all, 'options', id] as const,
   ze: (id: string) => [...payoutKeys.all, 'ze', id] as const,
 };
 
@@ -57,6 +57,39 @@ export function usePayoutView(redirectTo: string): PayoutView {
   return { state: 'ready', data: query.data };
 }
 
+/**
+ * Payout steps 2–4: a client who has not reviewed the decision yet (saved
+ * link) is taken to the review first, unless the payout is already open.
+ * While staff check the figures, only screen 2 with its notice is shown.
+ */
+export function useReleaseView(redirectTo: string): PayoutView {
+  const router = useRouter();
+  const view = usePayoutView(redirectTo);
+  const tasks = view.state === 'ready' ? view.data.tasks : [];
+  const review = tasks.some((t) => t.kind === 'release_refund')
+    ? null
+    : (tasks.find((t) => t.kind === 'review_decision')?.href ?? null);
+  const release = view.state === 'ready' ? view.data.release : null;
+  const held =
+    !!release && !release.breakdown && redirectTo !== '/account/payout/release'
+      ? '/account/payout/release'
+      : null;
+  const target = release?.status === 'open' ? (review ?? held) : null;
+  useEffect(() => {
+    if (target) router.replace(target);
+  }, [target, router]);
+  return target ? { state: 'loading' } : view;
+}
+
+/** Screen 3 / 3a: destination, methods and the current estimate. */
+export function usePayoutOptions(release: PayoutState['release']) {
+  return useQuery({
+    queryKey: payoutKeys.options(release?.id ?? ''),
+    queryFn: () => payoutApi.options(release!.id),
+    enabled: release?.status === 'open',
+  });
+}
+
 export function useInvalidatePayout() {
   const qc = useQueryClient();
   return () =>
@@ -74,14 +107,27 @@ export function useConfirmDecision() {
   });
 }
 
-export function useReportMissing() {
+export function useSubmitReport() {
   const invalidate = useInvalidatePayout();
   return useMutation({
     mutationFn: (v: {
       decisionId: string;
       description: string;
-      files: File[];
-    }) => payoutApi.reportMissing(v.decisionId, v.description, v.files),
+      noEvidence: boolean;
+    }) =>
+      payoutApi.submitReport(v.decisionId, {
+        description: v.description,
+        noEvidence: v.noEvidence,
+      }),
+    onSuccess: () => invalidate(),
+  });
+}
+
+export function useAddReportDocuments() {
+  const invalidate = useInvalidatePayout();
+  return useMutation({
+    mutationFn: (v: { reportId: string; files: File[] }) =>
+      payoutApi.addReportDocuments(v.reportId, v.files),
     onSuccess: () => invalidate(),
   });
 }

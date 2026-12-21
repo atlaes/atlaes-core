@@ -15,9 +15,25 @@ export interface QueueLine {
   reference: string;
   currency: string | null;
   route: string | null;
+  /** SWIFT: the receiving bank's address. */
+  bankAddress: string | null;
   status: 'open' | 'paid';
   paidOn: string | null;
   remarks: string | null;
+  part: number;
+  parts: number;
+  plannedOn: string | null;
+  /** Day the transfer fits the daily limit, and what it leaves free. */
+  forecast: { date: string; leftAfter: number } | null;
+  /** Over the daily limit: the transfers to confirm first. */
+  proposal: TransferPart[] | null;
+  /** Needs more than two days: ATLAES sets the plan. */
+  needsPlan: boolean;
+}
+
+export interface TransferPart {
+  amount: number;
+  date: string;
 }
 
 export interface QueueCase {
@@ -35,14 +51,40 @@ export interface QueueCase {
   hasBescheid: boolean;
   /** ATLAES payout hold: do not transfer, Mark paid is refused. */
   onHold: boolean;
+  /** Requested by ATLAES; the order stays the same. */
+  priority: boolean;
+  clientAmount: number;
+  clientSent: number;
   lines: QueueLine[];
 }
 
 export interface QueueView {
   cases: QueueCase[];
+  /** Queue transfers and other debits recorded for today (Berlin). */
   paidTodayEur: number;
+  otherDebitsTodayEur: number;
+  remainingTodayEur: number;
   dailyLimitEur: number;
   today: string;
+  nextDay: { date: string; freeEur: number; plannedEur: number };
+  overruns: { date: string; totalEur: number }[];
+  debits: {
+    id: string;
+    paidOn: string;
+    amount: number;
+    note: string | null;
+  }[];
+  recent: RecentTransfer[];
+}
+
+export interface RecentTransfer {
+  id: string;
+  clientName: string;
+  kind: 'atlaes' | 'client';
+  part: number;
+  parts: number;
+  amount: number;
+  paidOn: string;
 }
 
 export interface ColumnMap {
@@ -127,11 +169,43 @@ export async function getPayoutQueue(): Promise<QueueView> {
   return data;
 }
 
-export async function markLinePaid(lineId: string, paidOn: string) {
-  const { data } = await apiClient.post(`${BASE}/lines/${lineId}/paid`, {
+export async function markLinePaid(
+  line: QueueLine,
+  paidOn: string,
+  confirmOverrun = false
+) {
+  const { data } = await apiClient.post(`${BASE}/lines/${line.id}/paid`, {
     paidOn,
+    // What was on screen; refused if the transfer has changed since.
+    seen: { amount: line.amount, part: line.part, parts: line.parts },
+    confirmOverrun,
   });
   return data as { caseClosed: boolean; invoicePaid: boolean };
+}
+
+export async function splitLine(lineId: string, parts: TransferPart[]) {
+  await apiClient.post(`${BASE}/lines/${lineId}/split`, { parts });
+}
+
+/** paidOn null: the transfer did not go out or came back. */
+export async function correctLine(
+  lineId: string,
+  paidOn: string | null,
+  reason: string
+) {
+  await apiClient.post(`${BASE}/lines/${lineId}/correct`, { paidOn, reason });
+}
+
+export async function addDebit(input: {
+  paidOn: string;
+  amount: number;
+  note: string | null;
+}) {
+  await apiClient.post(`${BASE}/debits`, input);
+}
+
+export async function removeDebit(id: string) {
+  await apiClient.delete(`${BASE}/debits/${id}`);
 }
 
 export async function downloadPayoutCsv(): Promise<void> {
@@ -150,9 +224,12 @@ export async function downloadPayoutCsv(): Promise<void> {
 
 export async function getCaseDownload(
   claimId: string,
+  releaseId: string,
   kind: 'ze' | 'bescheid'
 ) {
-  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/${kind}`);
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/${kind}`, {
+    params: { release: releaseId },
+  });
   return data as { url: string; fileName: string };
 }
 
@@ -210,6 +287,12 @@ export async function suggestCase(lineId: string, note: string) {
 export function apiError(e: unknown, fallback: string): string {
   const err = e as { response?: { data?: { error?: string } } };
   return err?.response?.data?.error || fallback;
+}
+
+/** The day goes over the limit; the firm can confirm it did. */
+export function isOverLimit(e: unknown): boolean {
+  const err = e as { response?: { data?: { code?: string } } };
+  return err?.response?.data?.code === 'over_limit';
 }
 
 /** "3,038.49" (Figma: en-GB grouping, two decimals). */

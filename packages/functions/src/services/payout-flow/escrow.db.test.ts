@@ -1,5 +1,7 @@
 /**
- * Escrow payout controls against PostgreSQL (owner spec 30 Oct 2026):
+ * Escrow payout controls against PostgreSQL (owner spec 30 Oct 2026).
+ * Since spec v1.5 (18 Dec 2026) this ungated flow is CompanyPension's
+ * only; GPR waits for the decision/funds match (readiness.db.test.ts):
  * funds before the decision → EM → client upload → admin publishes →
  * review + release tasks; payout hold, contact pause, receipt answers,
  * payout tasks and the e-mail log.
@@ -51,6 +53,7 @@ beforeAll(async () => {
       status: 'submitted',
       firstName: 'Ana',
       lastName: 'Gomez',
+      caseType: 'bav_cashout',
       currentCountry: 'Colombia',
       lawFirmRef: '06200-26',
     })

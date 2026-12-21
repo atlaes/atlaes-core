@@ -50,3 +50,25 @@ export function parsePeriodsFromOcr(rawText: string): PayoutDecisionPeriod[] {
     return true;
   });
 }
+
+/**
+ * May the table be shown to the client (spec v1.5, screen 1)? 'ok' only
+ * when every row has a valid range and contributions and they add up to
+ * the approved amount to the cent; 'check' = staff have to compare the
+ * rows with the decision; 'none' = no rows on file.
+ */
+export type PeriodsCheck = 'ok' | 'check' | 'none';
+
+export function checkPeriods(
+  periods: PayoutDecisionPeriod[],
+  refundAmountEur: number | null
+): PeriodsCheck {
+  if (!periods.length) return 'none';
+  if (refundAmountEur === null) return 'check';
+  let cents = 0;
+  for (const p of periods) {
+    if (p.contributionsEur === null || p.from > p.to) return 'check';
+    cents += Math.round(p.contributionsEur * 100);
+  }
+  return cents === Math.round(refundAmountEur * 100) ? 'ok' : 'check';
+}

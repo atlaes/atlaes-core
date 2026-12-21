@@ -17,6 +17,9 @@
  *   eligibility check turns away with "We're currently unable to offer our
  *   service" (Johannes, 16 Dec 2026: Moroccans in Morocco, Tunisians in
  *   Tunisia). Read publicly by the check (routes/eligibility-exclusions).
+ * - "working_calendar": days the payout team, the law firm or the banks are
+ *   closed. Payout day counts and the transfer plan skip them (spec v1.5).
+ *   Defaults to the public holidays that apply in all of Germany.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -58,9 +61,10 @@ export type DispatchOperator = z.infer<typeof dispatchOperatorSchema>;
 const days = (max: number) => z.number().int().min(0).max(max);
 
 export const payoutTimersSchema = z.object({
-  /** Decision in, funds missing: admin task + review-only fallback E1B. */
+  /** Decision in, funds missing: admin task + review-only fallback E1B.
+   *  bAV only; GPR follows `refund_documents`. */
   missingFundsDays: days(90).default(10),
-  /** Funds in, decision missing: admin task + EM. */
+  /** Funds in, decision missing: admin task + EM. bAV only, as above. */
   missingDecisionDays: days(90).default(10),
   /** Review due within this many days and not invited yet: E1B at once. */
   lateReviewDays: days(60).default(7),
@@ -83,6 +87,37 @@ export const payoutTimersSettingSchema = z.object({
   bav: payoutTimersSchema.default({}),
 });
 export type PayoutTimersSetting = z.output<typeof payoutTimersSettingSchema>;
+
+/** Working days after the item that did arrive (that day is day 0). */
+const chaseDaysSchema = z
+  .object({
+    alertDay: z.number().int().min(1).max(60).default(8),
+    escalateDay: z.number().int().min(2).max(90).default(12),
+  })
+  .refine((d) => d.escalateDay > d.alertDay, {
+    message: 'The escalation must come after the alert',
+    path: ['escalateDay'],
+  });
+
+export const refundDocumentsSettingSchema = z.object({
+  /** Payment in, Bescheid missing. */
+  missingDecision: chaseDaysSchema.default({}),
+  /** Bescheid in, payment missing. */
+  missingPayment: chaseDaysSchema.default({}),
+  /** Who gets the escalation; empty: the ops mailbox. */
+  teamLead: z
+    .object({
+      name: line(100).pipe(z.string().min(1, 'Enter the name')),
+      email: z.string().trim().email('Enter the e-mail address').max(255),
+    })
+    .nullable()
+    .default(null),
+});
+export type RefundDocumentsSetting = z.output<
+  typeof refundDocumentsSettingSchema
+>;
+export const DEFAULT_REFUND_DOCUMENTS: RefundDocumentsSetting =
+  refundDocumentsSettingSchema.parse({});
 
 const reviewLinkSchema = z.object({
   label: line(80).pipe(z.string().min(1, 'Enter the link label')),
@@ -137,6 +172,52 @@ export const eligibilityExclusionsSettingSchema = z.object({
 export type EligibilityExclusionsSetting = z.output<
   typeof eligibilityExclusionsSettingSchema
 >;
+
+const realDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-24')
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }, 'This date does not exist');
+
+export const workingCalendarSettingSchema = z.object({
+  closures: z
+    .array(
+      z.object({
+        date: realDate,
+        label: line(80).pipe(z.string().min(1, 'Enter why it is closed')),
+      })
+    )
+    .max(200)
+    .default([])
+    .refine(
+      (c) => new Set(c.map((x) => x.date)).size === c.length,
+      'Each date can be listed once'
+    )
+    .transform((c) => [...c].sort((a, b) => a.date.localeCompare(b.date))),
+});
+export type WorkingCalendarSetting = z.output<
+  typeof workingCalendarSettingSchema
+>;
+
+/** Holidays in every federal state; regional ones are ops' to add. */
+export const DEFAULT_WORKING_CALENDAR: WorkingCalendarSetting = {
+  closures: [
+    ['2026-12-25', 'Christmas Day'],
+    ['2026-12-26', 'Second day of Christmas'],
+    ['2027-01-01', 'New Year'],
+    ['2027-03-26', 'Good Friday'],
+    ['2027-03-29', 'Easter Monday'],
+    ['2027-05-01', 'Labour Day'],
+    ['2027-05-06', 'Ascension Day'],
+    ['2027-05-17', 'Whit Monday'],
+    ['2027-10-03', 'German Unity Day'],
+    ['2027-12-25', 'Christmas Day'],
+    ['2027-12-26', 'Second day of Christmas'],
+    ['2028-01-01', 'New Year'],
+  ].map(([date, label]) => ({ date, label })),
+};
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -215,6 +296,16 @@ const SETTINGS = {
     label: 'Eligibility check: countries we do not serve',
     schema: eligibilityExclusionsSettingSchema,
     fallback: DEFAULT_ELIGIBILITY_EXCLUSIONS as unknown,
+  },
+  working_calendar: {
+    label: 'Working calendar: closed days',
+    schema: workingCalendarSettingSchema,
+    fallback: DEFAULT_WORKING_CALENDAR as unknown,
+  },
+  refund_documents: {
+    label: 'Outstanding refund documents (GPR)',
+    schema: refundDocumentsSettingSchema,
+    fallback: DEFAULT_REFUND_DOCUMENTS as unknown,
   },
 } as const;
 
@@ -357,6 +448,28 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_ELIGIBILITY_EXCLUSIONS;
     }
+  }
+
+  static async refundDocuments(): Promise<RefundDocumentsSetting> {
+    try {
+      return view('refund_documents', await load())
+        .value as RefundDocumentsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_REFUND_DOCUMENTS;
+    }
+  }
+
+  /** Closed days for payout day counts and the transfer plan. */
+  static async closures(): Promise<ReadonlySet<string>> {
+    let value = DEFAULT_WORKING_CALENDAR;
+    try {
+      value = view('working_calendar', await load())
+        .value as WorkingCalendarSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+    }
+    return new Set(value.closures.map((c) => c.date));
   }
 
   static async set(

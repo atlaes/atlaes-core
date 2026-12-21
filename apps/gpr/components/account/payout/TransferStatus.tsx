@@ -9,6 +9,8 @@ import payoutApi, {
 } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
 import { Footer, NothingOpen, PayoutFrame, Question } from './PayoutFrame';
+import { PayoutProgress } from './PayoutProgress';
+import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { useConfirmReceipt } from './usePayout';
 
 export const RECEIPT_TITLE = 'Your payout';
@@ -16,11 +18,14 @@ export const RECEIPT_TITLE = 'Your payout';
 const money = (n: number, currency: string) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(n);
 
+/** CompanyPension only; GPR shows PayoutProgress. */
 const STAGE_TEXT: Record<PayoutTransfer['stage'], string> = {
   queued:
     'Your payout is authorised and queued with our partner law firm for transfer.',
   funding:
     'Our partner law firm has sent your money to our payment provider TransferMate, which converts it and pays it to your account.',
+  part_sent:
+    'Your payout is authorised and queued with our partner law firm for transfer.',
   sent: 'Your payout has been sent to your bank account.',
 };
 
@@ -98,6 +103,8 @@ export function TransferStatus({ data }: { data: PayoutState }) {
     );
   }
 
+  if (data.gated) return <PayoutProgress data={data} t={t} />;
+
   const answer = async (status: 'confirmed' | 'not_received') => {
     setError(null);
     try {
@@ -141,6 +148,8 @@ export function TransferStatus({ data }: { data: PayoutState }) {
           </p>
         </div>
       ) : null}
+
+      {data.report ? <ReportAcknowledgement report={data.report} /> : null}
 
       {error ? (
         <p className="pay-error" role="alert">

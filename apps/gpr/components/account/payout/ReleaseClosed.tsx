@@ -12,6 +12,8 @@ import {
   releaseTitle,
 } from './PayoutFrame';
 import { REVIEW_COPY } from './copy';
+import { PayoutProgress } from './PayoutProgress';
+import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { TransferFacts } from './TransferStatus';
 
 /**
@@ -22,6 +24,8 @@ import { TransferFacts } from './TransferStatus';
 export function ReleaseClosed({ data }: { data: PayoutState }) {
   const release = data.release;
   const [error, setError] = useState<string | null>(null);
+  if (release?.status === 'signed' && data.gated && data.transfer)
+    return <PayoutProgress data={data} t={data.transfer} />;
   if (release && release.status === 'signed') {
     const open = async () => {
       setError(null);
@@ -34,7 +38,7 @@ export function ReleaseClosed({ data }: { data: PayoutState }) {
       }
     };
     return (
-      <PayoutFrame title={releaseTitle(3)} step={3}>
+      <PayoutFrame title={releaseTitle(4)} step={4}>
         <Question
           title="Your payment instruction is signed"
           lead={
@@ -54,6 +58,7 @@ export function ReleaseClosed({ data }: { data: PayoutState }) {
           <p>The signed PDF is stored on your case.</p>
         </div>
         {data.transfer ? <TransferFacts t={data.transfer} /> : null}
+        {data.report ? <ReportAcknowledgement report={data.report} /> : null}
         {error ? (
           <p className="pay-error" role="alert">
             {error}
@@ -68,12 +73,12 @@ export function ReleaseClosed({ data }: { data: PayoutState }) {
     );
   }
   return (
-    <PayoutFrame title={releaseTitle(1)}>
+    <PayoutFrame title={releaseTitle(2)}>
       {data.decision ? (
         <>
           <Question
             title="Release your refund"
-            lead={REVIEW_COPY.notifiedWhenFunds}
+            lead={REVIEW_COPY.nextStepByEmail}
           />
           <Footer
             backHref="/account"

@@ -54,3 +54,14 @@ export function formatShortDate(iso: string | null | undefined): string {
   const m = /^(\d+) (\w+) (\d{4})$/.exec(long);
   return m ? m[1] + ' ' + m[2].slice(0, 3) + ' ' + m[3] : long;
 }
+
+/** `1 Mar – 31 Dec 2019`; both years when they differ. */
+export function formatPeriod(from: string, to: string): string {
+  const a = formatShortDate(from);
+  const b = formatShortDate(to);
+  return (
+    (from.slice(0, 4) === to.slice(0, 4) ? a.replace(/ \d{4}$/, '') : a) +
+    ' – ' +
+    b
+  );
+}

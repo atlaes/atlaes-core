@@ -14,6 +14,7 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoiceContacts,
@@ -123,6 +124,9 @@ export class InvoicingService {
       cfg,
       voucherDate
     );
+    // Additional refund after the fee cap was used up: nothing to invoice.
+    if (!(input.grossAmount > 0))
+      throw new InvoicingError('This payout has no fee to invoice', 409);
     const contactError = await this.attachContact(
       provider,
       claim.userId,
@@ -591,6 +595,20 @@ export class InvoicingService {
         reason: opts.reason,
       },
     });
+
+    // An open release must not have the client sign for this invoice. A
+    // signed one keeps the number its instruction names.
+    if (row.invoiceNumber)
+      await db
+        .update(payoutReleases)
+        .set({ invoiceNumber: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(payoutReleases.claimId, row.claimId),
+            eq(payoutReleases.invoiceNumber, row.invoiceNumber),
+            eq(payoutReleases.status, 'open')
+          )
+        );
 
     let reissued: InvoiceRow | null = null;
     if (opts.reissue && row.fundsReceiptId) {

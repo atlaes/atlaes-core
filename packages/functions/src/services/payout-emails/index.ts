@@ -10,12 +10,24 @@
  * the daily cron for the timers. Never throws to the caller.
  */
 
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  notLike,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { env } from '../../utils/env';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
-import { documents, users } from '../../drizzle/schema/shared';
+import { documents, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
@@ -23,7 +35,9 @@ import {
   type PayoutAccount,
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 import {
+  DEADLINE_TASK_KINDS,
   payoutEmailLog,
   payoutTasks,
   type PayoutTaskKind,
@@ -34,7 +48,27 @@ import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
 import { OpsSettingsService } from '../ops-settings';
-import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import {
+  formalDeadline,
+  todayBerlin,
+  type IsoDate,
+} from '../payout-flow/deadlines';
+import { readinessGated } from '../payout-flow/readiness';
+import {
+  caseReference,
+  REFUND_TASK_KINDS,
+  refundCase,
+  RefundDocumentsService,
+  refundItems,
+  refundTask,
+} from '../payout-flow/refund-documents';
+import {
+  activeDelay,
+  fullyConfirmed,
+  PayoutConfirmationService,
+} from '../payout-flow/confirmations';
+import { refreshReviewDate } from '../payout-flow/review-date';
+import { sendLawFirmDeadlineEmail } from '../email';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -118,7 +152,30 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
   decision_upload: 'Client uploaded a decision: verify and publish',
+  deadline_unverified: 'Objection deadline not verified',
+  deadline_short: 'Objection deadline is close',
+  deadline_passed: 'Objection deadline appears to have passed',
+  periods_check: 'Check the periods on the decision',
+  figures_check: 'Check the fees and the payout amount',
+  payout_options_check: 'Check the payout options for the client’s account',
+  transfer_corrected: 'Law firm corrected a recorded transfer',
+  preparation_check: 'Check the status of the payout',
+  delay_update_due: 'Send the client an update on the payout',
+  confirmation_pending: 'Publish the payment confirmation',
+  award_mismatch: 'Decision and payment do not match',
 };
+
+/** Open while the state of the case calls for them (retireStateTasks). */
+const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
+  ...DEADLINE_TASK_KINDS,
+  'preparation_check',
+  'delay_update_due',
+  'confirmation_pending',
+  ...REFUND_TASK_KINDS,
+];
+
+const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
+  (DEADLINE_TASK_KINDS as readonly string[]).includes(kind);
 
 interface Snapshot {
   claim: ClaimRow;
@@ -127,8 +184,11 @@ interface Snapshot {
   email: string | null;
   decision: DecisionRow | null;
   releases: ReleaseRow[];
-  lines: Map<string, typeof payoutLines.$inferSelect>;
+  /** The client's transfer per release, across its parts. */
+  transfers: Map<string, ClientTransfer>;
   plan: PlannerCase;
+  /** Open releases whose figures are held for staff, with the reasons. */
+  figureProblems: Map<string, string[]>;
 }
 
 export class PayoutEmailService {
@@ -138,13 +198,33 @@ export class PayoutEmailService {
     now: Date = new Date()
   ): Promise<PlannedAction[]> {
     try {
-      const snap = await this.snapshot(claimId, now);
+      let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
+      // About to be invited (GPR): give the client a current review date.
+      if (
+        snap.plan.gated &&
+        snap.decision &&
+        snap.plan.releases.some(
+          (r) => r.status === 'open' && r.matched && !r.invitedOn
+        ) &&
+        (await refreshReviewDate(snap.decision, snap.plan.today))
+      )
+        snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
+      await this.retireStateTasks(claimId, actions, !!snap.decision);
+      await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
-          if (a.kind === 'task') await this.openTask(snap, a);
-          else await this.sendEmail(snap, a);
+          if (a.kind === 'task') {
+            const opened = await this.openTask(snap, a);
+            if (opened && isDeadlineTask(a.task))
+              await this.alertLawFirm(snap, a);
+            if (
+              a.escalate &&
+              (await RefundDocumentsService.markEscalated(a.key, a.detail))
+            )
+              await this.notifyTeamLead(snap, a, opened);
+          } else await this.sendEmail(snap, a);
         } catch (error) {
           logger.error('Payout e-mails: action failed', {
             claimId,
@@ -181,8 +261,21 @@ export class PayoutEmailService {
           eq(payoutReleases.status, 'open')
         )
       );
+    // Payments noted on a case before any credit was recorded.
+    const noted = await db
+      .select({ claimId: claimCase.id })
+      .from(claimCase)
+      .where(
+        and(
+          isNotNull(claimCase.fundsReceivedAt),
+          isNull(claimCase.decisionReceivedAt),
+          notInArray(claimCase.status, ['draft', 'rejected', 'completed'])
+        )
+      );
     const ids = [
-      ...new Set([...fromDecisions, ...fromReleases].map((r) => r.claimId)),
+      ...new Set(
+        [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
+      ),
     ];
     let emails = 0;
     let tasks = 0;
@@ -212,6 +305,8 @@ export class PayoutEmailService {
       .select({
         owner: claimCase.communicationOwner,
         ownerEmail: claimCase.communicationOwnerEmail,
+        fundsReceivedAt: claimCase.fundsReceivedAt,
+        decisionReceivedAt: claimCase.decisionReceivedAt,
       })
       .from(claimCase)
       .where(eq(claimCase.id, claimId))
@@ -240,31 +335,20 @@ export class PayoutEmailService {
           .select()
           .from(payoutLines)
           .where(
-            and(
-              inArray(
-                payoutLines.payoutReleaseId,
-                releases.map((r) => r.id)
-              ),
-              eq(payoutLines.kind, 'client')
+            inArray(
+              payoutLines.payoutReleaseId,
+              releases.map((r) => r.id)
             )
           )
       : [];
-    const lines = new Map(lineRows.map((l) => [l.payoutReleaseId, l]));
-    const queuedIds = new Set(
-      releases.length
-        ? (
-            await db
-              .selectDistinct({ id: payoutLines.payoutReleaseId })
-              .from(payoutLines)
-              .where(
-                inArray(
-                  payoutLines.payoutReleaseId,
-                  releases.map((r) => r.id)
-                )
-              )
-          ).map((r) => r.id)
-        : []
-    );
+    const queuedIds = new Set(lineRows.map((l) => l.payoutReleaseId));
+    const transfers = new Map<string, ClientTransfer>();
+    for (const id of queuedIds) {
+      const t = clientTransfer(
+        lineRows.filter((l) => l.payoutReleaseId === id)
+      );
+      if (t) transfers.set(id, t);
+    }
     const sentRows = await db
       .select({ key: payoutEmailLog.eventKey })
       .from(payoutEmailLog)
@@ -274,18 +358,71 @@ export class PayoutEmailService {
     const timers = (await OpsSettingsService.payoutTimers())[product];
     const today = todayBerlin(now);
 
+    const { needsInvoice, releaseFigureProblems } =
+      await import('../payout-flow');
+    const figures = new Map<string, string[]>();
+    for (const r of releases) {
+      if (r.status !== 'open') continue;
+      const problems = await releaseFigureProblems(r);
+      if (problems.length) figures.set(r.id, problems);
+    }
+
+    const gated = readinessGated(claim);
+    const closures = await OpsSettingsService.closures();
+    const days = await OpsSettingsService.refundDocuments();
+    const refundTasks =
+      gated && !['draft', 'rejected'].includes(claim.status ?? '')
+        ? refundItems(
+            refundCase({
+              claimId,
+              today,
+              closures,
+              days,
+              decision: published,
+              releases,
+              status: claim.status,
+              fundsReceivedAt: cc?.fundsReceivedAt ?? null,
+              decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+            })
+          ).flatMap((item) => {
+            const task = refundTask(item, caseReference(claim), days);
+            return task
+              ? [{ key: item.key, releaseId: item.releaseId, ...task }]
+              : [];
+          })
+        : [];
+    const confirmations = await PayoutConfirmationService.forReleases(
+      releases.map((r) => r.id)
+    );
+    // The queue's plan matters only while a signed payout waits in it.
+    const waiting =
+      gated &&
+      releases.some(
+        (r) => r.status === 'signed' && !transfers.get(r.id)?.completedOn
+      );
+    const forecast =
+      waiting && claim.lawFirmId
+        ? await (
+            await import('../payout-queue')
+          ).PayoutQueueService.forecastByRelease(claim.lawFirmId, today)
+        : new Map<string, string>();
+
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
-      const line = lines.get(r.id);
       return {
         id: r.id,
         status: r.status as PlannerRelease['status'],
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
         invitedOn: berlinDate(r.invitedAt),
-        signable: !!(r.invoiceNumber && claim.lawFirmRef && atlaesIban),
+        signable:
+          !!(claim.lawFirmRef && atlaesIban) &&
+          (!!r.invoiceNumber || !needsInvoice(r)) &&
+          !figures.has(r.id),
+        matched: !!r.matchedAt,
+        decisionId: r.decisionId,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
-        clientLinePaidOn:
-          line?.status === 'paid' ? (line.paidOn ?? null) : null,
+        // A split payment counts as sent once every part is.
+        clientLinePaidOn: transfers.get(r.id)?.completedOn ?? null,
         onward: {
           transferDate: r.onwardTransferDate ?? null,
           hasReceipt: !!r.onwardReceiptDocumentId,
@@ -296,6 +433,15 @@ export class PayoutEmailService {
           r.route === 'B' ? null : (r.expectedArrivalDate ?? null),
         receiptStatus:
           (r.receiptStatus as PlannerRelease['receiptStatus']) ?? null,
+        receiptStatusOn: berlinDate(r.receiptStatusAt),
+        signedOn: berlinDate(r.signedAt),
+        confirmed: fullyConfirmed(
+          r,
+          transfers.get(r.id) ?? null,
+          confirmations
+        ),
+        forecastOn: forecast.get(r.id) ?? null,
+        delayUpdateBy: activeDelay(r)?.updateBy ?? null,
       };
     });
 
@@ -310,7 +456,8 @@ export class PayoutEmailService {
       email: u?.email ?? null,
       decision: published,
       releases,
-      lines,
+      transfers,
+      figureProblems: figures,
       plan: {
         claimId,
         product,
@@ -324,6 +471,8 @@ export class PayoutEmailService {
               reviewOutcome:
                 (published.reviewOutcome as 'confirmed' | 'disputed' | null) ??
                 null,
+              formal:
+                product === 'gpr' ? formalDeadline(published, today) : null,
             }
           : null,
         pendingUpload,
@@ -333,11 +482,175 @@ export class PayoutEmailService {
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
+        gated,
+        closed:
+          claim.status === 'rejected' ||
+          (claim.status === 'completed' &&
+            !releases.some((r) => r.status !== 'cancelled')),
+        closures,
+        refundTasks,
       },
     };
   }
 
   // ---------------- tasks ----------------
+
+  /**
+   * These tasks end when the case no longer calls for them (deadline
+   * verified, newer decision, payment sent, confirmation published). The
+   * key is freed, so the same state alerts again if it comes back.
+   */
+  private static async retireStateTasks(
+    claimId: string,
+    actions: PlannedAction[],
+    decisionOnFile: boolean
+  ): Promise<void> {
+    const current = new Set(
+      actions.flatMap((a) =>
+        a.kind === 'task' && STATE_TASK_KINDS.includes(a.task) ? [a.key] : []
+      )
+    );
+    const rows = await db
+      .select()
+      .from(payoutTasks)
+      .where(
+        and(
+          eq(payoutTasks.claimId, claimId),
+          inArray(payoutTasks.kind, [...STATE_TASK_KINDS]),
+          notLike(payoutTasks.dedupeKey, 'retired:%')
+        )
+      );
+    for (const row of rows) {
+      if (current.has(row.dedupeKey)) continue;
+      // Opened by the client ("I have not received it"), not by the
+      // planner: over when a decision is on file.
+      if (!decisionOnFile && row.dedupeKey.startsWith('decision_not_received:'))
+        continue;
+      await db
+        .update(payoutTasks)
+        .set({
+          dedupeKey: `retired:${row.id}`,
+          ...(row.status === 'open'
+            ? {
+                status: 'done',
+                resolvedAt: new Date(),
+                resolutionNote: 'No longer applies',
+              }
+            : {}),
+        })
+        .where(eq(payoutTasks.id, row.id));
+    }
+  }
+
+  /**
+   * Spec v1.5 screen 2: figures that do not add up are kept from the
+   * client until staff resolve them. One task per release; it closes, and
+   * can open again, with the state of the figures.
+   */
+  private static async syncFigureTasks(snap: Snapshot): Promise<void> {
+    try {
+      const open = await db
+        .select({
+          id: payoutTasks.id,
+          key: payoutTasks.dedupeKey,
+          status: payoutTasks.status,
+        })
+        .from(payoutTasks)
+        .where(
+          and(
+            eq(payoutTasks.claimId, snap.claim.id),
+            eq(payoutTasks.kind, 'figures_check'),
+            notLike(payoutTasks.dedupeKey, 'retired:%')
+          )
+        );
+      const held = new Set(
+        [...snap.figureProblems.keys()].map((id) => `figures_check:${id}`)
+      );
+      for (const row of open) {
+        if (held.has(row.key)) continue;
+        await db
+          .update(payoutTasks)
+          .set({
+            dedupeKey: `retired:${row.id}`,
+            ...(row.status === 'open'
+              ? {
+                  status: 'done',
+                  resolvedAt: new Date(),
+                  resolutionNote: 'The figures add up',
+                }
+              : {}),
+          })
+          .where(eq(payoutTasks.id, row.id));
+      }
+      for (const [releaseId, problems] of snap.figureProblems)
+        await this.openTask(snap, {
+          task: 'figures_check',
+          key: `figures_check:${releaseId}`,
+          releaseId,
+          urgent: true,
+          detail: `${problems.join(' ')} The client sees no amounts and cannot sign until this is corrected. Check the invoice and the recorded funds; if the funds were recorded wrongly, cancel the release and record them again.`,
+        });
+    } catch (error) {
+      logger.error('Payout e-mails: figures check failed', {
+        claimId: snap.claim.id,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /** Deadline alert to the firm that handles the case (spec v1.5). */
+  private static async alertLawFirm(
+    snap: Snapshot,
+    a: Extract<PlannedAction, { kind: 'task' }>
+  ): Promise<void> {
+    const { claim } = snap;
+    const [firm] = claim.lawFirmId
+      ? await db
+          .select()
+          .from(lawFirms)
+          .where(eq(lawFirms.id, claim.lawFirmId))
+          .limit(1)
+      : [];
+    const to = firm?.notificationEmail ?? firm?.contactEmail;
+    const sent = to
+      ? await sendLawFirmDeadlineEmail(to, {
+          claimantName:
+            [claim.firstName, claim.lastName].filter(Boolean).join(' ') ||
+            'a claimant',
+          claimId: claim.id,
+          lawFirmRef: claim.lawFirmRef ?? null,
+          caseUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/portal/claims/${claim.id}`,
+          status: snap.decision?.reviewOutcome ?? null,
+          deadline: snap.plan.decision?.formal ?? null,
+          replyTo: snap.managerEmail || env.OPS_NOTIFICATION_EMAIL || null,
+          brand: mailBrandForClaim(claim),
+        }).catch(() => false)
+      : false;
+    if (!sent)
+      logger.warn('Payout: deadline alert not mailed to the law firm', {
+        claimId: claim.id,
+        task: a.task,
+        hasAddress: !!to,
+      });
+  }
+
+  /** Escalation of a missing refund document; the task stays the same. */
+  private static async notifyTeamLead(
+    snap: Pick<Snapshot, 'claim' | 'managerEmail'>,
+    a: Extract<PlannedAction, { kind: 'task' }>,
+    justOpened: boolean
+  ): Promise<void> {
+    const { teamLead } = await OpsSettingsService.refundDocuments();
+    // Found late: the same mailbox has just had the notice.
+    if (justOpened && (teamLead?.email ?? null) === (snap.managerEmail || null))
+      return;
+    await sendTaskNoticeEmail({
+      to: teamLead?.email,
+      subject: `Escalated: ${a.title ?? PAYOUT_TASK_LABELS[a.task]}`,
+      lines: [a.detail],
+      caseUrl: adminClaimUrl(snap.claim.id),
+    }).catch(() => false);
+  }
 
   /** Open an admin task once per dedupe key; notify ops on creation. */
   static async openTask(
@@ -348,6 +661,7 @@ export class PayoutEmailService {
       releaseId: string | null;
       urgent: boolean;
       detail: string;
+      title?: string;
     }
   ): Promise<boolean> {
     const [row] = await db
@@ -368,7 +682,7 @@ export class PayoutEmailService {
       snap.claim.id.slice(0, 8);
     await sendTaskNoticeEmail({
       to: snap.managerEmail,
-      subject: `${a.urgent ? 'Urgent: ' : ''}${PAYOUT_TASK_LABELS[a.task]} — ${name}`,
+      subject: `${a.urgent ? 'Urgent: ' : ''}${a.title ?? `${PAYOUT_TASK_LABELS[a.task]} — ${name}`}`,
       lines: [a.detail],
       caseUrl: adminClaimUrl(snap.claim.id),
     }).catch(() => false);
@@ -496,6 +810,19 @@ export class PayoutEmailService {
         .set({ invitedAt: now, updatedAt: now })
         .where(eq(payoutReleases.id, release.id));
     }
+    // Spec v1.5: the regular CS updates ran until now; the payout e-mails
+    // take over from the invitation.
+    if (a.marksInvitation && snap.plan.gated) {
+      try {
+        const { ClientUpdatesService } = await import('../client-updates');
+        await ClientUpdatesService.onPayoutInvited(claim.id, now);
+      } catch (error) {
+        logger.error('Payout e-mails: client-update stop failed', {
+          claimId: claim.id,
+          ...toErrorMeta(error),
+        });
+      }
+    }
     return true;
   }
 
@@ -511,8 +838,11 @@ export class PayoutEmailService {
   ): PayoutEmailVars {
     const { claim, decision } = snap;
     const base = accountBase();
-    const line = release ? snap.lines.get(release.id) : undefined;
+    const sent = release ? snap.transfers.get(release.id) : undefined;
     const account = (release?.account as PayoutAccount | null) ?? null;
+    const delay = release ? activeDelay(release) : null;
+    const sentOn =
+      release?.route === 'B' ? release.onwardTransferDate : sent?.completedOn;
     return {
       product: snap.plan.product,
       firstName: claim.firstName || 'there',
@@ -530,8 +860,10 @@ export class PayoutEmailService {
         receipt: `${base}/payout/receipt`,
       },
       hasManager,
-      amountSent: line ? formatMoney(Number(line.amount)) : undefined,
-      transferDate: line?.paidOn ? formatLongDate(line.paidOn) : undefined,
+      amountSent: sent ? formatMoney(sent.total) : undefined,
+      transferDate: sent?.completedOn
+        ? formatLongDate(sent.completedOn)
+        : undefined,
       bankName: account?.bank || null,
       accountEnding: accountEnding(account),
       finalAmount:
@@ -544,7 +876,13 @@ export class PayoutEmailService {
       expectedArrival: release?.expectedArrivalDate
         ? formatLongDate(release.expectedArrivalDate)
         : undefined,
+      delay: delay
+        ? { reason: delay.reason, updateBy: formatLongDate(delay.updateBy) }
+        : null,
+      sentOn: sentOn ? formatLongDate(sentOn) : undefined,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
+      reviewDone: !!a.reviewDone,
+      additional: !!release?.previousReleaseId,
       ...e5,
     };
   }

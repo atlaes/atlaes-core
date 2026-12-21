@@ -1,9 +1,16 @@
 /**
  * Client payout flow API (`/api/account/payout/*`, backend
- * routes/payout.ts). Review the refund decision (Figma 08/09), release
+ * routes/payout.ts). Review the refund decision (Figma G02/G03), release
  * the refund (10/11/13), sign the payment instruction (12).
  */
 import apiClient from './api';
+import type { NormalizedAccount } from '@/components/account/payout/bank-validation';
+import type {
+  Destination,
+  MethodPlan,
+  ReleaseBankErrors,
+  ReleaseBankInput,
+} from '@/components/account/payout/release-methods';
 
 export interface PayoutPeriod {
   from: string;
@@ -18,44 +25,65 @@ export interface PayoutDecision {
   decisionDate: string | null;
   office: string | null;
   refundAmountEur: number | null;
+  /** Empty unless the rows add up to the approved amount. */
   periods: PayoutPeriod[];
-  objectionDeadline: string;
+  /** Verified by the law firm, or "unverified"; null when not a DRV decision. */
+  formalDeadline: {
+    status: 'verified' | 'passed' | 'unverified';
+    date: string | null;
+  } | null;
+  /** The review date we ask for; separate from the formal deadline. */
   clientReviewBy: string;
   reviewOutcome: 'confirmed' | 'disputed' | null;
   reviewedAt: string | null;
   hasDocument: boolean;
   pageCount: number | null;
+  /** Further decision after an earlier payout; null for a first refund. */
+  award: {
+    priorEur: number;
+    totalEur: number;
+    /** The newly payable amount. */
+    additionalEur: number;
+  } | null;
 }
 
-export interface FeePanelRow {
-  kind: 'refund' | 'fee' | 'included' | 'total';
+export interface ReportFile {
+  id: string;
+  name: string;
+  size: number | null;
+}
+
+/** Unfinished "Report a missing period or amount". */
+export interface ReportDraft {
+  description: string;
+  noEvidence: boolean;
+  files: ReportFile[];
+}
+
+export interface PayoutReport {
+  id: string;
+  decisionId: string | null;
+  createdAt: string | null;
+  status: string;
+  description: string;
+  evidence: 'received' | 'needed';
+  files: ReportFile[];
+}
+
+export interface BreakdownRow {
+  kind: 'refund' | 'fee' | 'deregistration' | 'total';
   label: string;
   amount: string;
   value: number;
 }
 
-export interface FeePanel {
-  variant: 'standard' | 'small';
-  title: string;
-  rows: FeePanelRow[];
-  note: string;
-  expander: { title: string; paragraphs: string[] } | null;
-  split: { clientAmount: number; fee: number; smallRefund: boolean };
+export interface RefundBreakdown {
+  rows: BreakdownRow[];
+  /** Who receives the service fee; null for a small refund. */
+  allocation: { serviceFee: string; lawFirm: string; atlaes: string } | null;
 }
 
-export interface PayoutAccount {
-  accountHolder: string;
-  bank: string;
-  country: string;
-  currency: string;
-  iban?: string | null;
-  bic?: string | null;
-  accountNumber?: string | null;
-  routingLabel?: string | null;
-  routingValue?: string | null;
-  taxId?: string | null;
-  phone?: string | null;
-}
+export type PayoutAccount = NormalizedAccount;
 
 export type PayoutRoute = 'A' | 'B' | 'C';
 
@@ -64,16 +92,20 @@ export interface PayoutRelease {
   status: 'open' | 'signed' | 'cancelled';
   valueDate: string;
   amountReceivedEur: number;
-  panel: FeePanel;
+  /** null while staff check the figures (blocker `figures_check`). */
+  breakdown: RefundBreakdown | null;
+  /** The client's own EUR account at a SEPA bank is on file. */
+  sepaReady: boolean;
   account: PayoutAccount | null;
   prefill: PayoutAccount;
-  /** The client chose "Add bank details later" at intake. */
-  bankDetailsDeferred?: boolean;
   route: PayoutRoute | null;
-  routeChoice: { option: 1 | 2 | 3 } | null;
+  routeChoice: { currency: string; quote?: PayoutQuote | null } | null;
   reviewRequired: boolean;
   signedAt: string | null;
   zeDocumentNumber: string | null;
+  delay: PayoutDelay | null;
+  /** A further refund on the case, after an earlier payout. */
+  additional: boolean;
   blockers: string[];
 }
 
@@ -91,69 +123,111 @@ export interface PayoutTask {
 
 export interface PayoutState {
   claimId: string;
+  /** 'direct_to_client': the DRV pays the client, no payout steps. */
+  payoutRoute: 'escrow' | 'direct_to_client';
   client: { firstName: string | null; lastName: string | null };
   tasks: PayoutTask[];
   decision: PayoutDecision | null;
   release: PayoutRelease | null;
-  report: { id: string; createdAt: string | null; status: string } | null;
+  reportDraft: ReportDraft | null;
+  /** Latest submitted report; documents can be added at any time. */
+  report: PayoutReport | null;
   /** Funds are in but no verified decision: upload it or say it is missing. */
   decisionRequest: {
     open: boolean;
     uploadedAt: string | null;
     notReceivedAt: string | null;
   };
+  /** GPR journey of 18 Dec 2026; CompanyPension keeps the earlier one. */
+  gated: boolean;
   /** After signing: where the payout stands. */
   transfer: PayoutTransfer | null;
+  /** Every payout of the case; empty while there is only one. */
+  history: RefundHistoryEntry[];
+}
+
+export interface RefundHistoryEntry {
+  releaseId: string;
+  additional: boolean;
+  decisionDate: string | null;
+  /** null while staff check the figures. */
+  amountEur: number | null;
+  /** What the client still has to do; null once signed. */
+  open: 'review' | 'release' | null;
+  transfer: PayoutTransfer | null;
+}
+
+/** Why the payout takes longer and when the next update comes. */
+export interface PayoutDelay {
+  reason: string;
+  updateBy: string;
+}
+
+export interface PaymentConfirmation {
+  part: number;
+  amount: number;
+  currency: string;
+  reference: string;
+  transferDate: string;
+  /** Managed conversion: units of the currency per euro. */
+  rate: number | null;
+  chargesEur: number | null;
 }
 
 export interface PayoutTransfer {
   releaseId: string;
   route: PayoutRoute | null;
-  /** queued → sent; TransferMate: queued → funding → sent. */
-  stage: 'queued' | 'funding' | 'sent';
+  /**
+   * Direct: queued → part_sent (two transfers) → sent.
+   * TransferMate: queued → funding → sent.
+   */
+  stage: 'queued' | 'part_sent' | 'funding' | 'sent';
   sentOn: string | null;
   amountSent: number | null;
   currency: string;
   expectedArrival: string | null;
   hasReceipt: boolean;
   receiptStatus: 'confirmed' | 'not_received' | null;
+  receiptStatusOn: string | null;
+  signedAt: string | null;
+  amountEur: number;
+  bank: string | null;
+  accountEnding: string | null;
+  payoutCurrency: string | null;
+  fundedOn: string | null;
+  parts: {
+    part: number;
+    amount: number;
+    sentOn: string | null;
+    reference: string | null;
+  }[];
+  /** Published by staff; anything else stays private. */
+  confirmations: PaymentConfirmation[];
+  confirmed: boolean;
+  confirmedOn: string | null;
+  delay: PayoutDelay | null;
 }
 
-export interface RouteOption {
-  option: 1 | 2 | 3;
-  route: PayoutRoute;
-  available: boolean;
-  costRate: number | null;
-  costEur: number | null;
-  estimatedTargetAmount: number | null;
-  executedBy: string | null;
-}
-
-export interface RouteOptions {
+/** Estimate of a managed conversion (ECB reference rate less our cost). */
+export interface PayoutQuote {
+  rateDate: string;
   currency: string;
-  amountAvailableEur: number;
-  choiceNeeded: boolean;
-  options: RouteOption[];
-  referenceRate: { rate: number; date: string } | null;
+  amountEur: number;
+  /** Units of `currency` per euro, before and after the conversion cost. */
+  referenceRate: number;
+  clientRate: number;
+  tier: number;
+  costEur: number;
+  estimate: number;
+  quotedAt: string;
 }
 
-export interface BankDetailsPayload {
-  accountHolder: string;
-  bank: string;
-  country: string;
-  currency: string;
-  iban?: string | null;
-  bic?: string | null;
-  accountNumber?: string | null;
-  routingNumber?: string | null;
-  ifsc?: string | null;
-  sortCode?: string | null;
-  bsb?: string | null;
-  transitNumber?: string | null;
-  institutionNumber?: string | null;
-  clabe?: string | null;
-  taxId?: string | null;
-  phone?: string | null;
+/** Screen 3: where the refund can go and how. */
+export interface PayoutOptions extends MethodPlan {
+  amountEur: number;
+  destination: Destination | null;
+  saved: { bank: string; lastFour: string | null } | null;
+  quote: PayoutQuote | null;
 }
 
 export interface ZeSection {
@@ -162,8 +236,15 @@ export interface ZeSection {
 }
 
 export interface ZePreview {
-  text: { german: ZeSection[]; english: ZeSection[] };
+  /** null while something is missing (`blockers`). */
+  text: { german: ZeSection[]; english: ZeSection[] } | null;
+  /** Identifies this exact text; sent back with the signature. */
+  version: string | null;
   blockers: string[];
+  /** The estimate expired and was replaced by another one. */
+  estimateChanged: boolean;
+  quote: PayoutQuote | null;
+  twoTransfers: boolean;
 }
 
 const BASE = '/account/payout';
@@ -173,84 +254,126 @@ export const payoutApi = {
     const { data } = await apiClient.get(BASE);
     return data as PayoutState;
   },
-  async decisionDocumentUrl(decisionId: string): Promise<string | null> {
+  async decisionDocumentUrl(
+    decisionId: string,
+    download = false
+  ): Promise<string | null> {
     const { data } = await apiClient.get(
-      `${BASE}/decision/${decisionId}/document`
+      `${BASE}/decision/${decisionId}/document`,
+      { params: download ? { download: 1 } : undefined }
     );
     return (data?.url as string | null) ?? null;
   },
   async confirmDecision(decisionId: string): Promise<void> {
     await apiClient.post(`${BASE}/decision/${decisionId}/confirm`);
   },
-  async reportMissing(
+  async saveReportDraft(
     decisionId: string,
-    description: string,
-    files: File[]
+    draft: { description: string; noEvidence: boolean }
+  ): Promise<void> {
+    await apiClient.put(`${BASE}/decision/${decisionId}/report-draft`, draft);
+  },
+  async uploadReportFile(
+    decisionId: string,
+    file: File,
+    onProgress: (percent: number) => void
+  ): Promise<ReportFile> {
+    const form = new FormData();
+    form.append('file', file);
+    const { data } = await apiClient.post(
+      `${BASE}/decision/${decisionId}/report-draft/files`,
+      form,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e) =>
+          onProgress(e.total ? Math.round((e.loaded / e.total) * 100) : 0),
+      }
+    );
+    return data.file as ReportFile;
+  },
+  async removeReportFile(decisionId: string, fileId: string): Promise<void> {
+    await apiClient.delete(
+      `${BASE}/decision/${decisionId}/report-draft/files/${fileId}`
+    );
+  },
+  /** Submits the draft; its files are already uploaded. */
+  async submitReport(
+    decisionId: string,
+    report: { description: string; noEvidence: boolean }
   ): Promise<void> {
     const form = new FormData();
-    form.append('description', description);
-    files.forEach((f) => form.append('files', f));
+    form.append('description', report.description);
+    form.append('noEvidence', String(report.noEvidence));
     await apiClient.post(`${BASE}/decision/${decisionId}/report`, form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+  },
+  async addReportDocuments(reportId: string, files: File[]): Promise<void> {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
+    await apiClient.post(`${BASE}/report/${reportId}/documents`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
   },
   /** Resolves with field errors on 422 instead of throwing. */
   async saveBank(
     releaseId: string,
-    payload: BankDetailsPayload
+    route: PayoutRoute,
+    input: ReleaseBankInput
   ): Promise<{
     ok: boolean;
-    errors: Record<string, string>;
+    errors: ReleaseBankErrors;
     release: PayoutRelease;
   }> {
     const res = await apiClient.put(
       `${BASE}/release/${releaseId}/bank`,
-      payload,
+      { route, ...input },
       {
         validateStatus: (s) => s === 200 || s === 422,
       }
     );
     return {
       ok: !!res.data?.success,
-      errors: (res.data?.errors as Record<string, string>) ?? {},
+      errors: (res.data?.errors as ReleaseBankErrors) ?? {},
       release: res.data?.release as PayoutRelease,
     };
   },
-  async routeOptions(releaseId: string): Promise<RouteOptions> {
-    const { data } = await apiClient.get(`${BASE}/release/${releaseId}/routes`);
-    return data as RouteOptions;
-  },
-  async chooseRoute(
-    releaseId: string,
-    option: 1 | 2 | 3
-  ): Promise<{
-    ok: boolean;
-    needsEurAccount: boolean;
-    errors: Record<string, string>;
-    release: PayoutRelease;
-  }> {
-    const res = await apiClient.put(
-      `${BASE}/release/${releaseId}/route`,
-      { option },
-      { validateStatus: (s) => s === 200 || s === 422 }
+  async options(releaseId: string): Promise<PayoutOptions> {
+    const { data } = await apiClient.get(
+      `${BASE}/release/${releaseId}/options`
     );
-    return {
-      ok: !!res.data?.success,
-      needsEurAccount: !!res.data?.needsEurAccount,
-      errors: (res.data?.errors as Record<string, string>) ?? {},
-      release: res.data?.release as PayoutRelease,
-    };
+    return data as PayoutOptions;
+  },
+  async chooseDestination(
+    releaseId: string,
+    destination: Destination
+  ): Promise<PayoutOptions> {
+    const { data } = await apiClient.put(
+      `${BASE}/release/${releaseId}/destination`,
+      destination
+    );
+    return data as PayoutOptions;
   },
   async zePreview(releaseId: string): Promise<ZePreview> {
     const { data } = await apiClient.get(`${BASE}/release/${releaseId}/ze`);
     return data as ZePreview;
   },
+  /** The unsigned instruction as a PDF (object URL). */
+  async zeDraftUrl(releaseId: string): Promise<string> {
+    const res = await apiClient.get(
+      `${BASE}/release/${releaseId}/ze-draft.pdf`,
+      { responseType: 'blob' }
+    );
+    return URL.createObjectURL(res.data as Blob);
+  },
   async sign(
     releaseId: string,
-    signature: string
+    signature: string,
+    version: string
   ): Promise<{ release: PayoutRelease; url: string | null }> {
     const { data } = await apiClient.post(`${BASE}/release/${releaseId}/sign`, {
       signature,
+      version,
       confirmed: true,
     });
     return {
@@ -275,9 +398,13 @@ export const payoutApi = {
   ): Promise<void> {
     await apiClient.post(`${BASE}/release/${releaseId}/receipt`, { status });
   },
-  async transferReceiptUrl(releaseId: string): Promise<string | null> {
+  async transferReceiptUrl(
+    releaseId: string,
+    part = 1
+  ): Promise<string | null> {
     const { data } = await apiClient.get(
-      `${BASE}/release/${releaseId}/transfer-receipt`
+      `${BASE}/release/${releaseId}/transfer-receipt`,
+      { params: { part } }
     );
     return (data?.url as string | null) ?? null;
   },

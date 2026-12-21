@@ -7,8 +7,20 @@
  * re-checked; the e-mail log's event keys make every milestone and every
  * reminder occurrence go out once.
  *
+ * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026,
+ * `gated`): nothing reaches the client before the decision is matched to
+ * the funds (no E1B, no EM); then one combined invitation E1R per release
+ * and its reminder E2R. A missing side is chased by staff alone
+ * (payout-flow/refund-documents.ts). CompanyPension keeps
+ * the 30 Oct flow.
+ *
+ * After the signature (screens 5 and 6) GPR counts working days from the
+ * signed instruction: day 8 asks the owner to check, day 10 calls for a
+ * delay update. The client hears of the actual dispatch only, and of the
+ * confirmation once staff published it.
+ *
  * Event keys:
- *   E1:<release>        payout invitation, E1A or E1C (one per payout)
+ *   E1:<release>        payout invitation, E1R (GPR) or E1A/E1C (one per payout)
  *   E1B:<decision>      review-only fallback
  *   RI:<decision>       marker: the review was invited (E1A or E1B)
  *   EM:<release>        missing-decision request
@@ -16,13 +28,23 @@
  *   E2B:<decision>      review reminder before the due date
  *   E3:<release>        authorisation received, payout queued
  *   E4:<release>        transfer sent (E4A own bank, E4B TransferMate)
+ *   ED:<release>:<date> delay update promising the next one by <date>
+ *   E4D:<release>       GPR: sent, confirmation to follow
  *   E5:<release>        arrival check / thank-you
+ *   E5T:<release>       GPR: thank-you after the client confirmed receipt
  *   REVIEWINV:<claim>   marker: review invitation sent (once per client)
  */
 
 import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
+import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { PayoutProduct, PayoutTemplate } from './templates';
+import {
+  NO_CLOSURES,
+  businessDayOnOrAfter,
+  businessDaysElapsed,
+  type Closures,
+} from '../working-days';
 import {
   addDays,
   diffDays,
@@ -38,7 +60,21 @@ export interface PlannerDecision {
   /** Verified review due date shown to the client. */
   reviewBy: IsoDate;
   reviewOutcome: 'confirmed' | 'disputed' | null;
+  /** Formal objection deadline (DRV decisions); null for bAV. */
+  formal: FormalDeadline | null;
 }
+
+/** Preparation of a signed payout (spec v1.5, working days). */
+export const PREPARATION_CHECK_DAY = 8;
+export const PREPARATION_UPDATE_DAY = 10;
+/** A receipt or a thank-you later than this (days) would be odd. */
+const PROMPT_DAYS = 7;
+
+/** "Your payment was sent" says so only while that is still news. */
+const SENT_NOTICE_DAYS = 14;
+
+/** A verified deadline this close counts as short (days). */
+export const SHORT_DEADLINE_DAYS = 14;
 
 export interface PlannerRelease {
   id: string;
@@ -47,6 +83,10 @@ export interface PlannerRelease {
   invitedOn: IsoDate | null;
   /** Internal prerequisites done (invoice, Aktenzeichen, ATLAES account). */
   signable: boolean;
+  /** Spec v1.5: the published decision is matched to these funds. */
+  matched: boolean;
+  /** The decision it is matched to. */
+  decisionId?: string | null;
   route: 'A' | 'B' | 'C' | null;
   /** Payout lines exist in the law firm's queue. */
   queued: boolean;
@@ -60,6 +100,14 @@ export interface PlannerRelease {
   /** Admin-entered expected arrival for a direct payment. */
   expectedArrival: IsoDate | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
+  receiptStatusOn?: IsoDate | null;
+  signedOn?: IsoDate | null;
+  /** Every transfer has a confirmation staff published. */
+  confirmed?: boolean;
+  /** Day the law firm's queue plans the (last) client transfer for. */
+  forecastOn?: IsoDate | null;
+  /** The client was told to expect the next update by this day. */
+  delayUpdateBy?: IsoDate | null;
 }
 
 export interface PlannerCase {
@@ -78,7 +126,25 @@ export interface PlannerCase {
   decisionDirectToClient: boolean;
   /** Event keys already in the e-mail log. */
   sent: ReadonlySet<string>;
+  /**
+   * Spec v1.5 (GPR): the client hears nothing of the payout until the
+   * decision is matched to the funds, then gets one combined invitation.
+   */
+  gated: boolean;
   timers: PayoutTimers;
+  /** Rejected, or finished without a payout here: nothing to chase. */
+  closed?: boolean;
+  /** Closed days besides weekends. */
+  closures?: Closures;
+  /** Gated: staff tasks for a missing Bescheid or payment (part C). */
+  refundTasks?: {
+    key: string;
+    releaseId: string | null;
+    task: PayoutTaskKind;
+    title: string;
+    detail: string;
+    escalate: boolean;
+  }[];
 }
 
 export type PlannedAction =
@@ -95,6 +161,8 @@ export type PlannedAction =
       inviteReview?: boolean;
       /** E2A/E1A after the review date: the "as soon as possible" text. */
       reviewOverdue?: boolean;
+      /** E2R: the review is done, only the signature is open. */
+      reviewDone?: boolean;
     }
   | {
       kind: 'task';
@@ -103,6 +171,10 @@ export type PlannedAction =
       releaseId: string | null;
       urgent: boolean;
       detail: string;
+      /** Subject of the staff notice; default: task label and client. */
+      title?: string;
+      /** Tell the team lead, once. */
+      escalate?: boolean;
     };
 
 export function addWorkingDays(date: IsoDate, n: number): IsoDate {
@@ -117,7 +189,9 @@ export function addWorkingDays(date: IsoDate, n: number): IsoDate {
 
 /** Expected arrival at the client's bank, or null (E5 unscheduled). */
 export function expectedArrival(
-  r: PlannerRelease,
+  r: Pick<PlannerRelease, 'route' | 'expectedArrival' | 'clientLinePaidOn'> & {
+    onward: Pick<PlannerRelease['onward'], 'expectedArrival'>;
+  },
   timers: PayoutTimers
 ): IsoDate | null {
   if (r.route === 'B') return r.onward.expectedArrival;
@@ -125,6 +199,158 @@ export function expectedArrival(
   if (r.clientLinePaidOn && timers.directArrivalWorkingDays !== null)
     return addWorkingDays(r.clientLinePaidOn, timers.directArrivalWorkingDays);
   return null;
+}
+
+type PlanEmail = (
+  template: PayoutTemplate,
+  key: string,
+  releaseId: string | null,
+  extra?: Partial<Extract<PlannedAction, { kind: 'email' }>>
+) => void;
+type PlanTask = (
+  kind: PayoutTaskKind,
+  key: string,
+  detail: string,
+  releaseId?: string | null,
+  urgent?: boolean
+) => void;
+
+/** Day the money left for the client's own bank; funding does not count. */
+export function dispatchedOn(
+  r: Pick<PlannerRelease, 'route' | 'onward' | 'clientLinePaidOn'>
+): IsoDate | null {
+  return r.route === 'B' ? r.onward.transferDate : r.clientLinePaidOn;
+}
+
+/** Spec v1.5, screens 5 and 6: from the signature to the arrival. */
+function planSignedPayout(
+  c: PlannerCase,
+  r: PlannerRelease,
+  email: PlanEmail,
+  task: PlanTask
+): void {
+  const closures = c.closures ?? NO_CLOSURES;
+  const has = (key: string) => c.sent.has(key);
+  const sentOn = dispatchedOn(r);
+  const delay = r.delayUpdateBy ?? null;
+  const updateMissed = () => {
+    if (delay && delay < c.today)
+      task(
+        'delay_update_due',
+        `delay_due:${r.id}:${delay}`,
+        `The client was promised an update on the payout by ${delay}. Check the status and send a new update.`,
+        r.id,
+        true
+      );
+  };
+
+  // Under investigation: no completion, confirmation or review request.
+  if (r.receiptStatus === 'not_received') {
+    task(
+      'payment_not_received',
+      `not_received:${r.id}${r.receiptStatusOn ? `:${r.receiptStatusOn}` : ''}`,
+      'The payment was reported missing or was returned. The client sees “We’re checking your transfer”. Investigate it and set the date of your next update to the client.',
+      r.id,
+      true
+    );
+    updateMissed();
+    return;
+  }
+
+  if (!sentOn) {
+    const delayKey = `ED:${r.id}:${delay}`;
+    if (!has(`E3:${r.id}`)) {
+      // The receipt already carries a delay known before the signature.
+      if (r.signedOn && diffDays(r.signedOn, c.today) <= PROMPT_DAYS)
+        email('E3R', `E3:${r.id}`, r.id, { alsoKeys: delay ? [delayKey] : [] });
+      else if (delay && delay >= c.today) email('ED', delayKey, r.id);
+    } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
+
+    if (r.route === 'B' && r.clientLinePaidOn)
+      task(
+        'transfer_record_incomplete',
+        `onward:${r.id}`,
+        `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the payment to the client as soon as TransferMate confirms it. The funding alone does not tell the client that the money is on its way.`,
+        r.id
+      );
+
+    if (delay) return updateMissed();
+    if (!r.signedOn) return;
+    const day = businessDaysElapsed(r.signedOn, c.today, closures);
+    if (day >= PREPARATION_UPDATE_DAY)
+      task(
+        'delay_update_due',
+        `delay_due:${r.id}`,
+        `Working day ${PREPARATION_UPDATE_DAY} after the signature (${r.signedOn}) has come and the transfer to the client is not confirmed. Check the status and send the client an update.`,
+        r.id,
+        true
+      );
+    else if (day >= PREPARATION_CHECK_DAY)
+      task(
+        'preparation_check',
+        `prep_check:${r.id}`,
+        `Working day ${PREPARATION_CHECK_DAY} after the signature (${r.signedOn}) has come and the transfer to the client is not confirmed. Check the status with the law firm${r.route === 'B' ? ' and the payment partner' : ''}.`,
+        r.id
+      );
+    else if (
+      r.forecastOn &&
+      businessDaysElapsed(r.signedOn, r.forecastOn, closures) >
+        PREPARATION_UPDATE_DAY
+    )
+      task(
+        'preparation_check',
+        `prep_forecast:${r.id}`,
+        `The law firm’s queue plans this transfer for ${r.forecastOn}, later than the usual ${PREPARATION_UPDATE_DAY} working days after the signature (${r.signedOn}). Tell the client early if the wait is likely.`,
+        r.id
+      );
+    return;
+  }
+
+  // Sent. Weekends and closures: the notice goes on the next working day.
+  if (!has(`E4:${r.id}`)) {
+    const due = c.today >= businessDayOnOrAfter(sentOn, closures);
+    if (r.confirmed) {
+      if (due)
+        email('E4R', `E4:${r.id}`, r.id, {
+          alsoKeys: has(`E4D:${r.id}`) ? [] : [`E4D:${r.id}`],
+        });
+    } else {
+      // Not for a transfer the client has long received or knows about.
+      if (
+        due &&
+        !r.receiptStatus &&
+        diffDays(sentOn, c.today) <= SENT_NOTICE_DAYS
+      )
+        email('E4D', `E4D:${r.id}`, r.id);
+      task(
+        'confirmation_pending',
+        `confirmation:${r.id}`,
+        `The transfer to the client went out on ${sentOn}. Upload the payment confirmation, check it and publish it.`,
+        r.id
+      );
+    }
+  }
+
+  // Feedback is asked for separately, and only after the client confirmed.
+  if (r.receiptStatus === 'confirmed') {
+    if (
+      r.receiptStatusOn &&
+      diffDays(r.receiptStatusOn, c.today) <= PROMPT_DAYS &&
+      !has(`REVIEWINV:${c.claimId}`)
+    )
+      email('E5', `E5T:${r.id}`, r.id, {
+        inviteReview: true,
+        alsoKeys: [`E5:${r.id}`, `REVIEWINV:${c.claimId}`],
+      });
+    return;
+  }
+  const arrival = expectedArrival(r, c.timers);
+  if (
+    arrival &&
+    (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
+    c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
+  )
+    email('E5', `E5:${r.id}`, r.id, { inviteReview: false });
 }
 
 export function planPayoutActions(c: PlannerCase): PlannedAction[] {
@@ -169,15 +395,75 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   const reviewOpen = !!d && !d.reviewOutcome;
   const reviewPassed = !!d && c.today > d.reviewBy;
   const reviewInvited = !!d && has(`RI:${d.id}`);
+  // Gated: the client can review only once a release is matched, and the
+  // review date is brought up to date then. Before that it is not "late".
+  // An additional award waits for its own release, not for the earlier one.
+  const reviewable =
+    !c.gated ||
+    live.some(
+      (r) => r.matched && (!d || !r.decisionId || r.decisionId === d.id)
+    );
+
+  // 0. Formal objection deadline (spec v1.5): alert staff and the law firm
+  //    at once, whether or not funds have arrived and despite any hold or
+  //    contact pause. Internal only: it never opens the payout or causes a
+  //    client e-mail. Over once the client confirmed the decision, signed
+  //    the payout of it (cases from before v1.5) or the case is closed.
+  const paidOut =
+    !!d &&
+    live.some(
+      (r) =>
+        r.status === 'signed' &&
+        // Without a link (before v1.5) the date decides, as in refundItems.
+        (r.decisionId
+          ? r.decisionId === d.id
+          : !!r.signedOn && r.signedOn >= d.atlaesReceivedAt)
+    );
+  if (d?.formal && d.reviewOutcome !== 'confirmed' && !paidOut && !c.closed) {
+    const { status, date } = d.formal;
+    if (status === 'unverified')
+      task(
+        'deadline_unverified',
+        `deadline_unverified:${d.id}`,
+        'No verified objection deadline is on file for this decision. Check the notification date and the formal objection deadline with Vividius now and record both on the claim.',
+        null,
+        true
+      );
+    else if (status === 'passed')
+      task(
+        'deadline_passed',
+        `deadline_passed:${d.id}:${date}`,
+        `The recorded formal objection deadline (${date}) appears to have passed. Clarify the next step with Vividius now.`,
+        null,
+        true
+      );
+    else if (date && diffDays(c.today, date) <= SHORT_DEADLINE_DAYS)
+      task(
+        'deadline_short',
+        `deadline_short:${d.id}:${date}`,
+        `The formal objection deadline is ${date}, ${diffDays(c.today, date)} days away, and the client has not confirmed the decision.`,
+        null,
+        true
+      );
+  }
 
   // 1. Payout invitation: decision published, funds matched, calculation
   //    ready, no hold. E1A while the review is outstanding, else E1C.
+  //    Gated (GPR): only once the decision is matched to these funds, and
+  //    always the one combined invitation E1R.
   let invitationNow = false;
-  if (open && d && !c.payoutHold && open.signable && !c.contactPaused) {
+  if (
+    open &&
+    d &&
+    !c.payoutHold &&
+    open.signable &&
+    !c.contactPaused &&
+    (!c.gated || open.matched)
+  ) {
     const key = `E1:${open.id}`;
     if (!has(key)) {
       invitationNow = true;
-      email(reviewOpen ? 'E1A' : 'E1C', key, open.id, {
+      email(c.gated ? 'E1R' : reviewOpen ? 'E1A' : 'E1C', key, open.id, {
         alsoKeys: reviewOpen ? [`RI:${d.id}`] : [],
         marksInvitation: true,
         reviewOverdue: reviewOpen && reviewPassed,
@@ -185,10 +471,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     }
   }
 
+  // Gated: working days from the real arrival, with an escalation.
+  for (const { escalate, ...x } of c.refundTasks ?? [])
+    out.push({
+      kind: 'task',
+      ...x,
+      escalate,
+      urgent: escalate || x.task === 'award_mismatch',
+    });
+
   // 2. Decision published, no funds yet.
   if (d && live.length === 0) {
     const since = diffDays(d.atlaesReceivedAt, c.today);
-    const fallbackDue = since >= t.missingFundsDays;
+    const fallbackDue = !c.gated && since >= t.missingFundsDays;
     const lateDue = diffDays(c.today, d.reviewBy) < t.lateReviewDays;
     if (fallbackDue)
       task(
@@ -197,9 +492,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         `No funds matched ${since} days after the decision was received (${d.atlaesReceivedAt}). Check unmatched receipts and bank records, then follow up with the law firm and the payer.`
       );
     if (reviewOpen && !reviewInvited && (fallbackDue || lateDue)) {
-      if (!c.contactPaused)
+      // Gated: no review-only e-mail; the decision waits for the funds.
+      if (!c.contactPaused && !c.gated)
         email('E1B', `E1B:${d.id}`, null, { alsoKeys: [`RI:${d.id}`] });
-      if (lateDue)
+      if (lateDue && reviewable)
         task(
           'review_late_document',
           `review_late:${d.id}`,
@@ -216,7 +512,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   if (!d && live.length > 0) {
     const first = live[0];
     const since = diffDays(first.fundsRecordedOn, c.today);
-    const due = since >= t.missingDecisionDays;
+    const due = !c.gated && since >= t.missingDecisionDays;
     if (due)
       task(
         'missing_decision',
@@ -224,7 +520,9 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         `Funds were matched on ${first.fundsRecordedOn} but no verified decision is on file after ${since} days. Obtain a copy through the law firm or the issuing institution if the client cannot upload it.`,
         first.id
       );
+    // Gated: no client contact on funds alone; staff chase the decision.
     if (
+      !c.gated &&
       !c.pendingUpload &&
       !c.contactPaused &&
       (due || c.decisionDirectToClient)
@@ -235,7 +533,15 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   // 4. Payout reminders on day 7 / 14 after the invitation. Several due
   //    at once (after a pause) → only the latest goes; the rest settle.
   let combinedReview = false;
-  if (open && open.invitedOn && !c.payoutHold && !c.contactPaused) {
+  //    Gated: not while the release is held for staff; the client could
+  //    neither see the amounts nor sign.
+  if (
+    open &&
+    open.invitedOn &&
+    !c.payoutHold &&
+    !c.contactPaused &&
+    (!c.gated || (open.matched && open.signable))
+  ) {
     const elapsed = diffDays(open.invitedOn, c.today);
     const due = [...t.reminderDays]
       .sort((a, b) => a - b)
@@ -250,10 +556,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         !reviewPassed &&
         diffDays(c.today, d!.reviewBy) <= t.reviewReminderDaysBefore;
       combinedReview = reviewReminderDue;
-      email(reviewOpen ? 'E2A' : 'E2C', `E2:${open.id}:${latest}`, open.id, {
-        alsoKeys: [...earlier, ...(reviewReminderDue ? [`E2B:${d!.id}`] : [])],
-        reviewOverdue: reviewOpen && reviewPassed,
-      });
+      email(
+        c.gated ? 'E2R' : reviewOpen ? 'E2A' : 'E2C',
+        `E2:${open.id}:${latest}`,
+        open.id,
+        {
+          alsoKeys: [
+            ...earlier,
+            ...(reviewReminderDue ? [`E2B:${d!.id}`] : []),
+          ],
+          reviewOverdue: reviewOpen && reviewPassed,
+          reviewDone: !reviewOpen,
+        }
+      );
     }
   }
 
@@ -266,13 +581,14 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !combinedReview &&
     !invitationNow &&
     reviewInvited &&
+    reviewable &&
     !c.contactPaused &&
     diffDays(c.today, d.reviewBy) <= t.reviewReminderDaysBefore
   )
     email('E2B', `E2B:${d.id}`, null);
 
   // 6. Review due date passed: urgent admin task; silence is no acceptance.
-  if (d && reviewOpen && reviewPassed)
+  if (d && reviewOpen && reviewPassed && reviewable)
     task(
       'review_overdue',
       `review_overdue:${d.id}`,
@@ -296,6 +612,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
 
   for (const r of live) {
     if (r.status !== 'signed') continue;
+    if (c.gated) {
+      planSignedPayout(c, r, email, task);
+      continue;
+    }
     // 8. E3 once the signed instruction is stored and the payout queued.
     if (r.queued && !r.clientLinePaidOn) email('E3', `E3:${r.id}`, r.id);
 

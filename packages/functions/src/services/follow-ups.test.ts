@@ -86,6 +86,10 @@ describe('buildFollowUps', () => {
         today
       )
     ).toEqual([]);
+    // GPR escrow: on the outstanding-documents list instead.
+    expect(
+      buildFollowUps([{ ...c, refundTracked: true }], 'office', 'all', today)
+    ).toEqual([]);
   });
 
   it('lists the scheduled update only while the sequence runs, and open client tasks', () => {

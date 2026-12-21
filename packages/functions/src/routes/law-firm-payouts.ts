@@ -23,6 +23,7 @@ import {
 import { StatementImportService } from '../services/statement-import';
 import {
   PayoutOnHoldError,
+  PayoutQueueError,
   PayoutQueueService,
 } from '../services/payout-queue';
 import { InvoicingService } from '../services/invoicing';
@@ -52,6 +53,13 @@ const firmScope = async (c: Context, next: Next) => {
 };
 
 function fail(c: Context, error: unknown, fallback: string) {
+  if (error instanceof PayoutOnHoldError)
+    return c.json({ success: false, error: error.message }, 409);
+  if (error instanceof PayoutQueueError)
+    return c.json(
+      { success: false, error: error.message, code: error.code },
+      409
+    );
   const message = error instanceof Error ? error.message : fallback;
   const status = /not found$/i.test(message)
     ? 404
@@ -172,22 +180,129 @@ lawFirmPayouts.post('/lines/:id/paid', validateUuidParams('id'), async (c) => {
     const { firm } = c.get('firm');
     const parsed = await body(
       c,
-      z.object({ paidOn: isoDate.optional() }).nullable()
+      z.object({
+        paidOn: isoDate.optional(),
+        confirmOverrun: z.boolean().optional(),
+        // Required: a page opened before the line changed must not
+        // record another amount than the one transferred.
+        seen: z.object({
+          amount: z.number().positive(),
+          part: z.number().int().positive(),
+          parts: z.number().int().positive(),
+        }),
+      })
     );
     if (!parsed.success) return invalid(c, parsed);
     const result = await PayoutQueueService.markLinePaid({
       firmId: firm.id,
       lineId: c.req.param('id') as string,
-      paidOn: parsed.data?.paidOn ?? null,
+      paidOn: parsed.data.paidOn ?? null,
+      seen: parsed.data.seen,
+      confirmOverrun: parsed.data.confirmOverrun,
       actorId: c.get('user').id,
       ip: portalClientIp(c),
     });
     return c.json({ success: true, ...result });
   } catch (error) {
-    if (error instanceof PayoutOnHoldError) {
-      return c.json({ success: false, error: error.message }, 409);
-    }
     return fail(c, error, 'Failed to mark line paid');
+  }
+});
+
+/** A transfer over the daily limit goes out in two parts (spec v1.5 C). */
+lawFirmPayouts.post('/lines/:id/split', validateUuidParams('id'), async (c) => {
+  try {
+    const { firm } = c.get('firm');
+    const parsed = await body(
+      c,
+      z.object({
+        parts: z
+          .array(z.object({ amount: z.number().positive(), date: isoDate }))
+          .length(2),
+      })
+    );
+    if (!parsed.success) return invalid(c, parsed);
+    await PayoutQueueService.splitLine({
+      firmId: firm.id,
+      lineId: c.req.param('id') as string,
+      parts: parsed.data.parts,
+      actorId: c.get('user').id,
+      ip: portalClientIp(c),
+    });
+    return c.json({ success: true });
+  } catch (error) {
+    return fail(c, error, 'Failed to split the transfer');
+  }
+});
+
+/** Corrects a recorded transfer; paidOn null = not sent or returned. */
+lawFirmPayouts.post(
+  '/lines/:id/correct',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const { firm } = c.get('firm');
+      const parsed = await body(
+        c,
+        z.object({
+          paidOn: isoDate.nullable(),
+          reason: z.string().trim().min(1).max(500),
+        })
+      );
+      if (!parsed.success) return invalid(c, parsed);
+      await PayoutQueueService.correctLine({
+        firmId: firm.id,
+        lineId: c.req.param('id') as string,
+        paidOn: parsed.data.paidOn,
+        reason: parsed.data.reason,
+        actorId: c.get('user').id,
+        ip: portalClientIp(c),
+      });
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Failed to correct the transfer');
+    }
+  }
+);
+
+/** Other debits on the account that use the same daily limit. */
+lawFirmPayouts.post('/debits', async (c) => {
+  try {
+    const { firm } = c.get('firm');
+    const parsed = await body(
+      c,
+      z.object({
+        paidOn: isoDate,
+        amount: z.number().positive().max(10_000_000),
+        note: z.string().trim().max(200).nullable().optional(),
+      })
+    );
+    if (!parsed.success) return invalid(c, parsed);
+    await PayoutQueueService.addDebit({
+      firmId: firm.id,
+      paidOn: parsed.data.paidOn,
+      amount: parsed.data.amount,
+      note: parsed.data.note ?? null,
+      actorId: c.get('user').id,
+      ip: portalClientIp(c),
+    });
+    return c.json({ success: true });
+  } catch (error) {
+    return fail(c, error, 'Failed to record the debit');
+  }
+});
+
+lawFirmPayouts.delete('/debits/:id', validateUuidParams('id'), async (c) => {
+  try {
+    const { firm } = c.get('firm');
+    await PayoutQueueService.removeDebit({
+      firmId: firm.id,
+      id: c.req.param('id') as string,
+      actorId: c.get('user').id,
+      ip: portalClientIp(c),
+    });
+    return c.json({ success: true });
+  } catch (error) {
+    return fail(c, error, 'Failed to remove the debit');
   }
 });
 
@@ -197,9 +312,16 @@ lawFirmPayouts.get(
   async (c) => {
     try {
       const { firm } = c.get('firm');
+      const release = z
+        .string()
+        .uuid()
+        .optional()
+        .safeParse(c.req.query('release'));
+      if (!release.success) return invalid(c, release);
       const result = await PayoutQueueService.getDownload({
         firmId: firm.id,
         claimId: c.req.param('id') as string,
+        releaseId: release.data ?? null,
         kind: c.req.param('kind') as 'ze' | 'bescheid',
         actorId: c.get('user').id,
         ip: portalClientIp(c),
@@ -312,6 +434,47 @@ lawFirmPayouts.post(
 export const adminPayouts = new Hono();
 
 adminPayouts.use('*', authMiddleware, requireRole('admin'));
+
+/** "Priority payout requested" for one payout; reason null clears it. */
+adminPayouts.put(
+  '/releases/:id/priority',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const parsed = await body(
+        c,
+        z.object({ reason: z.string().trim().min(1).max(300).nullable() })
+      );
+      if (!parsed.success) return invalid(c, parsed);
+      await PayoutQueueService.setPriority(
+        c.req.param('id') as string,
+        parsed.data.reason,
+        c.get('user').id
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Failed to save the priority request');
+    }
+  }
+);
+
+/** Reviewed plan for a transfer that needs more than two days. */
+adminPayouts.post(
+  '/releases/:id/transfer-plan',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      await PayoutQueueService.splitLine({
+        releaseId: c.req.param('id') as string,
+        staff: true,
+        actorId: c.get('user').id,
+      });
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Failed to set the transfer plan');
+    }
+  }
+);
 
 adminPayouts.get('/reconciliation', async (c) => {
   try {

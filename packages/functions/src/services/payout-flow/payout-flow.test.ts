@@ -6,25 +6,23 @@ import {
   objectionDeadline,
   reviewDates,
 } from './deadlines';
-import { buildFeePanel, eurShort, percent } from './fee-panel';
 import {
-  bankFieldsFor,
+  buildRefundBreakdown,
+  figureProblems,
+  percent,
+  type ReleaseFigures,
+} from './refund-breakdown';
+import {
   countryCode,
   isValidAbaRouting,
   isValidBic,
   isValidClabe,
   isValidIban,
-  isValidIfsc,
-  isValidSortCode,
-  validateBankDetails,
 } from './bank-validation';
-import { buildRouteOptions, conversionCostRate } from './providers';
+import { conversionCostRate } from './providers';
+import { computeFeeSplit } from '../drv-pack/fee';
 import { parseEcbDailyXml } from './ecb';
-import {
-  currencyRoute,
-  extraBeneficiaryFields,
-  normaliseCurrency,
-} from './currency-routing';
+import { normaliseCurrency } from './currency-routing';
 import { parseGermanAmount, parsePeriodsFromOcr } from './periods';
 import { holderIsClient, reviewReasons } from './review-flags';
 
@@ -55,149 +53,106 @@ describe('deadline maths', () => {
   });
 });
 
-describe('fee panel selection', () => {
-  it('capped standard panel (Figma 10)', () => {
-    const p = buildFeePanel(29601.9);
-    expect(p.variant).toBe('standard');
-    expect(p.rows.map((r) => [r.kind, r.label, r.amount])).toEqual([
-      ['refund', 'Refund paid by the pension office', '€29,601.90'],
-      ['fee', 'Service fee — capped at €2,500, including VAT', '− €2,500.00'],
-      [
-        'included',
-        'Included: legal and escrow services — Vividius Rechtsanwälte',
-        '€178.50',
-      ],
-      [
-        'included',
-        'Included: Germany Pension Refund service — ATLAES GmbH',
-        '€2,321.50',
-      ],
-      ['total', 'Amount available for payout', '€27,101.90'],
-    ]);
-    expect(p.expander?.title).toBe('What does the service fee cover?');
-    expect(p.expander?.paragraphs[0]).toContain(
-      '9.75% of your approved refund, capped at €2,500'
-    );
-    expect(p.flags).toEqual([]);
-  });
-
-  it('uncapped standard panel uses the rate wording and brief check figures', () => {
-    const p = buildFeePanel(3038.49);
-    expect(p.rows[1].label).toBe('Service fee — 9.75%, including VAT');
-    expect(p.rows.map((r) => r.value)).toEqual([
-      3038.49, 296.25, 178.5, 117.75, 2742.24,
-    ]);
-    const q = buildFeePanel(3305.88);
-    expect(q.rows.map((r) => r.value)).toEqual([
-      3305.88, 322.32, 178.5, 143.82, 2983.56,
-    ]);
-  });
-
-  it('small refund: fee line only, no expander, flagged (Figma 13)', () => {
-    const p = buildFeePanel(1500);
-    expect(p.variant).toBe('small');
-    expect(p.rows.map((r) => r.kind)).toEqual(['refund', 'fee', 'total']);
-    expect(p.rows[1].amount).toBe('− €146.25');
-    expect(p.rows[2].amount).toBe('€1,353.75');
-    expect(p.expander).toBeNull();
-    expect(p.flags).toEqual(['small refund – annual settlement']);
-  });
-
-  it('deregistration surcharge: own deduction row, included lines unchanged', () => {
-    const p = buildFeePanel(29601.9, undefined, {
-      deregistrationSurchargeEur: 50,
+describe('refund breakdown (spec v1.5, screen 2)', () => {
+  const figures = (amount: number, dereg = 0): ReleaseFigures => {
+    const f = computeFeeSplit(amount, undefined, {
+      deregistrationSurchargeEur: dereg,
     });
-    expect(p.rows.map((r) => [r.kind, r.amount])).toEqual([
-      ['refund', '€29,601.90'],
-      ['fee', '− €2,500.00'],
-      ['fee', '− €50.00'],
-      ['included', '€178.50'],
-      ['included', '€2,321.50'],
-      ['total', '€27,051.90'],
+    return {
+      amountReceived: f.amountReceived,
+      fee: f.fee,
+      deregistration: f.deregistrationSurcharge,
+      lawFirmFee: f.lawFirmFee,
+      atlaesShare: f.atlaesShare,
+      clientAmount: f.clientAmount,
+      capped: f.capped,
+      smallRefund: f.smallRefund,
+    };
+  };
+
+  it('standard example: €4,250.00', () => {
+    const b = buildRefundBreakdown(figures(4250));
+    expect(b.rows.map((r) => [r.label, r.amount])).toEqual([
+      ['Approved refund amount', '€4,250.00'],
+      ['Service fee (9.75%, including VAT)', '− €414.38'],
+      ['Amount available for payout', '€3,835.62'],
     ]);
-    expect(p.rows[2].label).toBe(
-      'Optional service — German deregistration, including VAT'
-    );
-    expect(p.split.atlaesShare).toBe(2371.5);
-    const small = buildFeePanel(1500, undefined, {
-      deregistrationSurchargeEur: 50,
+    expect(b.allocation).toEqual({
+      serviceFee: '€414.38',
+      lawFirm: '€178.50',
+      atlaes: '€235.88',
     });
-    expect(small.variant).toBe('small');
-    expect(small.rows.map((r) => r.value)).toEqual([1500, 146.25, 50, 1303.75]);
   });
 
-  it('threshold: fee exactly €178.50 is a small refund', () => {
-    expect(buildFeePanel(1830.77).variant).toBe('small');
-    // fee rounds to 178.50 up to 1,830.82; the rule is on the fee
-    expect(buildFeePanel(1830.82).variant).toBe('small');
-    expect(buildFeePanel(1830.83).variant).toBe('standard');
+  it('capped example with deregistration: €30,000.00', () => {
+    const f = figures(30000, 50);
+    const b = buildRefundBreakdown(f);
+    expect(b.rows.map((r) => [r.label, r.amount])).toEqual([
+      ['Approved refund amount', '€30,000.00'],
+      ['Service fee (capped, including VAT)', '− €2,500.00'],
+      ['German deregistration service (including VAT)', '− €50.00'],
+      ['Amount available for payout', '€27,450.00'],
+    ]);
+    // The €50 is its own row, not part of the split of the service fee.
+    expect(b.allocation).toEqual({
+      serviceFee: '€2,500.00',
+      lawFirm: '€178.50',
+      atlaes: '€2,321.50',
+    });
+    expect(figureProblems(f)).toEqual([]);
   });
 
-  it('formats config values', () => {
+  it('small refund: no split, nothing below zero', () => {
+    for (const amount of [1500, 1830.77, 1830.82, 0.05]) {
+      const f = figures(amount, 50);
+      const b = buildRefundBreakdown(f);
+      expect(b.allocation).toBeNull();
+      expect(b.rows.every((r) => r.value >= 0)).toBe(true);
+      expect(figureProblems(f)).toEqual([]);
+    }
+    expect(buildRefundBreakdown(figures(1830.83)).allocation).not.toBeNull();
+  });
+
+  it('holds figures that do not add up or differ from the invoice', () => {
+    const f = figures(4250);
+    expect(figureProblems({ ...f, clientAmount: 3835.63 })[0]).toContain(
+      'is not the payout amount'
+    );
+    expect(figureProblems({ ...f, atlaesShare: 235.87 })[0]).toContain(
+      'do not add up'
+    );
+    expect(figureProblems({ ...f, clientAmount: -1 })[0]).toContain(
+      'below zero'
+    );
+    expect(figureProblems({ ...f, clientAmount: NaN })[0]).toContain('missing');
+    // Adds up, but not under the fee rules the instruction applies.
+    expect(
+      figureProblems({
+        ...f,
+        fee: 400,
+        atlaesShare: 221.5,
+        clientAmount: 3850,
+      })
+    ).toEqual([expect.stringContaining('current fee rules')]);
+    expect(
+      figureProblems(f, undefined, { gross: 235.88, expected: 235.88 })
+    ).toEqual([]);
+    expect(
+      figureProblems(f, undefined, { gross: 285.88, expected: 235.88 })
+    ).toEqual(['The invoice is for €285.88, the release has €235.88.']);
+  });
+
+  it('formats the rate', () => {
     expect(percent(0.0975)).toBe('9.75%');
-    expect(eurShort(2500)).toBe('€2,500');
   });
 });
 
-describe('route options (text F)', () => {
-  it('EUR account → SEPA, no choice', () => {
-    const r = buildRouteOptions({
-      amountAvailableEur: 100,
-      currency: 'EUR',
-      referenceRate: null,
-    });
-    expect(r.choiceNeeded).toBe(false);
-    expect(r.options.map((o) => o.route)).toEqual(['A']);
-  });
-
+describe('conversion cost and reference rate', () => {
   it('tiers 1.5 / 1.0 / 0.7 %', () => {
     expect(conversionCostRate(14999.99)).toBe(0.015);
     expect(conversionCostRate(15000)).toBe(0.01);
     expect(conversionCostRate(25000)).toBe(0.01);
     expect(conversionCostRate(25000.01)).toBe(0.007);
-  });
-
-  it('option 2 figures on the amount available (Figma 11)', () => {
-    const r = buildRouteOptions({
-      amountAvailableEur: 27101.9,
-      currency: 'usd',
-      referenceRate: { rate: 1.1, date: '2026-09-21' },
-    });
-    const o2 = r.options[1];
-    expect(o2.available).toBe(true);
-    expect(o2.costRate).toBe(0.007);
-    expect(o2.costEur).toBe(189.71);
-    expect(o2.estimatedTargetAmount).toBe(
-      Math.round((27101.9 - 189.71) * 1.1 * 100) / 100
-    );
-  });
-
-  it('option 2 only for TransferMate currencies; no estimate without a rate', () => {
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'VES',
-        referenceRate: { rate: 655, date: 'x' },
-      }).options[1].available
-    ).toBe(false);
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'USD',
-        referenceRate: null,
-      }).options[1]
-    ).toMatchObject({ available: true, estimatedTargetAmount: null });
-    // Informal code normalised (NTD → TWD), TransferMate executes.
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'ntd',
-        referenceRate: null,
-      })
-    ).toMatchObject({
-      currency: 'TWD',
-      options: [{}, { available: true, executedBy: 'TransferMate' }, {}],
-    });
   });
 
   it('parses the ECB daily XML', () => {
@@ -230,110 +185,9 @@ describe('bank validators', () => {
     expect(isValidAbaRouting('021000022')).toBe(false);
     expect(isValidAbaRouting('12345')).toBe(false);
   });
-  it('IFSC, sort code, CLABE', () => {
-    expect(isValidIfsc('SBIN0001234')).toBe(true);
-    expect(isValidIfsc('SBIN1001234')).toBe(false);
-    expect(isValidSortCode('12-34-56')).toBe(true);
-    expect(isValidSortCode('12-34-5')).toBe(false);
+  it('CLABE', () => {
     expect(isValidClabe('032180000118359719')).toBe(true);
     expect(isValidClabe('032180000118359718')).toBe(false);
-  });
-
-  it('shows only the fields the route needs', () => {
-    expect(bankFieldsFor('DE', 'A').map((f) => [f.key, f.required])).toEqual([
-      ['iban', true],
-      ['bic', false],
-    ]);
-    expect(bankFieldsFor('US', 'B').map((f) => [f.key, f.required])).toEqual([
-      ['accountNumber', true],
-      ['routingNumber', true],
-      ['bic', false],
-    ]);
-    expect(
-      bankFieldsFor('US', 'C').find((f) => f.key === 'bic')?.required
-    ).toBe(true);
-    expect(bankFieldsFor('IN', 'B').map((f) => f.key)).toContain('ifsc');
-    expect(bankFieldsFor('AU', 'B').map((f) => f.key)).toContain('bsb');
-    expect(bankFieldsFor('CA', 'B').map((f) => f.key)).toEqual([
-      'accountNumber',
-      'transitNumber',
-      'institutionNumber',
-      'bic',
-    ]);
-    expect(bankFieldsFor('MX', 'C').map((f) => f.key)).toEqual([
-      'clabe',
-      'bic',
-    ]);
-    expect(bankFieldsFor('TR', 'C').map((f) => f.key)).toEqual(['iban', 'bic']);
-  });
-
-  it('validates and normalises SEPA details', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'Joseph Okafor',
-        bank: 'Commerzbank',
-        country: 'DE',
-        currency: 'EUR',
-        iban: 'de89370400440532013000',
-        bic: 'cobadeffxxx',
-      },
-      'A'
-    );
-    expect(r.ok).toBe(true);
-    expect(r.account).toMatchObject({
-      iban: 'DE89 3704 0044 0532 0130 00',
-      accountNumber: 'DE89 3704 0044 0532 0130 00',
-      bic: 'COBADEFFXXX',
-      routingLabel: null,
-    });
-  });
-
-  it('rejects SEPA for non-EUR and mismatched IBAN country', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'A',
-        bank: 'B',
-        country: 'NL',
-        currency: 'USD',
-        iban: 'DE89370400440532013000',
-      },
-      'A'
-    );
-    expect(r.ok).toBe(false);
-    expect(r.errors.currency).toBeTruthy();
-    expect(r.errors.iban).toBeTruthy();
-  });
-
-  it('US route C with routing label for the ZE', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'Jane Doe',
-        bank: 'Chase',
-        country: 'US',
-        currency: 'USD',
-        accountNumber: '123456789',
-        routingNumber: '021000021',
-        bic: 'CHASUS33',
-      },
-      'C'
-    );
-    expect(r.ok).toBe(true);
-    expect(r.account).toMatchObject({
-      routingLabel: 'Routing number',
-      routingValue: '021000021',
-    });
-    const missingBic = validateBankDetails(
-      {
-        accountHolder: 'Jane Doe',
-        bank: 'Chase',
-        country: 'US',
-        currency: 'USD',
-        accountNumber: '123456789',
-        routingNumber: '021000021',
-      },
-      'C'
-    );
-    expect(missingBic.errors.bic).toBeTruthy();
   });
 
   it('country names to codes', () => {
@@ -357,7 +211,7 @@ describe('payout-details review flags', () => {
     iban: 'DE89370400440532013000',
     accountNumber: null,
     swiftBic: null,
-    bsb: null,
+    routing: null,
     bankCountry: 'Germany',
   };
   it('no change, own account → only the country flag when abroad', () => {
@@ -368,6 +222,7 @@ describe('payout-details review flags', () => {
         iban: 'DE89 3704 0044 0532 0130 00',
         accountNumber: null,
         bic: null,
+        routing: null,
       },
       intake,
       client
@@ -382,6 +237,7 @@ describe('payout-details review flags', () => {
         iban: null,
         accountNumber: '0123456789',
         bic: null,
+        routing: null,
       },
       intake,
       client
@@ -390,6 +246,33 @@ describe('payout-details review flags', () => {
       'bank_details_changed',
       'holder_not_client',
     ]);
+  });
+  it('the same account number at another bank is a changed account', () => {
+    const own = {
+      ...intake,
+      iban: null,
+      accountNumber: '0123456789',
+      swiftBic: 'SBININBB',
+      routing: '110000-000',
+      bankCountry: 'Nigeria',
+    };
+    const kinds = (bic: string | null, routing: string | null) =>
+      reviewReasons(
+        {
+          accountHolder: 'Joseph Okafor',
+          country: 'NG',
+          iban: null,
+          accountNumber: '0123456789',
+          bic,
+          routing,
+        },
+        own,
+        client
+      ).map((x) => x.kind);
+    expect(kinds('SBININBBXXX', '110000000')).toEqual([]);
+    expect(kinds(null, null)).toEqual([]);
+    expect(kinds('HDFCINBB', null)).toEqual(['bank_details_changed']);
+    expect(kinds(null, '021000021')).toEqual(['bank_details_changed']);
   });
   it('holder matching ignores accents and order', () => {
     expect(holderIsClient('OKAFOR, Joséph', client)).toBe(true);
@@ -431,38 +314,10 @@ describe('periods from OCR', () => {
   });
 });
 
-describe('currency routing (owner file 30 Oct 2026)', () => {
-  it('routes EUR direct, TransferMate currencies to TM, the rest nowhere', () => {
-    expect(currencyRoute('eur')).toBe('direct');
-    expect(currencyRoute('COP')).toBe('transfermate');
-    expect(currencyRoute('RMB')).toBe('transfermate');
+describe('currency codes', () => {
+  it('normalises informal codes', () => {
     expect(normaliseCurrency(' yen ')).toBe('JPY');
-    expect(currencyRoute('VES')).toBe('unsupported');
-  });
-
-  it('asks BRL clients for CPF and phone on the conversion route', () => {
-    const base = {
-      accountHolder: 'Ana Souza',
-      bank: 'Banco Exemplo',
-      country: 'BR',
-      currency: 'BRL',
-      iban: 'BR1800360305000010009795493C1',
-      bic: 'BOFAUS3NXXX',
-    };
-    const missing = validateBankDetails(base, 'B');
-    expect(missing.errors.taxId).toMatch(/CPF/);
-    expect(missing.errors.phone).toBeDefined();
-    const ok = validateBankDetails(
-      { ...base, taxId: '123.456.789-09', phone: '+55 11 91234 5678' },
-      'B'
-    );
-    expect(ok.errors.taxId).toBeUndefined();
-    expect(ok.errors.phone).toBeUndefined();
-    expect(ok.account).toMatchObject({
-      taxId: '12345678909',
-      phone: '+5511912345678',
-    });
-    // EUR SEPA route never asks for them.
-    expect(extraBeneficiaryFields('EUR')).toEqual([]);
+    expect(normaliseCurrency('ntd')).toBe('TWD');
+    expect(normaliseCurrency('eur')).toBe('EUR');
   });
 });

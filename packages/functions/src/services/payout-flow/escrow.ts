@@ -7,19 +7,21 @@
  *    the TransferMate receipt; the account's post-signing payout status.
  *  - admin: payout hold, contact pause with next-contact date, "decision
  *    went to the client directly", the TransferMate onward transfer with
- *    its receipt, the expected arrival of a direct payment, tasks.
+ *    its receipt, the expected arrival of a direct payment, tasks;
+ *    GPR (spec v1.5, screens 5 and 6): the delay told to the client, and
+ *    payment confirmations kept private until staff publish them.
  *
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { documents } from '../../drizzle/schema/shared';
-import { payoutReleases } from '../../drizzle/schema/payout';
+import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
@@ -29,25 +31,57 @@ import {
   payoutTasks,
   type PayoutTaskKind,
 } from '../../drizzle/schema/payout-emails';
-import { PayoutEmailService, PAYOUT_TASK_LABELS } from '../payout-emails';
-import { expectedArrival } from '../payout-emails/planner';
-import { OpsSettingsService } from '../ops-settings';
-import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
+import {
+  accountEnding,
+  PayoutEmailService,
+  PAYOUT_TASK_LABELS,
+} from '../payout-emails';
+import {
+  formalDeadline,
+  isIsoDate,
+  todayBerlin,
+  type IsoDate,
+} from './deadlines';
 import { normaliseCurrency } from './currency-routing';
+import { clientTransfer } from '../payout-queue/lines';
+import { dailyTransferLimitEur } from '../payout-queue/config';
+import { DecisionReportService } from './decision-report';
+import { checkPeriods } from './periods';
+import { REFUND_TASK_KINDS } from './refund-documents';
+import {
+  awardFigures,
+  awardState,
+  suggestedPriorAward,
+  type AwardBasis,
+} from './additional-award';
+import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
   PayoutFlowError,
+  needsInvoice,
   PayoutFlowService,
   type Actor,
   type ClientPayoutTask,
-  type ClientTransferView,
+  payoutMethodView,
 } from './index';
-import type { PayoutRouteCode } from './providers';
-import { productOf } from '../payout-emails';
+import {
+  activeDelay,
+  parseConfirmation,
+  partsToConfirm,
+  PayoutConfirmationService,
+} from './confirmations';
+import {
+  clientTransferView,
+  confirmationView,
+  type ClientTransferView,
+} from './transfer-view';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
 const MAX_DECISION_PAGES = 10;
+
+/** `documents.document_type` of evidence; never listed to the client. */
+export const PAYMENT_CONFIRMATION_DOCUMENT = 'payment_confirmation';
 
 /**
  * The client's scans or photos of the decision, in upload order, as one
@@ -104,7 +138,12 @@ export class PayoutEscrowService {
   static async clientExtras(
     claim: ClaimRow,
     rows: ReleaseRow[],
-    decisionPublished: boolean
+    decisionPublished: boolean,
+    /**
+     * Payout spec v1.5 (GPR): no client contact before the match, so no
+     * "upload your decision" request either; staff chase it internally.
+     */
+    gated = false
   ): Promise<{
     tasks: ClientPayoutTask[];
     decisionRequest: {
@@ -119,10 +158,10 @@ export class PayoutEscrowService {
     const pending = await PayoutFlowService.pendingClientUpload(claim.id);
     // EM: funds in, no verified decision, and the request is due (sent, or
     // known to have gone to the client).
-    const requested = (await PayoutEmailService.log(claim.id)).some(
-      (l) => l.template === 'EM'
-    );
+    const log = await PayoutEmailService.log(claim.id);
+    const requested = log.some((l) => l.template === 'EM');
     const open =
+      !gated &&
       !decisionPublished &&
       live.length > 0 &&
       (requested || !!claim.decisionDirectToClientAt);
@@ -139,90 +178,18 @@ export class PayoutEscrowService {
     const signed = [...live].reverse().find((r) => r.status === 'signed');
     let transfer: ClientTransferView | null = null;
     if (signed) {
-      const [line] = await db
-        .select()
-        .from(payoutLines)
-        .where(
-          and(
-            eq(payoutLines.payoutReleaseId, signed.id),
-            eq(payoutLines.kind, 'client')
-          )
-        )
-        .limit(1);
-      const paidOn = line?.status === 'paid' ? (line.paidOn ?? null) : null;
-      const route = (signed.route as PayoutRouteCode | null) ?? null;
-      const product = productOf(claim);
-      const timers = (await OpsSettingsService.payoutTimers())[product];
-      const onwardDone = !!signed.onwardTransferDate;
-      const stage: ClientTransferView['stage'] =
-        route === 'B'
-          ? onwardDone
-            ? 'sent'
-            : paidOn
-              ? 'funding'
-              : 'queued'
-          : paidOn
-            ? 'sent'
-            : 'queued';
-      const arrival =
-        stage === 'sent'
-          ? expectedArrival(
-              {
-                id: signed.id,
-                status: 'signed',
-                fundsRecordedOn: signed.valueDate,
-                invitedOn: null,
-                signable: true,
-                route,
-                queued: true,
-                clientLinePaidOn: paidOn,
-                onward: {
-                  transferDate: signed.onwardTransferDate ?? null,
-                  hasReceipt: !!signed.onwardReceiptDocumentId,
-                  expectedArrival:
-                    route === 'B' ? (signed.expectedArrivalDate ?? null) : null,
-                },
-                expectedArrival:
-                  route === 'B' ? null : (signed.expectedArrivalDate ?? null),
-                receiptStatus: null,
-              },
-              timers
-            )
-          : null;
-      transfer = {
-        releaseId: signed.id,
-        route,
-        stage,
-        sentOn:
-          stage === 'sent'
-            ? route === 'B'
-              ? (signed.onwardTransferDate ?? null)
-              : paidOn
-            : null,
-        amountSent:
-          stage !== 'sent'
-            ? null
-            : route === 'B'
-              ? signed.onwardAmount !== null
-                ? Number(signed.onwardAmount)
-                : null
-              : line
-                ? Number(line.amount)
-                : null,
-        currency:
-          route === 'B' && stage === 'sent'
-            ? (signed.onwardCurrency ?? signed.account?.currency ?? 'EUR')
-            : 'EUR',
-        expectedArrival: arrival,
-        hasReceipt: !!signed.onwardReceiptDocumentId,
-        receiptStatus: signed.receiptStatus ?? null,
-      };
-      if (stage === 'sent' && !signed.receiptStatus) {
+      transfer = await clientTransferView(
+        claim,
+        signed,
+        gated,
+        log.some((l) => l.template === 'E4B' && l.releaseId === signed.id)
+      );
+      if (transfer.stage === 'sent' && !signed.receiptStatus) {
         tasks.push({
           kind: 'confirm_receipt',
           id: signed.id,
           title: 'Let us know when your payout arrives',
-          dueDate: arrival,
+          dueDate: transfer.expectedArrival,
           href: '/account/payout/receipt',
         });
       }
@@ -278,7 +245,7 @@ export class PayoutEscrowService {
         releaseId: null,
         urgent: false,
         detail:
-          'The client uploaded a copy of the decision. Check it, record who received it and when, verify the review due date and publish it.',
+          'The client uploaded a copy of the decision. Check it, record who received it and when, verify the notification date and the objection deadline with Vividius and publish it.',
       }
     );
     return { decisionId: view.id };
@@ -328,11 +295,16 @@ export class PayoutEscrowService {
       .limit(1);
     if (!r) throw new PayoutFlowError('Payout not found', 404);
     if (r.receiptStatus === status) return;
+    if (readinessGated(claim) && !(await this.isDispatched(r)))
+      throw new PayoutFlowError('Your transfer has not been sent yet.', 409);
     await db
       .update(payoutReleases)
       .set({
         receiptStatus: status,
         receiptStatusAt: new Date(),
+        // Any earlier delay is over; a missing payment needs a new date.
+        delayReason: null,
+        delayUpdateBy: null,
         updatedAt: new Date(),
       })
       .where(eq(payoutReleases.id, r.id));
@@ -351,7 +323,8 @@ export class PayoutEscrowService {
 
   static async clientReceiptUrl(
     userId: string,
-    releaseId: string
+    releaseId: string,
+    part = 1
   ): Promise<string | null> {
     const claim = await PayoutFlowService.claimForUser(userId);
     const [r] = await db
@@ -364,11 +337,26 @@ export class PayoutEscrowService {
         )
       )
       .limit(1);
-    if (!r?.docId) return null;
+    if (!r) return null;
+    let docId = r.docId;
+    if (readinessGated(claim)) {
+      // Evidence is private until staff published it. A receipt of the
+      // 30 Oct flow stays available if the client was sent it.
+      const row = (
+        await PayoutConfirmationService.forReleases([releaseId])
+      ).find((c) => c.part === part && c.publishedAt);
+      const shared =
+        !row &&
+        (await PayoutEmailService.log(claim.id)).some(
+          (l) => l.template === 'E4B' && l.releaseId === releaseId
+        );
+      docId = row?.documentId ?? (shared ? r.docId : null);
+    }
+    if (!docId) return null;
     const [doc] = await db
       .select({ s3Key: documents.s3Key })
       .from(documents)
-      .where(and(eq(documents.id, r.docId), eq(documents.userId, claim.userId)))
+      .where(and(eq(documents.id, docId), eq(documents.userId, claim.userId)))
       .limit(1);
     return doc ? getPresignedUrl(doc.s3Key, 900) : null;
   }
@@ -515,6 +503,12 @@ export class PayoutEscrowService {
         'Only TransferMate payouts have an onward transfer',
         409
       );
+    const claim = await PayoutFlowService.getClaim(claimId);
+    const gated = readinessGated(claim);
+    if (gated && input.receipt)
+      throw new PayoutFlowError(
+        'Upload the evidence as a payment confirmation; it stays private until you publish it.'
+      );
     const set: Partial<typeof payoutReleases.$inferInsert> = {
       onwardRecordedAt: new Date(),
       onwardRecordedBy: actor.id,
@@ -539,7 +533,6 @@ export class PayoutEscrowService {
     if (input.expectedArrival) set.expectedArrivalDate = input.expectedArrival;
     if (input.receipt) {
       checkUpload(input.receipt);
-      const claim = await PayoutFlowService.getClaim(claimId);
       set.onwardReceiptDocumentId = await PayoutFlowService.storeFile(
         claim,
         'transfermate',
@@ -551,6 +544,20 @@ export class PayoutEscrowService {
         'transfer_receipt',
         'transfer_receipt'
       );
+    }
+    if (gated) {
+      // The date tells the client the money is on its way: all or nothing.
+      const next = { ...r, ...set };
+      if (
+        !next.onwardAmount ||
+        !next.onwardCurrency ||
+        !next.onwardTransferDate
+      )
+        throw new PayoutFlowError(
+          'Enter the amount, the currency and the transfer date'
+        );
+      if (next.onwardTransferDate > todayBerlin())
+        throw new PayoutFlowError('The transfer date is in the future');
     }
     const [row] = await db
       .update(payoutReleases)
@@ -574,14 +581,15 @@ export class PayoutEscrowService {
       row.onwardAmount &&
       row.onwardCurrency &&
       row.onwardTransferDate &&
-      row.expectedArrivalDate &&
-      row.onwardReceiptDocumentId
+      (gated || (row.expectedArrivalDate && row.onwardReceiptDocumentId))
     )
       await this.resolveTasksByKind(
         claimId,
         ['transfer_record_incomplete', 'email_fields_missing'],
         actor.id
       );
+    if (gated && !r.onwardTransferDate)
+      await PayoutConfirmationService.onClientTransferSent(releaseId);
     await PayoutEmailService.run(claimId);
     return row;
   }
@@ -608,6 +616,235 @@ export class PayoutEscrowService {
         date,
       }
     );
+    await PayoutEmailService.run(claimId);
+  }
+
+  // ---------------- GPR: delay and confirmations (spec v1.5) ----------------
+
+  private static async isDispatched(r: ReleaseRow): Promise<boolean> {
+    if (r.route === 'B') return !!r.onwardTransferDate;
+    return !!(await PayoutConfirmationService.transferOf(r.id))?.completedOn;
+  }
+
+  private static async gatedRelease(
+    claimId: string,
+    releaseId: string
+  ): Promise<{ claim: ClaimRow; r: ReleaseRow }> {
+    const claim = await PayoutFlowService.getClaim(claimId);
+    if (!readinessGated(claim))
+      throw new PayoutFlowError(
+        'This applies to Germany Pension Refund payouts only',
+        409
+      );
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.id, releaseId),
+          eq(payoutReleases.claimId, claimId)
+        )
+      )
+      .limit(1);
+    if (!r || r.status === 'cancelled')
+      throw new PayoutFlowError('Payout not found', 404);
+    return { claim, r };
+  }
+
+  /**
+   * Tells the client why the payout takes longer and when the next update
+   * comes. Before the signature it replaces the estimate on the screens;
+   * afterwards the client also gets the delay e-mail, once per date.
+   */
+  static async setDelay(
+    claimId: string,
+    releaseId: string,
+    input: { reason: string; updateBy: IsoDate } | null,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    let reason: string | null = null;
+    if (input) {
+      reason = input.reason.replace(/\s+/g, ' ').trim();
+      if (!reason)
+        throw new PayoutFlowError('Enter the reason the client will read');
+      if (!/[.!?]$/.test(reason)) reason += '.';
+      if (reason.length > 300)
+        throw new PayoutFlowError('Keep the reason under 300 characters');
+      if (!isIsoDate(input.updateBy)) throw new PayoutFlowError('Invalid date');
+      if (input.updateBy <= todayBerlin())
+        throw new PayoutFlowError(
+          'The next update must be after today, on a day you can keep'
+        );
+      if (r.receiptStatus !== 'not_received' && (await this.isDispatched(r)))
+        throw new PayoutFlowError('This payout has already been sent', 409);
+    }
+    await db
+      .update(payoutReleases)
+      .set({
+        delayReason: reason,
+        delayUpdateBy: input?.updateBy ?? null,
+        delaySetAt: new Date(),
+        delaySetBy: actor.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, r.id));
+    await PayoutFlowService.audit(actor, 'payout_delay_set', claimId, {
+      releaseId,
+      reason,
+      updateBy: input?.updateBy ?? null,
+    });
+    await PayoutEmailService.run(claimId);
+  }
+
+  /** Stores the evidence of a transfer; the client does not see it yet. */
+  static async addConfirmation(
+    claimId: string,
+    releaseId: string,
+    input: Parameters<typeof parseConfirmation>[0] & {
+      part: number;
+      file: File | null;
+    },
+    actor: Actor
+  ): Promise<string> {
+    const { claim, r } = await this.gatedRelease(claimId, releaseId);
+    if (r.status !== 'signed')
+      throw new PayoutFlowError(
+        'The client has not authorised this payout',
+        409
+      );
+    const transfer = await PayoutConfirmationService.transferOf(r.id);
+    if (
+      !Number.isInteger(input.part) ||
+      input.part < 1 ||
+      input.part > partsToConfirm(r, transfer)
+    )
+      throw new PayoutFlowError('Choose which transfer this confirms');
+    const parsed = parseConfirmation(input, r.route === 'B');
+    if (!parsed.ok) throw new PayoutFlowError(parsed.error);
+    if (!input.file) throw new PayoutFlowError('Add the confirmation document');
+    checkUpload(input.file);
+    const current = await PayoutConfirmationService.forReleases([r.id]);
+    if (current.some((c) => c.part === input.part && c.publishedAt))
+      throw new PayoutFlowError(
+        'A confirmation is already published for this transfer. Withdraw it first.',
+        409
+      );
+    const bytes = Buffer.from(await input.file.arrayBuffer());
+    // No claim-document role: the claim's document list is the client's too.
+    const documentId = await PayoutFlowService.storeFile(
+      claim,
+      'confirmation',
+      { name: input.file.name, type: input.file.type, bytes },
+      PAYMENT_CONFIRMATION_DOCUMENT,
+      null
+    );
+    const row = await PayoutConfirmationService.add(
+      r.id,
+      { ...parsed.value, part: input.part, documentId, bytes },
+      actor.id
+    );
+    await PayoutFlowService.audit(
+      actor,
+      'payout_confirmation_uploaded',
+      claimId,
+      { releaseId, confirmationId: row.id, part: row.part, documentId }
+    );
+    return row.id;
+  }
+
+  /** "Publish & notify client": only evidence that matches the record. */
+  static async publishConfirmation(
+    claimId: string,
+    releaseId: string,
+    confirmationId: string,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    const row = (await PayoutConfirmationService.forReleases([r.id])).find(
+      (c) => c.id === confirmationId
+    );
+    if (!row) throw new PayoutFlowError('Confirmation not found', 404);
+    if (row.publishedAt) return;
+    if (r.receiptStatus === 'not_received')
+      throw new PayoutFlowError(
+        'This payment is reported missing. Resolve that first.',
+        409
+      );
+    const problems = await PayoutConfirmationService.problems(
+      row,
+      r,
+      await PayoutConfirmationService.transferOf(r.id)
+    );
+    if (problems.length)
+      throw new PayoutFlowError(problems.join(' '), 409, 'mismatch');
+    if (!(await PayoutConfirmationService.markPublished(row.id, actor.id)))
+      return;
+    await PayoutFlowService.audit(
+      actor,
+      'payout_confirmation_published',
+      claimId,
+      { releaseId, confirmationId, part: row.part }
+    );
+    await PayoutEmailService.run(claimId);
+  }
+
+  static async withdrawConfirmation(
+    claimId: string,
+    releaseId: string,
+    confirmationId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    if (!reason.trim()) throw new PayoutFlowError('Enter a reason');
+    const n = await PayoutConfirmationService.withdraw(
+      r.id,
+      { id: confirmationId },
+      actor.id
+    );
+    if (!n) throw new PayoutFlowError('Confirmation not found', 404);
+    await PayoutFlowService.audit(
+      actor,
+      'payout_confirmation_withdrawn',
+      claimId,
+      { releaseId, confirmationId, reason: reason.trim() }
+    );
+    await PayoutEmailService.run(claimId);
+  }
+
+  /**
+   * The payment partner's transfer came back. The client sees that it is
+   * being checked until a new one is recorded. (A direct payment is taken
+   * back by the law firm on its own line.)
+   */
+  static async onwardReturned(
+    claimId: string,
+    releaseId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    if (!reason.trim()) throw new PayoutFlowError('Enter a reason');
+    if (r.route !== 'B' || !r.onwardTransferDate)
+      throw new PayoutFlowError('No onward transfer is recorded', 409);
+    await db
+      .update(payoutReleases)
+      .set({
+        onwardAmount: null,
+        onwardCurrency: null,
+        onwardTransferDate: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, r.id));
+    await PayoutConfirmationService.onClientLineReopened(r.id, 1, actor.id);
+    await PayoutFlowService.audit(actor, 'payout_onward_returned', claimId, {
+      releaseId,
+      reason: reason.trim(),
+      amount: r.onwardAmount,
+      currency: r.onwardCurrency,
+      transferDate: r.onwardTransferDate,
+    });
     await PayoutEmailService.run(claimId);
   }
 
@@ -681,25 +918,97 @@ export class PayoutEscrowService {
           }
         : null;
     };
+    // Spec v1.5: GPR releases wait for the decision to be matched to them.
+    const gated = readinessGated(claim);
+    const decisions = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(
+          eq(payoutDecisions.claimId, claimId),
+          isNotNull(payoutDecisions.publishedAt)
+        )
+      )
+      .orderBy(desc(payoutDecisions.createdAt));
+    const published = decisions.at(0);
+    const award = gated && published ? awardState(published, releases) : null;
     const pending = await PayoutFlowService.pendingClientUpload(claimId);
-    let pendingUrl: string | null = null;
-    if (pending?.documentId) {
+    const clientLines = await db
+      .select()
+      .from(payoutLines)
+      .where(
+        and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
+      );
+    const transferOf = (releaseId: string) =>
+      clientTransfer(
+        clientLines.filter((l) => l.payoutReleaseId === releaseId)
+      );
+    const limit = dailyTransferLimitEur();
+    const evidence = await PayoutConfirmationService.forReleases(
+      releases.map((r) => r.id)
+    );
+    const urlOf = async (documentId: string | null | undefined) => {
+      if (!documentId) return null;
       const [doc] = await db
         .select({ s3Key: documents.s3Key })
         .from(documents)
-        .where(eq(documents.id, pending.documentId))
+        .where(eq(documents.id, documentId))
         .limit(1);
-      pendingUrl = doc ? await getPresignedUrl(doc.s3Key, 900) : null;
-    }
+      return doc ? getPresignedUrl(doc.s3Key, 900) : null;
+    };
+    const publishedAmount =
+      published?.refundAmountEur != null
+        ? Number(published.refundAmountEur)
+        : null;
     return {
       today: todayBerlin(),
+      readinessGated: gated,
       pendingUpload: pending
         ? {
             decisionId: pending.id,
             uploadedAt: iso(pending.createdAt),
-            documentUrl: pendingUrl,
+            documentUrl: await urlOf(pending.documentId),
           }
         : null,
+      // The published decision and its verified deadline (editable).
+      decision: published
+        ? {
+            decisionId: published.id,
+            receivedAt: published.receivedAt,
+            reviewBy: published.clientReviewBy,
+            reviewOutcome: published.reviewOutcome ?? null,
+            notificationDate: published.notificationDate ?? null,
+            formalDeadline:
+              claim.caseType === 'bav_cashout'
+                ? null
+                : formalDeadline(published, todayBerlin()),
+            deadlineVerifiedAt: iso(published.deadlineVerifiedAt),
+            documentUrl: await urlOf(published.documentId),
+            refundAmountEur: publishedAmount,
+            // Further decision on a case already paid out (spec v1.5).
+            award:
+              published && award && award.kind !== 'first'
+                ? {
+                    state: award.kind,
+                    basis: (published.awardBasis as AwardBasis | null) ?? null,
+                    priorAwardEur:
+                      published.priorAwardEur !== null
+                        ? Number(published.priorAwardEur)
+                        : null,
+                    suggestedPriorEur: suggestedPriorAward(decisions, releases),
+                    figures: awardFigures(published),
+                  }
+                : null,
+            periods: published.periods ?? [],
+            // Not 'ok': the client sees no table (spec v1.5, screen 1).
+            periodsCheck: checkPeriods(
+              published.periods ?? [],
+              publishedAmount
+            ),
+          }
+        : null,
+      // Client reports on the decision, newest first.
+      reports: await DecisionReportService.forAdmin(claimId),
       hold: claim.payoutHoldAt
         ? { reason: claim.payoutHoldReason, at: iso(claim.payoutHoldAt) }
         : null,
@@ -712,21 +1021,43 @@ export class PayoutEscrowService {
         : null,
       decisionDirectToClientAt: iso(claim.decisionDirectToClientAt),
       decisionNotReceivedAt: iso(claim.decisionNotReceivedAt),
-      transfers: releases
-        .filter((r) => r.status === 'signed')
-        .map((r) => ({
-          releaseId: r.id,
-          route: r.route,
-          invitedAt: iso(r.invitedAt),
-          signedAt: iso(r.signedAt),
-          onwardAmount: r.onwardAmount !== null ? Number(r.onwardAmount) : null,
-          onwardCurrency: r.onwardCurrency ?? r.account?.currency ?? null,
-          onwardTransferDate: r.onwardTransferDate ?? null,
-          hasReceipt: !!r.onwardReceiptDocumentId,
-          expectedArrivalDate: r.expectedArrivalDate ?? null,
-          receiptStatus: r.receiptStatus ?? null,
-          receiptStatusAt: iso(r.receiptStatusAt),
-        })),
+      transfers: await Promise.all(
+        releases
+          .filter((r) => r.status === 'signed')
+          .map(async (r) => ({
+            releaseId: r.id,
+            route: r.route,
+            invitedAt: iso(r.invitedAt),
+            signedAt: iso(r.signedAt),
+            onwardAmount:
+              r.onwardAmount !== null ? Number(r.onwardAmount) : null,
+            onwardCurrency: r.onwardCurrency ?? r.account?.currency ?? null,
+            onwardTransferDate: r.onwardTransferDate ?? null,
+            hasReceipt: !!r.onwardReceiptDocumentId,
+            expectedArrivalDate: r.expectedArrivalDate ?? null,
+            receiptStatus: r.receiptStatus ?? null,
+            receiptStatusAt: iso(r.receiptStatusAt),
+            accountEnding: accountEnding(r.account ?? null),
+            partsToConfirm: partsToConfirm(r, transferOf(r.id)),
+            confirmations: await Promise.all(
+              evidence
+                .filter((c) => c.releaseId === r.id)
+                .map(async (c) => ({
+                  id: c.id,
+                  ...confirmationView(c),
+                  publishedAt: iso(c.publishedAt),
+                  documentUrl: await urlOf(c.documentId),
+                  problems: c.publishedAt
+                    ? []
+                    : await PayoutConfirmationService.problems(
+                        c,
+                        r,
+                        transferOf(r.id)
+                      ),
+                }))
+            ),
+          }))
+      ),
       // Every live release, for the admin controls that unblock it: the
       // Lexware invoice (its number is needed before the client can sign)
       // and the payout-details review (holds the
@@ -738,11 +1069,45 @@ export class PayoutEscrowService {
           status: r.status,
           amountReceivedEur: Number(r.amountReceivedEur),
           valueDate: r.valueDate ?? null,
+          // Additional refund: what earlier payouts already charged.
+          additional: r.previousReleaseId
+            ? { priorFees: r.priorFees ?? null }
+            : null,
+          clientAmountEur: Number(r.clientAmountEur),
           invoiceNumber: r.invoiceNumber ?? null,
+          invoiceNeeded: needsInvoice(r),
           invoice: invoiceOf(r.id),
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
+          accountConfirmedAt: iso(r.accountConfirmedAt),
+          method: payoutMethodView(claim, r),
+          delay: activeDelay(r),
+          priority: r.priorityRequestedAt
+            ? { reason: r.priorityReason, at: iso(r.priorityRequestedAt) }
+            : null,
+          // The law firm's transfer(s) to the client or to the provider.
+          transfer: (() => {
+            const t = transferOf(r.id);
+            return t
+              ? {
+                  ...t,
+                  needsPlan: t.parts.length === 1 && t.total > 2 * limit,
+                }
+              : null;
+          })(),
+          readiness: {
+            gated,
+            matchedAt: iso(r.matchedAt),
+            matchedBy:
+              r.matchedBy === 'auto' || r.matchedBy === 'backfill'
+                ? r.matchedBy
+                : r.matchedBy
+                  ? 'staff'
+                  : null,
+            gap: gated ? readinessGap(published ?? null, r, releases) : null,
+            decisionAmountEur: award?.payableEur ?? publishedAmount,
+          },
         })),
       emails: emails.map((e) => ({
         id: e.id,
@@ -758,6 +1123,9 @@ export class PayoutEscrowService {
         kind: task.kind,
         label: PAYOUT_TASK_LABELS[task.kind as PayoutTaskKind] ?? task.kind,
         urgent: task.urgent,
+        // Ends with the missing item, not by hand.
+        closesItself:
+          gated && (REFUND_TASK_KINDS as readonly string[]).includes(task.kind),
         detail: task.detail,
         status: task.status,
         createdAt: iso(task.createdAt),

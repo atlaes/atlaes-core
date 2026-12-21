@@ -15,6 +15,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { PayoutFlowService } from '.';
+import { DecisionReportService } from './decision-report';
 import { clearPayoutAccountCache } from '../payout-accounts';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -100,7 +101,7 @@ afterAll(async () => {
 });
 
 describe('payout flow (db)', () => {
-  it('records the decision with deadlines and shows the review task', async () => {
+  it('records the decision with a review date and shows the review task', async () => {
     const file = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'bescheid.pdf', {
       type: 'application/pdf',
     });
@@ -122,11 +123,16 @@ describe('payout flow (db)', () => {
       },
       { id: adminId }
     );
-    expect(d.objectionDeadline).toBe('2026-10-21');
+    // Never calculated from the receipt date (spec v1.5).
+    expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
     expect(d.clientReviewBy).toBe('2026-10-14');
+    // Spec v1.5: nothing reaches the client before the funds are matched.
     const st = await PayoutFlowService.getClientState(userId);
-    expect(st.tasks.map((t) => t.kind)).toEqual(['review_decision']);
-    expect(st.decision?.periods).toHaveLength(1);
+    expect(st.tasks).toEqual([]);
+    expect(st.decision).toBeNull();
+    await expect(
+      PayoutFlowService.confirmDecision(userId, d.id)
+    ).rejects.toMatchObject({ status: 404 });
   });
 
   it('records funds (E1) and opens the release task with panel C', async () => {
@@ -135,12 +141,16 @@ describe('payout flow (db)', () => {
       valueDate: '2026-09-22',
     });
     expect(Number(r.clientAmountEur)).toBe(27101.9);
+    // Same amount as the decision to the cent: matched automatically.
     const st = await PayoutFlowService.getClientState(userId);
-    expect(st.tasks.map((t) => t.kind)).toEqual([
-      'review_decision',
-      'release_refund',
-    ]);
-    expect(st.release?.panel.variant).toBe('standard');
+    // The review comes first (spec v1.5); the payout opens after it.
+    expect(st.tasks.map((t) => t.kind)).toEqual(['review_decision']);
+    // One period of 3,557.25 does not explain 29,601.90: no table.
+    expect(st.decision?.periodsCheck).toBe('check');
+    expect(st.decision?.periods).toEqual([]);
+    expect(st.release?.breakdown?.allocation).not.toBeNull();
+    // Own EUR account in Germany on file.
+    expect(st.release?.sepaReady).toBe(true);
     expect(st.release?.blockers).toEqual(
       expect.arrayContaining(['bank_details_missing', 'invoice_missing'])
     );
@@ -181,23 +191,24 @@ describe('payout flow (db)', () => {
     const bad = await PayoutFlowService.saveBankDetails(
       userId,
       st.release!.id,
+      'A',
       {
         accountHolder: 'Joseph Okafor',
         bank: 'Commerzbank',
-        country: 'DE',
-        currency: 'EUR',
-        iban: 'DE89370400440532013001',
+        account: 'DE89370400440532013001',
       }
     );
     expect(bad.validation.ok).toBe(false);
-    const ok = await PayoutFlowService.saveBankDetails(userId, st.release!.id, {
-      accountHolder: 'Joseph Okafor',
-      bank: 'Commerzbank',
-      country: 'DE',
-      currency: 'EUR',
-      iban: 'DE89370400440532013000',
-      bic: 'COBADEFFXXX',
-    });
+    const ok = await PayoutFlowService.saveBankDetails(
+      userId,
+      st.release!.id,
+      'A',
+      {
+        accountHolder: 'Joseph Okafor',
+        bank: 'Commerzbank',
+        account: 'DE89370400440532013000',
+      }
+    );
     expect(ok.validation.ok).toBe(true);
     expect(ok.release.route).toBe('A');
     expect(ok.release.reviewRequired).toBe(true); // DE account, Nigerian resident
@@ -214,10 +225,7 @@ describe('payout flow (db)', () => {
     const details = {
       accountHolder: 'Joseph Okafor',
       bank: 'Commerzbank',
-      country: 'DE',
-      currency: 'EUR',
-      iban: 'DE89370400440532013000',
-      bic: 'COBADEFFXXX',
+      account: 'DE89370400440532013000',
     };
     const flag = async () =>
       (
@@ -230,15 +238,19 @@ describe('payout flow (db)', () => {
     expect(await flag()).toBe(false);
 
     // Same account saved again: still reviewed.
-    const same = await PayoutFlowService.saveBankDetails(userId, id, details);
+    const same = await PayoutFlowService.saveBankDetails(
+      userId,
+      id,
+      'A',
+      details
+    );
     expect(same.release.reviewRequired).toBe(false);
     expect(await flag()).toBe(false);
 
     // A different account: a new review, the old clearance is gone.
-    const changed = await PayoutFlowService.saveBankDetails(userId, id, {
+    const changed = await PayoutFlowService.saveBankDetails(userId, id, 'A', {
       ...details,
-      iban: 'DE02120300000000202051',
-      bic: 'BYLADEM1001',
+      account: 'DE02120300000000202051',
       bank: 'DKB',
     });
     expect(changed.validation.ok).toBe(true);
@@ -259,19 +271,44 @@ describe('payout flow (db)', () => {
       PayoutFlowService.sign(userId, id, {
         signatureDataUrl: png(),
         ip: '203.0.113.9',
+        version: '',
       })
     ).rejects.toThrow(/cannot be signed yet/);
     await PayoutFlowService.setInvoiceNumber(id, 'RE-2026-0415');
+    // The changed account waits for staff, not for the client (v1.5, 3a).
+    expect((await PayoutFlowService.previewZe(userId, id)).blockers).toEqual([
+      'details_review',
+    ]);
+    await PayoutFlowService.clearReview(id, { id: adminId });
     const preview = await PayoutFlowService.previewZe(userId, id);
     expect(preview.blockers).toEqual([]);
-    expect(preview.text.german.flatMap((s) => s.lines).join('\n')).toContain(
-      'Verwendungszweck: RE-2026-0415'
+    expect(
+      (await PayoutFlowService.draftZePdf(userId, id)).length
+    ).toBeGreaterThan(1000);
+    // Another version than the one reviewed (old tab) is refused.
+    await expect(
+      PayoutFlowService.sign(userId, id, {
+        signatureDataUrl: png(),
+        ip: null,
+        version: 'other',
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'instruction_changed' });
+    expect(preview.text!.german.flatMap((s) => s.lines).join('\n')).toContain(
+      'Verwendungszweck RE-2026-0415'
     );
     const res = await PayoutFlowService.sign(userId, id, {
       signatureDataUrl: png(),
       ip: '203.0.113.9',
+      version: preview.version!,
     });
     expect(res.release.status).toBe('signed');
+    // Repeated after a lost answer: the same signed instruction.
+    const again = await PayoutFlowService.sign(userId, id, {
+      signatureDataUrl: png(),
+      ip: null,
+      version: preview.version!,
+    });
+    expect(again.release.signedAt).toEqual(res.release.signedAt);
     const [rel] = await db
       .select()
       .from(payoutReleases)
@@ -285,22 +322,16 @@ describe('payout flow (db)', () => {
     expect(claim.payoutReleasedAt).toBeInstanceOf(Date);
     expect(claim.payoutReleaseId).toBe(id);
     expect(claim.payoutZeDocumentId).toBe(rel.zeDocumentId);
-    // still flagged until ATLAES Admin clears the review
-    expect(claim.payoutDetailsReviewRequired).toBe(true);
-    await PayoutFlowService.clearReview(id, { id: adminId });
-    const [cleared] = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.id, claimId));
-    expect(cleared.payoutDetailsReviewRequired).toBe(false);
+    expect(claim.payoutDetailsReviewRequired).toBe(false);
   });
 
-  it('small refund + missing-period report on a second decision', async () => {
+  it('additional refund + missing-period report on a second decision', async () => {
     const r = await PayoutFlowService.onFundsRecorded(claimId, {
       amountEur: 1500,
       valueDate: '2026-11-02',
     });
-    expect(r.smallRefund).toBe(true);
+    // The law firm had its share of the first payout already.
+    expect(r).toMatchObject({ smallRefund: false, lawFirmFeeEur: '0.00' });
     const file = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'bescheid2.pdf', {
       type: 'application/pdf',
     });
@@ -309,25 +340,41 @@ describe('payout flow (db)', () => {
       { file, receivedAt: '2026-01-31', runExtraction: false },
       { id: adminId }
     );
-    expect(d.objectionDeadline).toBe('2026-02-28');
+    expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
+    // No amount on the decision: staff enter it before anything opens.
+    await expect(
+      DecisionReportService.submit(userId, d.id, {
+        description: 'x',
+        noEvidence: true,
+      })
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      PayoutFlowService.matchRelease(r.id, {}, { id: adminId })
+    ).rejects.toMatchObject({ code: 'award_unclear' });
+    await PayoutFlowService.updateDecision(
+      claimId,
+      d.id,
+      { refundAmountEur: 1500, awardBasis: 'additional', priorAwardEur: 4250 },
+      { id: adminId }
+    );
     const slip = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'payslip.pdf', {
       type: 'application/pdf',
     });
-    const { inputId } = await PayoutFlowService.reportMissing(
-      userId,
-      d.id,
-      'March 2019 to August 2019 at Acme, Berlin missing',
-      [slip]
-    );
+    const { inputId } = await DecisionReportService.submit(userId, d.id, {
+      description: 'March 2019 to August 2019 at Acme, Berlin missing',
+      noEvidence: false,
+      files: [slip],
+    });
     const [input] = await db
       .select()
       .from(payoutCustomerInputs)
       .where(eq(payoutCustomerInputs.id, inputId));
-    expect(input.objectionDeadline).toBe('2026-02-28');
+    // Unverified: staff are told to check, no estimated date is stored.
+    expect(input.objectionDeadline).toBeNull();
     expect(input.documentIds).toHaveLength(1);
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.decision?.reviewOutcome).toBe('disputed');
-    expect(st.release?.panel.variant).toBe('small');
+    expect(st.release?.breakdown?.allocation).toBeNull();
     expect(st.tasks.map((t) => t.kind)).toEqual(['release_refund']);
   });
 });

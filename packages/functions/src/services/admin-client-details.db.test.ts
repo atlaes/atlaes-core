@@ -8,11 +8,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 
-vi.mock('../utils/s3', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/s3')>()),
-  uploadFile: vi.fn().mockResolvedValue(undefined),
-  getPresignedUrl: vi.fn().mockResolvedValue('https://s3.example/file'),
-}));
 vi.mock('./abmeldung-ocr', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./abmeldung-ocr')>()),
   extractAbmeldungData: vi.fn(),
@@ -27,6 +22,7 @@ import {
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { ClaimsApplicationService } from './claims-application';
 import { extractAbmeldungData } from './abmeldung-ocr';
+import * as s3 from '../utils/s3';
 import { AbmeldungAdminService } from './abmeldung-admin';
 import {
   ClientDetailsService,
@@ -34,6 +30,9 @@ import {
 } from './client-details-admin';
 import { ClientUpdatesService } from './client-updates';
 
+// A spy, not vi.mock: test files share one module graph (isolate: false).
+vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+vi.spyOn(s3, 'getPresignedUrl').mockResolvedValue('https://s3.example/file');
 const ocr = vi.mocked(extractAbmeldungData);
 const tag = Math.random().toString(36).slice(2, 8);
 const userIds: string[] = [];
@@ -94,6 +93,7 @@ beforeEach(() => {
 });
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   if (!userIds.length) return;
   const claimIds = (
     await db

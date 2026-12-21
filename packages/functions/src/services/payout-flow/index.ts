@@ -22,7 +22,17 @@
  *     → account / route; ze_document_id + ze_s3_key = the signed ZE).
  */
 
-import { and, asc, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
@@ -41,15 +51,24 @@ import {
   type DecisionRecipient,
   type PayoutAccount,
   type PayoutDecisionPeriod,
+  type PayoutQuote,
   type PayoutReviewReason,
   type PayoutRouteChoiceLog,
+  type PayoutRouting,
 } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
-import { computeFeeSplit, deregistrationSurchargeFor } from '../drv-pack/fee';
+import { payoutTasks } from '../../drizzle/schema/payout-emails';
+import {
+  computeFeeSplit,
+  deregistrationSurchargeFor,
+  type FeeSplit,
+} from '../drv-pack/fee';
+import { invoiceAmount } from '../invoicing/build';
+import { invoicingConfig } from '../invoicing/config';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
 import {
@@ -62,27 +81,71 @@ import { PayoutEmailService } from '../payout-emails';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
+import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
-import { isIsoDate, reviewDates, todayBerlin, type IsoDate } from './deadlines';
-import { buildFeePanel, SMALL_REFUND_FLAG, type FeePanel } from './fee-panel';
 import {
-  buildRouteOptions,
-  routeForOption,
-  type PayoutRouteCode,
-  type RouteOptions,
-} from './providers';
+  capReviewDate,
+  formalDeadline,
+  isIsoDate,
+  reviewDates,
+  todayBerlin,
+  verifiedDatesProblem,
+  type FormalDeadline,
+  type IsoDate,
+} from './deadlines';
+import {
+  buildRefundBreakdown,
+  figureProblems,
+  SMALL_REFUND_FLAG,
+  type RefundBreakdown,
+  type ReleaseFigures,
+} from './refund-breakdown';
+import {
+  AWARD_BASES,
+  awardFigures,
+  awardState,
+  priorFeesOf,
+  type AwardBasis,
+  type AwardFigures,
+  type PriorFees,
+} from './additional-award';
+import { activeDelay, type PayoutDelay } from './confirmations';
+import type { ClientTransferView } from './transfer-view';
+import type { PayoutRouteCode } from './providers';
 import { ecbReferenceRate } from './ecb';
+import { buildQuote, quoteDiffers, quoteExpired } from './quote';
 import { routingLabelFor } from './intake-profiles';
-import { normaliseCurrency } from './currency-routing';
-import { parsePeriodsFromOcr } from './periods';
-import { reviewReasons } from './review-flags';
 import {
+  lastFour,
+  planMethods,
+  validateReleaseBank,
+  type Destination,
+  type MethodPlan,
+  type ReleaseBankInput,
+  type ReleaseBankResult,
+} from './release-methods';
+import { normaliseCurrency } from './currency-routing';
+import {
+  checkPeriods,
+  parsePeriodsFromOcr,
+  type PeriodsCheck,
+} from './periods';
+import type { ReportDraftView, ReportView } from './decision-report';
+import { holderIsClient, reviewReasons } from './review-flags';
+import {
+  autoMatchTarget,
+  readinessGap,
+  readinessGated,
+  releaseOpenToClient,
+} from './readiness';
+import {
+  compact,
   countryCode,
-  validateBankDetails,
-  type BankDetailsInput,
-  type BankValidationResult,
+  countryName,
+  isValidIban,
+  SEPA_COUNTRIES,
 } from './bank-validation';
 
 export interface Actor {
@@ -155,7 +218,7 @@ function documentNumber(now = new Date()): string {
   return `ZE-${now.getUTCFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-function claimantName(
+export function claimantName(
   c: Pick<ClaimRow, 'firstName' | 'lastName' | 'id'>
 ): string {
   return (
@@ -174,8 +237,17 @@ export interface DecisionView {
   decisionDate: IsoDate | null;
   office: string | null;
   refundAmountEur: number | null;
+  /** Further decision: earlier award, new total and the difference. */
+  award: AwardFigures | null;
+  /** Client: only rows that passed the check; staff see all of them. */
   periods: PayoutDecisionPeriod[];
-  objectionDeadline: IsoDate;
+  periodsCheck: PeriodsCheck;
+  /**
+   * GPR: the formal objection deadline as verified by Vividius, or
+   * "unverified" (the client checks the decision). null for bAV.
+   */
+  formalDeadline: FormalDeadline | null;
+  /** Requested review date; separate from the formal deadline. */
   clientReviewBy: IsoDate;
   reviewOutcome: string | null;
   reviewedAt: string | null;
@@ -193,7 +265,12 @@ export interface ReleaseView {
   status: string;
   valueDate: IsoDate;
   amountReceivedEur: number;
-  panel: FeePanel;
+  /** An additional refund, after an earlier payout of the same case. */
+  additional: boolean;
+  /** Screen 2 figures; null while `figures_check` holds the release. */
+  breakdown: RefundBreakdown | null;
+  /** Own EUR account at a SEPA bank on file: no method choice needed. */
+  sepaReady: boolean;
   account: PayoutAccount | null;
   /** Intake bank details (prefill when `account` is null). */
   prefill: PayoutAccount;
@@ -205,6 +282,22 @@ export interface ReleaseView {
   signedAt: string | null;
   zeDocumentNumber: string | null;
   blockers: string[];
+  /** The decision this release pays out (spec v1.5 match). */
+  decisionId: string | null;
+  matchedAt: string | null;
+  /** Told to the client in place of the usual estimate. */
+  delay: PayoutDelay | null;
+}
+
+/** Screen 3: where the refund can go and how (spec v1.5). */
+export interface PayoutOptionsView extends MethodPlan {
+  amountEur: number;
+  /** null: ask for bank country and currency first. */
+  destination: Destination | null;
+  /** The saved account at that destination, for the summary line. */
+  saved: { bank: string; lastFour: string | null } | null;
+  /** Managed conversion; null when no current estimate can be shown. */
+  quote: PayoutQuote | null;
 }
 
 export interface ClientPayoutTask {
@@ -232,8 +325,10 @@ export interface ClientPayoutState {
   tasks: ClientPayoutTask[];
   decision: DecisionView | null;
   release: ReleaseView | null;
-  /** Latest missing-period report (screen 09 "after submitting"). */
-  report: { id: string; createdAt: string | null; status: string } | null;
+  /** Unfinished report on the shown decision (screen 1a). */
+  reportDraft: ReportDraftView | null;
+  /** Latest submitted report; documents can still be added to it. */
+  report: ReportView | null;
   /**
    * Funds are in but no verified decision (EM): the client can upload the
    * letter or say it has not arrived.
@@ -243,33 +338,85 @@ export interface ClientPayoutState {
     uploadedAt: string | null;
     notReceivedAt: string | null;
   };
-  /** After signing: where the payout stands (escrow spec 30 Oct 2026). */
+  /** GPR: spec v1.5 of 18 Dec 2026. CompanyPension keeps the 30 Oct flow. */
+  gated: boolean;
+  /** After signing: where the payout stands. */
+  transfer: ClientTransferView | null;
+  /** Every payout of the case, once there is more than one. */
+  history: RefundHistoryEntry[];
+}
+
+export interface RefundHistoryEntry {
+  releaseId: string;
+  additional: boolean;
+  decisionDate: IsoDate | null;
+  /** Payout amount; null while staff check the figures. */
+  amountEur: number | null;
+  /** The next step of an open payout; null once it is signed. */
+  open: 'review' | 'release' | null;
+  /** Signed payouts: their own transfer and confirmations. */
   transfer: ClientTransferView | null;
 }
 
-export interface ClientTransferView {
-  releaseId: string;
-  route: PayoutRouteCode | null;
-  /** queued → sent (own bank) / funding (TransferMate, onward pending). */
-  stage: 'queued' | 'funding' | 'sent';
-  sentOn: IsoDate | null;
-  amountSent: number | null;
-  currency: string;
-  expectedArrival: IsoDate | null;
-  hasReceipt: boolean;
-  receiptStatus: string | null;
+/**
+ * A DRV decision has a formal objection deadline Vividius verifies; the
+ * bAV provider's letter keeps the 30 Oct 2026 dates.
+ */
+export function hasFormalDeadline(c: Pick<ClaimRow, 'caseType'>): boolean {
+  return c.caseType !== 'bav_cashout';
 }
 
-function decisionView(d: DecisionRow): DecisionView {
+interface VerifiedDatesInput {
+  /** Notification date and formal deadline as verified by Vividius. */
+  notificationDate?: IsoDate | null;
+  objectionDeadline?: IsoDate | null;
+}
+
+/** The verified dates to store, or null when none were entered. */
+function verifiedDates(
+  claim: Pick<ClaimRow, 'caseType'>,
+  input: VerifiedDatesInput,
+  actor: Actor
+) {
+  const notificationDate = input.notificationDate || null;
+  const objectionDeadline = input.objectionDeadline || null;
+  if (!notificationDate && !objectionDeadline) return null;
+  if (!hasFormalDeadline(claim))
+    throw new PayoutFlowError(
+      'A verified objection deadline applies to DRV decisions only'
+    );
+  const problem = verifiedDatesProblem(
+    notificationDate,
+    objectionDeadline,
+    todayBerlin()
+  );
+  if (problem) throw new PayoutFlowError(problem, 400, 'deadline_invalid');
+  return {
+    notificationDate,
+    objectionDeadline,
+    deadlineVerifiedAt: new Date(),
+    deadlineVerifiedBy: actor.id,
+  };
+}
+
+function decisionView(
+  d: DecisionRow,
+  claim: Pick<ClaimRow, 'caseType'>
+): DecisionView {
   const ext = (d.extraction ?? {}) as { pageCount?: number };
+  const periods = (d.periods ?? []) as PayoutDecisionPeriod[];
   return {
     id: d.id,
     receivedAt: d.receivedAt,
     decisionDate: d.decisionDate ?? null,
     office: d.office ?? null,
     refundAmountEur: n(d.refundAmountEur),
-    periods: (d.periods ?? []) as PayoutDecisionPeriod[],
-    objectionDeadline: d.objectionDeadline,
+    award: awardFigures(d),
+    periods,
+    periodsCheck: checkPeriods(periods, n(d.refundAmountEur)),
+    formalDeadline: hasFormalDeadline(claim)
+      ? formalDeadline(d, todayBerlin())
+      : null,
     clientReviewBy: d.clientReviewBy,
     reviewOutcome: d.reviewOutcome ?? null,
     reviewedAt: d.reviewedAt ? d.reviewedAt.toISOString() : null,
@@ -281,6 +428,15 @@ function decisionView(d: DecisionRow): DecisionView {
     source: d.source,
     publishedAt: d.publishedAt ? d.publishedAt.toISOString() : null,
   };
+}
+
+/** The client never sees rows that do not match the approved amount. */
+function clientDecisionView(
+  d: DecisionRow,
+  claim: Pick<ClaimRow, 'caseType'>
+): DecisionView {
+  const v = decisionView(d, claim);
+  return v.periodsCheck === 'ok' ? v : { ...v, periods: [] };
 }
 
 function intakeAccount(c: ClaimRow): PayoutAccount {
@@ -295,9 +451,62 @@ function intakeAccount(c: ClaimRow): PayoutAccount {
     iban: c.iban ?? null,
     bic: c.swiftBic ?? null,
     accountNumber: c.accountNumber ?? null,
+    accountType: c.bankAccountType ?? null,
+    postalCode: c.currentPostalCode ?? null,
     ...intakeRouting(c),
   };
 }
+
+/**
+ * Bank country and currency of the payout: as chosen on screen 3, else the
+ * confirmed account, else the intake. The currency asked for at intake
+ * counts, also where the intake proposed euros instead.
+ */
+function destinationOf(c: ClaimRow, r: ReleaseRow): Destination | null {
+  const chosen = (r.routing as PayoutRouting | null)?.destination;
+  if (chosen) return chosen;
+  const a = r.account as PayoutAccount | null;
+  const d = a ?? {
+    country: countryCode(c.bankCountry) ?? '',
+    currency:
+      c.requestedCurrency || c.preferredCurrency || (c.iban ? 'EUR' : ''),
+  };
+  const currency = normaliseCurrency(d.currency);
+  return /^[A-Z]{2}$/.test(d.country) && /^[A-Z]{3}$/.test(currency)
+    ? { country: d.country, currency }
+    : null;
+}
+
+function managedCleared(r: ReleaseRow, d: Destination): boolean {
+  const x = (r.routing as PayoutRouting | null)?.cleared;
+  return !!x && x.country === d.country && x.currency === d.currency;
+}
+
+function planFor(c: ClaimRow, r: ReleaseRow, d: Destination): MethodPlan {
+  // A payout hold stops every release action; no workaround is offered.
+  if (c.payoutHoldAt)
+    return { restricted: true, unsupportedCurrency: null, methods: [] };
+  return planMethods(d, managedCleared(r, d));
+}
+
+/** For the admin: what the client asked for and what still needs staff. */
+export function payoutMethodView(c: ClaimRow, r: ReleaseRow) {
+  const destination = destinationOf(c, r);
+  const plan = destination ? planFor(c, r, destination) : null;
+  return {
+    route: (r.route as PayoutRouteCode | null) ?? null,
+    destination,
+    restricted: plan?.restricted ?? false,
+    /** The client waits for `clearDestination` on the managed conversion. */
+    needsClearance:
+      r.status === 'open' &&
+      !!plan?.methods.some((m) => m.route === 'B' && m.state === 'check'),
+    estimate: r.route === 'B' ? quoteOf(r) : null,
+  };
+}
+
+const quoteOf = (r: ReleaseRow): PayoutQuote | null =>
+  (r.routeChoice as PayoutRouteChoiceLog | null)?.quote ?? null;
 
 /** The intake's local clearing code (0046) or, on older claims, the BSB. */
 function intakeRouting(c: ClaimRow): {
@@ -318,40 +527,190 @@ async function currentAtlaesIban(): Promise<string | null> {
   return (await PayoutAccountsService.get('atlaes'))?.iban ?? null;
 }
 
-function signingBlockers(
+function releaseFigures(r: ReleaseRow): ReleaseFigures {
+  return {
+    amountReceived: Number(r.amountReceivedEur),
+    fee: Number(r.feeEur),
+    deregistration: Number(r.deregistrationSurchargeEur ?? 0),
+    lawFirmFee: Number(r.lawFirmFeeEur),
+    atlaesShare: Number(r.atlaesShareEur),
+    clientAmount: Number(r.clientAmountEur),
+    capped: r.feeCapped,
+    smallRefund: r.smallRefund,
+    additional: !!r.previousReleaseId,
+    prior: r.priorFees ?? null,
+  };
+}
+
+/**
+ * Fee split of newly received funds. GPR, after an earlier payout of the
+ * case: reconciled with the cap already used, the law firm's retention and
+ * the deregistration service (spec v1.5, "Additional award").
+ */
+export function splitReceivedFunds(
+  claim: Pick<ClaimRow, 'deregistrationSurcharge'> &
+    Parameters<typeof readinessGated>[0],
+  releases: ReleaseRow[],
+  amountEur: number
+): { split: FeeSplit; prior: PriorFees | null; previousId: string | null } {
+  const cfg = payoutFeeConfig();
+  const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
+  const previous = prior
+    ? releases
+        .filter((r) => r.status === 'signed')
+        .sort(
+          (a, b) => (b.signedAt?.getTime() ?? 0) - (a.signedAt?.getTime() ?? 0)
+        )[0]
+    : null;
+  return {
+    split: computeFeeSplit(amountEur, cfg, {
+      deregistrationSurchargeEur: deregistrationSurchargeFor(
+        claim.deregistrationSurcharge,
+        cfg
+      ),
+      prior,
+    }),
+    prior,
+    previousId: previous?.id ?? null,
+  };
+}
+
+/** Once the cap is used up there is nothing to invoice. */
+export const needsInvoice = (r: ReleaseRow): boolean =>
+  invoiceAmount(
+    { ...releaseFigures(r), valueDate: r.valueDate },
+    invoicingConfig()
+  ) > 0;
+
+/** Why the figures of a release are held for staff (spec v1.5, screen 2). */
+export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
+  const figures = releaseFigures(r);
+  const [invoice] = r.invoiceNumber
+    ? await db
+        .select({ gross: invoices.grossAmount })
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.claimId, r.claimId),
+            eq(invoices.invoiceNumber, r.invoiceNumber),
+            eq(invoices.kind, 'invoice'),
+            isNull(invoices.cancelledAt)
+          )
+        )
+        .orderBy(desc(invoices.createdAt))
+        .limit(1)
+    : [];
+  return figureProblems(
+    figures,
+    payoutFeeConfig(),
+    invoice
+      ? {
+          gross: Number(invoice.gross),
+          expected: invoiceAmount(
+            { ...figures, valueDate: r.valueDate },
+            invoicingConfig()
+          ),
+        }
+      : null
+  );
+}
+
+/** The payment instruction must not name an invoice that was cancelled. */
+async function invoiceCancelled(r: ReleaseRow): Promise<boolean> {
+  if (!r.invoiceNumber) return false;
+  const rows = await db
+    .select({ cancelledAt: invoices.cancelledAt })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.claimId, r.claimId),
+        eq(invoices.invoiceNumber, r.invoiceNumber),
+        eq(invoices.kind, 'invoice')
+      )
+    );
+  return rows.length > 0 && rows.every((i) => i.cancelledAt);
+}
+
+/**
+ * The saved account can take the refund by SEPA without a method choice:
+ * the client's own EUR account with a valid IBAN from a SEPA country, and
+ * nothing that staff would have to check first.
+ */
+function sepaReady(c: ClaimRow, r: ReleaseRow): boolean {
+  const a = (r.account as PayoutAccount | null) ?? intakeAccount(c);
+  const d = destinationOf(c, r);
+  return (
+    d?.currency === 'EUR' &&
+    SEPA_COUNTRIES.has(d.country) &&
+    !c.payoutHoldAt &&
+    (a.currency ?? '').toUpperCase() === 'EUR' &&
+    isValidIban(a.iban) &&
+    SEPA_COUNTRIES.has(compact(a.iban).slice(0, 2)) &&
+    !!a.accountHolder &&
+    holderIsClient(a.accountHolder, {
+      firstName: c.firstName,
+      lastName: c.lastName,
+      residenceCountry: c.currentCountry,
+      nationality: c.nationality,
+    }) &&
+    !r.reviewRequired
+  );
+}
+
+async function signingBlockers(
   c: ClaimRow,
   r: ReleaseRow,
   atlaesIban: string | null,
   decisionPublished = true
-): string[] {
+): Promise<string[]> {
   const out: string[] = [];
+  if ((await releaseFigureProblems(r)).length) out.push('figures_check');
   // Escrow payout spec (30 Oct 2026): payout authorisation needs the
   // published decision and no payout hold.
   if (!decisionPublished) out.push('decision_missing');
+  // Spec v1.5: a GPR release waits until the decision is matched to it.
+  if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
-  if (!r.account) out.push('bank_details_missing');
+  const account = r.account as PayoutAccount | null;
+  // A SWIFT transfer needs the bank's address (releases before v1.5 lack it).
+  if (!account || (r.route === 'C' && !account.bankAddress))
+    out.push('bank_details_missing');
   if (!r.route) out.push('route_missing');
-  if (!r.invoiceNumber) out.push('invoice_missing');
+  // Spec v1.5, 3a: a changed account, another holder or an unexpected
+  // country waits for staff before the client can sign.
+  if (r.reviewRequired) out.push('details_review');
+  if (r.route === 'B') {
+    if (!quoteOf(r)) out.push('quote_unavailable');
+    if (!(await PayoutAccountsService.get('summitfx_collection')))
+      out.push('funding_account_missing');
+  }
+  if (needsInvoice(r) && (!r.invoiceNumber || (await invoiceCancelled(r))))
+    out.push('invoice_missing');
   if (!c.lawFirmRef) out.push('aktenzeichen_missing');
   if (!atlaesIban) out.push('atlaes_iban_missing');
   return out;
 }
 
-function releaseView(
+async function releaseView(
   c: ClaimRow,
   r: ReleaseRow,
   atlaesIban: string | null,
   decisionPublished = true
-): ReleaseView {
-  const cfg = payoutFeeConfig();
+): Promise<ReleaseView> {
+  const blockers =
+    r.status === 'open'
+      ? await signingBlockers(c, r, atlaesIban, decisionPublished)
+      : [];
   return {
     id: r.id,
     status: r.status,
     valueDate: r.valueDate,
     amountReceivedEur: Number(r.amountReceivedEur),
-    panel: buildFeePanel(Number(r.amountReceivedEur), cfg, {
-      deregistrationSurchargeEur: Number(r.deregistrationSurchargeEur ?? 0),
-    }),
+    additional: !!r.previousReleaseId,
+    breakdown: blockers.includes('figures_check')
+      ? null
+      : buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
+    sepaReady: sepaReady(c, r),
     account: (r.account as PayoutAccount | null) ?? null,
     prefill: intakeAccount(c),
     bankDetailsDeferred: !!c.bankDetailsDeferredAt,
@@ -360,10 +719,10 @@ function releaseView(
     reviewRequired: r.reviewRequired,
     signedAt: r.signedAt ? r.signedAt.toISOString() : null,
     zeDocumentNumber: r.zeDocumentNumber ?? null,
-    blockers:
-      r.status === 'open'
-        ? signingBlockers(c, r, atlaesIban, decisionPublished)
-        : [],
+    decisionId: r.decisionId ?? null,
+    matchedAt: r.matchedAt ? r.matchedAt.toISOString() : null,
+    delay: activeDelay(r),
+    blockers,
   };
 }
 
@@ -522,6 +881,17 @@ export class PayoutFlowService {
     return d ?? null;
   }
 
+  private static async decisionById(id: string): Promise<DecisionRow | null> {
+    const [d] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(eq(payoutDecisions.id, id), isNotNull(payoutDecisions.publishedAt))
+      )
+      .limit(1);
+    return d ?? null;
+  }
+
   /** A client-uploaded decision waiting for admin verification. */
   static async pendingClientUpload(
     claimId: string
@@ -562,26 +932,37 @@ export class PayoutFlowService {
     userId: string,
     releaseId: string
   ): Promise<{ claim: ClaimRow; release: ReleaseRow }> {
-    const claim = await this.claimForUser(userId);
+    // By the release, not by `claimForUser`: an account can have two claims.
     const [release] = await db
       .select()
       .from(payoutReleases)
-      .where(
-        and(
-          eq(payoutReleases.id, releaseId),
-          eq(payoutReleases.claimId, claim.id)
-        )
-      )
+      .where(eq(payoutReleases.id, releaseId))
       .limit(1);
-    if (!release) throw new PayoutFlowError('Release not found', 404);
+    const [claim] = release
+      ? await db
+          .select()
+          .from(claimsTable)
+          .where(
+            and(
+              eq(claimsTable.id, release.claimId),
+              eq(claimsTable.userId, userId)
+            )
+          )
+          .limit(1)
+      : [];
+    if (!release || !claim || claim.status === 'draft')
+      throw new PayoutFlowError('Release not found', 404);
     // Direct client submission: no bank step, route choice or ZE signing
     // on an open release (a signed one stays viewable).
     if (release.status === 'open' && isDirectDrvRefund(claim))
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
+    // Spec v1.5: closed until matched, also through a saved link.
+    if (!releaseOpenToClient(readinessGated(claim), release))
+      throw new PayoutFlowError('Release not found', 404);
     return { claim, release };
   }
 
-  private static async decisionForUser(
+  static async decisionForUser(
     userId: string,
     decisionId: string
   ): Promise<{ claim: ClaimRow; decision: DecisionRow }> {
@@ -599,6 +980,21 @@ export class PayoutFlowService {
       )
       .limit(1);
     if (!decision) throw new PayoutFlowError('Decision not found', 404);
+    // Spec v1.5: a GPR decision opens with the release it is matched to.
+    if (readinessGated(claim)) {
+      const [linked] = await db
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(
+          and(
+            eq(payoutReleases.claimId, claim.id),
+            eq(payoutReleases.decisionId, decisionId),
+            isNotNull(payoutReleases.matchedAt)
+          )
+        )
+        .limit(1);
+      if (!linked) throw new PayoutFlowError('Decision not found', 404);
+    }
     return { claim, decision };
   }
 
@@ -661,10 +1057,14 @@ export class PayoutFlowService {
   ): Promise<void> {
     try {
       const { ClientUpdatesService } = await import('../client-updates');
+      // Spec v1.5: GPR keeps the regular CS updates until the payout
+      // invitation; the decision alone no longer ends the sequence.
+      const claim = await this.getClaim(claimId);
       await ClientUpdatesService.onDecision(
         claimId,
         new Date(`${input.receivedAt}T12:00:00Z`),
-        actor ? { id: actor.id, email: actor.email ?? '' } : null
+        actor ? { id: actor.id, email: actor.email ?? '' } : null,
+        { keepSequence: readinessGated(claim) }
       );
     } catch (error) {
       logger.error('Payout: client-update decision hook failed', {
@@ -674,6 +1074,12 @@ export class PayoutFlowService {
     }
     await this.checkAmountMismatch(claimId).catch((error) =>
       logger.error('Payout: amount check failed', {
+        claimId,
+        ...toErrorMeta(error),
+      })
+    );
+    await this.matchReleases(claimId, actor).catch((error) =>
+      logger.error('Payout: release match failed', {
         claimId,
         ...toErrorMeta(error),
       })
@@ -710,10 +1116,85 @@ export class PayoutFlowService {
     // Direct client submission: no escrow funds, no release, no ZE.
     if (isDirectDrvRefund(claim))
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
+    // The claim row is locked from the checks to the insert, so that two
+    // records of the same money at the same moment cannot both pass.
+    const recorded = await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      return this.insertRelease(tx, claim, input);
+    });
+    const { release, split, prior, previousId } = recorded;
+    await this.audit(actor, 'payout_funds_recorded', claimId, {
+      releaseId: release.id,
+      valueDate: input.valueDate,
+      ...split,
+      previousReleaseId: previousId,
+      priorFees: prior,
+      flags: split.smallRefund ? [SMALL_REFUND_FLAG] : [],
+    });
+    try {
+      const { ClientUpdatesService } = await import('../client-updates');
+      await ClientUpdatesService.onFundsReceived(
+        claimId,
+        new Date(`${input.valueDate}T12:00:00Z`),
+        actor ? { id: actor.id, email: actor.email ?? '' } : null,
+        { keepSequence: readinessGated(claim) }
+      );
+    } catch (error) {
+      logger.error('Payout: client-update funds hook failed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+    await this.checkAmountMismatch(claimId).catch((error) =>
+      logger.error('Payout: amount check failed', {
+        claimId,
+        ...toErrorMeta(error),
+      })
+    );
+    await this.matchReleases(claimId, actor).catch((error) =>
+      logger.error('Payout: release match failed', {
+        claimId,
+        ...toErrorMeta(error),
+      })
+    );
+    await PayoutEmailService.run(claimId);
+    logger.info('Payout funds recorded', {
+      claimId: claim.id,
+      releaseId: release.id,
+      smallRefund: split.smallRefund,
+    });
+    return release;
+  }
+
+  private static async insertRelease(
+    tx: any,
+    claim: ClaimRow,
+    input: {
+      amountEur: number;
+      valueDate: IsoDate;
+      statementReference?: string | null;
+      confirmAdditionalPayment?: boolean;
+    }
+  ): Promise<{
+    release: ReleaseRow;
+    split: FeeSplit;
+    prior: PriorFees | null;
+    previousId: string | null;
+    smallRefund: boolean;
+  }> {
+    const claimId = claim.id;
     // One open release per case: funds recorded by ops and again by the
     // statement import (or twice by ops) must not produce two releases,
     // two invoices and two ZEs. Cancel the open one first to re-record.
-    const existing = await this.releases(claimId);
+    const existing: ReleaseRow[] = await tx
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, claimId))
+      .orderBy(asc(payoutReleases.createdAt));
     const open = existing.find((r) => r.status === 'open');
     if (open) {
       throw new PayoutFlowError(
@@ -735,14 +1216,12 @@ export class PayoutFlowService {
         'funds_already_recorded'
       );
     }
-    const cfg = payoutFeeConfig();
-    const split = computeFeeSplit(input.amountEur, cfg, {
-      deregistrationSurchargeEur: deregistrationSurchargeFor(
-        claim.deregistrationSurcharge,
-        cfg
-      ),
-    });
-    const [release] = await db
+    const { split, prior, previousId } = splitReceivedFunds(
+      claim,
+      existing,
+      input.amountEur
+    );
+    const [release] = await tx
       .insert(payoutReleases)
       .values({
         claimId,
@@ -756,55 +1235,42 @@ export class PayoutFlowService {
         atlaesShareEur: split.atlaesShare.toFixed(2),
         clientAmountEur: split.clientAmount.toFixed(2),
         deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
+        previousReleaseId: previousId,
+        priorFees: prior,
       })
       .returning();
-    await db
+    // The annual settlement still covers an earlier small refund.
+    const smallRefund =
+      split.smallRefund ||
+      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
+    await tx
       .update(claimsTable)
-      .set({ payoutSmallRefund: split.smallRefund, updatedAt: new Date() })
+      .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
       .where(eq(claimsTable.id, claimId));
-    await this.audit(actor, 'payout_funds_recorded', claimId, {
-      releaseId: release.id,
-      valueDate: input.valueDate,
-      ...split,
-      flags: split.smallRefund ? [SMALL_REFUND_FLAG] : [],
-    });
-    try {
-      const { ClientUpdatesService } = await import('../client-updates');
-      await ClientUpdatesService.onFundsReceived(
-        claimId,
-        new Date(`${input.valueDate}T12:00:00Z`),
-        actor ? { id: actor.id, email: actor.email ?? '' } : null
-      );
-    } catch (error) {
-      logger.error('Payout: client-update funds hook failed', {
-        claimId,
-        ...toErrorMeta(error),
-      });
-    }
-    await this.checkAmountMismatch(claimId).catch((error) =>
-      logger.error('Payout: amount check failed', {
-        claimId,
-        ...toErrorMeta(error),
-      })
-    );
-    await PayoutEmailService.run(claimId);
-    logger.info('Payout funds recorded', {
-      claimId: claim.id,
-      releaseId: release.id,
-      smallRefund: split.smallRefund,
-    });
-    return release;
+    return { release, split, prior, previousId, smallRefund };
   }
 
   /** OCR amount ≠ received amount → non-blocking admin flag. */
   private static async checkAmountMismatch(claimId: string): Promise<void> {
     const decision = await this.latestDecision(claimId);
-    const rows = await this.releases(claimId);
+    const rows = (await this.releases(claimId)).filter(
+      (r) => r.status !== 'cancelled'
+    );
     if (!decision || !rows.length || decision.refundAmountEur === null) return;
-    const received = rows.reduce((s, r) => s + Number(r.amountReceivedEur), 0);
-    const mismatch =
-      Math.abs(received - Number(decision.refundAmountEur)) >= 0.005;
     const claim = await this.getClaim(claimId);
+    const award = readinessGated(claim) ? awardState(decision, rows) : null;
+    let received = rows.reduce((s, r) => s + Number(r.amountReceivedEur), 0);
+    let expected = Number(decision.refundAmountEur);
+    if (award && award.kind !== 'first') {
+      // Additional refund: the new credit against what is newly payable.
+      // Without either there is nothing to compare; the list of
+      // outstanding documents follows up on the missing side.
+      const open = rows.find((r) => r.status === 'open');
+      if (!open || award.payableEur === null) return;
+      received = Number(open.amountReceivedEur);
+      expected = award.payableEur;
+    }
+    const mismatch = Math.abs(received - expected) >= 0.005;
     if (claim.payoutAmountMismatch === mismatch) return;
     await db
       .update(claimsTable)
@@ -816,22 +1282,139 @@ export class PayoutFlowService {
         subject: `Amount mismatch: ${claimantName(claim)}`,
         summary: `The decision amount for ${claimantName(claim)} differs from the funds received.`,
         detailLines: [
-          `Decision (OCR/admin): €${Number(decision.refundAmountEur).toFixed(2)}.`,
+          `Decision (OCR/admin): €${expected.toFixed(2)}.`,
           `Received in escrow: €${received.toFixed(2)}.`,
-          'Non-blocking: release and payout continue on the received amount.',
+          readinessGated(claim)
+            ? 'The client is not invited until staff match the decision to the funds in the admin (Escrow payout → Match).'
+            : 'Non-blocking: release and payout continue on the received amount.',
         ],
         claimUrl: adminCaseUrl(claimId),
       }).catch(() => false);
     }
   }
 
+  /**
+   * Spec v1.5 §A: match the published decision to the waiting release when
+   * the amounts agree to the cent and nothing is ambiguous. Anything else
+   * stays for staff (matchRelease). Only GPR releases wait for a match.
+   */
+  static async matchReleases(
+    claimId: string,
+    actor: Actor | null = null
+  ): Promise<string | null> {
+    const claim = await this.getClaim(claimId);
+    if (!readinessGated(claim)) return null;
+    const decision = await this.latestDecision(claimId, true);
+    const target = autoMatchTarget(decision, await this.releases(claimId));
+    if (!decision || !target) return null;
+    const [row] = await db
+      .update(payoutReleases)
+      .set({
+        decisionId: decision.id,
+        matchedAt: new Date(),
+        matchedBy: 'auto',
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, target.id),
+          eq(payoutReleases.status, 'open'),
+          isNull(payoutReleases.matchedAt)
+        )
+      )
+      .returning();
+    if (!row) return null;
+    await this.audit(actor, 'payout_release_matched', claimId, {
+      releaseId: row.id,
+      decisionId: decision.id,
+      amountEur: row.amountReceivedEur,
+      matchedBy: 'auto',
+    });
+    return row.id;
+  }
+
+  /**
+   * ATLAES Admin: staff confirm that the open release pays out the latest
+   * published decision (amounts differ, the decision has no amount, or a
+   * further payment). Opens the payout to the client; the invitation goes
+   * out once.
+   */
+  static async matchRelease(
+    releaseId: string,
+    input: { note?: string | null },
+    actor: Actor
+  ): Promise<void> {
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!r) throw new PayoutFlowError('Release not found', 404);
+    if (r.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    if (r.matchedAt)
+      throw new PayoutFlowError('This release is already matched', 409);
+    const decision = await this.latestDecision(r.claimId, true);
+    if (!decision)
+      throw new PayoutFlowError(
+        'Publish the decision before matching it to the funds',
+        409,
+        'decision_missing'
+      );
+    const releases = await this.releases(r.claimId);
+    const gap = readinessGap(decision, r, releases);
+    // The client is told the earlier award, the new total and the
+    // difference, so a reason alone is not enough here.
+    if (awardState(decision, releases).kind === 'unclear')
+      throw new PayoutFlowError(
+        'Record the refund amount first, and whether it is the additional amount or the revised total',
+        409,
+        'award_unclear'
+      );
+    const note = input.note?.trim() || null;
+    if (gap && !note)
+      throw new PayoutFlowError(
+        'Explain why the decision and the funds belong together (the amounts do not match to the cent)',
+        400,
+        'note_required'
+      );
+    const [row] = await db
+      .update(payoutReleases)
+      .set({
+        decisionId: decision.id,
+        matchedAt: new Date(),
+        matchedBy: actor.id,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, releaseId),
+          eq(payoutReleases.status, 'open'),
+          isNull(payoutReleases.matchedAt)
+        )
+      )
+      .returning();
+    if (!row) throw new PayoutFlowError('This release is already matched', 409);
+    await this.audit(actor, 'payout_release_matched', r.claimId, {
+      releaseId,
+      decisionId: decision.id,
+      amountEur: r.amountReceivedEur,
+      decisionAmountEur: decision.refundAmountEur,
+      gap,
+      note,
+      matchedBy: 'staff',
+    });
+    await PayoutEmailService.run(r.claimId);
+  }
+
   // ---------------- admin: decision (E2) ----------------
 
   /**
    * Attach a Bescheid, run OCR, store the decision record. Admin values
-   * override extracted ones. Objection deadline = receivedAt + 1 month;
-   * client review-by = deadline − 7 days unless admin supplies the
-   * verified date (bAV: never a DRV deadline by default).
+   * override extracted ones. GPR: the formal objection deadline is only
+   * stored when Vividius verified it (with the notification date), never
+   * calculated (spec v1.5). The requested review date starts from the
+   * receipt date unless admin supplies one.
    *
    * Escrow payout spec (30 Oct 2026): `receivedAt` is the actual
    * recipient's receipt date, `atlaesReceivedAt` ATLAES's own (the
@@ -851,6 +1434,8 @@ export class PayoutFlowService {
       recipient?: DecisionRecipient | null;
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
       publish?: boolean;
       source?: 'admin' | 'client_upload';
       /** A client's pages merged into one PDF may exceed the 10MB limit. */
@@ -860,6 +1445,7 @@ export class PayoutFlowService {
   ): Promise<DecisionView> {
     const claim = await this.getClaim(claimId);
     checkUpload(input.file, input.maxBytes);
+    const verified = verifiedDates(claim, input, actor);
     const bytes = Buffer.from(await input.file.arrayBuffer());
     const documentId = await this.storeFile(
       claim,
@@ -945,8 +1531,18 @@ export class PayoutFlowService {
         refundAmountEur:
           amount !== null && Number.isFinite(amount) ? amount.toFixed(2) : null,
         periods: input.periods ?? ocrPeriods,
-        objectionDeadline: dates.objectionDeadline,
-        clientReviewBy: dates.clientReviewBy,
+        objectionDeadline: hasFormalDeadline(claim)
+          ? null
+          : dates.objectionDeadline,
+        ...(verified ?? {}),
+        clientReviewBy:
+          verified && !input.reviewBy
+            ? capReviewDate(
+                dates.clientReviewBy,
+                verified.objectionDeadline,
+                todayBerlin()
+              )
+            : dates.clientReviewBy,
         extraction: { ...(extraction ?? {}), pageCount },
         extractionError,
         recipient:
@@ -966,17 +1562,21 @@ export class PayoutFlowService {
       atlaesReceivedAt,
       source,
       published: publish,
-      ...dates,
+      clientReviewBy: row.clientReviewBy,
+      notificationDate: row.notificationDate,
+      objectionDeadline: row.objectionDeadline,
+      deadlineVerified: !!row.deadlineVerifiedAt,
       extractionError,
     });
     // An unpublished decision is not a client-facing event yet.
-    if (!publish) return decisionView(row);
+    if (!publish) return decisionView(row, claim);
+    await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
       { decisionId: row.id, receivedAt },
       actor
     );
-    return decisionView(row);
+    return decisionView(row, claim);
   }
 
   /** Admin corrections of the extracted values. */
@@ -988,14 +1588,21 @@ export class PayoutFlowService {
       decisionDate?: IsoDate | null;
       office?: string | null;
       refundAmountEur?: number | null;
+      /** Further decision: what its amount stands for; null = not one. */
+      awardBasis?: AwardBasis | null;
+      priorAwardEur?: number | null;
       periods?: PayoutDecisionPeriod[];
       recipient?: DecisionRecipient | null;
       atlaesReceivedAt?: IsoDate;
       /** Admin-verified review due date (kept on later receivedAt edits). */
       reviewBy?: IsoDate;
+      /** Both null: the recorded deadline was wrong, unverified again. */
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
+    const claim = await this.getClaim(claimId);
     const [d] = await db
       .select()
       .from(payoutDecisions)
@@ -1017,8 +1624,32 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Invalid receivedAt');
       const dates = reviewDates(patch.receivedAt);
       set.receivedAt = patch.receivedAt;
-      set.objectionDeadline = dates.objectionDeadline;
+      // GPR: the receipt date never moves the formal deadline.
+      if (!hasFormalDeadline(claim))
+        set.objectionDeadline = dates.objectionDeadline;
       if (!d.reviewDueVerifiedAt) set.clientReviewBy = dates.clientReviewBy;
+    }
+    const deadlineTouched =
+      patch.notificationDate !== undefined ||
+      patch.objectionDeadline !== undefined;
+    if (deadlineTouched) {
+      const verified = verifiedDates(claim, patch, actor);
+      if (verified) {
+        Object.assign(set, verified);
+        if (!d.reviewDueVerifiedAt && !d.reviewOutcome)
+          set.clientReviewBy = capReviewDate(
+            set.clientReviewBy ?? d.clientReviewBy,
+            verified.objectionDeadline,
+            todayBerlin()
+          );
+      } else if (hasFormalDeadline(claim)) {
+        Object.assign(set, {
+          notificationDate: null,
+          objectionDeadline: null,
+          deadlineVerifiedAt: null,
+          deadlineVerifiedBy: null,
+        });
+      }
     }
     if (patch.reviewBy !== undefined) {
       if (!isIsoDate(patch.reviewBy))
@@ -1039,6 +1670,21 @@ export class PayoutFlowService {
         patch.refundAmountEur === null
           ? null
           : patch.refundAmountEur.toFixed(2);
+    const awardTouched =
+      patch.awardBasis !== undefined || patch.priorAwardEur !== undefined;
+    if (awardTouched) {
+      set.awardBasis = patch.awardBasis ?? null;
+      set.priorAwardEur =
+        patch.awardBasis && patch.priorAwardEur
+          ? patch.priorAwardEur.toFixed(2)
+          : null;
+    }
+    if (awardTouched || patch.refundAmountEur !== undefined)
+      await this.checkAward(
+        claim,
+        { ...d, ...set } as DecisionRow,
+        awardTouched
+      );
     if (patch.periods !== undefined) set.periods = patch.periods;
     const [row] = await db
       .update(payoutDecisions)
@@ -1049,10 +1695,102 @@ export class PayoutFlowService {
       decisionId,
       patch,
     });
-    if (patch.refundAmountEur !== undefined)
+    if (awardTouched || patch.refundAmountEur !== undefined) {
       await this.checkAmountMismatch(claimId).catch(() => undefined);
-    if (row.publishedAt) await PayoutEmailService.run(claimId);
-    return decisionView(row);
+      // A corrected amount can be what the match waited for.
+      if (row.publishedAt)
+        await this.matchReleases(claimId, actor).catch(() => null);
+    }
+    if (row.publishedAt) {
+      await this.flagPeriods(claim, row);
+      await PayoutEmailService.run(claimId);
+    }
+    return decisionView(row, claim);
+  }
+
+  /**
+   * Amount and award basis have to make sense together. The basis stays as
+   * it is once the client signed a payout for this decision.
+   */
+  private static async checkAward(
+    claim: ClaimRow,
+    d: DecisionRow,
+    basisTouched: boolean
+  ): Promise<void> {
+    if (!readinessGated(claim)) {
+      if (d.awardBasis)
+        throw new PayoutFlowError('Additional awards apply to GPR cases only');
+      return;
+    }
+    const signed = (await this.releases(claim.id)).filter(
+      (r) => r.status === 'signed'
+    );
+    if (basisTouched && signed.some((r) => r.decisionId === d.id))
+      throw new PayoutFlowError(
+        'The client already signed the payout for this decision; this can no longer change',
+        409,
+        'decision_paid'
+      );
+    if (!d.awardBasis || signed.some((r) => r.decisionId === d.id)) return;
+    if (!AWARD_BASES.includes(d.awardBasis as AwardBasis))
+      throw new PayoutFlowError('Unknown award basis');
+    if (!signed.length)
+      throw new PayoutFlowError(
+        'Nothing was paid out on this case yet, so this is not an additional award',
+        409
+      );
+    if (d.refundAmountEur !== null && !awardFigures(d))
+      throw new PayoutFlowError(
+        d.awardBasis === 'cumulative'
+          ? 'The revised total has to be higher than the amount awarded before'
+          : 'Enter the additional amount and the amount awarded before'
+      );
+    if (!d.priorAwardEur)
+      throw new PayoutFlowError('Enter the amount awarded before');
+  }
+
+  /**
+   * Spec v1.5 screen 1: periods that do not add up to the approved amount
+   * are kept from the client and checked by staff against the decision.
+   * The task closes once the corrected rows add up.
+   */
+  private static async flagPeriods(
+    claim: ClaimRow,
+    d: DecisionRow
+  ): Promise<void> {
+    if (!hasFormalDeadline(claim)) return;
+    const key = `periods_check:${d.id}`;
+    try {
+      const check = checkPeriods(d.periods ?? [], n(d.refundAmountEur));
+      if (check === 'check')
+        await PayoutEmailService.openTask(
+          { claim, managerEmail: null },
+          {
+            task: 'periods_check',
+            key,
+            releaseId: null,
+            urgent: false,
+            detail:
+              'The periods read from the decision do not add up to the approved amount. The client sees the decision and the amount, but no table. Compare the rows with the decision and correct them.',
+          }
+        );
+      else
+        await db
+          .update(payoutTasks)
+          .set({
+            status: 'done',
+            resolvedAt: new Date(),
+            resolutionNote: 'The periods add up',
+          })
+          .where(
+            and(eq(payoutTasks.dedupeKey, key), eq(payoutTasks.status, 'open'))
+          );
+    } catch (error) {
+      logger.error('Payout: periods check failed', {
+        claimId: claim.id,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /**
@@ -1067,9 +1805,12 @@ export class PayoutFlowService {
       atlaesReceivedAt?: IsoDate | null;
       reviewBy?: IsoDate | null;
       recipient?: DecisionRecipient | null;
+      notificationDate?: IsoDate | null;
+      objectionDeadline?: IsoDate | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
+    const claim = await this.getClaim(claimId);
     const [d] = await db
       .select()
       .from(payoutDecisions)
@@ -1098,8 +1839,18 @@ export class PayoutFlowService {
     if (input.receivedAt) {
       const dates = reviewDates(input.receivedAt);
       set.receivedAt = input.receivedAt;
-      set.objectionDeadline = dates.objectionDeadline;
+      if (!hasFormalDeadline(claim))
+        set.objectionDeadline = dates.objectionDeadline;
       set.clientReviewBy = dates.clientReviewBy;
+    }
+    const verified = verifiedDates(claim, input, actor);
+    if (verified) {
+      Object.assign(set, verified);
+      set.clientReviewBy = capReviewDate(
+        set.clientReviewBy ?? d.clientReviewBy,
+        verified.objectionDeadline,
+        todayBerlin()
+      );
     }
     if (input.reviewBy) {
       set.clientReviewBy = input.reviewBy;
@@ -1124,13 +1875,17 @@ export class PayoutFlowService {
       decisionId,
       reviewBy: row.clientReviewBy,
       atlaesReceivedAt: row.atlaesReceivedAt,
+      notificationDate: row.notificationDate,
+      objectionDeadline: row.objectionDeadline,
+      deadlineVerified: !!row.deadlineVerifiedAt,
     });
+    await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
       { decisionId, receivedAt: row.receivedAt },
       actor
     );
-    return decisionView(row);
+    return decisionView(row, claim);
   }
 
   static async getAdminState(claimId: string) {
@@ -1146,7 +1901,12 @@ export class PayoutFlowService {
       db
         .select()
         .from(payoutCustomerInputs)
-        .where(eq(payoutCustomerInputs.claimId, claimId))
+        .where(
+          and(
+            eq(payoutCustomerInputs.claimId, claimId),
+            ne(payoutCustomerInputs.status, 'draft')
+          )
+        )
         .orderBy(desc(payoutCustomerInputs.createdAt)),
     ]);
     return {
@@ -1163,16 +1923,20 @@ export class PayoutFlowService {
       },
       deregistrationSurcharge: deregistrationSurchargeView(claim, rows),
       decisions: decisions.map((d) => ({
-        ...decisionView(d),
+        ...decisionView(d, claim),
+        notificationDate: d.notificationDate ?? null,
+        deadlineVerifiedAt: d.deadlineVerifiedAt,
         extraction: d.extraction,
         extractionError: d.extractionError,
       })),
-      releases: rows.map((r) => ({
-        ...releaseView(claim, r, atlaesIban),
-        invoiceNumber: r.invoiceNumber,
-        reviewReasons: r.reviewReasons,
-        auditRecord: r.auditRecord,
-      })),
+      releases: await Promise.all(
+        rows.map(async (r) => ({
+          ...(await releaseView(claim, r, atlaesIban)),
+          invoiceNumber: r.invoiceNumber,
+          reviewReasons: r.reviewReasons,
+          auditRecord: r.auditRecord,
+        }))
+      ),
       customerInputs: inputs,
     };
   }
@@ -1250,19 +2014,44 @@ export class PayoutFlowService {
     );
   }
 
-  /** ATLAES Admin cleared "payout details need review". */
-  static async clearReview(releaseId: string, actor: Actor): Promise<void> {
-    const [r] = await db
-      .update(payoutReleases)
-      .set({
-        reviewRequired: false,
-        reviewClearedAt: new Date(),
-        reviewClearedBy: actor.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId))
-      .returning();
-    if (!r) throw new PayoutFlowError('Release not found', 404);
+  /**
+   * ATLAES Admin cleared "payout details need review". `seen` is the time
+   * the account shown to staff was saved: a clearance never covers an
+   * account the client saved after the page was loaded.
+   */
+  static async clearReview(
+    releaseId: string,
+    actor: Actor,
+    seen?: string | null
+  ): Promise<void> {
+    const r: ReleaseRow = await db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (!row) throw new PayoutFlowError('Release not found', 404);
+      if (
+        seen !== undefined &&
+        (row.accountConfirmedAt?.toISOString() ?? null) !== seen
+      )
+        throw new PayoutFlowError(
+          'The client has changed the bank details since you opened this page. Reload it and check the new details.',
+          409,
+          'details_changed'
+        );
+      const [cleared] = await tx
+        .update(payoutReleases)
+        .set({
+          reviewRequired: false,
+          reviewClearedAt: new Date(),
+          reviewClearedBy: actor.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(payoutReleases.id, releaseId))
+        .returning();
+      return cleared;
+    });
     const others = (await this.releases(r.claimId)).filter(
       (x) => x.id !== r.id && x.reviewRequired && x.status !== 'cancelled'
     );
@@ -1287,7 +2076,98 @@ export class PayoutFlowService {
         });
       }
       await PayoutEmailService.run(r.claimId);
+    } else if (r.status === 'open') {
+      await this.notifyCanContinue(r.claimId);
     }
+  }
+
+  /** "We'll let you know when you can continue" (spec v1.5, 3a). */
+  private static async notifyCanContinue(claimId: string): Promise<void> {
+    try {
+      const claim = await this.getClaim(claimId);
+      const [u] = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, claim.userId))
+        .limit(1);
+      if (!u?.email) return;
+      // The spec promises this message but gives no text for it.
+      await sendClientUpdateEmail({
+        to: u.email,
+        subject: 'You can continue with your payout',
+        paragraphs: [
+          `Hi ${claim.firstName || 'there'},`,
+          'We have finished our check. You can now continue with your payout in your Germany Pension Refund account.',
+        ],
+        button: {
+          label: 'Continue with your payout',
+          url: `${accountUrl()}/payout/release`,
+        },
+        fromName: 'Germany Pension Refund',
+      });
+    } catch (error) {
+      logger.error('Payout: continue notice failed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /**
+   * Staff verified that managed conversion reaches the client's bank
+   * country and currency and which fields it needs (spec v1.5, screen 3).
+   */
+  static async clearDestination(
+    releaseId: string,
+    actor: Actor
+  ): Promise<void> {
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!r) throw new PayoutFlowError('Release not found', 404);
+    if (r.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    const claim = await this.getClaim(r.claimId);
+    const destination = destinationOf(claim, r);
+    if (
+      !destination ||
+      !planFor(claim, r, destination).methods.some(
+        (m) => m.route === 'B' && m.state === 'check'
+      )
+    )
+      throw new PayoutFlowError('There is nothing to confirm here', 409);
+    await this.updateOpenRelease(r, {
+      routing: {
+        destination,
+        cleared: {
+          ...destination,
+          by: actor.id,
+          at: new Date().toISOString(),
+        },
+      },
+    });
+    await db
+      .update(payoutTasks)
+      .set({
+        status: 'done',
+        resolvedAt: new Date(),
+        resolvedBy: actor.id,
+        resolutionNote: 'Managed conversion confirmed for this account',
+      })
+      .where(
+        and(
+          eq(payoutTasks.releaseId, releaseId),
+          eq(payoutTasks.kind, 'payout_options_check'),
+          eq(payoutTasks.status, 'open')
+        )
+      );
+    await this.audit(actor, 'payout_destination_cleared', r.claimId, {
+      releaseId,
+      ...destination,
+    });
+    await this.notifyCanContinue(r.claimId);
   }
 
   /**
@@ -1397,32 +2277,17 @@ export class PayoutFlowService {
   }
 
   static async listOpenCustomerInputs() {
-    return db
-      .select()
-      .from(payoutCustomerInputs)
-      .where(eq(payoutCustomerInputs.status, 'open'))
-      .orderBy(asc(payoutCustomerInputs.objectionDeadline));
-  }
-
-  static async resolveCustomerInput(
-    inputId: string,
-    note: string | null,
-    actor: Actor
-  ): Promise<void> {
-    const [r] = await db
-      .update(payoutCustomerInputs)
-      .set({
-        status: 'done',
-        resolvedAt: new Date(),
-        resolvedBy: actor.id,
-        resolutionNote: note,
-      })
-      .where(eq(payoutCustomerInputs.id, inputId))
-      .returning();
-    if (!r) throw new PayoutFlowError('Report not found', 404);
-    await this.audit(actor, 'payout_customer_input_resolved', r.claimId, {
-      inputId,
-    });
+    return (
+      db
+        .select()
+        .from(payoutCustomerInputs)
+        .where(eq(payoutCustomerInputs.status, 'open'))
+        // No verified deadline first: it needs checking now.
+        .orderBy(
+          sql`${payoutCustomerInputs.objectionDeadline} asc nulls first`,
+          asc(payoutCustomerInputs.createdAt)
+        )
+    );
   }
 
   // ---------------- client ----------------
@@ -1431,40 +2296,63 @@ export class PayoutFlowService {
     const atlaesIban = await currentAtlaesIban();
     const claim = await this.claimForUser(userId);
     const direct = isDirectDrvRefund(claim);
-    // Only a published (admin-verified) decision is shown.
-    const decision = await this.latestDecision(claim.id, true);
-    const rows = await this.releases(claim.id);
+    const gated = !direct && readinessGated(claim);
+    const allRows = await this.releases(claim.id);
+    // Spec v1.5: a GPR release, and its decision, reach the client only once
+    // matched; until then the payout is internal (no task, banner, screen).
+    const rows = gated
+      ? allRows.filter((r) => releaseOpenToClient(true, r))
+      : allRows;
     // The direct route has no escrow release; a stale one (created before a
     // route change) is never offered for signing.
     const release = direct ? null : this.currentRelease(rows);
-    const [report] = await db
-      .select()
-      .from(payoutCustomerInputs)
-      .where(eq(payoutCustomerInputs.claimId, claim.id))
-      .orderBy(desc(payoutCustomerInputs.createdAt))
-      .limit(1);
+    // Only a published (admin-verified) decision is shown; under the gate
+    // the one matched to the visible release.
+    let decision: DecisionRow | null = null;
+    if (!gated) decision = await this.latestDecision(claim.id, true);
+    else if (release) {
+      decision = release.decisionId
+        ? await this.decisionById(release.decisionId)
+        : await this.latestDecision(claim.id, true);
+    }
+    const { DecisionReportService } = await import('./decision-report');
+    const report = await DecisionReportService.latest(claim.id);
+    const reportDraft =
+      decision && !decision.reviewOutcome
+        ? await DecisionReportService.draft(decision.id)
+        : null;
 
     const tasks: ClientPayoutTask[] = [];
+    const additional = gated && !!release?.previousReleaseId;
     if (decision && !decision.reviewOutcome) {
       tasks.push({
         kind: 'review_decision',
         id: decision.id,
-        title: 'Review your refund decision',
+        title: additional
+          ? 'Review additional refund'
+          : 'Review your refund decision',
         dueDate: decision.clientReviewBy,
-        href: '/account/payout/review',
+        // A started report is resumed where the client left it.
+        href: reportDraft
+          ? '/account/payout/review/missing'
+          : '/account/payout/review',
       });
     }
     // Payout authorisation: decision published, funds matched, no hold.
+    // Spec v1.5 (GPR): one journey, so the review comes first.
     if (
       release &&
       release.status === 'open' &&
       decision &&
+      (!gated || decision.reviewOutcome) &&
       !claim.payoutHoldAt
     ) {
       tasks.push({
         kind: 'release_refund',
         id: release.id,
-        title: 'Release your refund',
+        title: additional
+          ? 'Release your additional refund'
+          : 'Release your refund',
         dueDate: null,
         href: '/account/payout/release',
       });
@@ -1473,7 +2361,8 @@ export class PayoutFlowService {
     const extra = await PayoutEscrowService.clientExtras(
       claim,
       rows,
-      !!decision
+      !!decision,
+      gated
     );
     tasks.push(...extra.tasks);
     return {
@@ -1482,172 +2371,302 @@ export class PayoutFlowService {
       zeApplicable: !direct,
       client: { firstName: claim.firstName, lastName: claim.lastName },
       tasks,
-      decision: decision ? decisionView(decision) : null,
+      decision: decision ? clientDecisionView(decision, claim) : null,
       release: release
-        ? releaseView(claim, release, atlaesIban, !!decision)
+        ? await releaseView(claim, release, atlaesIban, !!decision)
         : null,
       decisionRequest: extra.decisionRequest,
+      gated,
       transfer: direct ? null : extra.transfer,
-      report: report
-        ? {
-            id: report.id,
-            createdAt: report.createdAt ? report.createdAt.toISOString() : null,
-            status: report.status,
-          }
-        : null,
+      reportDraft,
+      report,
+      history: gated ? await this.refundHistory(claim, rows) : [],
     };
+  }
+
+  /** Earlier payouts keep their own instruction and confirmation. */
+  private static async refundHistory(
+    claim: ClaimRow,
+    rows: ReleaseRow[]
+  ): Promise<RefundHistoryEntry[]> {
+    const live = rows.filter((r) => r.status !== 'cancelled');
+    if (live.length < 2) return [];
+    const { clientTransferView } = await import('./transfer-view');
+    const log = await PayoutEmailService.log(claim.id);
+    return Promise.all(
+      live.map(async (r) => {
+        const d = r.decisionId ? await this.decisionById(r.decisionId) : null;
+        const signed = r.status === 'signed';
+        return {
+          releaseId: r.id,
+          additional: !!r.previousReleaseId,
+          decisionDate: d?.decisionDate ?? null,
+          amountEur:
+            signed || !(await releaseFigureProblems(r)).length
+              ? Number(r.clientAmountEur)
+              : null,
+          open: signed ? null : d && !d.reviewOutcome ? 'review' : 'release',
+          transfer: signed
+            ? await clientTransferView(
+                claim,
+                r,
+                true,
+                log.some((l) => l.template === 'E4B' && l.releaseId === r.id)
+              )
+            : null,
+        } satisfies RefundHistoryEntry;
+      })
+    );
   }
 
   static async decisionDocumentUrl(
     userId: string,
-    decisionId: string
+    decisionId: string,
+    download = false
   ): Promise<string | null> {
     const { decision } = await this.decisionForUser(userId, decisionId);
     if (!decision.documentId) return null;
     const [doc] = await db
-      .select({ s3Key: documents.s3Key })
+      .select({ s3Key: documents.s3Key, fileName: documents.fileName })
       .from(documents)
       .where(eq(documents.id, decision.documentId))
       .limit(1);
-    return doc ? getPresignedUrl(doc.s3Key, 900) : null;
+    return doc
+      ? getPresignedUrl(doc.s3Key, 900, download ? doc.fileName : undefined)
+      : null;
   }
 
-  /** Option A "Confirm periods and amounts" → event "Bescheid confirmed". */
+  /** "Everything looks right" → event "Bescheid confirmed". */
   static async confirmDecision(
     userId: string,
     decisionId: string
   ): Promise<void> {
-    const { claim, decision } = await this.decisionForUser(userId, decisionId);
-    if (decision.reviewOutcome)
-      throw new PayoutFlowError('This review is no longer open', 409);
-    await db
+    const { claim } = await this.decisionForUser(userId, decisionId);
+    const [row] = await db
       .update(payoutDecisions)
       .set({
         reviewOutcome: 'confirmed',
         reviewedAt: new Date(),
         updatedAt: new Date(),
       })
-      .where(eq(payoutDecisions.id, decisionId));
+      .where(
+        and(
+          eq(payoutDecisions.id, decisionId),
+          isNull(payoutDecisions.reviewOutcome)
+        )
+      )
+      .returning({ id: payoutDecisions.id });
+    if (!row) throw new PayoutFlowError('This review is no longer open', 409);
+    const { DecisionReportService } = await import('./decision-report');
+    await DecisionReportService.discardDraft(decisionId);
     await this.audit({ id: userId }, 'payout_bescheid_confirmed', claim.id, {
       decisionId,
     });
     await PayoutEmailService.run(claim.id);
   }
 
-  /**
-   * Option B "Report missing periods or amounts" → event "Bescheid
-   * disputed": customer-input record + internal ATLAES task carrying the
-   * objection deadline; ops notified. No automatic objection.
-   */
-  static async reportMissing(
+  private static async openRelease(
     userId: string,
-    decisionId: string,
-    description: string,
-    files: File[]
-  ): Promise<{ inputId: string }> {
-    const { claim, decision } = await this.decisionForUser(userId, decisionId);
-    if (decision.reviewOutcome)
-      throw new PayoutFlowError('This review is no longer open', 409);
-    const text = description.trim();
-    if (!text)
-      throw new PayoutFlowError('Please describe what is missing or wrong.');
-    if (text.length > 5000)
-      throw new PayoutFlowError('Description is too long.');
-    if (files.length > 20)
-      throw new PayoutFlowError('Too many files (max 20).');
-    files.forEach((f) => checkUpload(f));
-    const documentIds: string[] = [];
-    for (const f of files) {
-      documentIds.push(
-        await this.storeFile(
-          claim,
-          'payslips',
-          {
-            name: f.name,
-            type: f.type,
-            bytes: Buffer.from(await f.arrayBuffer()),
-          },
-          'payslip',
-          'payslip'
-        )
-      );
-    }
-    const [input] = await db
-      .insert(payoutCustomerInputs)
-      .values({
-        claimId: claim.id,
-        decisionId,
-        kind: 'missing_periods',
-        description: text,
-        documentIds,
-        objectionDeadline: decision.objectionDeadline,
-        createdBy: userId,
-      })
-      .returning();
-    await db
-      .update(payoutDecisions)
-      .set({
-        reviewOutcome: 'disputed',
-        reviewedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutDecisions.id, decisionId));
-    await sendOpsLawFirmActivityEmail({
-      brand: mailBrandForClaim(claim),
-      subject: `Missing periods reported: ${claimantName(claim)}`,
-      summary: `${claimantName(claim)} reported missing periods or amounts on the refund decision.`,
-      detailLines: [
-        `Objection deadline: ${decision.objectionDeadline}.`,
-        `Payslips uploaded: ${documentIds.length}.`,
-        `Client's description: ${text}`,
-        'Review manually; no automatic objection and no promise to the client.',
-      ],
-      claimUrl: adminCaseUrl(claim.id),
-    }).catch(() => false);
-    await this.audit({ id: userId }, 'payout_bescheid_disputed', claim.id, {
-      decisionId,
-      inputId: input.id,
-      documentIds,
-      objectionDeadline: decision.objectionDeadline,
-    });
-    // A reported issue is an admin task, never agreement; it does not
-    // block payout authorisation by itself (admin can set a payout hold).
-    await PayoutEmailService.openTask(
-      { claim, managerEmail: null },
-      {
-        task: 'review_issue',
-        key: `review_issue:${input.id}`,
-        releaseId: null,
-        urgent: false,
-        detail: `The client reported missing or wrong periods/amounts (objection deadline ${decision.objectionDeadline}). Set a payout hold if the payout must wait.`,
-      }
-    ).catch(() => false);
-    await PayoutEmailService.run(claim.id);
-    return { inputId: input.id };
+    releaseId: string
+  ): Promise<{ claim: ClaimRow; release: ReleaseRow }> {
+    const row = await this.releaseForUser(userId, releaseId);
+    if (row.release.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    return row;
   }
 
   /**
-   * Step 1: bank details. Validated for the route the currency implies
-   * (EUR → A; otherwise the local fields for B, BIC checked again when C
-   * is chosen). Flags "payout details need review" and notifies the
-   * registered address on a change / third-party holder / country
-   * mismatch.
+   * Changes an open release only as it was read: never one that was signed,
+   * cancelled or changed elsewhere in the meantime. The signed instruction
+   * and the account the law firm pays to must stay the same.
+   */
+  private static async updateOpenRelease(
+    read: ReleaseRow,
+    set: Partial<typeof payoutReleases.$inferInsert>
+  ): Promise<ReleaseRow> {
+    return db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, read.id))
+        .for('update');
+      if (row?.status !== 'open')
+        throw new PayoutFlowError('This release is no longer open', 409);
+      if (row.updatedAt?.getTime() !== read.updatedAt?.getTime())
+        throw new PayoutFlowError(
+          'Your payout has changed in the meantime. Please reload the page and try again.',
+          409,
+          'release_changed'
+        );
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set({ ...set, updatedAt: new Date() })
+        .where(eq(payoutReleases.id, read.id))
+        .returning();
+      return updated;
+    });
+  }
+
+  /** Screen 3: destination, the methods for it and the current estimate. */
+  static async payoutOptions(
+    userId: string,
+    releaseId: string
+  ): Promise<PayoutOptionsView> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const amountEur = Number(release.clientAmountEur);
+    const destination = destinationOf(claim, release);
+    if (!destination)
+      return {
+        amountEur,
+        destination: null,
+        saved: null,
+        quote: null,
+        restricted: !!claim.payoutHoldAt,
+        unsupportedCurrency: null,
+        methods: [],
+      };
+    const plan = planFor(claim, release, destination);
+    const uncertain = plan.methods.some((m) => m.state === 'check');
+    if ((plan.restricted && !claim.payoutHoldAt) || uncertain)
+      await this.askStaffToCheck(claim, release, destination, plan);
+    const account =
+      (release.account as PayoutAccount | null) ?? intakeAccount(claim);
+    const last4 =
+      account.country === destination.country ? lastFour(account) : null;
+    return {
+      ...plan,
+      amountEur,
+      destination,
+      saved: last4 ? { bank: account.bank, lastFour: last4 } : null,
+      quote: plan.methods.some((m) => m.route === 'B' && m.state === 'ready')
+        ? buildQuote(
+            amountEur,
+            destination.currency,
+            await ecbReferenceRate(destination.currency)
+          )
+        : null,
+    };
+  }
+
+  private static async askStaffToCheck(
+    claim: ClaimRow,
+    release: ReleaseRow,
+    d: Destination,
+    plan: MethodPlan
+  ): Promise<void> {
+    const where = `${d.currency} to an account in ${countryName(d.country) || d.country}`;
+    await PayoutEmailService.openTask(
+      { claim, managerEmail: null },
+      {
+        task: 'payout_options_check',
+        key: `payout_options:${release.id}:${d.country}:${d.currency}`,
+        releaseId: release.id,
+        urgent: true,
+        detail: plan.restricted
+          ? `The client asked for ${where}. The country is on our review list, so no payout method is offered. Check the case before anyone suggests another account.`
+          : `The client asked for ${where}. Check with SummitFX whether this works and which bank details they need. ${
+              plan.methods.some((m) => m.route === 'B')
+                ? 'Then choose "Allow managed conversion" on the release; other methods stay open to the client.'
+                : 'A SWIFT transfer in euros to this country is not confirmed; a SEPA account stays open to the client.'
+            }`,
+      }
+    ).catch(() => false);
+  }
+
+  /** "Where is your bank account?" and "Change bank account". */
+  static async chooseDestination(
+    userId: string,
+    releaseId: string,
+    input: Destination
+  ): Promise<PayoutOptionsView> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const destination = {
+      country: input.country.trim().toUpperCase(),
+      currency: normaliseCurrency(input.currency),
+    };
+    if (countryName(destination.country) === destination.country)
+      throw new PayoutFlowError('Choose the country of your bank');
+    await this.updateOpenRelease(release, {
+      routing: {
+        ...((release.routing as PayoutRouting | null) ?? {}),
+        destination,
+      },
+    });
+    await this.audit({ id: userId }, 'payout_destination_chosen', claim.id, {
+      releaseId,
+      ...destination,
+    });
+    return this.payoutOptions(userId, releaseId);
+  }
+
+  /**
+   * Screen 3a: the chosen method with the bank details it needs. Replaces
+   * whatever was saved before, so nothing of another method survives.
+   * Flags "payout details need review" and notifies the registered address
+   * on a change / third-party holder / country mismatch.
    */
   static async saveBankDetails(
     userId: string,
     releaseId: string,
-    input: BankDetailsInput
-  ): Promise<{ validation: BankValidationResult; release: ReleaseView }> {
+    route: PayoutRouteCode,
+    input: ReleaseBankInput
+  ): Promise<{ validation: ReleaseBankResult; release: ReleaseView }> {
     const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
-      throw new PayoutFlowError('This release is no longer open', 409);
-    const currency = normaliseCurrency(input.currency);
-    const route: PayoutRouteCode = currency === 'EUR' ? 'A' : 'B';
-    const validation = validateBankDetails(input, route);
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const destination = destinationOf(claim, release);
+    if (!destination)
+      throw new PayoutFlowError(
+        'Tell us where your bank account is first',
+        409,
+        'destination_missing'
+      );
+    const offer = planFor(claim, release, destination).methods.find(
+      (m) => m.route === route
+    );
+    if (offer?.state !== 'ready')
+      throw new PayoutFlowError(
+        'This payout method is not available for your account',
+        409,
+        'method_unavailable'
+      );
+    const validation = validateReleaseBank(route, destination, input);
     if (!validation.ok || !validation.account) {
-      return { validation, release: releaseView(claim, release, atlaesIban) };
+      return {
+        validation,
+        release: await releaseView(claim, release, atlaesIban),
+      };
     }
+    const amountEur = Number(release.clientAmountEur);
+    const quote =
+      route === 'B'
+        ? buildQuote(
+            amountEur,
+            destination.currency,
+            await ecbReferenceRate(destination.currency)
+          )
+        : null;
+    if (route === 'B' && !quote)
+      throw new PayoutFlowError(
+        'We can’t show a current estimate. Please try again or choose another available method.',
+        409,
+        'quote_unavailable'
+      );
+    const now = new Date();
+    const routeChoice: PayoutRouteChoiceLog = {
+      option: route === 'A' ? 1 : route === 'B' ? 2 : 3,
+      route,
+      currency: validation.account.currency,
+      amountAvailableEur: amountEur,
+      costRate: quote?.tier ?? null,
+      costEur: quote?.costEur ?? null,
+      estimatedTargetAmount: quote?.estimate ?? null,
+      referenceRate: quote?.referenceRate ?? null,
+      referenceRateDate: quote?.rateDate ?? null,
+      shownAt: now.toISOString(),
+      disclosureVersion: ROUTE_DISCLOSURE_VERSION,
+      quote,
+      eurReceiptConfirmedAt: route === 'C' ? now.toISOString() : null,
+    };
     const account: PayoutAccount = validation.account;
     const reasons: PayoutReviewReason[] = reviewReasons(
       {
@@ -1656,13 +2675,14 @@ export class PayoutFlowService {
         iban: account.iban ?? null,
         accountNumber: account.accountNumber ?? null,
         bic: account.bic ?? null,
+        routing: account.routingValue ?? null,
       },
       {
         accountHolderName: claim.accountHolderName,
         iban: claim.iban,
         accountNumber: claim.accountNumber,
         swiftBic: claim.swiftBic,
-        bsb: claim.bsb,
+        routing: claim.bankRoutingCode || claim.bsb,
         bankCountry: claim.bankCountry,
       },
       {
@@ -1684,22 +2704,23 @@ export class PayoutFlowService {
     const keepClearance =
       !changedFromLastSave && release.reviewClearedAt !== null;
     const needsReview = reasons.length > 0 && !keepClearance;
-    const [updated] = await db
-      .update(payoutReleases)
-      .set({
-        account,
-        accountConfirmedAt: new Date(),
-        // EUR → SEPA without a choice; otherwise the route step decides.
-        route: currency === 'EUR' ? 'A' : null,
-        routeChoice: null,
-        reviewRequired: needsReview,
-        reviewReasons: reasons,
-        reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
-        reviewClearedBy: keepClearance ? release.reviewClearedBy : null,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId))
-      .returning();
+    // The rate lookup above takes time: the release may be signed by now.
+    const updated = await this.updateOpenRelease(release, {
+      account,
+      accountConfirmedAt: now,
+      route,
+      routeChoice,
+      // Keep what the client asked for: a SEPA account in another
+      // country does not change the preference.
+      routing: {
+        ...((release.routing as PayoutRouting | null) ?? {}),
+        destination,
+      },
+      reviewRequired: needsReview,
+      reviewReasons: reasons,
+      reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
+      reviewClearedBy: keepClearance ? release.reviewClearedBy : null,
+    });
     // The claim flag covers every live release of the case (as in
     // clearReview), not just this one.
     const othersPending = (await this.releases(claim.id)).some(
@@ -1722,6 +2743,8 @@ export class PayoutFlowService {
       claim.id,
       {
         releaseId,
+        route,
+        quote,
         reviewReasons: reasons,
       }
     );
@@ -1733,7 +2756,10 @@ export class PayoutFlowService {
         })
       );
     }
-    return { validation, release: releaseView(claim, updated, atlaesIban) };
+    return {
+      validation,
+      release: await releaseView(claim, updated, atlaesIban),
+    };
   }
 
   private static async notifyDetailsReview(
@@ -1767,223 +2793,235 @@ export class PayoutFlowService {
     }).catch(() => false);
   }
 
-  /** Step 2 data: route options for the confirmed account (text F). */
-  static async getRouteOptions(
-    userId: string,
-    releaseId: string
-  ): Promise<RouteOptions> {
-    const { release } = await this.releaseForUser(userId, releaseId);
-    const account = release.account as PayoutAccount | null;
-    if (!account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const rate =
-      account.currency === 'EUR'
-        ? null
-        : await ecbReferenceRate(account.currency);
-    return buildRouteOptions({
-      amountAvailableEur: Number(release.clientAmountEur),
-      currency: account.currency,
-      referenceRate: rate,
-    });
-  }
-
   /**
-   * Step 2: the client's route choice, logged with what was displayed
-   * (option, cost figure, estimate, reference rate + timestamp,
-   * disclosure version). Option 1 for a non-EUR account means a separate
-   * EUR account: the client re-enters it on step 1 (`needsEurAccount`).
+   * Refreshes an expired estimate. `changed`: the client has to look at it
+   * and sign again (spec v1.5, screen 3).
    */
-  static async chooseRoute(
-    userId: string,
-    releaseId: string,
-    option: 1 | 2 | 3
-  ): Promise<{
-    release: ReleaseView;
-    needsEurAccount: boolean;
-    errors?: BankValidationResult['errors'];
-  }> {
-    const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
-      throw new PayoutFlowError('This release is no longer open', 409);
-    const account = release.account as PayoutAccount | null;
-    if (!account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const options = await this.getRouteOptions(userId, releaseId);
-    const chosen = options.options.find((o) => o.option === option);
-    if (!chosen || !chosen.available)
-      throw new PayoutFlowError('This payout option is not available');
-    const route = routeForOption(option);
-    if (route === 'A' && account.currency !== 'EUR') {
-      return {
-        release: releaseView(claim, release, atlaesIban),
-        needsEurAccount: true,
-      };
-    }
-    if (route === 'C') {
-      const v = validateBankDetails(
-        {
-          ...account,
-          iban: account.iban,
-          accountNumber: account.accountNumber,
-          routingNumber:
-            account.routingLabel === 'Routing number'
-              ? account.routingValue
-              : null,
-          ifsc: account.routingLabel === 'IFSC' ? account.routingValue : null,
-          sortCode:
-            account.routingLabel === 'Sort code' ? account.routingValue : null,
-          bsb: account.routingLabel === 'BSB' ? account.routingValue : null,
-          transitNumber:
-            account.routingLabel === 'Transit/Institution'
-              ? account.routingValue?.split('-')[0]
-              : null,
-          institutionNumber:
-            account.routingLabel === 'Transit/Institution'
-              ? account.routingValue?.split('-')[1]
-              : null,
-          clabe: account.country === 'MX' ? account.accountNumber : null,
-        },
-        'C'
-      );
-      if (!v.ok)
-        return {
-          release: releaseView(claim, release, atlaesIban),
-          needsEurAccount: false,
-          errors: v.errors,
-        };
-    }
-    const log: PayoutRouteChoiceLog = {
-      option,
-      route,
-      currency: options.currency,
-      amountAvailableEur: options.amountAvailableEur,
-      costRate: chosen.costRate,
-      costEur: chosen.costEur,
-      estimatedTargetAmount: chosen.estimatedTargetAmount,
-      referenceRate: options.referenceRate?.rate ?? null,
-      referenceRateDate: options.referenceRate?.date ?? null,
-      shownAt: new Date().toISOString(),
-      disclosureVersion: ROUTE_DISCLOSURE_VERSION,
-    };
+  private static async freshQuote(
+    release: ReleaseRow
+  ): Promise<{ release: ReleaseRow; changed: boolean }> {
+    const choice = release.routeChoice as PayoutRouteChoiceLog | null;
+    if (release.route !== 'B' || !choice) return { release, changed: false };
+    const old = choice.quote ?? null;
+    if (old && !quoteExpired(old)) return { release, changed: false };
+    const currency = (release.account as PayoutAccount | null)?.currency ?? '';
+    const quote = buildQuote(
+      Number(release.clientAmountEur),
+      currency,
+      await ecbReferenceRate(currency)
+    );
     const [updated] = await db
       .update(payoutReleases)
-      .set({ route, routeChoice: log, updatedAt: new Date() })
-      .where(eq(payoutReleases.id, releaseId))
+      .set({
+        routeChoice: {
+          ...choice,
+          quote,
+          costRate: quote?.tier ?? null,
+          costEur: quote?.costEur ?? null,
+          estimatedTargetAmount: quote?.estimate ?? null,
+          referenceRate: quote?.referenceRate ?? null,
+          referenceRateDate: quote?.rateDate ?? null,
+        },
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, release.id),
+          eq(payoutReleases.status, 'open')
+        )
+      )
       .returning();
-    await this.audit({ id: userId }, 'payout_route_chosen', claim.id, {
-      releaseId,
-      ...log,
-    });
     return {
-      release: releaseView(claim, updated, atlaesIban),
-      needsEurAccount: false,
+      release: updated ?? release,
+      changed: !old || !quote || quoteDiffers(old, quote),
     };
   }
 
-  private static zeInput(
+  private static async zeInput(
     claim: ClaimRow,
     release: ReleaseRow,
-    now: Date,
-    docNumber: string,
+    signature: ZahlungserklaerungInput['signature'],
     atlaesIban: string | null
-  ): ZahlungserklaerungInput {
+  ): Promise<ZahlungserklaerungInput> {
     const account = release.account as PayoutAccount;
+    const route = (release.route as PayoutRouteCode) ?? 'A';
+    const quote = quoteOf(release);
+    const funding =
+      route === 'B'
+        ? await PayoutAccountsService.get('summitfx_collection')
+        : null;
+    const sent = Number(release.clientAmountEur);
+    const limit = dailyTransferLimitEur();
     return {
       firstName: claim.firstName ?? '',
       lastName: claim.lastName ?? '',
-      aktenzeichen: claim.lawFirmRef ?? '[AZ]',
+      aktenzeichen: claim.lawFirmRef ?? '',
       amountReceivedEur: Number(release.amountReceivedEur),
-      invoiceNumber: release.invoiceNumber ?? '[Rechnungsnummer]',
-      atlaesIban: atlaesIban ?? '[ATLAES-IBAN]',
-      route: (release.route as PayoutRouteCode) ?? 'A',
+      invoiceNumber: release.invoiceNumber ?? '',
+      atlaesIban: atlaesIban ?? '',
+      route,
       account: {
         accountHolder: account.accountHolder,
         bank: account.bank,
-        accountNumber: account.accountNumber || account.iban || '',
+        country: account.country,
+        accountNumber: account.iban || account.accountNumber || '',
         bic: account.bic ?? null,
         routingLabel: account.routingLabel ?? null,
         routingValue: account.routingValue ?? null,
+        accountType: account.accountType ?? null,
+        bankAddress: account.bankAddress ?? null,
         currency: account.currency,
       },
-      date: berlinWallClock(now),
-      signedAt: berlinWallClock(now),
-      documentId: docNumber,
+      conversion:
+        quote && funding
+          ? {
+              fundingAccountHolder: funding.holder,
+              tier: quote.tier,
+              costEur: quote.costEur,
+              clientRate: quote.clientRate,
+              estimate: quote.estimate,
+              rateDate: quote.rateDate,
+              quotedAt: new Date(quote.quotedAt),
+            }
+          : null,
+      // For managed conversion two funding transfers say nothing about how
+      // often the client is credited, so the document does not mention them.
+      twoTransfers: route !== 'B' && sent > limit && sent <= 2 * limit,
+      signature,
       feeConfig: payoutFeeConfig(),
       deregistrationSurchargeEur: Number(
         release.deregistrationSurchargeEur ?? 0
       ),
-    };
-  }
-
-  /** Screen 12 preview: the D + E text the client signs. */
-  static async previewZe(
-    userId: string,
-    releaseId: string
-  ): Promise<{ text: ZahlungserklaerungText; blockers: string[] }> {
-    const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (!release.account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const text = buildZahlungserklaerungText(
-      this.zeInput(claim, release, new Date(), '[ID]', atlaesIban)
-    );
-    // Before signing the timestamp and signature do not exist yet; show the
-    // template placeholders (Figma 12).
-    const placeholder = (line: string): string =>
-      line
-        .replace(
-          / am .+ · Dokument-ID \[ID\]$/,
-          ' am [Zeitstempel] · Dokument-ID [ID]'
-        )
-        .replace(
-          / on .+ · Document ID \[ID\]$/,
-          ' on [timestamp] · Document ID [ID]'
-        )
-        .replace(/Unterschrift:$/, 'Unterschrift: [Unterschrift]')
-        .replace(/Signature:$/, 'Signature: [signature]');
-    const mapSections = (xs: typeof text.german) =>
-      xs.map((sec) => ({ ...sec, lines: sec.lines.map(placeholder) }));
-    return {
-      text: {
-        ...text,
-        german: mapSections(text.german),
-        english: mapSections(text.english),
-      },
-      blockers: signingBlockers(
-        claim,
-        release,
-        atlaesIban,
-        !!(await this.latestDecision(claim.id, true))
-      ),
+      priorFees: release.previousReleaseId ? release.priorFees : null,
     };
   }
 
   /**
-   * Step 3: drawn signature → ZE PDF (D + E, one signature event), stored
-   * immutably on the case with its audit record; event "ZE signed"; the
-   * claim enters the payout queue (`payout_released_at`).
+   * What the client is about to sign, or why it is not ready. The document
+   * is only built once nothing is missing, so it never has placeholders.
+   * `version` identifies the exact text: the signature is refused for any
+   * other one (outdated tab, new estimate, changed account).
    */
-  static async sign(
-    userId: string,
-    releaseId: string,
-    input: { signatureDataUrl: string; ip: string | null }
-  ): Promise<{ release: ReleaseView; url: string | null }> {
+  private static async draftZe(claim: ClaimRow, row: ReleaseRow) {
     const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
-      throw new PayoutFlowError('This release is no longer open', 409);
-    const blockers = signingBlockers(
+    const { release, changed } = await this.freshQuote(row);
+    const blockers = await signingBlockers(
       claim,
       release,
       atlaesIban,
       !!(await this.latestDecision(claim.id, true))
     );
     if (blockers.length)
+      return {
+        release,
+        changed,
+        blockers,
+        atlaesIban,
+        text: null,
+        version: null,
+      };
+    const text = buildZahlungserklaerungText(
+      await this.zeInput(claim, release, null, atlaesIban)
+    );
+    const version = createHash('sha256')
+      .update(JSON.stringify([release.route, text.german, text.english]))
+      .digest('hex')
+      .slice(0, 32);
+    return { release, changed, blockers, atlaesIban, text, version };
+  }
+
+  /** Step 4: the document inline, before signing. */
+  static async previewZe(
+    userId: string,
+    releaseId: string
+  ): Promise<{
+    text: ZahlungserklaerungText | null;
+    version: string | null;
+    blockers: string[];
+    /** The estimate was refreshed and differs from the one shown before. */
+    estimateChanged: boolean;
+    quote: PayoutQuote | null;
+    twoTransfers: boolean;
+  }> {
+    const { claim, release } = await this.releaseForUser(userId, releaseId);
+    const d = await this.draftZe(claim, release);
+    const sent = Number(release.clientAmountEur);
+    const limit = dailyTransferLimitEur();
+    return {
+      text: d.text,
+      version: d.version,
+      blockers: d.blockers,
+      estimateChanged: d.changed,
+      quote: quoteOf(d.release),
+      twoTransfers:
+        d.release.route !== 'B' && sent > limit && sent <= 2 * limit,
+    };
+  }
+
+  /** "Open full document" / "Download PDF" before signing. */
+  static async draftZePdf(userId: string, releaseId: string): Promise<Buffer> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const d = await this.draftZe(claim, release);
+    if (!d.text)
+      throw new PayoutFlowError(
+        'The payment instruction is not ready yet',
+        409,
+        d.blockers.join(',')
+      );
+    const pdf = await PDFDocument.create();
+    pdf.setTitle('Zahlungserklärung (Entwurf)');
+    await renderZahlungserklaerung(
+      pdf,
+      await this.zeInput(claim, d.release, null, d.atlaesIban)
+    );
+    return Buffer.from(await pdf.save());
+  }
+
+  /**
+   * Drawn signature → ZE PDF (both languages, one signature event), stored
+   * immutably on the case with its audit record; the claim enters the
+   * payout queue (`payout_released_at`). Signing twice (double click, a
+   * retry after a lost answer) returns the instruction signed first.
+   */
+  static async sign(
+    userId: string,
+    releaseId: string,
+    input: { signatureDataUrl: string; ip: string | null; version: string }
+  ): Promise<{ release: ReleaseView; url: string | null }> {
+    const { claim, release: current } = await this.releaseForUser(
+      userId,
+      releaseId
+    );
+    if (current.status === 'signed') return this.signedResult(claim, current);
+    if (current.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    // Spec v1.5: confirming or reporting an issue comes before the payout.
+    if (readinessGated(claim)) {
+      const decision = current.decisionId
+        ? await this.decisionById(current.decisionId)
+        : await this.latestDecision(claim.id, true);
+      if (decision && !decision.reviewOutcome)
+        throw new PayoutFlowError(
+          'Please review your refund decision first',
+          409,
+          'review_open'
+        );
+    }
+    const { release, blockers, atlaesIban, version } = await this.draftZe(
+      claim,
+      current
+    );
+    if (blockers.length)
       throw new PayoutFlowError(
         'The payment instruction cannot be signed yet',
         409,
         blockers.join(',')
+      );
+    if (version !== input.version)
+      throw new PayoutFlowError(
+        'Your payment instruction has changed. Please review it and sign again.',
+        409,
+        'instruction_changed'
       );
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(
       input.signatureDataUrl || ''
@@ -1995,38 +3033,22 @@ export class PayoutFlowService {
 
     const now = new Date();
     const docNumber = documentNumber(now);
-    const zeInput = this.zeInput(claim, release, now, docNumber, atlaesIban);
     const pdf = await PDFDocument.create();
     pdf.setTitle(`Zahlungserklärung ${docNumber}`);
     const text = await renderZahlungserklaerung(
       pdf,
-      zeInput,
+      await this.zeInput(
+        claim,
+        release,
+        { signedAt: now, documentId: docNumber },
+        atlaesIban
+      ),
       new Uint8Array(png)
     );
     const bytes = Buffer.from(await pdf.save());
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const fileName = `Zahlungserklaerung-${docNumber}.pdf`;
     const s3Key = `claims/${claim.id}/payout/ze/${docNumber}.pdf`;
-    await uploadFile(s3Key, bytes, 'application/pdf');
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: claim.userId,
-        fileName,
-        fileType: 'application/pdf',
-        fileSize: bytes.length,
-        s3Key,
-        documentType: 'zahlungserklaerung',
-        status: 'completed',
-      })
-      .returning();
-    await db.insert(claimDocuments).values({
-      claimId: claim.id,
-      documentId: doc.id,
-      documentRole: 'zahlungserklaerung',
-    });
-
-    const account = release.account as PayoutAccount;
     const auditRecord = {
       ...((release.auditRecord as object) ?? {}),
       event: 'ZE signed',
@@ -2037,44 +3059,88 @@ export class PayoutFlowService {
       ip: input.ip,
       documentId: docNumber,
       documentSha256: sha256,
+      documentVersion: version,
       route: release.route,
       figures: text.split,
       invoiceNumber: release.invoiceNumber,
-      account,
+      decisionId: release.decisionId,
+      matchedAt: release.matchedAt,
+      previousReleaseId: release.previousReleaseId,
+      priorFees: release.priorFees,
+      account: release.account,
       routeChoice: release.routeChoice,
+      acknowledged:
+        release.route === 'B' ? 'instruction+conversion' : 'instruction',
       disclosureVersion:
         (release.routeChoice as PayoutRouteChoiceLog | null)
           ?.disclosureVersion ?? null,
     };
-    const [updated] = await db
-      .update(payoutReleases)
-      .set({
-        status: 'signed',
-        zeDocumentNumber: docNumber,
-        zeDocumentId: doc.id,
-        zeS3Key: s3Key,
-        zeSha256: sha256,
-        signedAt: now,
-        signerIp: input.ip,
-        auditRecord,
-        updatedAt: now,
-      })
-      .where(
-        and(eq(payoutReleases.id, releaseId), eq(payoutReleases.status, 'open'))
+    const updated: ReleaseRow | null = await db.transaction(async (tx: any) => {
+      // One signature per release, and only on the row that was reviewed.
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (
+        row?.status !== 'open' ||
+        row.updatedAt?.getTime() !== release.updatedAt?.getTime()
       )
-      .returning();
-    if (!updated)
-      throw new PayoutFlowError('This release is no longer open', 409);
-    await db
-      .update(claimsTable)
-      .set({
-        payoutReleasedAt: now,
-        payoutReleaseId: releaseId,
-        payoutZeDocumentId: doc.id,
-        payoutZeS3Key: s3Key,
-        updatedAt: now,
-      })
-      .where(eq(claimsTable.id, claim.id));
+        return null;
+      await uploadFile(s3Key, bytes, 'application/pdf');
+      const [doc] = await tx
+        .insert(documents)
+        .values({
+          userId: claim.userId,
+          fileName,
+          fileType: 'application/pdf',
+          fileSize: bytes.length,
+          s3Key,
+          documentType: 'zahlungserklaerung',
+          status: 'completed',
+        })
+        .returning();
+      await tx.insert(claimDocuments).values({
+        claimId: claim.id,
+        documentId: doc.id,
+        documentRole: 'zahlungserklaerung',
+      });
+      const [signed] = await tx
+        .update(payoutReleases)
+        .set({
+          status: 'signed',
+          zeDocumentNumber: docNumber,
+          zeDocumentId: doc.id,
+          zeS3Key: s3Key,
+          zeSha256: sha256,
+          signedAt: now,
+          signerIp: input.ip,
+          auditRecord,
+          updatedAt: now,
+        })
+        .where(eq(payoutReleases.id, releaseId))
+        .returning();
+      await tx
+        .update(claimsTable)
+        .set({
+          payoutReleasedAt: now,
+          payoutReleaseId: releaseId,
+          payoutZeDocumentId: doc.id,
+          payoutZeS3Key: s3Key,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claim.id));
+      return signed as ReleaseRow;
+    });
+    if (!updated) {
+      const { release: other } = await this.releaseForUser(userId, releaseId);
+      if (other.status === 'signed') return this.signedResult(claim, other);
+      throw new PayoutFlowError(
+        'Your payment instruction has changed. Please review it and sign again.',
+        409,
+        'instruction_changed'
+      );
+    }
     await this.audit({ id: userId }, 'payout_ze_signed', claim.id, auditRecord);
     logger.info('Payout: ZE signed', {
       claimId: claim.id,
@@ -2093,9 +3159,16 @@ export class PayoutFlowService {
       });
     }
     await PayoutEmailService.run(claim.id);
+    return this.signedResult(claim, updated);
+  }
+
+  private static async signedResult(
+    claim: ClaimRow,
+    release: ReleaseRow
+  ): Promise<{ release: ReleaseView; url: string | null }> {
     return {
-      release: releaseView(claim, updated, atlaesIban),
-      url: await getPresignedUrl(s3Key, 900),
+      release: await releaseView(claim, release, await currentAtlaesIban()),
+      url: release.zeS3Key ? await getPresignedUrl(release.zeS3Key, 900) : null,
     };
   }
 

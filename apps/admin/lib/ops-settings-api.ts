@@ -5,7 +5,21 @@ export type OpsSettingKey =
   | 'direct_dispatch_operator'
   | 'payout_timers'
   | 'payout_reviews'
-  | 'eligibility_exclusions';
+  | 'eligibility_exclusions'
+  | 'working_calendar'
+  | 'refund_documents';
+
+/** Closed days: payout day counts and the transfer plan skip them. */
+export interface WorkingCalendarSetting {
+  closures: { date: string; label: string }[];
+}
+
+/** GPR: when a missing Bescheid or payment is chased (working days). */
+export interface RefundDocumentsSetting {
+  missingDecision: { alertDay: number; escalateDay: number };
+  missingPayment: { alertDay: number; escalateDay: number };
+  teamLead: { name: string; email: string } | null;
+}
 
 /** Escrow payout e-mail timers per product (days unless noted). */
 export interface PayoutTimers {
@@ -96,6 +110,14 @@ export async function saveOpsSetting(
   value: EligibilityExclusionsSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'working_calendar',
+  value: WorkingCalendarSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refund_documents',
+  value: RefundDocumentsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -103,6 +125,8 @@ export async function saveOpsSetting(
     | PayoutTimersSetting
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
+    | WorkingCalendarSetting
+    | RefundDocumentsSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

@@ -19,19 +19,21 @@ const base: ZahlungserklaerungInput = {
   account: {
     accountHolder: 'Joseph Okafor',
     bank: 'Commerzbank',
+    country: 'DE',
     accountNumber: 'DE89 3704 0044 0532 0130 00',
     bic: 'COBADEFFXXX',
     currency: 'EUR',
   },
-  date: new Date(2026, 8, 21, 10, 5),
-  signedAt: new Date(2026, 8, 21, 10, 7),
-  documentId: 'ZE-2026-000123',
+  signature: {
+    signedAt: new Date('2026-12-02T08:03:00Z'),
+    documentId: 'ZE-2026-000123',
+  },
 };
 
 const flat = (s: { lines: string[] }[]) => s.flatMap((x) => x.lines);
 
 describe('buildZahlungserklaerungText', () => {
-  it('fills the standard variant with capped fee and route A', () => {
+  it('SEPA: both languages with the same figures, no BIC', () => {
     const t = buildZahlungserklaerungText(base);
     expect(t.split).toMatchObject({
       fee: 2500,
@@ -40,36 +42,64 @@ describe('buildZahlungserklaerungText', () => {
       clientAmount: 27101.9,
     });
     const de = flat(t.german);
+    expect(de).toContain('Joseph Okafor · Aktenzeichen Vividius 06153-26');
+    expect(de).toContain('1. Überweisung an ATLAES GmbH · 2.321,50 EUR');
     expect(de).toContain(
-      'Name: Joseph Okafor · Aktenzeichen Vividius: 06153-26'
+      'IBAN DE00 0000 0000 0000 0000 00 · Verwendungszweck RE-2026-0415'
     );
-    expect(de).toContain('1. Überweisung an ATLAES GmbH: 2.321,50 EUR');
     expect(de).toContain(
-      '2. Vergütung Vividius Rechtsanwälte: 178,50 EUR einschließlich Umsatzsteuer'
+      '2. Vergütung Vividius Rechtsanwälte · 178,50 EUR einschließlich Umsatzsteuer'
     );
-    expect(de).toContain('3. Auszahlung des Restbetrags: 27.101,90 EUR');
+    expect(de).toContain('3. Auszahlung des Restbetrags · 27.101,90 EUR');
     expect(de).toContain(
-      'Der Restbetrag ist in Euro per SEPA auf das unten angegebene Konto zu überweisen.'
+      'Der Restbetrag ist in Euro per SEPA auf mein unten angegebenes Konto zu überweisen.'
     );
-    expect(de.some((l) => l.startsWith('Kontowährung'))).toBe(false); // route A: no currency line
+    expect(de).toContain('Joseph Okafor · Commerzbank · Deutschland');
+    expect(de).toContain('DE89 3704 0044 0532 0130 00');
     const en = flat(t.english);
-    expect(en).toContain('3. Payout of the remaining amount: EUR 27,101.90');
+    expect(en).toContain('3. Payout of the remaining amount · €27,101.90');
     expect(en).toContain(
-      'IBAN: DE00 0000 0000 0000 0000 00 · Payment reference: RE-2026-0415'
+      'Transfer the remaining amount in euros by SEPA to my account below.'
     );
-    expect(en.some((l) => l.includes('Document ID ZE-2026-000123'))).toBe(true);
+    expect(en).toContain('Joseph Okafor · Commerzbank · Germany');
+    expect(de.concat(en).join()).not.toContain('COBADEFFXXX');
+  });
+
+  it('dates both signature lines in Berlin time with the time zone', () => {
+    const t = buildZahlungserklaerungText(base);
+    expect(flat(t.german)).toContain(
+      'Elektronisch unterzeichnet im Kundenportal von Germany Pension Refund (ATLAES GmbH) am 02.12.2026, 09:03 MEZ · Dokument-ID ZE-2026-000123'
+    );
+    expect(flat(t.english)).toContain(
+      'Signed electronically in the Germany Pension Refund client portal (ATLAES GmbH) on 2 Dec 2026, 09:03 CET · Document ID ZE-2026-000123'
+    );
+    const summer = buildZahlungserklaerungText({
+      ...base,
+      signature: {
+        signedAt: new Date('2026-07-02T08:03:00Z'),
+        documentId: 'x',
+      },
+    });
+    expect(flat(summer.german).join()).toContain('02.07.2026, 10:03 MESZ');
+    expect(flat(summer.english).join()).toContain('2 Jul 2026, 10:03 CEST');
+  });
+
+  it('an unsigned draft has no date, signature line or document ID', () => {
+    const t = buildZahlungserklaerungText({ ...base, signature: null });
+    const all = flat(t.german).concat(flat(t.english)).join('\n');
+    expect(all).not.toMatch(/Unterschrift|Signature|Dokument-ID|Document ID/);
   });
 
   it('omits the Vividius line and renumbers in the small-refund variant', () => {
     const t = buildZahlungserklaerungText({ ...base, amountReceivedEur: 1500 });
     expect(t.split.smallRefund).toBe(true);
     const de = flat(t.german);
-    expect(de).toContain('1. Überweisung an ATLAES GmbH: 146,25 EUR');
+    expect(de).toContain('1. Überweisung an ATLAES GmbH · 146,25 EUR');
     expect(de.some((l) => l.startsWith('2. Vergütung'))).toBe(false);
-    expect(de).toContain('2. Auszahlung des Restbetrags: 1.353,75 EUR');
+    expect(de).toContain('2. Auszahlung des Restbetrags · 1.353,75 EUR');
   });
 
-  it('shows the deregistration surcharge inside the ATLAES transfer', () => {
+  it('shows the deregistration service inside the ATLAES transfer', () => {
     const t = buildZahlungserklaerungText({
       ...base,
       deregistrationSurchargeEur: 50,
@@ -79,44 +109,118 @@ describe('buildZahlungserklaerungText', () => {
       atlaesShare: 2371.5,
       clientAmount: 27051.9,
     });
-    const de = flat(t.german);
-    expect(de).toContain('1. Überweisung an ATLAES GmbH: 2.371,50 EUR');
-    expect(de).toContain(
-      'darin enthalten: Zusatzleistung Abmeldung in Deutschland 50,00 EUR einschließlich Umsatzsteuer'
+    expect(flat(t.german)).toContain(
+      'Darin enthalten: Deregistrierung in Deutschland · 50,00 EUR einschließlich Umsatzsteuer'
     );
-    expect(de).toContain('3. Auszahlung des Restbetrags: 27.051,90 EUR');
-    const en = flat(t.english);
-    expect(en).toContain(
-      'including the optional German deregistration service: EUR 50.00 including VAT'
+    expect(flat(t.english)).toContain(
+      'Including the German deregistration service · €50.00 including VAT'
     );
-    expect(
-      flat(buildZahlungserklaerungText(base).german).some((l) =>
-        l.includes('Abmeldung')
-      )
-    ).toBe(false);
+    expect(flat(buildZahlungserklaerungText(base).german).join()).not.toContain(
+      'Deregistrierung'
+    );
   });
 
-  it('uses route B wording with currency and routing fields', () => {
-    const t = buildZahlungserklaerungText({
+  it('managed conversion: funding account holder, cost, estimate, founders', () => {
+    const input: ZahlungserklaerungInput = {
       ...base,
+      amountReceivedEur: 4250,
       route: 'B',
       account: {
-        ...base.account,
+        accountHolder: 'Mei Tanaka',
+        bank: 'Example Bank',
+        country: 'IN',
         currency: 'INR',
-        bank: 'HDFC',
         accountNumber: '50100123456789',
-        bic: 'HDFCINBB',
         routingLabel: 'IFSC',
         routingValue: 'HDFC0001234',
+        accountType: 'Resident',
       },
-    });
-    const de = flat(t.german);
+      conversion: {
+        fundingAccountHolder: 'Example Payments Ltd',
+        tier: 0.015,
+        costEur: 57.53,
+        clientRate: 97.515,
+        estimate: 374030.48,
+        rateDate: '2026-12-01',
+        quotedAt: new Date('2026-12-02T08:00:00Z'),
+      },
+    };
+    const t = buildZahlungserklaerungText(input);
+    const de = flat(t.german).join('\n');
+    expect(de).toContain('Kontoinhaber ist Example Payments Ltd.');
     expect(de).toContain(
-      'Ich beauftrage die Auszahlung über SummitFX mit Umrechnung in INR auf das unten angegebene Konto.'
+      'Die vereinbarten Kosten von 1,5 % sind im Wechselkurs enthalten.'
     );
-    expect(de).toContain('IFSC: HDFC0001234');
-    expect(de).toContain('Kontowährung: INR');
-    expect(flat(t.english)).toContain('Account currency: INR');
+    expect(de).toContain(
+      'Schätzung · 374.030,48 INR · Kurs 97,5150 INR/EUR · Kosten im Kurs enthalten 57,53 EUR · Referenzkurs der Europäischen Zentralbank vom 01.12.2026, berechnet am 02.12.2026, 09:00 MEZ'
+    );
+    expect(de).toContain('Minderheitsgesellschafter von SummitFX');
+    expect(de).toContain('Mei Tanaka · Example Bank · Indien');
+    expect(de).toContain('50100123456789 · IFSC HDFC0001234 · INR · Resident');
+    const en = flat(t.english).join('\n');
+    expect(en).toContain('held by Example Payments Ltd.');
+    expect(en).toContain(
+      'Estimate · INR 374,030.48 · Rate INR 97.5150 per EUR · Cost included in rate €57.53'
+    );
+    expect(en).toContain(
+      'Germany Pension Refund’s founders are also minority shareholders in SummitFX.'
+    );
+    // Never a document with a gap in it.
+    expect(() =>
+      buildZahlungserklaerungText({ ...input, conversion: null })
+    ).toThrow(/funding account/);
+  });
+
+  it('SWIFT: full bank address, no local code, own bank sets the rate', () => {
+    const swift: ZahlungserklaerungInput = {
+      ...base,
+      amountReceivedEur: 4250,
+      route: 'C',
+      account: {
+        accountHolder: 'Mei Tanaka',
+        bank: 'Example Bank',
+        country: 'IN',
+        currency: 'INR',
+        accountNumber: '50100123456789',
+        bic: 'HDFCINBB',
+        bankAddress: {
+          street: '12 Example Road',
+          city: 'Chennai',
+          postalCode: '600001',
+          region: 'Tamil Nadu',
+        },
+      },
+    };
+    const de = flat(buildZahlungserklaerungText(swift).german);
+    expect(de).toContain(
+      'Ich weise Vividius an, 3.835,62 EUR per SWIFT in Euro auf mein unten angegebenes Konto zu überweisen. Mein Konto kann Euro empfangen. Die beteiligten Banken können Gebühren erheben.'
+    );
+    expect(de).toContain('Meine Bank bestimmt den Wechselkurs.');
+    expect(de).toContain('50100123456789 · BIC HDFCINBB');
+    expect(de).toContain(
+      'Anschrift der Bank: 12 Example Road, 600001 Chennai, Tamil Nadu'
+    );
+    const eur = flat(
+      buildZahlungserklaerungText({
+        ...swift,
+        account: { ...swift.account, currency: 'EUR' },
+      }).english
+    );
+    expect(eur).not.toContain('My bank sets the exchange rate.');
+  });
+
+  it('says when the payout is sent in two transfers', () => {
+    const t = buildZahlungserklaerungText({
+      ...base,
+      amountReceivedEur: 62500,
+      twoTransfers: true,
+    });
+    expect(flat(t.german)).toContain(
+      'Die Auszahlung erfolgt in zwei Teilüberweisungen über insgesamt 60.000,00 EUR.'
+    );
+    expect(flat(t.english)).toContain(
+      'The payout will be sent in two transfers totalling €60,000.00.'
+    );
   });
 });
 
@@ -127,6 +231,9 @@ describe('renderZahlungserklaerung', () => {
     expect(doc.getPageCount()).toBeGreaterThanOrEqual(1);
     expect(doc.getPageCount()).toBeLessThanOrEqual(2);
     expect(TRANSLATION_LABEL).toMatch(/German version is authoritative/);
+    const draft = await PDFDocument.create();
+    await renderZahlungserklaerung(draft, { ...base, signature: null });
+    expect(draft.getPageCount()).toBeGreaterThanOrEqual(1);
   });
 });
 
