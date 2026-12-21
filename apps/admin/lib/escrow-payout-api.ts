@@ -50,6 +50,8 @@ export interface EscrowTask {
   kind: string;
   label: string;
   urgent: boolean;
+  /** Ends when the missing item is matched, not by hand. */
+  closesItself?: boolean;
   detail: string | null;
   status: 'open' | 'done';
   createdAt: string | null;

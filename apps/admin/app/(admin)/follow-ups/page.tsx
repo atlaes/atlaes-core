@@ -40,7 +40,7 @@ const LISTS: { key: FollowUpList; label: string; hint: string }[] = [
   {
     key: 'office',
     label: 'Pension office',
-    hint: 'Calls and letters to the pension office: the next office action set on each case, and payments with no Bescheid from the law firm 7 days after the value date.',
+    hint: 'Calls and letters to the pension office: the next office action set on each case. GPR payments without a Bescheid are under Outstanding documents.',
   },
   {
     key: 'client',

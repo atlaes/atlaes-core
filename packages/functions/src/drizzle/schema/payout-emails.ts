@@ -14,6 +14,7 @@
 
 import {
   boolean,
+  date,
   index,
   text,
   timestamp,
@@ -75,6 +76,8 @@ export const PAYOUT_TASK_KINDS = [
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
+  // Spec v1.5 part C: decision and credit are both there, not matched.
+  'award_mismatch',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 
@@ -98,6 +101,8 @@ export const payoutTasks = claims.table(
     urgent: boolean('urgent').notNull().default(false),
     detail: text('detail'),
     status: varchar('status', { length: 10 }).notNull().default('open'), // open | done
+    // Migration 0055: told to the team lead (missing refund documents).
+    escalatedAt: timestamp('escalated_at', { withTimezone: true }),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolvedBy: uuid('resolved_by'),
     resolutionNote: text('resolution_note'),
@@ -108,6 +113,32 @@ export const payoutTasks = claims.table(
   (t) => ({
     dedupeUq: uniqueIndex('payout_tasks_dedupe_key_uq').on(t.dedupeKey),
     statusIdx: index('payout_tasks_status_idx').on(t.status),
+  })
+);
+
+/**
+ * Migration 0055: what staff did about a missing Bescheid or payment
+ * (services/payout-flow/refund-documents.ts). Append-only; the latest
+ * entry counts. Never seen by the client.
+ */
+export const refundFollowUps = claims.table(
+  'refund_follow_ups',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    itemKey: varchar('item_key', { length: 200 }).notNull(),
+    action: varchar('action', { length: 1000 }),
+    owner: varchar('owner', { length: 100 }),
+    nextFollowUpOn: date('next_follow_up_on'),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    claimIdx: index('refund_follow_ups_claim_idx').on(t.claimId),
   })
 );
 

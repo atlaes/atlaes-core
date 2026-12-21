@@ -108,7 +108,8 @@ export const POSTING_DATE_WARNING_DAYS = 7;
  * Funds in but no Bescheid from the law firm this many days after the
  * payment's value date → ops contact the pension office (the letter may
  * be lost, not sent, or something else went wrong). Before that the
- * Bescheid is usually still on its way.
+ * Bescheid is usually still on its way. Not for GPR escrow cases: those
+ * are followed in working days (payout-flow/refund-documents.ts).
  */
 export const DECISION_AFTER_FUNDS_GRACE_DAYS = 7;
 
@@ -235,6 +236,8 @@ export interface CaseForWarnings {
   decisionReceivedAt: IsoDate | null;
   fundsReceivedAt: IsoDate | null;
   stoppedAt: IsoDate | null;
+  /** GPR escrow: a missing Bescheid is on the outstanding-documents list. */
+  refundTracked?: boolean;
 }
 
 /**
@@ -323,6 +326,7 @@ export function computeWarnings(
     });
   }
   if (
+    !c.refundTracked &&
     isDecisionMissingAfterFunds(c.decisionReceivedAt, c.fundsReceivedAt, today)
   ) {
     out.push({

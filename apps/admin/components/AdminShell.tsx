@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
+  FileClock,
   FileText,
   Scale,
   LogOut,
@@ -27,6 +28,10 @@ import {
   UNMATCHED_PAYMENTS_KEY,
 } from '@/lib/reconciliation-api';
 import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
+import {
+  OUTSTANDING_COUNT_KEY,
+  getOutstandingRefundCount,
+} from '@/lib/refund-documents-api';
 
 /**
  * Persistent left rail for the ops side. Queues carry their count; the
@@ -50,6 +55,11 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const followUps = useQuery({
     queryKey: FOLLOW_UP_COUNTS_KEY,
     queryFn: getFollowUpCounts,
+    refetchInterval: 60_000,
+  });
+  const outstanding = useQuery({
+    queryKey: OUTSTANDING_COUNT_KEY,
+    queryFn: getOutstandingRefundCount,
     refetchInterval: 60_000,
   });
   const followUpsDue = followUps.data
@@ -91,6 +101,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: Banknote,
       count: payments.data?.length || undefined,
       active: pathname.startsWith('/payments'),
+    },
+    {
+      href: '/outstanding-documents',
+      label: 'Outstanding documents',
+      icon: FileClock,
+      count: outstanding.data || undefined,
+      active: pathname.startsWith('/outstanding-documents'),
     },
     {
       href: '/eligibility-leads',
@@ -212,6 +229,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
             <Link href="/follow-ups" className="text-gray-700">
               Follow-ups
               {followUpsDue ? ` (${followUpsDue})` : ''}
+            </Link>
+            <Link href="/outstanding-documents" className="text-gray-700">
+              Outstanding documents
+              {outstanding.data ? ` (${outstanding.data})` : ''}
             </Link>
             <Link href="/payments" className="text-gray-700">
               Unmatched payments

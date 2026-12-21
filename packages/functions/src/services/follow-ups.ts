@@ -7,7 +7,8 @@
  *   action (claims.next_office_action, set from the client-updates card)
  *   and the missing-Bescheid chase: funds received but the law firm has not
  *   uploaded the Bescheid DECISION_AFTER_FUNDS_GRACE_DAYS after the value
- *   date.
+ *   date. GPR escrow cases are on the outstanding-documents list instead
+ *   (payout-flow/refund-documents.ts).
  * - client: the scheduled client update (next_client_update_due, with the
  *   draft task once it is ready) and the date an open customer task is due.
  *
@@ -25,6 +26,7 @@ import type {
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
 import { claimCase } from './client-updates/case-columns';
+import { readinessGated } from './payout-flow/readiness';
 import {
   addDays,
   decisionChaseDate,
@@ -75,6 +77,8 @@ export interface FollowUpCase {
   decisionReceivedAt: IsoDate | null;
   fundsReceivedAt: IsoDate | null;
   clientUpdateStoppedAt: IsoDate | null;
+  /** GPR escrow: followed on the outstanding-documents list instead. */
+  refundTracked?: boolean;
   /** An open draft task exists for the scheduled update. */
   draftReady: boolean;
 }
@@ -125,7 +129,10 @@ export function buildFollowUps(
       if (a?.dueDate && a.status !== 'done') {
         push('office_action', a.dueDate, a.label, a.owner || null);
       }
-      if (isFundsBeforeDecision(c.decisionReceivedAt, c.fundsReceivedAt)) {
+      if (
+        !c.refundTracked &&
+        isFundsBeforeDecision(c.decisionReceivedAt, c.fundsReceivedAt)
+      ) {
         push(
           'decision_missing',
           decisionChaseDate(c.fundsReceivedAt!),
@@ -194,6 +201,7 @@ async function loadCases(): Promise<FollowUpCase[]> {
         caseType: claimsTable.caseType,
         pensionType: claimsTable.pensionType,
         applicationId: claimsTable.applicationId,
+        handlingRoute: claimsTable.handlingRoute,
         lawFirmRef: claimsTable.lawFirmRef,
       })
       .from(claimsTable)
@@ -227,6 +235,7 @@ async function loadCases(): Promise<FollowUpCase[]> {
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
       fundsReceivedAt: isoOf(r.fundsReceivedAt),
       clientUpdateStoppedAt: isoOf(r.clientUpdateStoppedAt),
+      refundTracked: !!m && readinessGated(m),
       draftReady: draftIds.has(r.id),
     };
   });

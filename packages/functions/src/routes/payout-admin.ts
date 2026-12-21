@@ -43,6 +43,10 @@
  *   POST  /claims/:id/releases/:releaseId/confirmations/:confirmationId/withdraw { reason }
  *   GET   /tasks                          open payout tasks (all cases)
  *   POST  /tasks/:id/resolve              { note? }
+ *   GET   /outstanding                    GPR: missing Bescheide and payments
+ *   GET   /outstanding/count              of these, to act on today
+ *   POST  /outstanding/:id/follow-up      { key, action?, owner?, nextFollowUpOn? }
+ *                                          (:id = claim); never resolves an item
  */
 
 import { Hono, type Context } from 'hono';
@@ -51,6 +55,10 @@ import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
+import {
+  RefundDocumentsError,
+  RefundDocumentsService,
+} from '../services/payout-flow/refund-documents';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
 import { DecisionReportService } from '../services/payout-flow/decision-report';
 import {
@@ -691,6 +699,15 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
     .safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
   try {
+    if (await RefundDocumentsService.closesItself(pid(c, 'id')))
+      return c.json(
+        {
+          success: false,
+          error:
+            'This task closes when the missing item is matched. Record a follow-up under Outstanding documents.',
+        },
+        409
+      );
     const ok = await PayoutEmailService.resolveTask(
       pid(c, 'id'),
       actorOf(c).id,
@@ -702,5 +719,52 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
     return payoutFail(c, error, 'Admin resolve payout task');
   }
 });
+
+router.get('/outstanding', async (c) => {
+  try {
+    return c.json({ success: true, ...(await RefundDocumentsService.list()) });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin outstanding refund documents');
+  }
+});
+
+router.get('/outstanding/count', async (c) => {
+  try {
+    return c.json({
+      success: true,
+      due: await RefundDocumentsService.dueCount(),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin outstanding refund documents count');
+  }
+});
+
+router.post(
+  '/outstanding/:id/follow-up',
+  validateUuidParams('id'),
+  async (c) => {
+    const parsed = z
+      .object({
+        key: z.string().min(1).max(200),
+        action: z.string().trim().max(1000).nullish(),
+        owner: z.string().trim().max(100).nullish(),
+        nextFollowUpOn: isoDate.nullish(),
+      })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await RefundDocumentsService.record(
+        pid(c, 'id'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      if (error instanceof RefundDocumentsError)
+        return c.json({ success: false, error: error.message }, error.status);
+      return payoutFail(c, error, 'Admin refund follow-up');
+    }
+  }
+);
 
 export default router;

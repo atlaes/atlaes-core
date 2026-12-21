@@ -24,6 +24,7 @@ import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
+import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -43,6 +44,7 @@ export default function SettingsPage() {
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />
         <WorkingCalendarCard />
+        <RefundDocumentsCard />
         <LexwareCard />
       </div>
     </div>

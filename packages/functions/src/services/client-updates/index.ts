@@ -1537,6 +1537,7 @@ export class ClientUpdatesService {
           decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
           fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
           stoppedAt,
+          refundTracked: readinessGated(row),
         },
         today
       )) {
@@ -1595,6 +1596,7 @@ export class ClientUpdatesService {
           decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
           fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
           stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
+          refundTracked: readinessGated(row),
         },
         today
       )) {
@@ -1657,6 +1659,7 @@ export class ClientUpdatesService {
         decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
         fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
         stoppedAt,
+        refundTracked: readinessGated(row),
       },
       today
     );
