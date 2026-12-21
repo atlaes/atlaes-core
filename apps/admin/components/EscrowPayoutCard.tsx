@@ -155,8 +155,8 @@ export function EscrowPayoutCard({
             : 'Routine reminders active'}
         </StatusDot>
         <p className="text-xs text-gray-500">
-          A pause stops routine payout reminders only; deadline alerts and
-          payment confirmations still go out.
+          A pause stops routine payout reminders only; internal deadline alerts
+          and payment confirmations still go out.
         </p>
         <div className="flex flex-wrap items-end gap-2">
           {!s.contactPause && (

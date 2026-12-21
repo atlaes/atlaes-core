@@ -26,16 +26,14 @@ let firmId = '';
 let claimId = '';
 let decisionId = '';
 const admin = () => ({ id: adminId });
-// Without SES the mailer logs recipient and subject instead of sending.
+// Without SES the mailer logs the recipient instead of sending. The firm
+// has an address on file and must still get nothing: only an admin
+// contacts it.
 const info = vi.spyOn(logger, 'info');
 const firmMails = () =>
-  info.mock.calls
-    .filter(
-      ([m]) =>
-        m ===
-        `[Email] Would send law-firm deadline alert email to: dl-firm-${tag}@example.com`
-    )
-    .map(([, meta]) => (meta as { subject: string }).subject);
+  info.mock.calls.filter(([m]) =>
+    String(m).includes(`dl-firm-${tag}@example.com`)
+  );
 const pdf = () =>
   new File([Buffer.from('%PDF-1.4\n%%EOF')], 'bescheid.pdf', {
     type: 'application/pdf',
@@ -90,7 +88,7 @@ afterAll(async () => {
 });
 
 describe('formal objection deadline (db)', () => {
-  it('decision first, no funds: alerts admin and firm at once, not the client', async () => {
+  it('decision first, no funds: alerts admin at once, not the firm or the client', async () => {
     const d = await PayoutFlowService.recordDecision(
       claimId,
       {
@@ -104,9 +102,7 @@ describe('formal objection deadline (db)', () => {
     decisionId = d.id;
     expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
     expect(await alerts()).toEqual(['deadline_unverified']);
-    expect(firmMails()).toEqual([
-      'Urgent: please verify the objection deadline, Mei Example',
-    ]);
+    expect(firmMails()).toEqual([]);
     expect(await PayoutEmailService.log(claimId)).toEqual([]);
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.tasks).toEqual([]);
@@ -116,9 +112,10 @@ describe('formal objection deadline (db)', () => {
       .from(claimCase)
       .where(eq(claimCase.id, claimId));
     expect(cs.stopped).toBeNull();
-    // Daily runs do not repeat the alert.
+    // Daily runs open no second alert and still leave the firm alone.
     await PayoutEmailService.run(claimId);
-    expect(firmMails()).toHaveLength(1);
+    expect(await alerts()).toEqual(['deadline_unverified']);
+    expect(firmMails()).toEqual([]);
   });
 
   it('rejects half or impossible dates', async () => {
@@ -142,7 +139,7 @@ describe('formal objection deadline (db)', () => {
     );
     expect(d.formalDeadline).toEqual({ status: 'verified', date: deadline });
     expect(await alerts()).toEqual(['deadline_short']);
-    expect(firmMails()).toHaveLength(2);
+    expect(firmMails()).toEqual([]);
     const view = await PayoutEscrowService.adminView(claimId);
     expect(view.decision).toMatchObject({
       decisionId,
@@ -169,7 +166,7 @@ describe('formal objection deadline (db)', () => {
       admin()
     );
     expect(await alerts()).toEqual(['deadline_unverified']);
-    expect(firmMails()).toHaveLength(3);
+    expect(firmMails()).toEqual([]);
   });
 
   it('funds much later: the client gets a current review date', async () => {
