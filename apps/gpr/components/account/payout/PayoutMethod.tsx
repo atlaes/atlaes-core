@@ -17,6 +17,7 @@ import {
   DESTINATION_COPY as D,
   METHOD_COPY as T,
   eur,
+  illustrationOf,
   money,
   rateText,
   tierText,
@@ -40,7 +41,12 @@ const bankHref = (r: PayoutRoute) =>
 
 /** Card title of a method; another one where nothing is converted. */
 export function methodTitle(route: PayoutRoute, d: Destination): string {
-  if (route === 'B') return T.managed.title(currencyName(d.currency));
+  if (route === 'B') {
+    const name = currencyName(d.currency);
+    return T.managed.title(
+      name === d.currency ? name : `${name} (${d.currency})`
+    );
+  }
   if (route === 'C')
     return d.currency === 'EUR' ? T.swift.titleEur : T.swift.title;
   return T.sepa.title;
@@ -179,7 +185,7 @@ export function PayoutMethod({ data }: { data: PayoutState }) {
             disabled={!usable(m.route)}
             checked={chosen === m.route}
             onChoose={() => setChoice(m.route)}
-            {...content(m.route, m.state, o, d, () => void query.refetch())}
+            {...content(m.route, m.state, o, d)}
           />
         ))}
       </div>
@@ -209,8 +215,7 @@ function content(
   route: PayoutRoute,
   state: 'ready' | 'check',
   o: PayoutOptions,
-  d: Destination,
-  retry: () => void
+  d: Destination
 ): { body?: ReactNode; more?: ReactNode } {
   if (state === 'check')
     return {
@@ -250,53 +255,54 @@ function content(
           ),
         };
   const q = o.quote;
-  if (!q)
-    return {
-      more: (
-        <>
-          <div className="pay-warn" role="status">
-            <div>
-              <p className="pay-warn-title">{T.unavailableTitle}</p>
-              <p className="pay-warn-text">{T.unavailable}</p>
-              <button type="button" className="pay-link" onClick={retry}>
-                {T.tryAgain}
-              </button>
-            </div>
-          </div>
-          <Founders />
-        </>
-      ),
-    };
+  if (!q) return { more: <Founders /> };
   const M = T.managed;
+  const shown = illustrationOf(q);
   return {
     body: (
       <>
         <span className="pay-method-amount">
-          {M.estimate} · {money(q.estimate, q.currency)}
+          {M.amount} · {eur(q.amountEur)}
         </span>
         <span className="pay-method-text">
           {M.cost(tierText(q), eur(q.costEur))}
         </span>
-        <span className="pay-method-strong">
-          {M.rate} · {rateText(q.clientRate, q.currency)}
+        {shown ? (
+          <>
+            <span className="pay-method-amount">
+              {M.estimate} · {money(shown.estimate, q.currency)}
+            </span>
+            <span className="pay-method-strong">
+              {M.rate} · {rateText(shown.clientRate, q.currency)}
+            </span>
+          </>
+        ) : null}
+        <span className="pay-method-soft">
+          {shown
+            ? M.basis(formatLongDate(shown.rateDate))
+            : M.noEstimate(q.currency)}
         </span>
-        <span className="pay-method-soft">{M.caveat}</span>
+        <span className="pay-method-text">{M.compare}</span>
       </>
     ),
     more: (
       <>
         <Disclosure id="pay-rate" title={M.howTitle}>
           <div className="pay-rate">
-            <p>{M.how(formatLongDate(q.rateDate))}</p>
+            <p>{shown ? M.how(formatLongDate(shown.rateDate)) : M.howNoRate}</p>
             <dl>
-              <div>
-                <dt>{M.reference}</dt>
-                <dd>{rateText(q.referenceRate, q.currency)}</dd>
-              </div>
-              <div>
-                <dt>{M.afterCost}</dt>
-                <dd>{rateText(q.clientRate, q.currency)}</dd>
-              </div>
+              {shown ? (
+                <>
+                  <div>
+                    <dt>{M.reference}</dt>
+                    <dd>{rateText(shown.referenceRate, q.currency)}</dd>
+                  </div>
+                  <div>
+                    <dt>{M.afterCost}</dt>
+                    <dd>{rateText(shown.clientRate, q.currency)}</dd>
+                  </div>
+                </>
+              ) : null}
               {M.tiers.map(([amount, percent]) => (
                 <div key={amount} data-tier="true">
                   <dt>{amount}</dt>
@@ -304,7 +310,7 @@ function content(
                 </div>
               ))}
             </dl>
-            <p className="pay-muted">{M.included}</p>
+            <p className="pay-muted">{shown ? M.included : M.includedNoRate}</p>
           </div>
         </Disclosure>
         <Founders />

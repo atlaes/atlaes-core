@@ -208,17 +208,21 @@ export interface PayoutTransfer {
   delay: PayoutDelay | null;
 }
 
-/** Estimate of a managed conversion (ECB reference rate less our cost). */
+/**
+ * Managed conversion: the agreed cost, and an illustration from the ECB
+ * reference rate. The illustration is null where there is no current rate;
+ * the method works the same without it.
+ */
 export interface PayoutQuote {
-  rateDate: string;
   currency: string;
   amountEur: number;
-  /** Units of `currency` per euro, before and after the conversion cost. */
-  referenceRate: number;
-  clientRate: number;
   tier: number;
   costEur: number;
-  estimate: number;
+  rateDate: string | null;
+  /** Units of `currency` per euro, before and after the conversion cost. */
+  referenceRate: number | null;
+  clientRate: number | null;
+  estimate: number | null;
   quotedAt: string;
 }
 
@@ -241,8 +245,8 @@ export interface ZePreview {
   /** Identifies this exact text; sent back with the signature. */
   version: string | null;
   blockers: string[];
-  /** The estimate expired and was replaced by another one. */
-  estimateChanged: boolean;
+  /** The agreed conversion cost is another one than before. */
+  termsChanged: boolean;
   quote: PayoutQuote | null;
   twoTransfers: boolean;
 }
@@ -359,10 +363,11 @@ export const payoutApi = {
     return data as ZePreview;
   },
   /** The unsigned instruction as a PDF (object URL). */
-  async zeDraftUrl(releaseId: string): Promise<string> {
+  /** `version`: the text on screen, so the PDF shows the same one. */
+  async zeDraftUrl(releaseId: string, version: string): Promise<string> {
     const res = await apiClient.get(
       `${BASE}/release/${releaseId}/ze-draft.pdf`,
-      { responseType: 'blob' }
+      { responseType: 'blob', params: { version } }
     );
     return URL.createObjectURL(res.data as Blob);
   },

@@ -171,23 +171,30 @@ export interface PayoutAccount {
   } | null;
 }
 
-/** Estimate of a managed conversion as shown to the client (spec v1.5, 3). */
+/**
+ * Managed conversion as shown to the client (spec v1.5, 3, and the addendum
+ * of 21 Dec 2026): the agreed cost, plus an illustration where a current
+ * reference rate exists. Without one the illustration is null: none shown.
+ */
 export interface PayoutQuote {
-  source: 'ECB';
-  /** Date of the reference rate (YYYY-MM-DD). */
-  rateDate: string;
   currency: string;
   /** Euro amount the whole calculation is based on. */
   amountEur: number;
-  /** Units of `currency` per euro, before and after the conversion cost. */
-  referenceRate: number;
-  clientRate: number;
+  /** The agreed cost, part of what the client signs. */
   tier: number;
   costEur: number;
+  /** Illustration: all set or all null. */
+  source: 'ECB' | null;
+  /** Date of the reference rate (YYYY-MM-DD). */
+  rateDate: string | null;
+  /** When we fetched the rate (rows before the addendum lack it). */
+  retrievedAt?: string | null;
+  /** Units of `currency` per euro, before and after the conversion cost. */
+  referenceRate: number | null;
+  clientRate: number | null;
   /** Rounded to the currency's minor unit. */
-  estimate: number;
+  estimate: number | null;
   quotedAt: string;
-  expiresAt: string;
   pricingVersion: string;
 }
 
@@ -218,6 +225,11 @@ export interface PayoutRouteChoiceLog {
   disclosureVersion: string;
   /** Managed conversion: the estimate the client saw. */
   quote?: PayoutQuote | null;
+  /**
+   * The same terms with an earlier illustration, newest first: a client who
+   * is reading that version can still sign it.
+   */
+  earlierQuotes?: PayoutQuote[];
   /** SWIFT: when the client confirmed the account can receive euros. */
   eurReceiptConfirmedAt?: string | null;
 }

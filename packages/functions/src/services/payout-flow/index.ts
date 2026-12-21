@@ -115,7 +115,7 @@ import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
 import type { PayoutRouteCode } from './providers';
 import { ecbReferenceRate } from './ecb';
-import { buildQuote, quoteDiffers, quoteExpired } from './quote';
+import { buildQuote, illustrationDiffers, termsDiffer } from './quote';
 import { routingLabelFor } from './intake-profiles';
 import {
   lastFour,
@@ -509,6 +509,23 @@ export function payoutMethodView(c: ClaimRow, r: ReleaseRow) {
 const quoteOf = (r: ReleaseRow): PayoutQuote | null =>
   (r.routeChoice as PayoutRouteChoiceLog | null)?.quote ?? null;
 
+/** The route choice with this quote, and the log fields that go with it. */
+function withQuote(
+  choice: PayoutRouteChoiceLog,
+  quote: PayoutQuote | null
+): PayoutRouteChoiceLog {
+  const { earlierQuotes: _, ...rest } = choice;
+  return {
+    ...rest,
+    quote,
+    costRate: quote?.tier ?? null,
+    costEur: quote?.costEur ?? null,
+    estimatedTargetAmount: quote?.estimate ?? null,
+    referenceRate: quote?.referenceRate ?? null,
+    referenceRateDate: quote?.rateDate ?? null,
+  };
+}
+
 /** The intake's local clearing code (0046) or, on older claims, the BSB. */
 function intakeRouting(c: ClaimRow): {
   routingLabel: string | null;
@@ -682,9 +699,11 @@ async function signingBlockers(
   // country waits for staff before the client can sign.
   if (r.reviewRequired) out.push('details_review');
   if (r.route === 'B') {
-    if (!quoteOf(r)) out.push('quote_unavailable');
-    if (!(await PayoutAccountsService.get('summitfx_collection')))
-      out.push('funding_account_missing');
+    if (!quoteOf(r)) out.push('conversion_cost_missing');
+    const funding = await PayoutAccountsService.get('summitfx_collection');
+    if (!funding) out.push('funding_account_missing');
+    // The instruction names the holder: a saved account alone is not proof.
+    else if (!funding.holderVerifiedAt) out.push('funding_holder_unverified');
   }
   if (needsInvoice(r) && (!r.invoiceNumber || (await invoiceCancelled(r))))
     out.push('invoice_missing');
@@ -2652,9 +2671,9 @@ export class PayoutFlowService {
         : null;
     if (route === 'B' && !quote)
       throw new PayoutFlowError(
-        'We can’t show a current estimate. Please try again or choose another available method.',
+        'We can’t confirm the conversion cost at the moment. Please contact us.',
         409,
-        'quote_unavailable'
+        'conversion_cost_missing'
       );
     const now = new Date();
     const routeChoice: PayoutRouteChoiceLog = {
@@ -2799,47 +2818,71 @@ export class PayoutFlowService {
   }
 
   /**
-   * Refreshes an expired estimate. `changed`: the client has to look at it
-   * and sign again (spec v1.5, screen 3).
+   * Opening the review: the latest illustration. `termsChanged`: the agreed
+   * cost is another one, so the client has to review and sign again; a new
+   * rate alone never causes that.
    */
   private static async freshQuote(
-    release: ReleaseRow
-  ): Promise<{ release: ReleaseRow; changed: boolean }> {
-    const choice = release.routeChoice as PayoutRouteChoiceLog | null;
-    if (release.route !== 'B' || !choice) return { release, changed: false };
+    read: ReleaseRow
+  ): Promise<{ release: ReleaseRow; termsChanged: boolean }> {
+    const choice = read.routeChoice as PayoutRouteChoiceLog | null;
+    if (read.route !== 'B' || !choice)
+      return { release: read, termsChanged: false };
     const old = choice.quote ?? null;
-    if (old && !quoteExpired(old)) return { release, changed: false };
-    const currency = (release.account as PayoutAccount | null)?.currency ?? '';
+    const currency = (read.account as PayoutAccount | null)?.currency ?? '';
     const quote = buildQuote(
-      Number(release.clientAmountEur),
+      Number(read.clientAmountEur),
       currency,
       await ecbReferenceRate(currency)
     );
-    const [updated] = await db
-      .update(payoutReleases)
-      .set({
-        routeChoice: {
-          ...choice,
-          quote,
-          costRate: quote?.tier ?? null,
-          costEur: quote?.costEur ?? null,
-          estimatedTargetAmount: quote?.estimate ?? null,
-          referenceRate: quote?.referenceRate ?? null,
-          referenceRateDate: quote?.rateDate ?? null,
-        },
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(payoutReleases.id, release.id),
-          eq(payoutReleases.status, 'open')
-        )
+    const termsChanged = !old || !quote || termsDiffer(old, quote);
+    if (!termsChanged && !illustrationDiffers(old, quote))
+      return { release: read, termsChanged: false };
+    const next = withQuote(choice, quote);
+    if (!termsChanged)
+      next.earlierQuotes = [old, ...(choice.earlierQuotes ?? [])].slice(0, 20);
+    // On the row as it is now: another request may have changed it since.
+    const release = await db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, read.id))
+        .for('update');
+      if (
+        row?.status !== 'open' ||
+        row.updatedAt?.getTime() !== read.updatedAt?.getTime()
       )
-      .returning();
-    return {
-      release: updated ?? release,
-      changed: !old || !quote || quoteDiffers(old, quote),
-    };
+        return (row ?? read) as ReleaseRow;
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set({
+          routeChoice: next,
+          // A new rate is no change of the release: a signature that is
+          // being submitted from another tab stays valid.
+          ...(termsChanged ? { updatedAt: new Date() } : {}),
+        })
+        .where(eq(payoutReleases.id, read.id))
+        .returning();
+      return updated as ReleaseRow;
+    });
+    return { release, termsChanged };
+  }
+
+  /**
+   * The release with the quotes a client may have in front of them, newest
+   * first. No rate is looked up: signing never waits for one.
+   */
+  private static reviewedVersions(row: ReleaseRow): ReleaseRow[] {
+    const choice = row.routeChoice as PayoutRouteChoiceLog | null;
+    if (row.route !== 'B' || !choice) return [row];
+    const terms = buildQuote(
+      Number(row.clientAmountEur),
+      (row.account as PayoutAccount | null)?.currency ?? '',
+      null
+    );
+    return [choice.quote, ...(choice.earlierQuotes ?? [])]
+      .filter((q): q is PayoutQuote => !!q && !!terms && !termsDiffer(q, terms))
+      .map((q) => ({ ...row, routeChoice: withQuote(choice, q) }));
   }
 
   private static async zeInput(
@@ -2883,10 +2926,17 @@ export class PayoutFlowService {
               fundingAccountHolder: funding.holder,
               tier: quote.tier,
               costEur: quote.costEur,
-              clientRate: quote.clientRate,
-              estimate: quote.estimate,
-              rateDate: quote.rateDate,
-              quotedAt: new Date(quote.quotedAt),
+              illustration:
+                quote.estimate !== null &&
+                quote.clientRate !== null &&
+                quote.rateDate !== null
+                  ? {
+                      clientRate: quote.clientRate,
+                      estimate: quote.estimate,
+                      rateDate: quote.rateDate,
+                      quotedAt: new Date(quote.quotedAt),
+                    }
+                  : null,
             }
           : null,
       // For managed conversion two funding transfers say nothing about how
@@ -2905,11 +2955,23 @@ export class PayoutFlowService {
    * What the client is about to sign, or why it is not ready. The document
    * is only built once nothing is missing, so it never has placeholders.
    * `version` identifies the exact text: the signature is refused for any
-   * other one (outdated tab, new estimate, changed account).
+   * other one (outdated tab, changed account or cost).
+   *
+   * `reviewed`: the version the client has in front of them. It is rebuilt
+   * with the estimate it was shown with, even if there is a newer rate.
    */
-  private static async draftZe(claim: ClaimRow, row: ReleaseRow) {
+  private static async draftZe(
+    claim: ClaimRow,
+    row: ReleaseRow,
+    reviewed?: string
+  ) {
     const atlaesIban = await currentAtlaesIban();
-    const { release, changed } = await this.freshQuote(row);
+    const shown =
+      reviewed === undefined ? [] : PayoutFlowService.reviewedVersions(row);
+    // Not reviewed yet, or the agreed cost has changed since.
+    const { release, termsChanged } = shown.length
+      ? { release: shown[0], termsChanged: false }
+      : await this.freshQuote(row);
     const blockers = await signingBlockers(
       claim,
       release,
@@ -2919,20 +2981,27 @@ export class PayoutFlowService {
     if (blockers.length)
       return {
         release,
-        changed,
+        termsChanged,
         blockers,
         atlaesIban,
         text: null,
         version: null,
       };
-    const text = buildZahlungserklaerungText(
-      await this.zeInput(claim, release, null, atlaesIban)
-    );
-    const version = createHash('sha256')
-      .update(JSON.stringify([release.route, text.german, text.english]))
-      .digest('hex')
-      .slice(0, 32);
-    return { release, changed, blockers, atlaesIban, text, version };
+    const build = async (r: ReleaseRow) => {
+      const text = buildZahlungserklaerungText(
+        await this.zeInput(claim, r, null, atlaesIban)
+      );
+      const version = createHash('sha256')
+        .update(JSON.stringify([r.route, text.german, text.english]))
+        .digest('hex')
+        .slice(0, 32);
+      return { release: r, termsChanged, blockers, atlaesIban, text, version };
+    };
+    for (const r of shown.slice(1)) {
+      const d = await build(r);
+      if (d.version === reviewed) return d;
+    }
+    return build(release);
   }
 
   /** Step 4: the document inline, before signing. */
@@ -2943,8 +3012,8 @@ export class PayoutFlowService {
     text: ZahlungserklaerungText | null;
     version: string | null;
     blockers: string[];
-    /** The estimate was refreshed and differs from the one shown before. */
-    estimateChanged: boolean;
+    /** The agreed conversion cost is another one than before. */
+    termsChanged: boolean;
     quote: PayoutQuote | null;
     twoTransfers: boolean;
   }> {
@@ -2956,7 +3025,7 @@ export class PayoutFlowService {
       text: d.text,
       version: d.version,
       blockers: d.blockers,
-      estimateChanged: d.changed,
+      termsChanged: d.termsChanged,
       quote: quoteOf(d.release),
       twoTransfers:
         d.release.route !== 'B' && sent > limit && sent <= 2 * limit,
@@ -2964,9 +3033,13 @@ export class PayoutFlowService {
   }
 
   /** "Open full document" / "Download PDF" before signing. */
-  static async draftZePdf(userId: string, releaseId: string): Promise<Buffer> {
+  static async draftZePdf(
+    userId: string,
+    releaseId: string,
+    version?: string
+  ): Promise<Buffer> {
     const { claim, release } = await this.openRelease(userId, releaseId);
-    const d = await this.draftZe(claim, release);
+    const d = await this.draftZe(claim, release, version);
     if (!d.text)
       throw new PayoutFlowError(
         'The payment instruction is not ready yet',
@@ -3016,7 +3089,8 @@ export class PayoutFlowService {
     await OpsSettingsService.signingPaused({ fresh: true });
     const { release, blockers, atlaesIban, version } = await this.draftZe(
       claim,
-      current
+      current,
+      input.version
     );
     if (blockers.length)
       throw new PayoutFlowError(
@@ -3076,6 +3150,9 @@ export class PayoutFlowService {
       priorFees: release.priorFees,
       account: release.account,
       routeChoice: release.routeChoice,
+      ...(release.route === 'B'
+        ? { estimateShown: quoteOf(release)?.estimate != null }
+        : {}),
       acknowledged:
         release.route === 'B' ? 'instruction+conversion' : 'instruction',
       disclosureVersion:
@@ -3122,6 +3199,8 @@ export class PayoutFlowService {
           zeSha256: sha256,
           signedAt: now,
           signerIp: input.ip,
+          // The estimate of the version that was signed, or that none was.
+          routeChoice: release.routeChoice,
           auditRecord,
           updatedAt: now,
         })
