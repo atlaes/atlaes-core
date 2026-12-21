@@ -12,6 +12,7 @@ import {
   releaseTitle,
 } from './PayoutFrame';
 import { REVIEW_COPY } from './copy';
+import { PayoutProgress } from './PayoutProgress';
 import { ReportAcknowledgement } from './ReportAcknowledgement';
 import { TransferFacts } from './TransferStatus';
 
@@ -23,6 +24,8 @@ import { TransferFacts } from './TransferStatus';
 export function ReleaseClosed({ data }: { data: PayoutState }) {
   const release = data.release;
   const [error, setError] = useState<string | null>(null);
+  if (release?.status === 'signed' && data.gated && data.transfer)
+    return <PayoutProgress data={data} t={data.transfer} />;
   if (release && release.status === 'signed') {
     const open = async () => {
       setError(null);

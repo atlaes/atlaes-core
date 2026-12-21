@@ -1547,3 +1547,107 @@ button.pay-drop[data-active='true'] {
   flex-wrap: wrap;
   gap: 8px 24px;
 }
+
+/* -------------------------------------- after the signature (G13, G14) */
+.pay-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  background: var(--acc-ok-bg);
+  color: var(--acc-ok-ink);
+  font-size: 22px;
+  font-weight: 800;
+}
+
+.pay-chip {
+  align-self: flex-start;
+  margin-bottom: 6px;
+  padding: 4px 12px;
+  border-radius: 100px;
+  background: var(--acc-ok-bg);
+  color: var(--acc-ok-ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.pay-chip[data-key='processing'],
+.pay-chip[data-key='part_sent'] {
+  background: var(--acc-tint);
+  color: var(--acc-navy);
+}
+
+.pay-chip[data-key='checking'] {
+  background: var(--acc-warn-bg);
+  color: var(--acc-warn-ink);
+}
+
+.pay-details dl:first-child > div:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.pay-details dl:only-child > div:last-child {
+  padding-bottom: 0;
+}
+
+.pay-timeline {
+  gap: 20px;
+  margin: 0;
+  list-style: none;
+}
+
+.pay-timeline li {
+  display: grid;
+  grid-template-columns: 22px 1fr auto;
+  gap: 2px 14px;
+  align-items: center;
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--acc-muted);
+}
+
+.pay-timeline-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--acc-stroke);
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.pay-timeline li[data-done='true'] .pay-timeline-mark {
+  border-color: var(--acc-ok-ink);
+  background: var(--acc-ok-ink);
+  color: #fff;
+}
+
+.pay-timeline li[data-done='true'] .pay-timeline-label {
+  font-weight: 600;
+  color: var(--acc-ink);
+}
+
+.pay-timeline-note {
+  font-size: 13px;
+  text-align: right;
+}
+
+@media (max-width: 559px) {
+  .pay-timeline-note {
+    grid-column: 2;
+    text-align: left;
+  }
+}
+
+.pay-problem {
+  margin-top: 10px;
+}

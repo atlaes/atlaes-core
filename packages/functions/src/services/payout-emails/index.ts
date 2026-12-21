@@ -52,6 +52,11 @@ import {
   type IsoDate,
 } from '../payout-flow/deadlines';
 import { readinessGated } from '../payout-flow/readiness';
+import {
+  activeDelay,
+  fullyConfirmed,
+  PayoutConfirmationService,
+} from '../payout-flow/confirmations';
 import { refreshReviewDate } from '../payout-flow/review-date';
 import { sendLawFirmDeadlineEmail } from '../email';
 import {
@@ -144,7 +149,18 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   figures_check: 'Check the fees and the payout amount',
   payout_options_check: 'Check the payout options for the client’s account',
   transfer_corrected: 'Law firm corrected a recorded transfer',
+  preparation_check: 'Check the status of the payout',
+  delay_update_due: 'Send the client an update on the payout',
+  confirmation_pending: 'Publish the payment confirmation',
 };
+
+/** Open while the state of the case calls for them (retireStateTasks). */
+const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
+  ...DEADLINE_TASK_KINDS,
+  'preparation_check',
+  'delay_update_due',
+  'confirmation_pending',
+];
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
   (DEADLINE_TASK_KINDS as readonly string[]).includes(kind);
@@ -183,7 +199,7 @@ export class PayoutEmailService {
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
-      await this.retireDeadlineTasks(claimId, actions);
+      await this.retireStateTasks(claimId, actions);
       await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
@@ -318,6 +334,24 @@ export class PayoutEmailService {
       if (problems.length) figures.set(r.id, problems);
     }
 
+    const gated = readinessGated(claim);
+    const closures = await OpsSettingsService.closures();
+    const confirmations = await PayoutConfirmationService.forReleases(
+      releases.map((r) => r.id)
+    );
+    // The queue's plan matters only while a signed payout waits in it.
+    const waiting =
+      gated &&
+      releases.some(
+        (r) => r.status === 'signed' && !transfers.get(r.id)?.completedOn
+      );
+    const forecast =
+      waiting && claim.lawFirmId
+        ? await (
+            await import('../payout-queue')
+          ).PayoutQueueService.forecastByRelease(claim.lawFirmId, today)
+        : new Map<string, string>();
+
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
       return {
         id: r.id,
@@ -342,6 +376,15 @@ export class PayoutEmailService {
           r.route === 'B' ? null : (r.expectedArrivalDate ?? null),
         receiptStatus:
           (r.receiptStatus as PlannerRelease['receiptStatus']) ?? null,
+        receiptStatusOn: berlinDate(r.receiptStatusAt),
+        signedOn: berlinDate(r.signedAt),
+        confirmed: fullyConfirmed(
+          r,
+          transfers.get(r.id) ?? null,
+          confirmations
+        ),
+        forecastOn: forecast.get(r.id) ?? null,
+        delayUpdateBy: activeDelay(r)?.updateBy ?? null,
       };
     });
 
@@ -382,7 +425,8 @@ export class PayoutEmailService {
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),
         timers,
-        gated: readinessGated(claim),
+        gated,
+        closures,
       },
     };
   }
@@ -390,17 +434,17 @@ export class PayoutEmailService {
   // ---------------- tasks ----------------
 
   /**
-   * A deadline alert ends when the case no longer calls for it (date
-   * verified or corrected, newer decision, client confirmed). Its key is
-   * freed, so the same state alerts again if it comes back.
+   * These tasks end when the case no longer calls for them (deadline
+   * verified, newer decision, payment sent, confirmation published). The
+   * key is freed, so the same state alerts again if it comes back.
    */
-  private static async retireDeadlineTasks(
+  private static async retireStateTasks(
     claimId: string,
     actions: PlannedAction[]
   ): Promise<void> {
     const current = new Set(
       actions.flatMap((a) =>
-        a.kind === 'task' && isDeadlineTask(a.task) ? [a.key] : []
+        a.kind === 'task' && STATE_TASK_KINDS.includes(a.task) ? [a.key] : []
       )
     );
     const rows = await db
@@ -409,7 +453,7 @@ export class PayoutEmailService {
       .where(
         and(
           eq(payoutTasks.claimId, claimId),
-          inArray(payoutTasks.kind, [...DEADLINE_TASK_KINDS]),
+          inArray(payoutTasks.kind, [...STATE_TASK_KINDS]),
           notLike(payoutTasks.dedupeKey, 'retired:%')
         )
       );
@@ -710,6 +754,9 @@ export class PayoutEmailService {
     const base = accountBase();
     const sent = release ? snap.transfers.get(release.id) : undefined;
     const account = (release?.account as PayoutAccount | null) ?? null;
+    const delay = release ? activeDelay(release) : null;
+    const sentOn =
+      release?.route === 'B' ? release.onwardTransferDate : sent?.completedOn;
     return {
       product: snap.plan.product,
       firstName: claim.firstName || 'there',
@@ -743,6 +790,10 @@ export class PayoutEmailService {
       expectedArrival: release?.expectedArrivalDate
         ? formatLongDate(release.expectedArrivalDate)
         : undefined,
+      delay: delay
+        ? { reason: delay.reason, updateBy: formatLongDate(delay.updateBy) }
+        : null,
+      sentOn: sentOn ? formatLongDate(sentOn) : undefined,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
       reviewDone: !!a.reviewDone,
       ...e5,

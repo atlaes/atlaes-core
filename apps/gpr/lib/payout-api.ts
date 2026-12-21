@@ -96,6 +96,7 @@ export interface PayoutRelease {
   reviewRequired: boolean;
   signedAt: string | null;
   zeDocumentNumber: string | null;
+  delay: PayoutDelay | null;
   blockers: string[];
 }
 
@@ -128,21 +129,61 @@ export interface PayoutState {
     uploadedAt: string | null;
     notReceivedAt: string | null;
   };
+  /** GPR journey of 18 Dec 2026; CompanyPension keeps the earlier one. */
+  gated: boolean;
   /** After signing: where the payout stands. */
   transfer: PayoutTransfer | null;
+}
+
+/** Why the payout takes longer and when the next update comes. */
+export interface PayoutDelay {
+  reason: string;
+  updateBy: string;
+}
+
+export interface PaymentConfirmation {
+  part: number;
+  amount: number;
+  currency: string;
+  reference: string;
+  transferDate: string;
+  /** Managed conversion: units of the currency per euro. */
+  rate: number | null;
+  chargesEur: number | null;
 }
 
 export interface PayoutTransfer {
   releaseId: string;
   route: PayoutRoute | null;
-  /** queued → sent; TransferMate: queued → funding → sent. */
-  stage: 'queued' | 'funding' | 'sent';
+  /**
+   * Direct: queued → part_sent (two transfers) → sent.
+   * TransferMate: queued → funding → sent.
+   */
+  stage: 'queued' | 'part_sent' | 'funding' | 'sent';
   sentOn: string | null;
   amountSent: number | null;
   currency: string;
   expectedArrival: string | null;
   hasReceipt: boolean;
   receiptStatus: 'confirmed' | 'not_received' | null;
+  receiptStatusOn: string | null;
+  signedAt: string | null;
+  amountEur: number;
+  bank: string | null;
+  accountEnding: string | null;
+  payoutCurrency: string | null;
+  fundedOn: string | null;
+  parts: {
+    part: number;
+    amount: number;
+    sentOn: string | null;
+    reference: string | null;
+  }[];
+  /** Published by staff; anything else stays private. */
+  confirmations: PaymentConfirmation[];
+  confirmed: boolean;
+  confirmedOn: string | null;
+  delay: PayoutDelay | null;
 }
 
 /** Estimate of a managed conversion (ECB reference rate less our cost). */
@@ -335,9 +376,13 @@ export const payoutApi = {
   ): Promise<void> {
     await apiClient.post(`${BASE}/release/${releaseId}/receipt`, { status });
   },
-  async transferReceiptUrl(releaseId: string): Promise<string | null> {
+  async transferReceiptUrl(
+    releaseId: string,
+    part = 1
+  ): Promise<string | null> {
     const { data } = await apiClient.get(
-      `${BASE}/release/${releaseId}/transfer-receipt`
+      `${BASE}/release/${releaseId}/transfer-receipt`,
+      { params: { part } }
     );
     return (data?.url as string | null) ?? null;
   },

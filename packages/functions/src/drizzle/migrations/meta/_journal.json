@@ -351,6 +351,13 @@
       "when": 1798500000000,
       "tag": "0053_payout_queue_parts",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0054_payout_confirmations",
+      "breakpoints": true
     }
   ]
 }

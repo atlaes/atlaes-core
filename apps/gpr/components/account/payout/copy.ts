@@ -131,7 +131,18 @@ export const REFUND_COPY = {
   costs:
     'Depending on your payout method, currency conversion costs or bank charges may apply. You’ll see your options next.',
   whenTitle: 'When will I receive my refund?',
-  when: 'Once you’ve signed your payment instruction, we’ll prepare your payout. Please allow around 10 working days for this process. We’ll email you as soon as your transfer is on its way.',
+  /** A known delay replaces the usual estimate; CompanyPension has none. */
+  when: (gated: boolean, delay: string | null) =>
+    [
+      'Once you’ve signed your payment instruction, we’ll prepare your payout.',
+      delay ??
+        (gated
+          ? 'Please allow around 10 working days for this process.'
+          : null),
+      'We’ll email you as soon as your transfer is on its way.',
+    ]
+      .filter(Boolean)
+      .join(' '),
   cta: 'Continue to payout options',
   ctaSepa: 'Check bank details',
   back: 'Back',

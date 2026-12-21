@@ -1080,6 +1080,15 @@ export class PayoutQueueService {
     // E3/E4A/E4B scheduling: Katja's transfer of the client amount is the
     // payment (route A/C) or the TransferMate funding (route B).
     if (line.kind === 'client') {
+      // Route B: this only funds the payment partner.
+      if (line.route !== 'B') {
+        const { PayoutConfirmationService } =
+          await import('../payout-flow/confirmations');
+        await PayoutConfirmationService.onClientTransferSent(
+          line.payoutReleaseId,
+          line.part
+        );
+      }
       const { PayoutEmailService } = await import('../payout-emails');
       await PayoutEmailService.run(line.claimId);
       const [left] = await db
@@ -1203,6 +1212,15 @@ export class PayoutQueueService {
       .where(eq(claimsTable.id, line.claimId))
       .limit(1);
     const client = line.kind === 'client';
+    if (client && line.route !== 'B') {
+      const { PayoutConfirmationService } =
+        await import('../payout-flow/confirmations');
+      await PayoutConfirmationService.onClientLineReopened(
+        line.payoutReleaseId,
+        line.part,
+        input.actorId
+      );
+    }
     const { PayoutEmailService } = await import('../payout-emails');
     await PayoutEmailService.openTask(
       { claim, managerEmail: null },
@@ -1218,6 +1236,7 @@ export class PayoutQueueService {
         }`,
       }
     );
+    if (client) await PayoutEmailService.run(line.claimId);
   }
 
   private static async invoiceForLine(

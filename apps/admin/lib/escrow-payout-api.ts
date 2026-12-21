@@ -1,6 +1,22 @@
 import apiClient from './api';
 
 /** Escrow payout controls on a claim (backend escrow spec 30 Oct 2026). */
+export interface EscrowConfirmation {
+  id: string;
+  part: number;
+  amount: number;
+  currency: string;
+  reference: string;
+  transferDate: string;
+  rate: number | null;
+  chargesEur: number | null;
+  /** null: private, the client does not see it. */
+  publishedAt: string | null;
+  documentUrl: string | null;
+  /** Why it cannot be published. */
+  problems: string[];
+}
+
 export interface EscrowTransfer {
   releaseId: string;
   route: 'A' | 'B' | 'C' | null;
@@ -13,6 +29,10 @@ export interface EscrowTransfer {
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
   receiptStatusAt: string | null;
+  accountEnding: string | null;
+  /** GPR (spec v1.5): one confirmation per transfer. */
+  partsToConfirm: number;
+  confirmations: EscrowConfirmation[];
 }
 
 export interface EscrowEmail {
@@ -67,6 +87,8 @@ export interface EscrowRelease {
       rateDate: string;
     } | null;
   };
+  /** Told to the client in place of the usual estimate. */
+  delay: { reason: string; updateBy: string } | null;
   /** "Priority payout requested", shown to the law firm. */
   priority: { reason: string | null; at: string | null } | null;
   /** The law firm's transfer(s) for the client; null until queued. */
@@ -251,6 +273,81 @@ export async function recordOnwardTransfer(
   await apiClient.post(`${base(claimId)}/releases/${releaseId}/onward`, form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
+}
+
+/** The payment partner's transfer came back. */
+export async function reportOnwardReturned(
+  claimId: string,
+  releaseId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/onward-returned`,
+    { reason }
+  );
+}
+
+/** null clears it. After the signature the client also gets an e-mail. */
+export async function setPayoutDelay(
+  claimId: string,
+  releaseId: string,
+  delay: { reason: string; updateBy: string } | null
+) {
+  await apiClient.put(
+    `${base(claimId)}/releases/${releaseId}/delay`,
+    JSON.stringify(delay),
+    { headers: { 'Content-Type': 'application/json' } }
+  );
+}
+
+/** Evidence of a transfer; private until published. */
+export async function addConfirmation(
+  claimId: string,
+  releaseId: string,
+  input: {
+    part: number;
+    amount: string;
+    currency: string;
+    reference: string;
+    transferDate: string;
+    rate: string;
+    chargesEur: string;
+    file: File;
+  }
+) {
+  const form = new FormData();
+  const { file, part, ...fields } = input;
+  form.append('part', String(part));
+  for (const [k, v] of Object.entries(fields)) if (v) form.append(k, v);
+  form.append('file', file);
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  );
+}
+
+/** "Publish & notify client". */
+export async function publishConfirmation(
+  claimId: string,
+  releaseId: string,
+  id: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations/${id}/publish`
+  );
+}
+
+export async function withdrawConfirmation(
+  claimId: string,
+  releaseId: string,
+  id: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/confirmations/${id}/withdraw`,
+    { reason }
+  );
 }
 
 export async function setExpectedArrival(
