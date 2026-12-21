@@ -69,6 +69,8 @@ export const PAYOUT_TASK_KINDS = [
   'figures_check',
   // Spec v1.5 screen 3: coverage or bank fields of a payout method unclear.
   'payout_options_check',
+  // Spec v1.5 part C: the law firm took back a recorded transfer.
+  'transfer_corrected',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

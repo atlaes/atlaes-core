@@ -344,6 +344,13 @@
       "when": 1798400000000,
       "tag": "0052_payout_routing",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0053_payout_queue_parts",
+      "breakpoints": true
     }
   ]
 }

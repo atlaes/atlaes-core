@@ -273,6 +273,13 @@ export const payoutLines = claims.table(
     reference: varchar('reference', { length: 140 }).notNull(),
     currency: varchar('currency', { length: 3 }),
     remarks: text('remarks'),
+    // Migration 0053: a client amount over the daily limit goes out in
+    // parts on separate banking days. Each part is its own line; the
+    // first replaces the original, so the whole amount is never payable
+    // next to its parts.
+    part: integer('part').notNull().default(1),
+    parts: integer('parts').notNull().default(1),
+    plannedOn: date('planned_on'),
     status: varchar('status', { length: 10 }).notNull().default('open'), // 'open' | 'paid'
     paidOn: date('paid_on'),
     paidBy: uuid('paid_by').references(() => users.id),
@@ -282,10 +289,35 @@ export const payoutLines = claims.table(
   (t) => ({
     claimIdx: index('payout_lines_claim_idx').on(t.claimId),
     statusIdx: index('payout_lines_status_idx').on(t.lawFirmId, t.status),
-    releaseKindIdx: uniqueIndex('payout_lines_release_kind_uq').on(
+    releaseKindIdx: uniqueIndex('payout_lines_release_kind_part_uq').on(
       t.payoutReleaseId,
-      t.kind
+      t.kind,
+      t.part
     ),
+  })
+);
+
+/**
+ * Debits on the firm's transfer account outside the payout queue that use
+ * the same daily limit (migration 0053), entered by the firm.
+ */
+export const lawFirmDebits = claims.table(
+  'law_firm_debits',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    lawFirmId: uuid('law_firm_id')
+      .notNull()
+      .references(() => lawFirms.id),
+    paidOn: date('paid_on').notNull(),
+    amount: decimal('amount', { precision: 12, scale: 2 }).notNull(),
+    note: varchar('note', { length: 200 }),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedBy: uuid('removed_by').references(() => users.id),
+  },
+  (t) => ({
+    firmDayIdx: index('law_firm_debits_firm_day_idx').on(t.lawFirmId, t.paidOn),
   })
 );
 

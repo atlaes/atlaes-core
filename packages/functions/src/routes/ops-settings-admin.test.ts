@@ -100,6 +100,7 @@ describe('admin ops settings', () => {
       'payout_timers',
       'payout_reviews',
       'eligibility_exclusions',
+      'working_calendar',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

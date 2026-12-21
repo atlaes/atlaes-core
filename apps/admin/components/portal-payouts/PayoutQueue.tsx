@@ -8,25 +8,30 @@ import {
   downloadPayoutCsv,
   getCaseDownload,
   getPayoutQueue,
+  isOverLimit,
   markLinePaid,
   money,
   type QueueCase,
   type QueueLine,
+  type QueueView,
 } from './api';
-import { CopyCell, PageHead, SmallChip, todayIso } from './bits';
+import { CopyCell, PageHead, SmallChip } from './bits';
+import { DailyCapacity, RecentTransfers } from './DailyCapacity';
+import { SplitTransfer } from './SplitTransfer';
 
 /**
  * 06 · Payout queue (Figma 1035:5130) — replaces the gsheet "Übersicht
- * Überweisungen". One row per transfer line, grouped per case.
+ * Überweisungen". One row per transfer line, grouped per case, oldest
+ * signature first. Each row shows what stays free of the daily limit after
+ * it (spec v1.5, 18 Dec 2026, Figma 1364:422).
  */
 
 // Column widths from the Figma head row (gap 8, padding 16).
 const GRID =
-  'grid grid-cols-[100px_30px_72px_80px_62px_70px_34px_104px_80px_150px_88px_62px_130px_100px_70px] gap-x-2 px-4';
+  'grid grid-cols-[112px_72px_80px_62px_70px_34px_104px_80px_96px_150px_88px_62px_130px_124px] gap-x-2 px-4';
 
 const HEAD = [
   'Client name',
-  'ZE',
   'Value date',
   'Total received',
   'Law-firm fee',
@@ -34,51 +39,86 @@ const HEAD = [
   'Sum',
   'Recipient',
   'Amount',
+  'Left after this transfer',
   'IBAN / account',
   'Bank',
   'SEPA/ SWIFT',
   'Verwendungszweck',
   'Status',
-  'Remarks',
 ];
 
-function DailyLimit({ paid, limit }: { paid: number; limit: number }) {
-  const pct = limit > 0 ? Math.min(100, (paid / limit) * 100) : 0;
-  const limitText = `€${limit.toLocaleString('en-GB')}`;
+/** "1 Dec 2026, 10:12" in German time, whatever the computer is set to. */
+const berlinTime = (v: string) =>
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Berlin',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(v));
+
+/** "Part 1 of 2 · Client (FX funding)". */
+export function lineLabel(line: QueueLine): string {
+  const what =
+    line.kind === 'atlaes'
+      ? 'ATLAES invoice'
+      : line.route === 'B'
+        ? 'Client (FX funding)'
+        : line.route === 'C'
+          ? 'Client (SWIFT)'
+          : 'Client (SEPA)';
+  return line.parts > 1 ? `Part ${line.part} of ${line.parts} · ${what}` : what;
+}
+
+function LeftAfter({ line, view }: { line: QueueLine; view: QueueView }) {
+  const dash = (
+    <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">—</span>
+  );
+  if (line.status === 'paid') return dash;
+  if (line.needsPlan)
+    return (
+      <span className="text-[12px] leading-[1.4] text-[#6b4d00]">
+        Over two days’ limit
+      </span>
+    );
+  if (!line.forecast) return dash;
+  const { date, leftAfter } = line.forecast;
   return (
-    <div className="flex w-full flex-col gap-2.5 rounded-2xl bg-[#d7e4f6] px-6 py-[18px] lg:mt-6 lg:w-[400px] lg:shrink-0">
-      <p className="text-[14px] font-semibold leading-[1.4] text-[#002691]">
-        Marked paid today: €{money(paid)} of {limitText} daily limit
-      </p>
-      <div className="h-1.5 w-full overflow-hidden rounded-[3px] bg-white">
-        <div
-          className={`h-full ${paid > limit ? 'bg-[#b42318]' : 'bg-[#002691]'}`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-      <p className="text-[12px] leading-[1.4] text-[#002691]/70">
-        Law-firm daily transfer limit {limitText} · {pct.toFixed(1)}% used
-      </p>
+    <div className="text-[12px] leading-[1.4] text-[#181818]">
+      {date !== view.today && (
+        <p className="font-semibold">
+          {date === view.nextDay.date ? 'Next working day' : fmtDay(date)}
+        </p>
+      )}
+      <p>€{money(leftAfter)}</p>
     </div>
   );
 }
 
-function MarkPaid({ line }: { line: QueueLine }) {
+function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [date, setDate] = useState(todayIso());
+  const [date, setDate] = useState(today);
   const m = useMutation({
-    mutationFn: () => markLinePaid(line.id, date),
+    mutationFn: (confirmOverrun: boolean) =>
+      markLinePaid(line.id, date, confirmOverrun),
     onSuccess: () => {
       setOpen(false);
       qc.invalidateQueries({ queryKey: ['payout-queue'] });
     },
+    // Someone else may have recorded a transfer in the meantime.
+    onError: () => qc.invalidateQueries({ queryKey: ['payout-queue'] }),
   });
   if (!open) {
     return (
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setDate(today);
+          m.reset();
+          setOpen(true);
+        }}
         className="inline-flex h-7 items-center whitespace-nowrap rounded-full bg-[#002691] px-3 text-[12px] font-bold leading-[1.4] text-white hover:bg-[#001d70] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9] focus-visible:ring-offset-1"
       >
         Mark paid
@@ -94,18 +134,21 @@ function MarkPaid({ line }: { line: QueueLine }) {
         id={`paid-${line.id}`}
         type="date"
         value={date}
-        max={todayIso()}
-        onChange={(e) => setDate(e.target.value)}
+        max={today}
+        onChange={(e) => {
+          setDate(e.target.value);
+          m.reset();
+        }}
         className="h-7 w-full rounded-md border border-[#c6c6c6] px-1 text-[11px] text-[#181818] focus:border-[#002691] focus:outline-none"
       />
       <div className="flex gap-1">
         <button
           type="button"
           disabled={!date || m.isPending}
-          onClick={() => m.mutate()}
+          onClick={() => m.mutate(isOverLimit(m.error))}
           className="h-7 flex-1 rounded-full bg-[#002691] text-[11px] font-bold text-white disabled:bg-[#c6c6c6]"
         >
-          {m.isPending ? '…' : 'Paid'}
+          {m.isPending ? '…' : isOverLimit(m.error) ? 'Confirm' : 'Paid'}
         </button>
         <button
           type="button"
@@ -164,12 +207,26 @@ function DownloadLink({
 
 function CaseRow({ c }: { c: QueueCase }) {
   return (
-    <div className="flex min-h-[117px] flex-wrap items-center gap-4 border-t border-[#c6c6c6] bg-white px-4 pb-1.5 pt-2.5">
+    <div
+      className={`flex min-h-[52px] flex-wrap items-center gap-4 border-t border-[#c6c6c6] ${c.priority ? 'bg-[#fff8e1]' : 'bg-white'} px-4 pb-1.5 pt-2.5`}
+    >
       <span className="text-[13px] font-bold leading-[1.4] text-[#181818]">
         {c.clientName}
       </span>
       {c.zeSignedAt && (
-        <SmallChip tone="green">ZE ✓ signed {fmtDay(c.zeSignedAt)}</SmallChip>
+        <SmallChip tone="green">
+          ZE ✓ signed {berlinTime(c.zeSignedAt)}
+        </SmallChip>
+      )}
+      {c.priority && (
+        <SmallChip tone="warn">⚑ Priority payout requested</SmallChip>
+      )}
+      {c.clientSent > 0 && c.clientSent < c.clientAmount && (
+        <SmallChip tone="blue">
+          Partially transferred · €{money(c.clientSent)} of €
+          {money(c.clientAmount)} · €{money(c.clientAmount - c.clientSent)}{' '}
+          outstanding
+        </SmallChip>
       )}
       {c.onHold && (
         <SmallChip tone="warn">On hold by ATLAES — do not transfer</SmallChip>
@@ -204,11 +261,30 @@ function LineRow({
   c,
   line,
   first,
+  view,
 }: {
   c: QueueCase;
   line: QueueLine;
   first: boolean;
+  view: QueueView;
 }) {
+  const [splitting, setSplitting] = useState(false);
+  // An unpaid split can still be changed; a first proposal starts it.
+  const parts = c.lines.filter((l) => l.kind === 'client');
+  const splitParts =
+    line.proposal ??
+    (line.kind === 'client' &&
+    line.parts === 2 &&
+    line.part === 1 &&
+    parts.every((l) => l.status === 'open')
+      ? parts.map((l) => ({
+          amount: l.amount,
+          date: l.forecast?.date ?? l.plannedOn ?? view.today,
+        }))
+      : null);
+  const waiting =
+    line.part > 1 &&
+    parts.some((l) => l.part < line.part && l.status === 'open');
   const valueDate = fmtDay(c.valueDate);
   const tick = (ok: boolean) => (
     <span
@@ -219,83 +295,144 @@ function LineRow({
     </span>
   );
   return (
-    <div className={`${GRID} items-start bg-white py-2.5`}>
-      <div>
-        {first ? (
-          <CopyCell
-            label="client name"
-            value={c.clientName}
-            copy={c.clientName}
-          />
-        ) : null}
+    <>
+      <div
+        className={`${GRID} items-start py-2.5 ${c.priority ? 'bg-[#fff8e1]' : 'bg-white'}`}
+      >
+        <div className="space-y-1">
+          {first ? (
+            <CopyCell
+              label="client name"
+              value={c.clientName}
+              copy={c.clientName}
+            />
+          ) : null}
+          <p className="text-[11px] font-semibold leading-[1.4] text-[#4b4f58]">
+            {lineLabel(line)}
+          </p>
+        </div>
+        <CopyCell label="value date" value={valueDate} copy={valueDate} />
+        <CopyCell
+          label="total received"
+          value={money(c.totalReceived)}
+          copy={money(c.totalReceived)}
+        />
+        <CopyCell
+          label="law-firm fee"
+          value={money(c.lawFirmFee)}
+          copy={money(c.lawFirmFee)}
+        />
+        <CopyCell
+          label="ATLAES share"
+          value={money(c.atlaesShare)}
+          copy={money(c.atlaesShare)}
+        />
+        <div>{tick(c.sumOk)}</div>
+        <CopyCell
+          label="recipient"
+          value={line.recipient}
+          copy={line.recipient}
+        />
+        <CopyCell
+          label="amount"
+          value={money(line.amount)}
+          copy={money(line.amount)}
+          strong
+        />
+        <LeftAfter line={line} view={view} />
+        <CopyCell
+          label="IBAN / account"
+          value={line.bic ? `${line.account} · ${line.bic}` : line.account}
+          copy={line.account}
+        />
+        <div className="space-y-1">
+          {line.bank ? (
+            <CopyCell label="bank" value={line.bank} copy={line.bank} />
+          ) : (
+            <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">—</span>
+          )}
+          {line.bankAddress && (
+            <CopyCell
+              label="bank address"
+              value={line.bankAddress}
+              copy={line.bankAddress}
+            />
+          )}
+        </div>
+        <CopyCell
+          label="transfer type"
+          value={line.transferMethod}
+          copy={line.transferMethod}
+        />
+        <CopyCell
+          label="Verwendungszweck"
+          value={line.reference}
+          copy={line.reference}
+        />
+        <div>
+          {line.status === 'paid' ? (
+            <SmallChip tone="green">Paid {fmtDay(line.paidOn)}</SmallChip>
+          ) : c.onHold ? (
+            <SmallChip tone="warn">On hold</SmallChip>
+          ) : line.needsPlan ? (
+            <p className="text-[11px] leading-[1.4] text-[#6b4d00]">
+              Waiting for ATLAES to approve separate transfers
+            </p>
+          ) : line.proposal ? (
+            <button
+              type="button"
+              onClick={() => setSplitting((x) => !x)}
+              className="rounded-full bg-[#002691] px-3 py-1.5 text-[12px] font-bold leading-[1.3] text-white hover:bg-[#001d70] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9] focus-visible:ring-offset-1"
+            >
+              Plan two transfers
+            </button>
+          ) : waiting ? (
+            <SmallChip tone="gray">
+              {line.forecast
+                ? `Planned ${fmtDay(line.forecast.date).replace(/ \d{4}$/, '')}`
+                : 'After part 1'}
+            </SmallChip>
+          ) : (
+            <div className="flex flex-col items-start gap-1.5">
+              <MarkPaid line={line} today={view.today} />
+              {splitParts && (
+                <button
+                  type="button"
+                  onClick={() => setSplitting((x) => !x)}
+                  className="text-[11px] font-semibold text-[#002691] hover:underline"
+                >
+                  Change split
+                </button>
+              )}
+            </div>
+          )}
+          {line.remarks && (
+            <p className="mt-1.5 text-[11px] leading-[1.4] text-[#4b4f58]">
+              {line.remarks}
+            </p>
+          )}
+        </div>
       </div>
-      <div>{tick(!!c.zeSignedAt)}</div>
-      <CopyCell label="value date" value={valueDate} copy={valueDate} />
-      <CopyCell
-        label="total received"
-        value={money(c.totalReceived)}
-        copy={money(c.totalReceived)}
-      />
-      <CopyCell
-        label="law-firm fee"
-        value={money(c.lawFirmFee)}
-        copy={money(c.lawFirmFee)}
-      />
-      <CopyCell
-        label="ATLAES share"
-        value={money(c.atlaesShare)}
-        copy={money(c.atlaesShare)}
-      />
-      <div>{tick(c.sumOk)}</div>
-      <CopyCell
-        label="recipient"
-        value={line.recipient}
-        copy={line.recipient}
-      />
-      <CopyCell
-        label="amount"
-        value={money(line.amount)}
-        copy={money(line.amount)}
-        strong
-      />
-      <CopyCell
-        label="IBAN / account"
-        value={line.bic ? `${line.account} · ${line.bic}` : line.account}
-        copy={line.account}
-      />
-      {line.bank ? (
-        <CopyCell label="bank" value={line.bank} copy={line.bank} />
-      ) : (
-        <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">—</span>
+      {splitting && splitParts && (
+        <SplitTransfer
+          line={line}
+          parts={splitParts}
+          view={view}
+          onClose={() => setSplitting(false)}
+        />
       )}
-      <CopyCell
-        label="transfer type"
-        value={line.transferMethod}
-        copy={line.transferMethod}
-      />
-      <CopyCell
-        label="Verwendungszweck"
-        value={line.reference}
-        copy={line.reference}
-      />
-      <div>
-        {line.status === 'paid' ? (
-          <SmallChip tone="green">Paid {fmtDay(line.paidOn)}</SmallChip>
-        ) : c.onHold ? (
-          <SmallChip tone="warn">On hold</SmallChip>
-        ) : (
-          <MarkPaid line={line} />
-        )}
-      </div>
-      <p className="break-words text-[12px] leading-[1.4] text-[#4b4f58]">
-        {line.remarks ?? '—'}
-      </p>
-    </div>
+    </>
   );
 }
 
 export function PayoutQueue() {
-  const q = useQuery({ queryKey: ['payout-queue'], queryFn: getPayoutQueue });
+  const q = useQuery({
+    queryKey: ['payout-queue'],
+    queryFn: getPayoutQueue,
+    // The free amount changes with every recorded transfer and every day.
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
   const [exporting, setExporting] = useState(false);
   const [exportErr, setExportErr] = useState<string | null>(null);
 
@@ -304,18 +441,12 @@ export function PayoutQueue() {
       <div className="flex w-full max-w-[1392px] flex-col gap-8">
         <div className="flex w-full flex-col gap-6 lg:flex-row lg:items-start lg:justify-between lg:gap-8">
           <PageHead eyebrow="Übersicht Überweisungen" title="Payout queue">
-            One row per transfer line. Cases with a signed payment instruction
-            and at least one open transfer line; a case leaves the view when all
-            its lines are marked paid. Every field copies with one click for the
-            Sparkasse online-banking mask.
+            One row per transfer line, oldest signed instruction first. A case
+            leaves the view when all its lines are marked paid. Every field
+            copies with one click for the Sparkasse online-banking mask.
           </PageHead>
-          {q.data && (
-            <DailyLimit
-              paid={q.data.paidTodayEur}
-              limit={q.data.dailyLimitEur}
-            />
-          )}
         </div>
+        {q.data && <DailyCapacity view={q.data} />}
 
         <div className="w-full overflow-x-auto rounded-2xl border border-[#c6c6c6]">
           <div className="min-w-[1390px]">
@@ -351,7 +482,13 @@ export function PayoutQueue() {
               <div key={c.releaseId}>
                 <CaseRow c={c} />
                 {c.lines.map((l, i) => (
-                  <LineRow key={l.id} c={c} line={l} first={i === 0} />
+                  <LineRow
+                    key={l.id}
+                    c={c}
+                    line={l}
+                    first={i === 0}
+                    view={q.data}
+                  />
                 ))}
               </div>
             ))}
@@ -360,12 +497,12 @@ export function PayoutQueue() {
 
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <p className="text-[13px] leading-[1.5] text-[#8c8c8c]">
-            Lines per case: (1) ATLAES share → ATLAES IBAN, Verwendungszweck =
-            invoice number; (2) client remainder → client account (SEPA), or the
-            provider collection account per route from the provider register
-            (WISE / TransferMate accounts), Verwendungszweck =
-            “Beitragserstattung [client name]” or the provider’s required
-            reference. Law-firm fee is retained — no line.
+            The client’s payment (or the funding of the currency conversion)
+            comes first, then the ATLAES invoice with the invoice number as
+            Verwendungszweck. The law-firm fee stays with you, so it has no
+            line. “Left after this transfer” is a plan based on the payments
+            recorded here; it is not the account balance. Priority requests do
+            not change the order.
           </p>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <button
@@ -391,6 +528,9 @@ export function PayoutQueue() {
             )}
           </div>
         </div>
+        {q.data && q.data.recent.length > 0 && (
+          <RecentTransfers rows={q.data.recent} today={q.data.today} />
+        )}
       </div>
     </div>
   );

@@ -67,6 +67,23 @@ export interface EscrowRelease {
       rateDate: string;
     } | null;
   };
+  /** "Priority payout requested", shown to the law firm. */
+  priority: { reason: string | null; at: string | null } | null;
+  /** The law firm's transfer(s) for the client; null until queued. */
+  transfer: {
+    total: number;
+    sent: number;
+    completedOn: string | null;
+    parts: {
+      id: string;
+      part: number;
+      amount: number;
+      paidOn: string | null;
+      reference: string;
+    }[];
+    /** Over two days' limit: staff set the plan. */
+    needsPlan: boolean;
+  } | null;
   /** Payout spec v1.5: GPR releases open once matched to the decision. */
   readiness: {
     gated: boolean;
@@ -274,6 +291,21 @@ export async function clearReleaseDestination(releaseId: string) {
     `/admin/payout/releases/${releaseId}/clear-destination`,
     {}
   );
+}
+
+/** One payout only; null clears it. Never shown to the client. */
+export async function setReleasePriority(
+  releaseId: string,
+  reason: string | null
+) {
+  await apiClient.put(`/admin/payouts/releases/${releaseId}/priority`, {
+    reason,
+  });
+}
+
+/** Splits a transfer that needs more than two days at the daily limit. */
+export async function setTransferPlan(releaseId: string) {
+  await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
 }
 
 /**

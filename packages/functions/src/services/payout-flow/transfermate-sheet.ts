@@ -195,14 +195,16 @@ export function transferMateSheetCsv(rows: string[][]): string {
  */
 export async function pendingTransferMateRows(): Promise<string[][]> {
   const rows = await db
-    .select({ release: payoutReleases, claim: claimsTable, line: payoutLines })
+    .select({ release: payoutReleases, claim: claimsTable })
     .from(payoutReleases)
     .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
     .innerJoin(
       payoutLines,
       and(
         eq(payoutLines.payoutReleaseId, payoutReleases.id),
-        eq(payoutLines.kind, 'client')
+        eq(payoutLines.kind, 'client'),
+        // One row per payout: funding in two parts is still one conversion.
+        eq(payoutLines.part, 1)
       )
     )
     .where(
@@ -217,9 +219,9 @@ export async function pendingTransferMateRows(): Promise<string[][]> {
     .orderBy(asc(payoutReleases.signedAt));
   return rows
     .filter((r) => r.release.account)
-    .map(({ release, claim, line }) =>
+    .map(({ release, claim }) =>
       transferMateSheetRow({
-        amountEur: Number(line.amount),
+        amountEur: Number(release.clientAmountEur),
         account: release.account as PayoutAccount,
         client: {
           firstName: claim.firstName,

@@ -5,7 +5,13 @@ export type OpsSettingKey =
   | 'direct_dispatch_operator'
   | 'payout_timers'
   | 'payout_reviews'
-  | 'eligibility_exclusions';
+  | 'eligibility_exclusions'
+  | 'working_calendar';
+
+/** Closed days: payout day counts and the transfer plan skip them. */
+export interface WorkingCalendarSetting {
+  closures: { date: string; label: string }[];
+}
 
 /** Escrow payout e-mail timers per product (days unless noted). */
 export interface PayoutTimers {
@@ -96,6 +102,10 @@ export async function saveOpsSetting(
   value: EligibilityExclusionsSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'working_calendar',
+  value: WorkingCalendarSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -103,6 +113,7 @@ export async function saveOpsSetting(
     | PayoutTimersSetting
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
+    | WorkingCalendarSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

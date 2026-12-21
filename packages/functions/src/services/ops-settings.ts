@@ -17,6 +17,9 @@
  *   eligibility check turns away with "We're currently unable to offer our
  *   service" (Johannes, 16 Dec 2026: Moroccans in Morocco, Tunisians in
  *   Tunisia). Read publicly by the check (routes/eligibility-exclusions).
+ * - "working_calendar": days the payout team, the law firm or the banks are
+ *   closed. Payout day counts and the transfer plan skip them (spec v1.5).
+ *   Defaults to the public holidays that apply in all of Germany.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -138,6 +141,52 @@ export type EligibilityExclusionsSetting = z.output<
   typeof eligibilityExclusionsSettingSchema
 >;
 
+const realDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-24')
+  .refine((v) => {
+    const d = new Date(`${v}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+  }, 'This date does not exist');
+
+export const workingCalendarSettingSchema = z.object({
+  closures: z
+    .array(
+      z.object({
+        date: realDate,
+        label: line(80).pipe(z.string().min(1, 'Enter why it is closed')),
+      })
+    )
+    .max(200)
+    .default([])
+    .refine(
+      (c) => new Set(c.map((x) => x.date)).size === c.length,
+      'Each date can be listed once'
+    )
+    .transform((c) => [...c].sort((a, b) => a.date.localeCompare(b.date))),
+});
+export type WorkingCalendarSetting = z.output<
+  typeof workingCalendarSettingSchema
+>;
+
+/** Holidays in every federal state; regional ones are ops' to add. */
+export const DEFAULT_WORKING_CALENDAR: WorkingCalendarSetting = {
+  closures: [
+    ['2026-12-25', 'Christmas Day'],
+    ['2026-12-26', 'Second day of Christmas'],
+    ['2027-01-01', 'New Year'],
+    ['2027-03-26', 'Good Friday'],
+    ['2027-03-29', 'Easter Monday'],
+    ['2027-05-01', 'Labour Day'],
+    ['2027-05-06', 'Ascension Day'],
+    ['2027-05-17', 'Whit Monday'],
+    ['2027-10-03', 'German Unity Day'],
+    ['2027-12-25', 'Christmas Day'],
+    ['2027-12-26', 'Second day of Christmas'],
+    ['2028-01-01', 'New Year'],
+  ].map(([date, label]) => ({ date, label })),
+};
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -215,6 +264,11 @@ const SETTINGS = {
     label: 'Eligibility check: countries we do not serve',
     schema: eligibilityExclusionsSettingSchema,
     fallback: DEFAULT_ELIGIBILITY_EXCLUSIONS as unknown,
+  },
+  working_calendar: {
+    label: 'Working calendar: closed days',
+    schema: workingCalendarSettingSchema,
+    fallback: DEFAULT_WORKING_CALENDAR as unknown,
   },
 } as const;
 
@@ -357,6 +411,18 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_ELIGIBILITY_EXCLUSIONS;
     }
+  }
+
+  /** Closed days for payout day counts and the transfer plan. */
+  static async closures(): Promise<ReadonlySet<string>> {
+    let value = DEFAULT_WORKING_CALENDAR;
+    try {
+      value = view('working_calendar', await load())
+        .value as WorkingCalendarSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+    }
+    return new Set(value.closures.map((c) => c.date));
   }
 
   static async set(

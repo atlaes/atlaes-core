@@ -44,6 +44,7 @@ import {
 import {
   fundsReceipts,
   invoices,
+  lawFirmDebits,
   payoutLines,
   statementImports,
   statementLines,
@@ -262,6 +263,13 @@ export class E2eCleanupService {
           [statementLines, statementLines.resolvedBy, 'resolvedBy'],
           [fundsReceipts, fundsReceipts.recordedBy, 'recordedBy'],
           [payoutLines, payoutLines.paidBy, 'paidBy'],
+          [lawFirmDebits, lawFirmDebits.createdBy, 'createdBy'],
+          [lawFirmDebits, lawFirmDebits.removedBy, 'removedBy'],
+          [
+            payoutReleases,
+            payoutReleases.priorityRequestedBy,
+            'priorityRequestedBy',
+          ],
           [payoutDecisions, payoutDecisions.correctedBy, 'correctedBy'],
           [payoutDecisions, payoutDecisions.createdBy, 'createdBy'],
           [payoutCustomerInputs, payoutCustomerInputs.createdBy, 'createdBy'],

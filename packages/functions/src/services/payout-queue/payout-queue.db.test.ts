@@ -280,12 +280,12 @@ describe('statement → payout queue (DB)', () => {
       hasZe: true,
     });
     expect(c.lines.map((l) => [l.kind, l.amount, l.transferMethod])).toEqual([
-      ['atlaes', 117.75, 'SEPA'],
       ['client', 2742.24, 'SEPA'],
+      ['atlaes', 117.75, 'SEPA'],
     ]);
-    expect(c.lines[0].reference).toBe(c.invoiceNumber);
-    expect(c.lines[0].account).toBe('DE02 1001 0010 0006 8201 01');
-    expect(c.lines[1].reference).toBe(`Beitragserstattung Anita Sharma${tag}`);
+    expect(c.lines[1].reference).toBe(c.invoiceNumber);
+    expect(c.lines[1].account).toBe('DE02 1001 0010 0006 8201 01');
+    expect(c.lines[0].reference).toBe(`Beitragserstattung Anita Sharma${tag}`);
     // Not-yet-signed case (Okafor) stays hidden.
     expect(view.cases.some((x) => x.claimId === claimIds[1])).toBe(false);
 
@@ -295,7 +295,7 @@ describe('statement → payout queue (DB)', () => {
     const before = await PayoutQueueService.paidTodayEur(FIRM);
     const a = await PayoutQueueService.markLinePaid({
       firmId: FIRM,
-      lineId: c.lines[0].id,
+      lineId: c.lines[1].id,
       actorId: staffUserId,
     });
     expect(a).toMatchObject({ caseClosed: false, invoicePaid: true });
@@ -307,7 +307,7 @@ describe('statement → payout queue (DB)', () => {
 
     const b = await PayoutQueueService.markLinePaid({
       firmId: FIRM,
-      lineId: c.lines[1].id,
+      lineId: c.lines[0].id,
       actorId: staffUserId,
     });
     expect(b.caseClosed).toBe(true);
