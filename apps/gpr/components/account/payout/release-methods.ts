@@ -75,11 +75,23 @@ const ALSO_SUPPORTED: readonly string[] = ['PHP', 'QAR'];
 /** Profiles whose provider rules are still to be confirmed. */
 const STAFF_CHECK_PROFILES: readonly string[] = ['BDT', 'CNY', 'GHS'];
 
+/**
+ * Currencies with a daily ECB reference rate (checked 18 Dec 2026). Without
+ * a rate there is no estimate to show, and a conversion must not be signed
+ * without one: AED, KES, QAR and others get the euro methods only.
+ */
+const ECB_QUOTED: readonly string[] =
+  'USD JPY CZK DKK GBP HUF PLN RON SEK CHF ISK NOK TRY AUD BRL CAD CNY HKD IDR ILS INR KRW MXN MYR NZD PHP SGD THB ZAR'.split(
+    ' '
+  );
+
 const has = (list: readonly string[], v: string) => list.indexOf(v) >= 0;
 
 export function managedCurrency(currency: string): boolean {
   const c = (currency || '').toUpperCase();
-  return c !== 'EUR' && (has(PAYOUT_CURRENCIES, c) || has(ALSO_SUPPORTED, c));
+  return (
+    has(ECB_QUOTED, c) && (has(PAYOUT_CURRENCIES, c) || has(ALSO_SUPPORTED, c))
+  );
 }
 
 function profileFor(d: Destination): IntakeProfile | null {

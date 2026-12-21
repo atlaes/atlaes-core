@@ -70,6 +70,9 @@ export const PREPARATION_UPDATE_DAY = 10;
 /** A receipt or a thank-you later than this (days) would be odd. */
 const PROMPT_DAYS = 7;
 
+/** "Your payment was sent" says so only while that is still news. */
+const SENT_NOTICE_DAYS = 14;
+
 /** A verified deadline this close counts as short (days). */
 export const SHORT_DEADLINE_DAYS = 14;
 
@@ -129,6 +132,8 @@ export interface PlannerCase {
    */
   gated: boolean;
   timers: PayoutTimers;
+  /** Rejected, or finished without a payout here: nothing to chase. */
+  closed?: boolean;
   /** Closed days besides weekends. */
   closures?: Closures;
   /** Gated: staff tasks for a missing Bescheid or payment (part C). */
@@ -310,7 +315,13 @@ function planSignedPayout(
           alsoKeys: has(`E4D:${r.id}`) ? [] : [`E4D:${r.id}`],
         });
     } else {
-      if (due) email('E4D', `E4D:${r.id}`, r.id);
+      // Not for a transfer the client has long received or knows about.
+      if (
+        due &&
+        !r.receiptStatus &&
+        diffDays(sentOn, c.today) <= SENT_NOTICE_DAYS
+      )
+        email('E4D', `E4D:${r.id}`, r.id);
       task(
         'confirmation_pending',
         `confirmation:${r.id}`,
@@ -396,8 +407,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   // 0. Formal objection deadline (spec v1.5): alert staff and the law firm
   //    at once, whether or not funds have arrived and despite any hold or
   //    contact pause. Internal only: it never opens the payout or causes a
-  //    client e-mail. Over once the client confirmed the decision.
-  if (d?.formal && d.reviewOutcome !== 'confirmed') {
+  //    client e-mail. Over once the client confirmed the decision, signed
+  //    the payout of it (cases from before v1.5) or the case is closed.
+  const paidOut =
+    !!d &&
+    live.some(
+      (r) =>
+        r.status === 'signed' &&
+        // Without a link (before v1.5) the date decides, as in refundItems.
+        (r.decisionId
+          ? r.decisionId === d.id
+          : !!r.signedOn && r.signedOn >= d.atlaesReceivedAt)
+    );
+  if (d?.formal && d.reviewOutcome !== 'confirmed' && !paidOut && !c.closed) {
     const { status, date } = d.formal;
     if (status === 'unverified')
       task(
@@ -511,7 +533,15 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   // 4. Payout reminders on day 7 / 14 after the invitation. Several due
   //    at once (after a pause) → only the latest goes; the rest settle.
   let combinedReview = false;
-  if (open && open.invitedOn && !c.payoutHold && !c.contactPaused) {
+  //    Gated: not while the release is held for staff; the client could
+  //    neither see the amounts nor sign.
+  if (
+    open &&
+    open.invitedOn &&
+    !c.payoutHold &&
+    !c.contactPaused &&
+    (!c.gated || (open.matched && open.signable))
+  ) {
     const elapsed = diffDays(open.invitedOn, c.today);
     const due = [...t.reminderDays]
       .sort((a, b) => a - b)
@@ -551,6 +581,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !combinedReview &&
     !invitationNow &&
     reviewInvited &&
+    reviewable &&
     !c.contactPaused &&
     diffDays(c.today, d.reviewBy) <= t.reviewReminderDaysBefore
   )

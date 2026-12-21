@@ -4,7 +4,7 @@
  * the client hears of it only once staff know what is newly payable.
  */
 import { crc32, deflateSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
@@ -15,7 +15,10 @@ import {
   invoices,
   payoutLines,
 } from '../../drizzle/schema/payout-queue';
+import * as s3 from '../../utils/s3';
+import { PayoutQueueService } from '../payout-queue';
 import { FundsService } from '../payout-queue/funds';
+import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 import { PayoutFlowService } from '.';
 import { PayoutEscrowService } from './escrow';
 import { todayBerlin } from './deadlines';
@@ -308,6 +311,53 @@ describe('additional award (db)', () => {
         admin()
       )
     ).rejects.toMatchObject({ code: 'decision_paid' });
+  });
+
+  it('the law firm opens the documents of the payout it pays', async () => {
+    const spy = vi
+      .spyOn(s3, 'getPresignedUrl')
+      .mockImplementation(async (key: string) => key);
+    await db
+      .update(payoutLines)
+      .set({ lawFirmId: DEFAULT_LAW_FIRM_ID })
+      .where(eq(payoutLines.claimId, claimId));
+    const open = async (releaseId: string, kind: 'ze' | 'bescheid') =>
+      (await PayoutQueueService.getDownload({
+        firmId: DEFAULT_LAW_FIRM_ID,
+        claimId,
+        releaseId,
+        kind,
+        actorId: adminId,
+      }))!.url;
+    for (const id of ids.slice(0, 2)) {
+      expect(await open(id, 'ze')).toBe((await release(id)).zeS3Key);
+    }
+    expect(await open(ids[0], 'bescheid')).not.toBe(
+      await open(ids[1], 'bescheid')
+    );
+    spy.mockRestore();
+  });
+
+  it('records the same money once, also at the same moment', async () => {
+    const [c] = await db
+      .insert(claimsTable)
+      .values({
+        userId,
+        caseType: 'drv_refund',
+        status: 'draft',
+        firstName: 'Mei',
+        lastName: 'Tanaka',
+      })
+      .returning();
+    const record = () =>
+      PayoutFlowService.onFundsRecorded(c.id, {
+        amountEur: 900,
+        valueDate: todayBerlin(),
+      });
+    const done = await Promise.allSettled([record(), record(), record()]);
+    expect(done.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
+    expect(await PayoutFlowService.releases(c.id)).toHaveLength(1);
+    await db.delete(claimsTable).where(eq(claimsTable.id, c.id));
   });
 
   it('needs no invoice once the cap is used up', async () => {

@@ -170,12 +170,14 @@ export async function getPayoutQueue(): Promise<QueueView> {
 }
 
 export async function markLinePaid(
-  lineId: string,
+  line: QueueLine,
   paidOn: string,
   confirmOverrun = false
 ) {
-  const { data } = await apiClient.post(`${BASE}/lines/${lineId}/paid`, {
+  const { data } = await apiClient.post(`${BASE}/lines/${line.id}/paid`, {
     paidOn,
+    // What was on screen; refused if the transfer has changed since.
+    seen: { amount: line.amount, part: line.part, parts: line.parts },
     confirmOverrun,
   });
   return data as { caseClosed: boolean; invoicePaid: boolean };
@@ -222,9 +224,12 @@ export async function downloadPayoutCsv(): Promise<void> {
 
 export async function getCaseDownload(
   claimId: string,
+  releaseId: string,
   kind: 'ze' | 'bescheid'
 ) {
-  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/${kind}`);
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/${kind}`, {
+    params: { release: releaseId },
+  });
   return data as { url: string; fileName: string };
 }
 

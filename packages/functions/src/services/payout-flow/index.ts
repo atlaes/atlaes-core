@@ -615,6 +615,22 @@ export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
   );
 }
 
+/** The payment instruction must not name an invoice that was cancelled. */
+async function invoiceCancelled(r: ReleaseRow): Promise<boolean> {
+  if (!r.invoiceNumber) return false;
+  const rows = await db
+    .select({ cancelledAt: invoices.cancelledAt })
+    .from(invoices)
+    .where(
+      and(
+        eq(invoices.claimId, r.claimId),
+        eq(invoices.invoiceNumber, r.invoiceNumber),
+        eq(invoices.kind, 'invoice')
+      )
+    );
+  return rows.length > 0 && rows.every((i) => i.cancelledAt);
+}
+
 /**
  * The saved account can take the refund by SEPA without a method choice:
  * the client's own EUR account with a valid IBAN from a SEPA country, and
@@ -668,7 +684,8 @@ async function signingBlockers(
     if (!(await PayoutAccountsService.get('summitfx_collection')))
       out.push('funding_account_missing');
   }
-  if (!r.invoiceNumber && needsInvoice(r)) out.push('invoice_missing');
+  if (needsInvoice(r) && (!r.invoiceNumber || (await invoiceCancelled(r))))
+    out.push('invoice_missing');
   if (!c.lawFirmRef) out.push('aktenzeichen_missing');
   if (!atlaesIban) out.push('atlaes_iban_missing');
   return out;
@@ -915,18 +932,26 @@ export class PayoutFlowService {
     userId: string,
     releaseId: string
   ): Promise<{ claim: ClaimRow; release: ReleaseRow }> {
-    const claim = await this.claimForUser(userId);
+    // By the release, not by `claimForUser`: an account can have two claims.
     const [release] = await db
       .select()
       .from(payoutReleases)
-      .where(
-        and(
-          eq(payoutReleases.id, releaseId),
-          eq(payoutReleases.claimId, claim.id)
-        )
-      )
+      .where(eq(payoutReleases.id, releaseId))
       .limit(1);
-    if (!release) throw new PayoutFlowError('Release not found', 404);
+    const [claim] = release
+      ? await db
+          .select()
+          .from(claimsTable)
+          .where(
+            and(
+              eq(claimsTable.id, release.claimId),
+              eq(claimsTable.userId, userId)
+            )
+          )
+          .limit(1)
+      : [];
+    if (!release || !claim || claim.status === 'draft')
+      throw new PayoutFlowError('Release not found', 404);
     // Direct client submission: no bank step, route choice or ZE signing
     // on an open release (a signed one stays viewable).
     if (release.status === 'open' && isDirectDrvRefund(claim))
@@ -1091,62 +1116,17 @@ export class PayoutFlowService {
     // Direct client submission: no escrow funds, no release, no ZE.
     if (isDirectDrvRefund(claim))
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
-    // One open release per case: funds recorded by ops and again by the
-    // statement import (or twice by ops) must not produce two releases,
-    // two invoices and two ZEs. Cancel the open one first to re-record.
-    const existing = await this.releases(claimId);
-    const open = existing.find((r) => r.status === 'open');
-    if (open) {
-      throw new PayoutFlowError(
-        `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
-        409
-      );
-    }
-    // Once the client has signed, the release is no longer "open", so the
-    // check above let the same money through again (ops' manual record,
-    // then the statement line, or the line assigned by hand): a second
-    // release, invoice, ZE and payout line. The same statement reference is
-    // always the same money; the same amount within 14 days is treated as
-    // the same money unless ops confirm a further payment.
-    const duplicate = findDuplicateRelease(existing, input);
-    if (duplicate) {
-      throw new PayoutFlowError(
-        `These funds are already recorded for this case (release ${duplicate.id}, €${Number(duplicate.amountReceivedEur).toFixed(2)} on ${duplicate.valueDate}, ${duplicate.status})${duplicate.sameReference ? '' : '; if this is a further payment, confirm it as an additional payment'}`,
-        409,
-        'funds_already_recorded'
-      );
-    }
-    const { split, prior, previousId } = splitReceivedFunds(
-      claim,
-      existing,
-      input.amountEur
-    );
-    const [release] = await db
-      .insert(payoutReleases)
-      .values({
-        claimId,
-        amountReceivedEur: split.amountReceived.toFixed(2),
-        valueDate: input.valueDate,
-        statementReference: input.statementReference ?? null,
-        feeEur: split.fee.toFixed(2),
-        feeCapped: split.capped,
-        smallRefund: split.smallRefund,
-        lawFirmFeeEur: split.lawFirmFee.toFixed(2),
-        atlaesShareEur: split.atlaesShare.toFixed(2),
-        clientAmountEur: split.clientAmount.toFixed(2),
-        deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
-        previousReleaseId: previousId,
-        priorFees: prior,
-      })
-      .returning();
-    // The annual settlement still covers an earlier small refund.
-    const smallRefund =
-      split.smallRefund ||
-      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
-    await db
-      .update(claimsTable)
-      .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
-      .where(eq(claimsTable.id, claimId));
+    // The claim row is locked from the checks to the insert, so that two
+    // records of the same money at the same moment cannot both pass.
+    const recorded = await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      return this.insertRelease(tx, claim, input);
+    });
+    const { release, split, prior, previousId } = recorded;
     await this.audit(actor, 'payout_funds_recorded', claimId, {
       releaseId: release.id,
       valueDate: input.valueDate,
@@ -1188,6 +1168,86 @@ export class PayoutFlowService {
       smallRefund: split.smallRefund,
     });
     return release;
+  }
+
+  private static async insertRelease(
+    tx: any,
+    claim: ClaimRow,
+    input: {
+      amountEur: number;
+      valueDate: IsoDate;
+      statementReference?: string | null;
+      confirmAdditionalPayment?: boolean;
+    }
+  ): Promise<{
+    release: ReleaseRow;
+    split: FeeSplit;
+    prior: PriorFees | null;
+    previousId: string | null;
+    smallRefund: boolean;
+  }> {
+    const claimId = claim.id;
+    // One open release per case: funds recorded by ops and again by the
+    // statement import (or twice by ops) must not produce two releases,
+    // two invoices and two ZEs. Cancel the open one first to re-record.
+    const existing: ReleaseRow[] = await tx
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, claimId))
+      .orderBy(asc(payoutReleases.createdAt));
+    const open = existing.find((r) => r.status === 'open');
+    if (open) {
+      throw new PayoutFlowError(
+        `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
+        409
+      );
+    }
+    // Once the client has signed, the release is no longer "open", so the
+    // check above let the same money through again (ops' manual record,
+    // then the statement line, or the line assigned by hand): a second
+    // release, invoice, ZE and payout line. The same statement reference is
+    // always the same money; the same amount within 14 days is treated as
+    // the same money unless ops confirm a further payment.
+    const duplicate = findDuplicateRelease(existing, input);
+    if (duplicate) {
+      throw new PayoutFlowError(
+        `These funds are already recorded for this case (release ${duplicate.id}, €${Number(duplicate.amountReceivedEur).toFixed(2)} on ${duplicate.valueDate}, ${duplicate.status})${duplicate.sameReference ? '' : '; if this is a further payment, confirm it as an additional payment'}`,
+        409,
+        'funds_already_recorded'
+      );
+    }
+    const { split, prior, previousId } = splitReceivedFunds(
+      claim,
+      existing,
+      input.amountEur
+    );
+    const [release] = await tx
+      .insert(payoutReleases)
+      .values({
+        claimId,
+        amountReceivedEur: split.amountReceived.toFixed(2),
+        valueDate: input.valueDate,
+        statementReference: input.statementReference ?? null,
+        feeEur: split.fee.toFixed(2),
+        feeCapped: split.capped,
+        smallRefund: split.smallRefund,
+        lawFirmFeeEur: split.lawFirmFee.toFixed(2),
+        atlaesShareEur: split.atlaesShare.toFixed(2),
+        clientAmountEur: split.clientAmount.toFixed(2),
+        deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
+        previousReleaseId: previousId,
+        priorFees: prior,
+      })
+      .returning();
+    // The annual settlement still covers an earlier small refund.
+    const smallRefund =
+      split.smallRefund ||
+      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
+    await tx
+      .update(claimsTable)
+      .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
+      .where(eq(claimsTable.id, claimId));
+    return { release, split, prior, previousId, smallRefund };
   }
 
   /** OCR amount ≠ received amount → non-blocking admin flag. */
@@ -1954,19 +2014,44 @@ export class PayoutFlowService {
     );
   }
 
-  /** ATLAES Admin cleared "payout details need review". */
-  static async clearReview(releaseId: string, actor: Actor): Promise<void> {
-    const [r] = await db
-      .update(payoutReleases)
-      .set({
-        reviewRequired: false,
-        reviewClearedAt: new Date(),
-        reviewClearedBy: actor.id,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId))
-      .returning();
-    if (!r) throw new PayoutFlowError('Release not found', 404);
+  /**
+   * ATLAES Admin cleared "payout details need review". `seen` is the time
+   * the account shown to staff was saved: a clearance never covers an
+   * account the client saved after the page was loaded.
+   */
+  static async clearReview(
+    releaseId: string,
+    actor: Actor,
+    seen?: string | null
+  ): Promise<void> {
+    const r: ReleaseRow = await db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (!row) throw new PayoutFlowError('Release not found', 404);
+      if (
+        seen !== undefined &&
+        (row.accountConfirmedAt?.toISOString() ?? null) !== seen
+      )
+        throw new PayoutFlowError(
+          'The client has changed the bank details since you opened this page. Reload it and check the new details.',
+          409,
+          'details_changed'
+        );
+      const [cleared] = await tx
+        .update(payoutReleases)
+        .set({
+          reviewRequired: false,
+          reviewClearedAt: new Date(),
+          reviewClearedBy: actor.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(payoutReleases.id, releaseId))
+        .returning();
+      return cleared;
+    });
     const others = (await this.releases(r.claimId)).filter(
       (x) => x.id !== r.id && x.reviewRequired && x.status !== 'cancelled'
     );
@@ -2053,20 +2138,16 @@ export class PayoutFlowService {
       )
     )
       throw new PayoutFlowError('There is nothing to confirm here', 409);
-    await db
-      .update(payoutReleases)
-      .set({
-        routing: {
-          destination,
-          cleared: {
-            ...destination,
-            by: actor.id,
-            at: new Date().toISOString(),
-          },
+    await this.updateOpenRelease(r, {
+      routing: {
+        destination,
+        cleared: {
+          ...destination,
+          by: actor.id,
+          at: new Date().toISOString(),
         },
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId));
+      },
+    });
     await db
       .update(payoutTasks)
       .set({
@@ -2394,6 +2475,38 @@ export class PayoutFlowService {
     return row;
   }
 
+  /**
+   * Changes an open release only as it was read: never one that was signed,
+   * cancelled or changed elsewhere in the meantime. The signed instruction
+   * and the account the law firm pays to must stay the same.
+   */
+  private static async updateOpenRelease(
+    read: ReleaseRow,
+    set: Partial<typeof payoutReleases.$inferInsert>
+  ): Promise<ReleaseRow> {
+    return db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, read.id))
+        .for('update');
+      if (row?.status !== 'open')
+        throw new PayoutFlowError('This release is no longer open', 409);
+      if (row.updatedAt?.getTime() !== read.updatedAt?.getTime())
+        throw new PayoutFlowError(
+          'Your payout has changed in the meantime. Please reload the page and try again.',
+          409,
+          'release_changed'
+        );
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set({ ...set, updatedAt: new Date() })
+        .where(eq(payoutReleases.id, read.id))
+        .returning();
+      return updated;
+    });
+  }
+
   /** Screen 3: destination, the methods for it and the current estimate. */
   static async payoutOptions(
     userId: string,
@@ -2473,16 +2586,12 @@ export class PayoutFlowService {
     };
     if (countryName(destination.country) === destination.country)
       throw new PayoutFlowError('Choose the country of your bank');
-    await db
-      .update(payoutReleases)
-      .set({
-        routing: {
-          ...((release.routing as PayoutRouting | null) ?? {}),
-          destination,
-        },
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId));
+    await this.updateOpenRelease(release, {
+      routing: {
+        ...((release.routing as PayoutRouting | null) ?? {}),
+        destination,
+      },
+    });
     await this.audit({ id: userId }, 'payout_destination_chosen', claim.id, {
       releaseId,
       ...destination,
@@ -2566,13 +2675,14 @@ export class PayoutFlowService {
         iban: account.iban ?? null,
         accountNumber: account.accountNumber ?? null,
         bic: account.bic ?? null,
+        routing: account.routingValue ?? null,
       },
       {
         accountHolderName: claim.accountHolderName,
         iban: claim.iban,
         accountNumber: claim.accountNumber,
         swiftBic: claim.swiftBic,
-        bsb: claim.bsb,
+        routing: claim.bankRoutingCode || claim.bsb,
         bankCountry: claim.bankCountry,
       },
       {
@@ -2594,27 +2704,23 @@ export class PayoutFlowService {
     const keepClearance =
       !changedFromLastSave && release.reviewClearedAt !== null;
     const needsReview = reasons.length > 0 && !keepClearance;
-    const [updated] = await db
-      .update(payoutReleases)
-      .set({
-        account,
-        accountConfirmedAt: now,
-        route,
-        routeChoice,
-        // Keep what the client asked for: a SEPA account in another
-        // country does not change the preference.
-        routing: {
-          ...((release.routing as PayoutRouting | null) ?? {}),
-          destination,
-        },
-        reviewRequired: needsReview,
-        reviewReasons: reasons,
-        reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
-        reviewClearedBy: keepClearance ? release.reviewClearedBy : null,
-        updatedAt: new Date(),
-      })
-      .where(eq(payoutReleases.id, releaseId))
-      .returning();
+    // The rate lookup above takes time: the release may be signed by now.
+    const updated = await this.updateOpenRelease(release, {
+      account,
+      accountConfirmedAt: now,
+      route,
+      routeChoice,
+      // Keep what the client asked for: a SEPA account in another
+      // country does not change the preference.
+      routing: {
+        ...((release.routing as PayoutRouting | null) ?? {}),
+        destination,
+      },
+      reviewRequired: needsReview,
+      reviewReasons: reasons,
+      reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
+      reviewClearedBy: keepClearance ? release.reviewClearedBy : null,
+    });
     // The claim flag covers every live release of the case (as in
     // clearReview), not just this one.
     const othersPending = (await this.releases(claim.id)).some(

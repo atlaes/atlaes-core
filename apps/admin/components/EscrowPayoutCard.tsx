@@ -846,7 +846,9 @@ function ReleaseRow({
                   'Confirm the payout details were checked with the client and are correct.'
                 )
               )
-                act.mutate(() => clearReleaseReview(r.releaseId));
+                act.mutate(() =>
+                  clearReleaseReview(r.releaseId, r.accountConfirmedAt)
+                );
             }}
           >
             Mark details reviewed

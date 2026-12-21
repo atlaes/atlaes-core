@@ -249,6 +249,50 @@ describe('payout options (db)', () => {
     rate.value = 99;
   });
 
+  it('never overwrites a release that changed while the rate was read', async () => {
+    const before = await row();
+    vi.mocked(ecb.ecbReferenceRate).mockImplementationOnce(async () => {
+      await db
+        .update(payoutReleases)
+        .set({ status: 'signed', signedAt: new Date() })
+        .where(eq(payoutReleases.id, releaseId));
+      return { rate: 99, date: todayBerlin() };
+    });
+    await expect(
+      PayoutFlowService.saveBankDetails(userId, releaseId, 'B', {
+        ...inr,
+        account: '50100999999999',
+      })
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await row()).account).toEqual(before.account);
+    await db
+      .update(payoutReleases)
+      .set({ status: 'open', signedAt: null })
+      .where(eq(payoutReleases.id, releaseId));
+    // Changed, but still open: the same.
+    vi.mocked(ecb.ecbReferenceRate).mockImplementationOnce(async () => {
+      await db
+        .update(payoutReleases)
+        .set({ updatedAt: new Date(Date.now() + 5000) })
+        .where(eq(payoutReleases.id, releaseId));
+      return { rate: 99, date: todayBerlin() };
+    });
+    await expect(
+      PayoutFlowService.saveBankDetails(userId, releaseId, 'B', inr)
+    ).rejects.toMatchObject({ code: 'release_changed' });
+  });
+
+  it('a review covers only the bank details staff had on screen', async () => {
+    const seen = (await row()).accountConfirmedAt!.toISOString();
+    await PayoutFlowService.saveBankDetails(userId, releaseId, 'B', inr);
+    await expect(
+      PayoutFlowService.clearReview(releaseId, { id: adminId }, seen)
+    ).rejects.toMatchObject({ code: 'details_changed' });
+    const now = (await row()).accountConfirmedAt!.toISOString();
+    await PayoutFlowService.clearReview(releaseId, { id: adminId }, now);
+    expect((await row()).reviewRequired).toBe(false);
+  });
+
   it('needs the funding account, then signs only the reviewed estimate', async () => {
     if (!hadCollection) {
       const before = await PayoutFlowService.previewZe(userId, releaseId);

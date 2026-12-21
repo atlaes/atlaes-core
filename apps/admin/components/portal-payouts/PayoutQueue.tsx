@@ -102,7 +102,7 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
   const [date, setDate] = useState(today);
   const m = useMutation({
     mutationFn: (confirmOverrun: boolean) =>
-      markLinePaid(line.id, date, confirmOverrun),
+      markLinePaid(line, date, confirmOverrun),
     onSuccess: () => {
       setOpen(false);
       qc.invalidateQueries({ queryKey: ['payout-queue'] });
@@ -170,10 +170,12 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
 
 function DownloadLink({
   claimId,
+  releaseId,
   kind,
   children,
 }: {
   claimId: string;
+  releaseId: string;
   kind: 'ze' | 'bescheid';
   children: string;
 }) {
@@ -188,7 +190,7 @@ function DownloadLink({
         setBusy(true);
         setErr(null);
         try {
-          const { url } = await getCaseDownload(claimId, kind);
+          const { url } = await getCaseDownload(claimId, releaseId, kind);
           window.open(url, '_blank', 'noopener');
         } catch (e) {
           setErr(apiError(e, 'Download not available'));
@@ -236,7 +238,7 @@ function CaseRow({ c }: { c: QueueCase }) {
       </span>
       <span className="flex-1" />
       {c.hasZe ? (
-        <DownloadLink claimId={c.claimId} kind="ze">
+        <DownloadLink claimId={c.claimId} releaseId={c.releaseId} kind="ze">
           Download ZE
         </DownloadLink>
       ) : (
@@ -245,7 +247,11 @@ function CaseRow({ c }: { c: QueueCase }) {
         </span>
       )}
       {c.hasBescheid ? (
-        <DownloadLink claimId={c.claimId} kind="bescheid">
+        <DownloadLink
+          claimId={c.claimId}
+          releaseId={c.releaseId}
+          kind="bescheid"
+        >
           Download Bescheid
         </DownloadLink>
       ) : (

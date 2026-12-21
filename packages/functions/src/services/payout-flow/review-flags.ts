@@ -14,7 +14,8 @@ export interface IntakeBank {
   iban: string | null;
   accountNumber: string | null;
   swiftBic: string | null;
-  bsb: string | null;
+  /** Local clearing code (routing number, sort code, BSB, IFSC …). */
+  routing: string | null;
   bankCountry: string | null;
 }
 
@@ -31,7 +32,14 @@ export interface ConfirmedAccount {
   iban: string | null;
   accountNumber: string | null;
   bic: string | null;
+  routing: string | null;
 }
+
+/** "DEUTDEFF" and "DEUTDEFFXXX" are the same head office. */
+const bankCode = (s: string | null) => compact(s).replace(/^(.{8})XXX$/, '$1');
+
+/** Both given and different; one alone says nothing. */
+const differs = (a: string, b: string) => !!a && !!b && a !== b;
 
 function normName(s: string | null | undefined): string {
   return (s ?? '')
@@ -67,6 +75,14 @@ export function reviewReasons(
   const intakeCountry = countryCode(intake.bankCountry);
   const changed =
     (!!intakeNumber && intakeNumber !== newNumber) ||
+    // An IBAN names the bank; the same account number at another bank is
+    // another account.
+    (!compact(account.iban) &&
+      (differs(bankCode(intake.swiftBic), bankCode(account.bic)) ||
+        differs(
+          compact(intake.routing).replace(/-/g, ''),
+          compact(account.routing).replace(/-/g, '')
+        ))) ||
     (!!intake.accountHolderName &&
       normName(intake.accountHolderName) !== normName(account.accountHolder)) ||
     (!!intakeCountry && intakeCountry !== account.country.toUpperCase());

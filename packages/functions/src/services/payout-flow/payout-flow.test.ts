@@ -211,7 +211,7 @@ describe('payout-details review flags', () => {
     iban: 'DE89370400440532013000',
     accountNumber: null,
     swiftBic: null,
-    bsb: null,
+    routing: null,
     bankCountry: 'Germany',
   };
   it('no change, own account → only the country flag when abroad', () => {
@@ -222,6 +222,7 @@ describe('payout-details review flags', () => {
         iban: 'DE89 3704 0044 0532 0130 00',
         accountNumber: null,
         bic: null,
+        routing: null,
       },
       intake,
       client
@@ -236,6 +237,7 @@ describe('payout-details review flags', () => {
         iban: null,
         accountNumber: '0123456789',
         bic: null,
+        routing: null,
       },
       intake,
       client
@@ -244,6 +246,33 @@ describe('payout-details review flags', () => {
       'bank_details_changed',
       'holder_not_client',
     ]);
+  });
+  it('the same account number at another bank is a changed account', () => {
+    const own = {
+      ...intake,
+      iban: null,
+      accountNumber: '0123456789',
+      swiftBic: 'SBININBB',
+      routing: '110000-000',
+      bankCountry: 'Nigeria',
+    };
+    const kinds = (bic: string | null, routing: string | null) =>
+      reviewReasons(
+        {
+          accountHolder: 'Joseph Okafor',
+          country: 'NG',
+          iban: null,
+          accountNumber: '0123456789',
+          bic,
+          routing,
+        },
+        own,
+        client
+      ).map((x) => x.kind);
+    expect(kinds('SBININBBXXX', '110000000')).toEqual([]);
+    expect(kinds(null, null)).toEqual([]);
+    expect(kinds('HDFCINBB', null)).toEqual(['bank_details_changed']);
+    expect(kinds(null, '021000021')).toEqual(['bank_details_changed']);
   });
   it('holder matching ignores accents and order', () => {
     expect(holderIsClient('OKAFOR, Joséph', client)).toBe(true);

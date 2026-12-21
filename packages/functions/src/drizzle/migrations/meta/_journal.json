@@ -372,6 +372,13 @@
       "when": 1798800000000,
       "tag": "0056_additional_awards",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1798900000000,
+      "tag": "0057_payout_backfill_fixes",
+      "breakpoints": true
     }
   ]
 }

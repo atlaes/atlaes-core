@@ -267,7 +267,11 @@ export function refundCase(input: {
   fundsReceivedAt: Date | null;
   decisionReceivedAt: Date | null;
 }): RefundCase {
-  const { decision: d } = input;
+  // A finished case without a recorded credit was paid out elsewhere.
+  const paidElsewhere =
+    input.status === 'completed' &&
+    !input.releases.some((r) => r.status !== 'cancelled');
+  const d = paidElsewhere ? null : input.decision;
   const award = d ? awardState(d, input.releases) : null;
   return {
     claimId: input.claimId,

@@ -245,6 +245,42 @@ describe('InvoicingService.issueForRelease', () => {
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
   });
 
+  it('a cancelled invoice leaves the open release', async () => {
+    const { claimId, releaseId } = await claimWithFunds(9);
+    setInvoiceProviderForTests({
+      ...lexware,
+      async createCancellation() {
+        return {
+          status: 'issued',
+          providerId: `lx-c-${tag}`,
+          invoiceNumber: `GS-${tag}`,
+        };
+      },
+    });
+    const inv = await InvoicingService.issueForRelease(releaseId, null);
+    expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+    await db
+      .update(payoutReleases)
+      .set({ matchedAt: new Date() })
+      .where(eq(payoutReleases.id, releaseId));
+    await db
+      .update(claimsTable)
+      .set({ status: 'submitted' })
+      .where(eq(claimsTable.id, claimId));
+    const blockers = async () =>
+      (await PayoutFlowService.previewZe(userId, releaseId)).blockers;
+    expect(await blockers()).not.toContain('invoice_missing');
+    await InvoicingService.cancel(inv.id, {
+      reissue: false,
+      actorId: null,
+      reason: 'wrong amount',
+    });
+    expect((await release(releaseId)).invoiceNumber).toBeNull();
+    // Even if the number were put back, nobody signs for it.
+    await PayoutFlowService.setInvoiceNumber(releaseId, inv.invoiceNumber!);
+    expect(await blockers()).toContain('invoice_missing');
+  });
+
   it('never creates a second invoice when only reading the number failed', async () => {
     const { claimId, releaseId } = await claimWithFunds(4);
     setInvoiceProviderForTests(writeOnly);
