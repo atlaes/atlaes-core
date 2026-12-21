@@ -102,6 +102,7 @@ describe('admin ops settings', () => {
       'eligibility_exclusions',
       'working_calendar',
       'refund_documents',
+      'payout_signing',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',
@@ -151,9 +152,20 @@ describe('admin ops settings', () => {
       name: 'ATLAES Ops',
     });
 
+    // Never paused or opened by an empty request.
+    const url = '/ops-settings/payout_signing';
+    expect((await call('PUT', url, adminToken, {})).status).toBe(400);
+    expect((await call('PUT', url, userToken, { paused: true })).status).toBe(
+      403
+    );
+    expect((await call('PUT', url, adminToken, { paused: true })).status).toBe(
+      200
+    );
+    expect(await OpsSettingsService.signingPaused()).toBe(true);
+
     const audit =
       await testClient`SELECT details FROM shared.audit_logs WHERE action = 'ops_setting_updated' AND user_id = ANY(${userIds}::uuid[])`;
-    expect(audit.length).toBe(2);
+    expect(audit.length).toBe(3);
     expect(
       (await call('PUT', '/ops-settings/unknown', adminToken, {})).status
     ).toBe(404);

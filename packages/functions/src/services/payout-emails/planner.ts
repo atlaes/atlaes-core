@@ -120,6 +120,8 @@ export interface PlannerCase {
   pendingUpload: boolean;
   releases: PlannerRelease[];
   payoutHold: boolean;
+  /** Nobody can sign (Settings): no e-mail asks for a signature. */
+  signingPaused?: boolean;
   /** Contact pause in force (before the next-contact date). */
   contactPaused: boolean;
   /** The decision is known to have gone to the client directly. */
@@ -457,6 +459,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     open &&
     d &&
     !c.payoutHold &&
+    !c.signingPaused &&
     open.signable &&
     !c.contactPaused &&
     (!c.gated || open.matched)
@@ -540,6 +543,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     open &&
     open.invitedOn &&
     !c.payoutHold &&
+    !c.signingPaused &&
     !c.contactPaused &&
     (!c.gated || (open.matched && open.signable))
   ) {
@@ -602,6 +606,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   if (
     open &&
     open.invitedOn &&
+    !c.signingPaused &&
     diffDays(open.invitedOn, c.today) >= t.followUpDays
   )
     task(

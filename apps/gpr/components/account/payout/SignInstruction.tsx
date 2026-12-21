@@ -134,6 +134,7 @@ export function SignInstruction({ data }: { data: PayoutState }) {
   };
   if (!z.text || !z.version) {
     const estimate = blockers.indexOf('quote_unavailable') >= 0;
+    const paused = blockers.indexOf('signing_paused') >= 0;
     const reasons = blockers
       .map((b) => BLOCKER_TEXT[b])
       .filter((r, i, all) => r && all.indexOf(r) === i);
@@ -143,16 +144,22 @@ export function SignInstruction({ data }: { data: PayoutState }) {
         <div className="pay-warn" role="status">
           <div>
             <p className="pay-warn-title">
-              {estimate ? METHOD_COPY.unavailableTitle : T.notReadyTitle}
+              {paused
+                ? T.pausedTitle
+                : estimate
+                  ? METHOD_COPY.unavailableTitle
+                  : T.notReadyTitle}
             </p>
             <p className="pay-warn-text">
-              {estimate
-                ? METHOD_COPY.unavailable
-                : reasons.length
-                  ? T.notReady(reasons.join('; '))
-                  : REFUND_COPY.held}
+              {paused
+                ? T.paused
+                : estimate
+                  ? METHOD_COPY.unavailable
+                  : reasons.length
+                    ? T.notReady(reasons.join('; '))
+                    : REFUND_COPY.held}
             </p>
-            {estimate ? (
+            {estimate && !paused ? (
               <button
                 type="button"
                 className="pay-link"
