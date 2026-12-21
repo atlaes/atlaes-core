@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  clearReleaseDestination,
   clearReleaseReview,
   cancelRelease,
   createReleaseInvoice,
@@ -718,6 +719,11 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
           onMatch={(note) => act.mutate(() => matchRelease(r.releaseId, note))}
         />
       )}
+      <PayoutMethodLine
+        r={r}
+        busy={act.isPending}
+        onClear={() => act.mutate(() => clearReleaseDestination(r.releaseId))}
+      />
       {r.reviewPending && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           <p className="font-medium">
@@ -773,6 +779,61 @@ function ReleaseRow({ r, onDone }: { r: EscrowRelease; onDone: () => void }) {
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
+    </div>
+  );
+}
+
+/** Bank country, currency and method the client asked for. */
+function PayoutMethodLine({
+  r,
+  busy,
+  onClear,
+}: {
+  r: EscrowRelease;
+  busy: boolean;
+  onClear: () => void;
+}) {
+  const { destination: d, route, estimate: e, ...m } = r.method;
+  if (!d) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-gray-500">
+        Payout: {d.currency} to a bank in {d.country}
+        {route ? ` · ${ROUTE_LABEL[route]}` : ' · no method confirmed yet'}
+        {e
+          ? ` · estimate ${e.currency} ${e.estimate.toFixed(2)} at ${e.clientRate} (${formatDate(e.rateDate)}), cost €${e.costEur.toFixed(2)} in the rate`
+          : ''}
+      </p>
+      {m.restricted && r.status === 'open' && (
+        <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+          Payouts to this country or claim are on hold. The client sees “We need
+          to check your payout options” and cannot continue.
+        </p>
+      )}
+      {m.needsClearance && (
+        <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+          <p className="font-medium">Check the conversion for this account</p>
+          <p className="text-xs">
+            Ask SummitFX whether {d.currency} can be paid to a bank in{' '}
+            {d.country} and which bank details it needs. The client can already
+            use the other methods. Allowing it sends the client one e-mail that
+            they can continue.
+          </p>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  `Allow conversion to ${d.currency} for this payout? The client gets an e-mail.`
+                )
+              )
+                onClear();
+            }}
+          >
+            Allow managed conversion
+          </Button>
+        </div>
       )}
     </div>
   );

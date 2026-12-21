@@ -49,6 +49,7 @@ import {
   type Actor,
   type ClientPayoutTask,
   type ClientTransferView,
+  payoutMethodView,
 } from './index';
 import type { PayoutRouteCode } from './providers';
 import { productOf } from '../payout-emails';
@@ -801,6 +802,7 @@ export class PayoutEscrowService {
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
           reviewReasons: r.reviewRequired ? (r.reviewReasons ?? []) : [],
           reviewClearedAt: iso(r.reviewClearedAt),
+          method: payoutMethodView(claim, r),
           readiness: {
             gated,
             matchedAt: iso(r.matchedAt),

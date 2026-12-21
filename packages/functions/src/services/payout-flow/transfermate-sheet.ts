@@ -95,6 +95,21 @@ function dob(iso: string | null): string {
 
 const holderKey = (s: string) => norm(s.split(/\s+/).sort().join(' '));
 
+/**
+ * [transit, institution]. Nine digits are 0 + institution (3) + transit
+ * (5); the order of eight digits is not certain, so they stay in the notes.
+ */
+function canadianCodes(a: PayoutAccount): [string, string] {
+  const v = a.routingValue ?? '';
+  if (a.routingLabel === 'Transit/Institution') {
+    const [transit, institution] = v.split('-');
+    return [transit ?? '', institution ?? ''];
+  }
+  return a.currency.toUpperCase() === 'CAD' && /^0\d{8}$/.test(v)
+    ? [v.slice(4), v.slice(1, 4)]
+    : ['', ''];
+}
+
 /** One sheet row, columns A–Y. */
 export function transferMateSheetRow(input: TransferMateSheetInput): string[] {
   const { account: a, client: c } = input;
@@ -103,14 +118,20 @@ export function transferMateSheetRow(input: TransferMateSheetInput): string[] {
   const residence = countryCode(c.country);
   const routing = (label: string) =>
     a.routingLabel === label ? (a.routingValue ?? '') : '';
-  const [transit, institution] =
-    a.routingLabel === 'Transit/Institution' && a.routingValue
-      ? a.routingValue.split('-')
-      : ['', ''];
+  const [transit, institution] = canadianCodes(a);
+  // Local codes without a column of their own go into the notes.
+  const otherCode =
+    a.routingLabel &&
+    a.routingValue &&
+    !['IFSC', 'BSB', 'Routing number'].includes(a.routingLabel) &&
+    !transit
+      ? `${a.routingLabel}: ${a.routingValue}`
+      : '';
   const address = [
     c.addressLine1,
     c.addressLine2,
-    [c.postalCode, c.city].filter(Boolean).join(' '),
+    [a.postalCode || c.postalCode, c.city].filter(Boolean).join(' '),
+    a.region,
   ]
     .map((p) => (p ?? '').trim())
     .filter(Boolean)
@@ -128,24 +149,33 @@ export function transferMateSheetRow(input: TransferMateSheetInput): string[] {
     '',
     '',
     '',
-    clientName && holderKey(clientName) !== holderKey(a.accountHolder)
-      ? `Client name: ${clientName}`
-      : '',
+    [
+      clientName && holderKey(clientName) !== holderKey(a.accountHolder)
+        ? `Client name: ${clientName}`
+        : '',
+      otherCode,
+      a.taxId ? `Tax ID: ${a.taxId}` : '',
+      a.phone ? `Mobile: ${a.phone}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
     'Individual',
     'Professinal services',
     residence,
-    currency === 'INR'
-      ? residence === 'IN'
-        ? 'Resident'
-        : 'Non-Resident'
-      : '',
+    // As confirmed by the client; releases before v1.5 did not ask.
+    a.accountType ||
+      (currency === 'INR'
+        ? residence === 'IN'
+          ? 'Resident'
+          : 'Non-Resident'
+        : ''),
     dob(c.dateOfBirth),
     address,
     routing('IFSC'),
     routing('BSB'),
     routing('Routing number'),
-    transit ?? '',
-    institution ?? '',
+    transit,
+    institution,
     '',
   ];
 }

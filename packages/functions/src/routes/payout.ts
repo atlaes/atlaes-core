@@ -15,11 +15,12 @@
  *                                        noEvidence=true (files[] accepted)
  *   POST /report/:id/documents          multipart { files[] }, also after
  *                                        the payout
- *   PUT  /release/:id/bank              bank details → { ok, errors, release }
- *   GET  /release/:id/routes            route options (text F) for non-EUR
- *   PUT  /release/:id/route             { option: 1 | 2 | 3 }
- *   GET  /release/:id/ze                ZE preview text (D + E) + blockers
- *   POST /release/:id/sign              { signature: data:image/png;base64,… }
+ *   GET  /release/:id/options           destination, payout methods, estimate
+ *   PUT  /release/:id/destination       { country, currency }
+ *   PUT  /release/:id/bank              { route, …fields } → { errors, release }
+ *   GET  /release/:id/ze                the instruction to sign + blockers
+ *   GET  /release/:id/ze-draft.pdf      the same as an unsigned PDF
+ *   POST /release/:id/sign              { signature, version, confirmed }
  *   GET  /release/:id/ze.pdf            signed ZE (redirect to S3 / bytes)
  *   POST /decision-upload               multipart { file } — EM: client's copy
  *                                        of the decision (admin verifies)
@@ -195,22 +196,58 @@ router.post('/report/:id/documents', validateUuidParams('id'), async (c) => {
 
 const opt = z.string().trim().max(64).nullish();
 const bankSchema = z.object({
-  accountHolder: z.string().trim().max(255),
-  bank: z.string().trim().max(255),
-  country: z.string().trim().length(2),
-  currency: z.string().trim().length(3),
-  iban: opt,
+  route: z.enum(['A', 'B', 'C']),
+  accountHolder: z.string().trim().max(200),
+  bank: z.string().trim().max(200),
+  account: opt,
+  routing: opt,
   bic: opt,
-  accountNumber: opt,
-  routingNumber: opt,
-  ifsc: opt,
-  sortCode: opt,
-  bsb: opt,
-  transitNumber: opt,
-  institutionNumber: opt,
-  clabe: opt,
+  accountType: opt,
   taxId: opt,
   phone: opt,
+  region: opt,
+  postalCode: opt,
+  bankStreet: opt,
+  bankCity: opt,
+  bankPostalCode: opt,
+  bankRegion: opt,
+  eurConfirmed: z.boolean().optional(),
+});
+
+router.get('/release/:id/options', validateUuidParams('id'), async (c) => {
+  try {
+    const options = await PayoutFlowService.payoutOptions(
+      userId(c),
+      pid(c, 'id')
+    );
+    return c.json({ success: true, ...options });
+  } catch (error) {
+    return payoutFail(c, error, 'Payout options');
+  }
+});
+
+const destinationSchema = z.object({
+  country: z.string().trim().length(2),
+  currency: z.string().trim().length(3),
+});
+
+router.put('/release/:id/destination', validateUuidParams('id'), async (c) => {
+  const parsed = destinationSchema.safeParse(await json(c));
+  if (!parsed.success)
+    return c.json(
+      { success: false, error: 'Choose a bank country and a currency' },
+      400
+    );
+  try {
+    const options = await PayoutFlowService.chooseDestination(
+      userId(c),
+      pid(c, 'id'),
+      parsed.data
+    );
+    return c.json({ success: true, ...options });
+  } catch (error) {
+    return payoutFail(c, error, 'Payout destination');
+  }
 });
 
 router.put('/release/:id/bank', validateUuidParams('id'), async (c) => {
@@ -226,10 +263,12 @@ router.put('/release/:id/bank', validateUuidParams('id'), async (c) => {
     );
   }
   try {
+    const { route, ...input } = parsed.data;
     const { validation, release } = await PayoutFlowService.saveBankDetails(
       userId(c),
       pid(c, 'id'),
-      parsed.data
+      route,
+      input
     );
     return c.json(
       { success: validation.ok, errors: validation.errors, release },
@@ -237,41 +276,6 @@ router.put('/release/:id/bank', validateUuidParams('id'), async (c) => {
     );
   } catch (error) {
     return payoutFail(c, error, 'Payout bank details');
-  }
-});
-
-router.get('/release/:id/routes', validateUuidParams('id'), async (c) => {
-  try {
-    const options = await PayoutFlowService.getRouteOptions(
-      userId(c),
-      pid(c, 'id')
-    );
-    return c.json({ success: true, ...options });
-  } catch (error) {
-    return payoutFail(c, error, 'Payout route options');
-  }
-});
-
-const routeSchema = z.object({
-  option: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-});
-
-router.put('/release/:id/route', validateUuidParams('id'), async (c) => {
-  const parsed = routeSchema.safeParse(await json(c));
-  if (!parsed.success)
-    return c.json({ success: false, error: 'Choose an option' }, 400);
-  try {
-    const result = await PayoutFlowService.chooseRoute(
-      userId(c),
-      pid(c, 'id'),
-      parsed.data.option
-    );
-    return c.json(
-      { success: !result.errors, ...result },
-      result.errors ? 422 : 200
-    );
-  } catch (error) {
-    return payoutFail(c, error, 'Payout route choice');
   }
 });
 
@@ -284,8 +288,24 @@ router.get('/release/:id/ze', validateUuidParams('id'), async (c) => {
   }
 });
 
+router.get('/release/:id/ze-draft.pdf', validateUuidParams('id'), async (c) => {
+  try {
+    const bytes = await PayoutFlowService.draftZePdf(userId(c), pid(c, 'id'));
+    return new Response(new Uint8Array(bytes), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Payout ZE draft');
+  }
+});
+
 const signSchema = z.object({
   signature: z.string().max(1_000_000),
+  /** The exact text the client reviewed (GET /ze). */
+  version: z.string().max(64),
   confirmed: z.literal(true),
 });
 
@@ -304,6 +324,7 @@ router.post('/release/:id/sign', validateUuidParams('id'), async (c) => {
   try {
     const result = await PayoutFlowService.sign(userId(c), pid(c, 'id'), {
       signatureDataUrl: parsed.data.signature,
+      version: parsed.data.version,
       ip: clientIp(c),
     });
     return c.json({ success: true, ...result });

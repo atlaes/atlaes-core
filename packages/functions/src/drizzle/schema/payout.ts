@@ -151,6 +151,49 @@ export interface PayoutAccount {
   /** Conversion route extras some currencies need (owner routing file). */
   taxId?: string | null;
   phone?: string | null;
+  /** Release step v1.5 (services/payout-flow/release-methods.ts). */
+  accountType?: string | null;
+  region?: string | null;
+  postalCode?: string | null;
+  /** SWIFT only: the bank's address. */
+  bankAddress?: {
+    street: string;
+    city: string;
+    postalCode: string | null;
+    region: string | null;
+  } | null;
+}
+
+/** Estimate of a managed conversion as shown to the client (spec v1.5, 3). */
+export interface PayoutQuote {
+  source: 'ECB';
+  /** Date of the reference rate (YYYY-MM-DD). */
+  rateDate: string;
+  currency: string;
+  /** Euro amount the whole calculation is based on. */
+  amountEur: number;
+  /** Units of `currency` per euro, before and after the conversion cost. */
+  referenceRate: number;
+  clientRate: number;
+  tier: number;
+  costEur: number;
+  /** Rounded to the currency's minor unit. */
+  estimate: number;
+  quotedAt: string;
+  expiresAt: string;
+  pricingVersion: string;
+}
+
+/** Where the client wants the refund, before bank details (0052). */
+export interface PayoutRouting {
+  destination: { country: string; currency: string };
+  /** Staff verified managed conversion for this country and currency. */
+  cleared?: {
+    country: string;
+    currency: string;
+    by: string;
+    at: string;
+  } | null;
 }
 
 /** What the client saw when choosing the route (brief Part 2 §3, last bullet). */
@@ -166,6 +209,10 @@ export interface PayoutRouteChoiceLog {
   referenceRateDate: string | null;
   shownAt: string; // ISO timestamp
   disclosureVersion: string;
+  /** Managed conversion: the estimate the client saw. */
+  quote?: PayoutQuote | null;
+  /** SWIFT: when the client confirmed the account can receive euros. */
+  eurReceiptConfirmedAt?: string | null;
 }
 
 export interface PayoutReviewReason {
@@ -225,6 +272,8 @@ export const payoutReleases = claims.table(
     }),
     route: varchar('route', { length: 1 }), // 'A' SEPA | 'B' SummitFX | 'C' SWIFT
     routeChoice: jsonb('route_choice').$type<PayoutRouteChoiceLog>(),
+    // Migration 0052: destination chosen on screen 3.
+    routing: jsonb('routing').$type<PayoutRouting>(),
     reviewRequired: boolean('review_required').notNull().default(false),
     reviewReasons: jsonb('review_reasons')
       .$type<PayoutReviewReason[]>()

@@ -178,8 +178,12 @@ describe('payout lines (brief §5)', () => {
           currency: 'USD',
           accountNumber: '4471 0092 8831',
           bic: 'CHASUS33',
-          routingLabel: 'Routing number',
-          routingValue: '021000021',
+          bankAddress: {
+            street: '383 Madison Ave',
+            city: 'New York',
+            postalCode: '10017',
+            region: 'NY',
+          },
         },
       }),
       atlaes,
@@ -194,7 +198,8 @@ describe('payout lines (brief §5)', () => {
       account: '4471 0092 8831',
       bic: 'CHASUS33',
       transferMethod: 'SWIFT',
-      remarks: 'USD account — route 3 (SWIFT) · Routing number: 021000021',
+      remarks:
+        'USD account — route 3 (SWIFT) · Bank address: 383 Madison Ave, 10017 New York, NY, US',
     });
   });
 

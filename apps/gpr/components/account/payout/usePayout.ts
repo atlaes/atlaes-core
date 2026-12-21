@@ -10,7 +10,7 @@ import payoutApi, { type PayoutState } from '@/lib/payout-api';
 export const payoutKeys = {
   all: ['payout'] as const,
   state: () => [...payoutKeys.all, 'state'] as const,
-  routes: (id: string) => [...payoutKeys.all, 'routes', id] as const,
+  options: (id: string) => [...payoutKeys.all, 'options', id] as const,
   ze: (id: string) => [...payoutKeys.all, 'ze', id] as const,
 };
 
@@ -79,6 +79,15 @@ export function useReleaseView(redirectTo: string): PayoutView {
     if (target) router.replace(target);
   }, [target, router]);
   return target ? { state: 'loading' } : view;
+}
+
+/** Screen 3 / 3a: destination, methods and the current estimate. */
+export function usePayoutOptions(release: PayoutState['release']) {
+  return useQuery({
+    queryKey: payoutKeys.options(release?.id ?? ''),
+    queryFn: () => payoutApi.options(release!.id),
+    enabled: release?.status === 'open',
+  });
 }
 
 export function useInvalidatePayout() {

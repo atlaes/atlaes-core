@@ -22,7 +22,7 @@ import {
   type InvoiceRow,
   type PayoutLineRow,
 } from '../../drizzle/schema/payout-queue';
-import { PROVIDER_REGISTER, summitFxCurrency } from '../payout-flow/providers';
+import { CONVERSION_PROVIDER } from '../payout-flow/providers';
 import { InvoicingService } from '../invoicing';
 import { claimPayoutColumns } from './claim-columns';
 import { isDirectDrvRefund } from '../drv-pack/route';
@@ -203,8 +203,6 @@ export class PayoutQueueService {
       release.invoiceNumber ??
       (receipt ? await this.invoiceNumberForReceipt(receipt.id) : null);
     const route = (release.route as RouteCode | null) ?? null;
-    const currency = release.account?.currency ?? 'EUR';
-    const reg = route === 'B' ? summitFxCurrency(currency) : null;
 
     const drafts = buildPayoutLines({
       clientName: nameOf(claim),
@@ -223,12 +221,10 @@ export class PayoutQueueService {
       },
       atlaes: await atlaesAccount(),
       feeCapEur: payoutFeeConfig().capEur,
-      // Route B pays into the SummitFX (TransferMate) collection account
-      // for every currency SummitFX converts.
-      collectionAccount: reg
-        ? await collectionAccount('summitfx_collection')
-        : null,
-      providerName: PROVIDER_REGISTER.B.provider.name,
+      // Route B pays into the SummitFX (TransferMate) collection account.
+      collectionAccount:
+        route === 'B' ? await collectionAccount('summitfx_collection') : null,
+      providerName: CONVERSION_PROVIDER,
     });
 
     const rows = await db

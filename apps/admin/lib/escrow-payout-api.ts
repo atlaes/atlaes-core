@@ -52,6 +52,21 @@ export interface EscrowRelease {
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
   reviewClearedAt: string | null;
+  /** What the client asked for (spec v1.5, screen 3). */
+  method: {
+    route: 'A' | 'B' | 'C' | null;
+    destination: { country: string; currency: string } | null;
+    restricted: boolean;
+    /** Managed conversion waits for staff to confirm it for the account. */
+    needsClearance: boolean;
+    estimate: {
+      currency: string;
+      estimate: number;
+      clientRate: number;
+      costEur: number;
+      rateDate: string;
+    } | null;
+  };
   /** Payout spec v1.5: GPR releases open once matched to the decision. */
   readiness: {
     gated: boolean;
@@ -251,6 +266,14 @@ export async function clearReleaseReview(releaseId: string) {
  */
 export async function matchRelease(releaseId: string, note: string | null) {
   await apiClient.post(`/admin/payout/releases/${releaseId}/match`, { note });
+}
+
+/** Managed conversion is available for the country and currency asked for. */
+export async function clearReleaseDestination(releaseId: string) {
+  await apiClient.post(
+    `/admin/payout/releases/${releaseId}/clear-destination`,
+    {}
+  );
 }
 
 /**

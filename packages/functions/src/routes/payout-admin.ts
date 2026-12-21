@@ -300,6 +300,20 @@ router.post(
   }
 );
 
+/** Managed conversion verified for the client's country and currency. */
+router.post(
+  '/releases/:id/clear-destination',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      await PayoutFlowService.clearDestination(pid(c, 'id'), actorOf(c));
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout clear destination');
+    }
+  }
+);
+
 router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {

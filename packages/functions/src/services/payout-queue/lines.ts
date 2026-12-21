@@ -87,6 +87,20 @@ export function clientReference(clientName: string): string {
   return `Beitragserstattung ${clientName}`.slice(0, 140);
 }
 
+/** "12 Example Road, 600001 Chennai, Tamil Nadu, IN". */
+export function bankAddressLine(acc: PayoutAccount): string {
+  const b = acc.bankAddress;
+  if (!b) return '';
+  return [
+    b.street,
+    [b.postalCode, b.city].filter(Boolean).join(' '),
+    b.region,
+    acc.country,
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
 export function routeRemark(
   route: RouteCode | null,
   currency: string | null
@@ -169,8 +183,8 @@ export function buildPayoutLines(input: {
       remarks:
         [
           routeRemark(route, currency),
-          route === 'C' && acc?.routingLabel && acc.routingValue
-            ? `${acc.routingLabel}: ${acc.routingValue}`
+          route === 'C' && acc?.bankAddress
+            ? `Bank address: ${bankAddressLine(acc)}`
             : null,
         ]
           .filter(Boolean)

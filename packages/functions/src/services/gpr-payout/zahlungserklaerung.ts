@@ -1,13 +1,15 @@
 /**
- * Zahlungserklärung (payment instruction) — platform brief 2026-09-16,
- * templates D (German, authoritative) and E (English translation, below
- * it in the same PDF). One signature event for the combined document.
+ * Zahlungserklärung (payment instruction), "Refund decision & payout
+ * release" v1.5 of 18 Dec 2026, step 4: German first (authoritative),
+ * English translation below it in the same PDF, one signature event. Both
+ * languages render the same figures, account and estimate.
  *
  * Positions: 1 ATLAES amount to the ATLAES IBAN with the invoice number
- * as Verwendungszweck; 2 Vividius fee retained (omitted in the
- * small-refund variant, sections renumbered); 3 remaining amount with the
- * selected route sentence A/B/C and only the banking fields that route
- * needs. Footer: timestamp and document ID.
+ * as Verwendungszweck; 2 Vividius fee retained (omitted for a small
+ * refund, the rest renumbered); 3 remaining amount with the clause of the
+ * chosen method and only the bank details that method needs.
+ *
+ * The route clauses are proposed wording that Vividius has to approve.
  *
  * `buildZahlungserklaerungText` is pure (unit tested); `render…` draws it
  * with pdf-lib and embeds the drawn signature.
@@ -16,6 +18,7 @@
 import { PDFDocument, PDFFont, StandardFonts, rgb } from 'pdf-lib';
 import { A4 } from '../claim-pdf/constants';
 import { wrapText } from '../claim-pdf/text-layout';
+import type { BankAddress } from '../payout-flow/bank-validation';
 import {
   computeFeeSplit,
   type FeeConfig,
@@ -27,13 +30,31 @@ export type PayoutRoute = 'A' | 'B' | 'C';
 export interface RecipientAccount {
   accountHolder: string;
   bank: string;
+  /** ISO 3166-1 alpha-2. */
+  country: string;
   /** IBAN or local account number. */
   accountNumber: string;
   bic?: string | null;
-  /** Routing number / IFSC / sort code / BSB, where the route requires it. */
+  /** Local bank code, where managed conversion needs one. */
   routingLabel?: string | null;
   routingValue?: string | null;
+  accountType?: string | null;
+  /** The bank's address (SWIFT). */
+  bankAddress?: BankAddress | null;
   currency: string; // ISO 4217
+}
+
+/** Managed conversion: who receives the euros, and the estimate shown. */
+export interface ManagedConversion {
+  fundingAccountHolder: string;
+  tier: number;
+  costEur: number;
+  /** Units of the account currency per euro, conversion cost included. */
+  clientRate: number;
+  estimate: number;
+  /** Date of the ECB reference rate (YYYY-MM-DD). */
+  rateDate: string;
+  quotedAt: Date;
 }
 
 export interface ZahlungserklaerungInput {
@@ -45,11 +66,12 @@ export interface ZahlungserklaerungInput {
   atlaesIban: string;
   route: PayoutRoute;
   account: RecipientAccount;
-  /** Calendar date shown after "Datum:" (client's signing date). */
-  date: Date;
-  /** Signature timestamp for the footer. */
-  signedAt: Date;
-  documentId: string;
+  /** Route B only. */
+  conversion?: ManagedConversion | null;
+  /** Direct payment above the firm's daily limit: two transfers. */
+  twoTransfers?: boolean;
+  /** null: unsigned draft, without date, signature line and document ID. */
+  signature: { signedAt: Date; documentId: string } | null;
   feeConfig?: FeeConfig;
   /** Deregistration surcharge frozen on the release (0 = none). */
   deregistrationSurchargeEur?: number;
@@ -75,73 +97,157 @@ export const EUR_EN = new Intl.NumberFormat('en-GB', {
   maximumFractionDigits: 2,
 });
 
-function dateDe(d: Date): string {
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
-}
-function dateEn(d: Date): string {
-  return d.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'long',
+const BERLIN = 'Europe/Berlin';
+
+const dateDe = (d: Date): string =>
+  d.toLocaleDateString('de-DE', {
+    timeZone: BERLIN,
+    day: '2-digit',
+    month: '2-digit',
     year: 'numeric',
   });
-}
-function stampDe(d: Date): string {
-  return `${dateDe(d)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')} Uhr`;
-}
-function stampEn(d: Date): string {
-  return `${dateEn(d)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const dateEn = (d: Date): string =>
+  d.toLocaleDateString('en-GB', {
+    timeZone: BERLIN,
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+/** "02.12.2026, 09:03 MEZ" / "2 Dec 2026, 09:03 CET". */
+function stamp(d: Date, lang: 'de' | 'en'): string {
+  const time = d.toLocaleTimeString('de-DE', {
+    timeZone: BERLIN,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const zone =
+    new Intl.DateTimeFormat('de-DE', {
+      timeZone: BERLIN,
+      timeZoneName: 'short',
+    })
+      .formatToParts(d)
+      .find((p) => p.type === 'timeZoneName')?.value ?? '';
+  return lang === 'de'
+    ? `${dateDe(d)}, ${time} ${zone}`
+    : `${dateEn(d)}, ${time} ${zone === 'MESZ' ? 'CEST' : 'CET'}`;
 }
 
-/** Banking lines for the selected route (only the fields that route needs). */
+function regionName(code: string, lang: 'de' | 'en'): string {
+  try {
+    return new Intl.DisplayNames([lang], { type: 'region' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** "12 Example Road, 600001 Chennai, Tamil Nadu". */
+export function bankAddressText(a: BankAddress): string {
+  return [a.street, [a.postalCode, a.city].filter(Boolean).join(' '), a.region]
+    .filter(Boolean)
+    .join(', ');
+}
+
+/** The recipient account, only what the chosen method needs. */
 function accountLines(
   acc: RecipientAccount,
   route: PayoutRoute,
   lang: 'de' | 'en'
 ): string[] {
-  const L =
-    lang === 'de'
-      ? {
-          holder: 'Kontoinhaber',
-          bank: 'Bank',
-          number: 'IBAN/Kontonummer',
-          bic: 'SWIFT/BIC',
-          currency: 'Kontowährung',
-        }
-      : {
-          holder: 'Account holder',
-          bank: 'Bank',
-          number: 'IBAN/account number',
-          bic: 'SWIFT/BIC',
-          currency: 'Account currency',
-        };
-  const lines = [`${L.holder}: ${acc.accountHolder} · ${L.bank}: ${acc.bank}`];
-  const numberLine = [`${L.number}: ${acc.accountNumber}`];
-  if (route !== 'A' || acc.bic) numberLine.push(`${L.bic}: ${acc.bic ?? '—'}`);
-  lines.push(numberLine.join(' · '));
-  if (route !== 'A' && acc.routingLabel && acc.routingValue) {
-    lines.push(`${acc.routingLabel}: ${acc.routingValue}`);
+  const country = regionName(acc.country, lang);
+  const number = [acc.accountNumber];
+  if (route === 'C' && acc.bic) number.push(`BIC ${acc.bic}`);
+  if (route === 'B') {
+    if (acc.routingLabel && acc.routingValue)
+      number.push(`${acc.routingLabel} ${acc.routingValue}`);
+    if (acc.bic) number.push(`BIC ${acc.bic}`);
+    number.push(acc.currency);
+    if (acc.accountType) number.push(acc.accountType);
   }
-  if (route !== 'A') lines.push(`${L.currency}: ${acc.currency}`);
+  const lines = [
+    `${acc.accountHolder} · ${acc.bank} · ${country}`,
+    number.join(' · '),
+  ];
+  if (route === 'C' && acc.bankAddress)
+    lines.push(
+      `${lang === 'de' ? 'Anschrift der Bank' : 'Bank address'}: ${bankAddressText(acc.bankAddress)}`
+    );
   return lines;
 }
 
-function routeSentence(
-  route: PayoutRoute,
-  currency: string,
+const nf = (lang: 'de' | 'en', digits: number) =>
+  new Intl.NumberFormat(lang === 'de' ? 'de-DE' : 'en-GB', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+
+function tierText(tier: number, lang: 'de' | 'en'): string {
+  const p = nf(lang, 1).format(tier * 100);
+  return lang === 'de' ? `${p} %` : `${p}%`;
+}
+
+const MINOR = (currency: string): number =>
+  new Intl.NumberFormat('en', {
+    style: 'currency',
+    currency,
+  }).resolvedOptions().maximumFractionDigits ?? 2;
+
+/** The clause of the chosen method; "sent" is the full remaining amount. */
+function routeLines(
+  input: ZahlungserklaerungInput,
+  sent: number,
   lang: 'de' | 'en'
-): string {
-  if (lang === 'de') {
-    return {
-      A: 'Der Restbetrag ist in Euro per SEPA auf das unten angegebene Konto zu überweisen.',
-      B: `Ich beauftrage die Auszahlung über SummitFX mit Umrechnung in ${currency} auf das unten angegebene Konto.`,
-      C: 'Der Restbetrag ist in Euro per SWIFT auf das unten angegebene Konto zu überweisen. Die Umrechnung in die Kontowährung erfolgt durch die Empfängerbank.',
-    }[route];
-  }
-  return {
-    A: 'The remaining amount is to be transferred in euros by SEPA to the account below.',
-    B: `I instruct that the payout be made through SummitFX, with conversion into ${currency}, to the account below.`,
-    C: 'The remaining amount is to be transferred in euros by SWIFT to the account below. The receiving bank will convert the payment into the account currency.',
-  }[route];
+): string[] {
+  const de = lang === 'de';
+  const cur = input.account.currency;
+  const amount = de ? `${EUR_DE.format(sent)} EUR` : `€${EUR_EN.format(sent)}`;
+  const parts = input.twoTransfers
+    ? [
+        de
+          ? `Die Auszahlung erfolgt in zwei Teilüberweisungen über insgesamt ${amount}.`
+          : `The payout will be sent in two transfers totalling ${amount}.`,
+      ]
+    : [];
+  if (input.route === 'A')
+    return [
+      de
+        ? 'Der Restbetrag ist in Euro per SEPA auf mein unten angegebenes Konto zu überweisen.'
+        : 'Transfer the remaining amount in euros by SEPA to my account below.',
+      ...parts,
+    ];
+  if (input.route === 'C')
+    return [
+      de
+        ? `Ich weise Vividius an, ${amount} per SWIFT in Euro auf mein unten angegebenes Konto zu überweisen. Mein Konto kann Euro empfangen. Die beteiligten Banken können Gebühren erheben.`
+        : `I instruct Vividius to transfer ${amount} in euros by SWIFT to my account below. My account can receive euros. The banks involved may charge fees.`,
+      ...(cur !== 'EUR'
+        ? [
+            de
+              ? 'Meine Bank bestimmt den Wechselkurs.'
+              : 'My bank sets the exchange rate.',
+          ]
+        : []),
+      ...parts,
+    ];
+  const c = input.conversion;
+  if (!c)
+    throw new Error(
+      'Managed conversion needs the estimate and the funding account'
+    );
+  const tier = tierText(c.tier, lang);
+  const estimate = nf(lang, MINOR(cur)).format(c.estimate);
+  const rate = nf(lang, 4).format(c.clientRate);
+  const day = new Date(`${c.rateDate}T12:00:00Z`);
+  return de
+    ? [
+        `Ich weise Vividius an, den Restbetrag auf das für diese Zahlung vorgesehene Konto bei TransferMate zu überweisen. Kontoinhaber ist ${c.fundingAccountHolder}. SummitFX organisiert die Umrechnung in ${cur} und die Auszahlung auf mein unten angegebenes Konto. TransferMate führt die Umrechnung und die Überweisung aus. Die vereinbarten Kosten von ${tier} sind im Wechselkurs enthalten. Der endgültige Betrag richtet sich nach dem Kurs zum Zeitpunkt der Umrechnung.`,
+        `Schätzung · ${estimate} ${cur} · Kurs ${rate} ${cur}/EUR · Kosten im Kurs enthalten ${EUR_DE.format(c.costEur)} EUR · Referenzkurs der Europäischen Zentralbank vom ${dateDe(day)}, berechnet am ${stamp(c.quotedAt, 'de')}`,
+        'Die Gründer von Germany Pension Refund sind auch Minderheitsgesellschafter von SummitFX.',
+      ]
+    : [
+        `I instruct Vividius to transfer the remaining amount to the designated account at TransferMate held by ${c.fundingAccountHolder}. SummitFX arranges conversion to ${cur} and payment to my account below. TransferMate executes the conversion and transfer. The exchange rate includes the agreed cost of ${tier}. The final amount depends on the rate at conversion.`,
+        `Estimate · ${cur} ${estimate} · Rate ${cur} ${rate} per EUR · Cost included in rate €${EUR_EN.format(c.costEur)} · European Central Bank reference rate of ${dateEn(day)}, calculated on ${stamp(c.quotedAt, 'en')}`,
+        'Germany Pension Refund’s founders are also minority shareholders in SummitFX.',
+      ];
 }
 
 export function buildZahlungserklaerungText(
@@ -152,116 +258,120 @@ export function buildZahlungserklaerungText(
   });
   const surcharge = split.deregistrationSurcharge;
   const name = `${input.firstName} ${input.lastName}`;
-  const de = (n: number) => EUR_DE.format(n);
-  const en = (n: number) => EUR_EN.format(n);
+  const de = (n: number) => `${EUR_DE.format(n)} EUR`;
+  const en = (n: number) => `€${EUR_EN.format(n)}`;
   const small = split.smallRefund;
-  const n3 = small ? 2 : 3;
+  const last = small ? 2 : 3;
+  const sig = input.signature;
 
   const german: ZeSection[] = [
     {
       heading: 'Zahlungserklärung',
-      lines: [`Name: ${name} · Aktenzeichen Vividius: ${input.aktenzeichen}`],
+      lines: [`${name} · Aktenzeichen Vividius ${input.aktenzeichen}`],
     },
     {
       lines: [
         'Ich habe Vividius Rechtsanwälte Geldempfangsvollmacht für mein Beitragserstattungsverfahren gegenüber der Deutschen Rentenversicherung erteilt.',
-        `Ich weise Vividius Rechtsanwälte an, den von der Deutschen Rentenversicherung bewilligten Erstattungsbetrag von ${de(input.amountReceivedEur)} EUR wie folgt auszuzahlen:`,
+        `Ich weise Vividius Rechtsanwälte an, den von der Deutschen Rentenversicherung bewilligten Erstattungsbetrag von ${de(input.amountReceivedEur)} wie folgt auszuzahlen.`,
       ],
     },
     {
       lines: [
-        `1. Überweisung an ATLAES GmbH: ${de(split.atlaesShare)} EUR`,
+        `1. Überweisung an ATLAES GmbH · ${de(split.atlaesShare)}`,
+        `IBAN ${input.atlaesIban} · Verwendungszweck ${input.invoiceNumber}`,
         ...(surcharge > 0
           ? [
-              `darin enthalten: Zusatzleistung Abmeldung in Deutschland ${de(surcharge)} EUR einschließlich Umsatzsteuer`,
+              `Darin enthalten: Deregistrierung in Deutschland · ${de(surcharge)} einschließlich Umsatzsteuer`,
             ]
           : []),
-        `IBAN: ${input.atlaesIban} · Verwendungszweck: ${input.invoiceNumber}`,
       ],
     },
-  ];
-  if (!small) {
-    german.push({
-      lines: [
-        `2. Vergütung Vividius Rechtsanwälte: ${de(split.lawFirmFee)} EUR einschließlich Umsatzsteuer`,
-        'Dieser Betrag ist als Vergütung für die Rechtsdienstleistung von Vividius einzubehalten.',
-      ],
-    });
-  }
-  german.push(
+    ...(small
+      ? []
+      : [
+          {
+            lines: [
+              `2. Vergütung Vividius Rechtsanwälte · ${de(split.lawFirmFee)} einschließlich Umsatzsteuer`,
+              'Dieser Betrag ist als Vergütung für die Rechtsdienstleistung von Vividius einzubehalten.',
+            ],
+          },
+        ]),
     {
       lines: [
-        `${n3}. Auszahlung des Restbetrags: ${de(split.clientAmount)} EUR`,
-        routeSentence(input.route, input.account.currency, 'de'),
+        `${last}. Auszahlung des Restbetrags · ${de(split.clientAmount)}`,
+        ...routeLines(input, split.clientAmount, 'de'),
       ],
     },
     {
       heading: 'Empfängerkonto',
       lines: accountLines(input.account, input.route, 'de'),
     },
-    {
-      lines: [
-        `Datum: ${dateDe(input.date)} · Unterschrift:`,
-        `Elektronisch unterzeichnet im Kundenportal von Germany Pension Refund (ATLAES GmbH) am ${stampDe(input.signedAt)} · Dokument-ID ${input.documentId}`,
-      ],
-    }
-  );
-
+  ];
   const english: ZeSection[] = [
     {
       heading: 'Payment instruction',
-      lines: [`Name: ${name} · Vividius file number: ${input.aktenzeichen}`],
+      lines: [`${name} · Vividius file number ${input.aktenzeichen}`],
     },
     {
       lines: [
         'I have authorised Vividius Rechtsanwälte to receive payments on my behalf in my contribution refund procedure with Deutsche Rentenversicherung.',
-        `I instruct Vividius Rechtsanwälte to pay out the refund of EUR ${en(input.amountReceivedEur)} approved by Deutsche Rentenversicherung as follows:`,
+        `I instruct Vividius Rechtsanwälte to pay out the refund of ${en(input.amountReceivedEur)} approved by Deutsche Rentenversicherung as follows.`,
       ],
     },
     {
       lines: [
-        `1. Transfer to ATLAES GmbH: EUR ${en(split.atlaesShare)}`,
+        `1. Transfer to ATLAES GmbH · ${en(split.atlaesShare)}`,
+        `IBAN ${input.atlaesIban} · Payment reference ${input.invoiceNumber}`,
         ...(surcharge > 0
           ? [
-              `including the optional German deregistration service: EUR ${en(surcharge)} including VAT`,
+              `Including the German deregistration service · ${en(surcharge)} including VAT`,
             ]
           : []),
-        `IBAN: ${input.atlaesIban} · Payment reference: ${input.invoiceNumber}`,
       ],
     },
-  ];
-  if (!small) {
-    english.push({
-      lines: [
-        `2. Payment to Vividius Rechtsanwälte: EUR ${en(split.lawFirmFee)} including VAT`,
-        'This amount is to be retained by Vividius as payment for its legal service.',
-      ],
-    });
-  }
-  english.push(
+    ...(small
+      ? []
+      : [
+          {
+            lines: [
+              `2. Payment to Vividius Rechtsanwälte · ${en(split.lawFirmFee)} including VAT`,
+              'Vividius will retain this amount as payment for its legal service.',
+            ],
+          },
+        ]),
     {
       lines: [
-        `${n3}. Payout of the remaining amount: EUR ${en(split.clientAmount)}`,
-        routeSentence(input.route, input.account.currency, 'en'),
+        `${last}. Payout of the remaining amount · ${en(split.clientAmount)}`,
+        ...routeLines(input, split.clientAmount, 'en'),
       ],
     },
     {
       heading: 'Recipient account',
       lines: accountLines(input.account, input.route, 'en'),
     },
-    {
+  ];
+  if (sig) {
+    german.push({
       lines: [
-        `Date: ${dateEn(input.date)} · Signature:`,
-        `Signed electronically in the Germany Pension Refund client portal (ATLAES GmbH) on ${stampEn(input.signedAt)} · Document ID ${input.documentId}`,
+        `Datum: ${dateDe(sig.signedAt)} · Unterschrift:`,
+        `Elektronisch unterzeichnet im Kundenportal von Germany Pension Refund (ATLAES GmbH) am ${stamp(sig.signedAt, 'de')} · Dokument-ID ${sig.documentId}`,
       ],
-    }
-  );
-
+    });
+    english.push({
+      lines: [
+        `Date: ${dateEn(sig.signedAt)} · Signature:`,
+        `Signed electronically in the Germany Pension Refund client portal (ATLAES GmbH) on ${stamp(sig.signedAt, 'en')} · Document ID ${sig.documentId}`,
+      ],
+    });
+  }
   return { split, german, english };
 }
 
 export const TRANSLATION_LABEL =
   'English translation — the German version is authoritative.';
+
+export const DRAFT_LABEL =
+  'Entwurf, noch nicht unterzeichnet / Draft, not signed yet';
 
 const ZE = {
   margin: 52,
@@ -271,7 +381,7 @@ const ZE = {
   headingSize: 14,
 } as const;
 
-/** Renders D + E into `doc` (new pages as needed), embedding the drawn signature after "Unterschrift:". */
+/** Renders both languages into `doc` (new pages as needed), embedding the drawn signature after "Unterschrift:". */
 export async function renderZahlungserklaerung(
   doc: PDFDocument,
   input: ZahlungserklaerungInput,
@@ -334,6 +444,10 @@ export async function renderZahlungserklaerung(
     }
   };
 
+  if (!input.signature) {
+    put(DRAFT_LABEL, bold, ZE.size);
+    y -= 6;
+  }
   block(text.german);
   ensure(40);
   y -= 6;

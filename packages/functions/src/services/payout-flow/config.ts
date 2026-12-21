@@ -31,5 +31,5 @@ export function payoutFeeConfig(): FeeConfig {
   };
 }
 
-/** Version tag of the route-panel disclosure text (text F, provisional). */
-export const ROUTE_DISCLOSURE_VERSION = 'F-2026-09-16-provisional';
+/** Version tag of the payout-method texts the client saw (spec v1.5, 3). */
+export const ROUTE_DISCLOSURE_VERSION = 'v1.5-2026-12-18';
