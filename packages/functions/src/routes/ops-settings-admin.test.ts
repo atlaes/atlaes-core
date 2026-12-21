@@ -101,6 +101,7 @@ describe('admin ops settings', () => {
       'payout_reviews',
       'eligibility_exclusions',
       'working_calendar',
+      'refund_documents',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

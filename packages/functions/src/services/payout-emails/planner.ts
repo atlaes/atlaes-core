@@ -10,7 +10,8 @@
  * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026,
  * `gated`): nothing reaches the client before the decision is matched to
  * the funds (no E1B, no EM); then one combined invitation E1R per release
- * and its reminder E2R. Internal tasks run as before. CompanyPension keeps
+ * and its reminder E2R. A missing side is chased by staff alone
+ * (payout-flow/refund-documents.ts). CompanyPension keeps
  * the 30 Oct flow.
  *
  * After the signature (screens 5 and 6) GPR counts working days from the
@@ -128,6 +129,15 @@ export interface PlannerCase {
   timers: PayoutTimers;
   /** Closed days besides weekends. */
   closures?: Closures;
+  /** Gated: staff tasks for a missing Bescheid or payment (part C). */
+  refundTasks?: {
+    key: string;
+    releaseId: string | null;
+    task: PayoutTaskKind;
+    title: string;
+    detail: string;
+    escalate: boolean;
+  }[];
 }
 
 export type PlannedAction =
@@ -154,6 +164,10 @@ export type PlannedAction =
       releaseId: string | null;
       urgent: boolean;
       detail: string;
+      /** Subject of the staff notice; default: task label and client. */
+      title?: string;
+      /** Tell the team lead, once. */
+      escalate?: boolean;
     };
 
 export function addWorkingDays(date: IsoDate, n: number): IsoDate {
@@ -428,10 +442,19 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     }
   }
 
+  // Gated: working days from the real arrival, with an escalation.
+  for (const { escalate, ...x } of c.refundTasks ?? [])
+    out.push({
+      kind: 'task',
+      ...x,
+      escalate,
+      urgent: escalate || x.task === 'award_mismatch',
+    });
+
   // 2. Decision published, no funds yet.
   if (d && live.length === 0) {
     const since = diffDays(d.atlaesReceivedAt, c.today);
-    const fallbackDue = since >= t.missingFundsDays;
+    const fallbackDue = !c.gated && since >= t.missingFundsDays;
     const lateDue = diffDays(c.today, d.reviewBy) < t.lateReviewDays;
     if (fallbackDue)
       task(
@@ -460,7 +483,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   if (!d && live.length > 0) {
     const first = live[0];
     const since = diffDays(first.fundsRecordedOn, c.today);
-    const due = since >= t.missingDecisionDays;
+    const due = !c.gated && since >= t.missingDecisionDays;
     if (due)
       task(
         'missing_decision',

@@ -358,6 +358,13 @@
       "when": 1798600000000,
       "tag": "0054_payout_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0055_refund_documents",
+      "breakpoints": true
     }
   ]
 }

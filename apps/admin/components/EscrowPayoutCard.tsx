@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   clearReleaseDestination,
@@ -332,26 +333,40 @@ export function EscrowPayoutCard({
                   <p className="mt-1 text-xs text-gray-600">{t.detail}</p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <input
-                    aria-label="Resolution note"
-                    value={taskNote[t.id] ?? ''}
-                    onChange={(e) =>
-                      setTaskNote({ ...taskNote, [t.id]: e.target.value })
-                    }
-                    placeholder="Note (optional)"
-                    className={`${inputClass} max-w-xs`}
-                  />
-                  <Button
-                    size="sm"
-                    disabled={act.isPending}
-                    onClick={() =>
-                      act.mutate(() =>
-                        resolvePayoutTask(t.id, taskNote[t.id]?.trim() || null)
-                      )
-                    }
-                  >
-                    Mark done
-                  </Button>
+                  {t.closesItself ? (
+                    <Link
+                      href="/outstanding-documents"
+                      className="text-xs text-brand-dark underline"
+                    >
+                      Record a follow-up
+                    </Link>
+                  ) : (
+                    <>
+                      <input
+                        aria-label="Resolution note"
+                        value={taskNote[t.id] ?? ''}
+                        onChange={(e) =>
+                          setTaskNote({ ...taskNote, [t.id]: e.target.value })
+                        }
+                        placeholder="Note (optional)"
+                        className={`${inputClass} max-w-xs`}
+                      />
+                      <Button
+                        size="sm"
+                        disabled={act.isPending}
+                        onClick={() =>
+                          act.mutate(() =>
+                            resolvePayoutTask(
+                              t.id,
+                              taskNote[t.id]?.trim() || null
+                            )
+                          )
+                        }
+                      >
+                        Mark done
+                      </Button>
+                    </>
+                  )}
                   <span className="text-xs text-gray-400">
                     opened {formatDate(t.createdAt, true)}
                   </span>

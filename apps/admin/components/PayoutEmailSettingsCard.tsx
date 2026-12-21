@@ -35,12 +35,12 @@ const TIMER_FIELDS: {
   {
     key: 'missingFundsDays',
     label: 'Funds missing after',
-    hint: 'Days after the decision: admin task + review-only e-mail',
+    hint: 'Days after the decision: admin task + review-only e-mail (bAV; GPR has its own card below)',
   },
   {
     key: 'missingDecisionDays',
     label: 'Decision missing after',
-    hint: 'Days after the funds: admin task + decision request',
+    hint: 'Days after the funds: admin task + decision request (bAV; GPR has its own card below)',
   },
   {
     key: 'lateReviewDays',

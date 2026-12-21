@@ -47,6 +47,7 @@ import { clientTransfer } from '../payout-queue/lines';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
 import { checkPeriods } from './periods';
+import { REFUND_TASK_KINDS } from './refund-documents';
 import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
@@ -1093,6 +1094,9 @@ export class PayoutEscrowService {
         kind: task.kind,
         label: PAYOUT_TASK_LABELS[task.kind as PayoutTaskKind] ?? task.kind,
         urgent: task.urgent,
+        // Ends with the missing item, not by hand.
+        closesItself:
+          gated && (REFUND_TASK_KINDS as readonly string[]).includes(task.kind),
         detail: task.detail,
         status: task.status,
         createdAt: iso(task.createdAt),

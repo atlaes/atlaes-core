@@ -16,7 +16,9 @@ import {
   desc,
   eq,
   inArray,
+  isNotNull,
   isNull,
+  notInArray,
   notLike,
   or,
   sql,
@@ -52,6 +54,14 @@ import {
   type IsoDate,
 } from '../payout-flow/deadlines';
 import { readinessGated } from '../payout-flow/readiness';
+import {
+  caseReference,
+  REFUND_TASK_KINDS,
+  refundCase,
+  RefundDocumentsService,
+  refundItems,
+  refundTask,
+} from '../payout-flow/refund-documents';
 import {
   activeDelay,
   fullyConfirmed,
@@ -152,6 +162,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   preparation_check: 'Check the status of the payout',
   delay_update_due: 'Send the client an update on the payout',
   confirmation_pending: 'Publish the payment confirmation',
+  award_mismatch: 'Decision and payment do not match',
 };
 
 /** Open while the state of the case calls for them (retireStateTasks). */
@@ -160,6 +171,7 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
+  ...REFUND_TASK_KINDS,
 ];
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
@@ -207,6 +219,11 @@ export class PayoutEmailService {
             const opened = await this.openTask(snap, a);
             if (opened && isDeadlineTask(a.task))
               await this.alertLawFirm(snap, a);
+            if (
+              a.escalate &&
+              (await RefundDocumentsService.markEscalated(a.key, a.detail))
+            )
+              await this.notifyTeamLead(snap, a, opened);
           } else await this.sendEmail(snap, a);
         } catch (error) {
           logger.error('Payout e-mails: action failed', {
@@ -244,8 +261,21 @@ export class PayoutEmailService {
           eq(payoutReleases.status, 'open')
         )
       );
+    // Payments noted on a case before any credit was recorded.
+    const noted = await db
+      .select({ claimId: claimCase.id })
+      .from(claimCase)
+      .where(
+        and(
+          isNotNull(claimCase.fundsReceivedAt),
+          isNull(claimCase.decisionReceivedAt),
+          notInArray(claimCase.status, ['draft', 'rejected', 'completed'])
+        )
+      );
     const ids = [
-      ...new Set([...fromDecisions, ...fromReleases].map((r) => r.claimId)),
+      ...new Set(
+        [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
+      ),
     ];
     let emails = 0;
     let tasks = 0;
@@ -275,6 +305,8 @@ export class PayoutEmailService {
       .select({
         owner: claimCase.communicationOwner,
         ownerEmail: claimCase.communicationOwnerEmail,
+        fundsReceivedAt: claimCase.fundsReceivedAt,
+        decisionReceivedAt: claimCase.decisionReceivedAt,
       })
       .from(claimCase)
       .where(eq(claimCase.id, claimId))
@@ -336,6 +368,27 @@ export class PayoutEmailService {
 
     const gated = readinessGated(claim);
     const closures = await OpsSettingsService.closures();
+    const days = await OpsSettingsService.refundDocuments();
+    const refundTasks = gated
+      ? refundItems(
+          refundCase({
+            claimId,
+            today,
+            closures,
+            days,
+            decision: published,
+            releases,
+            status: claim.status,
+            fundsReceivedAt: cc?.fundsReceivedAt ?? null,
+            decisionReceivedAt: cc?.decisionReceivedAt ?? null,
+          })
+        ).flatMap((item) => {
+          const task = refundTask(item, caseReference(claim), days);
+          return task
+            ? [{ key: item.key, releaseId: item.releaseId, ...task }]
+            : [];
+        })
+      : [];
     const confirmations = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
@@ -427,6 +480,7 @@ export class PayoutEmailService {
         timers,
         gated,
         closures,
+        refundTasks,
       },
     };
   }
@@ -567,6 +621,24 @@ export class PayoutEmailService {
       });
   }
 
+  /** Escalation of a missing refund document; the task stays the same. */
+  private static async notifyTeamLead(
+    snap: Pick<Snapshot, 'claim' | 'managerEmail'>,
+    a: Extract<PlannedAction, { kind: 'task' }>,
+    justOpened: boolean
+  ): Promise<void> {
+    const { teamLead } = await OpsSettingsService.refundDocuments();
+    // Found late: the same mailbox has just had the notice.
+    if (justOpened && (teamLead?.email ?? null) === (snap.managerEmail || null))
+      return;
+    await sendTaskNoticeEmail({
+      to: teamLead?.email,
+      subject: `Escalated: ${a.title ?? PAYOUT_TASK_LABELS[a.task]}`,
+      lines: [a.detail],
+      caseUrl: adminClaimUrl(snap.claim.id),
+    }).catch(() => false);
+  }
+
   /** Open an admin task once per dedupe key; notify ops on creation. */
   static async openTask(
     snap: Pick<Snapshot, 'claim' | 'managerEmail'>,
@@ -576,6 +648,7 @@ export class PayoutEmailService {
       releaseId: string | null;
       urgent: boolean;
       detail: string;
+      title?: string;
     }
   ): Promise<boolean> {
     const [row] = await db
@@ -596,7 +669,7 @@ export class PayoutEmailService {
       snap.claim.id.slice(0, 8);
     await sendTaskNoticeEmail({
       to: snap.managerEmail,
-      subject: `${a.urgent ? 'Urgent: ' : ''}${PAYOUT_TASK_LABELS[a.task]} — ${name}`,
+      subject: `${a.urgent ? 'Urgent: ' : ''}${a.title ?? `${PAYOUT_TASK_LABELS[a.task]} — ${name}`}`,
       lines: [a.detail],
       caseUrl: adminClaimUrl(snap.claim.id),
     }).catch(() => false);

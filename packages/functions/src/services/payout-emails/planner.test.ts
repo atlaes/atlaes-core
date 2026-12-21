@@ -413,6 +413,15 @@ describe('payout e-mail planner (spec acceptance checks)', () => {
 describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
   const gpr = (over: Partial<PlannerCase> = {}) =>
     kase({ gated: true, ...over });
+  // Working-day rules: payout-flow/refund-documents.test.ts.
+  const refundTask = (task: 'missing_decision' | 'missing_funds') => ({
+    key: `${task}:x`,
+    releaseId: null,
+    task,
+    title: '',
+    detail: '',
+    escalate: false,
+  });
 
   it('funds only: no client e-mail, ever; staff get the missing-decision task', () => {
     const a = planPayoutActions(
@@ -420,6 +429,7 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
         decision: null,
         today: '2026-11-20',
         releases: [release({ matched: false })],
+        refundTasks: [refundTask('missing_decision')],
       })
     );
     expect(emails(a)).toEqual([]);
@@ -438,7 +448,13 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
   });
 
   it('decision only: no review-only e-mail, even when the review date is near', () => {
-    const a = planPayoutActions(gpr({ today: '2026-11-20', releases: [] }));
+    const a = planPayoutActions(
+      gpr({
+        today: '2026-11-20',
+        releases: [],
+        refundTasks: [refundTask('missing_funds')],
+      })
+    );
     expect(emails(a)).toEqual([]);
     // The review date is renewed when the payout opens, so it is not late.
     expect(tasks(a)).toEqual(['missing_funds']);

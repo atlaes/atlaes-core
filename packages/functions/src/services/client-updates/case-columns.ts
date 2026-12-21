@@ -33,6 +33,10 @@ export const claimCase = claimsSchema.table('claims', {
   firstName: varchar('first_name', { length: 100 }),
   lastName: varchar('last_name', { length: 100 }),
   handlingRoute: varchar('handling_route', { length: 20 }),
+  caseType: varchar('case_type', { length: 20 }),
+  pensionType: varchar('pension_type', { length: 20 }),
+  applicationId: uuid('application_id'),
+  lawFirmRef: varchar('law_firm_ref', { length: 100 }),
   lawFirmReleasedAt: timestamp('law_firm_released_at', { withTimezone: true }),
   lawFirmAssignedAt: timestamp('law_firm_assigned_at', { withTimezone: true }),
   lawFirmSubmittedAt: timestamp('law_firm_submitted_at', {
