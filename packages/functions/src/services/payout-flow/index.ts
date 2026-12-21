@@ -51,8 +51,10 @@ import {
   type DecisionRecipient,
   type PayoutAccount,
   type PayoutDecisionPeriod,
+  type PayoutQuote,
   type PayoutReviewReason,
   type PayoutRouteChoiceLog,
+  type PayoutRouting,
 } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
@@ -75,6 +77,7 @@ import { PayoutEmailService } from '../payout-emails';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
+import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
@@ -95,14 +98,19 @@ import {
   type RefundBreakdown,
   type ReleaseFigures,
 } from './refund-breakdown';
-import {
-  buildRouteOptions,
-  routeForOption,
-  type PayoutRouteCode,
-  type RouteOptions,
-} from './providers';
+import type { PayoutRouteCode } from './providers';
 import { ecbReferenceRate } from './ecb';
+import { buildQuote, quoteDiffers, quoteExpired } from './quote';
 import { routingLabelFor } from './intake-profiles';
+import {
+  lastFour,
+  planMethods,
+  validateReleaseBank,
+  type Destination,
+  type MethodPlan,
+  type ReleaseBankInput,
+  type ReleaseBankResult,
+} from './release-methods';
 import { normaliseCurrency } from './currency-routing';
 import {
   checkPeriods,
@@ -120,11 +128,9 @@ import {
 import {
   compact,
   countryCode,
+  countryName,
   isValidIban,
   SEPA_COUNTRIES,
-  validateBankDetails,
-  type BankDetailsInput,
-  type BankValidationResult,
 } from './bank-validation';
 
 export interface Actor {
@@ -260,6 +266,17 @@ export interface ReleaseView {
   /** The decision this release pays out (spec v1.5 match). */
   decisionId: string | null;
   matchedAt: string | null;
+}
+
+/** Screen 3: where the refund can go and how (spec v1.5). */
+export interface PayoutOptionsView extends MethodPlan {
+  amountEur: number;
+  /** null: ask for bank country and currency first. */
+  destination: Destination | null;
+  /** The saved account at that destination, for the summary line. */
+  saved: { bank: string; lastFour: string | null } | null;
+  /** Managed conversion; null when no current estimate can be shown. */
+  quote: PayoutQuote | null;
 }
 
 export interface ClientPayoutTask {
@@ -409,9 +426,62 @@ function intakeAccount(c: ClaimRow): PayoutAccount {
     iban: c.iban ?? null,
     bic: c.swiftBic ?? null,
     accountNumber: c.accountNumber ?? null,
+    accountType: c.bankAccountType ?? null,
+    postalCode: c.currentPostalCode ?? null,
     ...intakeRouting(c),
   };
 }
+
+/**
+ * Bank country and currency of the payout: as chosen on screen 3, else the
+ * confirmed account, else the intake. The currency asked for at intake
+ * counts, also where the intake proposed euros instead.
+ */
+function destinationOf(c: ClaimRow, r: ReleaseRow): Destination | null {
+  const chosen = (r.routing as PayoutRouting | null)?.destination;
+  if (chosen) return chosen;
+  const a = r.account as PayoutAccount | null;
+  const d = a ?? {
+    country: countryCode(c.bankCountry) ?? '',
+    currency:
+      c.requestedCurrency || c.preferredCurrency || (c.iban ? 'EUR' : ''),
+  };
+  const currency = normaliseCurrency(d.currency);
+  return /^[A-Z]{2}$/.test(d.country) && /^[A-Z]{3}$/.test(currency)
+    ? { country: d.country, currency }
+    : null;
+}
+
+function managedCleared(r: ReleaseRow, d: Destination): boolean {
+  const x = (r.routing as PayoutRouting | null)?.cleared;
+  return !!x && x.country === d.country && x.currency === d.currency;
+}
+
+function planFor(c: ClaimRow, r: ReleaseRow, d: Destination): MethodPlan {
+  // A payout hold stops every release action; no workaround is offered.
+  if (c.payoutHoldAt)
+    return { restricted: true, unsupportedCurrency: null, methods: [] };
+  return planMethods(d, managedCleared(r, d));
+}
+
+/** For the admin: what the client asked for and what still needs staff. */
+export function payoutMethodView(c: ClaimRow, r: ReleaseRow) {
+  const destination = destinationOf(c, r);
+  const plan = destination ? planFor(c, r, destination) : null;
+  return {
+    route: (r.route as PayoutRouteCode | null) ?? null,
+    destination,
+    restricted: plan?.restricted ?? false,
+    /** The client waits for `clearDestination` on the managed conversion. */
+    needsClearance:
+      r.status === 'open' &&
+      !!plan?.methods.some((m) => m.route === 'B' && m.state === 'check'),
+    estimate: r.route === 'B' ? quoteOf(r) : null,
+  };
+}
+
+const quoteOf = (r: ReleaseRow): PayoutQuote | null =>
+  (r.routeChoice as PayoutRouteChoiceLog | null)?.quote ?? null;
 
 /** The intake's local clearing code (0046) or, on older claims, the BSB. */
 function intakeRouting(c: ClaimRow): {
@@ -485,7 +555,11 @@ export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
  */
 function sepaReady(c: ClaimRow, r: ReleaseRow): boolean {
   const a = (r.account as PayoutAccount | null) ?? intakeAccount(c);
+  const d = destinationOf(c, r);
   return (
+    d?.currency === 'EUR' &&
+    SEPA_COUNTRIES.has(d.country) &&
+    !c.payoutHoldAt &&
     (a.currency ?? '').toUpperCase() === 'EUR' &&
     isValidIban(a.iban) &&
     SEPA_COUNTRIES.has(compact(a.iban).slice(0, 2)) &&
@@ -514,8 +588,19 @@ async function signingBlockers(
   // Spec v1.5: a GPR release waits until the decision is matched to it.
   if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
-  if (!r.account) out.push('bank_details_missing');
+  const account = r.account as PayoutAccount | null;
+  // A SWIFT transfer needs the bank's address (releases before v1.5 lack it).
+  if (!account || (r.route === 'C' && !account.bankAddress))
+    out.push('bank_details_missing');
   if (!r.route) out.push('route_missing');
+  // Spec v1.5, 3a: a changed account, another holder or an unexpected
+  // country waits for staff before the client can sign.
+  if (r.reviewRequired) out.push('details_review');
+  if (r.route === 'B') {
+    if (!quoteOf(r)) out.push('quote_unavailable');
+    if (!(await PayoutAccountsService.get('summitfx_collection')))
+      out.push('funding_account_missing');
+  }
   if (!r.invoiceNumber) out.push('invoice_missing');
   if (!c.lawFirmRef) out.push('aktenzeichen_missing');
   if (!atlaesIban) out.push('atlaes_iban_missing');
@@ -1751,7 +1836,102 @@ export class PayoutFlowService {
         });
       }
       await PayoutEmailService.run(r.claimId);
+    } else if (r.status === 'open') {
+      await this.notifyCanContinue(r.claimId);
     }
+  }
+
+  /** "We'll let you know when you can continue" (spec v1.5, 3a). */
+  private static async notifyCanContinue(claimId: string): Promise<void> {
+    try {
+      const claim = await this.getClaim(claimId);
+      const [u] = await db
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, claim.userId))
+        .limit(1);
+      if (!u?.email) return;
+      // The spec promises this message but gives no text for it.
+      await sendClientUpdateEmail({
+        to: u.email,
+        subject: 'You can continue with your payout',
+        paragraphs: [
+          `Hi ${claim.firstName || 'there'},`,
+          'We have finished our check. You can now continue with your payout in your Germany Pension Refund account.',
+        ],
+        button: {
+          label: 'Continue with your payout',
+          url: `${accountUrl()}/payout/release`,
+        },
+        fromName: 'Germany Pension Refund',
+      });
+    } catch (error) {
+      logger.error('Payout: continue notice failed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /**
+   * Staff verified that managed conversion reaches the client's bank
+   * country and currency and which fields it needs (spec v1.5, screen 3).
+   */
+  static async clearDestination(
+    releaseId: string,
+    actor: Actor
+  ): Promise<void> {
+    const [r] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!r) throw new PayoutFlowError('Release not found', 404);
+    if (r.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    const claim = await this.getClaim(r.claimId);
+    const destination = destinationOf(claim, r);
+    if (
+      !destination ||
+      !planFor(claim, r, destination).methods.some(
+        (m) => m.route === 'B' && m.state === 'check'
+      )
+    )
+      throw new PayoutFlowError('There is nothing to confirm here', 409);
+    await db
+      .update(payoutReleases)
+      .set({
+        routing: {
+          destination,
+          cleared: {
+            ...destination,
+            by: actor.id,
+            at: new Date().toISOString(),
+          },
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, releaseId));
+    await db
+      .update(payoutTasks)
+      .set({
+        status: 'done',
+        resolvedAt: new Date(),
+        resolvedBy: actor.id,
+        resolutionNote: 'Managed conversion confirmed for this account',
+      })
+      .where(
+        and(
+          eq(payoutTasks.releaseId, releaseId),
+          eq(payoutTasks.kind, 'payout_options_check'),
+          eq(payoutTasks.status, 'open')
+        )
+      );
+    await this.audit(actor, 'payout_destination_cleared', r.claimId, {
+      releaseId,
+      ...destination,
+    });
+    await this.notifyCanContinue(r.claimId);
   }
 
   /**
@@ -2007,31 +2187,180 @@ export class PayoutFlowService {
     await PayoutEmailService.run(claim.id);
   }
 
+  private static async openRelease(
+    userId: string,
+    releaseId: string
+  ): Promise<{ claim: ClaimRow; release: ReleaseRow }> {
+    const row = await this.releaseForUser(userId, releaseId);
+    if (row.release.status !== 'open')
+      throw new PayoutFlowError('This release is no longer open', 409);
+    return row;
+  }
+
+  /** Screen 3: destination, the methods for it and the current estimate. */
+  static async payoutOptions(
+    userId: string,
+    releaseId: string
+  ): Promise<PayoutOptionsView> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const amountEur = Number(release.clientAmountEur);
+    const destination = destinationOf(claim, release);
+    if (!destination)
+      return {
+        amountEur,
+        destination: null,
+        saved: null,
+        quote: null,
+        restricted: !!claim.payoutHoldAt,
+        unsupportedCurrency: null,
+        methods: [],
+      };
+    const plan = planFor(claim, release, destination);
+    const uncertain = plan.methods.some((m) => m.state === 'check');
+    if ((plan.restricted && !claim.payoutHoldAt) || uncertain)
+      await this.askStaffToCheck(claim, release, destination, plan);
+    const account =
+      (release.account as PayoutAccount | null) ?? intakeAccount(claim);
+    const last4 =
+      account.country === destination.country ? lastFour(account) : null;
+    return {
+      ...plan,
+      amountEur,
+      destination,
+      saved: last4 ? { bank: account.bank, lastFour: last4 } : null,
+      quote: plan.methods.some((m) => m.route === 'B' && m.state === 'ready')
+        ? buildQuote(
+            amountEur,
+            destination.currency,
+            await ecbReferenceRate(destination.currency)
+          )
+        : null,
+    };
+  }
+
+  private static async askStaffToCheck(
+    claim: ClaimRow,
+    release: ReleaseRow,
+    d: Destination,
+    plan: MethodPlan
+  ): Promise<void> {
+    const where = `${d.currency} to an account in ${countryName(d.country) || d.country}`;
+    await PayoutEmailService.openTask(
+      { claim, managerEmail: null },
+      {
+        task: 'payout_options_check',
+        key: `payout_options:${release.id}:${d.country}:${d.currency}`,
+        releaseId: release.id,
+        urgent: true,
+        detail: plan.restricted
+          ? `The client asked for ${where}. The country is on our review list, so no payout method is offered. Check the case before anyone suggests another account.`
+          : `The client asked for ${where}. Check with SummitFX whether this works and which bank details they need. ${
+              plan.methods.some((m) => m.route === 'B')
+                ? 'Then choose "Allow managed conversion" on the release; other methods stay open to the client.'
+                : 'A SWIFT transfer in euros to this country is not confirmed; a SEPA account stays open to the client.'
+            }`,
+      }
+    ).catch(() => false);
+  }
+
+  /** "Where is your bank account?" and "Change bank account". */
+  static async chooseDestination(
+    userId: string,
+    releaseId: string,
+    input: Destination
+  ): Promise<PayoutOptionsView> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const destination = {
+      country: input.country.trim().toUpperCase(),
+      currency: normaliseCurrency(input.currency),
+    };
+    if (countryName(destination.country) === destination.country)
+      throw new PayoutFlowError('Choose the country of your bank');
+    await db
+      .update(payoutReleases)
+      .set({
+        routing: {
+          ...((release.routing as PayoutRouting | null) ?? {}),
+          destination,
+        },
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, releaseId));
+    await this.audit({ id: userId }, 'payout_destination_chosen', claim.id, {
+      releaseId,
+      ...destination,
+    });
+    return this.payoutOptions(userId, releaseId);
+  }
+
   /**
-   * Step 1: bank details. Validated for the route the currency implies
-   * (EUR → A; otherwise the local fields for B, BIC checked again when C
-   * is chosen). Flags "payout details need review" and notifies the
-   * registered address on a change / third-party holder / country
-   * mismatch.
+   * Screen 3a: the chosen method with the bank details it needs. Replaces
+   * whatever was saved before, so nothing of another method survives.
+   * Flags "payout details need review" and notifies the registered address
+   * on a change / third-party holder / country mismatch.
    */
   static async saveBankDetails(
     userId: string,
     releaseId: string,
-    input: BankDetailsInput
-  ): Promise<{ validation: BankValidationResult; release: ReleaseView }> {
+    route: PayoutRouteCode,
+    input: ReleaseBankInput
+  ): Promise<{ validation: ReleaseBankResult; release: ReleaseView }> {
     const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
-      throw new PayoutFlowError('This release is no longer open', 409);
-    const currency = normaliseCurrency(input.currency);
-    const route: PayoutRouteCode = currency === 'EUR' ? 'A' : 'B';
-    const validation = validateBankDetails(input, route);
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const destination = destinationOf(claim, release);
+    if (!destination)
+      throw new PayoutFlowError(
+        'Tell us where your bank account is first',
+        409,
+        'destination_missing'
+      );
+    const offer = planFor(claim, release, destination).methods.find(
+      (m) => m.route === route
+    );
+    if (offer?.state !== 'ready')
+      throw new PayoutFlowError(
+        'This payout method is not available for your account',
+        409,
+        'method_unavailable'
+      );
+    const validation = validateReleaseBank(route, destination, input);
     if (!validation.ok || !validation.account) {
       return {
         validation,
         release: await releaseView(claim, release, atlaesIban),
       };
     }
+    const amountEur = Number(release.clientAmountEur);
+    const quote =
+      route === 'B'
+        ? buildQuote(
+            amountEur,
+            destination.currency,
+            await ecbReferenceRate(destination.currency)
+          )
+        : null;
+    if (route === 'B' && !quote)
+      throw new PayoutFlowError(
+        'We can’t show a current estimate. Please try again or choose another available method.',
+        409,
+        'quote_unavailable'
+      );
+    const now = new Date();
+    const routeChoice: PayoutRouteChoiceLog = {
+      option: route === 'A' ? 1 : route === 'B' ? 2 : 3,
+      route,
+      currency: validation.account.currency,
+      amountAvailableEur: amountEur,
+      costRate: quote?.tier ?? null,
+      costEur: quote?.costEur ?? null,
+      estimatedTargetAmount: quote?.estimate ?? null,
+      referenceRate: quote?.referenceRate ?? null,
+      referenceRateDate: quote?.rateDate ?? null,
+      shownAt: now.toISOString(),
+      disclosureVersion: ROUTE_DISCLOSURE_VERSION,
+      quote,
+      eurReceiptConfirmedAt: route === 'C' ? now.toISOString() : null,
+    };
     const account: PayoutAccount = validation.account;
     const reasons: PayoutReviewReason[] = reviewReasons(
       {
@@ -2072,10 +2401,15 @@ export class PayoutFlowService {
       .update(payoutReleases)
       .set({
         account,
-        accountConfirmedAt: new Date(),
-        // EUR → SEPA without a choice; otherwise the route step decides.
-        route: currency === 'EUR' ? 'A' : null,
-        routeChoice: null,
+        accountConfirmedAt: now,
+        route,
+        routeChoice,
+        // Keep what the client asked for: a SEPA account in another
+        // country does not change the preference.
+        routing: {
+          ...((release.routing as PayoutRouting | null) ?? {}),
+          destination,
+        },
         reviewRequired: needsReview,
         reviewReasons: reasons,
         reviewClearedAt: keepClearance ? release.reviewClearedAt : null,
@@ -2106,6 +2440,8 @@ export class PayoutFlowService {
       claim.id,
       {
         releaseId,
+        route,
+        quote,
         reviewReasons: reasons,
       }
     );
@@ -2154,148 +2490,101 @@ export class PayoutFlowService {
     }).catch(() => false);
   }
 
-  /** Step 2 data: route options for the confirmed account (text F). */
-  static async getRouteOptions(
-    userId: string,
-    releaseId: string
-  ): Promise<RouteOptions> {
-    const { release } = await this.releaseForUser(userId, releaseId);
-    const account = release.account as PayoutAccount | null;
-    if (!account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const rate =
-      account.currency === 'EUR'
-        ? null
-        : await ecbReferenceRate(account.currency);
-    return buildRouteOptions({
-      amountAvailableEur: Number(release.clientAmountEur),
-      currency: account.currency,
-      referenceRate: rate,
-    });
-  }
-
   /**
-   * Step 2: the client's route choice, logged with what was displayed
-   * (option, cost figure, estimate, reference rate + timestamp,
-   * disclosure version). Option 1 for a non-EUR account means a separate
-   * EUR account: the client re-enters it on step 1 (`needsEurAccount`).
+   * Refreshes an expired estimate. `changed`: the client has to look at it
+   * and sign again (spec v1.5, screen 3).
    */
-  static async chooseRoute(
-    userId: string,
-    releaseId: string,
-    option: 1 | 2 | 3
-  ): Promise<{
-    release: ReleaseView;
-    needsEurAccount: boolean;
-    errors?: BankValidationResult['errors'];
-  }> {
-    const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
-      throw new PayoutFlowError('This release is no longer open', 409);
-    const account = release.account as PayoutAccount | null;
-    if (!account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const options = await this.getRouteOptions(userId, releaseId);
-    const chosen = options.options.find((o) => o.option === option);
-    if (!chosen || !chosen.available)
-      throw new PayoutFlowError('This payout option is not available');
-    const route = routeForOption(option);
-    if (route === 'A' && account.currency !== 'EUR') {
-      return {
-        release: await releaseView(claim, release, atlaesIban),
-        needsEurAccount: true,
-      };
-    }
-    if (route === 'C') {
-      const v = validateBankDetails(
-        {
-          ...account,
-          iban: account.iban,
-          accountNumber: account.accountNumber,
-          routingNumber:
-            account.routingLabel === 'Routing number'
-              ? account.routingValue
-              : null,
-          ifsc: account.routingLabel === 'IFSC' ? account.routingValue : null,
-          sortCode:
-            account.routingLabel === 'Sort code' ? account.routingValue : null,
-          bsb: account.routingLabel === 'BSB' ? account.routingValue : null,
-          transitNumber:
-            account.routingLabel === 'Transit/Institution'
-              ? account.routingValue?.split('-')[0]
-              : null,
-          institutionNumber:
-            account.routingLabel === 'Transit/Institution'
-              ? account.routingValue?.split('-')[1]
-              : null,
-          clabe: account.country === 'MX' ? account.accountNumber : null,
-        },
-        'C'
-      );
-      if (!v.ok)
-        return {
-          release: await releaseView(claim, release, atlaesIban),
-          needsEurAccount: false,
-          errors: v.errors,
-        };
-    }
-    const log: PayoutRouteChoiceLog = {
-      option,
-      route,
-      currency: options.currency,
-      amountAvailableEur: options.amountAvailableEur,
-      costRate: chosen.costRate,
-      costEur: chosen.costEur,
-      estimatedTargetAmount: chosen.estimatedTargetAmount,
-      referenceRate: options.referenceRate?.rate ?? null,
-      referenceRateDate: options.referenceRate?.date ?? null,
-      shownAt: new Date().toISOString(),
-      disclosureVersion: ROUTE_DISCLOSURE_VERSION,
-    };
+  private static async freshQuote(
+    release: ReleaseRow
+  ): Promise<{ release: ReleaseRow; changed: boolean }> {
+    const choice = release.routeChoice as PayoutRouteChoiceLog | null;
+    if (release.route !== 'B' || !choice) return { release, changed: false };
+    const old = choice.quote ?? null;
+    if (old && !quoteExpired(old)) return { release, changed: false };
+    const currency = (release.account as PayoutAccount | null)?.currency ?? '';
+    const quote = buildQuote(
+      Number(release.clientAmountEur),
+      currency,
+      await ecbReferenceRate(currency)
+    );
     const [updated] = await db
       .update(payoutReleases)
-      .set({ route, routeChoice: log, updatedAt: new Date() })
-      .where(eq(payoutReleases.id, releaseId))
+      .set({
+        routeChoice: {
+          ...choice,
+          quote,
+          costRate: quote?.tier ?? null,
+          costEur: quote?.costEur ?? null,
+          estimatedTargetAmount: quote?.estimate ?? null,
+          referenceRate: quote?.referenceRate ?? null,
+          referenceRateDate: quote?.rateDate ?? null,
+        },
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payoutReleases.id, release.id),
+          eq(payoutReleases.status, 'open')
+        )
+      )
       .returning();
-    await this.audit({ id: userId }, 'payout_route_chosen', claim.id, {
-      releaseId,
-      ...log,
-    });
     return {
-      release: await releaseView(claim, updated, atlaesIban),
-      needsEurAccount: false,
+      release: updated ?? release,
+      changed: !old || !quote || quoteDiffers(old, quote),
     };
   }
 
-  private static zeInput(
+  private static async zeInput(
     claim: ClaimRow,
     release: ReleaseRow,
-    now: Date,
-    docNumber: string,
+    signature: ZahlungserklaerungInput['signature'],
     atlaesIban: string | null
-  ): ZahlungserklaerungInput {
+  ): Promise<ZahlungserklaerungInput> {
     const account = release.account as PayoutAccount;
+    const route = (release.route as PayoutRouteCode) ?? 'A';
+    const quote = quoteOf(release);
+    const funding =
+      route === 'B'
+        ? await PayoutAccountsService.get('summitfx_collection')
+        : null;
+    const sent = Number(release.clientAmountEur);
+    const limit = dailyTransferLimitEur();
     return {
       firstName: claim.firstName ?? '',
       lastName: claim.lastName ?? '',
-      aktenzeichen: claim.lawFirmRef ?? '[AZ]',
+      aktenzeichen: claim.lawFirmRef ?? '',
       amountReceivedEur: Number(release.amountReceivedEur),
-      invoiceNumber: release.invoiceNumber ?? '[Rechnungsnummer]',
-      atlaesIban: atlaesIban ?? '[ATLAES-IBAN]',
-      route: (release.route as PayoutRouteCode) ?? 'A',
+      invoiceNumber: release.invoiceNumber ?? '',
+      atlaesIban: atlaesIban ?? '',
+      route,
       account: {
         accountHolder: account.accountHolder,
         bank: account.bank,
-        accountNumber: account.accountNumber || account.iban || '',
+        country: account.country,
+        accountNumber: account.iban || account.accountNumber || '',
         bic: account.bic ?? null,
         routingLabel: account.routingLabel ?? null,
         routingValue: account.routingValue ?? null,
+        accountType: account.accountType ?? null,
+        bankAddress: account.bankAddress ?? null,
         currency: account.currency,
       },
-      date: berlinWallClock(now),
-      signedAt: berlinWallClock(now),
-      documentId: docNumber,
+      conversion:
+        quote && funding
+          ? {
+              fundingAccountHolder: funding.holder,
+              tier: quote.tier,
+              costEur: quote.costEur,
+              clientRate: quote.clientRate,
+              estimate: quote.estimate,
+              rateDate: quote.rateDate,
+              quotedAt: new Date(quote.quotedAt),
+            }
+          : null,
+      // For managed conversion two funding transfers say nothing about how
+      // often the client is credited, so the document does not mention them.
+      twoTransfers: route !== 'B' && sent > limit && sent <= 2 * limit,
+      signature,
       feeConfig: payoutFeeConfig(),
       deregistrationSurchargeEur: Number(
         release.deregistrationSurchargeEur ?? 0
@@ -2303,67 +2592,109 @@ export class PayoutFlowService {
     };
   }
 
-  /** Screen 12 preview: the D + E text the client signs. */
+  /**
+   * What the client is about to sign, or why it is not ready. The document
+   * is only built once nothing is missing, so it never has placeholders.
+   * `version` identifies the exact text: the signature is refused for any
+   * other one (outdated tab, new estimate, changed account).
+   */
+  private static async draftZe(claim: ClaimRow, row: ReleaseRow) {
+    const atlaesIban = await currentAtlaesIban();
+    const { release, changed } = await this.freshQuote(row);
+    const blockers = await signingBlockers(
+      claim,
+      release,
+      atlaesIban,
+      !!(await this.latestDecision(claim.id, true))
+    );
+    if (blockers.length)
+      return {
+        release,
+        changed,
+        blockers,
+        atlaesIban,
+        text: null,
+        version: null,
+      };
+    const text = buildZahlungserklaerungText(
+      await this.zeInput(claim, release, null, atlaesIban)
+    );
+    const version = createHash('sha256')
+      .update(JSON.stringify([release.route, text.german, text.english]))
+      .digest('hex')
+      .slice(0, 32);
+    return { release, changed, blockers, atlaesIban, text, version };
+  }
+
+  /** Step 4: the document inline, before signing. */
   static async previewZe(
     userId: string,
     releaseId: string
-  ): Promise<{ text: ZahlungserklaerungText; blockers: string[] }> {
-    const atlaesIban = await currentAtlaesIban();
+  ): Promise<{
+    text: ZahlungserklaerungText | null;
+    version: string | null;
+    blockers: string[];
+    /** The estimate was refreshed and differs from the one shown before. */
+    estimateChanged: boolean;
+    quote: PayoutQuote | null;
+    twoTransfers: boolean;
+  }> {
     const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (!release.account)
-      throw new PayoutFlowError('Confirm your bank details first', 409);
-    const text = buildZahlungserklaerungText(
-      this.zeInput(claim, release, new Date(), '[ID]', atlaesIban)
-    );
-    // Before signing the timestamp and signature do not exist yet; show the
-    // template placeholders (Figma 12).
-    const placeholder = (line: string): string =>
-      line
-        .replace(
-          / am .+ · Dokument-ID \[ID\]$/,
-          ' am [Zeitstempel] · Dokument-ID [ID]'
-        )
-        .replace(
-          / on .+ · Document ID \[ID\]$/,
-          ' on [timestamp] · Document ID [ID]'
-        )
-        .replace(/Unterschrift:$/, 'Unterschrift: [Unterschrift]')
-        .replace(/Signature:$/, 'Signature: [signature]');
-    const mapSections = (xs: typeof text.german) =>
-      xs.map((sec) => ({ ...sec, lines: sec.lines.map(placeholder) }));
+    const d = await this.draftZe(claim, release);
+    const sent = Number(release.clientAmountEur);
+    const limit = dailyTransferLimitEur();
     return {
-      text: {
-        ...text,
-        german: mapSections(text.german),
-        english: mapSections(text.english),
-      },
-      blockers: await signingBlockers(
-        claim,
-        release,
-        atlaesIban,
-        !!(await this.latestDecision(claim.id, true))
-      ),
+      text: d.text,
+      version: d.version,
+      blockers: d.blockers,
+      estimateChanged: d.changed,
+      quote: quoteOf(d.release),
+      twoTransfers:
+        d.release.route !== 'B' && sent > limit && sent <= 2 * limit,
     };
   }
 
+  /** "Open full document" / "Download PDF" before signing. */
+  static async draftZePdf(userId: string, releaseId: string): Promise<Buffer> {
+    const { claim, release } = await this.openRelease(userId, releaseId);
+    const d = await this.draftZe(claim, release);
+    if (!d.text)
+      throw new PayoutFlowError(
+        'The payment instruction is not ready yet',
+        409,
+        d.blockers.join(',')
+      );
+    const pdf = await PDFDocument.create();
+    pdf.setTitle('Zahlungserklärung (Entwurf)');
+    await renderZahlungserklaerung(
+      pdf,
+      await this.zeInput(claim, d.release, null, d.atlaesIban)
+    );
+    return Buffer.from(await pdf.save());
+  }
+
   /**
-   * Step 3: drawn signature → ZE PDF (D + E, one signature event), stored
-   * immutably on the case with its audit record; event "ZE signed"; the
-   * claim enters the payout queue (`payout_released_at`).
+   * Drawn signature → ZE PDF (both languages, one signature event), stored
+   * immutably on the case with its audit record; the claim enters the
+   * payout queue (`payout_released_at`). Signing twice (double click, a
+   * retry after a lost answer) returns the instruction signed first.
    */
   static async sign(
     userId: string,
     releaseId: string,
-    input: { signatureDataUrl: string; ip: string | null }
+    input: { signatureDataUrl: string; ip: string | null; version: string }
   ): Promise<{ release: ReleaseView; url: string | null }> {
-    const atlaesIban = await currentAtlaesIban();
-    const { claim, release } = await this.releaseForUser(userId, releaseId);
-    if (release.status !== 'open')
+    const { claim, release: current } = await this.releaseForUser(
+      userId,
+      releaseId
+    );
+    if (current.status === 'signed') return this.signedResult(claim, current);
+    if (current.status !== 'open')
       throw new PayoutFlowError('This release is no longer open', 409);
     // Spec v1.5: confirming or reporting an issue comes before the payout.
     if (readinessGated(claim)) {
-      const decision = release.decisionId
-        ? await this.decisionById(release.decisionId)
+      const decision = current.decisionId
+        ? await this.decisionById(current.decisionId)
         : await this.latestDecision(claim.id, true);
       if (decision && !decision.reviewOutcome)
         throw new PayoutFlowError(
@@ -2372,17 +2703,21 @@ export class PayoutFlowService {
           'review_open'
         );
     }
-    const blockers = await signingBlockers(
+    const { release, blockers, atlaesIban, version } = await this.draftZe(
       claim,
-      release,
-      atlaesIban,
-      !!(await this.latestDecision(claim.id, true))
+      current
     );
     if (blockers.length)
       throw new PayoutFlowError(
         'The payment instruction cannot be signed yet',
         409,
         blockers.join(',')
+      );
+    if (version !== input.version)
+      throw new PayoutFlowError(
+        'Your payment instruction has changed. Please review it and sign again.',
+        409,
+        'instruction_changed'
       );
     const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(
       input.signatureDataUrl || ''
@@ -2394,38 +2729,22 @@ export class PayoutFlowService {
 
     const now = new Date();
     const docNumber = documentNumber(now);
-    const zeInput = this.zeInput(claim, release, now, docNumber, atlaesIban);
     const pdf = await PDFDocument.create();
     pdf.setTitle(`Zahlungserklärung ${docNumber}`);
     const text = await renderZahlungserklaerung(
       pdf,
-      zeInput,
+      await this.zeInput(
+        claim,
+        release,
+        { signedAt: now, documentId: docNumber },
+        atlaesIban
+      ),
       new Uint8Array(png)
     );
     const bytes = Buffer.from(await pdf.save());
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     const fileName = `Zahlungserklaerung-${docNumber}.pdf`;
     const s3Key = `claims/${claim.id}/payout/ze/${docNumber}.pdf`;
-    await uploadFile(s3Key, bytes, 'application/pdf');
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: claim.userId,
-        fileName,
-        fileType: 'application/pdf',
-        fileSize: bytes.length,
-        s3Key,
-        documentType: 'zahlungserklaerung',
-        status: 'completed',
-      })
-      .returning();
-    await db.insert(claimDocuments).values({
-      claimId: claim.id,
-      documentId: doc.id,
-      documentRole: 'zahlungserklaerung',
-    });
-
-    const account = release.account as PayoutAccount;
     const auditRecord = {
       ...((release.auditRecord as object) ?? {}),
       event: 'ZE signed',
@@ -2436,44 +2755,86 @@ export class PayoutFlowService {
       ip: input.ip,
       documentId: docNumber,
       documentSha256: sha256,
+      documentVersion: version,
       route: release.route,
       figures: text.split,
       invoiceNumber: release.invoiceNumber,
-      account,
+      decisionId: release.decisionId,
+      matchedAt: release.matchedAt,
+      account: release.account,
       routeChoice: release.routeChoice,
+      acknowledged:
+        release.route === 'B' ? 'instruction+conversion' : 'instruction',
       disclosureVersion:
         (release.routeChoice as PayoutRouteChoiceLog | null)
           ?.disclosureVersion ?? null,
     };
-    const [updated] = await db
-      .update(payoutReleases)
-      .set({
-        status: 'signed',
-        zeDocumentNumber: docNumber,
-        zeDocumentId: doc.id,
-        zeS3Key: s3Key,
-        zeSha256: sha256,
-        signedAt: now,
-        signerIp: input.ip,
-        auditRecord,
-        updatedAt: now,
-      })
-      .where(
-        and(eq(payoutReleases.id, releaseId), eq(payoutReleases.status, 'open'))
+    const updated: ReleaseRow | null = await db.transaction(async (tx: any) => {
+      // One signature per release, and only on the row that was reviewed.
+      const [row] = await tx
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (
+        row?.status !== 'open' ||
+        row.updatedAt?.getTime() !== release.updatedAt?.getTime()
       )
-      .returning();
-    if (!updated)
-      throw new PayoutFlowError('This release is no longer open', 409);
-    await db
-      .update(claimsTable)
-      .set({
-        payoutReleasedAt: now,
-        payoutReleaseId: releaseId,
-        payoutZeDocumentId: doc.id,
-        payoutZeS3Key: s3Key,
-        updatedAt: now,
-      })
-      .where(eq(claimsTable.id, claim.id));
+        return null;
+      await uploadFile(s3Key, bytes, 'application/pdf');
+      const [doc] = await tx
+        .insert(documents)
+        .values({
+          userId: claim.userId,
+          fileName,
+          fileType: 'application/pdf',
+          fileSize: bytes.length,
+          s3Key,
+          documentType: 'zahlungserklaerung',
+          status: 'completed',
+        })
+        .returning();
+      await tx.insert(claimDocuments).values({
+        claimId: claim.id,
+        documentId: doc.id,
+        documentRole: 'zahlungserklaerung',
+      });
+      const [signed] = await tx
+        .update(payoutReleases)
+        .set({
+          status: 'signed',
+          zeDocumentNumber: docNumber,
+          zeDocumentId: doc.id,
+          zeS3Key: s3Key,
+          zeSha256: sha256,
+          signedAt: now,
+          signerIp: input.ip,
+          auditRecord,
+          updatedAt: now,
+        })
+        .where(eq(payoutReleases.id, releaseId))
+        .returning();
+      await tx
+        .update(claimsTable)
+        .set({
+          payoutReleasedAt: now,
+          payoutReleaseId: releaseId,
+          payoutZeDocumentId: doc.id,
+          payoutZeS3Key: s3Key,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claim.id));
+      return signed as ReleaseRow;
+    });
+    if (!updated) {
+      const { release: other } = await this.releaseForUser(userId, releaseId);
+      if (other.status === 'signed') return this.signedResult(claim, other);
+      throw new PayoutFlowError(
+        'Your payment instruction has changed. Please review it and sign again.',
+        409,
+        'instruction_changed'
+      );
+    }
     await this.audit({ id: userId }, 'payout_ze_signed', claim.id, auditRecord);
     logger.info('Payout: ZE signed', {
       claimId: claim.id,
@@ -2492,9 +2853,16 @@ export class PayoutFlowService {
       });
     }
     await PayoutEmailService.run(claim.id);
+    return this.signedResult(claim, updated);
+  }
+
+  private static async signedResult(
+    claim: ClaimRow,
+    release: ReleaseRow
+  ): Promise<{ release: ReleaseView; url: string | null }> {
     return {
-      release: await releaseView(claim, updated, atlaesIban),
-      url: await getPresignedUrl(s3Key, 900),
+      release: await releaseView(claim, release, await currentAtlaesIban()),
+      url: release.zeS3Key ? await getPresignedUrl(release.zeS3Key, 900) : null,
     };
   }
 

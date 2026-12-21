@@ -1,11 +1,10 @@
 /**
  * Payout-flow copy. The review screens (1, 1a) follow "Refund decision &
- * payout release" v1.5 (18 Dec 2026; Figma section G), as does screen 2.
- * The payout method and signing screens still carry the platform brief of
- * 2026-09-16 (Part 3 F, verbatim) and Figma section B, 11–12.
+ * payout release" v1.5 (18 Dec 2026; Figma section G), as do the payout
+ * screens 2 to 4.
  */
 
-import type { PayoutRelease } from '@/lib/payout-api';
+import type { PayoutQuote } from '@/lib/payout-api';
 
 /** Refund decision & payout release v1.5 (18 Dec 2026), screen 1. */
 export const ENTGELT_EXPLAINER = {
@@ -141,91 +140,191 @@ export const REFUND_COPY = {
   held: 'We’ll email you when you can continue. There’s nothing you need to do.',
 };
 
-/** Bank details step. */
-export const RELEASE_FIGMA = {
-  title: 'Check your bank details',
-  lead: (x: string) => `You have ${x} available for payout.`,
-  bankTitle: 'Bank details',
-  bankHint: 'Pre-filled from your application',
-  /** Nothing to pre-fill: the client chose "Add bank details later". */
-  bankHintDeferred: 'You chose to add these later',
-  /** Nothing to pre-fill, for another reason (e.g. an older claim). */
-  bankHintEmpty: 'Add the account for your payout',
-  sepaCheck:
-    'Checked: valid IBAN · account currency EUR → paid by SEPA, no route choice needed.',
-  reviewNotice:
-    'If you change your bank details, name an account holder other than yourself, or use an account in a country other than your residence or nationality, we send a notice to your registered email and ATLAES reviews the payout details before the transfer.',
-};
-
-/**
- * Hint on the release bank-details card (Figma 10 / 23 / 31): "Pre-filled"
- * only when there is an account to show; otherwise say why the fields are
- * empty.
- */
-export function releaseBankHint(
-  release: Pick<PayoutRelease, 'account' | 'prefill' | 'bankDetailsDeferred'>
-): string {
-  const p = release.prefill;
-  if (release.account || p.iban || p.accountNumber || p.routingValue) {
-    return RELEASE_FIGMA.bankHint;
-  }
-  return release.bankDetailsDeferred
-    ? RELEASE_FIGMA.bankHintDeferred
-    : RELEASE_FIGMA.bankHintEmpty;
-}
-
-/** Part 3 F — verbatim, with the placeholders filled. Provisional copy. */
-export const ROUTE_COPY = {
+/** Spec v1.5, screen 3 — verbatim, except the labels marked as chrome. */
+export const METHOD_COPY = {
   title: 'How would you like to receive your refund?',
-  lead: (x: string) =>
-    `Choose how your ${x} available for payout reaches your account.`,
-  option1Title: 'Keep it in euros',
-  option1:
-    'Best if you already have a EUR account. We transfer your refund to a EUR account that accepts SEPA payments — no transfer fee from us. Your refund stays in euros; if you convert it later, your account provider’s exchange rate and fees apply.',
-  option2Title: 'Leave the conversion to us',
-  option2: (v: {
-    currency: string;
-    p: string;
-    y: string;
-    x: string;
-    /** null: no ECB reference rate for the currency, so no estimate. */
-    z: string | null;
-    institution: string;
-  }) =>
-    `Best if you want to receive ${v.currency} without arranging the conversion yourself. We coordinate the conversion and payout through our payment partner SummitFX. Your conversion cost: ${v.p} — approximately ${v.y} on your ${v.x} payout, included in the exchange rate and not charged separately.${v.z !== null ? ` You receive approximately ${v.currency} ${v.z}.*` : ''} Your payment is executed by ${v.institution}, and you receive a receipt showing the exchange rate applied.`,
-  option2Disclosure:
-    'Our connection to SummitFX: Anna Kliem and Johannes Kühn, the founders of ATLAES GmbH, are also minority shareholders in SummitFX and therefore have a personal financial interest in this service.',
-  option3Title: 'Let my bank handle the conversion',
-  option3:
-    'We send your refund in euros to your foreign-currency account by international bank transfer (SWIFT). The banks involved set the exchange rate and any transfer or receiving fees, so the amount arriving depends on their rates and charges. In our experience this route usually costs more and takes longer than option 2.',
-  handTitle: 'Need a hand choosing?',
-  hand1: 'Already have a EUR account and want your refund paid into it?',
-  hand2: (currency: string) =>
-    `Need your refund in ${currency} and want us to arrange the conversion and payout?`,
-  hand3:
-    'Want euros sent to your foreign-currency account for your bank to convert?',
-  footnote: (when: string) =>
-    `* Estimated using the mid-market rate at ${when}, adjusted for the conversion cost shown above. The final amount depends on the exchange rate when the conversion takes place.`,
-  /** Figma 11 wording of the brief's tier rule. */
-  tierRule:
-    'Tier rule for the conversion cost: 1.5% below EUR 15,000 · 1.0% from EUR 15,000 to 25,000 · 0.7% above EUR 25,000, applied to the amount available for payout.',
-  /** Figma 11 info box (chrome). */
-  info: (currency: string) =>
-    `Your account is in ${currency}, so your refund has to be converted at some point. None of the options is preselected.`,
+  available: (x: string) => ['You have ', x, ' available for payout.'] as const,
+  change: 'Change',
+  cta: 'Check bank details',
+  back: 'Back',
+  managed: {
+    title: (currency: string) => `Receive my refund in ${currency}`,
+    estimate: 'Estimated payout',
+    cost: (percent: string, eur: string) =>
+      `SummitFX arranges the conversion and transfer through TransferMate. The all-inclusive cost of ${percent} (${eur}) is already included in the exchange rate.`,
+    rate: 'Estimated rate',
+    caveat:
+      'The final rate is set when the payment is processed. Your confirmation will show the rate used.',
+    howTitle: 'How is the exchange rate calculated?',
+    how: (date: string) =>
+      `Your estimate uses the reference rate from the European Central Bank on ${date}, adjusted for the conversion cost. The percentage depends on the full euro amount available for payout.`,
+    reference: 'Reference rate',
+    afterCost: 'Estimated rate after conversion cost',
+    tiers: [
+      ['Below €15,000', '1.5%'],
+      ['€15,000 through €25,000 inclusive', '1.0%'],
+      ['Above €25,000', '0.7%'],
+    ],
+    included: 'The cost is included in the estimate. We don’t deduct it again.',
+    founders:
+      'Germany Pension Refund’s founders are also minority shareholders in SummitFX.',
+  },
+  swift: {
+    title: 'Let my bank handle the conversion',
+    text: 'Vividius sends euros directly to your bank by international transfer (SWIFT). Your bank applies its exchange rate if it converts the funds.',
+    charges:
+      'Sending, intermediary and receiving bank charges, exchange rates and taxes may reduce the amount you receive. We can’t confirm the final amount in advance.',
+    chargeTitle: 'What could my bank charge?',
+    charge:
+      'Even if receiving a transfer is free, your bank may include a conversion margin in its rate. Ask your bank for its EUR buying rate and incoming transfer charges.',
+    titleEur: 'Send euros to my bank account',
+    textEur:
+      'Vividius sends euros directly to your bank by international transfer (SWIFT). Bank charges may reduce the amount you receive.',
+  },
+  sepa: {
+    title: 'Receive my refund in euros (SEPA)',
+    payout: 'Payout',
+    text: 'We’ll transfer euros to your own SEPA account. We charge no transfer fee. If you convert the money later, your provider’s rates and fees apply.',
+  },
+  unavailableTitle: 'Estimate unavailable',
+  unavailable:
+    'We can’t show a current estimate. Please try again or choose another available method.',
+  tryAgain: 'Try again',
+  changedTitle: 'Your estimate has changed',
+  changed: 'Please review the updated amount.',
+  checkTitle: 'We need to check your payout options',
+  check: 'We’ll contact you if we need more information.',
+  unsupported: (currency: string) =>
+    `We can’t send ${currency} to this account. Please choose an available method or use a different account.`,
+  /** Chrome. */
+  loadFailed: 'Your payout options could not be loaded.',
 };
 
-/** Figma 12 chrome. */
-export const SIGN_FIGMA = {
-  title: 'Sign the payment instruction',
-  lead: 'Read the Zahlungserklärung below, then draw your signature. The German version is authoritative; the English translation follows below it in the same document.',
-  firm: 'Vividius Rechtsanwälte',
-  docLabel: 'Zahlungserklärung',
-  drawLabel: 'Draw your signature',
+/** Screen 3 without a usable destination. */
+export const DESTINATION_COPY = {
+  title: 'Where is your bank account?',
+  /** Chrome (Figma G07). */
+  lead: 'Tell us where your bank is and which currency you’d like. We’ll show the payout options available for that account.',
+  country: 'Bank country',
+  currency: 'Preferred payout currency',
+  cta: 'Show payout options',
+  /** Chrome. */
+  countryError: 'Choose the country of your bank',
+  currencyError: 'Choose a currency from the list',
+  placeholder: 'Start typing…',
+};
+
+/** Spec v1.5, screen 3a — verbatim, except the labels marked as chrome. */
+export const BANK_COPY = {
+  changeMethod: 'Change method',
+  edit: 'Edit',
+  change: 'Change bank account',
+  toOptions: 'Back to payout options',
+  back: 'Back',
+  cta: 'Review payout',
+  /** Chrome. */
+  saving: 'Saving…',
+  saveFailed: 'Your bank details could not be saved.',
+  country: 'Bank country',
+  holder: 'Account holder',
+  bank: 'Bank name',
+  managed: {
+    via: 'SummitFX via TransferMate',
+    title: 'Check your bank details',
+    lead: (currency: string) =>
+      `TransferMate will send ${currency} to this account. Check the details before you continue.`,
+    card: 'Your bank details',
+    estimate: 'Estimated payout',
+    included: (percent: string, eur: string) =>
+      `Includes the ${percent} conversion cost (${eur}). The rate is set at conversion.`,
+  },
+  swift: {
+    via: 'SWIFT in euros',
+    title: 'Bank details for a SWIFT transfer',
+    lead: 'Use the bank address and SWIFT/BIC shown in your bank’s instructions for incoming euro transfers.',
+    card: 'Your bank details',
+    available: 'Amount available',
+    confirm: (eurAccount: boolean) =>
+      'I confirm that my account can receive international transfers in euros. ' +
+      (eurAccount
+        ? 'I understand that bank charges may apply.'
+        : 'I understand that my bank and intermediary banks may apply their own exchange rates and charges.'),
+  },
+  sepa: {
+    title: 'Receive your refund in euros',
+    lead: (x: string) =>
+      `We’ll transfer ${x} to your own SEPA account. We charge no transfer fee.`,
+    payout: 'Payout by SEPA',
+    card: 'Your SEPA account',
+    enter: 'Enter your own IBAN for an account that accepts euros by SEPA.',
+  },
+  reviewTitle: 'We’re checking your bank details',
+  review:
+    'We’ll let you know when you can continue. If you didn’t make this change, please contact us immediately.',
+  contact: 'Contact us',
+};
+
+/** Spec v1.5, screen 4 — verbatim, except the labels marked as chrome. */
+export const SIGN_COPY = {
+  title: 'Review and authorise your payout',
+  lead: 'Check the amount, payout method and recipient account before signing.',
+  card: 'Your payout',
+  edit: 'Edit payout',
+  splitTitle: 'Show how the fee is split',
+  forConversion: 'Amount for conversion',
+  method: 'Method',
+  costInRate: 'Cost included in rate',
+  rate: 'Estimated rate',
+  estimate: 'Estimated payout',
+  source: (date: string) => `European Central Bank reference rate · ${date}`,
+  managedMethod: (currency: string) =>
+    `SummitFX via TransferMate · ${currency}`,
+  managedNote:
+    'The final amount depends on the rate when your euros are converted.',
+  swiftMethod: 'International transfer (SWIFT)',
+  sent: 'Amount sent in euros',
+  bank: 'Bank',
+  bankAddress: 'Bank address',
+  bic: 'SWIFT/BIC',
+  swiftNote: 'The banks involved may deduct charges.',
+  swiftNoteConversion: 'Any conversion uses your bank’s exchange rate.',
+  sepaMethod: 'SEPA transfer',
+  iban: 'IBAN',
+  sepaNote: 'We charge no transfer fee.',
+  twoTransfers: (x: string) =>
+    `Your refund will be sent in two transfers. Together they total ${x}.`,
+  docTitle: 'Payment instruction',
+  docNote:
+    'The German version is authoritative. The English translation follows in the same document.',
+  open: 'Open full document',
+  download: 'Download PDF',
+  draw: 'Draw your signature',
   clear: 'Clear',
+  /** Chrome. */
   padHint: 'Sign here with your finger or mouse',
   confirm:
-    'I have read the payment instruction above and confirm the amounts and the recipient account. The signed PDF is stored on my case and shown to me after signing.',
-  submit: 'Sign and submit',
+    'I have reviewed the payment instruction and confirm the amounts, selected payout method and recipient account.',
+  confirmManaged:
+    ' I understand the conversion cost and that the final exchange rate may differ from the estimate shown.',
+  later: 'You’ll be able to download the signed PDF from your account.',
+  cta: 'Sign and authorise payout',
+  submitting: 'Submitting…',
+  help: 'Help with signing',
+  back: 'Back',
+  checking:
+    'We’re checking whether your instruction was saved. Please wait before trying again.',
+  tryAgain: 'Try again',
+  /** Chrome. */
+  notSaved: 'Your instruction was not saved.',
+  changedTitle: 'Your payment instruction has changed',
+  changed: 'Please review it and sign again.',
+  drawFirst: 'Please draw your signature.',
+  confirmFirst:
+    'Please confirm that you have reviewed the payment instruction.',
+  notReadyTitle: 'You can’t sign yet',
+  notReady: (reasons: string) =>
+    `We’re still preparing your payment instruction: ${reasons}.`,
+  pdfFailed: 'The document could not be opened.',
 };
 
 export const EUR = new Intl.NumberFormat('en-GB', {
@@ -234,3 +333,25 @@ export const EUR = new Intl.NumberFormat('en-GB', {
 });
 
 export const eur = (n: number) => `€${EUR.format(n)}`;
+
+/** "₹374,030.48", with the decimals the currency uses. */
+export function money(amount: number, currency: string): string {
+  return new Intl.NumberFormat('en-GB', {
+    style: 'currency',
+    currency,
+  }).format(amount);
+}
+
+/** "€1 = ₹97.5150" */
+export function rateText(rate: number, currency: string): string {
+  return `€1 = ${new Intl.NumberFormat('en-GB', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 4,
+    maximumFractionDigits: 4,
+  }).format(rate)}`;
+}
+
+/** "1.5%" / "1.0%" / "0.7%" */
+export const tierText = (q: Pick<PayoutQuote, 'tier'>) =>
+  `${(q.tier * 100).toFixed(1)}%`;

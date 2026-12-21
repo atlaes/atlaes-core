@@ -191,23 +191,24 @@ describe('payout flow (db)', () => {
     const bad = await PayoutFlowService.saveBankDetails(
       userId,
       st.release!.id,
+      'A',
       {
         accountHolder: 'Joseph Okafor',
         bank: 'Commerzbank',
-        country: 'DE',
-        currency: 'EUR',
-        iban: 'DE89370400440532013001',
+        account: 'DE89370400440532013001',
       }
     );
     expect(bad.validation.ok).toBe(false);
-    const ok = await PayoutFlowService.saveBankDetails(userId, st.release!.id, {
-      accountHolder: 'Joseph Okafor',
-      bank: 'Commerzbank',
-      country: 'DE',
-      currency: 'EUR',
-      iban: 'DE89370400440532013000',
-      bic: 'COBADEFFXXX',
-    });
+    const ok = await PayoutFlowService.saveBankDetails(
+      userId,
+      st.release!.id,
+      'A',
+      {
+        accountHolder: 'Joseph Okafor',
+        bank: 'Commerzbank',
+        account: 'DE89370400440532013000',
+      }
+    );
     expect(ok.validation.ok).toBe(true);
     expect(ok.release.route).toBe('A');
     expect(ok.release.reviewRequired).toBe(true); // DE account, Nigerian resident
@@ -224,10 +225,7 @@ describe('payout flow (db)', () => {
     const details = {
       accountHolder: 'Joseph Okafor',
       bank: 'Commerzbank',
-      country: 'DE',
-      currency: 'EUR',
-      iban: 'DE89370400440532013000',
-      bic: 'COBADEFFXXX',
+      account: 'DE89370400440532013000',
     };
     const flag = async () =>
       (
@@ -240,15 +238,19 @@ describe('payout flow (db)', () => {
     expect(await flag()).toBe(false);
 
     // Same account saved again: still reviewed.
-    const same = await PayoutFlowService.saveBankDetails(userId, id, details);
+    const same = await PayoutFlowService.saveBankDetails(
+      userId,
+      id,
+      'A',
+      details
+    );
     expect(same.release.reviewRequired).toBe(false);
     expect(await flag()).toBe(false);
 
     // A different account: a new review, the old clearance is gone.
-    const changed = await PayoutFlowService.saveBankDetails(userId, id, {
+    const changed = await PayoutFlowService.saveBankDetails(userId, id, 'A', {
       ...details,
-      iban: 'DE02120300000000202051',
-      bic: 'BYLADEM1001',
+      account: 'DE02120300000000202051',
       bank: 'DKB',
     });
     expect(changed.validation.ok).toBe(true);
@@ -269,19 +271,44 @@ describe('payout flow (db)', () => {
       PayoutFlowService.sign(userId, id, {
         signatureDataUrl: png(),
         ip: '203.0.113.9',
+        version: '',
       })
     ).rejects.toThrow(/cannot be signed yet/);
     await PayoutFlowService.setInvoiceNumber(id, 'RE-2026-0415');
+    // The changed account waits for staff, not for the client (v1.5, 3a).
+    expect((await PayoutFlowService.previewZe(userId, id)).blockers).toEqual([
+      'details_review',
+    ]);
+    await PayoutFlowService.clearReview(id, { id: adminId });
     const preview = await PayoutFlowService.previewZe(userId, id);
     expect(preview.blockers).toEqual([]);
-    expect(preview.text.german.flatMap((s) => s.lines).join('\n')).toContain(
-      'Verwendungszweck: RE-2026-0415'
+    expect(
+      (await PayoutFlowService.draftZePdf(userId, id)).length
+    ).toBeGreaterThan(1000);
+    // Another version than the one reviewed (old tab) is refused.
+    await expect(
+      PayoutFlowService.sign(userId, id, {
+        signatureDataUrl: png(),
+        ip: null,
+        version: 'other',
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'instruction_changed' });
+    expect(preview.text!.german.flatMap((s) => s.lines).join('\n')).toContain(
+      'Verwendungszweck RE-2026-0415'
     );
     const res = await PayoutFlowService.sign(userId, id, {
       signatureDataUrl: png(),
       ip: '203.0.113.9',
+      version: preview.version!,
     });
     expect(res.release.status).toBe('signed');
+    // Repeated after a lost answer: the same signed instruction.
+    const again = await PayoutFlowService.sign(userId, id, {
+      signatureDataUrl: png(),
+      ip: null,
+      version: preview.version!,
+    });
+    expect(again.release.signedAt).toEqual(res.release.signedAt);
     const [rel] = await db
       .select()
       .from(payoutReleases)
@@ -295,14 +322,7 @@ describe('payout flow (db)', () => {
     expect(claim.payoutReleasedAt).toBeInstanceOf(Date);
     expect(claim.payoutReleaseId).toBe(id);
     expect(claim.payoutZeDocumentId).toBe(rel.zeDocumentId);
-    // still flagged until ATLAES Admin clears the review
-    expect(claim.payoutDetailsReviewRequired).toBe(true);
-    await PayoutFlowService.clearReview(id, { id: adminId });
-    const [cleared] = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.id, claimId));
-    expect(cleared.payoutDetailsReviewRequired).toBe(false);
+    expect(claim.payoutDetailsReviewRequired).toBe(false);
   });
 
   it('small refund + missing-period report on a second decision', async () => {

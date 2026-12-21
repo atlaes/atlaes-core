@@ -60,7 +60,11 @@ export function RefundBreakdown({ data }: { data: PayoutState }) {
       <div className="pay-actions">
         {b ? (
           <Link
-            href="/account/payout/release/bank"
+            href={
+              release.sepaReady
+                ? '/account/payout/release/bank?method=sepa'
+                : '/account/payout/release/route'
+            }
             className="pay-cta pay-cta-wide"
           >
             {release.sepaReady ? T.ctaSepa : T.cta}

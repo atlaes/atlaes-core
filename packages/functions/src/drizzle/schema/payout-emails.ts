@@ -67,6 +67,8 @@ export const PAYOUT_TASK_KINDS = [
   'periods_check',
   // Spec v1.5 screen 2: the fee split does not add up or match the invoice.
   'figures_check',
+  // Spec v1.5 screen 3: coverage or bank fields of a payout method unclear.
+  'payout_options_check',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

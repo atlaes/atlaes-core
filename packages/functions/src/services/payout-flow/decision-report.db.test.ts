@@ -122,6 +122,7 @@ describe('report a missing period or amount (db)', () => {
       PayoutFlowService.sign(userId, st.release!.id, {
         signatureDataUrl: '',
         ip: null,
+        version: '',
       })
     ).rejects.toMatchObject({ status: 409, code: 'review_open' });
   });

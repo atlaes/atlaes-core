@@ -13,24 +13,16 @@ import {
   type ReleaseFigures,
 } from './refund-breakdown';
 import {
-  bankFieldsFor,
   countryCode,
   isValidAbaRouting,
   isValidBic,
   isValidClabe,
   isValidIban,
-  isValidIfsc,
-  isValidSortCode,
-  validateBankDetails,
 } from './bank-validation';
-import { buildRouteOptions, conversionCostRate } from './providers';
+import { conversionCostRate } from './providers';
 import { computeFeeSplit } from '../drv-pack/fee';
 import { parseEcbDailyXml } from './ecb';
-import {
-  currencyRoute,
-  extraBeneficiaryFields,
-  normaliseCurrency,
-} from './currency-routing';
+import { normaliseCurrency } from './currency-routing';
 import { parseGermanAmount, parsePeriodsFromOcr } from './periods';
 import { holderIsClient, reviewReasons } from './review-flags';
 
@@ -155,65 +147,12 @@ describe('refund breakdown (spec v1.5, screen 2)', () => {
   });
 });
 
-describe('route options (text F)', () => {
-  it('EUR account → SEPA, no choice', () => {
-    const r = buildRouteOptions({
-      amountAvailableEur: 100,
-      currency: 'EUR',
-      referenceRate: null,
-    });
-    expect(r.choiceNeeded).toBe(false);
-    expect(r.options.map((o) => o.route)).toEqual(['A']);
-  });
-
+describe('conversion cost and reference rate', () => {
   it('tiers 1.5 / 1.0 / 0.7 %', () => {
     expect(conversionCostRate(14999.99)).toBe(0.015);
     expect(conversionCostRate(15000)).toBe(0.01);
     expect(conversionCostRate(25000)).toBe(0.01);
     expect(conversionCostRate(25000.01)).toBe(0.007);
-  });
-
-  it('option 2 figures on the amount available (Figma 11)', () => {
-    const r = buildRouteOptions({
-      amountAvailableEur: 27101.9,
-      currency: 'usd',
-      referenceRate: { rate: 1.1, date: '2026-09-21' },
-    });
-    const o2 = r.options[1];
-    expect(o2.available).toBe(true);
-    expect(o2.costRate).toBe(0.007);
-    expect(o2.costEur).toBe(189.71);
-    expect(o2.estimatedTargetAmount).toBe(
-      Math.round((27101.9 - 189.71) * 1.1 * 100) / 100
-    );
-  });
-
-  it('option 2 only for TransferMate currencies; no estimate without a rate', () => {
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'VES',
-        referenceRate: { rate: 655, date: 'x' },
-      }).options[1].available
-    ).toBe(false);
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'USD',
-        referenceRate: null,
-      }).options[1]
-    ).toMatchObject({ available: true, estimatedTargetAmount: null });
-    // Informal code normalised (NTD → TWD), TransferMate executes.
-    expect(
-      buildRouteOptions({
-        amountAvailableEur: 5000,
-        currency: 'ntd',
-        referenceRate: null,
-      })
-    ).toMatchObject({
-      currency: 'TWD',
-      options: [{}, { available: true, executedBy: 'TransferMate' }, {}],
-    });
   });
 
   it('parses the ECB daily XML', () => {
@@ -246,110 +185,9 @@ describe('bank validators', () => {
     expect(isValidAbaRouting('021000022')).toBe(false);
     expect(isValidAbaRouting('12345')).toBe(false);
   });
-  it('IFSC, sort code, CLABE', () => {
-    expect(isValidIfsc('SBIN0001234')).toBe(true);
-    expect(isValidIfsc('SBIN1001234')).toBe(false);
-    expect(isValidSortCode('12-34-56')).toBe(true);
-    expect(isValidSortCode('12-34-5')).toBe(false);
+  it('CLABE', () => {
     expect(isValidClabe('032180000118359719')).toBe(true);
     expect(isValidClabe('032180000118359718')).toBe(false);
-  });
-
-  it('shows only the fields the route needs', () => {
-    expect(bankFieldsFor('DE', 'A').map((f) => [f.key, f.required])).toEqual([
-      ['iban', true],
-      ['bic', false],
-    ]);
-    expect(bankFieldsFor('US', 'B').map((f) => [f.key, f.required])).toEqual([
-      ['accountNumber', true],
-      ['routingNumber', true],
-      ['bic', false],
-    ]);
-    expect(
-      bankFieldsFor('US', 'C').find((f) => f.key === 'bic')?.required
-    ).toBe(true);
-    expect(bankFieldsFor('IN', 'B').map((f) => f.key)).toContain('ifsc');
-    expect(bankFieldsFor('AU', 'B').map((f) => f.key)).toContain('bsb');
-    expect(bankFieldsFor('CA', 'B').map((f) => f.key)).toEqual([
-      'accountNumber',
-      'transitNumber',
-      'institutionNumber',
-      'bic',
-    ]);
-    expect(bankFieldsFor('MX', 'C').map((f) => f.key)).toEqual([
-      'clabe',
-      'bic',
-    ]);
-    expect(bankFieldsFor('TR', 'C').map((f) => f.key)).toEqual(['iban', 'bic']);
-  });
-
-  it('validates and normalises SEPA details', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'Joseph Okafor',
-        bank: 'Commerzbank',
-        country: 'DE',
-        currency: 'EUR',
-        iban: 'de89370400440532013000',
-        bic: 'cobadeffxxx',
-      },
-      'A'
-    );
-    expect(r.ok).toBe(true);
-    expect(r.account).toMatchObject({
-      iban: 'DE89 3704 0044 0532 0130 00',
-      accountNumber: 'DE89 3704 0044 0532 0130 00',
-      bic: 'COBADEFFXXX',
-      routingLabel: null,
-    });
-  });
-
-  it('rejects SEPA for non-EUR and mismatched IBAN country', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'A',
-        bank: 'B',
-        country: 'NL',
-        currency: 'USD',
-        iban: 'DE89370400440532013000',
-      },
-      'A'
-    );
-    expect(r.ok).toBe(false);
-    expect(r.errors.currency).toBeTruthy();
-    expect(r.errors.iban).toBeTruthy();
-  });
-
-  it('US route C with routing label for the ZE', () => {
-    const r = validateBankDetails(
-      {
-        accountHolder: 'Jane Doe',
-        bank: 'Chase',
-        country: 'US',
-        currency: 'USD',
-        accountNumber: '123456789',
-        routingNumber: '021000021',
-        bic: 'CHASUS33',
-      },
-      'C'
-    );
-    expect(r.ok).toBe(true);
-    expect(r.account).toMatchObject({
-      routingLabel: 'Routing number',
-      routingValue: '021000021',
-    });
-    const missingBic = validateBankDetails(
-      {
-        accountHolder: 'Jane Doe',
-        bank: 'Chase',
-        country: 'US',
-        currency: 'USD',
-        accountNumber: '123456789',
-        routingNumber: '021000021',
-      },
-      'C'
-    );
-    expect(missingBic.errors.bic).toBeTruthy();
   });
 
   it('country names to codes', () => {
@@ -447,38 +285,10 @@ describe('periods from OCR', () => {
   });
 });
 
-describe('currency routing (owner file 30 Oct 2026)', () => {
-  it('routes EUR direct, TransferMate currencies to TM, the rest nowhere', () => {
-    expect(currencyRoute('eur')).toBe('direct');
-    expect(currencyRoute('COP')).toBe('transfermate');
-    expect(currencyRoute('RMB')).toBe('transfermate');
+describe('currency codes', () => {
+  it('normalises informal codes', () => {
     expect(normaliseCurrency(' yen ')).toBe('JPY');
-    expect(currencyRoute('VES')).toBe('unsupported');
-  });
-
-  it('asks BRL clients for CPF and phone on the conversion route', () => {
-    const base = {
-      accountHolder: 'Ana Souza',
-      bank: 'Banco Exemplo',
-      country: 'BR',
-      currency: 'BRL',
-      iban: 'BR1800360305000010009795493C1',
-      bic: 'BOFAUS3NXXX',
-    };
-    const missing = validateBankDetails(base, 'B');
-    expect(missing.errors.taxId).toMatch(/CPF/);
-    expect(missing.errors.phone).toBeDefined();
-    const ok = validateBankDetails(
-      { ...base, taxId: '123.456.789-09', phone: '+55 11 91234 5678' },
-      'B'
-    );
-    expect(ok.errors.taxId).toBeUndefined();
-    expect(ok.errors.phone).toBeUndefined();
-    expect(ok.account).toMatchObject({
-      taxId: '12345678909',
-      phone: '+5511912345678',
-    });
-    // EUR SEPA route never asks for them.
-    expect(extraBeneficiaryFields('EUR')).toEqual([]);
+    expect(normaliseCurrency('ntd')).toBe('TWD');
+    expect(normaliseCurrency('eur')).toBe('EUR');
   });
 });

@@ -1,58 +1,13 @@
 // VERBATIM COPY of packages/functions/src/services/payout-flow/bank-validation.ts
 // (the backend validates again). Keep both files identical below this line.
 /**
- * Bank-detail validation for the release step (brief Part 2 §3):
- * country-specific fields, only the ones the chosen route needs —
- * IBAN/BIC for IBAN countries, US routing number, India IFSC, UK sort
- * code, Australia BSB, Canada transit/institution, Mexico CLABE, else a
- * plain account number, plus the extra beneficiary fields the conversion
- * partner needs for some currencies (tax ID, phone). Pure: the GPR app
- * keeps verbatim copies of this file and currency-routing.ts
- * (apps/gpr/components/account/payout/).
+ * Bank identifiers and countries: IBAN, BIC, CLABE, account numbers and
+ * country names. The fields a payout method needs are in
+ * release-methods.ts, the ones at intake in intake-profiles.ts. Pure: the
+ * GPR app keeps a verbatim copy (apps/gpr/components/account/payout/).
  */
 
-import { extraBeneficiaryFields, normaliseCurrency } from './currency-routing';
-
 export type PayoutRoute = 'A' | 'B' | 'C';
-
-export type BankFieldKey =
-  | 'iban'
-  | 'bic'
-  | 'accountNumber'
-  | 'routingNumber'
-  | 'ifsc'
-  | 'sortCode'
-  | 'bsb'
-  | 'transitNumber'
-  | 'institutionNumber'
-  | 'clabe';
-
-export interface BankFieldSpec {
-  key: BankFieldKey;
-  label: string;
-  required: boolean;
-}
-
-export interface BankDetailsInput {
-  accountHolder: string;
-  bank: string;
-  country: string; // ISO 3166-1 alpha-2
-  currency: string; // ISO 4217
-  iban?: string | null;
-  bic?: string | null;
-  accountNumber?: string | null;
-  routingNumber?: string | null;
-  ifsc?: string | null;
-  sortCode?: string | null;
-  bsb?: string | null;
-  transitNumber?: string | null;
-  institutionNumber?: string | null;
-  clabe?: string | null;
-  /** Beneficiary tax ID (CPF for BRL, 12 digits for BDT). */
-  taxId?: string | null;
-  /** Beneficiary phone number in international format. */
-  phone?: string | null;
-}
 
 /** What the Zahlungserklärung and the payout queue need. */
 export interface NormalizedAccount {
@@ -67,6 +22,20 @@ export interface NormalizedAccount {
   routingValue: string | null;
   taxId?: string | null;
   phone?: string | null;
+  /** Release step v1.5: "Resident" / "Non-Resident". */
+  accountType?: string | null;
+  /** Of the beneficiary's address, where the currency needs it. */
+  region?: string | null;
+  postalCode?: string | null;
+  /** SWIFT only: the bank's address, never the client's. */
+  bankAddress?: BankAddress | null;
+}
+
+export interface BankAddress {
+  street: string;
+  city: string;
+  postalCode: string | null;
+  region: string | null;
 }
 
 // IBAN lengths per country (SWIFT IBAN registry).
@@ -233,29 +202,6 @@ export function isValidAbaRouting(raw: string | null | undefined): boolean {
   return sum % 10 === 0 && v !== '000000000';
 }
 
-/** India IFSC: 4 letters, a zero, 6 alphanumerics. */
-export function isValidIfsc(raw: string | null | undefined): boolean {
-  return /^[A-Z]{4}0[A-Z0-9]{6}$/.test(compact(raw));
-}
-
-/** UK sort code: 6 digits (12-34-56). */
-export function isValidSortCode(raw: string | null | undefined): boolean {
-  return /^\d{6}$/.test(compact(raw));
-}
-
-/** Australia BSB: 6 digits (123-456). */
-export function isValidBsb(raw: string | null | undefined): boolean {
-  return /^\d{6}$/.test(compact(raw));
-}
-
-export function isValidCaTransit(raw: string | null | undefined): boolean {
-  return /^\d{5}$/.test(compact(raw));
-}
-
-export function isValidCaInstitution(raw: string | null | undefined): boolean {
-  return /^\d{3}$/.test(compact(raw));
-}
-
 /** Mexico CLABE: 18 digits, weights 3-7-1, check digit (10 − sum mod 10) mod 10. */
 export function isValidClabe(raw: string | null | undefined): boolean {
   const v = compact(raw);
@@ -264,234 +210,6 @@ export function isValidClabe(raw: string | null | undefined): boolean {
   let sum = 0;
   for (let i = 0; i < 17; i++) sum += (Number(v[i]) * w[i % 3]) % 10;
   return (10 - (sum % 10)) % 10 === Number(v[17]);
-}
-
-/** Generic account number per country (digits; length bounds where known). */
-export function isValidAccountNumber(
-  raw: string | null | undefined,
-  country: string
-): boolean {
-  const v = compact(raw);
-  const bounds: Record<string, [number, number]> = {
-    US: [4, 17],
-    GB: [8, 8],
-    AU: [5, 10],
-    CA: [7, 12],
-    IN: [9, 18],
-    NZ: [15, 16],
-  };
-  const [min, max] = bounds[country] ?? [4, 34];
-  if (country === 'NZ' || country in bounds) {
-    return new RegExp(`^\\d{${min},${max}}$`).test(v);
-  }
-  return new RegExp(`^[A-Z0-9]{${min},${max}}$`).test(v);
-}
-
-const F = {
-  iban: { key: 'iban', label: 'IBAN' },
-  bic: { key: 'bic', label: 'BIC' },
-  accountNumber: { key: 'accountNumber', label: 'Account number' },
-  routingNumber: { key: 'routingNumber', label: 'Routing number (ABA)' },
-  ifsc: { key: 'ifsc', label: 'IFSC' },
-  sortCode: { key: 'sortCode', label: 'Sort code' },
-  bsb: { key: 'bsb', label: 'BSB' },
-  transitNumber: { key: 'transitNumber', label: 'Transit number' },
-  institutionNumber: { key: 'institutionNumber', label: 'Institution number' },
-  clabe: { key: 'clabe', label: 'CLABE' },
-} as const;
-
-const req = (f: { key: BankFieldKey; label: string }, required = true) => ({
-  ...f,
-  required,
-});
-
-/**
- * Fields shown for an account country and route. Route A (SEPA) always
- * needs an IBAN; B (SummitFX) the local clearing details; C (SWIFT) the
- * local details plus a BIC.
- */
-export function bankFieldsFor(
-  country: string,
-  route: PayoutRoute
-): BankFieldSpec[] {
-  const c = (country || '').toUpperCase();
-  const swift = route === 'C';
-  if (route === 'A') return [req(F.iban), req(F.bic, false)];
-  switch (c) {
-    case 'US':
-      return [req(F.accountNumber), req(F.routingNumber), req(F.bic, swift)];
-    case 'IN':
-      return [req(F.accountNumber), req(F.ifsc), req(F.bic, swift)];
-    case 'GB':
-      return [req(F.accountNumber), req(F.sortCode), req(F.bic, swift)];
-    case 'AU':
-      return [req(F.accountNumber), req(F.bsb), req(F.bic, swift)];
-    case 'CA':
-      return [
-        req(F.accountNumber),
-        req(F.transitNumber),
-        req(F.institutionNumber),
-        req(F.bic, swift),
-      ];
-    case 'MX':
-      return [req(F.clabe), req(F.bic, swift)];
-    default:
-      if (IBAN_LENGTHS[c]) return [req(F.iban), req(F.bic, swift)];
-      return [req(F.accountNumber), req(F.bic, true)];
-  }
-}
-
-const CHECKS: Record<BankFieldKey, (v: string, country: string) => boolean> = {
-  iban: (v) => isValidIban(v),
-  bic: (v) => isValidBic(v),
-  accountNumber: (v, c) => isValidAccountNumber(v, c),
-  routingNumber: (v) => isValidAbaRouting(v),
-  ifsc: (v) => isValidIfsc(v),
-  sortCode: (v) => isValidSortCode(v),
-  bsb: (v) => isValidBsb(v),
-  transitNumber: (v) => isValidCaTransit(v),
-  institutionNumber: (v) => isValidCaInstitution(v),
-  clabe: (v) => isValidClabe(v),
-};
-
-const MESSAGES: Record<BankFieldKey, string> = {
-  iban: 'Please enter a valid IBAN.',
-  bic: 'Please enter a valid BIC (8 or 11 characters).',
-  accountNumber: 'Please enter a valid account number.',
-  routingNumber: 'Please enter a valid 9-digit routing number.',
-  ifsc: 'Please enter a valid IFSC (e.g. SBIN0001234).',
-  sortCode: 'Please enter a valid 6-digit sort code.',
-  bsb: 'Please enter a valid 6-digit BSB.',
-  transitNumber: 'Please enter a valid 5-digit transit number.',
-  institutionNumber: 'Please enter a valid 3-digit institution number.',
-  clabe: 'Please enter a valid 18-digit CLABE.',
-};
-
-export interface BankValidationResult {
-  ok: boolean;
-  errors: Partial<
-    Record<
-      | BankFieldKey
-      | 'accountHolder'
-      | 'bank'
-      | 'country'
-      | 'currency'
-      | 'taxId'
-      | 'phone',
-      string
-    >
-  >;
-  account: NormalizedAccount | null;
-}
-
-/** Routing label/value pair as printed on the ZE ("[Routing-Nummer/IFSC/Sort Code/BSB]"). */
-function routingOf(
-  input: BankDetailsInput,
-  country: string,
-  route: PayoutRoute
-): { label: string | null; value: string | null } {
-  if (route === 'A') return { label: null, value: null };
-  switch (country) {
-    case 'US':
-      return { label: 'Routing number', value: compact(input.routingNumber) };
-    case 'IN':
-      return { label: 'IFSC', value: compact(input.ifsc) };
-    case 'GB':
-      return { label: 'Sort code', value: compact(input.sortCode) };
-    case 'AU':
-      return { label: 'BSB', value: compact(input.bsb) };
-    case 'CA':
-      return {
-        label: 'Transit/Institution',
-        value: `${compact(input.transitNumber)}-${compact(input.institutionNumber)}`,
-      };
-    default:
-      return { label: null, value: null };
-  }
-}
-
-export function validateBankDetails(
-  input: BankDetailsInput,
-  route: PayoutRoute
-): BankValidationResult {
-  const errors: BankValidationResult['errors'] = {};
-  const country = (input.country || '').toUpperCase();
-  const currency = normaliseCurrency(input.currency);
-  if (!input.accountHolder?.trim())
-    errors.accountHolder = 'Please enter the account holder.';
-  if (!input.bank?.trim()) errors.bank = 'Please enter the bank name.';
-  if (!/^[A-Z]{2}$/.test(country)) errors.country = 'Please choose a country.';
-  if (!/^[A-Z]{3}$/.test(currency))
-    errors.currency = 'Please choose the account currency.';
-  if (route === 'A' && currency && currency !== 'EUR')
-    errors.currency = 'SEPA transfers need a EUR account.';
-  if (route === 'A' && country && !SEPA_COUNTRIES.has(country))
-    errors.country = 'SEPA transfers need an account in a SEPA country.';
-
-  for (const field of bankFieldsFor(country, route)) {
-    const value = (input[field.key] ?? '').toString();
-    if (!value.trim()) {
-      if (field.required) errors[field.key] = MESSAGES[field.key];
-      continue;
-    }
-    if (!CHECKS[field.key](value, country))
-      errors[field.key] = MESSAGES[field.key];
-  }
-  // Extra beneficiary fields the conversion partner needs (routing file).
-  const extra = route === 'A' ? [] : extraBeneficiaryFields(currency);
-  const taxId = (input.taxId ?? '').replace(/[\s./-]/g, '');
-  const phone = (input.phone ?? '').replace(/[\s()-]/g, '');
-  if (extra.includes('taxId') || taxId) {
-    const ok =
-      currency === 'BRL'
-        ? /^\d{11}$/.test(taxId)
-        : currency === 'BDT'
-          ? /^\d{12}$/.test(taxId)
-          : /^[A-Za-z0-9]{4,20}$/.test(taxId);
-    if (!ok)
-      errors.taxId =
-        currency === 'BRL'
-          ? 'Please enter your CPF (11 digits).'
-          : currency === 'BDT'
-            ? 'Please enter your 12-digit tax ID.'
-            : 'Please enter your tax ID.';
-  }
-  if ((extra.includes('phone') || phone) && !/^\+?\d{6,15}$/.test(phone))
-    errors.phone =
-      'Please enter your phone number with the country code, e.g. +55 11 91234 5678.';
-  if (route === 'A' && !errors.iban && country && input.iban) {
-    if (compact(input.iban).slice(0, 2) !== country)
-      errors.iban = 'The IBAN does not match the account country.';
-  }
-
-  const ok = Object.keys(errors).length === 0;
-  if (!ok) return { ok, errors, account: null };
-
-  const fields = bankFieldsFor(country, route).map((f) => f.key);
-  const routing = routingOf(input, country, route);
-  const accountNumber =
-    fields.indexOf('iban') >= 0
-      ? formatIban(input.iban)
-      : fields.indexOf('clabe') >= 0
-        ? compact(input.clabe)
-        : compact(input.accountNumber);
-  return {
-    ok,
-    errors,
-    account: {
-      accountHolder: input.accountHolder.trim(),
-      bank: input.bank.trim(),
-      country,
-      currency,
-      iban: fields.indexOf('iban') >= 0 ? formatIban(input.iban) : null,
-      bic: input.bic?.trim() ? compact(input.bic) : null,
-      accountNumber,
-      routingLabel: routing.label,
-      routingValue: routing.value,
-      ...(taxId ? { taxId } : {}),
-      ...(phone ? { phone: phone.startsWith('+') ? phone : `+${phone}` } : {}),
-    },
-  };
 }
 
 // Withdrawn codes Intl still names ("DD" → "Germany", "YU", …).
@@ -581,9 +299,4 @@ export function countryName(code: string | null | undefined): string {
   } catch {
     return code;
   }
-}
-
-/** Default route for an account currency: EUR → SEPA (no choice). */
-export function routeNeedsChoice(currency: string): boolean {
-  return (currency || '').toUpperCase() !== 'EUR';
 }

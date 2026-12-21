@@ -131,6 +131,7 @@ describe('payout figures check (db)', () => {
       PayoutFlowService.sign(userId, releaseId, {
         signatureDataUrl: '',
         ip: null,
+        version: '',
       })
     ).rejects.toMatchObject({ status: 409 });
   });

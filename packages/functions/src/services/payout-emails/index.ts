@@ -141,6 +141,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   deadline_passed: 'Objection deadline appears to have passed',
   periods_check: 'Check the periods on the decision',
   figures_check: 'Check the fees and the payout amount',
+  payout_options_check: 'Check the payout options for the client’s account',
 };
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
