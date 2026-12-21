@@ -1,146 +1,198 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { apiErrorMessage } from '@/lib/account-api';
 import type { PayoutState } from '@/lib/payout-api';
-import { fileBadge, validateAccountFile } from '../Dropzone';
+import { validateAccountFile } from '../Dropzone';
 import { formatFileSize } from '../format';
-import { REVIEW_COPY, REVIEW_FIGMA as T } from './copy';
+import { REPORT_COPY as T, REVIEW_COPY } from './copy';
+import { Disclosure } from './Disclosure';
 import { FormalDeadline } from './FormalDeadline';
 import {
-  Footer,
   NothingOpen,
   PayoutFrame,
   Question,
-  REVIEW_TITLE,
+  reviewChrome,
 } from './PayoutFrame';
-import { useReportMissing } from './usePayout';
+import { ReportAcknowledgement } from './ReportAcknowledgement';
+import { submitProblem, type UploadRow } from './report-uploads';
+import { useReportDraft } from './useReportDraft';
+import { useSubmitReport } from './usePayout';
 
-/** Figma 09 · Report missing periods (option B of the review task). */
+function FileRow({
+  row,
+  disabled,
+  onRetry,
+  onRemove,
+}: {
+  row: UploadRow;
+  disabled: boolean;
+  onRetry: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <li className="pay-file">
+      <span className="pay-file-box">
+        <span className="pay-file-name">{row.name}</span>
+        {row.status === 'uploading' ? (
+          <progress
+            className="pay-progressbar"
+            max={100}
+            value={row.progress}
+            aria-label={`Uploading ${row.name}`}
+          />
+        ) : row.status === 'failed' ? (
+          <span className="pay-error" role="alert">
+            {row.error || T.uploadFailed}
+          </span>
+        ) : row.size ? (
+          <span className="pay-file-size">{formatFileSize(row.size)}</span>
+        ) : null}
+      </span>
+      {row.status === 'uploaded' ? (
+        <span className="pay-chip">{T.uploaded}</span>
+      ) : null}
+      {row.status === 'failed' && row.file ? (
+        <button
+          type="button"
+          className="pay-link"
+          onClick={onRetry}
+          disabled={disabled}
+        >
+          {T.tryAgain}
+          <span className="acc-sr-only"> {row.name}</span>
+        </button>
+      ) : null}
+      {row.status !== 'uploading' ? (
+        <button
+          type="button"
+          className="pay-link"
+          onClick={onRemove}
+          disabled={disabled}
+        >
+          {T.remove}
+          <span className="acc-sr-only"> {row.name}</span>
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+/** Figma G03 / G03b · 1a Report a missing period or amount (spec v1.5). */
 export function ReportMissing({ data }: { data: PayoutState }) {
   const router = useRouter();
-  const report = useReportMissing();
-  const [description, setDescription] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const submitReport = useSubmitReport();
+  const decision = data.decision;
+  const draft = useReportDraft(decision?.id ?? null, data.reportDraft);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const decision = data.decision;
   const releaseOpen = data.release?.status === 'open';
+  const chrome = reviewChrome(data);
+  const reviewed = !!decision?.reviewOutcome;
+
+  const onwards = reviewed && releaseOpen;
+  useEffect(() => {
+    if (onwards) router.replace('/account/payout/release');
+  }, [onwards, router]);
+  if (onwards) return null;
+
+  if (submitted && data.report) {
+    return (
+      <PayoutFrame {...chrome}>
+        <Question title={T.title} />
+        <ReportAcknowledgement report={data.report} />
+        <p className="pay-body-text">{REVIEW_COPY.nextStepByEmail}</p>
+        <Link href="/account" className="pay-cta pay-cta-wide">
+          Back to your account
+        </Link>
+      </PayoutFrame>
+    );
+  }
+
+  if (!decision || reviewed) {
+    return (
+      <PayoutFrame {...chrome}>
+        <NothingOpen />
+      </PayoutFrame>
+    );
+  }
+
+  const busy = submitReport.isPending;
 
   const add = (list: FileList | null) => {
-    if (!list) return;
-    const problems: string[] = [];
+    if (!list || busy) return;
     const good: File[] = [];
+    const problems: string[] = [];
     for (let i = 0; i < list.length; i++) {
       const p = validateAccountFile(list[i]);
       if (p) problems.push(p);
       else good.push(list[i]);
     }
     setError(problems.length ? problems.join(' ') : null);
-    if (good.length) setFiles((prev) => prev.concat(good));
+    draft.addFiles(good);
   };
-
-  if (submitted) {
-    return (
-      <PayoutFrame title={REVIEW_TITLE}>
-        <Question title={T.missingTitle} />
-        <div className="pay-ok" role="status">
-          <span className="pay-ok-tick" aria-hidden="true">
-            ✓
-          </span>
-          <p>{REVIEW_COPY.reportReceived}</p>
-        </div>
-        {releaseOpen ? (
-          <Footer
-            backHref="/account"
-            cta="Continue"
-            onCta={() => router.push('/account/payout/release')}
-          />
-        ) : (
-          <>
-            <p className="pay-lead">{REVIEW_COPY.nextStepByEmail}</p>
-            <Footer
-              backHref="/account"
-              cta="Back to your account"
-              onCta={() => router.push('/account')}
-            />
-          </>
-        )}
-      </PayoutFrame>
-    );
-  }
-
-  if (!decision || decision.reviewOutcome) {
-    return (
-      <PayoutFrame title={REVIEW_TITLE}>
-        <NothingOpen />
-      </PayoutFrame>
-    );
-  }
+  const choose = () => input.current?.click();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    if (!description.trim()) {
-      setError('Please describe what is missing or wrong.');
-      return;
-    }
+    const { description, rows, noEvidence } = draft;
+    const problem = submitProblem({ description, rows, noEvidence });
+    setError(problem);
+    if (problem) return;
+    draft.stopSaving();
     try {
-      await report.mutateAsync({ decisionId: decision.id, description, files });
-      setSubmitted(true);
+      await submitReport.mutateAsync({
+        decisionId: decision.id,
+        description,
+        noEvidence,
+      });
+      if (!releaseOpen) setSubmitted(true);
     } catch (err) {
-      setError(
-        apiErrorMessage(
-          err,
-          'Your report did not go through. Please try again.'
-        )
-      );
+      draft.resumeSaving();
+      setError(apiErrorMessage(err, T.submitFailed));
     }
   };
 
-  const busy = report.isPending;
-
   return (
-    <PayoutFrame title={REVIEW_TITLE}>
-      <Question title={T.missingTitle} lead={T.missingLead} />
-      <FormalDeadline decision={decision} report />
+    <PayoutFrame {...chrome}>
+      <Question title={T.title} />
       <form onSubmit={submit} noValidate className="pay-col">
-        <div className="pay-field">
-          <label htmlFor="pay-missing" className="pay-label">
-            {T.missingLabel}
+        <div className="pay-stack-16">
+          <label htmlFor="pay-missing" className="pay-h2">
+            {T.descriptionLabel}
           </label>
           <textarea
             id="pay-missing"
-            className="pay-textarea"
-            placeholder={T.missingPlaceholder}
-            value={description}
+            className="pay-textarea pay-textarea-short"
+            placeholder={T.descriptionPlaceholder}
+            value={draft.description}
             maxLength={5000}
-            onChange={(e) => setDescription(e.target.value)}
+            required
+            aria-describedby="pay-missing-hint"
+            onChange={(e) => draft.setDescription(e.target.value)}
             disabled={busy}
           />
-          <p className="pay-muted">{T.missingHint}</p>
+          <p id="pay-missing-hint" className="pay-muted">
+            {T.descriptionHint}
+          </p>
         </div>
 
-        <div className="pay-stack-10">
-          <span className="pay-label" id="pay-payslips">
-            {T.payslipsLabel}
-          </span>
-          <div
-            role="button"
-            tabIndex={0}
-            aria-labelledby="pay-payslips"
+        <div className="pay-stack-16">
+          <h2 id="pay-payslips" className="pay-h2">
+            {T.uploadTitle}
+          </h2>
+          <p className="pay-body-text">{T.uploadText}</p>
+          <button
+            type="button"
             className="pay-drop"
+            aria-describedby="pay-payslips"
             data-active={dragging ? 'true' : 'false'}
-            onClick={() => input.current?.click()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                input.current?.click();
-              }
-            }}
+            onClick={choose}
+            disabled={busy}
             onDragOver={(e) => {
               e.preventDefault();
               setDragging(true);
@@ -152,75 +204,111 @@ export function ReportMissing({ data }: { data: PayoutState }) {
               add(e.dataTransfer.files);
             }}
           >
-            <p className="pay-drop-title">{T.dropTitle}</p>
-            <p className="pay-muted">{T.dropHint}</p>
-            <input
-              ref={input}
-              type="file"
-              multiple
-              accept=".pdf,.jpg,.jpeg,.png"
-              className="acc-sr-only"
-              onChange={(e) => {
-                add(e.target.files);
-                e.target.value = '';
-              }}
-            />
-          </div>
-          {files.map((f, i) => (
-            <div className="pay-file" key={f.name + i}>
-              <span className="pay-file-badge" aria-hidden="true">
-                {fileBadge(f.name)}
-              </span>
-              <span className="pay-file-box">
-                <span className="pay-file-name">{f.name}</span>
-                <span className="pay-file-size">
-                  {formatFileSize(f.size)} · ready
-                </span>
-              </span>
-              <span className="pay-file-ok" aria-hidden="true">
-                ✓
-              </span>
+            <span className="pay-drop-choose">{T.choose}</span>
+            <span className="pay-muted">{T.chooseHint}</span>
+          </button>
+          <input
+            ref={input}
+            type="file"
+            multiple
+            tabIndex={-1}
+            aria-hidden="true"
+            accept=".pdf,.jpg,.jpeg,.png"
+            className="acc-sr-only"
+            onChange={(e) => {
+              add(e.target.files);
+              e.target.value = '';
+            }}
+          />
+          {draft.rows.length ? (
+            <>
+              <ul className="pay-files" aria-label={T.uploadTitle}>
+                {draft.rows.map((row) => (
+                  <FileRow
+                    key={row.key}
+                    row={row}
+                    disabled={busy}
+                    onRetry={() => draft.retry(row.key)}
+                    onRemove={() => {
+                      setError(null);
+                      draft
+                        .remove(row.key)
+                        .catch((e) =>
+                          setError(apiErrorMessage(e, T.removeFailed))
+                        );
+                    }}
+                  />
+                ))}
+              </ul>
               <button
                 type="button"
-                className="pay-file-remove"
-                onClick={() => setFiles(files.filter((_, j) => j !== i))}
-                aria-label={'Remove ' + f.name}
+                className="pay-link"
+                onClick={choose}
                 disabled={busy}
               >
-                Remove
+                {T.addMore}
               </button>
-            </div>
-          ))}
-          {files.length ? (
-            <button
-              type="button"
-              className="pay-add"
-              onClick={() => input.current?.click()}
-            >
-              {T.addMore}
-            </button>
+            </>
           ) : null}
         </div>
 
-        <div className="pay-warn" role="note">
-          <span className="pay-warn-bang" aria-hidden="true">
-            !
-          </span>
-          <p className="pay-warn-strong">{REVIEW_COPY.payslipNotice}</p>
-        </div>
+        <Disclosure
+          id="pay-no-payslips"
+          title={T.noPayslips}
+          defaultOpen={draft.noEvidence}
+        >
+          <div className="pay-nopayslips">
+            <p>{T.exempt}</p>
+            <p>{T.askEmployer}</p>
+            <button
+              type="button"
+              className="pay-secondary"
+              onClick={choose}
+              disabled={busy}
+            >
+              {T.otherRecord}
+            </button>
+            <label className="pay-confirm">
+              <input
+                type="checkbox"
+                checked={draft.noEvidence}
+                disabled={busy || draft.hasUploaded}
+                onChange={(e) => draft.setNoEvidence(e.target.checked)}
+              />
+              <span>{T.noEvidence}</span>
+            </label>
+            <p className="pay-muted">{T.noEvidenceNote}</p>
+          </div>
+        </Disclosure>
 
+        <FormalDeadline decision={decision} />
+
+        {draft.saveFailed ? (
+          <p className="pay-muted" role="status">
+            {T.draftNotSaved}
+          </p>
+        ) : null}
         {error ? (
           <p className="pay-error" role="alert">
             {error}
           </p>
         ) : null}
 
-        <Footer
-          backHref="/account/payout/review"
-          cta={busy ? 'Submitting…' : T.submit}
-          type="submit"
-          disabled={busy}
-        />
+        <div className="pay-actions">
+          <button
+            type="submit"
+            className="pay-cta pay-cta-wide"
+            disabled={busy}
+          >
+            {busy ? 'Submitting…' : releaseOpen ? T.submit : T.submitOnly}
+          </button>
+          <Link
+            href="/account/payout/review"
+            className="pay-link pay-link-center"
+          >
+            {T.back}
+          </Link>
+        </div>
       </form>
     </PayoutFrame>
   );

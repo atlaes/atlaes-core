@@ -78,6 +78,28 @@ export interface EscrowDecision {
   /** null for bAV. */
   formalDeadline: FormalDeadline | null;
   deadlineVerifiedAt: string | null;
+  documentUrl: string | null;
+  refundAmountEur: number | null;
+  periods: DecisionPeriod[];
+  /** The client sees the table only when this is 'ok'. */
+  periodsCheck: 'ok' | 'check' | 'none';
+}
+
+export interface DecisionPeriod {
+  from: string;
+  to: string;
+  entgeltEur: number | null;
+  contributionsEur: number | null;
+}
+
+/** What the client reported on "Report a missing period or amount". */
+export interface DecisionReport {
+  id: string;
+  createdAt: string | null;
+  status: 'open' | 'done';
+  description: string;
+  evidence: 'received' | 'needed';
+  files: { id: string; name: string; url: string | null }[];
 }
 
 export interface EscrowView {
@@ -86,6 +108,7 @@ export interface EscrowView {
   readinessGated: boolean;
   /** Latest published decision. */
   decision: EscrowDecision | null;
+  reports: DecisionReport[];
   pendingUpload: {
     decisionId: string;
     uploadedAt: string | null;
@@ -154,6 +177,21 @@ export async function saveDecisionDeadline(
   input: { notificationDate: string | null; objectionDeadline: string | null }
 ) {
   await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, input);
+}
+
+export async function saveDecisionPeriods(
+  claimId: string,
+  decisionId: string,
+  periods: DecisionPeriod[]
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, { periods });
+}
+
+/** Checked: also closes the report's payout tasks. */
+export async function resolveReport(reportId: string) {
+  await apiClient.post(`/admin/payout/customer-inputs/${reportId}/resolve`, {
+    note: null,
+  });
 }
 
 export async function recordOnwardTransfer(

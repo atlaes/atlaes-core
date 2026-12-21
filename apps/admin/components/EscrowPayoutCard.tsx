@@ -22,6 +22,7 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import {
   Button,
   ErrorText,
@@ -236,7 +237,17 @@ export function EscrowPayoutCard({
             onDone={refresh}
           />
         )}
+        {s.decision && (
+          <DecisionPeriods
+            key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}
+            claimId={claimId}
+            decision={s.decision}
+            onDone={refresh}
+          />
+        )}
       </div>
+
+      <DecisionReports reports={s.reports ?? []} onDone={refresh} />
 
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (

@@ -15,6 +15,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { PayoutFlowService } from '.';
+import { DecisionReportService } from './decision-report';
 import { clearPayoutAccountCache } from '../payout-accounts';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -142,11 +143,11 @@ describe('payout flow (db)', () => {
     expect(Number(r.clientAmountEur)).toBe(27101.9);
     // Same amount as the decision to the cent: matched automatically.
     const st = await PayoutFlowService.getClientState(userId);
-    expect(st.tasks.map((t) => t.kind)).toEqual([
-      'review_decision',
-      'release_refund',
-    ]);
-    expect(st.decision?.periods).toHaveLength(1);
+    // The review comes first (spec v1.5); the payout opens after it.
+    expect(st.tasks.map((t) => t.kind)).toEqual(['review_decision']);
+    // One period of 3,557.25 does not explain 29,601.90: no table.
+    expect(st.decision?.periodsCheck).toBe('check');
+    expect(st.decision?.periods).toEqual([]);
     expect(st.release?.panel.variant).toBe('standard');
     expect(st.release?.blockers).toEqual(
       expect.arrayContaining(['bank_details_missing', 'invoice_missing'])
@@ -319,7 +320,10 @@ describe('payout flow (db)', () => {
     expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
     // No amount on the decision: staff match it, with a reason.
     await expect(
-      PayoutFlowService.reportMissing(userId, d.id, 'x', [])
+      DecisionReportService.submit(userId, d.id, {
+        description: 'x',
+        noEvidence: true,
+      })
     ).rejects.toMatchObject({ status: 404 });
     await expect(
       PayoutFlowService.matchRelease(r.id, {}, { id: adminId })
@@ -332,12 +336,11 @@ describe('payout flow (db)', () => {
     const slip = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'payslip.pdf', {
       type: 'application/pdf',
     });
-    const { inputId } = await PayoutFlowService.reportMissing(
-      userId,
-      d.id,
-      'March 2019 to August 2019 at Acme, Berlin missing',
-      [slip]
-    );
+    const { inputId } = await DecisionReportService.submit(userId, d.id, {
+      description: 'March 2019 to August 2019 at Acme, Berlin missing',
+      noEvidence: false,
+      files: [slip],
+    });
     const [input] = await db
       .select()
       .from(payoutCustomerInputs)

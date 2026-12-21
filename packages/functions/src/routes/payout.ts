@@ -4,9 +4,17 @@
  * acts on the client's own current claim.
  *
  *   GET  /                              tasks + decision + release state
- *   GET  /decision/:id/document         { url } presigned Bescheid (15 min)
- *   POST /decision/:id/confirm          option A "Confirm periods and amounts"
- *   POST /decision/:id/report           multipart { description, files[] }
+ *   GET  /decision/:id/document         { url } presigned Bescheid (15 min);
+ *                                        ?download=1 serves it as a download
+ *   POST /decision/:id/confirm          "Everything looks right"
+ *   PUT  /decision/:id/report-draft     { description, noEvidence }
+ *   POST /decision/:id/report-draft/files            multipart { file }
+ *   DELETE /decision/:id/report-draft/files/:fileId
+ *   POST /decision/:id/report           multipart { description, noEvidence }
+ *                                        submits the draft; needs a file or
+ *                                        noEvidence=true (files[] accepted)
+ *   POST /report/:id/documents          multipart { files[] }, also after
+ *                                        the payout
  *   PUT  /release/:id/bank              bank details → { ok, errors, release }
  *   GET  /release/:id/routes            route options (text F) for non-EUR
  *   PUT  /release/:id/route             { option: 1 | 2 | 3 }
@@ -27,6 +35,7 @@ import { authMiddleware } from '../middleware/auth';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowError, PayoutFlowService } from '../services/payout-flow';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
+import { DecisionReportService } from '../services/payout-flow/decision-report';
 
 const router = new Hono();
 router.use('*', authMiddleware);
@@ -74,7 +83,8 @@ router.get('/decision/:id/document', validateUuidParams('id'), async (c) => {
   try {
     const url = await PayoutFlowService.decisionDocumentUrl(
       userId(c),
-      pid(c, 'id')
+      pid(c, 'id'),
+      c.req.query('download') === '1'
     );
     return c.json({ success: true, url });
   } catch (error) {
@@ -91,22 +101,95 @@ router.post('/decision/:id/confirm', validateUuidParams('id'), async (c) => {
   }
 });
 
+const filesOf = (form: FormData, key: string) =>
+  form.getAll(key).filter((f) => typeof f !== 'string') as unknown as File[];
+
+const draftSchema = z.object({
+  description: z.string().max(5000),
+  noEvidence: z.boolean(),
+});
+
+router.put(
+  '/decision/:id/report-draft',
+  validateUuidParams('id'),
+  async (c) => {
+    const parsed = draftSchema.safeParse(await json(c));
+    if (!parsed.success)
+      return c.json({ success: false, error: 'Validation failed' }, 400);
+    try {
+      await DecisionReportService.saveDraft(
+        userId(c),
+        pid(c, 'id'),
+        parsed.data
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Payout report draft');
+    }
+  }
+);
+
+router.post(
+  '/decision/:id/report-draft/files',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const [file] = filesOf(await c.req.formData(), 'file');
+      if (!file)
+        return c.json({ success: false, error: 'Please choose a file.' }, 400);
+      const saved = await DecisionReportService.addDraftFile(
+        userId(c),
+        pid(c, 'id'),
+        file
+      );
+      return c.json({ success: true, file: saved }, 201);
+    } catch (error) {
+      return payoutFail(c, error, 'Payout report upload');
+    }
+  }
+);
+
+router.delete(
+  '/decision/:id/report-draft/files/:fileId',
+  validateUuidParams('id', 'fileId'),
+  async (c) => {
+    try {
+      await DecisionReportService.removeDraftFile(
+        userId(c),
+        pid(c, 'id'),
+        pid(c, 'fileId')
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Payout report file removal');
+    }
+  }
+);
+
 router.post('/decision/:id/report', validateUuidParams('id'), async (c) => {
   try {
     const form = await c.req.formData();
-    const description = String(form.get('description') ?? '');
-    const files = form
-      .getAll('files')
-      .filter((f) => typeof f !== 'string') as unknown as File[];
-    const result = await PayoutFlowService.reportMissing(
-      userId(c),
-      pid(c, 'id'),
-      description,
-      files
-    );
+    const result = await DecisionReportService.submit(userId(c), pid(c, 'id'), {
+      description: String(form.get('description') ?? ''),
+      noEvidence: form.get('noEvidence') === 'true',
+      files: filesOf(form, 'files'),
+    });
     return c.json({ success: true, ...result });
   } catch (error) {
     return payoutFail(c, error, 'Payout missing-period report');
+  }
+});
+
+router.post('/report/:id/documents', validateUuidParams('id'), async (c) => {
+  try {
+    await DecisionReportService.addDocuments(
+      userId(c),
+      pid(c, 'id'),
+      filesOf(await c.req.formData(), 'files')
+    );
+    return c.json({ success: true });
+  } catch (error) {
+    return payoutFail(c, error, 'Payout report documents');
   }
 });
 

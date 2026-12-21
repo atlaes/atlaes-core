@@ -56,7 +56,9 @@ export async function uploadFile(
  */
 export async function getPresignedUrl(
   key: string,
-  expiresIn: number = 3600
+  expiresIn: number = 3600,
+  /** Serve as a download under this file name instead of inline. */
+  downloadName?: string
 ): Promise<string | null> {
   if (!isS3Available) {
     logger.info(`S3 presigned URL skipped (dev mode): ${key}`);
@@ -67,6 +69,11 @@ export async function getPresignedUrl(
     new GetObjectCommand({
       Bucket: BUCKET_NAME,
       Key: key,
+      ...(downloadName
+        ? {
+            ResponseContentDisposition: `attachment; filename="${downloadName.replace(/[^\w. -]/g, '_')}"`,
+          }
+        : {}),
     }),
     { expiresIn }
   );
