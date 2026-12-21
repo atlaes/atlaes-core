@@ -140,6 +140,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   deadline_short: 'Objection deadline is close',
   deadline_passed: 'Objection deadline appears to have passed',
   periods_check: 'Check the periods on the decision',
+  figures_check: 'Check the fees and the payout amount',
 };
 
 const isDeadlineTask = (kind: PayoutTaskKind): boolean =>
@@ -154,6 +155,8 @@ interface Snapshot {
   releases: ReleaseRow[];
   lines: Map<string, typeof payoutLines.$inferSelect>;
   plan: PlannerCase;
+  /** Open releases whose figures are held for staff, with the reasons. */
+  figureProblems: Map<string, string[]>;
 }
 
 export class PayoutEmailService {
@@ -177,6 +180,7 @@ export class PayoutEmailService {
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
       await this.retireDeadlineTasks(claimId, actions);
+      await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
           if (a.kind === 'task') {
@@ -313,6 +317,14 @@ export class PayoutEmailService {
     const timers = (await OpsSettingsService.payoutTimers())[product];
     const today = todayBerlin(now);
 
+    const { releaseFigureProblems } = await import('../payout-flow');
+    const figures = new Map<string, string[]>();
+    for (const r of releases) {
+      if (r.status !== 'open') continue;
+      const problems = await releaseFigureProblems(r);
+      if (problems.length) figures.set(r.id, problems);
+    }
+
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
       const line = lines.get(r.id);
       return {
@@ -320,7 +332,9 @@ export class PayoutEmailService {
         status: r.status as PlannerRelease['status'],
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
         invitedOn: berlinDate(r.invitedAt),
-        signable: !!(r.invoiceNumber && claim.lawFirmRef && atlaesIban),
+        signable:
+          !!(r.invoiceNumber && claim.lawFirmRef && atlaesIban) &&
+          !figures.has(r.id),
         matched: !!r.matchedAt,
         route: (r.route as PlannerRelease['route']) ?? null,
         queued: queuedIds.has(r.id),
@@ -351,6 +365,7 @@ export class PayoutEmailService {
       decision: published,
       releases,
       lines,
+      figureProblems: figures,
       plan: {
         claimId,
         product,
@@ -421,6 +436,62 @@ export class PayoutEmailService {
             : {}),
         })
         .where(eq(payoutTasks.id, row.id));
+    }
+  }
+
+  /**
+   * Spec v1.5 screen 2: figures that do not add up are kept from the
+   * client until staff resolve them. One task per release; it closes, and
+   * can open again, with the state of the figures.
+   */
+  private static async syncFigureTasks(snap: Snapshot): Promise<void> {
+    try {
+      const open = await db
+        .select({
+          id: payoutTasks.id,
+          key: payoutTasks.dedupeKey,
+          status: payoutTasks.status,
+        })
+        .from(payoutTasks)
+        .where(
+          and(
+            eq(payoutTasks.claimId, snap.claim.id),
+            eq(payoutTasks.kind, 'figures_check'),
+            notLike(payoutTasks.dedupeKey, 'retired:%')
+          )
+        );
+      const held = new Set(
+        [...snap.figureProblems.keys()].map((id) => `figures_check:${id}`)
+      );
+      for (const row of open) {
+        if (held.has(row.key)) continue;
+        await db
+          .update(payoutTasks)
+          .set({
+            dedupeKey: `retired:${row.id}`,
+            ...(row.status === 'open'
+              ? {
+                  status: 'done',
+                  resolvedAt: new Date(),
+                  resolutionNote: 'The figures add up',
+                }
+              : {}),
+          })
+          .where(eq(payoutTasks.id, row.id));
+      }
+      for (const [releaseId, problems] of snap.figureProblems)
+        await this.openTask(snap, {
+          task: 'figures_check',
+          key: `figures_check:${releaseId}`,
+          releaseId,
+          urgent: true,
+          detail: `${problems.join(' ')} The client sees no amounts and cannot sign until this is corrected. Check the invoice and the recorded funds; if the funds were recorded wrongly, cancel the release and record them again.`,
+        });
+    } catch (error) {
+      logger.error('Payout e-mails: figures check failed', {
+        claimId: snap.claim.id,
+        ...toErrorMeta(error),
+      });
     }
   }
 

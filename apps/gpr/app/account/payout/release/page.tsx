@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense } from 'react';
-import { ReleaseBank } from '@/components/account/payout/ReleaseBank';
+import { RefundBreakdown } from '@/components/account/payout/RefundBreakdown';
 import {
   PayoutStateView,
   releaseTitle,
@@ -12,7 +12,7 @@ function Screen() {
   const view = useReleaseView('/account/payout/release');
   if (view.state !== 'ready')
     return <PayoutStateView view={view} title={releaseTitle(2)} />;
-  return <ReleaseBank data={view.data} />;
+  return <RefundBreakdown data={view.data} />;
 }
 
 export default function Page() {

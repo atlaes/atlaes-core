@@ -18,6 +18,7 @@ const BLOCKER_TEXT: Record<string, string> = {
   invoice_missing: 'your invoice is still being issued',
   aktenzeichen_missing: 'the law firm’s file number is not on your case yet',
   atlaes_iban_missing: 'our payment details are being set up',
+  figures_check: 'we are checking your refund amounts',
   bank_details_missing: 'your bank details are missing',
   route_missing: 'no payout option has been chosen',
 };
@@ -86,7 +87,7 @@ export function SignInstruction({ data }: { data: PayoutState }) {
   const backHref =
     release.account && release.account.currency !== 'EUR'
       ? '/account/payout/release/route'
-      : '/account/payout/release';
+      : '/account/payout/release/bank';
   const blockers = preview.data?.blockers ?? release.blockers;
 
   const submit = async () => {

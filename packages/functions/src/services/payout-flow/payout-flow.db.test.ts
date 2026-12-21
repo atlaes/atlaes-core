@@ -148,7 +148,9 @@ describe('payout flow (db)', () => {
     // One period of 3,557.25 does not explain 29,601.90: no table.
     expect(st.decision?.periodsCheck).toBe('check');
     expect(st.decision?.periods).toEqual([]);
-    expect(st.release?.panel.variant).toBe('standard');
+    expect(st.release?.breakdown?.allocation).not.toBeNull();
+    // Own EUR account in Germany on file.
+    expect(st.release?.sepaReady).toBe(true);
     expect(st.release?.blockers).toEqual(
       expect.arrayContaining(['bank_details_missing', 'invoice_missing'])
     );
@@ -350,7 +352,7 @@ describe('payout flow (db)', () => {
     expect(input.documentIds).toHaveLength(1);
     const st = await PayoutFlowService.getClientState(userId);
     expect(st.decision?.reviewOutcome).toBe('disputed');
-    expect(st.release?.panel.variant).toBe('small');
+    expect(st.release?.breakdown?.allocation).toBeNull();
     expect(st.tasks.map((t) => t.kind)).toEqual(['release_refund']);
   });
 });

@@ -550,7 +550,7 @@
   color: var(--acc-muted);
 }
 
-/* panel C (10, 13) */
+/* screen 2 (G04) and the bank details card */
 .pay-card {
   display: flex;
   flex-direction: column;
@@ -587,93 +587,44 @@
   line-height: 1.4;
   color: var(--acc-muted);
 }
-.pay-split-head,
-.pay-split-row {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-}
-.pay-split-head {
-  padding: 16px 0 6px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--acc-muted);
-}
-.pay-split-row {
-  padding: 12px 0;
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--acc-ink);
-}
-.pay-split-row > :first-child,
-.pay-split-head > :first-child {
-  flex: 1 1 0;
-  min-width: 0;
-}
-.pay-split-row > :last-child {
-  font-weight: 600;
-  text-align: right;
-  white-space: nowrap;
-}
-.pay-split-fee {
-  border-top: 1px solid var(--acc-stroke);
-}
-.pay-split-included {
-  padding: 8px 0 8px 20px;
-  font-size: 13px;
-  color: var(--acc-muted);
-}
-.pay-split-total {
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--acc-tint);
-  font-weight: 700;
-  color: var(--acc-navy);
-}
-.pay-split-total > :last-child {
-  font-weight: 700;
-}
-.pay-expander {
+.pay-breakdown {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  margin-top: 16px;
-  padding: 16px 20px;
-  border-radius: 12px;
-  background: var(--acc-surface);
-}
-.pay-expander[data-open='true'] {
-  padding-bottom: 20px;
-}
-.pay-expander-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 0;
-  background: none;
-  padding: 0;
-  font: inherit;
-  font-weight: 700;
-  line-height: 1.4;
-  color: var(--acc-navy);
-  text-align: left;
-  cursor: pointer;
-}
-.pay-expander-toggle span:first-child {
-  font-size: 15px;
-}
-.pay-expander-toggle span:last-child {
-  font-size: 14px;
-}
-.pay-expander p {
   margin: 0;
-  font-size: 14px;
+  padding: 8px 20px 20px;
+  border: 1px solid var(--acc-stroke);
+  border-radius: 16px;
+  background: #fff;
+}
+.pay-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  font-size: 15px;
   line-height: 1.55;
-  color: var(--acc-body);
+  color: var(--acc-ink);
+}
+.pay-breakdown > div + div {
+  border-top: 1px solid #e5e7eb;
+}
+.pay-breakdown dt {
+  min-width: 0;
+}
+.pay-breakdown dd {
+  margin: 0;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pay-breakdown > div[data-kind='total'] {
+  padding: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--acc-tint);
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 700;
+  color: var(--acc-navy);
 }
 
 /* "Need a hand choosing?" (11) */

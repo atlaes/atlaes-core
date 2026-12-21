@@ -60,6 +60,7 @@ export function usePayoutView(redirectTo: string): PayoutView {
 /**
  * Payout steps 2–4: a client who has not reviewed the decision yet (saved
  * link) is taken to the review first, unless the payout is already open.
+ * While staff check the figures, only screen 2 with its notice is shown.
  */
 export function useReleaseView(redirectTo: string): PayoutView {
   const router = useRouter();
@@ -68,12 +69,16 @@ export function useReleaseView(redirectTo: string): PayoutView {
   const review = tasks.some((t) => t.kind === 'release_refund')
     ? null
     : (tasks.find((t) => t.kind === 'review_decision')?.href ?? null);
-  const closed =
-    view.state === 'ready' && view.data.release?.status === 'open' && !!review;
+  const release = view.state === 'ready' ? view.data.release : null;
+  const held =
+    !!release && !release.breakdown && redirectTo !== '/account/payout/release'
+      ? '/account/payout/release'
+      : null;
+  const target = release?.status === 'open' ? (review ?? held) : null;
   useEffect(() => {
-    if (closed && review) router.replace(review);
-  }, [closed, review, router]);
-  return closed ? { state: 'loading' } : view;
+    if (target) router.replace(target);
+  }, [target, router]);
+  return target ? { state: 'loading' } : view;
 }
 
 export function useInvalidatePayout() {

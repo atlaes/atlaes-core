@@ -6,7 +6,12 @@ import {
   objectionDeadline,
   reviewDates,
 } from './deadlines';
-import { buildFeePanel, eurShort, percent } from './fee-panel';
+import {
+  buildRefundBreakdown,
+  figureProblems,
+  percent,
+  type ReleaseFigures,
+} from './refund-breakdown';
 import {
   bankFieldsFor,
   countryCode,
@@ -19,6 +24,7 @@ import {
   validateBankDetails,
 } from './bank-validation';
 import { buildRouteOptions, conversionCostRate } from './providers';
+import { computeFeeSplit } from '../drv-pack/fee';
 import { parseEcbDailyXml } from './ecb';
 import {
   currencyRoute,
@@ -55,87 +61,97 @@ describe('deadline maths', () => {
   });
 });
 
-describe('fee panel selection', () => {
-  it('capped standard panel (Figma 10)', () => {
-    const p = buildFeePanel(29601.9);
-    expect(p.variant).toBe('standard');
-    expect(p.rows.map((r) => [r.kind, r.label, r.amount])).toEqual([
-      ['refund', 'Refund paid by the pension office', '€29,601.90'],
-      ['fee', 'Service fee — capped at €2,500, including VAT', '− €2,500.00'],
-      [
-        'included',
-        'Included: legal and escrow services — Vividius Rechtsanwälte',
-        '€178.50',
-      ],
-      [
-        'included',
-        'Included: Germany Pension Refund service — ATLAES GmbH',
-        '€2,321.50',
-      ],
-      ['total', 'Amount available for payout', '€27,101.90'],
-    ]);
-    expect(p.expander?.title).toBe('What does the service fee cover?');
-    expect(p.expander?.paragraphs[0]).toContain(
-      '9.75% of your approved refund, capped at €2,500'
-    );
-    expect(p.flags).toEqual([]);
-  });
-
-  it('uncapped standard panel uses the rate wording and brief check figures', () => {
-    const p = buildFeePanel(3038.49);
-    expect(p.rows[1].label).toBe('Service fee — 9.75%, including VAT');
-    expect(p.rows.map((r) => r.value)).toEqual([
-      3038.49, 296.25, 178.5, 117.75, 2742.24,
-    ]);
-    const q = buildFeePanel(3305.88);
-    expect(q.rows.map((r) => r.value)).toEqual([
-      3305.88, 322.32, 178.5, 143.82, 2983.56,
-    ]);
-  });
-
-  it('small refund: fee line only, no expander, flagged (Figma 13)', () => {
-    const p = buildFeePanel(1500);
-    expect(p.variant).toBe('small');
-    expect(p.rows.map((r) => r.kind)).toEqual(['refund', 'fee', 'total']);
-    expect(p.rows[1].amount).toBe('− €146.25');
-    expect(p.rows[2].amount).toBe('€1,353.75');
-    expect(p.expander).toBeNull();
-    expect(p.flags).toEqual(['small refund – annual settlement']);
-  });
-
-  it('deregistration surcharge: own deduction row, included lines unchanged', () => {
-    const p = buildFeePanel(29601.9, undefined, {
-      deregistrationSurchargeEur: 50,
+describe('refund breakdown (spec v1.5, screen 2)', () => {
+  const figures = (amount: number, dereg = 0): ReleaseFigures => {
+    const f = computeFeeSplit(amount, undefined, {
+      deregistrationSurchargeEur: dereg,
     });
-    expect(p.rows.map((r) => [r.kind, r.amount])).toEqual([
-      ['refund', '€29,601.90'],
-      ['fee', '− €2,500.00'],
-      ['fee', '− €50.00'],
-      ['included', '€178.50'],
-      ['included', '€2,321.50'],
-      ['total', '€27,051.90'],
+    return {
+      amountReceived: f.amountReceived,
+      fee: f.fee,
+      deregistration: f.deregistrationSurcharge,
+      lawFirmFee: f.lawFirmFee,
+      atlaesShare: f.atlaesShare,
+      clientAmount: f.clientAmount,
+      capped: f.capped,
+      smallRefund: f.smallRefund,
+    };
+  };
+
+  it('standard example: €4,250.00', () => {
+    const b = buildRefundBreakdown(figures(4250));
+    expect(b.rows.map((r) => [r.label, r.amount])).toEqual([
+      ['Approved refund amount', '€4,250.00'],
+      ['Service fee (9.75%, including VAT)', '− €414.38'],
+      ['Amount available for payout', '€3,835.62'],
     ]);
-    expect(p.rows[2].label).toBe(
-      'Optional service — German deregistration, including VAT'
-    );
-    expect(p.split.atlaesShare).toBe(2371.5);
-    const small = buildFeePanel(1500, undefined, {
-      deregistrationSurchargeEur: 50,
+    expect(b.allocation).toEqual({
+      serviceFee: '€414.38',
+      lawFirm: '€178.50',
+      atlaes: '€235.88',
     });
-    expect(small.variant).toBe('small');
-    expect(small.rows.map((r) => r.value)).toEqual([1500, 146.25, 50, 1303.75]);
   });
 
-  it('threshold: fee exactly €178.50 is a small refund', () => {
-    expect(buildFeePanel(1830.77).variant).toBe('small');
-    // fee rounds to 178.50 up to 1,830.82; the rule is on the fee
-    expect(buildFeePanel(1830.82).variant).toBe('small');
-    expect(buildFeePanel(1830.83).variant).toBe('standard');
+  it('capped example with deregistration: €30,000.00', () => {
+    const f = figures(30000, 50);
+    const b = buildRefundBreakdown(f);
+    expect(b.rows.map((r) => [r.label, r.amount])).toEqual([
+      ['Approved refund amount', '€30,000.00'],
+      ['Service fee (capped, including VAT)', '− €2,500.00'],
+      ['German deregistration service (including VAT)', '− €50.00'],
+      ['Amount available for payout', '€27,450.00'],
+    ]);
+    // The €50 is its own row, not part of the split of the service fee.
+    expect(b.allocation).toEqual({
+      serviceFee: '€2,500.00',
+      lawFirm: '€178.50',
+      atlaes: '€2,321.50',
+    });
+    expect(figureProblems(f)).toEqual([]);
   });
 
-  it('formats config values', () => {
+  it('small refund: no split, nothing below zero', () => {
+    for (const amount of [1500, 1830.77, 1830.82, 0.05]) {
+      const f = figures(amount, 50);
+      const b = buildRefundBreakdown(f);
+      expect(b.allocation).toBeNull();
+      expect(b.rows.every((r) => r.value >= 0)).toBe(true);
+      expect(figureProblems(f)).toEqual([]);
+    }
+    expect(buildRefundBreakdown(figures(1830.83)).allocation).not.toBeNull();
+  });
+
+  it('holds figures that do not add up or differ from the invoice', () => {
+    const f = figures(4250);
+    expect(figureProblems({ ...f, clientAmount: 3835.63 })[0]).toContain(
+      'is not the payout amount'
+    );
+    expect(figureProblems({ ...f, atlaesShare: 235.87 })[0]).toContain(
+      'do not add up'
+    );
+    expect(figureProblems({ ...f, clientAmount: -1 })[0]).toContain(
+      'below zero'
+    );
+    expect(figureProblems({ ...f, clientAmount: NaN })[0]).toContain('missing');
+    // Adds up, but not under the fee rules the instruction applies.
+    expect(
+      figureProblems({
+        ...f,
+        fee: 400,
+        atlaesShare: 221.5,
+        clientAmount: 3850,
+      })
+    ).toEqual([expect.stringContaining('current fee rules')]);
+    expect(
+      figureProblems(f, undefined, { gross: 235.88, expected: 235.88 })
+    ).toEqual([]);
+    expect(
+      figureProblems(f, undefined, { gross: 285.88, expected: 235.88 })
+    ).toEqual(['The invoice is for €285.88, the release has €235.88.']);
+  });
+
+  it('formats the rate', () => {
     expect(percent(0.0975)).toBe('9.75%');
-    expect(eurShort(2500)).toBe('€2,500');
   });
 });
 

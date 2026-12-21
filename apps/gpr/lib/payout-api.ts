@@ -56,20 +56,17 @@ export interface PayoutReport {
   files: ReportFile[];
 }
 
-export interface FeePanelRow {
-  kind: 'refund' | 'fee' | 'included' | 'total';
+export interface BreakdownRow {
+  kind: 'refund' | 'fee' | 'deregistration' | 'total';
   label: string;
   amount: string;
   value: number;
 }
 
-export interface FeePanel {
-  variant: 'standard' | 'small';
-  title: string;
-  rows: FeePanelRow[];
-  note: string;
-  expander: { title: string; paragraphs: string[] } | null;
-  split: { clientAmount: number; fee: number; smallRefund: boolean };
+export interface RefundBreakdown {
+  rows: BreakdownRow[];
+  /** Who receives the service fee; null for a small refund. */
+  allocation: { serviceFee: string; lawFirm: string; atlaes: string } | null;
 }
 
 export interface PayoutAccount {
@@ -93,7 +90,10 @@ export interface PayoutRelease {
   status: 'open' | 'signed' | 'cancelled';
   valueDate: string;
   amountReceivedEur: number;
-  panel: FeePanel;
+  /** null while staff check the figures (blocker `figures_check`). */
+  breakdown: RefundBreakdown | null;
+  /** The client's own EUR account at a SEPA bank is on file. */
+  sepaReady: boolean;
   account: PayoutAccount | null;
   prefill: PayoutAccount;
   /** The client chose "Add bank details later" at intake. */
