@@ -17,6 +17,8 @@ import {
   type FeeConfig,
 } from '../drv-pack/fee';
 
+import type { PriorFees } from './additional-award';
+
 export const SMALL_REFUND_FLAG = 'small refund – annual settlement';
 
 const EUR = new Intl.NumberFormat('en-GB', {
@@ -45,6 +47,10 @@ export interface ReleaseFigures {
   clientAmount: number;
   capped: boolean;
   smallRefund: boolean;
+  /** Paid out after an earlier release of the same case. */
+  additional?: boolean;
+  /** Fees charged by then; an additional refund without them is held. */
+  prior?: PriorFees | null;
 }
 
 export type BreakdownRowKind = 'refund' | 'fee' | 'deregistration' | 'total';
@@ -60,7 +66,8 @@ export interface RefundBreakdown {
   rows: BreakdownRow[];
   /**
    * Who receives the service fee; null for a small refund, where the
-   * whole fee goes to ATLAES and no split is shown.
+   * whole fee goes to ATLAES and no split is shown, and for an additional
+   * refund when the law firm already had its share.
    */
   allocation: { serviceFee: string; lawFirm: string; atlaes: string } | null;
 }
@@ -76,16 +83,21 @@ export function buildRefundBreakdown(
   const rows: BreakdownRow[] = [
     {
       kind: 'refund',
-      label: 'Approved refund amount',
+      label: f.additional
+        ? 'Additional refund amount'
+        : 'Approved refund amount',
       amount: eur(f.amountReceived),
       value: f.amountReceived,
     },
     {
       kind: 'fee',
-      label: f.capped
-        ? 'Service fee (capped, including VAT)'
-        : `Service fee (${percent(cfg.rate)}, including VAT)`,
-      amount: `− ${eur(fee)}`,
+      label:
+        f.capped && fee === 0
+          ? 'Service fee (maximum already paid)'
+          : f.capped
+            ? 'Service fee (capped, including VAT)'
+            : `Service fee (${percent(cfg.rate)}, including VAT)`,
+      amount: fee === 0 ? eur(0) : `− ${eur(fee)}`,
       value: fee,
     },
   ];
@@ -104,13 +116,14 @@ export function buildRefundBreakdown(
   });
   return {
     rows,
-    allocation: f.smallRefund
-      ? null
-      : {
-          serviceFee: eur(fee),
-          lawFirm: eur(f.lawFirmFee),
-          atlaes: eur(round2(f.atlaesShare - f.deregistration)),
-        },
+    allocation:
+      f.smallRefund || f.lawFirmFee === 0
+        ? null
+        : {
+            serviceFee: eur(fee),
+            lawFirm: eur(f.lawFirmFee),
+            atlaes: eur(round2(f.atlaesShare - f.deregistration)),
+          },
   };
 }
 
@@ -137,9 +150,14 @@ export function figureProblems(
       `Law firm ${eur(f.lawFirmFee)} and ATLAES ${eur(f.atlaesShare)} do not add up to the fees of ${eur(f.fee)}.`
     );
   // The payment instruction works the split out again from the same rules.
-  if (f.amountReceived > 0) {
+  if (f.additional && !f.prior)
+    out.push(
+      'This additional refund was recorded without the fees already paid. Cancel the release and record the funds again.'
+    );
+  else if (f.amountReceived > 0) {
     const now = computeFeeSplit(f.amountReceived, cfg, {
       deregistrationSurchargeEur: f.deregistration,
+      prior: f.prior,
     });
     if (
       !same(now.fee, f.fee) ||

@@ -36,6 +36,7 @@ import {
 } from '../working-days';
 import { formatLongDate } from '../client-updates/schedule';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
+import { awardState } from './additional-award';
 import { amountsMatch, readinessGated } from './readiness';
 
 export type RefundItemKind = 'decision' | 'payment' | 'reconcile';
@@ -57,6 +58,8 @@ export interface RefundItem {
   amountEur: number | null;
   /** Reconciliation: the other amount, if known. */
   otherAmountEur: number | null;
+  /** Reconciliation: additional amount or revised total is still open. */
+  awardUnclear: boolean;
   workingDay: number;
   phase: RefundItemPhase;
   alertOn: IsoDate;
@@ -71,7 +74,10 @@ export interface RefundCase {
   /** Latest published decision. */
   decision: {
     id: string;
+    /** What it newly pays out (an additional award: the difference). */
     refundAmountEur: string | number | null;
+    /** Further decision: staff have not said what its amount stands for. */
+    awardUnclear?: boolean;
     receivedOn: IsoDate;
   } | null;
   releases: {
@@ -129,6 +135,7 @@ export function refundItems(c: RefundCase): RefundItem[] {
       receivedOn,
       amountEur,
       otherAmountEur,
+      awardUnclear: kind === 'reconcile' && !!d?.awardUnclear,
       workingDay,
       phase:
         kind === 'reconcile'
@@ -217,8 +224,9 @@ export function refundTask(
     return {
       task: 'award_mismatch',
       title: `Reconcile refund · ${reference}`,
-      detail:
-        award === null
+      detail: item.awardUnclear
+        ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. The client is not contacted until then.`
+        : award === null
           ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. The client is not contacted until then.`
           : amountsMatch(award, got ?? 0)
             ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. The client is not contacted until then.`
@@ -260,6 +268,7 @@ export function refundCase(input: {
   decisionReceivedAt: Date | null;
 }): RefundCase {
   const { decision: d } = input;
+  const award = d ? awardState(d, input.releases) : null;
   return {
     claimId: input.claimId,
     today: input.today,
@@ -268,7 +277,12 @@ export function refundCase(input: {
     decision: d
       ? {
           id: d.id,
-          refundAmountEur: d.refundAmountEur,
+          // Already paid out: only the stated amount is left to show.
+          refundAmountEur:
+            award?.kind === 'paid'
+              ? d.refundAmountEur
+              : (award?.payableEur ?? null),
+          awardUnclear: award?.kind === 'unclear',
           receivedOn: d.atlaesReceivedAt ?? d.receivedAt,
         }
       : null,

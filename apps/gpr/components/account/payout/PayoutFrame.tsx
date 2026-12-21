@@ -70,8 +70,8 @@ export function PayoutFrame({
   );
 }
 
-export function releaseTitle(step: JourneyStep): string {
-  return `Release your refund · Step ${step} of 4 · ${JOURNEY_STEPS[step - 1]}`;
+export function releaseTitle(step: JourneyStep, additional = false): string {
+  return `Release your ${additional ? 'additional ' : ''}refund · Step ${step} of 4 · ${JOURNEY_STEPS[step - 1]}`;
 }
 
 export const REVIEW_TITLE = 'Review your refund decision';
@@ -82,7 +82,7 @@ export function reviewChrome(data: PayoutState): {
   step?: JourneyStep;
 } {
   return data.release
-    ? { title: releaseTitle(1), step: 1 }
+    ? { title: releaseTitle(1, data.release.additional), step: 1 }
     : { title: REVIEW_TITLE };
 }
 

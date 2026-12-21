@@ -55,6 +55,7 @@ import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
+import { AWARD_BASES } from '../services/payout-flow/additional-award';
 import {
   RefundDocumentsError,
   RefundDocumentsService,
@@ -188,6 +189,9 @@ const correctionSchema = z.object({
   decisionDate: isoDate.nullable().optional(),
   office: z.string().max(255).nullable().optional(),
   refundAmountEur: z.number().nonnegative().nullable().optional(),
+  // Further decision: what its amount stands for, and the earlier award.
+  awardBasis: z.enum(AWARD_BASES).nullable().optional(),
+  priorAwardEur: z.number().positive().nullable().optional(),
   periods: z.array(periodSchema).optional(),
   recipient: z.enum(DECISION_RECIPIENTS).nullable().optional(),
   atlaesReceivedAt: isoDate.optional(),

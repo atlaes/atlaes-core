@@ -68,7 +68,7 @@ export function PayoutMethod({ data }: { data: PayoutState }) {
   const o = query.data;
   if (!o)
     return (
-      <PayoutFrame title={releaseTitle(3)} step={3}>
+      <PayoutFrame title={releaseTitle(3, data.release?.additional)} step={3}>
         {query.isError ? (
           <>
             <p className="pay-error" role="alert">
@@ -94,7 +94,7 @@ export function PayoutMethod({ data }: { data: PayoutState }) {
   // A hold: nothing to choose, and no hint at a way around it.
   if (o.restricted)
     return (
-      <PayoutFrame title={releaseTitle(3)} step={3}>
+      <PayoutFrame title={releaseTitle(3, data.release?.additional)} step={3}>
         <Question title={T.checkTitle} lead={T.check} />
         <Link href="/account" className="pay-link">
           Back to your account
@@ -105,7 +105,7 @@ export function PayoutMethod({ data }: { data: PayoutState }) {
   const d = o.destination;
   if (!d || params?.get('change') === '1')
     return (
-      <PayoutFrame title={releaseTitle(3)} step={3}>
+      <PayoutFrame title={releaseTitle(3, data.release?.additional)} step={3}>
         <Question title={D.title} lead={D.lead} />
         <DestinationForm
           initial={d}
@@ -139,7 +139,7 @@ export function PayoutMethod({ data }: { data: PayoutState }) {
   const [before, amount, after] = T.available(eur(o.amountEur));
 
   return (
-    <PayoutFrame title={releaseTitle(3)} step={3}>
+    <PayoutFrame title={releaseTitle(3, data.release?.additional)} step={3}>
       <Question
         title={T.title}
         lead={

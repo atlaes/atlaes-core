@@ -36,6 +36,8 @@ export interface ReleaseFigures {
   clientAmount: number;
   /** Deregistration surcharge included in fee/atlaesShare (0 = none). */
   deregistrationSurcharge?: number;
+  /** Paid out after an earlier release of the same case. */
+  additional?: boolean;
   invoiceNumber: string | null;
   route: RouteCode | null;
   account: PayoutAccount | null;
@@ -183,7 +185,8 @@ export function buildPayoutLines(input: {
   providerName?: string;
 }): PayoutLineDraft[] {
   const { figures: f, atlaes } = input;
-  const atlaesRemarks: string[] = [];
+  const further = f.additional ? 'Additional refund' : null;
+  const atlaesRemarks: string[] = further ? [further] : [];
   if (f.feeCapped)
     atlaesRemarks.push(`Fee capped at ${fmtEur(input.feeCapEur)}`);
   if (f.smallRefund) atlaesRemarks.push('Small refund — annual settlement');
@@ -205,7 +208,7 @@ export function buildPayoutLines(input: {
     currency: 'EUR',
     remarks: atlaesRemarks.join(' · ') || null,
   };
-  // A small refund can leave nothing for ATLAES: no transfer then.
+  // Nothing for ATLAES (cap used up by earlier payouts): no transfer.
   const lines = atlaesLine.amount > 0 ? [atlaesLine] : [];
 
   const acc = f.account;
@@ -225,7 +228,9 @@ export function buildPayoutLines(input: {
       transferMethod: 'SEPA',
       reference: col?.reference ?? clientReference(input.clientName),
       currency,
-      remarks: routeRemark(route, currency),
+      remarks:
+        [further, routeRemark(route, currency)].filter(Boolean).join(' · ') ||
+        null,
     });
   } else {
     lines.push({
@@ -243,6 +248,7 @@ export function buildPayoutLines(input: {
       currency,
       remarks:
         [
+          further,
           routeRemark(route, currency),
           route === 'C' && acc?.bankAddress
             ? `Bank address: ${bankAddressLine(acc)}`

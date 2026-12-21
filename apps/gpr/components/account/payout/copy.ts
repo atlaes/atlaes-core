@@ -45,6 +45,24 @@ export const REVIEW_COPY = {
   ctaNone: 'Continue',
   chooseOne: 'Please choose one of the two options.',
   nextStepByEmail: 'We’ll email you about the next step.',
+  /** Additional award; the labels and the three amounts are the spec's. */
+  award: {
+    title: 'Review additional refund',
+    approved: 'Additional refund approved by the pension office',
+    prior: 'Awarded before',
+    total: 'Revised total',
+    additional: 'Additional refund amount',
+    paidBefore:
+      'Your earlier refund was paid out separately. This payout covers the additional amount only.',
+  },
+};
+
+/** Payouts of the case (Figma G14); labels other than the spec's are chrome. */
+export const HISTORY_COPY = {
+  title: 'Refund history',
+  initial: 'Initial refund',
+  additional: 'Additional refund',
+  decision: (date: string) => `Decision ${date}`,
 };
 
 /** Spec v1.5, screen 1a — verbatim, except the labels marked as chrome. */

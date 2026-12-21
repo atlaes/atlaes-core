@@ -64,7 +64,18 @@ export interface EscrowRelease {
   status: 'open' | 'signed';
   amountReceivedEur: number;
   valueDate: string | null;
+  clientAmountEur: number;
+  /** Additional refund: fees the earlier payouts already charged. */
+  additional: {
+    priorFees: {
+      percentageFee: number;
+      lawFirmFee: number;
+      deregistration: number;
+    } | null;
+  } | null;
   invoiceNumber: string | null;
+  /** false once earlier payouts used up the fee cap. */
+  invoiceNeeded: boolean;
   /** Latest Lexware invoice for the release; null until one was attempted. */
   invoice: {
     status: 'pending' | 'issued' | 'paid' | 'cancelled';
@@ -113,7 +124,14 @@ export interface EscrowRelease {
     gated: boolean;
     matchedAt: string | null;
     matchedBy: 'auto' | 'backfill' | 'staff' | null;
-    gap: 'decision_missing' | 'amount_missing' | 'amount_mismatch' | null;
+    gap:
+      | 'decision_missing'
+      | 'decision_paid'
+      | 'award_unclear'
+      | 'amount_missing'
+      | 'amount_mismatch'
+      | null;
+    /** Additional award: the newly payable amount. */
     decisionAmountEur: number | null;
   };
 }
@@ -123,6 +141,8 @@ export interface FormalDeadline {
   status: 'verified' | 'passed' | 'unverified';
   date: string | null;
 }
+
+export type AwardBasis = 'additional' | 'cumulative';
 
 export interface EscrowDecision {
   decisionId: string;
@@ -136,6 +156,18 @@ export interface EscrowDecision {
   deadlineVerifiedAt: string | null;
   documentUrl: string | null;
   refundAmountEur: number | null;
+  /** The case was paid out before; null for a first refund. */
+  award: {
+    state: 'paid' | 'unclear' | 'additional';
+    basis: AwardBasis | null;
+    priorAwardEur: number | null;
+    suggestedPriorEur: number | null;
+    figures: {
+      priorEur: number;
+      totalEur: number;
+      additionalEur: number;
+    } | null;
+  } | null;
   periods: DecisionPeriod[];
   /** The client sees the table only when this is 'ok'. */
   periodsCheck: 'ok' | 'check' | 'none';
@@ -241,6 +273,19 @@ export async function saveDecisionPeriods(
   periods: DecisionPeriod[]
 ) {
   await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, { periods });
+}
+
+/** Basis and earlier award only for a further decision on the case. */
+export async function saveDecisionAmount(
+  claimId: string,
+  decisionId: string,
+  input: {
+    refundAmountEur: number | null;
+    awardBasis?: AwardBasis | null;
+    priorAwardEur?: number | null;
+  }
+) {
+  await apiClient.patch(`${base(claimId)}/decision/${decisionId}`, input);
 }
 
 /** Checked: also closes the report's payout tasks. */

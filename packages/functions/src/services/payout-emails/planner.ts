@@ -82,6 +82,8 @@ export interface PlannerRelease {
   signable: boolean;
   /** Spec v1.5: the published decision is matched to these funds. */
   matched: boolean;
+  /** The decision it is matched to. */
+  decisionId?: string | null;
   route: 'A' | 'B' | 'C' | null;
   /** Payout lines exist in the law firm's queue. */
   queued: boolean;
@@ -384,7 +386,12 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
   const reviewInvited = !!d && has(`RI:${d.id}`);
   // Gated: the client can review only once a release is matched, and the
   // review date is brought up to date then. Before that it is not "late".
-  const reviewable = !c.gated || live.some((r) => r.matched);
+  // An additional award waits for its own release, not for the earlier one.
+  const reviewable =
+    !c.gated ||
+    live.some(
+      (r) => r.matched && (!d || !r.decisionId || r.decisionId === d.id)
+    );
 
   // 0. Formal objection deadline (spec v1.5): alert staff and the law firm
   //    at once, whether or not funds have arrived and despite any hold or

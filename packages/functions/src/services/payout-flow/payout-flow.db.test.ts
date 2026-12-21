@@ -325,12 +325,13 @@ describe('payout flow (db)', () => {
     expect(claim.payoutDetailsReviewRequired).toBe(false);
   });
 
-  it('small refund + missing-period report on a second decision', async () => {
+  it('additional refund + missing-period report on a second decision', async () => {
     const r = await PayoutFlowService.onFundsRecorded(claimId, {
       amountEur: 1500,
       valueDate: '2026-11-02',
     });
-    expect(r.smallRefund).toBe(true);
+    // The law firm had its share of the first payout already.
+    expect(r).toMatchObject({ smallRefund: false, lawFirmFeeEur: '0.00' });
     const file = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'bescheid2.pdf', {
       type: 'application/pdf',
     });
@@ -340,7 +341,7 @@ describe('payout flow (db)', () => {
       { id: adminId }
     );
     expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });
-    // No amount on the decision: staff match it, with a reason.
+    // No amount on the decision: staff enter it before anything opens.
     await expect(
       DecisionReportService.submit(userId, d.id, {
         description: 'x',
@@ -349,10 +350,11 @@ describe('payout flow (db)', () => {
     ).rejects.toMatchObject({ status: 404 });
     await expect(
       PayoutFlowService.matchRelease(r.id, {}, { id: adminId })
-    ).rejects.toMatchObject({ status: 400 });
-    await PayoutFlowService.matchRelease(
-      r.id,
-      { note: 'Second decision covers the 2019 period' },
+    ).rejects.toMatchObject({ code: 'award_unclear' });
+    await PayoutFlowService.updateDecision(
+      claimId,
+      d.id,
+      { refundAmountEur: 1500, awardBasis: 'additional', priorAwardEur: 4250 },
       { id: adminId }
     );
     const slip = new File([Buffer.from('%PDF-1.4\n%%EOF')], 'payslip.pdf', {

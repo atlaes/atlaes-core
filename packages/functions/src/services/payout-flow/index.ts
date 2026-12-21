@@ -62,7 +62,11 @@ import {
   statementLines,
 } from '../../drizzle/schema/payout-queue';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
-import { computeFeeSplit, deregistrationSurchargeFor } from '../drv-pack/fee';
+import {
+  computeFeeSplit,
+  deregistrationSurchargeFor,
+  type FeeSplit,
+} from '../drv-pack/fee';
 import { invoiceAmount } from '../invoicing/build';
 import { invoicingConfig } from '../invoicing/config';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
@@ -98,6 +102,15 @@ import {
   type RefundBreakdown,
   type ReleaseFigures,
 } from './refund-breakdown';
+import {
+  AWARD_BASES,
+  awardFigures,
+  awardState,
+  priorFeesOf,
+  type AwardBasis,
+  type AwardFigures,
+  type PriorFees,
+} from './additional-award';
 import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
 import type { PayoutRouteCode } from './providers';
@@ -224,6 +237,8 @@ export interface DecisionView {
   decisionDate: IsoDate | null;
   office: string | null;
   refundAmountEur: number | null;
+  /** Further decision: earlier award, new total and the difference. */
+  award: AwardFigures | null;
   /** Client: only rows that passed the check; staff see all of them. */
   periods: PayoutDecisionPeriod[];
   periodsCheck: PeriodsCheck;
@@ -250,6 +265,8 @@ export interface ReleaseView {
   status: string;
   valueDate: IsoDate;
   amountReceivedEur: number;
+  /** An additional refund, after an earlier payout of the same case. */
+  additional: boolean;
   /** Screen 2 figures; null while `figures_check` holds the release. */
   breakdown: RefundBreakdown | null;
   /** Own EUR account at a SEPA bank on file: no method choice needed. */
@@ -325,6 +342,20 @@ export interface ClientPayoutState {
   gated: boolean;
   /** After signing: where the payout stands. */
   transfer: ClientTransferView | null;
+  /** Every payout of the case, once there is more than one. */
+  history: RefundHistoryEntry[];
+}
+
+export interface RefundHistoryEntry {
+  releaseId: string;
+  additional: boolean;
+  decisionDate: IsoDate | null;
+  /** Payout amount; null while staff check the figures. */
+  amountEur: number | null;
+  /** The next step of an open payout; null once it is signed. */
+  open: 'review' | 'release' | null;
+  /** Signed payouts: their own transfer and confirmations. */
+  transfer: ClientTransferView | null;
 }
 
 /**
@@ -380,6 +411,7 @@ function decisionView(
     decisionDate: d.decisionDate ?? null,
     office: d.office ?? null,
     refundAmountEur: n(d.refundAmountEur),
+    award: awardFigures(d),
     periods,
     periodsCheck: checkPeriods(periods, n(d.refundAmountEur)),
     formalDeadline: hasFormalDeadline(claim)
@@ -505,8 +537,50 @@ function releaseFigures(r: ReleaseRow): ReleaseFigures {
     clientAmount: Number(r.clientAmountEur),
     capped: r.feeCapped,
     smallRefund: r.smallRefund,
+    additional: !!r.previousReleaseId,
+    prior: r.priorFees ?? null,
   };
 }
+
+/**
+ * Fee split of newly received funds. GPR, after an earlier payout of the
+ * case: reconciled with the cap already used, the law firm's retention and
+ * the deregistration service (spec v1.5, "Additional award").
+ */
+export function splitReceivedFunds(
+  claim: Pick<ClaimRow, 'deregistrationSurcharge'> &
+    Parameters<typeof readinessGated>[0],
+  releases: ReleaseRow[],
+  amountEur: number
+): { split: FeeSplit; prior: PriorFees | null; previousId: string | null } {
+  const cfg = payoutFeeConfig();
+  const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
+  const previous = prior
+    ? releases
+        .filter((r) => r.status === 'signed')
+        .sort(
+          (a, b) => (b.signedAt?.getTime() ?? 0) - (a.signedAt?.getTime() ?? 0)
+        )[0]
+    : null;
+  return {
+    split: computeFeeSplit(amountEur, cfg, {
+      deregistrationSurchargeEur: deregistrationSurchargeFor(
+        claim.deregistrationSurcharge,
+        cfg
+      ),
+      prior,
+    }),
+    prior,
+    previousId: previous?.id ?? null,
+  };
+}
+
+/** Once the cap is used up there is nothing to invoice. */
+export const needsInvoice = (r: ReleaseRow): boolean =>
+  invoiceAmount(
+    { ...releaseFigures(r), valueDate: r.valueDate },
+    invoicingConfig()
+  ) > 0;
 
 /** Why the figures of a release are held for staff (spec v1.5, screen 2). */
 export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
@@ -594,7 +668,7 @@ async function signingBlockers(
     if (!(await PayoutAccountsService.get('summitfx_collection')))
       out.push('funding_account_missing');
   }
-  if (!r.invoiceNumber) out.push('invoice_missing');
+  if (!r.invoiceNumber && needsInvoice(r)) out.push('invoice_missing');
   if (!c.lawFirmRef) out.push('aktenzeichen_missing');
   if (!atlaesIban) out.push('atlaes_iban_missing');
   return out;
@@ -615,6 +689,7 @@ async function releaseView(
     status: r.status,
     valueDate: r.valueDate,
     amountReceivedEur: Number(r.amountReceivedEur),
+    additional: !!r.previousReleaseId,
     breakdown: blockers.includes('figures_check')
       ? null
       : buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
@@ -1041,13 +1116,11 @@ export class PayoutFlowService {
         'funds_already_recorded'
       );
     }
-    const cfg = payoutFeeConfig();
-    const split = computeFeeSplit(input.amountEur, cfg, {
-      deregistrationSurchargeEur: deregistrationSurchargeFor(
-        claim.deregistrationSurcharge,
-        cfg
-      ),
-    });
+    const { split, prior, previousId } = splitReceivedFunds(
+      claim,
+      existing,
+      input.amountEur
+    );
     const [release] = await db
       .insert(payoutReleases)
       .values({
@@ -1062,16 +1135,24 @@ export class PayoutFlowService {
         atlaesShareEur: split.atlaesShare.toFixed(2),
         clientAmountEur: split.clientAmount.toFixed(2),
         deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
+        previousReleaseId: previousId,
+        priorFees: prior,
       })
       .returning();
+    // The annual settlement still covers an earlier small refund.
+    const smallRefund =
+      split.smallRefund ||
+      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
     await db
       .update(claimsTable)
-      .set({ payoutSmallRefund: split.smallRefund, updatedAt: new Date() })
+      .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
       .where(eq(claimsTable.id, claimId));
     await this.audit(actor, 'payout_funds_recorded', claimId, {
       releaseId: release.id,
       valueDate: input.valueDate,
       ...split,
+      previousReleaseId: previousId,
+      priorFees: prior,
       flags: split.smallRefund ? [SMALL_REFUND_FLAG] : [],
     });
     try {
@@ -1112,12 +1193,24 @@ export class PayoutFlowService {
   /** OCR amount ≠ received amount → non-blocking admin flag. */
   private static async checkAmountMismatch(claimId: string): Promise<void> {
     const decision = await this.latestDecision(claimId);
-    const rows = await this.releases(claimId);
+    const rows = (await this.releases(claimId)).filter(
+      (r) => r.status !== 'cancelled'
+    );
     if (!decision || !rows.length || decision.refundAmountEur === null) return;
-    const received = rows.reduce((s, r) => s + Number(r.amountReceivedEur), 0);
-    const mismatch =
-      Math.abs(received - Number(decision.refundAmountEur)) >= 0.005;
     const claim = await this.getClaim(claimId);
+    const award = readinessGated(claim) ? awardState(decision, rows) : null;
+    let received = rows.reduce((s, r) => s + Number(r.amountReceivedEur), 0);
+    let expected = Number(decision.refundAmountEur);
+    if (award && award.kind !== 'first') {
+      // Additional refund: the new credit against what is newly payable.
+      // Without either there is nothing to compare; the list of
+      // outstanding documents follows up on the missing side.
+      const open = rows.find((r) => r.status === 'open');
+      if (!open || award.payableEur === null) return;
+      received = Number(open.amountReceivedEur);
+      expected = award.payableEur;
+    }
+    const mismatch = Math.abs(received - expected) >= 0.005;
     if (claim.payoutAmountMismatch === mismatch) return;
     await db
       .update(claimsTable)
@@ -1129,7 +1222,7 @@ export class PayoutFlowService {
         subject: `Amount mismatch: ${claimantName(claim)}`,
         summary: `The decision amount for ${claimantName(claim)} differs from the funds received.`,
         detailLines: [
-          `Decision (OCR/admin): €${Number(decision.refundAmountEur).toFixed(2)}.`,
+          `Decision (OCR/admin): €${expected.toFixed(2)}.`,
           `Received in escrow: €${received.toFixed(2)}.`,
           readinessGated(claim)
             ? 'The client is not invited until staff match the decision to the funds in the admin (Escrow payout → Match).'
@@ -1208,7 +1301,16 @@ export class PayoutFlowService {
         409,
         'decision_missing'
       );
-    const gap = readinessGap(decision, r);
+    const releases = await this.releases(r.claimId);
+    const gap = readinessGap(decision, r, releases);
+    // The client is told the earlier award, the new total and the
+    // difference, so a reason alone is not enough here.
+    if (awardState(decision, releases).kind === 'unclear')
+      throw new PayoutFlowError(
+        'Record the refund amount first, and whether it is the additional amount or the revised total',
+        409,
+        'award_unclear'
+      );
     const note = input.note?.trim() || null;
     if (gap && !note)
       throw new PayoutFlowError(
@@ -1426,6 +1528,9 @@ export class PayoutFlowService {
       decisionDate?: IsoDate | null;
       office?: string | null;
       refundAmountEur?: number | null;
+      /** Further decision: what its amount stands for; null = not one. */
+      awardBasis?: AwardBasis | null;
+      priorAwardEur?: number | null;
       periods?: PayoutDecisionPeriod[];
       recipient?: DecisionRecipient | null;
       atlaesReceivedAt?: IsoDate;
@@ -1505,6 +1610,21 @@ export class PayoutFlowService {
         patch.refundAmountEur === null
           ? null
           : patch.refundAmountEur.toFixed(2);
+    const awardTouched =
+      patch.awardBasis !== undefined || patch.priorAwardEur !== undefined;
+    if (awardTouched) {
+      set.awardBasis = patch.awardBasis ?? null;
+      set.priorAwardEur =
+        patch.awardBasis && patch.priorAwardEur
+          ? patch.priorAwardEur.toFixed(2)
+          : null;
+    }
+    if (awardTouched || patch.refundAmountEur !== undefined)
+      await this.checkAward(
+        claim,
+        { ...d, ...set } as DecisionRow,
+        awardTouched
+      );
     if (patch.periods !== undefined) set.periods = patch.periods;
     const [row] = await db
       .update(payoutDecisions)
@@ -1515,7 +1635,7 @@ export class PayoutFlowService {
       decisionId,
       patch,
     });
-    if (patch.refundAmountEur !== undefined) {
+    if (awardTouched || patch.refundAmountEur !== undefined) {
       await this.checkAmountMismatch(claimId).catch(() => undefined);
       // A corrected amount can be what the match waited for.
       if (row.publishedAt)
@@ -1526,6 +1646,47 @@ export class PayoutFlowService {
       await PayoutEmailService.run(claimId);
     }
     return decisionView(row, claim);
+  }
+
+  /**
+   * Amount and award basis have to make sense together. The basis stays as
+   * it is once the client signed a payout for this decision.
+   */
+  private static async checkAward(
+    claim: ClaimRow,
+    d: DecisionRow,
+    basisTouched: boolean
+  ): Promise<void> {
+    if (!readinessGated(claim)) {
+      if (d.awardBasis)
+        throw new PayoutFlowError('Additional awards apply to GPR cases only');
+      return;
+    }
+    const signed = (await this.releases(claim.id)).filter(
+      (r) => r.status === 'signed'
+    );
+    if (basisTouched && signed.some((r) => r.decisionId === d.id))
+      throw new PayoutFlowError(
+        'The client already signed the payout for this decision; this can no longer change',
+        409,
+        'decision_paid'
+      );
+    if (!d.awardBasis || signed.some((r) => r.decisionId === d.id)) return;
+    if (!AWARD_BASES.includes(d.awardBasis as AwardBasis))
+      throw new PayoutFlowError('Unknown award basis');
+    if (!signed.length)
+      throw new PayoutFlowError(
+        'Nothing was paid out on this case yet, so this is not an additional award',
+        409
+      );
+    if (d.refundAmountEur !== null && !awardFigures(d))
+      throw new PayoutFlowError(
+        d.awardBasis === 'cumulative'
+          ? 'The revised total has to be higher than the amount awarded before'
+          : 'Enter the additional amount and the amount awarded before'
+      );
+    if (!d.priorAwardEur)
+      throw new PayoutFlowError('Enter the amount awarded before');
   }
 
   /**
@@ -2081,11 +2242,14 @@ export class PayoutFlowService {
         : null;
 
     const tasks: ClientPayoutTask[] = [];
+    const additional = gated && !!release?.previousReleaseId;
     if (decision && !decision.reviewOutcome) {
       tasks.push({
         kind: 'review_decision',
         id: decision.id,
-        title: 'Review your refund decision',
+        title: additional
+          ? 'Review additional refund'
+          : 'Review your refund decision',
         dueDate: decision.clientReviewBy,
         // A started report is resumed where the client left it.
         href: reportDraft
@@ -2105,7 +2269,9 @@ export class PayoutFlowService {
       tasks.push({
         kind: 'release_refund',
         id: release.id,
-        title: 'Release your refund',
+        title: additional
+          ? 'Release your additional refund'
+          : 'Release your refund',
         dueDate: null,
         href: '/account/payout/release',
       });
@@ -2133,7 +2299,43 @@ export class PayoutFlowService {
       transfer: direct ? null : extra.transfer,
       reportDraft,
       report,
+      history: gated ? await this.refundHistory(claim, rows) : [],
     };
+  }
+
+  /** Earlier payouts keep their own instruction and confirmation. */
+  private static async refundHistory(
+    claim: ClaimRow,
+    rows: ReleaseRow[]
+  ): Promise<RefundHistoryEntry[]> {
+    const live = rows.filter((r) => r.status !== 'cancelled');
+    if (live.length < 2) return [];
+    const { clientTransferView } = await import('./transfer-view');
+    const log = await PayoutEmailService.log(claim.id);
+    return Promise.all(
+      live.map(async (r) => {
+        const d = r.decisionId ? await this.decisionById(r.decisionId) : null;
+        const signed = r.status === 'signed';
+        return {
+          releaseId: r.id,
+          additional: !!r.previousReleaseId,
+          decisionDate: d?.decisionDate ?? null,
+          amountEur:
+            signed || !(await releaseFigureProblems(r)).length
+              ? Number(r.clientAmountEur)
+              : null,
+          open: signed ? null : d && !d.reviewOutcome ? 'review' : 'release',
+          transfer: signed
+            ? await clientTransferView(
+                claim,
+                r,
+                true,
+                log.some((l) => l.template === 'E4B' && l.releaseId === r.id)
+              )
+            : null,
+        } satisfies RefundHistoryEntry;
+      })
+    );
   }
 
   static async decisionDocumentUrl(
@@ -2584,6 +2786,7 @@ export class PayoutFlowService {
       deregistrationSurchargeEur: Number(
         release.deregistrationSurchargeEur ?? 0
       ),
+      priorFees: release.previousReleaseId ? release.priorFees : null,
     };
   }
 
@@ -2756,6 +2959,8 @@ export class PayoutFlowService {
       invoiceNumber: release.invoiceNumber,
       decisionId: release.decisionId,
       matchedAt: release.matchedAt,
+      previousReleaseId: release.previousReleaseId,
+      priorFees: release.priorFees,
       account: release.account,
       routeChoice: release.routeChoice,
       acknowledged:

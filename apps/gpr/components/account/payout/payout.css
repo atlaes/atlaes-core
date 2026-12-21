@@ -1651,3 +1651,68 @@ button.pay-drop[data-active='true'] {
 .pay-problem {
   margin-top: 10px;
 }
+
+/* ------------------------------------------------ refund history (G14) */
+.pay-history {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 24px;
+  border-top: 1px solid var(--acc-stroke);
+}
+
+.pay-history ul {
+  margin: 0;
+  gap: 0;
+  list-style: none;
+}
+
+.pay-history li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 14px 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--acc-ink);
+}
+
+.pay-history li + li {
+  border-top: 1px solid var(--acc-surface);
+}
+
+.pay-history li:first-child {
+  padding-top: 0;
+}
+
+.pay-history li:last-child {
+  padding-bottom: 0;
+}
+
+.pay-history-label {
+  font-weight: 600;
+}
+
+.pay-history-state {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px 12px;
+  font-weight: 700;
+}
+
+.pay-history .pay-chip {
+  align-self: center;
+  margin: 0;
+}
+
+.pay-chip[data-key='open'] {
+  background: var(--acc-tint);
+  color: var(--acc-navy);
+}
+
+.pay-history .pay-doc-links {
+  grid-column: 1 / -1;
+}

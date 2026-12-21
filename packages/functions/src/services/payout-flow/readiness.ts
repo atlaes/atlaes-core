@@ -12,6 +12,7 @@
  */
 
 import { isDirectDrvRefund, type RouteRow } from '../drv-pack/route';
+import { awardState } from './additional-award';
 
 export interface ReadinessClaim extends RouteRow {
   caseType: string | null;
@@ -21,6 +22,10 @@ export interface ReadinessDecision {
   id: string;
   refundAmountEur: string | number | null;
   publishedAt: Date | null;
+  createdAt?: Date | null;
+  /** Further decision: what its amount stands for (0056). */
+  awardBasis?: string | null;
+  priorAwardEur?: string | number | null;
 }
 
 export interface ReadinessRelease {
@@ -29,6 +34,7 @@ export interface ReadinessRelease {
   amountReceivedEur: string | number;
   decisionId: string | null;
   matchedAt: Date | null;
+  signedAt?: Date | null;
 }
 
 /**
@@ -56,7 +62,7 @@ export function amountsMatch(
  * The release the published decision can be matched to without staff, or
  * null. Ambiguity goes to staff: more than one open release waiting, a
  * decision already paid out by another live release, a missing or
- * different amount.
+ * different amount, a further decision whose amount nobody explained.
  */
 export function autoMatchTarget<R extends ReadinessRelease>(
   decision: ReadinessDecision | null,
@@ -69,7 +75,8 @@ export function autoMatchTarget<R extends ReadinessRelease>(
   const waiting = live.filter((r) => r.status === 'open' && !r.matchedAt);
   if (waiting.length !== 1) return null;
   const [r] = waiting;
-  return amountsMatch(decision.refundAmountEur, r.amountReceivedEur) ? r : null;
+  const { payableEur } = awardState(decision, live);
+  return amountsMatch(payableEur, r.amountReceivedEur) ? r : null;
 }
 
 /** The client may see and act on this release. */
@@ -82,15 +89,29 @@ export function releaseOpenToClient(
 }
 
 /** Why a waiting release is not open yet (admin wording). */
+export type ReadinessGap =
+  | 'decision_missing'
+  /** The latest decision was already paid out by an earlier release. */
+  | 'decision_paid'
+  /** Further decision: staff have to say what its amount stands for. */
+  | 'award_unclear'
+  | 'amount_missing'
+  | 'amount_mismatch';
+
 export function readinessGap(
   decision: ReadinessDecision | null,
-  release: ReadinessRelease
-): 'decision_missing' | 'amount_missing' | 'amount_mismatch' | null {
+  release: ReadinessRelease,
+  /** All releases of the case. */
+  releases: ReadinessRelease[] = []
+): ReadinessGap | null {
   if (release.matchedAt) return null;
   if (!decision || !decision.publishedAt) return 'decision_missing';
   if (decision.refundAmountEur === null || decision.refundAmountEur === '')
     return 'amount_missing';
-  if (!amountsMatch(decision.refundAmountEur, release.amountReceivedEur))
+  const award = awardState(decision, releases);
+  if (award.kind === 'paid') return 'decision_paid';
+  if (award.kind === 'unclear') return 'award_unclear';
+  if (!amountsMatch(award.payableEur, release.amountReceivedEur))
     return 'amount_mismatch';
   return null;
 }

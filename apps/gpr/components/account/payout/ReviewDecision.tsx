@@ -69,6 +69,13 @@ function PeriodsTable({ decision }: { decision: PayoutDecision }) {
   // The server sends rows only when they add up to the approved amount.
   if (!decision.periods.length || decision.refundAmountEur === null)
     return null;
+  // The rows add up to what the decision states: with an additional award
+  // that is either the new total or the additional amount alone.
+  const totalLabel = !decision.award
+    ? T.total
+    : decision.refundAmountEur === decision.award.totalEur
+      ? T.award.total
+      : T.award.additional;
   return (
     <section className="pay-stack-16" aria-labelledby="pay-periods">
       <h2 id="pay-periods" className="pay-h2-lg">
@@ -97,7 +104,7 @@ function PeriodsTable({ decision }: { decision: PayoutDecision }) {
           <tfoot>
             <tr>
               <th scope="row" colSpan={2}>
-                {T.total}
+                {totalLabel}
               </th>
               <td>{eur(decision.refundAmountEur)}</td>
             </tr>
@@ -123,6 +130,8 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
   const releaseOpen = data.release?.status === 'open';
   const chrome = reviewChrome(data);
   const reviewed = !!decision?.reviewOutcome;
+  const award = decision?.award ?? null;
+  const title = award ? T.award.title : T.title;
 
   // Reviewed already (also right after confirming): on to the payout.
   const onwards = reviewed && releaseOpen;
@@ -134,7 +143,7 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
   if (done) {
     return (
       <PayoutFrame {...chrome}>
-        <Question title={T.title} />
+        <Question title={title} />
         <div className="pay-ok" role="status">
           <span className="pay-ok-tick" aria-hidden="true">
             ✓
@@ -190,18 +199,45 @@ export function ReviewDecision({ data }: { data: PayoutState }) {
 
   return (
     <PayoutFrame {...chrome}>
-      <Question title={T.title} />
+      <Question title={title} />
 
       {decision.refundAmountEur !== null ? (
         <div className="pay-stack-16">
           {/* bAV decisions come from the pension provider, not the DRV. */}
           <p className="pay-approved">
-            {decision.formalDeadline ? T.approved : T.approvedProvider}
+            {award
+              ? T.award.approved
+              : decision.formalDeadline
+                ? T.approved
+                : T.approvedProvider}
           </p>
           <p className="pay-gross">
-            <strong>{eur(decision.refundAmountEur)}</strong>{' '}
+            <strong>
+              {eur(award?.additionalEur ?? decision.refundAmountEur)}
+            </strong>{' '}
             <span>{T.beforeFees}</span>
           </p>
+          {award ? (
+            <>
+              <section className="pay-card pay-details">
+                <dl>
+                  <div>
+                    <dt>{T.award.prior}</dt>
+                    <dd>{eur(award.priorEur)}</dd>
+                  </div>
+                  <div>
+                    <dt>{T.award.total}</dt>
+                    <dd>{eur(award.totalEur)}</dd>
+                  </div>
+                  <div data-kind="strong">
+                    <dt>{T.award.additional}</dt>
+                    <dd>{eur(award.additionalEur)}</dd>
+                  </div>
+                </dl>
+              </section>
+              <p className="pay-muted">{T.award.paidBefore}</p>
+            </>
+          ) : null}
         </div>
       ) : null}
 
