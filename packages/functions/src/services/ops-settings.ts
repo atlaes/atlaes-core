@@ -20,6 +20,9 @@
  * - "working_calendar": days the payout team, the law firm or the banks are
  *   closed. Payout day counts and the transfer plan skip them (spec v1.5).
  *   Defaults to the public holidays that apply in all of Germany.
+ * - "payout_signing": pauses the signing of payment instructions (Johannes,
+ *   21 Dec 2026: nobody signs before Vividius approved the wording). Paused
+ *   in production until staff open it; open on staging and locally.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -219,6 +222,15 @@ export const DEFAULT_WORKING_CALENDAR: WorkingCalendarSetting = {
   ].map(([date, label]) => ({ date, label })),
 };
 
+export const payoutSigningSettingSchema = z.object({ paused: z.boolean() });
+export type PayoutSigningSetting = z.output<typeof payoutSigningSettingSchema>;
+
+export function defaultPayoutSigning(
+  stage: string | undefined = process.env.APP_STAGE
+): PayoutSigningSetting {
+  return { paused: stage === 'production' };
+}
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -306,6 +318,11 @@ const SETTINGS = {
     label: 'Outstanding refund documents (GPR)',
     schema: refundDocumentsSettingSchema,
     fallback: DEFAULT_REFUND_DOCUMENTS as unknown,
+  },
+  payout_signing: {
+    label: 'Signing of payment instructions',
+    schema: payoutSigningSettingSchema,
+    fallback: defaultPayoutSigning() as unknown,
   },
 } as const;
 
@@ -457,6 +474,23 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_REFUND_DOCUMENTS;
+    }
+  }
+
+  /**
+   * Whether clients may sign payment instructions. `fresh` skips the cache,
+   * so a pause counts at once for a signature being submitted. Paused when
+   * the setting cannot be read.
+   */
+  static async signingPaused(opts: { fresh?: boolean } = {}): Promise<boolean> {
+    if (opts.fresh) clearOpsSettingsCache();
+    try {
+      return (
+        view('payout_signing', await load()).value as PayoutSigningSetting
+      ).paused;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return true;
     }
   }
 

@@ -127,6 +127,7 @@ import {
   type ReleaseBankResult,
 } from './release-methods';
 import { normaliseCurrency } from './currency-routing';
+import { OpsSettingsService } from '../ops-settings';
 import {
   checkPeriods,
   parsePeriodsFromOcr,
@@ -671,6 +672,7 @@ async function signingBlockers(
   // Spec v1.5: a GPR release waits until the decision is matched to it.
   if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
+  if (await OpsSettingsService.signingPaused()) out.push('signing_paused');
   const account = r.account as PayoutAccount | null;
   // A SWIFT transfer needs the bank's address (releases before v1.5 lack it).
   if (!account || (r.route === 'C' && !account.bankAddress))
@@ -2083,6 +2085,8 @@ export class PayoutFlowService {
 
   /** "We'll let you know when you can continue" (spec v1.5, 3a). */
   private static async notifyCanContinue(claimId: string): Promise<void> {
+    // The client could not sign; the payout reminders follow afterwards.
+    if (await OpsSettingsService.signingPaused()) return;
     try {
       const claim = await this.getClaim(claimId);
       const [u] = await db
@@ -2345,7 +2349,8 @@ export class PayoutFlowService {
       release.status === 'open' &&
       decision &&
       (!gated || decision.reviewOutcome) &&
-      !claim.payoutHoldAt
+      !claim.payoutHoldAt &&
+      !(await OpsSettingsService.signingPaused())
     ) {
       tasks.push({
         kind: 'release_refund',
@@ -3007,6 +3012,8 @@ export class PayoutFlowService {
           'review_open'
         );
     }
+    // Reloads the setting, which draftZe then checks.
+    await OpsSettingsService.signingPaused({ fresh: true });
     const { release, blockers, atlaesIban, version } = await this.draftZe(
       claim,
       current

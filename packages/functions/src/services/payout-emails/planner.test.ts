@@ -492,6 +492,22 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     ).toEqual([]);
   });
 
+  it('signing paused: no invitation, signing reminder or follow-up task', () => {
+    const at = (over: Partial<PlannerCase>) =>
+      planPayoutActions(gpr({ signingPaused: true, ...over }));
+    expect(emails(at({ releases: [release()] }))).toEqual([]);
+    const invited = {
+      releases: [release({ invitedOn: '2026-11-03' })],
+      sent: new Set(['E1:r1', 'RI:d1']),
+    };
+    expect(emails(at({ ...invited, today: '2026-11-10' }))).toEqual([]);
+    expect(tasks(at({ ...invited, today: '2026-12-10' }))).not.toContain(
+      'no_signature'
+    );
+    // CompanyPension has no readiness gate but the same signature.
+    expect(emails(at({ releases: [release()], gated: false }))).toEqual([]);
+  });
+
   it('reminders after the invitation use E2R, never the escrow wording', () => {
     const a = planPayoutActions(
       gpr({

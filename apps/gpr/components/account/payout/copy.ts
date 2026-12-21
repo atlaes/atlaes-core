@@ -353,6 +353,10 @@ export const SIGN_COPY = {
   notReadyTitle: 'You can’t sign yet',
   notReady: (reasons: string) =>
     `We’re still preparing your payment instruction: ${reasons}.`,
+  /** Chrome: staff paused signing for everyone. */
+  pausedTitle: 'Signing is paused for now',
+  paused:
+    'We’re finishing our checks of the payment instruction. Your refund and the details you’ve entered are saved, and there’s nothing you need to do right now.',
   pdfFailed: 'The document could not be opened.',
 };
 

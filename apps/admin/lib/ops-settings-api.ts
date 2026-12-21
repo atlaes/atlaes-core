@@ -7,7 +7,13 @@ export type OpsSettingKey =
   | 'payout_reviews'
   | 'eligibility_exclusions'
   | 'working_calendar'
-  | 'refund_documents';
+  | 'refund_documents'
+  | 'payout_signing';
+
+/** Paused: no client can sign a payment instruction. */
+export interface PayoutSigningSetting {
+  paused: boolean;
+}
 
 /** Closed days: payout day counts and the transfer plan skip them. */
 export interface WorkingCalendarSetting {
@@ -118,6 +124,10 @@ export async function saveOpsSetting(
   value: RefundDocumentsSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'payout_signing',
+  value: PayoutSigningSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -127,6 +137,7 @@ export async function saveOpsSetting(
     | EligibilityExclusionsSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
+    | PayoutSigningSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,
