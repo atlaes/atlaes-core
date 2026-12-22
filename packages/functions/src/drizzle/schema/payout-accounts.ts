@@ -14,6 +14,11 @@ export const payoutAccounts = shared.table('payout_accounts', {
   bic: varchar('bic', { length: 11 }),
   bank: varchar('bank', { length: 200 }),
   reference: varchar('reference', { length: 140 }),
+  /** Staff confirmed who holds the account (migration 0058). */
+  holderVerifiedAt: timestamp('holder_verified_at', { withTimezone: true }),
+  holderVerifiedBy: uuid('holder_verified_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
   updatedBy: uuid('updated_by').references(() => users.id, {
     onDelete: 'set null',
   }),

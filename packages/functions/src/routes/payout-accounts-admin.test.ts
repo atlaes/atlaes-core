@@ -186,4 +186,41 @@ describe('admin payout accounts', () => {
       reference: 'REF-1',
     });
   });
+
+  it('a saved account does not confirm its holder; a new IBAN resets it', async () => {
+    const key = 'summitfx_collection';
+    const path = `/payout-accounts/${key}/confirm-holder`;
+    const now = async () =>
+      (await PayoutAccountsService.get(key))?.holderVerifiedAt;
+    const seen = { holder: 'Example Collection', iban: EXAMPLE_GB };
+    expect(await now()).toBeNull();
+    expect((await call('POST', path, userToken, seen)).status).toBe(403);
+    // Not the account that is stored.
+    expect(
+      (await call('POST', path, adminToken, { ...seen, iban: EXAMPLE_DE }))
+        .status
+    ).toBe(409);
+    expect(await now()).toBeNull();
+
+    const ok = await call('POST', path, adminToken, seen);
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).account.holderVerifiedAt).toBeTruthy();
+    expect(await now()).toBeTruthy();
+    const audit =
+      await testClient`SELECT details FROM shared.audit_logs WHERE action = 'payout_account_holder_confirmed' AND user_id = ANY(${userIds}::uuid[])`;
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit[0].details)).not.toContain('WEST');
+
+    // Another reference: the same account. Another holder or IBAN: not.
+    const save = (x: object) =>
+      call('PUT', `/payout-accounts/${key}`, adminToken, { ...seen, ...x });
+    await save({ reference: 'REF-2' });
+    expect(await now()).toBeTruthy();
+    await save({ iban: EXAMPLE_DE });
+    expect(await now()).toBeNull();
+    await call('POST', path, adminToken, { ...seen, iban: EXAMPLE_DE });
+    expect(await now()).toBeTruthy();
+    await save({ iban: EXAMPLE_DE, holder: 'Somebody Else' });
+    expect(await now()).toBeNull();
+  });
 });

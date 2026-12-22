@@ -15,6 +15,9 @@ export interface PayoutAccount {
   reference: string | null;
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** Staff confirmed who holds the account; null: not confirmed. */
+  holderVerifiedAt: string | null;
+  holderVerifiedByEmail: string | null;
 }
 
 export interface PayoutAccountEntry {
@@ -34,6 +37,17 @@ export interface PayoutAccountInput {
 export async function getPayoutAccounts(): Promise<PayoutAccountEntry[]> {
   const { data } = await apiClient.get('/admin/integrations/payout-accounts');
   return data.accounts;
+}
+
+/** For the account on screen; 409 when it has changed since. */
+export async function confirmPayoutAccountHolder(
+  a: Pick<PayoutAccount, 'key' | 'holder' | 'iban'>
+): Promise<PayoutAccount> {
+  const { data } = await apiClient.post(
+    `/admin/integrations/payout-accounts/${a.key}/confirm-holder`,
+    { holder: a.holder, iban: a.iban }
+  );
+  return data.account;
 }
 
 export async function savePayoutAccount(

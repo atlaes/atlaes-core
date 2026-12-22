@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getPayoutAccounts,
+  confirmPayoutAccountHolder,
   savePayoutAccount,
   type PayoutAccountEntry,
   type PayoutAccountInput,
@@ -87,6 +88,12 @@ function AccountRow({ entry }: { entry: PayoutAccountEntry }) {
     },
   });
 
+  const confirmHolder = useMutation({
+    mutationFn: () => confirmPayoutAccountHolder(a!),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: ['admin-payout-accounts'] }),
+  });
+
   const startEdit = () => {
     setForm(
       a
@@ -156,6 +163,16 @@ function AccountRow({ entry }: { entry: PayoutAccountEntry }) {
             <>
               <dt className="text-gray-500">Reference</dt>
               <dd className="font-mono text-gray-900">{a.reference}</dd>
+            </>
+          )}
+          {entry.key === 'summitfx_collection' && (
+            <>
+              <dt className="text-gray-500">Holder check</dt>
+              <dd className="text-gray-900">
+                {a.holderVerifiedAt
+                  ? `Confirmed ${formatDate(a.holderVerifiedAt, true)}${a.holderVerifiedByEmail ? ` by ${a.holderVerifiedByEmail}` : ''}`
+                  : 'Not confirmed. Clients cannot sign a managed conversion yet.'}
+              </dd>
             </>
           )}
           {a.updatedAt && (
@@ -267,10 +284,36 @@ function AccountRow({ entry }: { entry: PayoutAccountEntry }) {
           </div>
         </form>
       ) : (
-        <div className="mt-3">
-          <Button size="sm" onClick={startEdit}>
-            {a ? 'Change' : 'Set account'}
-          </Button>
+        <div className="mt-3 space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={startEdit}>
+              {a ? 'Change' : 'Set account'}
+            </Button>
+            {entry.key === 'summitfx_collection' &&
+              a &&
+              !a.holderVerifiedAt && (
+                <Button
+                  size="sm"
+                  disabled={confirmHolder.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Confirm that ${a.holder} holds this account?\n\nIBAN ${a.iban}\n\nThe payment instruction names this holder. Confirm only after you have checked this with TransferMate.`
+                      )
+                    )
+                      confirmHolder.mutate();
+                  }}
+                >
+                  {confirmHolder.isPending ? 'Saving…' : 'Confirm holder'}
+                </Button>
+              )}
+          </div>
+          {confirmHolder.isError && (
+            <ErrorText
+              error={confirmHolder.error}
+              fallback="Could not confirm the holder"
+            />
+          )}
         </div>
       )}
     </div>

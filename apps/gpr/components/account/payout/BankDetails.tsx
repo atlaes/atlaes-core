@@ -12,7 +12,14 @@ import payoutApi, {
   type PayoutState,
 } from '@/lib/payout-api';
 import { countryName } from './bank-validation';
-import { BANK_COPY as T, METHOD_COPY, eur, money, tierText } from './copy';
+import {
+  BANK_COPY as T,
+  METHOD_COPY,
+  eur,
+  illustrationOf,
+  money,
+  tierText,
+} from './copy';
 import { PayoutFrame, Question, releaseTitle } from './PayoutFrame';
 import { METHOD_PARAM, methodTitle } from './PayoutMethod';
 import { ReleaseClosed } from './ReleaseClosed';
@@ -84,7 +91,6 @@ export function BankDetails({ data }: { data: PayoutState }) {
       options={o}
       route={route}
       destination={o.destination}
-      retryEstimate={() => void query.refetch()}
     />
   );
 }
@@ -105,13 +111,11 @@ function Details({
   options,
   route,
   destination: d,
-  retryEstimate,
 }: {
   release: PayoutRelease;
   options: PayoutOptions;
   route: PayoutRoute;
   destination: Destination;
-  retryEstimate: () => void;
 }) {
   const router = useRouter();
   const invalidate = useInvalidatePayout();
@@ -132,6 +136,7 @@ function Details({
   const onReview =
     !editing && release.reviewRequired && release.route === route;
   const quote = route === 'B' ? options.quote : null;
+  const shown = illustrationOf(quote);
   const single = options.methods.length === 1;
   const copy = route === 'B' ? T.managed : route === 'C' ? T.swift : T.sepa;
   const available = eur(options.amountEur);
@@ -304,23 +309,18 @@ function Details({
       {quote ? (
         <div className="pay-callout">
           <p className="pay-estimate">
-            <span>{T.managed.estimate}</span>
-            <strong>{money(quote.estimate, quote.currency)}</strong>
+            <span>
+              {shown ? T.managed.estimate : METHOD_COPY.managed.amount}
+            </span>
+            <strong>
+              {shown ? money(shown.estimate, quote.currency) : available}
+            </strong>
           </p>
           <p className="pay-warn-text">
-            {T.managed.included(tierText(quote), eur(quote.costEur))}
+            {shown
+              ? T.managed.included(tierText(quote), eur(quote.costEur))
+              : `${T.managed.inRate(tierText(quote), eur(quote.costEur))} ${METHOD_COPY.managed.noEstimate(quote.currency)}`}
           </p>
-        </div>
-      ) : null}
-      {route === 'B' && !quote ? (
-        <div className="pay-warn" role="status">
-          <div>
-            <p className="pay-warn-title">{METHOD_COPY.unavailableTitle}</p>
-            <p className="pay-warn-text">{METHOD_COPY.unavailable}</p>
-            <button type="button" className="pay-link" onClick={retryEstimate}>
-              {METHOD_COPY.tryAgain}
-            </button>
-          </div>
         </div>
       ) : null}
 
@@ -363,7 +363,7 @@ function Details({
             type="button"
             className="pay-cta pay-cta-wide"
             onClick={() => void submit()}
-            disabled={busy || (route === 'B' && !quote)}
+            disabled={busy}
           >
             {busy ? T.saving : T.cta}
           </button>

@@ -28,4 +28,6 @@ export interface ReferenceRate {
   rate: number;
   /** Rate date (YYYY-MM-DD). */
   date: string;
+  /** When we fetched it (ISO), as opposed to the rate date. */
+  retrievedAt?: string;
 }

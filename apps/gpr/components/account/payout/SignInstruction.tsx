@@ -19,6 +19,7 @@ import {
   METHOD_COPY,
   REFUND_COPY,
   SIGN_COPY as T,
+  illustrationOf,
   money,
   rateText,
   eur,
@@ -43,6 +44,9 @@ const BLOCKER_TEXT: Record<string, string> = {
   atlaes_iban_missing: 'our payment details are being set up',
   funding_account_missing: 'our payment details are being set up',
   figures_check: 'we are checking your refund amounts',
+  conversion_cost_missing: 'we are confirming the conversion cost',
+  funding_holder_unverified:
+    'we are checking our payment partner’s account details',
 };
 
 /** One language of the payment instruction. */
@@ -133,7 +137,6 @@ export function SignInstruction({ data }: { data: PayoutState }) {
     await preview.refetch();
   };
   if (!z.text || !z.version) {
-    const estimate = blockers.indexOf('quote_unavailable') >= 0;
     const paused = blockers.indexOf('signing_paused') >= 0;
     const reasons = blockers
       .map((b) => BLOCKER_TEXT[b])
@@ -144,30 +147,15 @@ export function SignInstruction({ data }: { data: PayoutState }) {
         <div className="pay-warn" role="status">
           <div>
             <p className="pay-warn-title">
-              {paused
-                ? T.pausedTitle
-                : estimate
-                  ? METHOD_COPY.unavailableTitle
-                  : T.notReadyTitle}
+              {paused ? T.pausedTitle : T.notReadyTitle}
             </p>
             <p className="pay-warn-text">
               {paused
                 ? T.paused
-                : estimate
-                  ? METHOD_COPY.unavailable
-                  : reasons.length
-                    ? T.notReady(reasons.join('; '))
-                    : REFUND_COPY.held}
+                : reasons.length
+                  ? T.notReady(reasons.join('; '))
+                  : REFUND_COPY.held}
             </p>
-            {estimate && !paused ? (
-              <button
-                type="button"
-                className="pay-link"
-                onClick={() => void reload()}
-              >
-                {T.tryAgain}
-              </button>
-            ) : null}
           </div>
         </div>
         <Link href={BANK} className="pay-link pay-link-center">
@@ -209,9 +197,7 @@ function Review({
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>('idle');
-  const [changed, setChanged] = useState<'estimate' | 'other' | null>(
-    z.estimateChanged ? 'estimate' : null
-  );
+  const [changed, setChanged] = useState(z.termsChanged);
   const managed = release.route === 'B';
   const busy = status === 'submitting' || status === 'checking';
 
@@ -239,11 +225,10 @@ function Review({
       const code = httpStatus(e);
       if (code === 409) {
         // Something changed since it was shown: review and sign again.
-        const estimate = z.quote?.estimate;
         await reload();
         pad.current?.clear();
         setConfirmed(false);
-        setChanged(managed && estimate !== undefined ? 'estimate' : 'other');
+        setChanged(true);
         setStatus('idle');
         window.scrollTo({ top: 0 });
         return;
@@ -277,7 +262,7 @@ function Review({
   const openPdf = async (download: boolean) => {
     setError(null);
     try {
-      const url = await payoutApi.zeDraftUrl(release.id);
+      const url = await payoutApi.zeDraftUrl(release.id, z.version ?? '');
       const a = document.createElement('a');
       a.href = url;
       if (download) a.download = 'Zahlungserklaerung-Entwurf.pdf';
@@ -295,14 +280,8 @@ function Review({
       {changed ? (
         <div className="pay-warn" role="alert">
           <div>
-            <p className="pay-warn-title">
-              {changed === 'estimate'
-                ? METHOD_COPY.changedTitle
-                : T.changedTitle}
-            </p>
-            <p className="pay-warn-text">
-              {changed === 'estimate' ? METHOD_COPY.changed : T.changed}
-            </p>
+            <p className="pay-warn-title">{T.changedTitle}</p>
+            <p className="pay-warn-text">{T.changed}</p>
           </div>
         </div>
       ) : null}
@@ -440,6 +419,7 @@ function Summary({
   const allocation = release.breakdown?.allocation;
   const sent = total?.amount ?? eur(0);
   const q = z.quote;
+  const shown = illustrationOf(q);
   const conversion = a?.currency !== 'EUR';
 
   const method: Row[] = [];
@@ -450,14 +430,18 @@ function Summary({
       {
         label: T.costInRate,
         value: `${tierText(q)} (${eur(q.costEur)})`,
-      },
-      { label: T.rate, value: rateText(q.clientRate, q.currency) },
-      {
-        label: T.estimate,
-        value: money(q.estimate, q.currency),
-        kind: 'estimate',
       }
     );
+    // Only what the instruction below shows too.
+    if (shown)
+      method.push(
+        { label: T.rate, value: rateText(shown.clientRate, q.currency) },
+        {
+          label: T.estimate,
+          value: money(shown.estimate, q.currency),
+          kind: 'estimate',
+        }
+      );
     notes.push(T.managedNote);
   } else if (route === 'C') {
     const b = a?.bankAddress;
@@ -538,8 +522,10 @@ function Summary({
             : null}
           {method.map(line)}
         </dl>
-        {route === 'B' && q ? (
-          <p className="pay-muted">{T.source(formatLongDate(q.rateDate))}</p>
+        {route === 'B' && shown ? (
+          <p className="pay-muted">
+            {T.source(formatLongDate(shown.rateDate))}
+          </p>
         ) : null}
       </section>
       <div className="pay-stack-10">

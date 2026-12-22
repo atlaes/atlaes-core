@@ -12,7 +12,9 @@
  * An additional refund gets its own instruction: it names the additional
  * amount and leaves out what earlier payouts already settled.
  *
- * The route clauses are proposed wording that Vividius has to approve.
+ * The route clauses are proposed wording that Vividius has to approve. The
+ * estimate of a managed conversion is an illustration: it is printed only if
+ * the client saw one (addendum of 21 Dec 2026).
  *
  * `buildZahlungserklaerungText` is pure (unit tested); `render…` draws it
  * with pdf-lib and embeds the drawn signature.
@@ -48,11 +50,16 @@ export interface RecipientAccount {
   currency: string; // ISO 4217
 }
 
-/** Managed conversion: who receives the euros, and the estimate shown. */
+/** Managed conversion: who receives the euros, and the agreed cost. */
 export interface ManagedConversion {
   fundingAccountHolder: string;
   tier: number;
   costEur: number;
+  /** null: no estimate was shown, so none is printed. */
+  illustration: ConversionIllustration | null;
+}
+
+export interface ConversionIllustration {
   /** Units of the account currency per euro, conversion cost included. */
   clientRate: number;
   estimate: number;
@@ -197,6 +204,23 @@ const MINOR = (currency: string): number =>
     currency,
   }).resolvedOptions().maximumFractionDigits ?? 2;
 
+/** The estimate as the client saw it; nothing at all without one. */
+function illustrationLine(
+  i: ConversionIllustration | null,
+  cur: string,
+  lang: 'de' | 'en'
+): string[] {
+  if (!i) return [];
+  const estimate = nf(lang, MINOR(cur)).format(i.estimate);
+  const rate = nf(lang, 4).format(i.clientRate);
+  const day = new Date(`${i.rateDate}T12:00:00Z`);
+  return [
+    lang === 'de'
+      ? `Unverbindliche Schätzung · ${estimate} ${cur} · Geschätzter Kurs 1 EUR = ${rate} ${cur} · Referenzkurs der Europäischen Zentralbank vom ${dateDe(day)}, berechnet am ${stamp(i.quotedAt, lang)}`
+      : `Estimate for illustration · ${cur} ${estimate} · Estimated rate €1 = ${rate} ${cur} · European Central Bank reference rate of ${dateEn(day)}, calculated on ${stamp(i.quotedAt, lang)}`,
+  ];
+}
+
 /** The clause of the chosen method; "sent" is the full remaining amount. */
 function routeLines(
   input: ZahlungserklaerungInput,
@@ -237,21 +261,21 @@ function routeLines(
   const c = input.conversion;
   if (!c)
     throw new Error(
-      'Managed conversion needs the estimate and the funding account'
+      'Managed conversion needs the agreed cost and the funding account'
     );
   const tier = tierText(c.tier, lang);
-  const estimate = nf(lang, MINOR(cur)).format(c.estimate);
-  const rate = nf(lang, 4).format(c.clientRate);
-  const day = new Date(`${c.rateDate}T12:00:00Z`);
+  const cost = de
+    ? `${EUR_DE.format(c.costEur)} EUR`
+    : `€${EUR_EN.format(c.costEur)}`;
   return de
     ? [
-        `Ich weise Vividius an, den Restbetrag auf das für diese Zahlung vorgesehene Konto bei TransferMate zu überweisen. Kontoinhaber ist ${c.fundingAccountHolder}. SummitFX organisiert die Umrechnung in ${cur} und die Auszahlung auf mein unten angegebenes Konto. TransferMate führt die Umrechnung und die Überweisung aus. Die vereinbarten Kosten von ${tier} sind im Wechselkurs enthalten. Der endgültige Betrag richtet sich nach dem Kurs zum Zeitpunkt der Umrechnung.`,
-        `Schätzung · ${estimate} ${cur} · Kurs ${rate} ${cur}/EUR · Kosten im Kurs enthalten ${EUR_DE.format(c.costEur)} EUR · Referenzkurs der Europäischen Zentralbank vom ${dateDe(day)}, berechnet am ${stamp(c.quotedAt, 'de')}`,
+        `Ich weise Vividius an, den Restbetrag auf das für diese Zahlung vorgesehene Konto bei TransferMate zu überweisen. Kontoinhaber ist ${c.fundingAccountHolder}. SummitFX organisiert die Umrechnung in ${cur} und die Auszahlung auf mein unten angegebenes Konto. TransferMate führt die Umrechnung und die Überweisung aus. Die vereinbarten Umrechnungskosten von ${tier} (${cost}) sind im Wechselkurs enthalten. Der endgültige Auszahlungsbetrag richtet sich nach dem Wechselkurs zum Zeitpunkt der Umrechnung.`,
+        ...illustrationLine(c.illustration, cur, lang),
         'Die Gründer von Germany Pension Refund sind auch Minderheitsgesellschafter von SummitFX.',
       ]
     : [
-        `I instruct Vividius to transfer the remaining amount to the designated account at TransferMate held by ${c.fundingAccountHolder}. SummitFX arranges conversion to ${cur} and payment to my account below. TransferMate executes the conversion and transfer. The exchange rate includes the agreed cost of ${tier}. The final amount depends on the rate at conversion.`,
-        `Estimate · ${cur} ${estimate} · Rate ${cur} ${rate} per EUR · Cost included in rate €${EUR_EN.format(c.costEur)} · European Central Bank reference rate of ${dateEn(day)}, calculated on ${stamp(c.quotedAt, 'en')}`,
+        `I instruct Vividius to transfer the remaining amount to the designated account at TransferMate held by ${c.fundingAccountHolder}. SummitFX arranges conversion to ${cur} and payment to my account below. TransferMate executes the conversion and transfer. The agreed conversion cost of ${tier} (${cost}) is included in the exchange rate. The final payout amount depends on the exchange rate at the time of conversion.`,
+        ...illustrationLine(c.illustration, cur, lang),
         'Germany Pension Refund’s founders are also minority shareholders in SummitFX.',
       ];
 }

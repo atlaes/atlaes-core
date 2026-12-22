@@ -6,7 +6,9 @@
  *   invoice number) and the IBAN printed on the payment declaration.
  *   Until it is set, clients cannot sign (blocker atlaes_iban_missing).
  * - "summitfx_collection": route B collection account (SummitFX via
- *   TransferMate); queue line 2 for route B.
+ *   TransferMate); queue line 2 for route B. The payment instruction names
+ *   its holder, so nobody can sign route B until staff confirmed the holder
+ *   (`confirmHolder`); a new holder or IBAN has to be confirmed again.
  * - "wise_collection": stored for the queue once the owner says which
  *   payouts go to Wise; not used for routing yet.
  *
@@ -15,7 +17,8 @@
  * writes an audit row and mails ops.
  */
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { env } from '../utils/env';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -56,6 +59,9 @@ export interface PayoutAccountView extends PayoutAccount {
   source: 'admin' | 'env';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** When staff confirmed who holds the account; null: not confirmed. */
+  holderVerifiedAt: string | null;
+  holderVerifiedByEmail: string | null;
 }
 
 export interface PayoutAccountInput {
@@ -107,8 +113,12 @@ function envAtlaes(): PayoutAccountView | null {
     reference: null,
     updatedAt: null,
     updatedByEmail: null,
+    holderVerifiedAt: null,
+    holderVerifiedByEmail: null,
   };
 }
+
+const verifier = alias(users, 'verifier');
 
 async function load(): Promise<Map<PayoutAccountKey, PayoutAccountView>> {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.rows;
@@ -122,9 +132,12 @@ async function load(): Promise<Map<PayoutAccountKey, PayoutAccountView>> {
       reference: payoutAccounts.reference,
       updatedAt: payoutAccounts.updatedAt,
       updatedByEmail: users.email,
+      holderVerifiedAt: payoutAccounts.holderVerifiedAt,
+      holderVerifiedByEmail: verifier.email,
     })
     .from(payoutAccounts)
-    .leftJoin(users, eq(users.id, payoutAccounts.updatedBy));
+    .leftJoin(users, eq(users.id, payoutAccounts.updatedBy))
+    .leftJoin(verifier, eq(verifier.id, payoutAccounts.holderVerifiedBy));
   const map = new Map<PayoutAccountKey, PayoutAccountView>();
   for (const r of rows) {
     if (!(PAYOUT_ACCOUNT_KEYS as readonly string[]).includes(r.key)) continue;
@@ -138,6 +151,8 @@ async function load(): Promise<Map<PayoutAccountKey, PayoutAccountView>> {
       reference: r.reference,
       updatedAt: r.updatedAt.toISOString(),
       updatedByEmail: r.updatedByEmail ?? null,
+      holderVerifiedAt: r.holderVerifiedAt?.toISOString() ?? null,
+      holderVerifiedByEmail: r.holderVerifiedByEmail ?? null,
     });
   }
   if (!map.has('atlaes')) {
@@ -221,6 +236,12 @@ export class PayoutAccountsService {
       reference: next.reference,
       updatedBy: actor.id,
       updatedAt: new Date(),
+      // Another holder or account has to be confirmed again.
+      ...(before?.source === 'admin' &&
+      before.holder === next.holder &&
+      before.iban === next.iban
+        ? {}
+        : { holderVerifiedAt: null, holderVerifiedBy: null }),
     };
     await db
       .insert(payoutAccounts)
@@ -256,6 +277,45 @@ export class PayoutAccountsService {
         logger.error('[PayoutAccounts] change mail failed', toErrorMeta(error))
       );
     }
+    const saved = await this.get(key);
+    if (!saved) throw new Error('Payout account not readable after save');
+    return saved;
+  }
+
+  /**
+   * Staff checked that this holder owns this account. Only for the account
+   * they had on screen: a change in the meantime needs another look.
+   */
+  static async confirmHolder(
+    key: PayoutAccountKey,
+    seen: { holder: string; iban: string },
+    actor: Actor
+  ): Promise<PayoutAccountView> {
+    const now = new Date();
+    const done = await db
+      .update(payoutAccounts)
+      .set({ holderVerifiedAt: now, holderVerifiedBy: actor.id })
+      .where(
+        and(
+          eq(payoutAccounts.key, key),
+          eq(payoutAccounts.holder, seen.holder),
+          eq(payoutAccounts.iban, compact(seen.iban))
+        )
+      )
+      .returning({ key: payoutAccounts.key });
+    clearPayoutAccountCache();
+    if (!done.length)
+      throw new PayoutAccountError(
+        'This account has changed. Reload the page and check it again.'
+      );
+    await db.insert(auditLogs).values({
+      userId: actor.id,
+      action: 'payout_account_holder_confirmed',
+      resource: 'payout_account',
+      details: { key, holder: seen.holder, iban: ibanTail(seen.iban) },
+      ipAddress: actor.ipAddress ?? null,
+      userAgent: actor.userAgent ?? null,
+    });
     const saved = await this.get(key);
     if (!saved) throw new Error('Payout account not readable after save');
     return saved;

@@ -32,4 +32,4 @@ export function payoutFeeConfig(): FeeConfig {
 }
 
 /** Version tag of the payout-method texts the client saw (spec v1.5, 3). */
-export const ROUTE_DISCLOSURE_VERSION = 'v1.5-2026-12-18';
+export const ROUTE_DISCLOSURE_VERSION = 'v1.5-2026-12-21';

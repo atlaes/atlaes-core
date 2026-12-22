@@ -169,7 +169,10 @@ export const REFUND_COPY = {
   held: 'We’ll email you when you can continue. There’s nothing you need to do.',
 };
 
-/** Spec v1.5, screen 3 — verbatim, except the labels marked as chrome. */
+/**
+ * Spec v1.5, screen 3, with the addendum of 21 Dec 2026 for managed
+ * conversion — verbatim, except the labels marked as chrome.
+ */
 export const METHOD_COPY = {
   title: 'How would you like to receive your refund?',
   available: (x: string) => ['You have ', x, ' available for payout.'] as const,
@@ -178,15 +181,23 @@ export const METHOD_COPY = {
   back: 'Back',
   managed: {
     title: (currency: string) => `Receive my refund in ${currency}`,
-    estimate: 'Estimated payout',
+    amount: 'Amount for conversion',
     cost: (percent: string, eur: string) =>
-      `SummitFX arranges the conversion and transfer through TransferMate. The all-inclusive cost of ${percent} (${eur}) is already included in the exchange rate.`,
+      `SummitFX arranges the conversion and transfer through TransferMate. The conversion cost of ${percent} (${eur}) is included in the exchange rate.`,
+    estimate: 'Estimated payout',
     rate: 'Estimated rate',
-    caveat:
-      'The final rate is set when the payment is processed. Your confirmation will show the rate used.',
+    basis: (date: string) =>
+      `Based on the ECB reference rate for ${date}. The final amount depends on the exchange rate when your euros are converted. Your payment summary will show the amount sent and the rate used.`,
+    noEstimate: (code: string) =>
+      `We can’t show an estimated amount in ${code}. The final amount depends on the exchange rate when your euros are converted. Your payment summary will show the amount sent and the rate used.`,
+    compare:
+      'This can be more cost-effective than receiving an international transfer in euros and having your bank convert it.',
     howTitle: 'How is the exchange rate calculated?',
     how: (date: string) =>
       `Your estimate uses the reference rate from the European Central Bank on ${date}, adjusted for the conversion cost. The percentage depends on the full euro amount available for payout.`,
+    /** Chrome: the same explanation without a rate to show. */
+    howNoRate:
+      'The exchange rate is set when your euros are converted and includes the conversion cost. The percentage depends on the full euro amount available for payout.',
     reference: 'Reference rate',
     afterCost: 'Estimated rate after conversion cost',
     tiers: [
@@ -195,6 +206,9 @@ export const METHOD_COPY = {
       ['Above €25,000', '0.7%'],
     ],
     included: 'The cost is included in the estimate. We don’t deduct it again.',
+    /** Chrome. */
+    includedNoRate:
+      'The cost is included in the exchange rate. We don’t deduct it again.',
     founders:
       'Germany Pension Refund’s founders are also minority shareholders in SummitFX.',
   },
@@ -215,12 +229,7 @@ export const METHOD_COPY = {
     payout: 'Payout',
     text: 'We’ll transfer euros to your own SEPA account. We charge no transfer fee. If you convert the money later, your provider’s rates and fees apply.',
   },
-  unavailableTitle: 'Estimate unavailable',
-  unavailable:
-    'We can’t show a current estimate. Please try again or choose another available method.',
   tryAgain: 'Try again',
-  changedTitle: 'Your estimate has changed',
-  changed: 'Please review the updated amount.',
   checkTitle: 'We need to check your payout options',
   check: 'We’ll contact you if we need more information.',
   unsupported: (currency: string) =>
@@ -266,6 +275,9 @@ export const BANK_COPY = {
     estimate: 'Estimated payout',
     included: (percent: string, eur: string) =>
       `Includes the ${percent} conversion cost (${eur}). The rate is set at conversion.`,
+    /** Chrome: no estimate to include it in. */
+    inRate: (percent: string, eur: string) =>
+      `The conversion cost of ${percent} (${eur}) is included in the exchange rate.`,
   },
   swift: {
     via: 'SWIFT in euros',
@@ -334,7 +346,7 @@ export const SIGN_COPY = {
   confirm:
     'I have reviewed the payment instruction and confirm the amounts, selected payout method and recipient account.',
   confirmManaged:
-    ' I understand the conversion cost and that the final exchange rate may differ from the estimate shown.',
+    ' I understand that the conversion cost is included in the exchange rate and that the final amount depends on the rate when my euros are converted.',
   later: 'You’ll be able to download the signed PDF from your account.',
   cta: 'Sign and authorise payout',
   submitting: 'Submitting…',
@@ -375,14 +387,28 @@ export function money(amount: number, currency: string): string {
   }).format(amount);
 }
 
-/** "€1 = ₹97.5150" */
+/** "€1 = 97.5150 INR" */
 export function rateText(rate: number, currency: string): string {
   return `€1 = ${new Intl.NumberFormat('en-GB', {
-    style: 'currency',
-    currency,
     minimumFractionDigits: 4,
     maximumFractionDigits: 4,
-  }).format(rate)}`;
+  }).format(rate)} ${currency}`;
+}
+
+/** The estimate to show, or null when there is none. */
+export function illustrationOf(q: PayoutQuote | null) {
+  return q &&
+    q.estimate !== null &&
+    q.clientRate !== null &&
+    q.referenceRate !== null &&
+    q.rateDate !== null
+    ? {
+        estimate: q.estimate,
+        clientRate: q.clientRate,
+        referenceRate: q.referenceRate,
+        rateDate: q.rateDate,
+      }
+    : null;
 }
 
 /** "1.5%" / "1.0%" / "0.7%" */
