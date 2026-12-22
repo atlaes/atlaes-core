@@ -19,6 +19,8 @@ import SignDocuments from '@/components/claims/steps/SignDocuments';
 import IdentityVerification from '@/components/claims/steps/IdentityVerification';
 import ReviewInformation from '@/components/claims/steps/ReviewInformation';
 import FinalConfirmation from '@/components/claims/steps/FinalConfirmation';
+import LateSpouse from '@/components/claims/steps/LateSpouse';
+import MarriageCertificate from '@/components/claims/steps/MarriageCertificate';
 
 // Step components now receive claimId as a prop
 interface StepComponentProps {
@@ -31,6 +33,8 @@ const STEP_COMPONENTS: Record<
 > = {
   claimType: ClaimType,
   passportUpload: PassportUpload,
+  lateSpouse: LateSpouse,
+  marriageCertificate: MarriageCertificate,
   currentAddress: CurrentAddress,
   germanSocialInsurance: GermanSocialInsurance,
   lastAddressInGermany: LastAddressInGermany,
@@ -80,7 +84,7 @@ export default function ClaimWizardPage() {
   const { data: claim, isLoading, error } = useClaimQuery(claimId, authed);
 
   // Zustand for navigation
-  const { currentStep, initializeFromClaim } = useClaimsStore();
+  const { currentStep, claimType, initializeFromClaim } = useClaimsStore();
 
   // Redirect if not authenticated
   useEffect(() => {
@@ -92,9 +96,9 @@ export default function ClaimWizardPage() {
   // Initialize navigation from claim's completed steps
   useEffect(() => {
     if (claim?.completedSteps) {
-      initializeFromClaim(claim.completedSteps);
+      initializeFromClaim(claim.completedSteps, claim.claimType ?? null);
     }
-  }, [claim?.completedSteps, initializeFromClaim]);
+  }, [claim?.completedSteps, claim?.claimType, initializeFromClaim]);
 
   if (!authed || isLoading) {
     return (
@@ -190,7 +194,7 @@ export default function ClaimWizardPage() {
   }
 
   return (
-    <ClaimsFrame title={claimStepTitle(currentStep)} progress>
+    <ClaimsFrame title={claimStepTitle(currentStep, claimType)} progress>
       <main className="claims-wizard-main">
         <StepComponent claimId={claimId} />
       </main>

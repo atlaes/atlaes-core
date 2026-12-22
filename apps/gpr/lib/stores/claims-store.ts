@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ClaimStepName } from '../claims-api';
+import { ClaimStepName, ClaimType } from '../claims-api';
 
 // Sidebar section structure matching the design
 export interface SidebarSection {
@@ -68,16 +68,49 @@ export const SIDEBAR_SECTIONS: SidebarSection[] = [
   },
 ];
 
-// Get all step names in order
-export const ALL_STEPS: ClaimStepName[] = SIDEBAR_SECTIONS.flatMap(
-  section => section.steps.map(step => step.name)
-);
+/**
+ * Surviving spouse (Figma F2 S01–S13, Johannes' handover 17 Dec 2026):
+ * death certificate → late spouse's passport → their details, then the
+ * client's own passport and details, the marriage certificate, address,
+ * payout, signature, ID, review. No German pension insurance step (the
+ * late spouse's number is asked with their details) and no last address
+ * in Germany.
+ */
+export const SURVIVOR_SIDEBAR_SECTIONS: SidebarSection[] = [
+  {
+    id: 'personal_info',
+    title: 'Personal Information',
+    icon: 'user',
+    steps: [
+      { name: 'claimType', label: 'Claim Type' },
+      { name: 'lateSpouse', label: 'Your late spouse' },
+      { name: 'passportUpload', label: 'Your passport' },
+      { name: 'currentAddress', label: 'Current Address' },
+    ],
+  },
+  {
+    id: 'documents',
+    title: 'Documents',
+    icon: 'file',
+    steps: [{ name: 'marriageCertificate', label: 'Marriage certificate' }],
+  },
+  ...SIDEBAR_SECTIONS.slice(2),
+];
 
-// Step index mapping
-export const STEP_INDEX: Record<ClaimStepName, number> = ALL_STEPS.reduce(
-  (acc, step, index) => ({ ...acc, [step]: index }),
-  {} as Record<ClaimStepName, number>
-);
+export function sectionsFor(claimType?: ClaimType | null): SidebarSection[] {
+  return claimType === 'surviving_spouse'
+    ? SURVIVOR_SIDEBAR_SECTIONS
+    : SIDEBAR_SECTIONS;
+}
+
+export function stepsFor(claimType?: ClaimType | null): ClaimStepName[] {
+  return sectionsFor(claimType).flatMap((section) =>
+    section.steps.map((step) => step.name)
+  );
+}
+
+// Own refund: all step names in order
+export const ALL_STEPS: ClaimStepName[] = stepsFor('own_refund');
 
 interface ClaimsStore {
   // Navigation state
@@ -89,8 +122,11 @@ interface ClaimsStore {
    * (tester run 21 Dec 2026, 6.2). Any other navigation clears it.
    */
   returnTo: ClaimStepName | null;
+  /** Decides the step list (stepsFor); set from the claim and ClaimType. */
+  claimType: ClaimType | null;
 
   // Navigation actions
+  setClaimType: (claimType: ClaimType | null) => void;
   goToStep: (step: ClaimStepName) => void;
   editFromReview: (step: ClaimStepName) => void;
   goToNextStep: () => void;
@@ -99,13 +135,19 @@ interface ClaimsStore {
   reset: () => void;
 
   // Initialize from first incomplete step
-  initializeFromClaim: (completedSteps: Record<ClaimStepName, boolean>) => void;
+  initializeFromClaim: (
+    completedSteps: Record<ClaimStepName, boolean>,
+    claimType?: ClaimType | null
+  ) => void;
 }
 
 export const useClaimsStore = create<ClaimsStore>((set, get) => ({
   currentStep: 'claimType',
   currentSubStep: 0,
   returnTo: null,
+  claimType: null,
+
+  setClaimType: (claimType) => set({ claimType }),
 
   goToStep: (step) =>
     set({ currentStep: step, currentSubStep: 0, returnTo: null }),
@@ -119,28 +161,40 @@ export const useClaimsStore = create<ClaimsStore>((set, get) => ({
       set({ currentStep: back, currentSubStep: 0, returnTo: null });
       return;
     }
-    const idx = STEP_INDEX[get().currentStep];
-    if (idx < ALL_STEPS.length - 1) {
-      set({ currentStep: ALL_STEPS[idx + 1], currentSubStep: 0 });
+    const steps = stepsFor(get().claimType);
+    const idx = steps.indexOf(get().currentStep);
+    if (idx >= 0 && idx < steps.length - 1) {
+      set({ currentStep: steps[idx + 1], currentSubStep: 0 });
     }
   },
 
   goToPreviousStep: () => {
-    const idx = STEP_INDEX[get().currentStep];
+    const steps = stepsFor(get().claimType);
+    const idx = steps.indexOf(get().currentStep);
     if (idx > 0) {
-      set({ currentStep: ALL_STEPS[idx - 1], currentSubStep: 0, returnTo: null });
+      set({ currentStep: steps[idx - 1], currentSubStep: 0, returnTo: null });
     }
   },
 
   setSubStep: (subStep) => set({ currentSubStep: subStep }),
 
   reset: () =>
-    set({ currentStep: 'claimType', currentSubStep: 0, returnTo: null }),
+    set({
+      currentStep: 'claimType',
+      currentSubStep: 0,
+      returnTo: null,
+      claimType: null,
+    }),
 
-  initializeFromClaim: (completedSteps) => {
-    const firstIncomplete = ALL_STEPS.find(step => !completedSteps[step]);
-    if (firstIncomplete) {
-      set({ currentStep: firstIncomplete, currentSubStep: 0, returnTo: null });
-    }
+  initializeFromClaim: (completedSteps, claimType = null) => {
+    const firstIncomplete = stepsFor(claimType).find(
+      (step) => !completedSteps[step]
+    );
+    set({
+      claimType,
+      ...(firstIncomplete
+        ? { currentStep: firstIncomplete, currentSubStep: 0, returnTo: null }
+        : {}),
+    });
   },
 }));

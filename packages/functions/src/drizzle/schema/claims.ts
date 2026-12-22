@@ -90,11 +90,7 @@ export type ClaimDocumentRole = (typeof CLAIM_DOCUMENT_ROLES)[number];
 
 /** Roles that may exist more than once on a claim (no replace-on-upload). */
 export const MULTI_DOCUMENT_ROLES: ReadonlySet<ClaimDocumentRole> =
-  new Set<ClaimDocumentRole>([
-    'bav_extra',
-    // A death certificate may run to several pages, one file each.
-    'death_certificate',
-  ]);
+  new Set<ClaimDocumentRole>(['bav_extra']);
 
 // Which claim product the row belongs to. 'public' = VBL/ZVK/VddB/VddKO
 // refund, 'private' = bAV cash-out (Abfindung). Null on legacy rows.

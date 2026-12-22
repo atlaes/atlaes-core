@@ -176,9 +176,9 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
             <div className="claims-info-box">
               <Info className="w-5 h-5 text-blue-500" />
               <p>
-                We place your signature on the refund application documents we
-                prepare for you. Sign the way you signed your passport, using
-                your finger, a stylus or the mouse.
+                {claim?.claimType === 'surviving_spouse'
+                  ? 'We place your signature on two documents only: the power of attorney and the payment declaration. Sign the way you signed your passport, using your finger, a stylus or the mouse.'
+                  : 'We place your signature on the refund application documents we prepare for you. Sign the way you signed your passport, using your finger, a stylus or the mouse.'}
               </p>
             </div>
 

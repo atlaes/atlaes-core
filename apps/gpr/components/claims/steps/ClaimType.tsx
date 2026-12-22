@@ -15,7 +15,7 @@ export default function ClaimType({ claimId }: ClaimTypeProps) {
   const { data: claim } = useClaimQuery(claimId);
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
-  const { goToNextStep } = useClaimsStore();
+  const { goToNextStep, setClaimType } = useClaimsStore();
 
   const [selectedType, setSelectedType] = useState<ClaimTypeEnum | null>(
     claim?.claimType || null
@@ -37,6 +37,8 @@ export default function ClaimType({ claimId }: ClaimTypeProps) {
 
     await updateMutation.mutateAsync({ claimId, data: { claimType: selectedType } });
     await completeMutation.mutateAsync({ claimId, stepName: 'claimType' });
+    // The next steps depend on the type (surviving spouse: late spouse first).
+    setClaimType(selectedType);
     goToNextStep();
   };
 
