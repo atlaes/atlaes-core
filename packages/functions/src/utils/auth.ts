@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { randomUUID } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { getJwtSecret } from '../utils/env';
@@ -304,6 +305,8 @@ export class AuthService {
     const payload = {
       email,
       type: 'magic_link',
+      // The link's id: utils/link-tokens.ts accepts each id once.
+      jti: randomUUID(),
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(Date.now() / 1000) + 15 * 60, // 15 minutes expiry
     };
@@ -314,7 +317,12 @@ export class AuthService {
   /**
    * Verify a magic link token
    */
-  static verifyMagicLinkToken(token: string): { email: string; type: string } {
+  static verifyMagicLinkToken(token: string): {
+    email: string;
+    type: string;
+    jti: string | null;
+    exp: number;
+  } {
     try {
       const payload = jwt.verify(token, getJwtSecret()) as any;
 
@@ -325,6 +333,8 @@ export class AuthService {
       return {
         email: payload.email,
         type: payload.type,
+        jti: typeof payload.jti === 'string' ? payload.jti : null,
+        exp: payload.exp,
       };
     } catch (error) {
       logger.error(

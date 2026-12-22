@@ -14,9 +14,13 @@ function MagicLinkPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { verifyMagicLink } = useAuth();
-  const [status, setStatus] = useState<'loading' | 'success' | 'error'>(
-    'loading'
-  );
+  const [status, setStatus] = useState<
+    'ready' | 'loading' | 'success' | 'error'
+  >('ready');
+  // A link works once. Mail scanners open links, some running the page's
+  // scripts, so the page signs in only on the visitor's click: a scanner
+  // must not use the link up before the client gets to it.
+  const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
   // Magic-link tokens are single-use. Verify each token exactly once, even
   // if this effect re-runs (provider re-render, React strict mode) — a
@@ -39,8 +43,10 @@ function MagicLinkPageContent() {
           return;
         }
 
+        if (!confirmed) return;
         if (verifiedTokenRef.current === token) return;
         verifiedTokenRef.current = token;
+        setStatus('loading');
 
         await verifyMagicLink(token);
 
@@ -61,7 +67,7 @@ function MagicLinkPageContent() {
     };
 
     handleMagicLink();
-  }, [token, redirectTo, verifyMagicLink, router]);
+  }, [token, confirmed, redirectTo, verifyMagicLink, router]);
 
   return (
     <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
@@ -76,6 +82,25 @@ function MagicLinkPageContent() {
         {/* Content Area */}
         <div className="p-8">
           <div className="max-w-md mx-auto text-center">
+            {status === 'ready' && (
+              <>
+                <h2 className="text-xl font-semibold text-[#163300] mb-2">
+                  Continue to your account
+                </h2>
+                <p className="text-gray-600 mb-6">
+                  This sign-in link works once and expires 15 minutes after it
+                  was sent.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setConfirmed(true)}
+                  className="w-full py-3 px-6 bg-[#9FE870] text-[#163300] font-semibold rounded-lg hover:bg-[#8AD860] transition-colors"
+                >
+                  Sign in
+                </button>
+              </>
+            )}
+
             {status === 'loading' && (
               <>
                 <Loader2 className="animate-spin h-12 w-12 text-[#163300] mx-auto mb-4" />

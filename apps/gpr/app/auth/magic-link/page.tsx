@@ -13,9 +13,13 @@ function MagicLinkPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { verifyMagicLink } = useAuth();
-  const [status, setStatus] = useState<'loading' | 'success' | 'error'>(
-    'loading'
-  );
+  const [status, setStatus] = useState<
+    'ready' | 'loading' | 'success' | 'error'
+  >('ready');
+  // A link works once. Mail scanners open links, some running the page's
+  // scripts, so the page signs in only on the visitor's click: a scanner
+  // must not use the link up before the client gets to it.
+  const [confirmed, setConfirmed] = useState(false);
   const [message, setMessage] = useState('');
   const token = searchParams?.get('token') ?? null;
   // The backend consumes the token on first use, so a second call (strict
@@ -29,8 +33,10 @@ function MagicLinkPageContent() {
       setMessage('Invalid magic link - no token provided');
       return;
     }
+    if (!confirmed) return;
     if (verifiedToken.current === token) return;
     verifiedToken.current = token;
+    setStatus('loading');
 
     verifyMagicLink(token)
       .then(() => {
@@ -48,17 +54,36 @@ function MagicLinkPageContent() {
         setStatus('error');
         setMessage(error?.message || 'Magic link verification failed');
       });
-  }, [token, verifyMagicLink, router]);
+  }, [token, confirmed, verifyMagicLink, router]);
 
   return (
     <div className="min-h-screen bg-gray-50 flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8">
       <div className="max-w-md w-full space-y-8">
         <div className="text-center">
           <h1 className="text-3xl font-bold text-gray-900 mb-2">GPR Refund</h1>
-          <p className="text-gray-600">Verifying your magic link...</p>
+          <p className="text-gray-600">Sign in to your account</p>
         </div>
 
         <div className="bg-white p-8 rounded-lg shadow-md text-center">
+          {status === 'ready' && (
+            <>
+              <h2 className="text-xl font-semibold text-gray-900 mb-2">
+                Continue to your account
+              </h2>
+              <p className="text-gray-600 mb-6">
+                This sign-in link works once and expires 15 minutes after it was
+                sent.
+              </p>
+              <button
+                type="button"
+                onClick={() => setConfirmed(true)}
+                className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+              >
+                Sign in
+              </button>
+            </>
+          )}
+
           {status === 'loading' && (
             <>
               <Loader2 className="animate-spin h-12 w-12 text-blue-600 mx-auto mb-4" />
