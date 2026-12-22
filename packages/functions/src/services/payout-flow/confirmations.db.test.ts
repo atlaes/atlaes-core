@@ -28,6 +28,7 @@ import { PayoutQueueService } from '../payout-queue';
 import * as deadlines from './deadlines';
 import { PayoutFlowService } from '.';
 import { PayoutEscrowService } from './escrow';
+import { PayoutOverviewService } from './overview';
 import { confirmationProblems, transferRecord } from './confirmations';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -324,6 +325,19 @@ describe('direct payment', () => {
       nextFollowUpOn: '2026-12-23',
     });
     expect(t.investigation?.entries[0].action).toBe('Trace requested');
+    // v1.6 H01: the payouts overview shows the investigation.
+    const row = async () =>
+      (await PayoutOverviewService.list(today)).rows.find(
+        (r) => r.releaseId === p.id
+      );
+    expect(await row()).toMatchObject({
+      status: 'not_received',
+      method: 'SEPA',
+      owner: 'Trixie',
+      nextFollowUpOn: '2026-12-23',
+      summary: 'ready',
+      parts: { sent: 1, total: 1 },
+    });
 
     // Proof of payment, published during the investigation: one e-mail.
     await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
@@ -350,6 +364,11 @@ describe('direct payment', () => {
       'Receipt confirmed in the account'
     );
     expect(await openTasks(p.claimId)).toEqual([]);
+    expect(await row()).toMatchObject({
+      status: 'received',
+      nextAction: 'Done',
+      alerts: [],
+    });
   });
 
   it('two parts: status after the first, one notice after both', async () => {

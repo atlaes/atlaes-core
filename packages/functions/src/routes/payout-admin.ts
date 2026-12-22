@@ -50,6 +50,7 @@
  */
 
 import { Hono, type Context } from 'hono';
+import { PayoutOverviewService } from '../services/payout-flow/overview';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
@@ -834,6 +835,15 @@ router.post('/tasks/:id/resolve', validateUuidParams('id'), async (c) => {
     return c.json({ success: true });
   } catch (error) {
     return payoutFail(c, error, 'Admin resolve payout task');
+  }
+});
+
+// Handover v1.6 H01: every signed GPR payout for customer service.
+router.get('/overview', async (c) => {
+  try {
+    return c.json({ success: true, ...(await PayoutOverviewService.list()) });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payouts overview');
   }
 });
 
