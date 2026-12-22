@@ -83,9 +83,16 @@ interface ClaimsStore {
   // Navigation state
   currentStep: ClaimStepName;
   currentSubStep: number;
+  /**
+   * Set by Edit on the review page: the next "continue" of the edited
+   * step goes back to the review instead of through every later step
+   * (tester run 21 Dec 2026, 6.2). Any other navigation clears it.
+   */
+  returnTo: ClaimStepName | null;
 
   // Navigation actions
   goToStep: (step: ClaimStepName) => void;
+  editFromReview: (step: ClaimStepName) => void;
   goToNextStep: () => void;
   goToPreviousStep: () => void;
   setSubStep: (subStep: number) => void;
@@ -98,10 +105,20 @@ interface ClaimsStore {
 export const useClaimsStore = create<ClaimsStore>((set, get) => ({
   currentStep: 'claimType',
   currentSubStep: 0,
+  returnTo: null,
 
-  goToStep: (step) => set({ currentStep: step, currentSubStep: 0 }),
+  goToStep: (step) =>
+    set({ currentStep: step, currentSubStep: 0, returnTo: null }),
+
+  editFromReview: (step) =>
+    set({ currentStep: step, currentSubStep: 0, returnTo: 'reviewInformation' }),
 
   goToNextStep: () => {
+    const back = get().returnTo;
+    if (back) {
+      set({ currentStep: back, currentSubStep: 0, returnTo: null });
+      return;
+    }
     const idx = STEP_INDEX[get().currentStep];
     if (idx < ALL_STEPS.length - 1) {
       set({ currentStep: ALL_STEPS[idx + 1], currentSubStep: 0 });
@@ -111,18 +128,19 @@ export const useClaimsStore = create<ClaimsStore>((set, get) => ({
   goToPreviousStep: () => {
     const idx = STEP_INDEX[get().currentStep];
     if (idx > 0) {
-      set({ currentStep: ALL_STEPS[idx - 1], currentSubStep: 0 });
+      set({ currentStep: ALL_STEPS[idx - 1], currentSubStep: 0, returnTo: null });
     }
   },
 
   setSubStep: (subStep) => set({ currentSubStep: subStep }),
 
-  reset: () => set({ currentStep: 'claimType', currentSubStep: 0 }),
+  reset: () =>
+    set({ currentStep: 'claimType', currentSubStep: 0, returnTo: null }),
 
   initializeFromClaim: (completedSteps) => {
     const firstIncomplete = ALL_STEPS.find(step => !completedSteps[step]);
     if (firstIncomplete) {
-      set({ currentStep: firstIncomplete, currentSubStep: 0 });
+      set({ currentStep: firstIncomplete, currentSubStep: 0, returnTo: null });
     }
   },
 }));

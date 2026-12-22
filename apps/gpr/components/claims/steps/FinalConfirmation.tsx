@@ -13,7 +13,7 @@ import {
   useSubmitClaimMutation,
   useUpdateClaimMutation,
 } from '@/lib/queries/claims-queries';
-import claimsApi, { Claim } from '@/lib/claims-api';
+import claimsApi, { Claim, claimNumber } from '@/lib/claims-api';
 import { apiErrorMessage, httpStatus } from '@/lib/api';
 
 const VALIDATION_PREFIX = 'Claim validation failed: ';
@@ -258,7 +258,12 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
         </div>
       </ClaimsStepContainer>
 
-      {submitted && <SuccessModal onClose={handleSuccessClose} />}
+      {submitted && (
+        <SuccessModal
+          onClose={handleSuccessClose}
+          claimNumber={claimNumber(claimId)}
+        />
+      )}
     </>
   );
 }

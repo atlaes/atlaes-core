@@ -11,7 +11,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { claimsApi, Claim } from '@/lib/claims-api';
+import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
 export default function ClaimsPage() {
@@ -171,7 +171,8 @@ export default function ClaimsPage() {
                     </span>
                   </div>
                   <div className="claims-list-item-meta">
-                    <span>Created {formatDate(claim.createdAt)}</span>
+                    <span>Claim number {claimNumber(claim.id)}</span>
+                    <span> &middot; Created {formatDate(claim.createdAt)}</span>
                     {claim.updatedAt !== claim.createdAt && (
                       <span>
                         {' '}

@@ -30,6 +30,13 @@ interface LastAddressInGermanyProps {
   claimId: string;
 }
 
+/** Today in the client's own time zone (YYYY-MM-DD). */
+function localToday(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export default function LastAddressInGermany({
   claimId,
 }: LastAddressInGermanyProps) {
@@ -187,6 +194,9 @@ export default function LastAddressInGermany({
     }
     if (!formData.moveOutDate) {
       newErrors.moveOutDate = 'Move-out date is required';
+    } else if (formData.moveOutDate > localToday()) {
+      // Phone date pickers ignore `max`; the form never submits natively.
+      newErrors.moveOutDate = 'Please enter a date that has passed';
     }
 
     setErrors(newErrors);
@@ -326,7 +336,7 @@ export default function LastAddressInGermany({
           onChange={(e) => handleChange('moveOutDate', e.target.value)}
           onBlur={() => handleBlur('moveOutDate')}
           className={`claims-input ${touched.moveOutDate && errors.moveOutDate ? 'error' : ''}`}
-          max={new Date().toISOString().split('T')[0]}
+          max={localToday()}
           disabled={isSubmitting}
         />
         {touched.moveOutDate && errors.moveOutDate && (

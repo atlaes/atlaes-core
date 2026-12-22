@@ -2623,7 +2623,8 @@
   width: 100%;
   max-width: 640px;
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  /* minmax(0, …): a nowrap label must not widen the page on phones. */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   margin: 0;
   padding: 0;
@@ -3235,4 +3236,74 @@
   font-size: 13px;
   line-height: 1.5;
   color: #8c8c8c;
+}
+
+/* Phones (tester run 21 Dec 2026, 9.1): step labels stay visible, the
+   A1002 card stacks, and the step footer stacks instead of squeezing three
+   controls into one row. */
+@media (max-width: 639px) {
+  .claims-substep-progress {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .claims-substep-title {
+    display: inline;
+  }
+
+  .claims-sign-form-card {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: left;
+    padding: 1.25rem;
+  }
+  .claims-frame .claims-sign-form-card .claims-btn-primary {
+    width: 100%;
+    justify-content: center;
+    white-space: normal;
+  }
+
+  .claims-frame .claims-step-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .claims-frame .claims-step-footer-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    margin-left: 0;
+    gap: 12px;
+  }
+  .claims-frame .claims-step-footer-actions .claims-btn {
+    width: 100%;
+    justify-content: center;
+    white-space: normal;
+  }
+  .claims-frame .claims-step-back {
+    align-self: center;
+  }
+}
+
+/* The claim number clients quote (lib/claims-api claimNumber). */
+.claims-success-number {
+  margin: 0.75rem 0 0;
+  font-size: 0.9375rem;
+  color: #4b4f58;
+}
+.claims-success-number strong {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+  color: #002691;
+}
+
+/* Sign out is a button styled like the links next to it. */
+button.claims-exit {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+@media (max-width: 639px) {
+  .claims-topbar-right {
+    gap: 16px;
+  }
 }

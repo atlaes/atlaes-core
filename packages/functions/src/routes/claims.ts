@@ -150,6 +150,12 @@ const updateClaimSchema = z.object({
   moveOutDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
+    // Not after today anywhere in the world (UTC+14 is a day ahead).
+    .refine(
+      (d) =>
+        d <= new Date(Date.now() + 14 * 3_600_000).toISOString().slice(0, 10),
+      'The move-out date cannot be in the future'
+    )
     .optional(),
   abmeldungMethod: z
     .enum(['uploaded', 'manual', 'service_requested'])

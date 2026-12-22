@@ -91,7 +91,7 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
   const { data: claim } = useClaimQuery(claimId);
   const { data: documents } = useClaimDocumentsQuery(claimId);
   const completeMutation = useCompleteStepMutation();
-  const { goToStep, goToNextStep } = useClaimsStore();
+  const { editFromReview, goToNextStep } = useClaimsStore();
 
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
     new Set(['personal', 'address', 'german', 'bank'])
@@ -110,7 +110,7 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
   };
 
   const handleEdit = (step: ClaimStepName) => {
-    goToStep(step);
+    editFromReview(step);
   };
 
   const handleContinue = async () => {
