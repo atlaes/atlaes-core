@@ -684,6 +684,50 @@ router.post(
   }
 );
 
+// Handover v1.6: the platform's payment summary (retry, replace, withdraw).
+router.post(
+  '/claims/:id/releases/:releaseId/summary',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const body = (await json(c)) as { reason?: unknown } | null;
+    const reason =
+      body && typeof body.reason === 'string'
+        ? body.reason.slice(0, 300)
+        : null;
+    try {
+      await PayoutEscrowService.createSummary(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payment summary');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/releases/:releaseId/summary/withdraw',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = reasonSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.withdrawSummary(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin withdraw payment summary');
+    }
+  }
+);
+
 router.get('/tasks', async (c) => {
   try {
     const rows = await PayoutEmailService.tasks({ open: true });

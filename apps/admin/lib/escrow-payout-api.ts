@@ -33,6 +33,24 @@ export interface EscrowTransfer {
   /** GPR (spec v1.5): one confirmation per transfer. */
   partsToConfirm: number;
   confirmations: EscrowConfirmation[];
+  /** Handover v1.6: the platform's payment summary, newest version first. */
+  summaries?: EscrowSummary[];
+  /** The one "Your refund is on its way" e-mail, once sent. */
+  summaryEmail?: { template: string; status: string; at: string | null } | null;
+}
+
+export interface EscrowSummary {
+  id: string;
+  version: number;
+  kind: 'payment' | 'exchange_payment';
+  status: 'pending' | 'ready' | 'failed' | 'withdrawn';
+  dispatchedOn: string;
+  fileName: string;
+  readyAt: string | null;
+  error: string | null;
+  withdrawnAt: string | null;
+  withdrawnReason: string | null;
+  url: string | null;
 }
 
 export interface EscrowEmail {
@@ -379,6 +397,28 @@ export async function addConfirmation(
 }
 
 /** "Publish & notify client". */
+/** Create the summary again, or replace it with a reason. */
+export async function createPaymentSummary(
+  claimId: string,
+  releaseId: string,
+  reason: string | null
+) {
+  await apiClient.post(`${base(claimId)}/releases/${releaseId}/summary`, {
+    reason,
+  });
+}
+
+export async function withdrawPaymentSummary(
+  claimId: string,
+  releaseId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/summary/withdraw`,
+    { reason }
+  );
+}
+
 export async function publishConfirmation(
   claimId: string,
   releaseId: string,

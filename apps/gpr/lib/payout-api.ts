@@ -203,6 +203,8 @@ export interface PayoutTransfer {
   }[];
   /** Published by staff; anything else stays private. */
   confirmations: PaymentConfirmation[];
+  /** Handover v1.6: the summary the platform saved in the account. */
+  summary?: 'payment' | 'exchange_payment' | null;
   confirmed: boolean;
   confirmedOn: string | null;
   delay: PayoutDelay | null;

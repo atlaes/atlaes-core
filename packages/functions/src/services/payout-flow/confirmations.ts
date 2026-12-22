@@ -328,13 +328,24 @@ export class PayoutConfirmationService {
     part: number,
     actorId: string
   ): Promise<void> {
+    // Was the client told? Asked first: the withdrawal below may free E4.
+    const told = await db
+      .select({ id: payoutEmailLog.id })
+      .from(payoutEmailLog)
+      .where(
+        inArray(payoutEmailLog.eventKey, [
+          `E4:${releaseId}`,
+          `E4D:${releaseId}`,
+        ])
+      )
+      .limit(1);
     await this.withdraw(releaseId, { part }, actorId);
     await db
       .update(payoutReleases)
       .set({ expectedArrivalDate: null, updatedAt: new Date() })
       .where(eq(payoutReleases.id, releaseId));
-    // E4 may just have been freed by the withdrawal; E4D always goes with it.
-    if (!(await this.freeNotices(releaseId, ['E4D', 'E4']))) return;
+    await this.freeNotices(releaseId, ['E4D', 'E4']);
+    if (!told.length) return;
     await db
       .update(payoutReleases)
       .set({

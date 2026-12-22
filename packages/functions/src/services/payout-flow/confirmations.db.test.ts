@@ -1,5 +1,6 @@
 /**
- * After the signature (spec v1.5, screens 5 and 6) against PostgreSQL:
+ * After the signature (spec v1.5 screens 5 and 6, handover v1.6) against
+ * PostgreSQL: the automatic payment summary,
  * receipt, delay update, two-part and managed transfers, private evidence
  * until it is published, returned payments and the client's answers.
  */
@@ -222,13 +223,20 @@ describe('direct payment', () => {
 
     today = '2026-12-21';
     await pay(p.lineId, today);
-    expect(subjects()).toEqual(['Your transfer is on its way']);
-    expect(await openTasks(p.claimId)).toEqual(['confirmation_pending']);
+    // v1.6: the summary is saved and the one e-mail goes out at once.
+    expect(mails[0].text).toContain(
+      'Your refund was sent on 21 December 2026.'
+    );
+    expect(mails[0].text).toContain('View payment summary');
+    expect(subjects()).toEqual(['Your refund is on its way']);
+    expect(await openTasks(p.claimId)).toEqual([]);
     const s = await state(p.userId);
     expect(s).toMatchObject({
       stage: 'sent',
       sentOn: '2026-12-21',
-      hasReceipt: false,
+      hasReceipt: true,
+      summary: 'payment',
+      confirmed: true,
       delay: null,
       // No arrival date is worked out from the payment date.
       expectedArrival: null,
@@ -268,21 +276,15 @@ describe('direct payment', () => {
     t = await adminTransfer(p.claimId);
     expect(t.confirmations.map((c) => c.id)).toEqual([id]);
     expect(t.confirmations[0].problems).toEqual([]);
-    expect(await PayoutEscrowService.clientReceiptUrl(p.userId, p.id)).toBe(
-      null
-    );
-    expect((await state(p.userId)).confirmations).toEqual([]);
-    expect(subjects()).toEqual([]);
-
-    await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
-    await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
-    expect(mails[0].text).toContain('If you have any concerns, reply');
-    expect(subjects()).toEqual(['Your payment confirmation is available']);
-    expect(await openTasks(p.claimId)).toEqual([]);
-    expect((await state(p.userId)).confirmed).toBe(true);
+    expect(t.summaries?.map((x) => x.status)).toEqual(['ready']);
+    expect(t.summaryEmail?.template).toBe('E4S');
+    // The client's download is the platform's summary.
     expect(
       await PayoutEscrowService.clientReceiptUrl(p.userId, p.id)
     ).toBeTruthy();
+    expect((await state(p.userId)).confirmations).toEqual([]);
+    expect(subjects()).toEqual([]);
+    expect(await openTasks(p.claimId)).toEqual([]);
 
     await PayoutEscrowService.clientReceipt(p.userId, p.id, 'confirmed');
     expect(subjects()).toEqual([
@@ -344,19 +346,16 @@ describe('direct payment', () => {
 
     today = '2026-12-08';
     await pay(lines[1].id, today);
-    expect(subjects()).toEqual(['Your transfer is on its way']);
+    // One summary and one e-mail, after the final part only.
+    expect(mails[0].text).toContain(
+      'We sent your refund in two transfers. The final transfer was sent on 8 December 2026.'
+    );
+    expect(subjects()).toEqual(['Your refund is on its way']);
     s = await state(p.userId);
     expect(s.stage).toBe('sent');
     expect(s.expectedArrival).toBeNull();
-    expect(s.confirmed).toBe(false);
-    await PayoutEscrowService.publishConfirmation(
-      p.claimId,
-      p.id,
-      await add(1, '2026-12-08'),
-      actor()
-    );
-    expect(subjects()).toEqual(['Your payment confirmation is available']);
-    expect((await state(p.userId)).confirmations).toHaveLength(2);
+    expect(s.summary).toBe('payment');
+    expect(s.confirmed).toBe(true);
 
     // The bank returns the second part: the client sees it is checked.
     await PayoutQueueService.correctLine({
@@ -370,8 +369,12 @@ describe('direct payment', () => {
     expect(s).toMatchObject({
       stage: 'part_sent',
       receiptStatus: 'not_received',
+      summary: null,
       confirmed: false,
     });
+    expect(
+      (await adminTransfer(p.claimId)).summaries?.map((x) => x.status)
+    ).toEqual(['withdrawn']);
     expect(await openTasks(p.claimId)).toEqual([
       'payment_not_received',
       'transfer_corrected',
@@ -379,8 +382,19 @@ describe('direct payment', () => {
     expect(subjects()).toEqual([]);
     today = '2026-12-10';
     await pay(lines[1].id, today);
-    expect((await state(p.userId)).receiptStatus).toBeNull();
-    expect(subjects()).toEqual(['Your transfer is on its way']);
+    s = await state(p.userId);
+    expect(s.receiptStatus).toBeNull();
+    expect(s.summary).toBe('payment');
+    expect(
+      (await adminTransfer(p.claimId)).summaries?.map((x) => [
+        x.version,
+        x.status,
+      ])
+    ).toEqual([
+      [2, 'ready'],
+      [1, 'withdrawn'],
+    ]);
+    expect(subjects()).toEqual(['Your refund is on its way']);
   });
 });
 
@@ -421,8 +435,13 @@ describe('managed conversion', () => {
       },
       actor()
     );
-    expect(subjects()).toEqual(['Your transfer is on its way']);
-    expect(await openTasks(p.claimId)).toEqual(['confirmation_pending']);
+    expect(mails[0].text).toContain('exchange and payment summary');
+    expect(mails[0].text).toContain(
+      'We expect the funds to reach your account by 18 December 2026.'
+    );
+    expect(subjects()).toEqual(['Your refund is on its way']);
+    expect(await openTasks(p.claimId)).toEqual([]);
+    expect((await state(p.userId)).summary).toBe('exchange_payment');
 
     const base = {
       amount: '374356.51',
@@ -457,8 +476,8 @@ describe('managed conversion', () => {
       actor()
     );
     await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
-    expect(mails[0].text).toContain('Expected arrival · 18 December 2026');
-    expect(subjects()).toEqual(['Your payment confirmation is available']);
+    // The summary e-mail already went out; nothing more is sent.
+    expect(subjects()).toEqual([]);
 
     await PayoutEscrowService.onwardReturned(
       p.claimId,
@@ -471,6 +490,7 @@ describe('managed conversion', () => {
       stage: 'funding',
       receiptStatus: 'not_received',
       confirmations: [],
+      summary: null,
     });
     expect(subjects()).toEqual([]);
     const log = await db

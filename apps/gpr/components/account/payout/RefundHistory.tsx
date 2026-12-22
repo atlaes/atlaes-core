@@ -77,11 +77,13 @@ function Documents({
 }) {
   const t = h.transfer;
   if (!t) return null;
-  const parts = t.confirmations.length
-    ? t.confirmations.map((c) => c.part)
-    : t.hasReceipt
-      ? [1]
-      : [];
+  const parts = t.summary
+    ? [1]
+    : t.confirmations.length
+      ? t.confirmations.map((c) => c.part)
+      : t.hasReceipt
+        ? [1]
+        : [];
   return (
     <span className="pay-doc-links">
       <button
@@ -100,8 +102,10 @@ function Documents({
             onOpen(() => payoutApi.transferReceiptUrl(h.releaseId, part))
           }
         >
-          {RECEIVED_COPY.confirmation}
-          {t.parts.length > 1 ? ` (${part} of ${t.parts.length})` : ''}
+          {t.summary ? RECEIVED_COPY.summary : RECEIVED_COPY.confirmation}
+          {!t.summary && t.parts.length > 1
+            ? ` (${part} of ${t.parts.length})`
+            : ''}
         </button>
       ))}
     </span>

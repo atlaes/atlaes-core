@@ -27,7 +27,8 @@
  *   E2:<release>:<n>    payout reminder on day n after the invitation
  *   E2B:<decision>      review reminder before the due date
  *   E3:<release>        authorisation received, payout queued
- *   E4:<release>        transfer sent (E4A own bank, E4B TransferMate)
+ *   E4:<release>        transfer sent (E4A own bank, E4B TransferMate;
+ *                       GPR v1.6: E4S once the payment summary is saved)
  *   ED:<release>:<date> delay update promising the next one by <date>
  *   E4D:<release>       GPR: sent, confirmation to follow
  *   E5:<release>        arrival check / thank-you
@@ -41,7 +42,6 @@ import type { FormalDeadline } from '../payout-flow/deadlines';
 import type { PayoutProduct, PayoutTemplate } from './templates';
 import {
   NO_CLOSURES,
-  businessDayOnOrAfter,
   businessDaysElapsed,
   type Closures,
 } from '../working-days';
@@ -69,9 +69,6 @@ export const PREPARATION_CHECK_DAY = 8;
 export const PREPARATION_UPDATE_DAY = 10;
 /** A receipt or a thank-you later than this (days) would be odd. */
 const PROMPT_DAYS = 7;
-
-/** "Your payment was sent" says so only while that is still news. */
-const SENT_NOTICE_DAYS = 14;
 
 /** A verified deadline this close counts as short (days). */
 export const SHORT_DEADLINE_DAYS = 14;
@@ -102,8 +99,13 @@ export interface PlannerRelease {
   receiptStatus: 'confirmed' | 'not_received' | null;
   receiptStatusOn?: IsoDate | null;
   signedOn?: IsoDate | null;
-  /** Every transfer has a confirmation staff published. */
+  /** Every transfer has a confirmation staff published (before v1.6). */
   confirmed?: boolean;
+  /**
+   * Handover v1.6: the platform's payment summary for this payout. Only a
+   * ready one, which the client can open, lets the e-mail go out.
+   */
+  summary?: 'pending' | 'ready' | 'failed' | null;
   /** Day the law firm's queue plans the (last) client transfer for. */
   forecastOn?: IsoDate | null;
   /** The client was told to expect the next update by this day. */
@@ -308,29 +310,26 @@ function planSignedPayout(
     return;
   }
 
-  // Sent. Weekends and closures: the notice goes on the next working day.
+  // Sent (handover v1.6, §1–§3): one e-mail, and only once the payment
+  // summary is saved and opens in the client's account. A document that
+  // failed blocks the e-mail; staff retry it. No e-mail before that.
   if (!has(`E4:${r.id}`)) {
-    const due = c.today >= businessDayOnOrAfter(sentOn, closures);
-    if (r.confirmed) {
-      if (due)
-        email('E4R', `E4:${r.id}`, r.id, {
-          alsoKeys: has(`E4D:${r.id}`) ? [] : [`E4D:${r.id}`],
-        });
-    } else {
-      // Not for a transfer the client has long received or knows about.
-      if (
-        due &&
-        !r.receiptStatus &&
-        diffDays(sentOn, c.today) <= SENT_NOTICE_DAYS
-      )
-        email('E4D', `E4D:${r.id}`, r.id);
+    if (r.summary === 'ready') email('E4S', `E4:${r.id}`, r.id);
+    // Evidence staff published under v1.5 (payouts sent before v1.6).
+    else if (r.confirmed)
+      email('E4R', `E4:${r.id}`, r.id, {
+        alsoKeys: has(`E4D:${r.id}`) ? [] : [`E4D:${r.id}`],
+      });
+    else
       task(
-        'confirmation_pending',
-        `confirmation:${r.id}`,
-        `The transfer to the client went out on ${sentOn}. Upload the payment confirmation, check it and publish it.`,
-        r.id
+        'summary_pending',
+        `summary:${r.id}`,
+        r.summary === 'failed'
+          ? `The transfer to the client went out on ${sentOn}, but the payment summary could not be created. Open the payout and create it again; the client is e-mailed once it is saved.`
+          : `The transfer to the client went out on ${sentOn}, but no payment summary is saved in the client’s account yet. Open the payout and create it; the client is e-mailed once it is saved.`,
+        r.id,
+        true
       );
-    }
   }
 
   // Feedback is asked for separately, and only after the client confirmed.

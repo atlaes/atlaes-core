@@ -4,12 +4,14 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import {
   addConfirmation,
+  createPaymentSummary,
   publishConfirmation,
   recordOnwardTransfer,
   reportOnwardReturned,
   setExpectedArrival,
   setPayoutDelay,
   withdrawConfirmation,
+  withdrawPaymentSummary,
   type EscrowConfirmation,
   type EscrowRelease,
   type EscrowTransfer,
@@ -33,10 +35,11 @@ const amountText = (n: number, currency: string) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(n);
 
 /**
- * GPR payout after the signature (spec v1.5, screens 5 and 6): record that
- * the money left for the client's bank, then upload the evidence, check it
- * and publish it. The client is notified of the transfer and of the
- * published confirmation, never of the funding.
+ * GPR payout after the signature (payout handover v1.6): once the transfer
+ * to the client is recorded, the platform saves the payment summary in the
+ * client's account and sends one e-mail. Staff only step in when that
+ * fails, when a summary is wrong, or — during an investigation — to
+ * publish extra proof of payment. The funding never notifies the client.
  */
 export function TransferProgress({
   claimId,
@@ -116,12 +119,20 @@ export function TransferProgress({
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
       )}
-      <div className="space-y-2">
-        <h4 className="text-xs font-medium text-gray-700">
-          Payment confirmation
-        </h4>
-        {sent || t.confirmations.length > 0 ? (
-          Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
+      <SummaryBlock
+        claimId={claimId}
+        t={t}
+        sent={managed ? sent : !!release?.transfer?.completedOn}
+        onDone={onDone}
+      />
+      {/* v1.6 §7: proof of payment only during an investigation (and the
+          evidence published under v1.5 stays visible). */}
+      {missing || t.confirmations.length > 0 ? (
+        <div className="space-y-2">
+          <h4 className="text-xs font-medium text-gray-700">
+            Proof of payment{missing ? ' (investigation)' : ''}
+          </h4>
+          {Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
             (part) => (
               <Confirmation
                 key={part}
@@ -134,15 +145,157 @@ export function TransferProgress({
                 onDone={onDone}
               />
             )
-          )
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** v1.6 §3 and H03 "Summary saved automatically": status, preview, retry. */
+function SummaryBlock({
+  claimId,
+  t,
+  sent,
+  onDone,
+}: {
+  claimId: string;
+  t: EscrowTransfer;
+  sent: boolean;
+  onDone: () => void;
+}) {
+  const act = useAct(onDone);
+  const [reason, setReason] = useState('');
+  const [mode, setMode] = useState<null | 'replace' | 'withdraw'>(null);
+  const all = t.summaries ?? [];
+  const live = all.find((x) => x.status !== 'withdrawn') ?? null;
+  const old = all.filter((x) => x.status === 'withdrawn');
+  const label = (k: string) =>
+    k === 'exchange_payment' ? 'Exchange & Payment Summary' : 'Payment Summary';
+  return (
+    <div className="space-y-2">
+      <h4 className="text-xs font-medium text-gray-700">Payment summary</h4>
+      {!sent && !live ? (
+        <p className="text-xs text-gray-500">
+          {t.route === 'B'
+            ? 'Saved automatically once the payment to the client is recorded.'
+            : 'Saved automatically once the law firm marks the final transfer as paid.'}
+        </p>
+      ) : live?.status === 'ready' ? (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <StatusDot tone="good">
+            {label(live.kind)} saved automatically · v{live.version}
+          </StatusDot>
+          {live.url ? (
+            <a
+              className="text-blue-600 underline"
+              href={live.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View summary
+            </a>
+          ) : null}
+          <span className="text-gray-600">
+            {t.summaryEmail
+              ? `E-mail ${t.summaryEmail.status === 'sent' ? 'sent' : t.summaryEmail.status} ${formatDate(t.summaryEmail.at, true)}`
+              : 'E-mail not sent yet'}
+          </span>
+        </div>
+      ) : (
+        <div className="space-y-1 text-xs">
+          <StatusDot tone="bad">
+            {live?.status === 'failed'
+              ? 'The summary could not be created. The client has not been e-mailed.'
+              : 'No summary in the client’s account yet. The client has not been e-mailed.'}
+          </StatusDot>
+          {live?.error ? <p className="text-gray-500">{live.error}</p> : null}
+          <Button
+            disabled={act.isPending}
+            onClick={() =>
+              act.mutate(() => createPaymentSummary(claimId, t.releaseId, null))
+            }
+          >
+            Create summary again
+          </Button>
+        </div>
+      )}
+      {live?.status === 'ready' ? (
+        mode ? (
+          <div className="space-y-2">
+            <Field label="Reason (kept in the audit log)">
+              <input
+                className={inputClass}
+                value={reason}
+                maxLength={300}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </Field>
+            <div className="flex gap-2">
+              <Button
+                disabled={!reason.trim() || act.isPending}
+                onClick={() =>
+                  act.mutate(() =>
+                    mode === 'replace'
+                      ? createPaymentSummary(claimId, t.releaseId, reason)
+                      : withdrawPaymentSummary(claimId, t.releaseId, reason)
+                  )
+                }
+              >
+                {mode === 'replace'
+                  ? 'Withdraw and create a new version'
+                  : 'Withdraw access now'}
+              </Button>
+              <Button variant="secondary" onClick={() => setMode(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
         ) : (
-          <p className="text-xs text-gray-500">
-            {managed
-              ? 'Record the payment to the client first.'
-              : 'Waiting for the law firm to send the transfer.'}
-          </p>
-        )}
-      </div>
+          <div className="flex gap-3 text-xs">
+            <button
+              type="button"
+              className="text-blue-600 underline"
+              onClick={() => setMode('replace')}
+            >
+              Replace summary
+            </button>
+            <button
+              type="button"
+              className="text-red-700 underline"
+              onClick={() => setMode('withdraw')}
+            >
+              Withdraw summary
+            </button>
+          </div>
+        )
+      ) : null}
+      {old.length ? (
+        <ul className="text-xs text-gray-500">
+          {old.map((x) => (
+            <li key={x.id}>
+              v{x.version} withdrawn {formatDate(x.withdrawnAt, true)}
+              {x.withdrawnReason ? ` · ${x.withdrawnReason}` : ''}
+              {x.url ? (
+                <>
+                  {' · '}
+                  <a
+                    className="underline"
+                    href={x.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    view
+                  </a>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {act.isError && (
+        <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
     </div>
   );
 }

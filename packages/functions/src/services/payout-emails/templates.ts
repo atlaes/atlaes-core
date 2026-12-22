@@ -32,6 +32,7 @@ export const PAYOUT_TEMPLATES = [
   'ED',
   'E4D',
   'E4R',
+  'E4S',
   'E4A',
   'E4B',
   'E5',
@@ -104,6 +105,9 @@ export interface PayoutEmailVars {
   delay?: { reason: string; updateBy: string } | null;
   /** E4D: the day the last transfer went to the client's bank. */
   sentOn?: string;
+  /** E4S: SEPA, SWIFT or a managed conversion; a direct split. */
+  transferKind?: 'sepa' | 'swift' | 'fx';
+  splitTransfer?: boolean;
   /** E4B */
   finalAmount?: string;
   onwardTransferDate?: string;
@@ -144,6 +148,7 @@ export function requiredFields(
     case 'ED':
       return ['delay'];
     case 'E4D':
+    case 'E4S':
       return ['sentOn'];
     case 'E4A':
       return ['amountSent', 'transferDate'];
@@ -485,6 +490,36 @@ export function payoutEmail(
           btn('View payment confirmation', v.links.receipt),
         ],
       };
+    case 'E4S': {
+      // Handover v1.6 §3: no amounts, bank details or attachment.
+      const fx = v.transferKind === 'fx';
+      const first = v.splitTransfer
+        ? `We sent your refund in two transfers. The final transfer was sent on ${v.sentOn}. The two amounts may arrive separately.`
+        : `Your refund was sent on ${v.sentOn}.`;
+      const arrival = fx
+        ? v.expectedArrival
+          ? `We expect the funds to reach your account by ${v.expectedArrival}.`
+          : null
+        : v.transferKind === 'swift'
+          ? 'International transfers can take several banking days, depending on the banks involved.'
+          : 'Standard SEPA transfers usually arrive within one banking day.';
+      return {
+        template,
+        subject: 'Your refund is on its way',
+        preheader: `Your refund was sent on ${v.sentOn}.`,
+        blocks: [
+          hi,
+          p(
+            `${first} We’ve saved your ${fx ? 'exchange and payment summary' : 'payment summary'} in your ${f.brand} account.`
+          ),
+          btn('View payment summary', v.links.receipt),
+          ...(arrival ? [p(arrival)] : []),
+          p(
+            'Once the money arrives, please confirm receipt in your account or reply to this email. If it takes longer than expected, reply and we’ll check for you.'
+          ),
+        ],
+      };
+    }
     case 'E4A': {
       const facts = [
         `Amount sent: ${v.amountSent}`,

@@ -1008,6 +1008,16 @@ export class PayoutQueueService {
       .where(eq(claimsTable.id, line.claimId))
       .limit(1);
     if (hold?.at) throw new PayoutOnHoldError();
+    // v1.6 §2: an actual date from the signature through today (Berlin).
+    const [rel] = await db
+      .select({ signedAt: payoutReleases.signedAt })
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, line.payoutReleaseId))
+      .limit(1);
+    if (rel?.signedAt && paidOn < todayBerlin(rel.signedAt))
+      throw new PayoutQueueError(
+        'The transfer date is before the client signed the payment instruction. Enter the date you actually sent it.'
+      );
     const changed = () =>
       new PayoutQueueError(
         'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.'
@@ -1116,6 +1126,20 @@ export class PayoutQueueService {
           line.payoutReleaseId,
           line.part
         );
+        // v1.6 §1–§2: after the final part, the platform saves the payment
+        // summary; the planner e-mails the client once it is ready.
+        try {
+          const { PayoutSummaryService } =
+            await import('../payout-flow/summary');
+          await PayoutSummaryService.onDispatched(line.payoutReleaseId, {
+            id: input.actorId,
+          });
+        } catch (error) {
+          logger.error(
+            '[PayoutQueue] payment summary failed',
+            toErrorMeta(error)
+          );
+        }
       }
       const { PayoutEmailService } = await import('../payout-emails');
       await PayoutEmailService.run(line.claimId);
@@ -1229,6 +1253,20 @@ export class PayoutQueueService {
       },
       ipAddress: input.ip ?? null,
     });
+    // v1.6 §3: a summary that shows the wrong transfer is withdrawn at
+    // once; with a corrected date a new version replaces it.
+    if (line.kind === 'client' && line.route !== 'B') {
+      const { PayoutSummaryService } = await import('../payout-flow/summary');
+      await PayoutSummaryService.withdraw(
+        line.payoutReleaseId,
+        `Transfer corrected by the law firm: ${reason}`,
+        { id: input.actorId }
+      );
+      if (input.paidOn)
+        await PayoutSummaryService.onDispatched(line.payoutReleaseId, {
+          id: input.actorId,
+        });
+    }
     if (input.paidOn) return;
     await db
       .update(claimPayoutColumns)

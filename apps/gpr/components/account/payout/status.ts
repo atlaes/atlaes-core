@@ -20,10 +20,11 @@ export const RECEIVED_COPY = {
     'Thank you for signing your payment instruction. We’ll now prepare your payout.',
   estimate: 'This usually takes around 10 working days.',
   email:
-    'You’ll receive an email once your transfer is on its way, including the payment confirmation and expected arrival date, where available.',
+    'We’ll email you once your refund has been sent, with a link to your payment summary.',
   nothing: 'There’s nothing more you need to do.',
   download: 'Download signed instruction',
   confirmation: 'Download payment confirmation',
+  summary: 'View payment summary',
   back: 'Back to my case',
 };
 
@@ -53,6 +54,31 @@ export interface PayoutStatusText {
   lines: string[];
 }
 
+/** Handover v1.6 §3: the summary is saved; timing as the e-mail says it. */
+function summaryLines(t: PayoutTransfer): string[] {
+  const doc =
+    t.summary === 'exchange_payment'
+      ? 'exchange and payment summary'
+      : 'payment summary';
+  const split = t.route !== 'B' && t.parts.length > 1;
+  const sent = split
+    ? `We sent your refund in two transfers. The final transfer was sent on ${formatLongDate(t.sentOn)}. The two amounts may arrive separately.`
+    : `Your refund was sent on ${formatLongDate(t.sentOn)}.`;
+  const timing =
+    t.route === 'B'
+      ? t.expectedArrival
+        ? `We expect the funds to reach your account by ${formatLongDate(t.expectedArrival)}.`
+        : null
+      : t.route === 'C'
+        ? 'International transfers can take several banking days, depending on the banks involved. Intermediary banks or your bank may deduct fees, so the amount credited may be lower than the amount sent.'
+        : 'Standard SEPA transfers usually arrive within one banking day.';
+  return [
+    `${sent} We’ve saved your ${doc} in your account.`,
+    ...(timing ? [timing] : []),
+    'Once the money arrives, please confirm receipt below. If it takes longer than expected, contact us and we’ll check for you.',
+  ];
+}
+
 export function payoutStatus(t: PayoutTransfer): PayoutStatusText {
   if (t.receiptStatus === 'confirmed')
     return {
@@ -69,6 +95,12 @@ export function payoutStatus(t: PayoutTransfer): PayoutStatusText {
             `${t.delay.reason} We’ll update you by ${formatLongDate(t.delay.updateBy)}.`,
           ]
         : ['We’ll update you as soon as we know more.'],
+    };
+  if (t.stage === 'sent' && t.summary)
+    return {
+      key: 'confirmed',
+      title: 'Your refund is on its way',
+      lines: summaryLines(t),
     };
   if (t.stage === 'sent' && t.confirmed)
     return {
@@ -179,7 +211,9 @@ export function payoutTimeline(t: PayoutTransfer): TimelineStep[] {
       note: day(t.sentOn),
     },
     {
-      label: 'Payment confirmation available',
+      label: t.summary
+        ? 'Payment summary saved'
+        : 'Payment confirmation available',
       done: t.confirmed,
       note: day(t.confirmedOn),
     },

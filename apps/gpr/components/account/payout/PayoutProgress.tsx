@@ -39,7 +39,7 @@ const CHIP: Partial<Record<StatusKey, string>> = {
   part_sent: 'First transfer sent',
   processing: 'Being processed',
   on_its_way: 'Transfer sent',
-  confirmed: 'Payment confirmation available',
+  confirmed: 'On its way',
   checking: 'Being checked',
 };
 
@@ -105,7 +105,6 @@ function cards(t: PayoutTransfer): { title: string | null; rows: Row[] }[] {
           ['Sent on', formatLongDate(t.sentOn)],
           ...arrival,
           ...to,
-          ...(c ? ([['Transfer reference', c.reference]] as Row[]) : []),
         ],
       },
     ];
@@ -132,7 +131,6 @@ function cards(t: PayoutTransfer): { title: string | null; rows: Row[] }[] {
             // One date is on file; it belongs to the latest transfer.
             ...(p.part === last ? arrival : []),
             ...to,
-            ['Transfer reference', c?.reference ?? p.reference ?? ''],
           ]
         : [['Still to be sent', eur(p.amount), true]],
     };
@@ -220,7 +218,17 @@ export function PayoutProgress({
       ))}
 
       <div className="pay-doc-links">
-        {t.confirmations.length ? (
+        {t.summary ? (
+          <button
+            type="button"
+            className="pay-link"
+            onClick={() =>
+              void open(() => payoutApi.transferReceiptUrl(t.releaseId))
+            }
+          >
+            {RECEIVED_COPY.summary}
+          </button>
+        ) : t.confirmations.length ? (
           t.confirmations.map((c) => (
             <button
               key={c.part}
