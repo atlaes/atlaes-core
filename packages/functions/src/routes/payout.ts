@@ -382,6 +382,9 @@ router.post('/decision-not-received', async (c) => {
 
 const receiptSchema = z.object({
   status: z.enum(['confirmed', 'not_received']),
+  // Handover v1.6 "Report a problem": what is wrong, in the client's words.
+  problem: z.enum(['not_received', 'returned', 'other']).optional(),
+  note: z.string().max(500).optional(),
 });
 
 router.post('/release/:id/receipt', validateUuidParams('id'), async (c) => {
@@ -392,7 +395,8 @@ router.post('/release/:id/receipt', validateUuidParams('id'), async (c) => {
     await PayoutEscrowService.clientReceipt(
       userId(c),
       pid(c, 'id'),
-      parsed.data.status
+      parsed.data.status,
+      { problem: parsed.data.problem, note: parsed.data.note }
     );
     return c.json({ success: true });
   } catch (error) {
@@ -408,7 +412,8 @@ router.get(
       const url = await PayoutEscrowService.clientReceiptUrl(
         userId(c),
         pid(c, 'id'),
-        Number(c.req.query('part')) || 1
+        Number(c.req.query('part')) || 1,
+        c.req.query('kind') === 'proof' ? 'proof' : 'summary'
       );
       if (!url) return c.json({ success: false, error: 'No receipt yet' }, 404);
       return c.json({ success: true, url });

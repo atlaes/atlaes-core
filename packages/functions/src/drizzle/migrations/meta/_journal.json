@@ -398,7 +398,14 @@
       "idx": 60,
       "version": "7",
       "when": 1799000200000,
-      "tag": "0060_survivor_intake",
+      "tag": "0060_payout_summaries",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1799000300000,
+      "tag": "0061_survivor_intake",
       "breakpoints": true
     }
   ]

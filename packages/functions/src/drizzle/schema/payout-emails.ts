@@ -76,6 +76,8 @@ export const PAYOUT_TASK_KINDS = [
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
+  // Handover v1.6: the transfer went out, the payment summary is not saved.
+  'summary_pending',
   // Spec v1.5 part C: decision and credit are both there, not matched.
   'award_mismatch',
 ] as const;

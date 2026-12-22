@@ -744,7 +744,7 @@ export const claimsTable = claims.table(
     // services/drv-pack/v0901-answers.ts); NULL = annotated defaults.
     v0901Answers: jsonb('v0901_answers').$type<Record<string, boolean>>(),
 
-    // Surviving-spouse claims (migration 0060): the late spouse — the
+    // Surviving-spouse claims (migration 0061): the late spouse — the
     // insured person — as confirmed by the client (services/survivor-claim
     // LateSpouseDetails), and the issue date of the marriage certificate,
     // which must lie after the date of death.

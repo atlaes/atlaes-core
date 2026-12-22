@@ -13,12 +13,13 @@
  *                     or no route at all: no form, the client can use
  *                     another account or add details later
  *  eur                EUR asked for: own SEPA account (IBAN) or, outside
- *                     SEPA, direct EUR SWIFT (bank name, SWIFT/BIC and IBAN
- *                     or account number) where Wise reaches the country
+ *                     SEPA, direct EUR SWIFT from the law firm's bank (bank
+ *                     name, SWIFT/BIC and IBAN or account number)
  *  mapped             listed currency with a profile for this bank country
  *  unmapped           listed currency, no profile (or a disabled one): keep
- *                     the currency, IBAN or account number if known
- *  unsupported        currency we can't pay out (PHP, QAR, …): propose EUR
+ *                     the currency, IBAN or account number if known; also
+ *                     PHP and QAR, whose fields staff check (handover v1.6)
+ *  unsupported        currency we can't pay out (MWK, …): propose EUR
  *                     at once, keep the requested currency stored
  *
  * Pure. The GPR app keeps a verbatim copy at
@@ -433,8 +434,13 @@ export const PAYOUT_CURRENCIES: readonly string[] = [
   'EUR',
 ];
 
-/** No Wise transfer to or from these countries (provider_checks.wise). */
-export const WISE_EXCLUDED_COUNTRIES: readonly string[] = [
+/**
+ * Handover v1.6 removes Wise: EUR outside SEPA goes by SWIFT from the law
+ * firm's bank. These countries (the former provider exclusion list) have no
+ * confirmed route yet, so a payout to them waits for review ("route
+ * unavailable → hold for review"); it is never refused outright.
+ */
+export const EUR_SWIFT_REVIEW_COUNTRIES: readonly string[] = [
   'AF',
   'BI',
   'BY',
@@ -456,165 +462,6 @@ export const WISE_EXCLUDED_COUNTRIES: readonly string[] = [
   'TD',
   'VE',
   'YE',
-];
-
-/** Non-SEPA bank countries Wise can send EUR to by SWIFT (public list). */
-export const WISE_EUR_SWIFT_COUNTRIES: readonly string[] = [
-  'AD',
-  'AE',
-  'AG',
-  'AI',
-  'AM',
-  'AO',
-  'AR',
-  'AS',
-  'AU',
-  'AW',
-  'AX',
-  'AZ',
-  'BA',
-  'BB',
-  'BD',
-  'BF',
-  'BG',
-  'BH',
-  'BJ',
-  'BM',
-  'BN',
-  'BO',
-  'BS',
-  'BT',
-  'BW',
-  'CA',
-  'CC',
-  'CI',
-  'CK',
-  'CL',
-  'CN',
-  'CR',
-  'CV',
-  'CX',
-  'DM',
-  'DO',
-  'DZ',
-  'EC',
-  'EG',
-  'ES',
-  'ET',
-  'FJ',
-  'FK',
-  'FM',
-  'FO',
-  'GA',
-  'GB',
-  'GE',
-  'GH',
-  'GL',
-  'GM',
-  'GN',
-  'GP',
-  'GT',
-  'GU',
-  'GW',
-  'GY',
-  'HK',
-  'HM',
-  'HN',
-  'HT',
-  'ID',
-  'IL',
-  'IN',
-  'JM',
-  'JP',
-  'KE',
-  'KG',
-  'KI',
-  'KN',
-  'KR',
-  'KW',
-  'KY',
-  'KZ',
-  'LA',
-  'LB',
-  'LC',
-  'LK',
-  'LR',
-  'LS',
-  'MA',
-  'MH',
-  'ML',
-  'MN',
-  'MO',
-  'MP',
-  'MR',
-  'MS',
-  'MU',
-  'MV',
-  'MW',
-  'MX',
-  'MY',
-  'MZ',
-  'NA',
-  'NC',
-  'NE',
-  'NF',
-  'NI',
-  'NP',
-  'NR',
-  'NU',
-  'NZ',
-  'OM',
-  'PA',
-  'PE',
-  'PF',
-  'PG',
-  'PH',
-  'PR',
-  'PW',
-  'PY',
-  'QA',
-  'RS',
-  'RW',
-  'SA',
-  'SB',
-  'SC',
-  'SG',
-  'SH',
-  'SJ',
-  'SL',
-  'SM',
-  'SN',
-  'SR',
-  'ST',
-  'SV',
-  'TC',
-  'TH',
-  'TJ',
-  'TL',
-  'TN',
-  'TO',
-  'TR',
-  'TT',
-  'TV',
-  'TW',
-  'TZ',
-  'UA',
-  'UG',
-  'UM',
-  'US',
-  'UY',
-  'UZ',
-  'VA',
-  'VC',
-  'VG',
-  'VI',
-  'VN',
-  'VU',
-  'WF',
-  'WS',
-  'YT',
-  'ZA',
-  'ZM',
 ];
 
 /** GPR holds: no automatic payout form, review instead (gpr_recommended_settings.basis). */
@@ -697,14 +544,17 @@ export function normaliseIntakeCurrency(v: string | null | undefined): string {
   return (v ?? '').trim().toUpperCase();
 }
 
-/** Can EUR reach an account in this country (own SEPA or Wise EUR SWIFT)? */
+/** Supported for payout; no field profile yet, so staff check the fields. */
+export const STAFF_CHECKED_CURRENCIES: readonly string[] = ['PHP', 'QAR'];
+
+/** How EUR reaches an account in this country: SEPA, or SWIFT by the firm. */
 export function eurRouteFor(
   bankCountry: string
 ): 'own_sepa' | 'direct_eur_swift' | null {
   const c = bankCountry.toUpperCase();
   if (SEPA_COUNTRIES.has(c)) return 'own_sepa';
-  if (has(WISE_EXCLUDED_COUNTRIES, c)) return null;
-  return has(WISE_EUR_SWIFT_COUNTRIES, c) ? 'direct_eur_swift' : null;
+  if (has(EUR_SWIFT_REVIEW_COUNTRIES, c)) return null;
+  return 'direct_eur_swift';
 }
 
 /** The profile that applies to this currency and bank country, if any. */
@@ -772,7 +622,10 @@ export function intakePlan(
     };
   }
 
-  if (has(PAYOUT_CURRENCIES, currency)) {
+  if (
+    has(PAYOUT_CURRENCIES, currency) ||
+    has(STAFF_CHECKED_CURRENCIES, currency)
+  ) {
     const p = intakeProfileFor(currency, bankCountry);
     if (!p) {
       return {

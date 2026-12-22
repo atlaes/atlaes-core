@@ -4,12 +4,16 @@ import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import {
   addConfirmation,
+  createPaymentSummary,
+  logPayoutFollowUp,
+  recordStaffReceipt,
   publishConfirmation,
   recordOnwardTransfer,
   reportOnwardReturned,
   setExpectedArrival,
   setPayoutDelay,
   withdrawConfirmation,
+  withdrawPaymentSummary,
   type EscrowConfirmation,
   type EscrowRelease,
   type EscrowTransfer,
@@ -33,10 +37,11 @@ const amountText = (n: number, currency: string) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(n);
 
 /**
- * GPR payout after the signature (spec v1.5, screens 5 and 6): record that
- * the money left for the client's bank, then upload the evidence, check it
- * and publish it. The client is notified of the transfer and of the
- * published confirmation, never of the funding.
+ * GPR payout after the signature (payout handover v1.6): once the transfer
+ * to the client is recorded, the platform saves the payment summary in the
+ * client's account and sends one e-mail. Staff only step in when that
+ * fails, when a summary is wrong, or — during an investigation — to
+ * publish extra proof of payment. The funding never notifies the client.
  */
 export function TransferProgress({
   claimId,
@@ -81,12 +86,13 @@ export function TransferProgress({
               : 'Receipt not confirmed yet'}
         </StatusDot>
       </div>
-      {missing && (
-        <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
-          The client sees “We’re checking your transfer”. Set the date of your
-          next update above, under Delay. The review request stays stopped until
-          the payment has arrived.
-        </p>
+      {sent && (
+        <ReceiptControls
+          claimId={claimId}
+          today={today}
+          t={t}
+          onDone={onDone}
+        />
       )}
       {managed ? (
         <OnwardForm
@@ -116,12 +122,20 @@ export function TransferProgress({
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
       )}
-      <div className="space-y-2">
-        <h4 className="text-xs font-medium text-gray-700">
-          Payment confirmation
-        </h4>
-        {sent || t.confirmations.length > 0 ? (
-          Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
+      <SummaryBlock
+        claimId={claimId}
+        t={t}
+        sent={managed ? sent : !!release?.transfer?.completedOn}
+        onDone={onDone}
+      />
+      {/* v1.6 §7: proof of payment only during an investigation (and the
+          evidence published under v1.5 stays visible). */}
+      {missing || t.confirmations.length > 0 ? (
+        <div className="space-y-2">
+          <h4 className="text-xs font-medium text-gray-700">
+            Proof of payment{missing ? ' (investigation)' : ''}
+          </h4>
+          {Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
             (part) => (
               <Confirmation
                 key={part}
@@ -134,15 +148,366 @@ export function TransferProgress({
                 onDone={onDone}
               />
             )
-          )
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * v1.6 §7 and H02/H03: what customer service does when the client writes
+ * that the money is (or is not) there. Only an explicit confirmation
+ * completes the payout; a passed estimate alone never changes the status.
+ */
+function ReceiptControls({
+  claimId,
+  today,
+  t,
+  onDone,
+}: {
+  claimId: string;
+  today: string;
+  t: EscrowTransfer;
+  onDone: () => void;
+}) {
+  const act = useAct(onDone);
+  const [mode, setMode] = useState<null | 'receipt' | 'missing' | 'update'>(
+    null
+  );
+  const [source, setSource] = useState<'email' | 'phone' | 'other'>('email');
+  const [problem, setProblem] = useState<'not_received' | 'returned' | 'other'>(
+    'not_received'
+  );
+  const [note, setNote] = useState('');
+  const [trace, setTrace] = useState(false);
+  const [next, setNext] = useState('');
+  const [owner, setOwner] = useState('');
+  const inv = t.investigation ?? null;
+  const missing = t.receiptStatus === 'not_received';
+  const reset = () => {
+    setMode(null);
+    setNote('');
+    setTrace(false);
+    setNext('');
+    setOwner('');
+  };
+  const run = (fn: () => Promise<unknown>) =>
+    act.mutate(async () => {
+      await fn();
+      reset();
+    });
+  return (
+    <div className="space-y-2 rounded-md bg-gray-50 p-3 text-xs">
+      {missing ? (
+        <p className="text-amber-900">
+          <strong>Not received</strong> — investigation open. The client sees
+          “We’re checking your transfer”; completion and the review request
+          wait.
+          {inv?.owner ? ` Owner: ${inv.owner}.` : ''}
+          {inv?.nextFollowUpOn
+            ? ` Next follow-up: ${formatDate(inv.nextFollowUpOn)}${inv.nextFollowUpOn <= today ? ' (due)' : ''}.`
+            : ''}{' '}
+          Contact SummitFX on WhatsApp for FX payouts, the law firm for SEPA or
+          SWIFT.
+        </p>
+      ) : null}
+      {mode === null ? (
+        <div className="flex flex-wrap gap-3">
+          {t.receiptStatus !== 'confirmed' && (
+            <button
+              type="button"
+              className="text-blue-600 underline"
+              onClick={() => setMode('receipt')}
+            >
+              Record receipt
+            </button>
+          )}
+          {!missing && (
+            <button
+              type="button"
+              className="text-red-700 underline"
+              onClick={() => setMode('missing')}
+            >
+              Mark as not received
+            </button>
+          )}
+          {missing && (
+            <button
+              type="button"
+              className="text-blue-600 underline"
+              onClick={() => setMode('update')}
+            >
+              Log update / Trace requested
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {mode === 'receipt' && (
+            <Field label="How did the client confirm full receipt?">
+              <select
+                className={inputClass}
+                value={source}
+                onChange={(e) => setSource(e.target.value as typeof source)}
+              >
+                <option value="email">By e-mail</option>
+                <option value="phone">By phone</option>
+                <option value="other">Another way</option>
+              </select>
+            </Field>
+          )}
+          {mode === 'missing' && (
+            <Field label="What did the client report?">
+              <select
+                className={inputClass}
+                value={problem}
+                onChange={(e) => setProblem(e.target.value as typeof problem)}
+              >
+                <option value="not_received">Payment not received</option>
+                <option value="returned">Payment returned</option>
+                <option value="other">Other payment issue</option>
+              </select>
+            </Field>
+          )}
+          {mode === 'update' && (
+            <>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={trace}
+                  onChange={(e) => setTrace(e.target.checked)}
+                />
+                Trace requested
+              </label>
+              <Field label="Next follow-up (default: next working day)">
+                <input
+                  type="date"
+                  className={inputClass}
+                  min={today}
+                  value={next}
+                  onChange={(e) => setNext(e.target.value)}
+                />
+              </Field>
+              <Field label="Owner (leave empty to keep)">
+                <input
+                  className={inputClass}
+                  maxLength={100}
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                />
+              </Field>
+            </>
+          )}
+          <Field label="Note (internal)">
+            <input
+              className={inputClass}
+              maxLength={mode === 'update' ? 900 : 500}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </Field>
+          <div className="flex gap-2">
+            <Button
+              variant="primary"
+              disabled={
+                act.isPending || (mode === 'update' && !trace && !note.trim())
+              }
+              onClick={() =>
+                run(() =>
+                  mode === 'update'
+                    ? logPayoutFollowUp(claimId, t.releaseId, {
+                        note: note.trim() || undefined,
+                        traceRequested: trace,
+                        nextFollowUpOn: next || undefined,
+                        owner: owner.trim() || undefined,
+                      })
+                    : recordStaffReceipt(claimId, t.releaseId, {
+                        status:
+                          mode === 'receipt' ? 'confirmed' : 'not_received',
+                        source: mode === 'receipt' ? source : undefined,
+                        problem: mode === 'missing' ? problem : undefined,
+                        note: note.trim() || undefined,
+                      })
+                )
+              }
+            >
+              {mode === 'receipt'
+                ? 'Record receipt'
+                : mode === 'missing'
+                  ? 'Mark as not received'
+                  : 'Save update'}
+            </Button>
+            <Button variant="secondary" onClick={reset}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+      {inv?.entries.length ? (
+        <ul className="space-y-1 border-t border-gray-200 pt-2 text-gray-600">
+          {inv.entries.map((e) => (
+            <li key={e.id}>
+              {formatDate(e.at, true)} · {e.by ?? 'Client'} · {e.action}
+              {e.nextFollowUpOn
+                ? ` · next ${formatDate(e.nextFollowUpOn)}`
+                : ''}
+              {e.owner ? ` · owner ${e.owner}` : ''}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {act.isError && (
+        <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
+    </div>
+  );
+}
+
+/** v1.6 §3 and H03 "Summary saved automatically": status, preview, retry. */
+function SummaryBlock({
+  claimId,
+  t,
+  sent,
+  onDone,
+}: {
+  claimId: string;
+  t: EscrowTransfer;
+  sent: boolean;
+  onDone: () => void;
+}) {
+  const act = useAct(onDone);
+  const [reason, setReason] = useState('');
+  const [mode, setMode] = useState<null | 'replace' | 'withdraw'>(null);
+  const all = t.summaries ?? [];
+  const live = all.find((x) => x.status !== 'withdrawn') ?? null;
+  const old = all.filter((x) => x.status === 'withdrawn');
+  const label = (k: string) =>
+    k === 'exchange_payment' ? 'Exchange & Payment Summary' : 'Payment Summary';
+  return (
+    <div className="space-y-2">
+      <h4 className="text-xs font-medium text-gray-700">Payment summary</h4>
+      {!sent && !live ? (
+        <p className="text-xs text-gray-500">
+          {t.route === 'B'
+            ? 'Saved automatically once the payment to the client is recorded.'
+            : 'Saved automatically once the law firm marks the final transfer as paid.'}
+        </p>
+      ) : live?.status === 'ready' ? (
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <StatusDot tone="good">
+            {label(live.kind)} saved automatically · v{live.version}
+          </StatusDot>
+          {live.url ? (
+            <a
+              className="text-blue-600 underline"
+              href={live.url}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              View summary
+            </a>
+          ) : null}
+          <span className="text-gray-600">
+            {t.summaryEmail
+              ? `E-mail ${t.summaryEmail.status === 'sent' ? 'sent' : t.summaryEmail.status} ${formatDate(t.summaryEmail.at, true)}`
+              : 'E-mail not sent yet'}
+          </span>
+        </div>
+      ) : (
+        <div className="space-y-1 text-xs">
+          <StatusDot tone="bad">
+            {live?.status === 'failed'
+              ? 'The summary could not be created. The client has not been e-mailed.'
+              : 'No summary in the client’s account yet. The client has not been e-mailed.'}
+          </StatusDot>
+          {live?.error ? <p className="text-gray-500">{live.error}</p> : null}
+          <Button
+            disabled={act.isPending}
+            onClick={() =>
+              act.mutate(() => createPaymentSummary(claimId, t.releaseId, null))
+            }
+          >
+            Create summary again
+          </Button>
+        </div>
+      )}
+      {live?.status === 'ready' ? (
+        mode ? (
+          <div className="space-y-2">
+            <Field label="Reason (kept in the audit log)">
+              <input
+                className={inputClass}
+                value={reason}
+                maxLength={300}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </Field>
+            <div className="flex gap-2">
+              <Button
+                disabled={!reason.trim() || act.isPending}
+                onClick={() =>
+                  act.mutate(() =>
+                    mode === 'replace'
+                      ? createPaymentSummary(claimId, t.releaseId, reason)
+                      : withdrawPaymentSummary(claimId, t.releaseId, reason)
+                  )
+                }
+              >
+                {mode === 'replace'
+                  ? 'Withdraw and create a new version'
+                  : 'Withdraw access now'}
+              </Button>
+              <Button variant="secondary" onClick={() => setMode(null)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
         ) : (
-          <p className="text-xs text-gray-500">
-            {managed
-              ? 'Record the payment to the client first.'
-              : 'Waiting for the law firm to send the transfer.'}
-          </p>
-        )}
-      </div>
+          <div className="flex gap-3 text-xs">
+            <button
+              type="button"
+              className="text-blue-600 underline"
+              onClick={() => setMode('replace')}
+            >
+              Replace summary
+            </button>
+            <button
+              type="button"
+              className="text-red-700 underline"
+              onClick={() => setMode('withdraw')}
+            >
+              Withdraw summary
+            </button>
+          </div>
+        )
+      ) : null}
+      {old.length ? (
+        <ul className="text-xs text-gray-500">
+          {old.map((x) => (
+            <li key={x.id}>
+              v{x.version} withdrawn {formatDate(x.withdrawnAt, true)}
+              {x.withdrawnReason ? ` · ${x.withdrawnReason}` : ''}
+              {x.url ? (
+                <>
+                  {' · '}
+                  <a
+                    className="underline"
+                    href={x.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    view
+                  </a>
+                </>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {act.isError && (
+        <ErrorText error={act.error} fallback="Could not save the change" />
+      )}
     </div>
   );
 }

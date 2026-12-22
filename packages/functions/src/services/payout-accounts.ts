@@ -9,8 +9,8 @@
  *   TransferMate); queue line 2 for route B. The payment instruction names
  *   its holder, so nobody can sign route B until staff confirmed the holder
  *   (`confirmHolder`); a new holder or IBAN has to be confirmed again.
- * - "wise_collection": stored for the queue once the owner says which
- *   payouts go to Wise; not used for routing yet.
+ * - A "wise_collection" row may still exist from before handover v1.6,
+ *   which removed Wise; it is kept in the table but no longer listed.
  *
  * Lookup: the admin row, else the legacy ATLAES_* env values (atlaes only),
  * else null. Cached 30 s per container and cleared on change. Every change
@@ -32,17 +32,12 @@ import {
   isValidIban,
 } from './payout-flow/bank-validation';
 
-export const PAYOUT_ACCOUNT_KEYS = [
-  'atlaes',
-  'summitfx_collection',
-  'wise_collection',
-] as const;
+export const PAYOUT_ACCOUNT_KEYS = ['atlaes', 'summitfx_collection'] as const;
 export type PayoutAccountKey = (typeof PAYOUT_ACCOUNT_KEYS)[number];
 
 export const PAYOUT_ACCOUNT_LABELS: Record<PayoutAccountKey, string> = {
   atlaes: 'ATLAES account',
   summitfx_collection: 'SummitFX (TransferMate) collection account',
-  wise_collection: 'Wise collection account',
 };
 
 export interface PayoutAccount {

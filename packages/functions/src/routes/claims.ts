@@ -112,7 +112,7 @@ const updateClaimSchema = z.object({
   birthName: z.string().trim().max(255).optional(),
   formerNames: z.string().trim().max(255).optional(),
 
-  // Surviving-spouse claims (migration 0060): the late spouse as confirmed
+  // Surviving-spouse claims (migration 0061): the late spouse as confirmed
   // on S03b (sent whole; replaces the stored object) and the marriage
   // certificate's issue date. null clears.
   lateSpouse: lateSpouseSchema.nullable().optional(),
