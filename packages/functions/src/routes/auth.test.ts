@@ -402,6 +402,43 @@ describe('Auth Routes', () => {
       if (data.user?.id) createdUserIds.push(data.user.id);
     });
 
+    it('accepts a link once (tester run 21 Dec 2026, 3.4)', async () => {
+      const email = uniqueEmail();
+      createdSessionEmails.push(email);
+      const token = AuthService.generateMagicLinkToken(email);
+      const first = await request('POST', '/api/auth/magic-link/verify', {
+        token,
+      });
+      expect(first.status).toBe(200);
+      const firstData = (await first.json()) as any;
+      if (firstData.user?.id) createdUserIds.push(firstData.user.id);
+
+      const again = await request('POST', '/api/auth/magic-link/verify', {
+        token,
+      });
+      expect(again.status).toBe(400);
+      expect(((await again.json()) as any).error).toBe(
+        'This link has already been used'
+      );
+      // The same link cannot verify the address either.
+      const verifyEmail = await request('POST', '/api/auth/verify-email', {
+        token,
+      });
+      expect(verifyEmail.status).toBe(400);
+    });
+
+    it('refuses a link token without an id (issued before single use)', async () => {
+      const now = Math.floor(Date.now() / 1000);
+      const token = jwt.sign(
+        { email: uniqueEmail(), type: 'magic_link', iat: now, exp: now + 600 },
+        getJwtSecret()
+      );
+      const res = await request('POST', '/api/auth/magic-link/verify', {
+        token,
+      });
+      expect(res.status).toBe(400);
+    });
+
     it('returns 400 for invalid token', async () => {
       const res = await request('POST', '/api/auth/magic-link/verify', {
         token: 'invalid-token',

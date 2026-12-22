@@ -386,6 +386,13 @@
       "when": 1799000000000,
       "tag": "0058_payout_holder_verified",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1799000100000,
+      "tag": "0059_used_link_tokens",
+      "breakpoints": true
     }
   ]
 }

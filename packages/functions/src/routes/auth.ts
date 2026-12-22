@@ -33,6 +33,7 @@ import { isAdminAllowed, isNamedAdmin } from '../utils/admin-allowlist';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
+import { consumeMagicLinkToken, LINK_ALREADY_USED } from '../utils/link-tokens';
 
 /**
  * Who becomes admin at magic-link sign-in: on production only the listed
@@ -366,8 +367,10 @@ auth.post(
       // unauthenticated, and taking an id let anyone verify any account.
       let email: string;
       try {
-        ({ email } = AuthService.verifyMagicLinkToken(token));
-      } catch {
+        ({ email } = await consumeMagicLinkToken(token));
+      } catch (e) {
+        if (e instanceof Error && e.message === LINK_ALREADY_USED)
+          return c.json({ error: LINK_ALREADY_USED }, 400);
         return c.json({ error: 'Invalid or expired verification link' }, 400);
       }
       const user = await UserService.findByEmail(email);
@@ -658,7 +661,8 @@ auth.post(
       const { token } = c.req.valid('json');
 
       // Verify magic link token
-      const { email } = AuthService.verifyMagicLinkToken(token);
+      // Uses the link up: a second use is refused.
+      const { email } = await consumeMagicLinkToken(token);
 
       // Find user by email
       let user = await UserService.findByEmail(email);
@@ -785,6 +789,9 @@ auth.post(
         error.message === 'Invalid or expired magic link'
       ) {
         return c.json({ error: 'Invalid or expired magic link' }, 400);
+      }
+      if (error instanceof Error && error.message === LINK_ALREADY_USED) {
+        return c.json({ error: LINK_ALREADY_USED }, 400);
       }
       logger.error('Magic link verification error:', error);
       return c.json(
