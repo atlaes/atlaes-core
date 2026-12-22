@@ -20,6 +20,7 @@ import {
   ClaimStepName,
   ClaimWorkflowState,
 } from '../drizzle/schema/claims';
+import { lateSpouseSchema } from '../services/survivor-claim';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { getPresignedUrl } from '../utils/s3';
 import { partnerField, touchSchema, touchesField } from '../services/partners';
@@ -110,6 +111,16 @@ const updateClaimSchema = z.object({
   // "Frühere Namen"). Empty string clears.
   birthName: z.string().trim().max(255).optional(),
   formerNames: z.string().trim().max(255).optional(),
+
+  // Surviving-spouse claims (migration 0060): the late spouse as confirmed
+  // on S03b (sent whole; replaces the stored object) and the marriage
+  // certificate's issue date. null clears.
+  lateSpouse: lateSpouseSchema.nullable().optional(),
+  marriageCertificateIssueDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
+    .nullable()
+    .optional(),
 
   // Current Address
   currentAddressLine1: z.string().max(255).optional(),
@@ -317,6 +328,8 @@ const stepCompletionSchema = z.object({
 const validStepNames: ClaimStepName[] = [
   'claimType',
   'passportUpload',
+  'lateSpouse',
+  'marriageCertificate',
   'currentAddress',
   'germanSocialInsurance',
   'lastAddressInGermany',

@@ -393,6 +393,13 @@
       "when": 1799000100000,
       "tag": "0059_used_link_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1799000200000,
+      "tag": "0060_survivor_intake",
+      "breakpoints": true
     }
   ]
 }

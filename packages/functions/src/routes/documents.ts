@@ -12,6 +12,13 @@ import {
   extractAbmeldungData,
   AbmeldungOcrResult,
 } from '../services/abmeldung-ocr';
+import {
+  extractDeathCertificateData,
+  extractMarriageCertificateData,
+  type DeathCertificateOcrData,
+  type MarriageCertificateOcrData,
+  type SurvivorOcrResult,
+} from '../services/survivor-ocr';
 import { uploadFile, deleteFile } from '../utils/s3';
 
 const documentsRouter = new Hono();
@@ -23,6 +30,10 @@ const documentTypes = [
   'abmeldung',
   'bank_statement',
   'certified_id_form',
+  // Surviving-spouse claims (handover 17 Dec 2026)
+  'death_certificate',
+  'deceased_passport',
+  'marriage_certificate',
   'other',
 ] as const;
 
@@ -88,7 +99,9 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
     // If this is a passport or national ID upload, verify and extract first.
     // Do not persist a file or document record if it is not an identity document.
     let ocrResult: PassportOCRResult | null = null;
-    if (documentType === 'passport') {
+    // The late spouse's passport is read the same way as the applicant's;
+    // only the applicant's passport gets expiry and signature-page checks.
+    if (documentType === 'passport' || documentType === 'deceased_passport') {
       logger.info('Triggering passport OCR...');
       ocrResult = await extractPassportData(fileBuffer, file.name, file.type);
       if (!ocrResult.success && ocrResult.reason === 'not_identity_document') {
@@ -139,7 +152,41 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         });
       }
     }
-    const ocr = ocrResult ?? abmeldungResult;
+    // Surviving spouse: the death certificate pre-fills the late spouse's
+    // details (S03b), the marriage certificate its issue date (S06). A
+    // file that is clearly something else is refused; when OCR is down
+    // the file is kept and the client types the details.
+    let survivorResult: SurvivorOcrResult<
+      DeathCertificateOcrData | MarriageCertificateOcrData
+    > | null = null;
+    if (
+      documentType === 'death_certificate' ||
+      documentType === 'marriage_certificate'
+    ) {
+      survivorResult =
+        documentType === 'death_certificate'
+          ? await extractDeathCertificateData(fileBuffer, file.name, file.type)
+          : await extractMarriageCertificateData(
+              fileBuffer,
+              file.name,
+              file.type
+            );
+      if (
+        !survivorResult.success &&
+        survivorResult.reason === 'wrong_document'
+      ) {
+        return c.json(
+          { success: false, error: survivorResult.error, ocr: null },
+          400
+        );
+      }
+      if (!survivorResult.success) {
+        logger.warn(`${documentType} OCR unavailable, saving without data:`, {
+          error: survivorResult.error,
+        });
+      }
+    }
+    const ocr = ocrResult ?? abmeldungResult ?? survivorResult;
 
     // Generate a unique S3 key (in production, this would upload to S3)
     const fileExtension = file.name.split('.').pop() || 'bin';

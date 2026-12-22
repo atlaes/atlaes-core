@@ -12,6 +12,7 @@ import {
   text,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
+import type { LateSpouseDetails } from '../../services/survivor-claim';
 import { users, documents, signatures, lawFirms } from './shared';
 import { applications as gprApplications } from './gpr';
 
@@ -21,6 +22,8 @@ export const claims = pgSchema('claims');
 export type ClaimStepName =
   | 'claimType'
   | 'passportUpload'
+  | 'lateSpouse' // surviving spouse: death certificate + late spouse's passport + confirm
+  | 'marriageCertificate' // surviving spouse
   | 'currentAddress'
   | 'germanSocialInsurance'
   | 'lastAddressInGermany'
@@ -76,12 +79,22 @@ export const CLAIM_DOCUMENT_ROLES = [
   // Extra documents ops attach to a bAV claim (client answer item 6); any
   // number per claim, merged after the standard enclosures in upload order.
   'bav_extra',
+  // Surviving-spouse claims (Johannes' survivor intake handover, 17 Dec
+  // 2026): the late spouse's records stay apart from the applicant's own
+  // 'passport'.
+  'death_certificate',
+  'deceased_passport',
+  'marriage_certificate',
 ] as const;
 export type ClaimDocumentRole = (typeof CLAIM_DOCUMENT_ROLES)[number];
 
 /** Roles that may exist more than once on a claim (no replace-on-upload). */
 export const MULTI_DOCUMENT_ROLES: ReadonlySet<ClaimDocumentRole> =
-  new Set<ClaimDocumentRole>(['bav_extra']);
+  new Set<ClaimDocumentRole>([
+    'bav_extra',
+    // A death certificate may run to several pages, one file each.
+    'death_certificate',
+  ]);
 
 // Which claim product the row belongs to. 'public' = VBL/ZVK/VddB/VddKO
 // refund, 'private' = bAV cash-out (Abfindung). Null on legacy rows.
@@ -734,6 +747,13 @@ export const claimsTable = claims.table(
     // Per-case V0901 answer overrides set by ops (5.1/6.1/6.3/8.1, see
     // services/drv-pack/v0901-answers.ts); NULL = annotated defaults.
     v0901Answers: jsonb('v0901_answers').$type<Record<string, boolean>>(),
+
+    // Surviving-spouse claims (migration 0060): the late spouse — the
+    // insured person — as confirmed by the client (services/survivor-claim
+    // LateSpouseDetails), and the issue date of the marriage certificate,
+    // which must lie after the date of death.
+    lateSpouse: jsonb('late_spouse').$type<LateSpouseDetails>(),
+    marriageCertificateIssueDate: date('marriage_certificate_issue_date'),
 
     // Submission pack generated at the firm's first download and frozen as
     // the submitted version (later client-data corrections do not touch it).
