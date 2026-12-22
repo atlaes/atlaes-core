@@ -337,7 +337,7 @@ describe('payout queue: order, limit and split transfers', () => {
     await pay(lines[1].id);
   });
 
-  it('priority request: visible, no new order, ends with the payment', async () => {
+  it('priority request: queued first, ends with the payment', async () => {
     const other = await release({
       name: 'Third',
       client: 1_000,
@@ -349,13 +349,14 @@ describe('payout queue: order, limit and split transfers', () => {
       staffId
     );
     const v = await queue();
+    // v1.6 §5: priority first, then the signature time.
     expect(v.cases.map((c) => [c.releaseId, c.priority])).toEqual([
-      [small.releaseId, false],
       [other.releaseId, true],
+      [small.releaseId, false],
     ]);
     // The reason stays with ATLAES.
     expect(JSON.stringify(v)).not.toContain('hospital');
-    await pay(v.cases[1].lines[0].id);
+    await pay(v.cases[0].lines[0].id);
     const [r] = await db
       .select()
       .from(payoutReleases)

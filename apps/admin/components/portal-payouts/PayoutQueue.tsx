@@ -511,6 +511,40 @@ function LineRow({
   );
 }
 
+/**
+ * v1.6 §5: today's payments are the open lines planned for today within
+ * the €50,000 limit; the rest waits for the next banking days in the same
+ * order. A held or unplannable case is listed with the later ones.
+ */
+function plannedToday(c: QueueCase, today: string): boolean {
+  if (c.onHold) return false;
+  return c.lines.some(
+    (l) =>
+      l.status === 'open' &&
+      !l.needsPlan &&
+      (l.proposal?.[0]?.date ?? l.forecast?.date) === today
+  );
+}
+
+function groups(view: QueueView) {
+  const today = view.cases.filter((c) => plannedToday(c, view.today));
+  const later = view.cases.filter((c) => !plannedToday(c, view.today));
+  return [
+    {
+      key: 'today',
+      title: 'Today’s payments',
+      note: `${fmtDay(view.today)} · within the remaining €${money(view.remainingTodayEur)}`,
+      cases: today,
+    },
+    {
+      key: 'later',
+      title: 'Next banking days',
+      note: 'Same order; they move up as capacity frees',
+      cases: later,
+    },
+  ];
+}
+
 export function PayoutQueue() {
   const q = useQuery({
     queryKey: ['payout-queue'],
@@ -527,9 +561,10 @@ export function PayoutQueue() {
       <div className="flex w-full max-w-[1392px] flex-col gap-8">
         <div className="flex w-full flex-col gap-6 lg:flex-row lg:items-start lg:justify-between lg:gap-8">
           <PageHead eyebrow="Übersicht Überweisungen" title="Payout queue">
-            One row per transfer line, oldest signed instruction first. A case
-            leaves the view when all its lines are marked paid. Every field
-            copies with one click for the Sparkasse online-banking mask.
+            One row per transfer line: priority requests first, then the oldest
+            signed instruction. A case leaves the view when all its lines are
+            marked paid. Every field copies with one click for the Sparkasse
+            online-banking mask.
           </PageHead>
         </div>
         {q.data && <DailyCapacity view={q.data} />}
@@ -564,20 +599,33 @@ export function PayoutQueue() {
                 No open transfer lines.
               </p>
             )}
-            {q.data?.cases.map((c) => (
-              <div key={c.releaseId}>
-                <CaseRow c={c} />
-                {c.lines.map((l, i) => (
-                  <LineRow
-                    key={l.id}
-                    c={c}
-                    line={l}
-                    first={i === 0}
-                    view={q.data}
-                  />
-                ))}
-              </div>
-            ))}
+            {q.data &&
+              groups(q.data).map((g) =>
+                g.cases.length ? (
+                  <div key={g.key}>
+                    <div className="border-t border-[#c6c6c6] bg-[#f7f8fa] px-4 py-2 text-[12px] font-bold uppercase tracking-[0.02em] text-[#4b4f58]">
+                      {g.title}
+                      <span className="ml-2 font-normal normal-case tracking-normal text-[#8c8c8c]">
+                        {g.note}
+                      </span>
+                    </div>
+                    {g.cases.map((c) => (
+                      <div key={c.releaseId}>
+                        <CaseRow c={c} />
+                        {c.lines.map((l, i) => (
+                          <LineRow
+                            key={l.id}
+                            c={c}
+                            line={l}
+                            first={i === 0}
+                            view={q.data}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                ) : null
+              )}
           </div>
         </div>
 
@@ -587,8 +635,8 @@ export function PayoutQueue() {
             comes first, then the ATLAES invoice with the invoice number as
             Verwendungszweck. The law-firm fee stays with you, so it has no
             line. “Left after this transfer” is a plan based on the payments
-            recorded here; it is not the account balance. Priority requests do
-            not change the order.
+            recorded here; it is not the account balance. Priority requests come
+            first, then the oldest signature.
           </p>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <button

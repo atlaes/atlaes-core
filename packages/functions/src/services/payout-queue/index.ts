@@ -140,7 +140,7 @@ export interface QueueCase {
   hasBescheid: boolean;
   /** ATLAES payout hold: the firm must not transfer; Mark paid is refused. */
   onHold: boolean;
-  /** "Priority payout requested" by ATLAES; the order stays the same. */
+  /** "Priority payout requested" by ATLAES: queued ahead (v1.6 §5). */
   priority: boolean;
   /** Client amount and how much of it has been sent. */
   clientAmount: number;
@@ -482,8 +482,13 @@ export class PayoutQueueService {
         .select()
         .from(payoutReleases)
         .where(inArray(payoutReleases.id, openReleaseIds))
-        // Oldest signature first; the release id breaks exact ties.
-        .orderBy(asc(payoutReleases.signedAt), asc(payoutReleases.id));
+        // v1.6 §5: priority requests first, then the oldest signature;
+        // the release id breaks exact ties.
+        .orderBy(
+          sql`${payoutReleases.priorityRequestedAt} IS NULL`,
+          asc(payoutReleases.signedAt),
+          asc(payoutReleases.id)
+        );
       const claimIds = [...new Set(releases.map((r) => r.claimId))];
       const claimRows = await db
         .select({
@@ -1048,33 +1053,42 @@ export class PayoutQueueService {
       if (earlier.some((l) => l.status !== 'paid'))
         throw new PayoutQueueError('Record the earlier part first.');
     }
-    const after = round2(
-      (await this.paidTodayEur(input.firmId, paidOn)) + n(line.amount)
-    );
-    if (after > limit && !input.confirmOverrun)
-      throw new PayoutQueueError(
-        `This would bring ${paidOn} to EUR ${after.toFixed(2)}, over the daily limit. Check the date, or confirm that the transfer went out on that day.`,
-        'over_limit'
+    // v1.6 §5: two saves for the same firm and day are taken one after the
+    // other, so the capacity check and the save cannot both pass on the
+    // same free euros. The lock ends with the transaction.
+    const { after, updated } = await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`payout-day:${input.firmId}:${paidOn}`}))`
       );
-    const [updated] = await db
-      .update(payoutLines)
-      .set({
-        status: 'paid',
-        paidOn,
-        paidBy: input.actorId,
-        paidAt: new Date(),
-      })
-      .where(
-        and(
-          eq(payoutLines.id, line.id),
-          eq(payoutLines.status, 'open'),
-          // Not split again since it was read.
-          eq(payoutLines.amount, line.amount),
-          eq(payoutLines.part, line.part),
-          eq(payoutLines.parts, line.parts)
+      const after = round2(
+        (await this.paidTodayEur(input.firmId, paidOn)) + n(line.amount)
+      );
+      if (after > limit && !input.confirmOverrun)
+        throw new PayoutQueueError(
+          `This would bring ${paidOn} to EUR ${after.toFixed(2)}, over the daily limit. Check the date, or confirm that the transfer went out on that day.`,
+          'over_limit'
+        );
+      const [updated] = await tx
+        .update(payoutLines)
+        .set({
+          status: 'paid',
+          paidOn,
+          paidBy: input.actorId,
+          paidAt: new Date(),
+        })
+        .where(
+          and(
+            eq(payoutLines.id, line.id),
+            eq(payoutLines.status, 'open'),
+            // Not split again since it was read.
+            eq(payoutLines.amount, line.amount),
+            eq(payoutLines.part, line.part),
+            eq(payoutLines.parts, line.parts)
+          )
         )
-      )
-      .returning();
+        .returning();
+      return { after, updated };
+    });
     if (!updated) {
       const [fresh] = await db
         .select()
