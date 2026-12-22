@@ -4,8 +4,8 @@ import { shared, users } from './shared';
 /**
  * Payout accounts entered by ops in the admin (migration 0027). Keys:
  * "atlaes" (ATLAES share, queue line 1, payment declaration),
- * "summitfx_collection" (route B, SummitFX via TransferMate) and
- * "wise_collection" (stored; routing to Wise is not decided yet).
+ * "summitfx_collection" (route B, SummitFX via TransferMate). A legacy
+ * "wise_collection" row is kept but unused since handover v1.6.
  */
 export const payoutAccounts = shared.table('payout_accounts', {
   key: varchar('key', { length: 40 }).primaryKey(),

@@ -18,6 +18,7 @@ import {
   Banknote,
   CalendarClock,
   Users,
+  Send,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
@@ -94,6 +95,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: Inbox,
       count: letters.data,
       active: pathname.startsWith('/letters'),
+    },
+    {
+      href: '/payouts',
+      label: 'Payouts',
+      icon: Send,
+      count: undefined,
+      active: pathname.startsWith('/payouts'),
     },
     {
       href: '/payments',

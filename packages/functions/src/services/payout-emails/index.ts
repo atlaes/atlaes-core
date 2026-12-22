@@ -67,6 +67,7 @@ import {
   fullyConfirmed,
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
+import { PayoutSummaryService } from '../payout-flow/summary';
 import { refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
@@ -161,6 +162,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   preparation_check: 'Check the status of the payout',
   delay_update_due: 'Send the client an update on the payout',
   confirmation_pending: 'Publish the payment confirmation',
+  summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
 };
 
@@ -170,6 +172,7 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
+  'summary_pending',
   ...REFUND_TASK_KINDS,
 ];
 
@@ -390,6 +393,12 @@ export class PayoutEmailService {
     const confirmations = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
+    const summaries = new Map(
+      (await PayoutSummaryService.live(releases.map((r) => r.id))).map((s) => [
+        s.releaseId,
+        s.status as 'pending' | 'ready' | 'failed',
+      ])
+    );
     // The queue's plan matters only while a signed payout waits in it.
     const waiting =
       gated &&
@@ -436,6 +445,10 @@ export class PayoutEmailService {
           transfers.get(r.id) ?? null,
           confirmations
         ),
+        summary: summaries.get(r.id) ?? null,
+        proofs: confirmations
+          .filter((c) => c.releaseId === r.id && c.proof && c.publishedAt)
+          .map((c) => c.id),
         forecastOn: forecast.get(r.id) ?? null,
         delayUpdateBy: activeDelay(r)?.updateBy ?? null,
       };
@@ -834,13 +847,23 @@ export class PayoutEmailService {
       onwardTransferDate: release?.onwardTransferDate
         ? formatLongDate(release.onwardTransferDate)
         : undefined,
-      expectedArrival: release?.expectedArrivalDate
-        ? formatLongDate(release.expectedArrivalDate)
-        : undefined,
+      // v1.6 §3: an estimate that has already passed is left out.
+      expectedArrival:
+        release?.expectedArrivalDate &&
+        (a.template !== 'E4S' || release.expectedArrivalDate >= snap.plan.today)
+          ? formatLongDate(release.expectedArrivalDate)
+          : undefined,
       delay: delay
         ? { reason: delay.reason, updateBy: formatLongDate(delay.updateBy) }
         : null,
       sentOn: sentOn ? formatLongDate(sentOn) : undefined,
+      transferKind:
+        release?.route === 'B'
+          ? 'fx'
+          : release?.route === 'C'
+            ? 'swift'
+            : 'sepa',
+      splitTransfer: release?.route !== 'B' && (sent?.parts.length ?? 0) > 1,
       receiptConfirmed: release?.receiptStatus === 'confirmed',
       reviewDone: !!a.reviewDone,
       additional: !!release?.previousReleaseId,

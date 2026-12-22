@@ -673,10 +673,36 @@ describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
     });
   });
 
-  it('a payment on Saturday is notified on Monday', () => {
+  it('v1.6: each published proof of payment is e-mailed once', () => {
+    const r = {
+      clientLinePaidOn: '2026-12-07',
+      summary: 'ready' as const,
+      receiptStatus: 'not_received' as const,
+      proofs: ['c1'],
+    };
+    expect(emails(at('2026-12-09', r, ['E3:r1', 'E4:r1']))).toEqual(['EP']);
+    expect(emails(at('2026-12-09', r, ['E3:r1', 'E4:r1', 'PP:c1']))).toEqual(
+      []
+    );
+  });
+
+  it('v1.6: one e-mail as soon as the summary is saved, none before', () => {
     const r = { clientLinePaidOn: '2026-12-05' };
+    // Saturday: no summary yet → staff task, no e-mail.
     expect(emails(at('2026-12-05', r))).toEqual([]);
-    expect(emails(at('2026-12-07', r))).toEqual(['E4D']);
+    expect(tasks(at('2026-12-05', r))).toEqual(['summary_pending']);
+    expect(tasks(at('2026-12-05', { ...r, summary: 'failed' }))).toEqual([
+      'summary_pending',
+    ]);
+    // Saved: E4S at once, even on a Saturday; the task is gone.
+    const ready = at('2026-12-05', { ...r, summary: 'ready' });
+    expect(ready).toEqual([
+      expect.objectContaining({ template: 'E4S', key: 'E4:r1' }),
+    ]);
+    // Never twice.
+    expect(
+      at('2026-12-07', { ...r, summary: 'ready' }, ['E3:r1', 'E4:r1'])
+    ).toEqual([]);
   });
 
   it('arrival check without a review request; thanks once confirmed', () => {
@@ -765,7 +791,7 @@ describe('first run on cases from before v1.5', () => {
     expect(at({ matched: false })).toEqual([]);
   });
 
-  it('"was sent" only while it is news, the staff task stays', () => {
+  it('v1.6: no notice without a summary, the staff task stays', () => {
     const at = (today: string, r: Partial<PlannerRelease> = {}) =>
       gpr({
         today,
@@ -785,9 +811,9 @@ describe('first run on cases from before v1.5', () => {
           }),
         ],
       });
-    expect(at('2026-12-15').mails).toEqual(['E4D']);
-    expect(at('2026-12-16').mails).toEqual([]);
-    expect(at('2026-12-16').tasks).toContain('confirmation_pending');
+    expect(at('2026-12-15').mails).toEqual([]);
+    expect(at('2026-12-16').tasks).toContain('summary_pending');
+    expect(at('2026-12-16', { summary: 'ready' }).mails).toEqual(['E4S']);
     expect(
       at('2026-12-02', {
         receiptStatus: 'confirmed',

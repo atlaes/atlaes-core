@@ -19,8 +19,9 @@ describe('intakePlan (GPR-Payout-Fields-v2 routing examples)', () => {
     ['GB', 'USD', 'unmapped', 'USD'],
     ['KZ', 'KZT', 'unmapped', 'KZT'],
     ['UA', 'UAH', 'unmapped', 'UAH'],
-    ['PH', 'PHP', 'unsupported', 'EUR'],
-    ['QA', 'QAR', 'unsupported', 'EUR'],
+    // v1.6: supported; staff check the fields (no profile yet).
+    ['PH', 'PHP', 'unmapped', 'PHP'],
+    ['QA', 'QAR', 'unmapped', 'QAR'],
     ['MW', 'MWK', 'unsupported', 'EUR'],
     ['KZ', 'MWK', 'unsupported', 'EUR'],
     ['KZ', 'EUR', 'eur', 'EUR'],
@@ -55,11 +56,13 @@ describe('intakePlan (GPR-Payout-Fields-v2 routing examples)', () => {
   });
 
   it('EUR outside SEPA: SWIFT/BIC + one identifier and the EUR notice', () => {
-    const plan = intakePlan('PH', 'PHP');
+    const plan = intakePlan('MW', 'MWK');
     expect(plan.eurMethod).toBe('direct_eur_swift');
     expect(plan.fields.map((f) => f.key)).toEqual(['swiftBic', 'identifier']);
     expect(plan.notice?.title).toBe('Can your account receive euros?');
-    expect(plan.notice?.body).toContain('in PHP');
+    expect(plan.notice?.body).toContain('in MWK');
+    // Without Wise, every non-SEPA country outside review gets EUR SWIFT.
+    expect(intakePlan('PH', 'EUR').eurMethod).toBe('direct_eur_swift');
   });
 
   it('EUR to a SEPA account: IBAN only', () => {
@@ -73,8 +76,9 @@ describe('intakePlan (GPR-Payout-Fields-v2 routing examples)', () => {
     expect(intakePlan('GH', 'GHS').branch).toBe('unmapped');
   });
 
-  it('Wise-excluded country with a currency we cannot pay → review', () => {
+  it('no confirmed EUR route (former provider exclusions) → review', () => {
     expect(intakePlan('AF', 'AFN').branch).toBe('restricted_review');
+    expect(intakePlan('AF', 'EUR').branch).toBe('restricted_review');
   });
 
   it('incomplete until both country and currency are chosen', () => {
@@ -171,18 +175,18 @@ describe('validateIntakeBank', () => {
     });
   });
 
-  it('EUR fallback: stores EUR as transfer, PHP as requested, SWIFT kept', () => {
+  it('EUR fallback: stores EUR as transfer, MWK as requested, SWIFT kept', () => {
     const r = validateIntakeBank({
       ...base,
-      bankCountry: 'PH',
-      currency: 'PHP',
-      swiftBic: 'bnorphmm',
+      bankCountry: 'MW',
+      currency: 'MWK',
+      swiftBic: 'nbmamwmw',
       identifier: '0012 3456 7890',
     });
     expect(r.record).toMatchObject({
       preferredCurrency: 'EUR',
-      requestedCurrency: 'PHP',
-      swiftBic: 'BNORPHMM',
+      requestedCurrency: 'MWK',
+      swiftBic: 'NBMAMWMW',
       accountNumber: '001234567890',
       iban: '',
     });

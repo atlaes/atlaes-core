@@ -113,7 +113,6 @@ describe('admin payout accounts', () => {
     expect(body.accounts.map((a: { key: string }) => a.key)).toEqual([
       'atlaes',
       'summitfx_collection',
-      'wise_collection',
     ]);
     expect(
       body.accounts.every((a: { account: unknown }) => a.account === null)
