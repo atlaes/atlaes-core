@@ -163,6 +163,9 @@ export interface PayoutDelay {
   updateBy: string;
 }
 
+/** Handover v1.6: "Report a problem" options (Figma H02). */
+export type PayoutProblem = 'not_received' | 'returned' | 'other';
+
 export interface PaymentConfirmation {
   part: number;
   amount: number;
@@ -172,6 +175,8 @@ export interface PaymentConfirmation {
   /** Managed conversion: units of the currency per euro. */
   rate: number | null;
   chargesEur: number | null;
+  /** Handover v1.6: proof of payment, next to the payment summary. */
+  proof?: boolean;
 }
 
 export interface PayoutTransfer {
@@ -203,6 +208,8 @@ export interface PayoutTransfer {
   }[];
   /** Published by staff; anything else stays private. */
   confirmations: PaymentConfirmation[];
+  /** Handover v1.6: the summary the platform saved in the account. */
+  summary?: 'payment' | 'exchange_payment' | null;
   confirmed: boolean;
   confirmedOn: string | null;
   delay: PayoutDelay | null;
@@ -399,17 +406,22 @@ export const payoutApi = {
   },
   async confirmReceipt(
     releaseId: string,
-    status: 'confirmed' | 'not_received'
+    status: 'confirmed' | 'not_received',
+    report: { problem?: PayoutProblem; note?: string } = {}
   ): Promise<void> {
-    await apiClient.post(`${BASE}/release/${releaseId}/receipt`, { status });
+    await apiClient.post(`${BASE}/release/${releaseId}/receipt`, {
+      status,
+      ...(status === 'not_received' ? report : {}),
+    });
   },
   async transferReceiptUrl(
     releaseId: string,
-    part = 1
+    part = 1,
+    kind: 'summary' | 'proof' = 'summary'
   ): Promise<string | null> {
     const { data } = await apiClient.get(
       `${BASE}/release/${releaseId}/transfer-receipt`,
-      { params: { part } }
+      { params: kind === 'proof' ? { part, kind } : { part } }
     );
     return (data?.url as string | null) ?? null;
   },

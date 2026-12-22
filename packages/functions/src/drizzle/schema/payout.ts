@@ -399,12 +399,66 @@ export const payoutConfirmations = claims.table(
     publishedBy: uuid('published_by'),
     withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
     withdrawnBy: uuid('withdrawn_by'),
+    /** v1.6 §7: published as proof of payment in an investigation (0060). */
+    proof: boolean('proof').notNull().default(false),
   },
   (t) => ({
     releasePartUq: uniqueIndex('payout_confirmations_release_part_uq')
       .on(t.releaseId, t.part)
       .where(sql`${t.withdrawnAt} IS NULL`),
     shaIdx: index('payout_confirmations_sha_idx').on(t.sha256),
+  })
+);
+
+/**
+ * The client's Payment Summary / Exchange & Payment Summary (migration
+ * 0060, payout handover v1.6). The platform writes it once the transfer
+ * to the client is recorded. One live version per payout; a replacement
+ * withdraws the old one, which stays on file.
+ */
+export const PAYOUT_SUMMARY_STATUSES = [
+  'pending',
+  'ready',
+  'failed',
+  'withdrawn',
+] as const;
+export type PayoutSummaryStatus = (typeof PAYOUT_SUMMARY_STATUSES)[number];
+
+export const payoutSummaries = claims.table(
+  'payout_summaries',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    releaseId: uuid('release_id')
+      .notNull()
+      .references(() => payoutReleases.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    // 'payment' (direct SEPA/SWIFT) | 'exchange_payment' (managed FX)
+    kind: varchar('kind', { length: 20 }).notNull(),
+    dispatchedOn: date('dispatched_on').notNull(),
+    documentId: uuid('document_id').references(() => documents.id),
+    fileName: varchar('file_name', { length: 80 }).notNull(),
+    status: varchar('status', { length: 20 })
+      .$type<PayoutSummaryStatus>()
+      .notNull()
+      .default('pending'),
+    error: text('error'),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    readyAt: timestamp('ready_at', { withTimezone: true }),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBy: uuid('withdrawn_by'),
+    withdrawnReason: varchar('withdrawn_reason', { length: 300 }),
+  },
+  (t) => ({
+    releaseVersionUq: uniqueIndex('payout_summaries_release_version_uq').on(
+      t.releaseId,
+      t.version
+    ),
+    liveUq: uniqueIndex('payout_summaries_live_uq')
+      .on(t.releaseId)
+      .where(sql`${t.status} IN ('pending', 'ready', 'failed')`),
   })
 );
 

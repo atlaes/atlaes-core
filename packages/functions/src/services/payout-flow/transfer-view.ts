@@ -24,6 +24,7 @@ import {
   type PayoutDelay,
 } from './confirmations';
 import { todayBerlin, type IsoDate } from './deadlines';
+import { PayoutSummaryService } from './summary';
 import type { PayoutRouteCode } from './providers';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -38,6 +39,8 @@ export interface ClientConfirmationView {
   /** Managed conversion: destination units per euro. */
   rate: number | null;
   chargesEur: number | null;
+  /** v1.6 §7: proof of payment, next to the payment summary. */
+  proof: boolean;
 }
 
 export interface ClientTransferView {
@@ -70,6 +73,11 @@ export interface ClientTransferView {
   }[];
   /** Published confirmations only. */
   confirmations: ClientConfirmationView[];
+  /**
+   * Handover v1.6: the platform saved the payment summary (direct) or the
+   * exchange and payment summary (managed conversion) in the account.
+   */
+  summary: 'payment' | 'exchange_payment' | null;
   /** Every transfer is confirmed; the day the last one was published. */
   confirmed: boolean;
   confirmedOn: IsoDate | null;
@@ -89,6 +97,7 @@ export const confirmationView = (
   transferDate: c.transferDate,
   rate: c.rate === null ? null : Number(c.rate),
   chargesEur: c.chargesEur === null ? null : Number(c.chargesEur),
+  proof: c.proof,
 });
 
 export async function clientTransferView(
@@ -125,7 +134,12 @@ export async function clientTransferView(
       )
     : [];
 
-  const confirmed = gated && fullyConfirmed(r, t, published);
+  const [summaryRow] = gated
+    ? (await PayoutSummaryService.live([r.id])).filter(
+        (x) => x.status === 'ready'
+      )
+    : [];
+  const confirmed = gated && (!!summaryRow || fullyConfirmed(r, t, published));
 
   let arrival: IsoDate | null = null;
   if (gated) {
@@ -168,7 +182,9 @@ export async function clientTransferView(
         : 'EUR',
     expectedArrival: arrival,
     hasReceipt: gated
-      ? published.length > 0 || (receiptShared && !!r.onwardReceiptDocumentId)
+      ? !!summaryRow ||
+        published.length > 0 ||
+        (receiptShared && !!r.onwardReceiptDocumentId)
       : !!r.onwardReceiptDocumentId,
     receiptStatus: r.receiptStatus ?? null,
     signedAt: r.signedAt ? r.signedAt.toISOString() : null,
@@ -186,13 +202,18 @@ export async function clientTransferView(
             reference: p.paidOn ? p.reference : null,
           })),
     confirmations: published.map(confirmationView),
-    confirmed,
-    confirmedOn: confirmed
-      ? (published
-          .map((c) => todayBerlin(c.publishedAt!))
-          .sort()
-          .pop() ?? null)
+    summary: summaryRow
+      ? (summaryRow.kind as 'payment' | 'exchange_payment')
       : null,
+    confirmed,
+    confirmedOn: summaryRow?.readyAt
+      ? todayBerlin(summaryRow.readyAt)
+      : confirmed
+        ? (published
+            .map((c) => todayBerlin(c.publishedAt!))
+            .sort()
+            .pop() ?? null)
+        : null,
     receiptStatusOn: r.receiptStatusAt ? todayBerlin(r.receiptStatusAt) : null,
     payoutCurrency: r.account?.currency ?? null,
     delay:

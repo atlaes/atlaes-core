@@ -15,6 +15,8 @@ export interface EscrowConfirmation {
   documentUrl: string | null;
   /** Why it cannot be published. */
   problems: string[];
+  /** v1.6: published as proof of payment. */
+  proof?: boolean;
 }
 
 export interface EscrowTransfer {
@@ -33,6 +35,40 @@ export interface EscrowTransfer {
   /** GPR (spec v1.5): one confirmation per transfer. */
   partsToConfirm: number;
   confirmations: EscrowConfirmation[];
+  /** Handover v1.6: the platform's payment summary, newest version first. */
+  summaries?: EscrowSummary[];
+  /** v1.6 §7: the missing-payment follow-up, newest entry first. */
+  investigation?: EscrowInvestigation | null;
+  /** The one "Your refund is on its way" e-mail, once sent. */
+  summaryEmail?: { template: string; status: string; at: string | null } | null;
+}
+
+export interface EscrowInvestigation {
+  open: boolean;
+  owner: string | null;
+  nextFollowUpOn: string | null;
+  entries: {
+    id: string;
+    action: string | null;
+    owner: string | null;
+    nextFollowUpOn: string | null;
+    by: string | null;
+    at: string;
+  }[];
+}
+
+export interface EscrowSummary {
+  id: string;
+  version: number;
+  kind: 'payment' | 'exchange_payment';
+  status: 'pending' | 'ready' | 'failed' | 'withdrawn';
+  dispatchedOn: string;
+  fileName: string;
+  readyAt: string | null;
+  error: string | null;
+  withdrawnAt: string | null;
+  withdrawnReason: string | null;
+  url: string | null;
 }
 
 export interface EscrowEmail {
@@ -379,6 +415,59 @@ export async function addConfirmation(
 }
 
 /** "Publish & notify client". */
+/** v1.6 H02: Record receipt / Mark as not received (customer service). */
+export async function recordStaffReceipt(
+  claimId: string,
+  releaseId: string,
+  input: {
+    status: 'confirmed' | 'not_received';
+    source?: 'account' | 'email' | 'phone' | 'other';
+    problem?: 'not_received' | 'returned' | 'other';
+    note?: string;
+  }
+) {
+  await apiClient.post(`${base(claimId)}/releases/${releaseId}/receipt`, input);
+}
+
+/** v1.6 §7: Log update / Trace requested, next follow-up, owner. */
+export async function logPayoutFollowUp(
+  claimId: string,
+  releaseId: string,
+  input: {
+    note?: string;
+    traceRequested?: boolean;
+    nextFollowUpOn?: string;
+    owner?: string;
+  }
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/follow-up`,
+    input
+  );
+}
+
+/** Create the summary again, or replace it with a reason. */
+export async function createPaymentSummary(
+  claimId: string,
+  releaseId: string,
+  reason: string | null
+) {
+  await apiClient.post(`${base(claimId)}/releases/${releaseId}/summary`, {
+    reason,
+  });
+}
+
+export async function withdrawPaymentSummary(
+  claimId: string,
+  releaseId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/summary/withdraw`,
+    { reason }
+  );
+}
+
 export async function publishConfirmation(
   claimId: string,
   releaseId: string,

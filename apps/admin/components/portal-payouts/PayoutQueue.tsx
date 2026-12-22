@@ -96,6 +96,25 @@ function LeftAfter({ line, view }: { line: QueueLine; view: QueueView }) {
   );
 }
 
+/** Last four characters of the destination; the row shows the full one. */
+const masked = (account: string) => {
+  const raw = account.replace(/\s+/g, '');
+  return raw.length >= 4 ? `•••• ${raw.slice(-4)}` : account;
+};
+
+const methodLabel = (line: QueueLine) =>
+  line.route === 'B'
+    ? 'SEPA · funding for the payment partner'
+    : line.route === 'C'
+      ? 'SWIFT · EUR'
+      : 'SEPA · EUR';
+
+/**
+ * Mark paid (payout handover v1.6 §2, Figma H17): the operator records the
+ * transfer already made at the bank; nothing here starts a payment. The
+ * final direct line to the client also saves the payment summary and
+ * e-mails the client, which the helper text says.
+ */
 function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -110,8 +129,19 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
     // Someone else may have recorded a transfer in the meantime.
     onError: () => qc.invalidateQueries({ queryKey: ['payout-queue'] }),
   });
-  if (!open) {
-    return (
+  const finalDirect =
+    line.kind === 'client' && line.route !== 'B' && line.part === line.parts;
+  const rows: [string, string][] = [
+    ['Recipient', line.recipient],
+    ['Pay to', `${line.bank ? `${line.bank} ` : ''}${masked(line.account)}`],
+    ['Method', methodLabel(line)],
+    [
+      'Amount',
+      `€${money(line.amount)}${line.parts > 1 ? ` · part ${line.part} of ${line.parts}` : ''}`,
+    ],
+  ];
+  return (
+    <>
       <button
         type="button"
         onClick={() => {
@@ -123,48 +153,98 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
       >
         Mark paid
       </button>
-    );
-  }
-  return (
-    <div className="flex w-[100px] flex-col gap-1.5">
-      <label className="sr-only" htmlFor={`paid-${line.id}`}>
-        Paid on
-      </label>
-      <input
-        id={`paid-${line.id}`}
-        type="date"
-        value={date}
-        max={today}
-        onChange={(e) => {
-          setDate(e.target.value);
-          m.reset();
-        }}
-        className="h-7 w-full rounded-md border border-[#c6c6c6] px-1 text-[11px] text-[#181818] focus:border-[#002691] focus:outline-none"
-      />
-      <div className="flex gap-1">
-        <button
-          type="button"
-          disabled={!date || m.isPending}
-          onClick={() => m.mutate(isOverLimit(m.error))}
-          className="h-7 flex-1 rounded-full bg-[#002691] text-[11px] font-bold text-white disabled:bg-[#c6c6c6]"
+      {open ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOpen(false);
+          }}
         >
-          {m.isPending ? '…' : isOverLimit(m.error) ? 'Confirm' : 'Paid'}
-        </button>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          className="h-7 rounded-full px-1.5 text-[11px] font-semibold text-[#4b4f58]"
-          aria-label="Cancel"
-        >
-          ✕
-        </button>
-      </div>
-      {m.isError && (
-        <p className="text-[11px] leading-[1.3] text-[#b42318]">
-          {apiError(m.error, 'Could not save')}
-        </p>
-      )}
-    </div>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`paid-title-${line.id}`}
+            className="w-full max-w-[440px] rounded-2xl bg-white p-6 text-left shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <h2
+                id={`paid-title-${line.id}`}
+                className="text-[18px] font-bold leading-[1.3] text-[#181818]"
+              >
+                Mark paid
+              </h2>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="text-[16px] text-[#4b4f58]"
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+            <dl className="mt-4 space-y-2 rounded-xl bg-[#f5f6f8] p-4 text-[13px]">
+              {rows.map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-4">
+                  <dt className="text-[#4b4f58]">{k}</dt>
+                  <dd className="text-right font-semibold text-[#181818]">
+                    {v}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <label
+              className="mt-4 block text-[13px] font-semibold text-[#181818]"
+              htmlFor={`paid-${line.id}`}
+            >
+              Date you sent the transfer
+            </label>
+            <input
+              id={`paid-${line.id}`}
+              type="date"
+              value={date}
+              max={today}
+              onChange={(e) => {
+                setDate(e.target.value);
+                m.reset();
+              }}
+              className="mt-1 h-10 w-full rounded-lg border border-[#c6c6c6] px-3 text-[14px] text-[#181818] focus:border-[#002691] focus:outline-none"
+            />
+            <p className="mt-2 text-[12px] leading-[1.45] text-[#4b4f58]">
+              {finalDirect
+                ? 'Enter the date you sent the transfer. Saving this date will add the payment summary to the client’s account and email them a link.'
+                : 'Enter the date you sent the transfer. Saving records a transfer you already made; it never starts a bank payment.'}
+            </p>
+            {m.isError && (
+              <p className="mt-2 text-[12px] leading-[1.4] text-[#b42318]">
+                {apiError(m.error, 'Could not save')}
+              </p>
+            )}
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={!date || m.isPending}
+                onClick={() => m.mutate(isOverLimit(m.error))}
+                className="h-10 rounded-full bg-[#002691] px-5 text-[13px] font-bold text-white disabled:bg-[#c6c6c6]"
+              >
+                {m.isPending
+                  ? 'Saving…'
+                  : isOverLimit(m.error)
+                    ? 'Confirm and save'
+                    : 'Save as paid'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="h-10 rounded-full bg-[#e8ecf7] px-5 text-[13px] font-semibold text-[#002691]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -431,6 +511,40 @@ function LineRow({
   );
 }
 
+/**
+ * v1.6 §5: today's payments are the open lines planned for today within
+ * the €50,000 limit; the rest waits for the next banking days in the same
+ * order. A held or unplannable case is listed with the later ones.
+ */
+function plannedToday(c: QueueCase, today: string): boolean {
+  if (c.onHold) return false;
+  return c.lines.some(
+    (l) =>
+      l.status === 'open' &&
+      !l.needsPlan &&
+      (l.proposal?.[0]?.date ?? l.forecast?.date) === today
+  );
+}
+
+function groups(view: QueueView) {
+  const today = view.cases.filter((c) => plannedToday(c, view.today));
+  const later = view.cases.filter((c) => !plannedToday(c, view.today));
+  return [
+    {
+      key: 'today',
+      title: 'Today’s payments',
+      note: `${fmtDay(view.today)} · within the remaining €${money(view.remainingTodayEur)}`,
+      cases: today,
+    },
+    {
+      key: 'later',
+      title: 'Next banking days',
+      note: 'Same order; they move up as capacity frees',
+      cases: later,
+    },
+  ];
+}
+
 export function PayoutQueue() {
   const q = useQuery({
     queryKey: ['payout-queue'],
@@ -447,9 +561,10 @@ export function PayoutQueue() {
       <div className="flex w-full max-w-[1392px] flex-col gap-8">
         <div className="flex w-full flex-col gap-6 lg:flex-row lg:items-start lg:justify-between lg:gap-8">
           <PageHead eyebrow="Übersicht Überweisungen" title="Payout queue">
-            One row per transfer line, oldest signed instruction first. A case
-            leaves the view when all its lines are marked paid. Every field
-            copies with one click for the Sparkasse online-banking mask.
+            One row per transfer line: priority requests first, then the oldest
+            signed instruction. A case leaves the view when all its lines are
+            marked paid. Every field copies with one click for the Sparkasse
+            online-banking mask.
           </PageHead>
         </div>
         {q.data && <DailyCapacity view={q.data} />}
@@ -484,20 +599,33 @@ export function PayoutQueue() {
                 No open transfer lines.
               </p>
             )}
-            {q.data?.cases.map((c) => (
-              <div key={c.releaseId}>
-                <CaseRow c={c} />
-                {c.lines.map((l, i) => (
-                  <LineRow
-                    key={l.id}
-                    c={c}
-                    line={l}
-                    first={i === 0}
-                    view={q.data}
-                  />
-                ))}
-              </div>
-            ))}
+            {q.data &&
+              groups(q.data).map((g) =>
+                g.cases.length ? (
+                  <div key={g.key}>
+                    <div className="border-t border-[#c6c6c6] bg-[#f7f8fa] px-4 py-2 text-[12px] font-bold uppercase tracking-[0.02em] text-[#4b4f58]">
+                      {g.title}
+                      <span className="ml-2 font-normal normal-case tracking-normal text-[#8c8c8c]">
+                        {g.note}
+                      </span>
+                    </div>
+                    {g.cases.map((c) => (
+                      <div key={c.releaseId}>
+                        <CaseRow c={c} />
+                        {c.lines.map((l, i) => (
+                          <LineRow
+                            key={l.id}
+                            c={c}
+                            line={l}
+                            first={i === 0}
+                            view={q.data}
+                          />
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                ) : null
+              )}
           </div>
         </div>
 
@@ -507,8 +635,8 @@ export function PayoutQueue() {
             comes first, then the ATLAES invoice with the invoice number as
             Verwendungszweck. The law-firm fee stays with you, so it has no
             line. “Left after this transfer” is a plan based on the payments
-            recorded here; it is not the account balance. Priority requests do
-            not change the order.
+            recorded here; it is not the account balance. Priority requests come
+            first, then the oldest signature.
           </p>
           <div className="flex shrink-0 flex-col items-end gap-1">
             <button

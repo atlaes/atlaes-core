@@ -5,7 +5,10 @@ import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
 import { httpStatus } from '@/lib/account-api';
-import payoutApi, { type PayoutState } from '@/lib/payout-api';
+import payoutApi, {
+  type PayoutProblem,
+  type PayoutState,
+} from '@/lib/payout-api';
 
 export const payoutKeys = {
   all: ['payout'] as const,
@@ -154,7 +157,13 @@ export function useConfirmReceipt() {
     mutationFn: (v: {
       releaseId: string;
       status: 'confirmed' | 'not_received';
-    }) => payoutApi.confirmReceipt(v.releaseId, v.status),
+      problem?: PayoutProblem;
+      note?: string;
+    }) =>
+      payoutApi.confirmReceipt(v.releaseId, v.status, {
+        problem: v.problem,
+        note: v.note,
+      }),
     onSuccess: () => invalidate(),
   });
 }

@@ -6,6 +6,7 @@
 import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import { clearPayoutAccountCache } from '../payout-accounts';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -120,6 +121,8 @@ const lines = (id: string) =>
 
 beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02 1001 0010 0006 8201 01';
+  // Another file may have cached "no ATLAES account" in this worker.
+  clearPayoutAccountCache();
   const [u, a] = await db
     .insert(users)
     .values([

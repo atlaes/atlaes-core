@@ -46,6 +46,12 @@ import { normaliseCurrency } from './currency-routing';
 import { clientTransfer } from '../payout-queue/lines';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { DecisionReportService } from './decision-report';
+import { PayoutSummaryService } from './summary';
+import {
+  PayoutMissingService,
+  type ProblemKind,
+  type ReceiptSource,
+} from './missing-payment';
 import { checkPeriods } from './periods';
 import { REFUND_TASK_KINDS } from './refund-documents';
 import {
@@ -279,9 +285,80 @@ export class PayoutEscrowService {
   static async clientReceipt(
     userId: string,
     releaseId: string,
-    status: 'confirmed' | 'not_received'
+    status: 'confirmed' | 'not_received',
+    report: { problem?: ProblemKind; note?: string | null } = {}
   ): Promise<void> {
     const claim = await PayoutFlowService.claimForUser(userId);
+    await this.applyReceipt(claim, releaseId, status, {
+      actor: { id: userId },
+      by: 'client',
+      source: 'account',
+      ...report,
+    });
+  }
+
+  /**
+   * v1.6 §7 and H02: customer service records what the client said by
+   * e-mail or phone — "Record receipt" or "Mark as not received" — from
+   * Open or History. Only an explicit confirmation completes the payout.
+   */
+  static async staffReceipt(
+    claimId: string,
+    releaseId: string,
+    status: 'confirmed' | 'not_received',
+    input: {
+      source?: ReceiptSource;
+      problem?: ProblemKind;
+      note?: string | null;
+    },
+    actor: Actor
+  ): Promise<void> {
+    const { claim } = await this.gatedRelease(claimId, releaseId);
+    await this.applyReceipt(claim, releaseId, status, {
+      actor,
+      by: 'staff',
+      source: input.source ?? 'email',
+      problem: input.problem,
+      note: input.note,
+    });
+  }
+
+  /** "Log update" / "Trace requested" on an open investigation. */
+  static async logFollowUp(
+    claimId: string,
+    releaseId: string,
+    input: {
+      note?: string | null;
+      traceRequested?: boolean;
+      nextFollowUpOn?: string | null;
+      owner?: string | null;
+    },
+    actor: Actor
+  ): Promise<void> {
+    await this.gatedRelease(claimId, releaseId);
+    await PayoutMissingService.logUpdate(claimId, releaseId, {
+      ...input,
+      actorId: actor.id,
+    });
+    await PayoutFlowService.audit(actor, 'payout_follow_up_logged', claimId, {
+      releaseId,
+      traceRequested: !!input.traceRequested,
+      nextFollowUpOn: input.nextFollowUpOn ?? null,
+    });
+  }
+
+  private static async applyReceipt(
+    claim: ClaimRow,
+    releaseId: string,
+    status: 'confirmed' | 'not_received',
+    ctx: {
+      actor: Actor;
+      by: 'client' | 'staff';
+      source: ReceiptSource;
+      problem?: ProblemKind;
+      note?: string | null;
+    }
+  ): Promise<void> {
     const [r] = await db
       .select()
       .from(payoutReleases)
@@ -294,9 +371,15 @@ export class PayoutEscrowService {
       )
       .limit(1);
     if (!r) throw new PayoutFlowError('Payout not found', 404);
+    // Once: a second report joins the open investigation.
     if (r.receiptStatus === status) return;
     if (readinessGated(claim) && !(await this.isDispatched(r)))
-      throw new PayoutFlowError('Your transfer has not been sent yet.', 409);
+      throw new PayoutFlowError(
+        ctx.by === 'client'
+          ? 'Your transfer has not been sent yet.'
+          : 'The transfer to the client is not recorded as sent yet.',
+        409
+      );
     await db
       .update(payoutReleases)
       .set({
@@ -309,13 +392,34 @@ export class PayoutEscrowService {
       })
       .where(eq(payoutReleases.id, r.id));
     await PayoutFlowService.audit(
-      { id: userId },
+      ctx.actor,
       status === 'confirmed'
         ? 'payout_receipt_confirmed'
         : 'payout_not_received',
       claim.id,
-      { releaseId }
+      {
+        releaseId,
+        by: ctx.by,
+        ...(status === 'confirmed'
+          ? { source: ctx.source }
+          : { problem: ctx.problem ?? 'not_received' }),
+      }
     );
+    if (readinessGated(claim)) {
+      if (status === 'confirmed')
+        await PayoutMissingService.closed(claim.id, r.id, {
+          source: ctx.source,
+          note: ctx.note,
+          actorId: ctx.by === 'staff' ? ctx.actor.id : null,
+        });
+      else
+        await PayoutMissingService.opened(claim.id, r.id, {
+          by: ctx.by,
+          problem: ctx.problem,
+          note: ctx.note,
+          actorId: ctx.by === 'staff' ? ctx.actor.id : null,
+        });
+    }
     if (status === 'confirmed')
       await this.resolveTasksByKind(claim.id, ['payment_not_received'], null);
     await PayoutEmailService.run(claim.id);
@@ -324,7 +428,8 @@ export class PayoutEscrowService {
   static async clientReceiptUrl(
     userId: string,
     releaseId: string,
-    part = 1
+    part = 1,
+    kind: 'summary' | 'proof' = 'summary'
   ): Promise<string | null> {
     const claim = await PayoutFlowService.claimForUser(userId);
     const [r] = await db
@@ -340,11 +445,22 @@ export class PayoutEscrowService {
     if (!r) return null;
     let docId = r.docId;
     if (readinessGated(claim)) {
+      // v1.6: the platform's payment summary, once saved.
+      if (part === 1 && kind === 'summary') {
+        const url = await PayoutSummaryService.clientUrl(
+          claim.id,
+          claim.userId,
+          releaseId
+        );
+        if (url) return url;
+      }
       // Evidence is private until staff published it. A receipt of the
       // 30 Oct flow stays available if the client was sent it.
       const row = (
         await PayoutConfirmationService.forReleases([releaseId])
-      ).find((c) => c.part === part && c.publishedAt);
+      ).find(
+        (c) => c.part === part && c.publishedAt && (kind !== 'proof' || c.proof)
+      );
       const shared =
         !row &&
         (await PayoutEmailService.log(claim.id)).some(
@@ -590,6 +706,28 @@ export class PayoutEscrowService {
       );
     if (gated && !r.onwardTransferDate)
       await PayoutConfirmationService.onClientTransferSent(releaseId);
+    if (gated) {
+      // v1.6 §1: the onward payment is the dispatch; the platform saves the
+      // Exchange & Payment Summary. Changed figures replace it.
+      const changed =
+        !!r.onwardTransferDate &&
+        (r.onwardAmount !== row.onwardAmount ||
+          r.onwardCurrency !== row.onwardCurrency ||
+          r.onwardTransferDate !== row.onwardTransferDate ||
+          r.expectedArrivalDate !== row.expectedArrivalDate);
+      try {
+        if (changed)
+          await PayoutSummaryService.replace(
+            releaseId,
+            'Onward transfer details changed',
+            { id: actor.id }
+          );
+        else
+          await PayoutSummaryService.onDispatched(releaseId, { id: actor.id });
+      } catch (error) {
+        logger.error('[Escrow] payment summary failed', toErrorMeta(error));
+      }
+    }
     await PayoutEmailService.run(claimId);
     return row;
   }
@@ -697,6 +835,52 @@ export class PayoutEscrowService {
     await PayoutEmailService.run(claimId);
   }
 
+  /**
+   * v1.6 §3: create the payment summary again after a failure, or replace
+   * a wrong one (the old version is withdrawn and kept). The planner
+   * e-mails the client only if it has not done so yet.
+   */
+  static async createSummary(
+    claimId: string,
+    releaseId: string,
+    reason: string | null,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    if (r.status !== 'signed')
+      throw new PayoutFlowError(
+        'The client has not authorised this payout',
+        409
+      );
+    const row = reason?.trim()
+      ? await PayoutSummaryService.replace(r.id, reason.trim(), actor)
+      : await PayoutSummaryService.onDispatched(r.id, actor);
+    if (!row)
+      throw new PayoutFlowError(
+        'The transfer to the client is not recorded as sent yet.',
+        409
+      );
+    if (row.status === 'failed')
+      throw new PayoutFlowError(
+        `The summary could not be created: ${row.error ?? 'unknown error'}`,
+        409
+      );
+    await PayoutEmailService.run(claimId);
+  }
+
+  /** Wrong summary: the client loses access at once; the file is kept. */
+  static async withdrawSummary(
+    claimId: string,
+    releaseId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<void> {
+    const { r } = await this.gatedRelease(claimId, releaseId);
+    if (!reason.trim()) throw new PayoutFlowError('Enter a reason');
+    const n = await PayoutSummaryService.withdraw(r.id, reason.trim(), actor);
+    if (!n) throw new PayoutFlowError('No summary to withdraw', 404);
+  }
+
   /** Stores the evidence of a transfer; the client does not see it yet. */
   static async addConfirmation(
     claimId: string,
@@ -766,11 +950,6 @@ export class PayoutEscrowService {
     );
     if (!row) throw new PayoutFlowError('Confirmation not found', 404);
     if (row.publishedAt) return;
-    if (r.receiptStatus === 'not_received')
-      throw new PayoutFlowError(
-        'This payment is reported missing. Resolve that first.',
-        409
-      );
     const problems = await PayoutConfirmationService.problems(
       row,
       r,
@@ -778,11 +957,18 @@ export class PayoutEscrowService {
     );
     if (problems.length)
       throw new PayoutFlowError(problems.join(' '), 409, 'mismatch');
-    if (!(await PayoutConfirmationService.markPublished(row.id, actor.id)))
+    // v1.6 §7: next to a saved summary, published evidence is a separate
+    // proof of payment (in an investigation); the client is e-mailed once.
+    const proof = (await PayoutSummaryService.live([r.id])).some(
+      (x) => x.status === 'ready'
+    );
+    if (
+      !(await PayoutConfirmationService.markPublished(row.id, actor.id, proof))
+    )
       return;
     await PayoutFlowService.audit(
       actor,
-      'payout_confirmation_published',
+      proof ? 'payout_proof_published' : 'payout_confirmation_published',
       claimId,
       { releaseId, confirmationId, part: row.part }
     );
@@ -837,6 +1023,12 @@ export class PayoutEscrowService {
         updatedAt: new Date(),
       })
       .where(eq(payoutReleases.id, r.id));
+    // v1.6: the summary no longer describes a payment that arrived.
+    await PayoutSummaryService.withdraw(
+      r.id,
+      `Onward transfer returned: ${reason.trim()}`.slice(0, 300),
+      actor
+    );
     await PayoutConfirmationService.onClientLineReopened(r.id, 1, actor.id);
     await PayoutFlowService.audit(actor, 'payout_onward_returned', claimId, {
       releaseId,
@@ -947,6 +1139,14 @@ export class PayoutEscrowService {
     const evidence = await PayoutConfirmationService.forReleases(
       releases.map((r) => r.id)
     );
+    const summaries = (
+      await Promise.all(releases.map((r) => PayoutSummaryService.history(r.id)))
+    ).flat();
+    const mailLog = await PayoutEmailService.log(claimId);
+    const investigations = await PayoutMissingService.forReleases(
+      claimId,
+      releases.map((r) => r.id)
+    );
     const urlOf = async (documentId: string | null | undefined) => {
       if (!documentId) return null;
       const [doc] = await db
@@ -1039,6 +1239,40 @@ export class PayoutEscrowService {
             receiptStatusAt: iso(r.receiptStatusAt),
             accountEnding: accountEnding(r.account ?? null),
             partsToConfirm: partsToConfirm(r, transferOf(r.id)),
+            // Handover v1.6: the platform's summary, every version, and
+            // whether the one e-mail went out.
+            summaries: await Promise.all(
+              summaries
+                .filter((x) => x.releaseId === r.id)
+                .map(async (x) => ({
+                  id: x.id,
+                  version: x.version,
+                  kind: x.kind,
+                  status: x.status,
+                  dispatchedOn: x.dispatchedOn,
+                  fileName: x.fileName,
+                  readyAt: iso(x.readyAt),
+                  error: x.error,
+                  withdrawnAt: iso(x.withdrawnAt),
+                  withdrawnReason: x.withdrawnReason,
+                  url: await urlOf(x.documentId),
+                }))
+            ),
+            investigation: investigations.get(r.id) ?? null,
+            summaryEmail: (() => {
+              const row = mailLog.find(
+                (l) =>
+                  l.releaseId === r.id &&
+                  (l.template === 'E4S' || l.template === 'E4R')
+              );
+              return row
+                ? {
+                    template: row.template,
+                    status: row.status,
+                    at: iso(row.createdAt),
+                  }
+                : null;
+            })(),
             confirmations: await Promise.all(
               evidence
                 .filter((c) => c.releaseId === r.id)
