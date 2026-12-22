@@ -39,6 +39,7 @@ import {
   INTAKE_PROFILES,
   PAYOUT_CURRENCIES,
   PAYOUT_REVIEW_COUNTRIES,
+  STAFF_CHECKED_CURRENCIES,
   eurRouteFor,
   routingLabelFor,
   type IntakeProfile,
@@ -69,9 +70,6 @@ export interface MethodPlan {
   methods: MethodOffer[];
 }
 
-/** Supported since v1.5; their field rules are checked by staff. */
-const ALSO_SUPPORTED: readonly string[] = ['PHP', 'QAR'];
-
 /** Profiles whose provider rules are still to be confirmed. */
 const STAFF_CHECK_PROFILES: readonly string[] = ['BDT', 'CNY', 'GHS'];
 
@@ -80,7 +78,10 @@ const has = (list: readonly string[], v: string) => list.indexOf(v) >= 0;
 /** Never depends on a reference rate: that only illustrates the payout. */
 export function managedCurrency(currency: string): boolean {
   const c = (currency || '').toUpperCase();
-  return c !== 'EUR' && (has(PAYOUT_CURRENCIES, c) || has(ALSO_SUPPORTED, c));
+  return (
+    c !== 'EUR' &&
+    (has(PAYOUT_CURRENCIES, c) || has(STAFF_CHECKED_CURRENCIES, c))
+  );
 }
 
 function profileFor(d: Destination): IntakeProfile | null {

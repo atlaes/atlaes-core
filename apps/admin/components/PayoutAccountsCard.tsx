@@ -24,8 +24,6 @@ const HINT: Record<PayoutAccountEntry['key'], string> = {
     'Receives the ATLAES share (payout queue line 1, reference = invoice number) and is printed on the payment declaration. Clients cannot sign until it is set.',
   summitfx_collection:
     'Route 2 payouts (conversion through SummitFX) are paid into this account. The reference field is the provider’s required reference.',
-  wise_collection:
-    'Stored for payouts through Wise. Not used in the payout queue yet; which payouts go to Wise is still to be decided.',
 };
 
 const EMPTY: PayoutAccountInput = {

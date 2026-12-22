@@ -1,9 +1,6 @@
 import apiClient from './api';
 
-export type PayoutAccountKey =
-  | 'atlaes'
-  | 'summitfx_collection'
-  | 'wise_collection';
+export type PayoutAccountKey = 'atlaes' | 'summitfx_collection';
 
 export interface PayoutAccount {
   key: PayoutAccountKey;
