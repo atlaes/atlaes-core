@@ -20,7 +20,7 @@ import {
   type IntakeField,
   type IntakeFieldKey,
 } from '@/components/account/payout/intake-profiles';
-import { CURRENCY_CODES, currencyLabel } from './currency-list';
+import { CurrencyCombobox } from '../CurrencyCombobox';
 
 /**
  * Payout account (claim intake, F2 O07b / S08). Johannes, Slack 16 Dec
@@ -80,7 +80,6 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
   const { goToNextStep } = useClaimsStore();
 
   const [form, setForm] = useState<FormState>(EMPTY);
-  const [currencyText, setCurrencyText] = useState('');
   // The client chose a currency: stop suggesting one from the country.
   const [currencyChosen, setCurrencyChosen] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<ErrorKey, string>>>({});
@@ -112,7 +111,6 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
       swiftBic: claim.swiftBic || '',
       identifier: number,
     });
-    setCurrencyText(currency ? currencyLabel(currency) : '');
     setCurrencyChosen(!!(claim.requestedCurrency || claim.preferredCurrency));
     setLoaded(true);
   }, [claim, loaded]);
@@ -134,20 +132,12 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
       if (!currencyChosen) next.currency = suggestedCurrency(code) ?? '';
       return next;
     });
-    if (!currencyChosen) {
-      const s = suggestedCurrency(code);
-      setCurrencyText(s ? currencyLabel(s) : '');
-    }
     setErrors({});
   };
 
-  const onCurrencyText = (text: string) => {
-    setCurrencyText(text);
-    const code = text.trim().slice(0, 3).toUpperCase();
-    const known = CURRENCY_CODES.indexOf(code) >= 0;
+  const onCurrency = (code: string) => {
     setCurrencyChosen(true);
-    set('currency', known ? code : '');
-    if (known && text.trim().length === 3) setCurrencyText(currencyLabel(code));
+    set('currency', code);
   };
 
   /** "Use another account": clear the account, keep the person's name. */
@@ -156,7 +146,6 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
       ...EMPTY,
       accountHolderName: prev.accountHolderName,
     }));
-    setCurrencyText('');
     setCurrencyChosen(false);
     setErrors({});
   };
@@ -365,24 +354,14 @@ export default function BankDetails({ claimId }: BankDetailsProps) {
           <label htmlFor="bank-currency" className="claims-label">
             Preferred currency <span className="claims-required">*</span>
           </label>
-          <input
+          <CurrencyCombobox
             id="bank-currency"
-            list="bank-currency-options"
-            value={currencyText}
-            onChange={(e) => onCurrencyText(e.target.value)}
-            onBlur={() =>
-              setCurrencyText(form.currency ? currencyLabel(form.currency) : '')
-            }
-            placeholder="Search for a currency"
-            className={`claims-input ${errors.currency ? 'error' : ''}`}
-            autoComplete="off"
+            value={form.currency}
+            onChange={onCurrency}
+            invalid={!!errors.currency}
             disabled={isSubmitting}
+            inputClassName={`claims-input ${errors.currency ? 'error' : ''}`}
           />
-          <datalist id="bank-currency-options">
-            {CURRENCY_CODES.map((code) => (
-              <option key={code} value={currencyLabel(code)} />
-            ))}
-          </datalist>
           {plan.branch === 'unsupported' && (
             <span className="claims-help-text">
               Your refund will be sent in: EUR

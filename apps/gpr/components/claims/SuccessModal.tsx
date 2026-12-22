@@ -5,9 +5,14 @@ import { X, Check } from 'lucide-react';
 
 interface SuccessModalProps {
   onClose: () => void;
+  /** Shown so the client can quote it. */
+  claimNumber: string;
 }
 
-export default function SuccessModal({ onClose }: SuccessModalProps) {
+export default function SuccessModal({
+  onClose,
+  claimNumber,
+}: SuccessModalProps) {
   // Close on escape key
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -50,6 +55,9 @@ export default function SuccessModal({ onClose }: SuccessModalProps) {
           <p className="claims-success-description">
             Thank you for submitting your German pension refund claim. We will review your
             documents and get back to you within 5 business days.
+          </p>
+          <p className="claims-success-number">
+            Your claim number: <strong>{claimNumber}</strong>
           </p>
         </div>
       </div>

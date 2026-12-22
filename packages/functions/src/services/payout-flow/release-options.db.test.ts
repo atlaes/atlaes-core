@@ -15,7 +15,10 @@ import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
 
 import { PayoutFlowService } from '.';
-import { clearPayoutAccountCache } from '../payout-accounts';
+import {
+  clearPayoutAccountCache,
+  PayoutAccountsService,
+} from '../payout-accounts';
 import { todayBerlin } from './deadlines';
 import * as ecb from './ecb';
 
@@ -239,13 +242,22 @@ describe('payout options (db)', () => {
     expect(r.routeChoice?.eurReceiptConfirmedAt).toBeNull();
   });
 
-  it('refuses managed conversion while no rate is available', async () => {
+  it('keeps managed conversion open while no rate is available', async () => {
     rate.value = null;
     const o = await PayoutFlowService.payoutOptions(userId, releaseId);
-    expect(o.quote).toBeNull();
-    await expect(
-      PayoutFlowService.saveBankDetails(userId, releaseId, 'B', inr)
-    ).rejects.toMatchObject({ code: 'quote_unavailable' });
+    expect(o.methods[0]).toEqual({ route: 'B', state: 'ready' });
+    expect(o.quote).toMatchObject({
+      tier: 0.015,
+      costEur: 57.53,
+      estimate: null,
+      rateDate: null,
+    });
+    await PayoutFlowService.saveBankDetails(userId, releaseId, 'B', inr);
+    expect((await row()).routeChoice).toMatchObject({
+      costEur: 57.53,
+      estimatedTargetAmount: null,
+      referenceRate: null,
+    });
     rate.value = 99;
   });
 
@@ -293,43 +305,82 @@ describe('payout options (db)', () => {
     expect((await row()).reviewRequired).toBe(false);
   });
 
-  it('needs the funding account, then signs only the reviewed estimate', async () => {
-    if (!hadCollection) {
-      const before = await PayoutFlowService.previewZe(userId, releaseId);
-      expect(before.blockers).toContain('funding_account_missing');
-      expect(before.text).toBeNull();
-      await db.insert(payoutAccounts).values({
-        key: 'summitfx_collection',
-        holder: 'Example Payments Ltd',
-        iban: 'DE89 3704 0044 0532 0130 00',
-      } as typeof payoutAccounts.$inferInsert);
-      clearPayoutAccountCache();
-    }
+  it('needs a funding account with a confirmed holder', async () => {
+    const blockers = async () =>
+      (await PayoutFlowService.previewZe(userId, releaseId)).blockers;
     const flagged = await row();
     if (flagged.reviewRequired)
       await PayoutFlowService.clearReview(releaseId, { id: adminId });
-    const shown = await PayoutFlowService.previewZe(userId, releaseId);
-    expect(shown.blockers).toEqual([]);
-    expect(shown.estimateChanged).toBe(false);
-    expect(shown.text!.english.flatMap((s) => s.lines).join('\n')).toContain(
-      'INR 374,030.48'
-    );
+    if (!hadCollection) {
+      expect(await blockers()).toContain('funding_account_missing');
+      await db.insert(payoutAccounts).values({
+        key: 'summitfx_collection',
+        holder: 'Example Payments Ltd',
+        iban: 'DE89370400440532013000',
+      });
+    }
+    await db
+      .update(payoutAccounts)
+      .set({ holderVerifiedAt: null })
+      .where(eq(payoutAccounts.key, 'summitfx_collection'));
+    clearPayoutAccountCache();
+    const saved = await PayoutFlowService.previewZe(userId, releaseId);
+    expect(saved.blockers).toEqual(['funding_holder_unverified']);
+    expect(saved.text).toBeNull();
+    await expect(
+      PayoutFlowService.sign(userId, releaseId, {
+        signatureDataUrl: png(),
+        ip: null,
+        version: 'x',
+      })
+    ).rejects.toBeTruthy();
+    const acc = await PayoutAccountsService.get('summitfx_collection');
+    await PayoutAccountsService.confirmHolder('summitfx_collection', acc!, {
+      id: adminId,
+      email: 'x',
+    });
+    expect(await blockers()).toEqual([]);
+  });
 
-    // A day later at another rate: the old text cannot be signed.
-    const r = await row();
+  it('without a rate: the whole instruction, and nothing about an estimate', async () => {
+    rate.value = null;
+    const z = await PayoutFlowService.previewZe(userId, releaseId);
+    expect(z.blockers).toEqual([]);
+    expect(z.termsChanged).toBe(false);
+    const text = [...z.text!.german, ...z.text!.english]
+      .flatMap((s) => s.lines)
+      .join('\n');
+    expect(text).toContain('Umrechnungskosten von 1,5 % (57,53 EUR)');
+    expect(text).toContain('conversion cost of 1.5% (€57.53)');
+    expect(text).not.toMatch(/Schätzung|Estimate|NaN|null/);
+    const pdf = await PayoutFlowService.draftZePdf(
+      userId,
+      releaseId,
+      z.version!
+    );
+    expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+    rate.value = 99;
+  });
+
+  it('an old review stays valid at a new rate and is signed as it was shown', async () => {
+    const shown = await PayoutFlowService.previewZe(userId, releaseId);
+    const text = shown.text!.english.flatMap((s) => s.lines).join('\n');
+    expect(text).toContain('INR 374,030.48');
+
+    // Days later at another rate; the client also opens a second tab.
+    rate.value = 98;
+    const second = await PayoutFlowService.previewZe(userId, releaseId);
+    expect(second.quote?.referenceRate).toBe(98);
+    expect(second.termsChanged).toBe(false);
+    expect(second.version).not.toBe(shown.version);
+
+    // Another agreed cost does need a new review.
+    const good = (await row()).routeChoice!;
+    const other = { ...good.quote!, tier: 0.01, costEur: 38.36 };
     await db
       .update(payoutReleases)
-      .set({
-        routeChoice: {
-          ...r.routeChoice!,
-          quote: {
-            ...r.routeChoice!.quote!,
-            expiresAt: '2026-01-01T00:00:00.000Z',
-          },
-        },
-      })
+      .set({ routeChoice: { ...good, quote: other, earlierQuotes: [] } })
       .where(eq(payoutReleases.id, releaseId));
-    rate.value = 98;
     await expect(
       PayoutFlowService.sign(userId, releaseId, {
         signatureDataUrl: png(),
@@ -337,24 +388,32 @@ describe('payout options (db)', () => {
         version: shown.version!,
       })
     ).rejects.toMatchObject({ code: 'instruction_changed' });
-    const fresh = await PayoutFlowService.previewZe(userId, releaseId);
-    expect(fresh.quote?.referenceRate).toBe(98);
-    expect(fresh.version).not.toBe(shown.version);
+    await db
+      .update(payoutReleases)
+      .set({ routeChoice: good })
+      .where(eq(payoutReleases.id, releaseId));
+
+    // The feed is down as well: signing does not look at it.
+    vi.mocked(ecb.ecbReferenceRate).mockClear();
     // Two clicks at once: one signed instruction.
     const both = await Promise.all(
       [1, 2].map(() =>
         PayoutFlowService.sign(userId, releaseId, {
           signatureDataUrl: png(),
           ip: null,
-          version: fresh.version!,
+          version: shown.version!,
         })
       )
     );
+    expect(ecb.ecbReferenceRate).not.toHaveBeenCalled();
     expect(both.map((b) => b.release.status)).toEqual(['signed', 'signed']);
     const signed = await row();
     expect(signed.auditRecord).toMatchObject({
-      documentVersion: fresh.version,
+      documentVersion: shown.version,
       route: 'B',
+      estimateShown: true,
+      routeChoice: { quote: { referenceRate: 99, estimate: 374030.48 } },
     });
+    expect(signed.routeChoice?.quote?.referenceRate).toBe(99);
   });
 });

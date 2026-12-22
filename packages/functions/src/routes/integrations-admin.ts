@@ -164,6 +164,35 @@ router.put('/payout-accounts/:key', async (c) => {
   }
 });
 
+router.post('/payout-accounts/:key/confirm-holder', async (c) => {
+  const key = c.req.param('key');
+  if (!(PAYOUT_ACCOUNT_KEYS as readonly string[]).includes(key)) {
+    return c.json({ success: false, error: 'Unknown payout account' }, 404);
+  }
+  const parsed = payoutAccountSchema
+    .pick({ holder: true, iban: true })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return c.json(
+      { success: false, error: 'Holder and IBAN are required' },
+      400
+    );
+  }
+  try {
+    const user = c.get('user') as { id: string; email: string };
+    const account = await PayoutAccountsService.confirmHolder(
+      key as PayoutAccountKey,
+      parsed.data,
+      { ...actorOf(c), email: user.email }
+    );
+    return c.json({ success: true, account });
+  } catch (error) {
+    if (error instanceof PayoutAccountError)
+      return c.json({ success: false, error: error.message }, 409);
+    return fail(c, error, 'Confirming the account holder');
+  }
+});
+
 router.get('/ops-settings', async (c) => {
   try {
     return c.json({ success: true, settings: await OpsSettingsService.list() });

@@ -291,7 +291,12 @@ router.get('/release/:id/ze', validateUuidParams('id'), async (c) => {
 
 router.get('/release/:id/ze-draft.pdf', validateUuidParams('id'), async (c) => {
   try {
-    const bytes = await PayoutFlowService.draftZePdf(userId(c), pid(c, 'id'));
+    const bytes = await PayoutFlowService.draftZePdf(
+      userId(c),
+      pid(c, 'id'),
+      // The version on screen; without it, the latest.
+      c.req.query('version')?.slice(0, 64)
+    );
     return new Response(new Uint8Array(bytes), {
       headers: {
         'Content-Type': 'application/pdf',

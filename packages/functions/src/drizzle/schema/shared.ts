@@ -90,6 +90,16 @@ export const signatures = shared.table('signatures', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 
+/**
+ * Sign-in links already used (utils/link-tokens.ts): one row per link
+ * (`jti` of its token), kept until the link would have expired anyway.
+ */
+export const usedLinkTokens = shared.table('used_link_tokens', {
+  jti: varchar('jti', { length: 64 }).primaryKey(),
+  usedAt: timestamp('used_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
 export const auditLogs = shared.table('audit_logs', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: uuid('user_id').references(() => users.id),

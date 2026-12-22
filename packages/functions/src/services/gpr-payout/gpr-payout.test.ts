@@ -139,20 +139,22 @@ describe('buildZahlungserklaerungText', () => {
         fundingAccountHolder: 'Example Payments Ltd',
         tier: 0.015,
         costEur: 57.53,
-        clientRate: 97.515,
-        estimate: 374030.48,
-        rateDate: '2026-12-01',
-        quotedAt: new Date('2026-12-02T08:00:00Z'),
+        illustration: {
+          clientRate: 97.515,
+          estimate: 374030.48,
+          rateDate: '2026-12-01',
+          quotedAt: new Date('2026-12-02T08:00:00Z'),
+        },
       },
     };
     const t = buildZahlungserklaerungText(input);
     const de = flat(t.german).join('\n');
     expect(de).toContain('Kontoinhaber ist Example Payments Ltd.');
     expect(de).toContain(
-      'Die vereinbarten Kosten von 1,5 % sind im Wechselkurs enthalten.'
+      'Die vereinbarten Umrechnungskosten von 1,5 % (57,53 EUR) sind im Wechselkurs enthalten. Der endgültige Auszahlungsbetrag richtet sich nach dem Wechselkurs zum Zeitpunkt der Umrechnung.'
     );
     expect(de).toContain(
-      'Schätzung · 374.030,48 INR · Kurs 97,5150 INR/EUR · Kosten im Kurs enthalten 57,53 EUR · Referenzkurs der Europäischen Zentralbank vom 01.12.2026, berechnet am 02.12.2026, 09:00 MEZ'
+      'Unverbindliche Schätzung · 374.030,48 INR · Geschätzter Kurs 1 EUR = 97,5150 INR · Referenzkurs der Europäischen Zentralbank vom 01.12.2026, berechnet am 02.12.2026, 09:00 MEZ'
     );
     expect(de).toContain('Minderheitsgesellschafter von SummitFX');
     expect(de).toContain('Mei Tanaka · Example Bank · Indien');
@@ -160,11 +162,28 @@ describe('buildZahlungserklaerungText', () => {
     const en = flat(t.english).join('\n');
     expect(en).toContain('held by Example Payments Ltd.');
     expect(en).toContain(
-      'Estimate · INR 374,030.48 · Rate INR 97.5150 per EUR · Cost included in rate €57.53'
+      'The agreed conversion cost of 1.5% (€57.53) is included in the exchange rate. The final payout amount depends on the exchange rate at the time of conversion.'
+    );
+    expect(en).toContain(
+      'Estimate for illustration · INR 374,030.48 · Estimated rate €1 = 97.5150 INR · European Central Bank reference rate of'
     );
     expect(en).toContain(
       'Germany Pension Refund’s founders are also minority shareholders in SummitFX.'
     );
+    // Nothing about an estimate the client never saw.
+    const plain = buildZahlungserklaerungText({
+      ...input,
+      conversion: { ...input.conversion!, illustration: null },
+    });
+    for (const [lang, all] of [
+      [plain.german, de],
+      [plain.english, en],
+    ] as const) {
+      const text = flat(lang).join('\n');
+      expect(text).toContain('57');
+      expect(text).not.toMatch(/Schätzung|Estimate|Zentralbank|Central Bank/);
+      expect(text.split('\n')).toHaveLength(all.split('\n').length - 1);
+    }
     // Never a document with a gap in it.
     expect(() =>
       buildZahlungserklaerungText({ ...input, conversion: null })

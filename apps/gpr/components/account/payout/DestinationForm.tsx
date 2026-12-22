@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { CountryCombobox } from '@/components/eligibility/CountryCombobox';
+import { CurrencyCombobox } from '@/components/claims/CurrencyCombobox';
 import {
   CURRENCY_CODES,
   currencyLabel,
@@ -88,27 +89,15 @@ export function DestinationForm({
         <label className="pay-flabel" htmlFor="pay-dest-currency">
           {T.currency}
         </label>
-        <input
+        <CurrencyCombobox
           id="pay-dest-currency"
-          className="pay-finput"
-          list="pay-currencies"
-          autoComplete="off"
+          inputClassName="pay-finput"
           placeholder={T.placeholder}
-          value={currency}
-          aria-invalid={currencyError || undefined}
-          aria-describedby={
-            currencyError ? 'pay-dest-currency-error' : undefined
-          }
-          onChange={(e) => setCurrency(e.target.value)}
-          onBlur={() => code && setCurrency(currencyLabel(code))}
-          // Typing replaces the old value instead of adding to it.
-          onFocus={(e) => e.currentTarget.select()}
+          value={code ?? ''}
+          invalid={currencyError}
+          describedBy={currencyError ? 'pay-dest-currency-error' : undefined}
+          onChange={(c) => setCurrency(c ? currencyLabel(c) : '')}
         />
-        <datalist id="pay-currencies">
-          {CURRENCY_CODES.map((c) => (
-            <option key={c} value={currencyLabel(c)} />
-          ))}
-        </datalist>
         {currencyError ? (
           <p className="pay-error" role="alert" id="pay-dest-currency-error">
             {T.currencyError}

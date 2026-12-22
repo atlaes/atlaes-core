@@ -93,6 +93,13 @@ export type CertifyingAuthority =
 
 export type AbmeldungMethod = 'uploaded' | 'manual' | 'service_requested';
 
+/**
+ * The number a client quotes for a claim: the first 8 characters of its id,
+ * upper case. Staff find it with the admin claims search (id match). It
+ * never changes, unlike the law firm's file number assigned later.
+ */
+export const claimNumber = (id: string): string => id.slice(0, 8).toUpperCase();
+
 export interface Claim {
   id: string;
   userId: string;

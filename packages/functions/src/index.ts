@@ -130,6 +130,7 @@ app.notFound((c) => {
 
 // Run startup migrations before starting server
 import { runStartupMigrations } from './utils/db';
+import { startEcbRefresh } from './services/payout-flow/ecb';
 runStartupMigrations();
 
 // Start server (both development and production)
@@ -142,6 +143,8 @@ serve({
   fetch: app.fetch,
   port: Number(port),
 });
+
+if (process.env.NODE_ENV !== 'test') startEcbRefresh();
 
 console.log(`🚀 Server running at http://localhost:${port}`);
 console.log(`📊 Health check: http://localhost:${port}/api/health`);

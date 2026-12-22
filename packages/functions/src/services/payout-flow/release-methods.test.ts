@@ -17,7 +17,7 @@ import {
   PAYOUT_CURRENCIES,
   PAYOUT_REVIEW_COUNTRIES,
 } from './intake-profiles';
-import { buildQuote, quoteDiffers, quoteExpired } from './quote';
+import { buildQuote, illustrationDiffers, termsDiffer } from './quote';
 
 const at = (country: string, currency: string): Destination => ({
   country,
@@ -65,16 +65,15 @@ describe('payout methods (spec v1.5, screen 3)', () => {
     expect(p.methods.map((m) => m.route)).toContain('A');
   });
 
-  it('offers no conversion without a reference rate to estimate it', () => {
+  it('offers the conversion for currencies without an ECB reference rate', () => {
     for (const [country, cur] of [
       ['AE', 'AED'],
       ['QA', 'QAR'],
       ['KE', 'KES'],
     ]) {
       const p = planMethods(at(country, cur), true);
-      expect(p.unsupportedCurrency).toBe(cur);
-      expect(p.methods.map((m) => m.route)).not.toContain('B');
-      expect(p.methods.length).toBeGreaterThan(0);
+      expect(p.unsupportedCurrency).toBeNull();
+      expect(p.methods[0]).toEqual({ route: 'B', state: 'ready' });
     }
   });
 
@@ -348,20 +347,40 @@ describe('estimate (spec v1.5, acceptance figures)', () => {
     expect(Number.isInteger(jpy.estimate)).toBe(true);
   });
 
-  it('gives no estimate without a current rate', () => {
-    expect(buildQuote(3835.62, 'INR', null, now)).toBeNull();
-    expect(
-      buildQuote(3835.62, 'INR', { rate: 99, date: '2026-11-20' }, now)
-    ).toBeNull();
+  it('keeps the agreed cost and shows no estimate without a current rate', () => {
+    for (const r of [
+      null,
+      { rate: 99, date: '2026-11-20' },
+      { rate: 0, date: '2026-12-01' },
+      { rate: NaN, date: '2026-12-01' },
+    ])
+      expect(buildQuote(3835.62, 'QAR', r, now)).toMatchObject({
+        tier: 0.015,
+        costEur: 57.53,
+        amountEur: 3835.62,
+        currency: 'QAR',
+        source: null,
+        rateDate: null,
+        referenceRate: null,
+        clientRate: null,
+        estimate: null,
+      });
+    expect(buildQuote(0, 'QAR', null, now)).toBeNull();
   });
 
-  it('expires after a day and notices another payout', () => {
+  it('has no expiry; only another cost needs a new review', () => {
     const q = buildQuote(3835.62, 'INR', ref, now)!;
-    expect(quoteExpired(q, new Date('2026-12-03T07:59:00Z'))).toBe(false);
-    expect(quoteExpired(q, new Date('2026-12-03T08:00:00Z'))).toBe(true);
-    const later = buildQuote(3835.62, 'INR', { ...ref, rate: 98.9 }, now)!;
-    expect(quoteDiffers(q, later)).toBe(true);
-    expect(quoteDiffers(q, { ...q, quotedAt: 'later' })).toBe(false);
+    expect(q).not.toHaveProperty('expiresAt');
+    const rate = buildQuote(3835.62, 'INR', { ...ref, rate: 98.9 }, now)!;
+    expect(termsDiffer(q, rate)).toBe(false);
+    expect(illustrationDiffers(q, rate)).toBe(true);
+    const none = buildQuote(3835.62, 'INR', null, now)!;
+    expect(termsDiffer(q, none)).toBe(false);
+    expect(illustrationDiffers(q, none)).toBe(true);
+    expect(illustrationDiffers(q, { ...q, quotedAt: 'later' })).toBe(false);
+    for (const x of [{ tier: 0.01 }, { costEur: 1 }, { amountEur: 1 }])
+      expect(termsDiffer(q, { ...q, ...x })).toBe(true);
+    expect(termsDiffer(q, { ...q, currency: 'USD' })).toBe(true);
   });
 });
 

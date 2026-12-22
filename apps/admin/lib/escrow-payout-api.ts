@@ -94,12 +94,14 @@ export interface EscrowRelease {
     restricted: boolean;
     /** Managed conversion waits for staff to confirm it for the account. */
     needsClearance: boolean;
+    /** Managed conversion: the agreed cost; estimate null: none shown. */
     estimate: {
       currency: string;
-      estimate: number;
-      clientRate: number;
+      tier: number;
       costEur: number;
-      rateDate: string;
+      estimate: number | null;
+      clientRate: number | null;
+      rateDate: string | null;
     } | null;
   };
   /** Told to the client in place of the usual estimate. */

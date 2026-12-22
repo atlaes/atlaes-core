@@ -990,7 +990,11 @@ function PayoutMethodLine({
         Payout: {d.currency} to a bank in {d.country}
         {route ? ` · ${ROUTE_LABEL[route]}` : ' · no method confirmed yet'}
         {e
-          ? ` · estimate ${e.currency} ${e.estimate.toFixed(2)} at ${e.clientRate} (${formatDate(e.rateDate)}), cost €${e.costEur.toFixed(2)} in the rate`
+          ? ` · cost ${(e.tier * 100).toFixed(1)}% (€${e.costEur.toFixed(2)}) in the rate, ${
+              e.estimate !== null && e.rateDate
+                ? `estimate ${e.currency} ${e.estimate.toFixed(2)} at ${e.clientRate} (${formatDate(e.rateDate)})`
+                : 'no estimate shown'
+            }`
           : ''}
       </p>
       {m.restricted && r.status === 'open' && (

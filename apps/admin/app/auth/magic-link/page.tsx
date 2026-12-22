@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 
@@ -19,15 +19,23 @@ export default function MagicLinkPage() {
   const searchParams = useSearchParams();
   const portalNext = portalTarget(searchParams.get('redirect'));
   const [error, setError] = useState<string | null>(null);
-  const [verifying, setVerifying] = useState(true);
+  const [verifying, setVerifying] = useState(false);
+  // A link works once. Mail scanners open links, some running the page's
+  // scripts, so the page signs in only on the visitor's click: a scanner
+  // must not use the link up before the client gets to it.
+  const [confirmed, setConfirmed] = useState(false);
+  // One attempt per token: a second call would be refused as used.
+  const tried = useRef<string | null>(null);
+  const token = searchParams.get('token');
 
   useEffect(() => {
-    const token = searchParams.get('token');
     if (!token) {
       setError('No token provided');
-      setVerifying(false);
       return;
     }
+    if (!confirmed || tried.current === token) return;
+    tried.current = token;
+    setVerifying(true);
 
     const verify = async () => {
       try {
@@ -50,10 +58,10 @@ export default function MagicLinkPage() {
     };
 
     verify();
-  }, [searchParams, verifyMagicLink, router, portalNext]);
+  }, [token, confirmed, verifyMagicLink, router, portalNext]);
 
   useEffect(() => {
-    if (!verifying && isAuthenticated) {
+    if (confirmed && !verifying && isAuthenticated) {
       // An admin who asked for the link on the portal login goes on to the
       // portal's authenticator step, not to the admin home.
       router.replace(
@@ -62,7 +70,7 @@ export default function MagicLinkPage() {
           : homeForRole(user?.role)
       );
     }
-  }, [verifying, isAuthenticated, user?.role, router, portalNext]);
+  }, [confirmed, verifying, isAuthenticated, user?.role, router, portalNext]);
 
   if (verifying) {
     return (
@@ -95,6 +103,29 @@ export default function MagicLinkPage() {
             className="mt-4 rounded-lg bg-brand-dark px-4 py-2 text-sm font-medium text-white hover:bg-opacity-90"
           >
             Back to Login
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!confirmed) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-8 text-center shadow-sm">
+          <h2 className="text-lg font-semibold text-gray-900">
+            Continue to your account
+          </h2>
+          <p className="mt-2 text-sm text-gray-500">
+            This sign-in link works once and expires 15 minutes after it was
+            sent.
+          </p>
+          <button
+            type="button"
+            onClick={() => setConfirmed(true)}
+            className="mt-4 w-full rounded-lg bg-brand-dark px-4 py-2 text-sm font-medium text-white hover:bg-opacity-90"
+          >
+            Sign in
           </button>
         </div>
       </div>

@@ -6,7 +6,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useClaimQuery } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { ClaimsFrame, claimStepTitle } from '@/components/claims/ClaimsFrame';
-import type { ClaimStatus } from '@/lib/claims-api';
+import { claimNumber, type ClaimStatus } from '@/lib/claims-api';
 
 // Step components
 import ClaimType from '@/components/claims/steps/ClaimType';
@@ -155,6 +155,9 @@ export default function ClaimWizardPage() {
           <div className="claims-wizard-submitted-content">
             <h2>{notice.title}</h2>
             <p>{notice.body}</p>
+            <p className="claims-success-number">
+              Your claim number: <strong>{claimNumber(claim.id)}</strong>
+            </p>
             <button
               onClick={() => router.push('/claims')}
               className="claims-btn claims-btn-primary"

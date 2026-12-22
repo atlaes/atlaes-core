@@ -1,7 +1,9 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { ReactNode } from 'react';
+import { useAuth } from '@/contexts/AuthContext';
 import {
   useClaimsStore,
   SIDEBAR_SECTIONS,
@@ -25,7 +27,9 @@ const GROUP_LABELS: Record<string, string> = {
  * bar with the wordmark, the step title in the centre and Help / Save &
  * exit on the right; then the six-group progress and a 640 column.
  * `progress` shows the wizard progress for the current step; the list and
- * intro screens leave it off.
+ * intro screens leave it off. Outside the wizard the bar links to the
+ * account area and has Sign out (tester run 21 Dec 2026, 4.1 / 7.2 / 7.4);
+ * inside it, Save & exit leads to the list, which has both.
  */
 export function ClaimsFrame({
   title,
@@ -39,6 +43,12 @@ export function ClaimsFrame({
   wide?: boolean;
   children: ReactNode;
 }) {
+  const { user, logout } = useAuth();
+  const router = useRouter();
+  const signOut = () => {
+    logout();
+    router.push('/');
+  };
   return (
     <div className="claims-frame">
       <header className="claims-topbar">
@@ -51,9 +61,22 @@ export function ClaimsFrame({
           <Link href={HELP_HREF} className="claims-help">
             Help
           </Link>
-          <Link href="/claims" className="claims-exit">
-            Save &amp; exit
-          </Link>
+          {progress ? (
+            <Link href="/claims" className="claims-exit">
+              Save &amp; exit
+            </Link>
+          ) : (
+            <>
+              <Link href="/account" className="claims-help">
+                My account
+              </Link>
+              {user ? (
+                <button type="button" onClick={signOut} className="claims-exit">
+                  Sign out
+                </button>
+              ) : null}
+            </>
+          )}
         </nav>
       </header>
       <div className="claims-body">
