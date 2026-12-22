@@ -673,6 +673,19 @@ describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
     });
   });
 
+  it('v1.6: each published proof of payment is e-mailed once', () => {
+    const r = {
+      clientLinePaidOn: '2026-12-07',
+      summary: 'ready' as const,
+      receiptStatus: 'not_received' as const,
+      proofs: ['c1'],
+    };
+    expect(emails(at('2026-12-09', r, ['E3:r1', 'E4:r1']))).toEqual(['EP']);
+    expect(emails(at('2026-12-09', r, ['E3:r1', 'E4:r1', 'PP:c1']))).toEqual(
+      []
+    );
+  });
+
   it('v1.6: one e-mail as soon as the summary is saved, none before', () => {
     const r = { clientLinePaidOn: '2026-12-05' };
     // Saturday: no summary yet → staff task, no e-mail.

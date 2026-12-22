@@ -39,6 +39,8 @@ export interface ClientConfirmationView {
   /** Managed conversion: destination units per euro. */
   rate: number | null;
   chargesEur: number | null;
+  /** v1.6 §7: proof of payment, next to the payment summary. */
+  proof: boolean;
 }
 
 export interface ClientTransferView {
@@ -95,6 +97,7 @@ export const confirmationView = (
   transferDate: c.transferDate,
   rate: c.rate === null ? null : Number(c.rate),
   chargesEur: c.chargesEur === null ? null : Number(c.chargesEur),
+  proof: c.proof,
 });
 
 export async function clientTransferView(

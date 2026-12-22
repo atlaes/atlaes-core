@@ -15,6 +15,8 @@ export interface EscrowConfirmation {
   documentUrl: string | null;
   /** Why it cannot be published. */
   problems: string[];
+  /** v1.6: published as proof of payment. */
+  proof?: boolean;
 }
 
 export interface EscrowTransfer {
@@ -35,8 +37,24 @@ export interface EscrowTransfer {
   confirmations: EscrowConfirmation[];
   /** Handover v1.6: the platform's payment summary, newest version first. */
   summaries?: EscrowSummary[];
+  /** v1.6 §7: the missing-payment follow-up, newest entry first. */
+  investigation?: EscrowInvestigation | null;
   /** The one "Your refund is on its way" e-mail, once sent. */
   summaryEmail?: { template: string; status: string; at: string | null } | null;
+}
+
+export interface EscrowInvestigation {
+  open: boolean;
+  owner: string | null;
+  nextFollowUpOn: string | null;
+  entries: {
+    id: string;
+    action: string | null;
+    owner: string | null;
+    nextFollowUpOn: string | null;
+    by: string | null;
+    at: string;
+  }[];
 }
 
 export interface EscrowSummary {
@@ -397,6 +415,37 @@ export async function addConfirmation(
 }
 
 /** "Publish & notify client". */
+/** v1.6 H02: Record receipt / Mark as not received (customer service). */
+export async function recordStaffReceipt(
+  claimId: string,
+  releaseId: string,
+  input: {
+    status: 'confirmed' | 'not_received';
+    source?: 'account' | 'email' | 'phone' | 'other';
+    problem?: 'not_received' | 'returned' | 'other';
+    note?: string;
+  }
+) {
+  await apiClient.post(`${base(claimId)}/releases/${releaseId}/receipt`, input);
+}
+
+/** v1.6 §7: Log update / Trace requested, next follow-up, owner. */
+export async function logPayoutFollowUp(
+  claimId: string,
+  releaseId: string,
+  input: {
+    note?: string;
+    traceRequested?: boolean;
+    nextFollowUpOn?: string;
+    owner?: string;
+  }
+) {
+  await apiClient.post(
+    `${base(claimId)}/releases/${releaseId}/follow-up`,
+    input
+  );
+}
+
 /** Create the summary again, or replace it with a reason. */
 export async function createPaymentSummary(
   claimId: string,

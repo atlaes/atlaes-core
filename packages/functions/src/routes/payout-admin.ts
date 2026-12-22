@@ -684,6 +684,67 @@ router.post(
   }
 );
 
+// Handover v1.6 §7 / H02: customer service records the client's answer
+// (Record receipt / Mark as not received) and the investigation's updates.
+const staffReceiptSchema = z.object({
+  status: z.enum(['confirmed', 'not_received']),
+  source: z.enum(['account', 'email', 'phone', 'other']).optional(),
+  problem: z.enum(['not_received', 'returned', 'other']).optional(),
+  note: z.string().max(500).optional(),
+});
+
+router.post(
+  '/claims/:id/releases/:releaseId/receipt',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = staffReceiptSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const { status, ...input } = parsed.data;
+      await PayoutEscrowService.staffReceipt(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        status,
+        input,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout receipt');
+    }
+  }
+);
+
+const followUpSchema = z.object({
+  note: z.string().max(900).optional(),
+  traceRequested: z.boolean().optional(),
+  nextFollowUpOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
+  owner: z.string().max(100).optional(),
+});
+
+router.post(
+  '/claims/:id/releases/:releaseId/follow-up',
+  validateUuidParams('id', 'releaseId'),
+  async (c) => {
+    const parsed = followUpSchema.safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutEscrowService.logFollowUp(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout follow-up');
+    }
+  }
+);
+
 // Handover v1.6: the platform's payment summary (retry, replace, withdraw).
 router.post(
   '/claims/:id/releases/:releaseId/summary',

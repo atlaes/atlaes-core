@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
 import payoutApi, {
+  type PayoutProblem,
   type PayoutState,
   type PayoutTransfer,
 } from '@/lib/payout-api';
@@ -28,11 +29,19 @@ const T = {
   problem: 'Report a problem',
   /** Chrome. */
   saving: 'Saving…',
-  notArrivedTitle: 'Hasn’t your refund arrived?',
+  notArrivedTitle: 'What’s the problem?',
   notArrived:
-    'Tell us and we’ll check the transfer with the bank. For anything else, contact us.',
-  notArrivedCta: 'My refund hasn’t arrived',
+    'Tell us and we’ll investigate with the bank. We don’t send the payment again while we check.',
+  /** Figma H02 (handover v1.6). */
+  problems: [
+    ['not_received', 'Payment not received'],
+    ['returned', 'Payment returned'],
+    ['other', 'Other payment issue'],
+  ] as [PayoutProblem, string][],
+  noteLabel: 'Anything we should know? (optional)',
+  send: 'Send to our team',
   contact: 'Contact us',
+  proof: 'View proof of payment',
 };
 
 const CHIP: Partial<Record<StatusKey, string>> = {
@@ -151,6 +160,8 @@ export function PayoutProgress({
   const confirm = useConfirmReceipt();
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState(false);
+  const [kind, setKind] = useState<PayoutProblem>('not_received');
+  const [note, setNote] = useState('');
   const status = payoutStatus(t);
   const preparing = status.key === 'preparing';
   const chip = CHIP[status.key];
@@ -171,7 +182,13 @@ export function PayoutProgress({
   const answer = async (value: 'confirmed' | 'not_received') => {
     setError(null);
     try {
-      await confirm.mutateAsync({ releaseId: t.releaseId, status: value });
+      await confirm.mutateAsync({
+        releaseId: t.releaseId,
+        status: value,
+        ...(value === 'not_received'
+          ? { problem: kind, note: note.trim() || undefined }
+          : {}),
+      });
       setProblem(false);
       window.scrollTo({ top: 0 });
     } catch (e) {
@@ -255,6 +272,24 @@ export function PayoutProgress({
             {RECEIVED_COPY.confirmation}
           </button>
         ) : null}
+        {t.summary
+          ? t.confirmations
+              .filter((c) => c.proof)
+              .map((c) => (
+                <button
+                  key={`proof-${c.part}`}
+                  type="button"
+                  className="pay-link"
+                  onClick={() =>
+                    void open(() =>
+                      payoutApi.transferReceiptUrl(t.releaseId, c.part, 'proof')
+                    )
+                  }
+                >
+                  {T.proof}
+                </button>
+              ))
+          : null}
         <button
           type="button"
           className="pay-link"
@@ -306,14 +341,40 @@ export function PayoutProgress({
             <div className="pay-callout">
               <p className="pay-warn-title">{T.notArrivedTitle}</p>
               <p className="pay-warn-text">{T.notArrived}</p>
+              <fieldset className="pay-problem-options">
+                <legend className="acc-sr-only">{T.notArrivedTitle}</legend>
+                {T.problems.map(([value, label]) => (
+                  <label key={value} className="pay-problem-option">
+                    <input
+                      type="radio"
+                      name="payout-problem"
+                      value={value}
+                      checked={kind === value}
+                      onChange={() => setKind(value)}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </fieldset>
+              <label className="pay-label" htmlFor="payout-problem-note">
+                {T.noteLabel}
+              </label>
+              <textarea
+                id="payout-problem-note"
+                className="pay-textarea pay-textarea-short"
+                rows={3}
+                maxLength={500}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
               <div className="pay-doc-links pay-problem">
                 <button
                   type="button"
-                  className="pay-link"
+                  className="pay-cta"
                   onClick={() => void answer('not_received')}
                   disabled={confirm.isPending}
                 >
-                  {T.notArrivedCta}
+                  {confirm.isPending ? T.saving : T.send}
                 </button>
                 <Link href="/contact-us" className="pay-link">
                   {T.contact}

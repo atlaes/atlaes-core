@@ -33,6 +33,7 @@ export const PAYOUT_TEMPLATES = [
   'E4D',
   'E4R',
   'E4S',
+  'EP',
   'E4A',
   'E4B',
   'E5',
@@ -520,6 +521,23 @@ export function payoutEmail(
         ],
       };
     }
+    case 'EP':
+      // Handover v1.6 §7, text as given.
+      return {
+        template,
+        subject: 'Your proof of payment is available',
+        preheader: 'You can download proof of payment from your account.',
+        blocks: [
+          hi,
+          p(
+            `You can now download proof of payment from your ${f.brand} account. You can show the document to your bank to help them locate the transfer.`
+          ),
+          btn('View proof of payment', v.links.receipt),
+          p(
+            'Please reply when the money arrives or if your bank needs more information.'
+          ),
+        ],
+      };
     case 'E4A': {
       const facts = [
         `Amount sent: ${v.amountSent}`,

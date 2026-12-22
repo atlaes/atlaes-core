@@ -260,10 +260,14 @@ export class PayoutConfirmationService {
     });
   }
 
-  static async markPublished(id: string, actorId: string): Promise<boolean> {
+  static async markPublished(
+    id: string,
+    actorId: string,
+    proof = false
+  ): Promise<boolean> {
     const [row] = await db
       .update(payoutConfirmations)
-      .set({ publishedAt: new Date(), publishedBy: actorId })
+      .set({ publishedAt: new Date(), publishedBy: actorId, proof })
       .where(
         and(
           eq(payoutConfirmations.id, id),

@@ -1716,3 +1716,26 @@ button.pay-drop[data-active='true'] {
 .pay-history .pay-doc-links {
   grid-column: 1 / -1;
 }
+
+/* Report a problem (payout handover v1.6, Figma H02). */
+.pay-problem-options {
+  border: 0;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pay-problem-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  cursor: pointer;
+}
+.pay-problem-option input {
+  width: 18px;
+  height: 18px;
+  accent-color: #002691;
+}
+

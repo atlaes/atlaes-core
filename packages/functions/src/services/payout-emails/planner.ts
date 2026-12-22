@@ -32,6 +32,7 @@
  *   ED:<release>:<date> delay update promising the next one by <date>
  *   E4D:<release>       GPR: sent, confirmation to follow
  *   E5:<release>        arrival check / thank-you
+ *   PP:<confirmation>   GPR v1.6: a proof of payment is available
  *   E5T:<release>       GPR: thank-you after the client confirmed receipt
  *   REVIEWINV:<claim>   marker: review invitation sent (once per client)
  */
@@ -106,6 +107,8 @@ export interface PlannerRelease {
    * ready one, which the client can open, lets the e-mail go out.
    */
   summary?: 'pending' | 'ready' | 'failed' | null;
+  /** v1.6 §7: proofs of payment staff published (confirmation ids). */
+  proofs?: string[];
   /** Day the law firm's queue plans the (last) client transfer for. */
   forecastOn?: IsoDate | null;
   /** The client was told to expect the next update by this day. */
@@ -247,6 +250,11 @@ function planSignedPayout(
         true
       );
   };
+
+  // v1.6 §7: each proof of payment staff publish is announced once; it
+  // is usually sent during an investigation, so before that branch.
+  for (const id of r.proofs ?? [])
+    if (!has(`PP:${id}`)) email('EP', `PP:${id}`, r.id);
 
   // Under investigation: no completion, confirmation or review request.
   if (r.receiptStatus === 'not_received') {

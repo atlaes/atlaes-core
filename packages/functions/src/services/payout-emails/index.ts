@@ -446,6 +446,9 @@ export class PayoutEmailService {
           confirmations
         ),
         summary: summaries.get(r.id) ?? null,
+        proofs: confirmations
+          .filter((c) => c.releaseId === r.id && c.proof && c.publishedAt)
+          .map((c) => c.id),
         forecastOn: forecast.get(r.id) ?? null,
         delayUpdateBy: activeDelay(r)?.updateBy ?? null,
       };

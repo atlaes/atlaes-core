@@ -24,3 +24,8 @@ CREATE TABLE IF NOT EXISTS "claims"."payout_summaries" (
 CREATE UNIQUE INDEX IF NOT EXISTS "payout_summaries_release_version_uq" ON "claims"."payout_summaries" ("release_id","version");
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "payout_summaries_live_uq" ON "claims"."payout_summaries" ("release_id") WHERE "status" IN ('pending', 'ready', 'failed');
+--> statement-breakpoint
+-- Handover v1.6 §7: evidence staff publish during an investigation is a
+-- separate "proof of payment"; the client is e-mailed about it once.
+-- Confirmations published under v1.5 stay false and send nothing.
+ALTER TABLE "claims"."payout_confirmations" ADD COLUMN IF NOT EXISTS "proof" boolean DEFAULT false NOT NULL;

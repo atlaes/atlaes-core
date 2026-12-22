@@ -286,10 +286,70 @@ describe('direct payment', () => {
     expect(subjects()).toEqual([]);
     expect(await openTasks(p.claimId)).toEqual([]);
 
+    // v1.6 §7: the client e-mails that nothing arrived; CS marks it once.
+    await PayoutEscrowService.staffReceipt(
+      p.claimId,
+      p.id,
+      'not_received',
+      { problem: 'not_received', note: 'Client e-mail of 22 Dec' },
+      actor()
+    );
+    await PayoutEscrowService.staffReceipt(
+      p.claimId,
+      p.id,
+      'not_received',
+      {},
+      actor()
+    );
+    t = await adminTransfer(p.claimId);
+    expect(t.receiptStatus).toBe('not_received');
+    expect(t.investigation).toMatchObject({
+      open: true,
+      owner: `pc-staff-${tag}@example.com`,
+      // Monday 21 December → the next working day.
+      nextFollowUpOn: '2026-12-22',
+    });
+    expect(t.investigation?.entries).toHaveLength(1);
+    expect(await openTasks(p.claimId)).toEqual(['payment_not_received']);
+    expect(subjects()).toEqual([]);
+    await PayoutEscrowService.logFollowUp(
+      p.claimId,
+      p.id,
+      { traceRequested: true, nextFollowUpOn: '2026-12-23', owner: 'Trixie' },
+      actor()
+    );
+    t = await adminTransfer(p.claimId);
+    expect(t.investigation).toMatchObject({
+      owner: 'Trixie',
+      nextFollowUpOn: '2026-12-23',
+    });
+    expect(t.investigation?.entries[0].action).toBe('Trace requested');
+
+    // Proof of payment, published during the investigation: one e-mail.
+    await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
+    await PayoutEmailService.run(p.claimId);
+    expect(mails[0].text).toContain(
+      'You can show the document to your bank to help them locate the transfer.'
+    );
+    expect(subjects()).toEqual(['Your proof of payment is available']);
+    const proofs = (await state(p.userId)).confirmations;
+    expect(proofs).toMatchObject([{ part: 1, proof: true }]);
+    expect(
+      await PayoutEscrowService.clientReceiptUrl(p.userId, p.id, 1, 'proof')
+    ).toBeTruthy();
+    // Proof alone never closes the case.
+    expect((await state(p.userId)).receiptStatus).toBe('not_received');
+
     await PayoutEscrowService.clientReceipt(p.userId, p.id, 'confirmed');
     expect(subjects()).toEqual([
       'Thank you for trusting Germany Pension Refund',
     ]);
+    t = await adminTransfer(p.claimId);
+    expect(t.investigation).toMatchObject({ open: false });
+    expect(t.investigation?.entries[0].action).toBe(
+      'Receipt confirmed in the account'
+    );
+    expect(await openTasks(p.claimId)).toEqual([]);
   });
 
   it('two parts: status after the first, one notice after both', async () => {
@@ -476,8 +536,8 @@ describe('managed conversion', () => {
       actor()
     );
     await PayoutEscrowService.publishConfirmation(p.claimId, p.id, id, actor());
-    // The summary e-mail already went out; nothing more is sent.
-    expect(subjects()).toEqual([]);
+    // Published next to a saved summary, it is a proof of payment.
+    expect(subjects()).toEqual(['Your proof of payment is available']);
 
     await PayoutEscrowService.onwardReturned(
       p.claimId,

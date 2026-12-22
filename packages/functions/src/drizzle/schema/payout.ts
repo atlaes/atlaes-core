@@ -399,6 +399,8 @@ export const payoutConfirmations = claims.table(
     publishedBy: uuid('published_by'),
     withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
     withdrawnBy: uuid('withdrawn_by'),
+    /** v1.6 §7: published as proof of payment in an investigation (0060). */
+    proof: boolean('proof').notNull().default(false),
   },
   (t) => ({
     releasePartUq: uniqueIndex('payout_confirmations_release_part_uq')
