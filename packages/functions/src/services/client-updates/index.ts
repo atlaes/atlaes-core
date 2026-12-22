@@ -23,7 +23,12 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { env } from '../../utils/env';
 import { uploadFile, getPresignedUrl } from '../../utils/s3';
-import { auditLogs, documents, users } from '../../drizzle/schema/shared';
+import {
+  auditLogs,
+  documents,
+  signatures,
+  users,
+} from '../../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
@@ -1824,6 +1829,18 @@ export class ClientUpdatesService {
         .where(eq(claimDocuments.claimId, row.id)),
     ]);
 
+    // The signature drawn in the claim (its own table, not a document).
+    const signed = await db
+      .select({
+        id: signatures.id,
+        s3Key: signatures.s3Key,
+        signatureData: signatures.signatureData,
+        createdAt: signatures.createdAt,
+      })
+      .from(claimsTable)
+      .innerJoin(signatures, eq(signatures.id, claimsTable.signatureId))
+      .where(and(eq(claimsTable.id, row.id), eq(signatures.userId, userId)));
+
     const task = customerTaskOf(row);
     const action = officeActionOf(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
@@ -1899,6 +1916,22 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
     }
+    // Tester run 21 Dec 2026, 7.2: the signature was missing from the list.
+    for (const sig of signed)
+      if (sig.s3Key)
+        documentsOut.push({
+          id: sig.id,
+          fileName: 'signature.png',
+          fileType: 'image/png',
+          // Decoded size of the base64 PNG.
+          fileSize: Math.floor(
+            (sig.signatureData.replace(/^data:[^,]*,/, '').length * 3) / 4
+          ),
+          kind: 'claim',
+          role: 'signature',
+          createdAt: sig.createdAt,
+          url: await withUrl(sig.s3Key),
+        });
     for (const l of letters)
       documentsOut.push({
         id: l.document.id,

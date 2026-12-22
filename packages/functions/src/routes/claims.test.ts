@@ -437,6 +437,24 @@ describe('Claims Routes', () => {
       expect(data.claim.claimType).toBe(claimPersonalInfo.claimType);
     });
 
+    it('refuses a move-out date in the future (phone pickers ignore max)', async () => {
+      const { token } = await createTestUserWithToken();
+      const createRes = await request('POST', '/api/claims', {}, {
+        Authorization: `Bearer ${token}`,
+      });
+      const { claim } = await createRes.json();
+      createdClaimIds.push(claim.id);
+      const put = (moveOutDate: string) =>
+        request('PUT', `/api/claims/${claim.id}`, { moveOutDate }, {
+          Authorization: `Bearer ${token}`,
+        });
+      const future = new Date(Date.now() + 3 * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+      expect((await put(future)).status).toBe(400);
+      expect((await put('2025-06-30')).status).toBe(200);
+    });
+
     it('updates claim with address info', async () => {
       const { token } = await createTestUserWithToken();
 

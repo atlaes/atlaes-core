@@ -268,6 +268,7 @@ const ROLE_LABELS: Record<string, string> = {
   abmeldung: 'Deregistration (Abmeldung)',
   bank_statement: 'Bank statement',
   certified_id_form: 'Certified identity form',
+  signature: 'Your signature',
   letter: 'Letter from the pension office',
   task_document: 'Requested document',
 };
