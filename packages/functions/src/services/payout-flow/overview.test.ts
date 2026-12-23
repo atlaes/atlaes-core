@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { countsOf, nextActionFor, type OverviewRow } from './overview';
+import {
+  countsOf,
+  nextActionFor,
+  stallAlert,
+  type OverviewRow,
+} from './overview';
 
 const row = (o: Partial<OverviewRow>): OverviewRow => ({
   claimId: 'c',
@@ -80,5 +85,34 @@ describe('payouts overview counters (v1.6 H01)', () => {
         today
       )
     ).toMatch(/fund SummitFX/);
+  });
+});
+
+describe('stalled SummitFX payouts', () => {
+  // Funded on Wednesday 23 Dec; 25 Dec is a holiday, 26 and 27 a weekend.
+  const closures = new Set(['2026-12-25', '2026-12-26']);
+  const funded = { status: 'funding', fundedOn: '2026-12-23' } as const;
+
+  it('alerts after the set working days, closed days skipped', () => {
+    expect(stallAlert(funded, '2026-12-24', 2, closures)).toBeNull();
+    expect(stallAlert(funded, '2026-12-27', 2, closures)).toBeNull();
+    expect(stallAlert(funded, '2026-12-28', 2, closures)).toBe(
+      'SummitFX: no dispatch for 2 working days'
+    );
+    expect(stallAlert(funded, '2026-12-28', 3, closures)).toBeNull();
+    expect(stallAlert(funded, '2026-12-24', 1, closures)).toBe(
+      'SummitFX: no dispatch for 1 working day'
+    );
+  });
+
+  it('leaves unfunded, held and dispatched payouts alone', () => {
+    const today = '2027-01-15';
+    expect(
+      stallAlert({ status: 'preparing', fundedOn: null }, today, 2, closures)
+    ).toBeNull();
+    for (const status of ['on_hold', 'in_transit', 'received'] as const)
+      expect(
+        stallAlert({ status, fundedOn: '2026-12-23' }, today, 2, closures)
+      ).toBeNull();
   });
 });

@@ -88,7 +88,7 @@ import {
   type PayoutProduct,
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
-import { senderIdentity } from './signers';
+import { assignedManager, senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -675,7 +675,14 @@ export class PayoutEmailService {
     const release = a.releaseId
       ? (snap.releases.find((r) => r.id === a.releaseId) ?? null)
       : (snap.releases.find((r) => r.status === 'open') ?? null);
-    const sender = senderIdentity(product, snap.manager);
+    const sender =
+      product === 'gpr'
+        ? senderIdentity(
+            product,
+            assignedManager(snap.manager, snap.managerEmail),
+            await OpsSettingsService.payoutSigner()
+          )
+        : senderIdentity(product, snap.manager);
     const reviews =
       a.template === 'E5'
         ? (await OpsSettingsService.payoutReviews())[product]

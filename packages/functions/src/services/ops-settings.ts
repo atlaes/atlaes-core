@@ -23,6 +23,10 @@
  * - "payout_signing": pauses the signing of payment instructions (Johannes,
  *   21 Dec 2026: nobody signs before Vividius approved the wording). Paused
  *   in production until staff open it; open on staging and locally.
+ * - "payout_signer": how GPR payout e-mails are signed (Johannes, 23 Dec
+ *   2026): the case manager's first name, else the team name.
+ * - "summitfx_stall": working days after which a funded SummitFX payout
+ *   without a dispatch shows under Needs attention (same message).
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -231,6 +235,24 @@ export function defaultPayoutSigning(
   return { paused: stage === 'production' };
 }
 
+export const payoutSignerSettingSchema = z.object({
+  signWith: z.enum(['first_name', 'full_name', 'team']).default('first_name'),
+  /** Signs when nobody is assigned, and always with 'team'. */
+  teamName: line(80)
+    .pipe(z.string().min(1, 'Enter the team name'))
+    .default('Germany Pension Refund Team'),
+});
+export type PayoutSignerSetting = z.output<typeof payoutSignerSettingSchema>;
+export const DEFAULT_PAYOUT_SIGNER: PayoutSignerSetting =
+  payoutSignerSettingSchema.parse({});
+
+export const summitFxStallSettingSchema = z.object({
+  workingDays: z.number().int().min(1).max(30).default(2),
+});
+export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
+export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
+  summitFxStallSettingSchema.parse({});
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -323,6 +345,16 @@ const SETTINGS = {
     label: 'Signing of payment instructions',
     schema: payoutSigningSettingSchema,
     fallback: defaultPayoutSigning() as unknown,
+  },
+  payout_signer: {
+    label: 'Signature of payout e-mails (GPR)',
+    schema: payoutSignerSettingSchema,
+    fallback: DEFAULT_PAYOUT_SIGNER as unknown,
+  },
+  summitfx_stall: {
+    label: 'Stalled SummitFX payouts',
+    schema: summitFxStallSettingSchema,
+    fallback: DEFAULT_SUMMITFX_STALL as unknown,
   },
 } as const;
 
@@ -491,6 +523,24 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return true;
+    }
+  }
+
+  static async payoutSigner(): Promise<PayoutSignerSetting> {
+    try {
+      return view('payout_signer', await load()).value as PayoutSignerSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_PAYOUT_SIGNER;
+    }
+  }
+
+  static async summitFxStall(): Promise<SummitFxStallSetting> {
+    try {
+      return view('summitfx_stall', await load()).value as SummitFxStallSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_SUMMITFX_STALL;
     }
   }
 
