@@ -1,0 +1,176 @@
+'use client';
+
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  getOpsSettings,
+  saveOpsSetting,
+  type OpsSetting,
+  type PayoutSignerSetting,
+  type SummitFxStallSetting,
+} from '@/lib/ops-settings-api';
+import {
+  Button,
+  ErrorText,
+  Field,
+  Spinner,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
+
+const QUERY_KEY = ['admin-ops-settings'];
+
+/** Settings → who signs GPR payout e-mails, and when SummitFX is late. */
+export function PayoutServiceCard() {
+  const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
+  const signer = settings.data?.find((s) => s.key === 'payout_signer');
+  const stall = settings.data?.find((s) => s.key === 'summitfx_stall');
+  return (
+    <section className="rounded-lg border border-gray-200 bg-white p-4">
+      <h2 className="text-sm font-semibold text-gray-900">
+        Payout e-mails and SummitFX (GPR)
+      </h2>
+      {settings.isLoading ? (
+        <Spinner />
+      ) : settings.isError || !signer || !stall ? (
+        <div className="mt-3">
+          <ErrorText
+            error={settings.error}
+            fallback="Could not load the settings"
+          />
+        </div>
+      ) : (
+        <div className="mt-4 divide-y divide-gray-100">
+          <SignerForm key={`s${signer.updatedAt}`} setting={signer} />
+          <StallForm key={`f${stall.updatedAt}`} setting={stall} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Changed({ setting }: { setting: OpsSetting }) {
+  return (
+    <p className="text-xs text-gray-500">
+      {setting.updatedAt
+        ? `Changed ${formatDate(setting.updatedAt, true)}${setting.updatedByEmail ? ` by ${setting.updatedByEmail}` : ''}`
+        : 'Default, not changed yet'}
+    </p>
+  );
+}
+
+function SignerForm({ setting }: { setting: OpsSetting }) {
+  const queryClient = useQueryClient();
+  const current = setting.value as PayoutSignerSetting;
+  const [form, setForm] = useState(current);
+  const save = useMutation({
+    mutationFn: () =>
+      saveOpsSetting('payout_signer', {
+        signWith: form.signWith,
+        teamName: form.teamName.trim(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+  const changed =
+    form.signWith !== current.signWith ||
+    form.teamName.trim() !== current.teamName;
+  return (
+    <form
+      className="space-y-3 pb-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <Field label="Sign payout e-mails with" htmlFor="signer-mode">
+        <select
+          id="signer-mode"
+          className={inputClass}
+          value={form.signWith}
+          onChange={(e) =>
+            setForm({
+              ...form,
+              signWith: e.target.value as PayoutSignerSetting['signWith'],
+            })
+          }
+        >
+          <option value="first_name">Case manager’s first name</option>
+          <option value="full_name">Case manager’s full name</option>
+          <option value="team">Always the team name</option>
+        </select>
+      </Field>
+      <Field
+        label="Team name"
+        htmlFor="signer-team"
+        hint="Signs when no case manager is assigned."
+      >
+        <input
+          id="signer-team"
+          className={inputClass}
+          maxLength={80}
+          value={form.teamName}
+          onChange={(e) => setForm({ ...form, teamName: e.target.value })}
+        />
+      </Field>
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save" />
+      )}
+      <Changed setting={setting} />
+      <Button
+        type="submit"
+        size="sm"
+        disabled={!changed || !form.teamName.trim() || save.isPending}
+      >
+        {save.isPending ? 'Saving…' : 'Save'}
+      </Button>
+    </form>
+  );
+}
+
+function StallForm({ setting }: { setting: OpsSetting }) {
+  const queryClient = useQueryClient();
+  const current = setting.value as SummitFxStallSetting;
+  const [value, setValue] = useState(String(current.workingDays));
+  const days = Number(value);
+  const valid = Number.isInteger(days) && days >= 1 && days <= 30;
+  const save = useMutation({
+    mutationFn: () => saveOpsSetting('summitfx_stall', { workingDays: days }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+  return (
+    <form
+      className="space-y-3 pt-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid) save.mutate();
+      }}
+    >
+      <Field
+        label="Flag stalled SummitFX payouts after (working days)"
+        htmlFor="stall-days"
+        hint="Counted from the day the law firm funded the payout. Shown on Payouts under Needs attention; no e-mail is sent."
+      >
+        <input
+          id="stall-days"
+          type="number"
+          min={1}
+          max={30}
+          className={inputClass}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+      </Field>
+      {save.isError && (
+        <ErrorText error={save.error} fallback="Could not save" />
+      )}
+      <Changed setting={setting} />
+      <Button
+        type="submit"
+        size="sm"
+        disabled={!valid || days === current.workingDays || save.isPending}
+      >
+        {save.isPending ? 'Saving…' : 'Save'}
+      </Button>
+    </form>
+  );
+}

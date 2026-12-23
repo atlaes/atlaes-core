@@ -22,6 +22,8 @@ import { claimCase } from '../client-updates/case-columns';
 import { clientTransfer } from '../payout-queue/lines';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
+import { OpsSettingsService } from '../ops-settings';
+import { businessDaysElapsed, type Closures } from '../working-days';
 import { readinessGated } from './readiness';
 import { todayBerlin, type IsoDate } from './deadlines';
 import { PayoutSummaryService, countryName, maskedAccount } from './summary';
@@ -110,6 +112,24 @@ export function nextActionFor(
   }
 }
 
+/**
+ * SummitFX has the euros but has not confirmed the dispatch for the set
+ * number of working days (Johannes, 23 Dec 2026). Shown under Needs
+ * attention only: a payout task would also send a staff e-mail.
+ */
+export function stallAlert(
+  r: Pick<OverviewRow, 'status' | 'fundedOn'>,
+  today: IsoDate,
+  workingDays: number,
+  closures: Closures
+): string | null {
+  if (r.status !== 'funding' || !r.fundedOn) return null;
+  const waited = businessDaysElapsed(r.fundedOn, today, closures);
+  return waited >= workingDays
+    ? `SummitFX: no dispatch for ${waited} working ${waited === 1 ? 'day' : 'days'}`
+    : null;
+}
+
 export class PayoutOverviewService {
   static async list(today: IsoDate = todayBerlin()): Promise<Overview> {
     const pairs = await db
@@ -151,6 +171,10 @@ export class PayoutOverviewService {
         .from(claimCase)
         .where(inArray(claimCase.id, claimIds)),
       PayoutSummaryService.live(ids),
+    ]);
+    const [{ workingDays: stallDays }, closures] = await Promise.all([
+      OpsSettingsService.summitFxStall(),
+      OpsSettingsService.closures(),
     ]);
     const investigations = new Map<string, Investigation>();
     for (const claimId of claimIds) {
@@ -194,12 +218,19 @@ export class PayoutOverviewService {
       const mineTasks = tasks.filter(
         (k) => k.releaseId === r.id || (!k.releaseId && k.claimId === c.id)
       );
+      const stalled = stallAlert(
+        { status, fundedOn },
+        today,
+        stallDays,
+        closures
+      );
       const alerts = [
         ...new Set([
           ...mineTasks
             .filter((k) => k.urgent)
             .map((k) => PAYOUT_TASK_LABELS[k.kind as PayoutTaskKind] ?? k.kind),
           ...(c.payoutHoldAt ? ['Payout hold'] : []),
+          ...(stalled ? [stalled] : []),
           ...(summary === 'failed' ? ['Payment summary failed'] : []),
           ...(status === 'not_received' &&
           inv?.nextFollowUpOn &&
