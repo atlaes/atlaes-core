@@ -103,6 +103,8 @@ describe('admin ops settings', () => {
       'working_calendar',
       'refund_documents',
       'payout_signing',
+      'payout_signer',
+      'summitfx_stall',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

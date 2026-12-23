@@ -4,9 +4,14 @@
  * link. Headshots are served by the GPR site (apps/gpr/public/email/
  * signatures). A manager without a profile signs "Your case manager";
  * no manager at all → the team signature.
+ *
+ * GPR (Johannes, 23 Dec 2026): signed with the first name of the assigned
+ * case manager, else the team name; Settings → "payout_signer".
  */
 
 import type { PayoutEmailSigner } from '../gpr-payout/email-templates/layout';
+import { DEFAULT_COMMUNICATION_OWNER } from '../client-updates/case-columns';
+import type { PayoutSignerSetting } from '../ops-settings';
 import type { PayoutProduct } from './templates';
 import { PRODUCT_FIELDS } from './templates';
 
@@ -65,33 +70,52 @@ export interface SenderIdentity {
 }
 
 /**
+ * The person a case is assigned to. Every claim starts with the column
+ * default as its owner; without an e-mail address nobody assigned it.
+ */
+export function assignedManager(
+  owner: string | null | undefined,
+  ownerEmail: string | null | undefined
+): string | null {
+  const name = (owner ?? '').trim();
+  if (!name) return null;
+  if (name === DEFAULT_COMMUNICATION_OWNER && !(ownerEmail ?? '').trim())
+    return null;
+  return name;
+}
+
+/**
  * Sender display "[first name] | [brand]" and the signature; without a
- * manager "[brand] Team" with a team signature.
+ * manager "[brand] Team" with a team signature. `setting` is GPR's.
  */
 export function senderIdentity(
   product: PayoutProduct,
-  manager: string | null | undefined
+  manager: string | null | undefined,
+  setting: PayoutSignerSetting | null = null
 ): SenderIdentity {
   const brand = PRODUCT_FIELDS[product].brand;
   const trustpilot =
     product === 'gpr'
       ? { url: GPR_TRUSTPILOT_URL, label: 'See our reviews on Trustpilot' }
       : null;
-  const name = (manager ?? '').trim();
+  const name = setting?.signWith === 'team' ? '' : (manager ?? '').trim();
   if (!name) {
+    const team = setting?.teamName ?? `${brand} Team`;
     return {
-      fromName: `${brand} Team`,
+      fromName: team,
       hasManager: false,
-      signer: { name: `${brand} Team`, role: '', brand: '', trustpilot },
+      signer: { name: team, role: '', brand: '', trustpilot },
     };
   }
   const profile = signerProfile(name);
   const base = siteBase();
+  const fullName = profile?.name ?? name;
+  const firstName = fullName.split(/\s+/)[0];
   return {
-    fromName: `${(profile?.name ?? name).split(' ')[0]} | ${brand}`,
+    fromName: `${firstName} | ${brand}`,
     hasManager: true,
     signer: {
-      name: profile?.name ?? name,
+      name: setting?.signWith === 'first_name' ? firstName : fullName,
       role: profile?.role ?? 'Your case manager',
       brand,
       headshotUrl:
