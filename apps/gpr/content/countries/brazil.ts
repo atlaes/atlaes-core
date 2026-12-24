@@ -103,7 +103,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. Your refund may include:',
+          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low2026}} to {{M-17.max2026Rounded}}. Your refund may include:',
           sp: [],
         },
         {
@@ -304,7 +304,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can Brazilians get back?',
-      a: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low}} to {{M-17.max2026Rounded}}. The refund returns 100% of mandatory contributions paid from your salary and 50% of voluntary contributions.',
+      a: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The refund returns 100% of mandatory contributions paid from your salary and 50% of voluntary contributions.',
     },
     {
       q: 'How much does the service cost?',

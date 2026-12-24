@@ -114,7 +114,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}. The spread reflects differences in salary, contribution years, and personal work history.',
+          x: 'The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The spread reflects differences in salary, contribution years, and personal work history.',
           sp: [],
         },
         {

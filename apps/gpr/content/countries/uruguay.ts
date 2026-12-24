@@ -63,7 +63,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "While you were employed in Germany, 9.3% of your gross salary (the rate since 2018) was deducted up to the income threshold — €8,450 per month in 2026 (2025: €8,050) — and transferred to the German pension insurance. The refund returns 100% of those employee deductions and 50% of any voluntary contributions; the employer's share stays behind. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}.",
+          x: "While you were employed in Germany, 9.3% of your gross salary (the rate since 2018) was deducted up to the income threshold — €8,450 per month in 2026 (2025: €8,050) — and transferred to the German pension insurance. The refund returns 100% of those employee deductions and 50% of any voluntary contributions; the employer's share stays behind. The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), with 2026 refunds ranging from {{M-17.low2026}} to {{M-17.max2026Rounded}}.",
           sp: [],
         },
         {

@@ -115,7 +115,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. The legal composition: 100% of the employee pension contributions deducted from your German salary, 50% of voluntary or self-employed contributions, plus or minus adjustments from a divorce-court pension equalization. The employer's half stays in the system. Since 2018 the employee rate has been 9.3% of gross salary, capped at the monthly Beitragsbemessungsgrenze — €8,450 in 2026 (2025: €8,050); pay above the cap carried no deductions.",
+          x: "The refunds received in escrow for our clients in 2026 (all nationalities) show an average refund of {{M-04.mean}} and a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}) — 2026 refunds ranged from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The legal composition: 100% of the employee pension contributions deducted from your German salary, 50% of voluntary or self-employed contributions, plus or minus adjustments from a divorce-court pension equalization. The employer's half stays in the system. Since 2018 the employee rate has been 9.3% of gross salary, capped at the monthly Beitragsbemessungsgrenze — €8,450 in 2026 (2025: €8,050); pay above the cap carried no deductions.",
           sp: [],
         },
         {

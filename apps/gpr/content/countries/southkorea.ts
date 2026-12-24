@@ -115,7 +115,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. The mechanics: 100% of the mandatory contributions deducted from your salary come back, plus 50% of any voluntary or self-employed contributions. The employer's matching share stays with the system — the refund returns your half.",
+          x: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The mechanics: 100% of the mandatory contributions deducted from your salary come back, plus 50% of any voluntary or self-employed contributions. The employer's matching share stays with the system — the refund returns your half.",
           sp: [],
         },
         {
@@ -344,7 +344,7 @@ const page: CountryPageData = {
     },
     {
       q: 'How much can South Korean citizens claim?',
-      a: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low}} to {{M-17.max2026Rounded}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
+      a: "Across the refunds received in escrow for our clients in 2026 — every nationality we serve — the average refund stands at {{M-04.meanShort}} (calculated {{M-04.calculatedOn}}), with 2026 refunds from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The refund returns 100% of the mandatory contributions deducted from your salary and 50% of voluntary contributions; the employer's share is never refunded.",
     },
     {
       q: 'How digital is the claim?',

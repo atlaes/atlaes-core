@@ -27,6 +27,8 @@ const STALE: string[] = [
   // overall refund values (Q3 and earlier passes)
   '€11,571.66', '€11,572', 'around €11,600', '€11,546', '€11,498',
   '€11,438', '€10,327', 'GPR-RFS-2026-Q3-v1', '24 August 2026',
+  // range of completed refunds on record (before Johannes, 16 Dec 2026)
+  '€53,000', '53.000 €', 'under €200 to over', 'unter 200 € bis',
   // country segments (Q3 and the August pass)
   '€13,407', '€13,391', '€12,698', '€11,282', '€11,348', '€9,509',
   '€7,615', '€7,438', '€5,902', '€12,859', '€12,237', '€11,027',
