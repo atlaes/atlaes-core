@@ -150,12 +150,22 @@ interface PersonReading {
   dateOfBirth?: string;
 }
 
-const norm = (s: string | undefined) =>
-  (s ?? '')
+const norm = (s: string) => {
+  const plain = s
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z]/gi, '')
     .toLowerCase();
+  // Letters and digits of any script, so dates and non-Latin names compare.
+  return plain.replace(/[^\p{L}\p{N}]/gu, '');
+};
+
+/** Both values are there and differ beyond case, accents and punctuation. */
+export function readingsDiffer(
+  x: string | null | undefined,
+  y: string | null | undefined
+): boolean {
+  return !!x && !!y && norm(x) !== norm(y);
+}
 
 /**
  * Review notes for ops before filing (handover §05): an unknown cause of
@@ -176,17 +186,15 @@ export function survivorReviewNotes(args: {
   const a = args.deathCertificate;
   const b = args.deceasedPassport;
   if (a && b) {
-    const differs = (x?: string, y?: string) =>
-      !!x && !!y && norm(x) !== norm(y);
-    if (differs(a.lastName, b.lastName))
+    if (readingsDiffer(a.lastName, b.lastName))
       notes.push(
         'Surname differs between the death certificate and the late spouse’s passport.'
       );
-    if (differs(a.firstName, b.firstName))
+    if (readingsDiffer(a.firstName, b.firstName))
       notes.push(
         'Given names differ between the death certificate and the late spouse’s passport.'
       );
-    if (a.dateOfBirth && b.dateOfBirth && a.dateOfBirth !== b.dateOfBirth)
+    if (readingsDiffer(a.dateOfBirth, b.dateOfBirth))
       notes.push(
         'Date of birth differs between the death certificate and the late spouse’s passport.'
       );

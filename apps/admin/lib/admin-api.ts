@@ -701,6 +701,41 @@ export async function uploadAbmeldung(
   return data;
 }
 
+export interface LateSpouseField {
+  key: string;
+  label: string;
+  confirmed: string | null;
+  deathCertificate: string | null;
+  passport: string | null;
+  differs: boolean;
+}
+
+export interface LateSpouseState {
+  /** False for every claim that is not a surviving-spouse claim. */
+  applicable: boolean;
+  fields: LateSpouseField[];
+  causeUnknown: boolean;
+  deathFromAccident: boolean | null;
+  svNummer: string | null;
+  placeOfDeath: string | null;
+  passportNumber: string | null;
+  marriageCertificateIssueDate: string | null;
+  marriageDate: string | null;
+  documents: {
+    role: 'death_certificate' | 'deceased_passport' | 'marriage_certificate';
+    documentId: string;
+    fileName: string;
+    fileType: string;
+  }[];
+  notes: string[];
+  missing: string[];
+}
+
+export async function getLateSpouse(claimId: string): Promise<LateSpouseState> {
+  const { data } = await apiClient.get(`/admin/claims/${claimId}/late-spouse`);
+  return data;
+}
+
 export interface ClientDetailsValues {
   email: string | null;
   phone: string | null;

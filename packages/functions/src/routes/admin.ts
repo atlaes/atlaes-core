@@ -43,6 +43,7 @@ import {
   ClientDetailsService,
   clientDetailsSchema,
 } from '../services/client-details-admin';
+import { getLateSpouse, LateSpouseError } from '../services/late-spouse-admin';
 
 const admin = new Hono();
 
@@ -752,6 +753,26 @@ admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
     logger.error('Admin Abmeldung upload error', toErrorMeta(error));
     return c.json(
       { success: false, error: 'Failed to attach the certificate' },
+      500
+    );
+  }
+});
+
+// Surviving-spouse claims: the late spouse's confirmed details next to what
+// the documents say. `applicable: false` for every other claim.
+admin.get('/claims/:id/late-spouse', validateUuidParams('id'), async (c) => {
+  try {
+    return c.json({
+      success: true,
+      ...(await getLateSpouse(c.req.param('id') as string)),
+    });
+  } catch (error) {
+    if (error instanceof LateSpouseError) {
+      return c.json({ success: false, error: error.message }, error.status);
+    }
+    logger.error('Admin late spouse error', toErrorMeta(error));
+    return c.json(
+      { success: false, error: 'Failed to load the late spouse’s details' },
       500
     );
   }
