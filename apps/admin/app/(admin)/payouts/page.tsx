@@ -68,6 +68,10 @@ const COLUMNS = [
   'Alert',
 ] as const;
 
+/** On screen the alert follows the client: the table is wider than most
+ * screens. The CSV keeps the order above. */
+const TABLE_COLUMNS = ['Payout ID', 'Client', 'Alert', ...COLUMNS.slice(2, -1)];
+
 function csvOf(rows: PayoutOverviewRow[]): string {
   const cell = (v: string | number | null) => {
     const s = v == null ? '' : String(v);
@@ -298,11 +302,9 @@ export default function PayoutsOverviewPage() {
           ) : (
             <Table>
               <TableHead>
-                <tr>
-                  {COLUMNS.map((c) => (
-                    <Th key={c}>{c}</Th>
-                  ))}
-                </tr>
+                {TABLE_COLUMNS.map((c) => (
+                  <Th key={c}>{c}</Th>
+                ))}
               </TableHead>
               <TableBody>
                 {rows.map((r) => (
@@ -316,6 +318,9 @@ export default function PayoutsOverviewPage() {
                       </Link>
                     </Td>
                     <Td>{r.clientName}</Td>
+                    <Td className="text-red-700">
+                      {r.alerts.join(', ') || '—'}
+                    </Td>
                     <Td align="right" className="tabular-nums">
                       {euro(r.netEur)}
                     </Td>
@@ -348,9 +353,6 @@ export default function PayoutsOverviewPage() {
                         : ''}
                     </Td>
                     <Td>{r.owner ?? '—'}</Td>
-                    <Td className="text-red-700">
-                      {r.alerts.join(', ') || '—'}
-                    </Td>
                   </tr>
                 ))}
               </TableBody>
