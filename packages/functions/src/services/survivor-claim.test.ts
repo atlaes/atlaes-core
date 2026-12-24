@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   lateSpouseSchema,
   marriageCertificateIssuedAfterDeath,
+  readingsDiffer,
   survivorReviewNotes,
   validateSurvivorIntake,
   type LateSpouseDetails,
@@ -70,9 +71,9 @@ describe('survivor intake validation', () => {
         'The marriage certificate must have been issued after the date of death',
       ]);
     }
-    expect(marriageCertificateIssuedAfterDeath('2025-11-04', '2025-11-03')).toBe(
-      true
-    );
+    expect(
+      marriageCertificateIssuedAfterDeath('2025-11-04', '2025-11-03')
+    ).toBe(true);
     expect(marriageCertificateIssuedAfterDeath(null, '2025-11-03')).toBe(false);
   });
 
@@ -157,6 +158,15 @@ describe('survivor review notes', () => {
         deceasedPassport: { firstName: 'JOSE', lastName: 'MULLER' },
       })
     ).toEqual([]);
+  });
+});
+
+describe('comparing readings', () => {
+  it('compares names in other scripts and ignores a missing value', () => {
+    expect(readingsDiffer('Ivanov', 'IVANOV ')).toBe(false);
+    expect(readingsDiffer('Иванов', 'Петров')).toBe(true);
+    expect(readingsDiffer('1961-04-02', '1961-02-04')).toBe(true);
+    expect(readingsDiffer('Mokoena', null)).toBe(false);
   });
 });
 
