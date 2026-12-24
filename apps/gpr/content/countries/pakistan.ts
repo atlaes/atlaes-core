@@ -407,7 +407,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From Pakistan or the Gulf that route is paper: form V0901 travels by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body: the German mission, or a notary or other authority whose certification the pension office accepts for that form. In a managed claim, the analog step is a single page we prepare for you. Our V0901 guide walks through the form section by section, and the pension-office guide tells you where to send it.',
+          x: 'If you file the claim yourself, the route from Pakistan or the Gulf is paper: form V0901 travels by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body: the German mission, or a notary or other authority whose certification the pension office accepts for that form. In a managed claim, the analog step is a single page we prepare for you. Our V0901 guide walks through the form section by section, and the pension-office guide tells you where to send it.',
           sp: [
             {
               k: 'a',

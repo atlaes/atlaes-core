@@ -401,7 +401,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From Egypt or the Gulf, that means form V0901 on paper and in the post — ordinary email is not accepted for identity reasons, and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body, from Egypt in practice the Embassy or the honorary consul in Alexandria, or a bank where its certification is accepted for that form. In a managed claim, the analog step is a single page we prepare for you. Our V0901 guide explains the form section by section.',
+          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From Egypt or the Gulf, that means form V0901 on paper and in the post — ordinary email is not accepted for identity reasons, and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body, from Egypt in practice the Embassy or the honorary consul in Alexandria, or a bank where its certification is accepted for that form. In a managed claim, the analog step is a single page we prepare for you. In the managed route, we prepare your application, our German partner law firm reviews and submits it, and our fee is due only after a successful refund. Our V0901 guide explains the form section by section.',
           sp: [
             {
               k: 'a',
