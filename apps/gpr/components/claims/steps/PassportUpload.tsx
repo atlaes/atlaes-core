@@ -43,7 +43,7 @@ const MONTHS: Record<string, string> = {
  * Unknown input gives '' so the field shows empty instead of a value the
  * API rejects.
  */
-function normalizeDateToISO(dateStr: string | undefined | null): string {
+export function normalizeDateToISO(dateStr: string | undefined | null): string {
   if (!dateStr) return '';
 
   // Remove any extra whitespace
@@ -153,6 +153,10 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
       setPreviousSurname(!!(claim.birthName || claim.formerNames));
     }
   }, [claim]);
+
+  // Surviving spouse: this is the client's own passport, after the late
+  // spouse's (Johannes, 17 Dec 2026).
+  const survivor = claim?.claimType === 'surviving_spouse';
 
   // Check if passport is uploaded
   const passportDoc = getDocumentByRole(documents, 'passport');
@@ -320,8 +324,12 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
       <ClaimsStepContainer
         claimId={claimId}
         stepName="passportUpload"
-        title="Upload your passport"
-        description="The German Pension Office requires your passport to verify your identity. We use it to prepare your refund documents automatically on your behalf."
+        title={survivor ? 'Upload your own passport' : 'Upload your passport'}
+        description={
+          survivor
+            ? 'Now upload your own passport. The German Pension Office needs it to confirm your identity as the applicant.'
+            : 'The German Pension Office requires your passport to verify your identity. We use it to prepare your refund documents automatically on your behalf.'
+        }
         canContinue={hasPassport}
         onContinue={() => {
           setReplacing(false);
@@ -366,7 +374,9 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
     <ClaimsStepContainer
       claimId={claimId}
       stepName="passportUpload"
-      title="Confirm your passport details"
+      title={
+        survivor ? 'Confirm your own details' : 'Confirm your passport details'
+      }
       description="These details will be used for your pension refund application."
       canContinue={canSubmitDetails && !isSubmitting}
       onContinue={handleDetailsSubmit}
@@ -477,8 +487,9 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
               />
             </div>
             <p className="claims-help-text">
-              This helps the pension office find your record if you worked in
-              Germany under a different name.
+              {survivor
+                ? 'This helps us match your details across your passport and marriage certificate.'
+                : 'This helps the pension office find your record if you worked in Germany under a different name.'}
             </p>
           </div>
         )}

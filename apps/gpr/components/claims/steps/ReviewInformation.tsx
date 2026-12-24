@@ -15,6 +15,7 @@ import {
   useCompleteStepMutation,
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { issueDateError } from '@/lib/survivor';
 import { ClaimStepName } from '@/lib/claims-api';
 import { INTAKE_PROFILES } from '@/components/account/payout/intake-profiles';
 
@@ -195,6 +196,29 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
     return documents?.find((doc) => doc.documentRole === role);
   };
 
+  const fileValue = (role: string, missing = 'Not uploaded') => {
+    const doc = getDocument(role);
+    return doc ? (
+      <span className="claims-review-file">
+        <FileText className="w-4 h-4" />
+        {doc.fileName}
+      </span>
+    ) : (
+      missing
+    );
+  };
+
+  // Surviving spouse (Figma F2 S09): the late spouse's details and the
+  // survivor documents; no last address in Germany, no contribution time.
+  const survivor = claim?.claimType === 'surviving_spouse';
+  const ls = claim?.lateSpouse ?? null;
+  const reviewItem = (label: string, value: React.ReactNode, full = false) => (
+    <div className={`claims-review-item${full ? ' full-width' : ''}`}>
+      <span className="claims-review-label">{label}</span>
+      <span className="claims-review-value">{value}</span>
+    </div>
+  );
+
   return (
     <ClaimsStepContainer
       claimId={claimId}
@@ -225,19 +249,10 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                     : 'Not selected'}
               </span>
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Passport</span>
-              <span className="claims-review-value">
-                {getDocument('passport') ? (
-                  <span className="claims-review-file">
-                    <FileText className="w-4 h-4" />
-                    {getDocument('passport')?.fileName}
-                  </span>
-                ) : (
-                  'Not uploaded'
-                )}
-              </span>
-            </div>
+            {reviewItem(
+              survivor ? 'Your passport' : 'Passport',
+              fileValue('passport')
+            )}
             {(claim?.birthName || claim?.formerNames) && (
               <div className="claims-review-item full-width">
                 <span className="claims-review-label">Previous surnames</span>
@@ -253,6 +268,95 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
             )}
           </div>
         </AccordionSection>
+
+        {survivor && (
+          <AccordionSection
+            title="Your late spouse"
+            isExpanded={!expandedSections.has('late-closed')}
+            onToggle={() => toggleSection('late-closed')}
+            onEdit={() => handleEdit('lateSpouse')}
+            isComplete={
+              !!ls?.dateOfDeath &&
+              typeof ls.deathFromAccident === 'boolean' &&
+              (!!ls.causeOfDeath || !!ls.causeUnknown) &&
+              !!getDocument('death_certificate') &&
+              !!getDocument('deceased_passport')
+            }
+          >
+            <div className="claims-review-grid">
+              {reviewItem(
+                'Name',
+                [ls?.firstName, ls?.lastName].filter(Boolean).join(' ') ||
+                  'Not provided'
+              )}
+              {reviewItem(
+                'Previous surnames',
+                [
+                  ls?.birthName && `${ls.birthName} (surname at birth)`,
+                  ls?.formerNames,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || 'None'
+              )}
+              {reviewItem('Date of birth', formatDate(ls?.dateOfBirth))}
+              {reviewItem('Place of birth', ls?.placeOfBirth || 'Not provided')}
+              {reviewItem('Nationality', ls?.nationality || 'Not provided')}
+              {reviewItem('Date of death', formatDate(ls?.dateOfDeath))}
+              {reviewItem(
+                'Cause of death',
+                ls?.causeUnknown
+                  ? 'Not known'
+                  : ls?.causeOfDeath || 'Not provided'
+              )}
+              {reviewItem(
+                'Accident, occupational disease or service injury',
+                ls?.deathFromAccident === true
+                  ? 'Yes'
+                  : ls?.deathFromAccident === false
+                    ? 'No'
+                    : 'Not answered'
+              )}
+              {reviewItem(
+                'German pension insurance number',
+                ls?.svNummer || 'Not provided (optional)'
+              )}
+              {reviewItem('Death certificate', fileValue('death_certificate'))}
+              {reviewItem(
+                'Late spouse’s passport',
+                fileValue('deceased_passport')
+              )}
+            </div>
+          </AccordionSection>
+        )}
+
+        {survivor && (
+          <AccordionSection
+            title="Marriage certificate"
+            isExpanded={!expandedSections.has('marriage-closed')}
+            onToggle={() => toggleSection('marriage-closed')}
+            onEdit={() => handleEdit('marriageCertificate')}
+            isComplete={
+              !!claim?.marriageCertificateIssueDate &&
+              !!getDocument('marriage_certificate') &&
+              !issueDateError(
+                claim.marriageCertificateIssueDate,
+                ls?.dateOfDeath
+              ) &&
+              !!ls?.dateOfDeath
+            }
+          >
+            <div className="claims-review-grid">
+              {reviewItem(
+                'Marriage certificate',
+                fileValue('marriage_certificate')
+              )}
+              {reviewItem(
+                'Date of issue',
+                formatDate(claim?.marriageCertificateIssueDate)
+              )}
+            </div>
+          </AccordionSection>
+        )}
 
         {/* Current Address */}
         <AccordionSection
@@ -273,76 +377,80 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
         </AccordionSection>
 
         {/* Last Address in Germany */}
-        <AccordionSection
-          title="Last Address in Germany"
-          isExpanded={expandedSections.has('german')}
-          onToggle={() => toggleSection('german')}
-          onEdit={() => handleEdit('lastAddressInGermany')}
-          isComplete={!!claim?.lastGermanAddress?.streetAddress}
-        >
-          <div className="claims-review-grid">
-            <div className="claims-review-item">
-              <span className="claims-review-label">German Address</span>
-              <span className="claims-review-value">
-                {formatGermanAddress(claim?.lastGermanAddress)}
-              </span>
+        {!survivor && (
+          <AccordionSection
+            title="Last Address in Germany"
+            isExpanded={expandedSections.has('german')}
+            onToggle={() => toggleSection('german')}
+            onEdit={() => handleEdit('lastAddressInGermany')}
+            isComplete={!!claim?.lastGermanAddress?.streetAddress}
+          >
+            <div className="claims-review-grid">
+              <div className="claims-review-item">
+                <span className="claims-review-label">German Address</span>
+                <span className="claims-review-value">
+                  {formatGermanAddress(claim?.lastGermanAddress)}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Move-out Date</span>
+                <span className="claims-review-value">
+                  {formatDate(claim?.moveOutDate)}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Abmeldung</span>
+                <span className="claims-review-value">
+                  {formatAbmeldungMethod(claim?.abmeldungMethod)}
+                </span>
+              </div>
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Move-out Date</span>
-              <span className="claims-review-value">
-                {formatDate(claim?.moveOutDate)}
-              </span>
-            </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Abmeldung</span>
-              <span className="claims-review-value">
-                {formatAbmeldungMethod(claim?.abmeldungMethod)}
-              </span>
-            </div>
-          </div>
-        </AccordionSection>
+          </AccordionSection>
+        )}
 
         {/* Social Insurance */}
-        <AccordionSection
-          title="Social Insurance Information"
-          isExpanded={expandedSections.has('insurance')}
-          onToggle={() => toggleSection('insurance')}
-          onEdit={() => handleEdit('germanSocialInsurance')}
-          isComplete={!!claim?.germanContributionMonths}
-        >
-          <div className="claims-review-grid">
-            <div className="claims-review-item">
-              <span className="claims-review-label">
-                German contribution time
-              </span>
-              <span className="claims-review-value">
-                {claim?.germanContributionMonths
-                  ? formatContributionTime(claim.germanContributionMonths)
-                  : 'Missing'}
-              </span>
+        {!survivor && (
+          <AccordionSection
+            title="Social Insurance Information"
+            isExpanded={expandedSections.has('insurance')}
+            onToggle={() => toggleSection('insurance')}
+            onEdit={() => handleEdit('germanSocialInsurance')}
+            isComplete={!!claim?.germanContributionMonths}
+          >
+            <div className="claims-review-grid">
+              <div className="claims-review-item">
+                <span className="claims-review-label">
+                  German contribution time
+                </span>
+                <span className="claims-review-value">
+                  {claim?.germanContributionMonths
+                    ? formatContributionTime(claim.germanContributionMonths)
+                    : 'Missing'}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">SV-Nummer</span>
+                <span className="claims-review-value">
+                  {claim?.germanSocialInsuranceNumber ||
+                    'Not provided (optional)'}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Payslip</span>
+                <span className="claims-review-value">
+                  {getDocument('payslip') ? (
+                    <span className="claims-review-file">
+                      <FileText className="w-4 h-4" />
+                      {getDocument('payslip')?.fileName}
+                    </span>
+                  ) : (
+                    'Not uploaded (optional)'
+                  )}
+                </span>
+              </div>
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">SV-Nummer</span>
-              <span className="claims-review-value">
-                {claim?.germanSocialInsuranceNumber ||
-                  'Not provided (optional)'}
-              </span>
-            </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Payslip</span>
-              <span className="claims-review-value">
-                {getDocument('payslip') ? (
-                  <span className="claims-review-file">
-                    <FileText className="w-4 h-4" />
-                    {getDocument('payslip')?.fileName}
-                  </span>
-                ) : (
-                  'Not uploaded (optional)'
-                )}
-              </span>
-            </div>
-          </div>
-        </AccordionSection>
+          </AccordionSection>
+        )}
 
         {/* Bank Details */}
         <AccordionSection
