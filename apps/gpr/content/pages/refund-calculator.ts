@@ -165,7 +165,7 @@ export const CALC_REFUNDS = {
   blocks: [
     {
       t: 'p',
-      x: 'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and those 2026 payouts ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. Where your estimate lands depends on your salary, your years, and the ceilings of the time — which is exactly what the calculator above works out.',
+      x: 'Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and those 2026 payouts ranged from {{M-17.low2026}} to {{M-17.max2026Rounded}}. Where your estimate lands depends on your salary, your years, and the ceilings of the time — which is exactly what the calculator above works out.',
     },
   ] as Block[],
 };
