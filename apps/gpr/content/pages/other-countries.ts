@@ -242,7 +242,7 @@ export const OTHER_COUNTRIES: RulesPageData = {
       h2: 'Applying yourself, official basis, and who we are',
       blocks: [
         p(
-          'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From outside Germany the official route is paper: form V0901 goes by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body. In a managed claim, the analog step is a single page we prepare for you. Our V0901 guide walks through the form section by section; the pension-office guide tells you where to send it.',
+          'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From outside Germany the official route is paper: form V0901 goes by post, because ordinary email is not accepted for identity reasons and fax is no longer available. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body. In a managed claim, the analog step is a single page we prepare for you. In the managed route, we prepare your application, our German partner law firm reviews and submits it, and our fee is due only after a successful refund. Our V0901 guide walks through the form section by section; the pension-office guide tells you where to send it.',
           [
             { k: 'a', x: 'V0901 guide', href: V0901 },
             { k: 'a', x: 'pension-office guide', href: OFFICE },

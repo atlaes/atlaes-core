@@ -378,7 +378,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. Self-filing from abroad means paper — form V0901 in the post, since ordinary email is not accepted for identity reasons and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself, so the application travels to the certifying body — the German mission, or a notary or bank whose certification the pension office accepts for that form. In a managed claim, the analog step is a single page we prepare for you. The form is walked through section by section in our V0901 guide.',
+          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. Self-filing from abroad means paper — form V0901 in the post, since ordinary email is not accepted for identity reasons and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself, so the application travels to the certifying body — the German mission, or a notary or bank whose certification the pension office accepts for that form. In a managed claim, the analog step is a single page we prepare for you. In the managed route, we prepare your application, our German partner law firm reviews and submits it, and our fee is due only after a successful refund. The form is walked through section by section in our V0901 guide.',
           sp: [
             {
               k: 'a',
