@@ -17,6 +17,15 @@ vi.mock('../utils/env', () => ({ env: mocks.env }));
 vi.mock('../utils/logger', () => ({
   logger: { info: () => {}, warn: () => {}, error: () => {} },
 }));
+vi.mock('./ops-settings', () => ({
+  OpsSettingsService: {
+    payoutSigner: async () => ({
+      senderName: 'Germany Pension Refund',
+      teamName: 'Germany Pension Refund Team',
+      caseTeamName: 'Your Case Management Team',
+    }),
+  },
+}));
 vi.mock('./email', () => ({
   sendClientMessageEmail: (...args: unknown[]) => {
     mocks.sendEmail(...args);
@@ -106,6 +115,7 @@ describe('ClientMessagesService.getContext', () => {
       to: 'client@example.com',
       brand: 'gpr',
       fromName: 'Germany Pension Refund',
+      signature: 'Your Case Management Team',
     });
 
     mocks.claimRows = [claim({ caseType: 'bav_cashout', applicationId: null })];
@@ -113,6 +123,7 @@ describe('ClientMessagesService.getContext', () => {
     expect(await ClientMessagesService.getContext(CLAIM)).toMatchObject({
       brand: 'companypension',
       replyTo: 'support@companypension.de',
+      signature: 'Your CompanyPension team',
     });
   });
 

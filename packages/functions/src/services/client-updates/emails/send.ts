@@ -92,7 +92,7 @@ export interface ClientUpdateMail {
   subject: string;
   paragraphs: string[];
   button?: { label: string; url: string } | null;
-  /** Display name of the named client account manager. */
+  /** Sender display name. */
   fromName: string;
   replyTo?: string | null;
 }

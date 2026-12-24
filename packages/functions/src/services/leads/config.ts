@@ -17,7 +17,6 @@ export function guideKeyForType(type: LeadType): GuideKey | null {
 
 /** Constants carried over from gpr-lead-endpoint-v7.3.gs. */
 export const leadsConfig = {
-  senderName: env.LEADS_SENDER_NAME,
   replyTo: env.LEADS_REPLY_TO,
   fromEmail: env.LEADS_FROM_EMAIL || env.SES_FROM_EMAIL,
   notifyEmail: env.LEADS_NOTIFY_EMAIL,

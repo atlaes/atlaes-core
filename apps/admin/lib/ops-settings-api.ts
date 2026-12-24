@@ -12,10 +12,11 @@ export type OpsSettingKey =
   | 'payout_signer'
   | 'summitfx_stall';
 
-/** GPR payout e-mails: who signs. */
+/** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
-  signWith: 'first_name' | 'full_name' | 'team';
+  senderName: string;
   teamName: string;
+  caseTeamName: string;
 }
 
 /** Funded SummitFX payouts without a dispatch: Needs attention. */

@@ -12,6 +12,7 @@ import {
 } from './gpr-payout/email-templates/layout';
 import { MAIL_BRANDS, defaultMailBrand, type MailBrand } from './mail-brand';
 import { mailbox } from '../utils/mail-headers';
+import { OpsSettingsService } from './ops-settings';
 
 const REGION = env.SES_REGION;
 const FROM_EMAIL = env.SES_FROM_EMAIL;
@@ -46,6 +47,20 @@ function isSuppressedE2eRecipient(to: string, label: string): boolean {
   return true;
 }
 
+/**
+ * GPR sender name and team signature (Settings, "payout_signer"). A mail
+ * without a sign-off (internal ops notices) stays without one.
+ */
+async function withGprNames(
+  email: PayoutEmailContent
+): Promise<{ email: PayoutEmailContent; fromName: string }> {
+  const names = await OpsSettingsService.payoutSigner();
+  return {
+    email: email.signature ? { ...email, signature: names.teamName } : email,
+    fromName: names.senderName,
+  };
+}
+
 /** Which site asked for the link; decides the branding of the e-mail. */
 export type MagicLinkBrand = 'companypension' | 'gpr';
 
@@ -71,7 +86,7 @@ export function gprMagicLinkEmail(magicLinkUrl: string): PayoutEmailContent {
       },
     ],
     closing: 'We look forward to helping you with your refund.',
-    signature: `Your ${GPR_BRAND} team`,
+    signature: MAIL_BRANDS.gpr.team,
   };
 }
 
@@ -84,14 +99,18 @@ export async function sendMagicLinkEmail(
   brand: MagicLinkBrand = 'companypension'
 ): Promise<boolean> {
   if (isSuppressedE2eRecipient(to, 'magic link')) return true;
-  const gpr = brand === 'gpr' ? gprMagicLinkEmail(magicLinkUrl) : null;
+  const named =
+    brand === 'gpr'
+      ? await withGprNames(gprMagicLinkEmail(magicLinkUrl))
+      : null;
+  const gpr = named?.email ?? null;
   const html = gpr
     ? renderPayoutEmailHtml(gpr)
     : generateMagicLinkEmailHtml(magicLinkUrl);
   const plainText = gpr
     ? renderPayoutEmailText(gpr)
     : generateMagicLinkEmailText(magicLinkUrl);
-  const fromName = gpr ? GPR_BRAND : 'CompanyPension';
+  const fromName = named?.fromName ?? 'CompanyPension';
   const subject = gpr ? gpr.subject : 'Your secure CompanyPension sign-in link';
 
   if (!isSesAvailable) {
@@ -234,7 +253,7 @@ export function gprContractWithdrawalEmail(
     preheader: 'We have received your contract withdrawal.',
     blocks,
     closing: '',
-    signature: `Your ${name} team`,
+    signature: MAIL_BRANDS.gpr.team,
   };
 }
 
@@ -249,15 +268,18 @@ export async function sendContractWithdrawalEmail(
   details: ContractWithdrawalEmailDetails
 ): Promise<boolean> {
   if (isSuppressedE2eRecipient(to, 'contract-withdrawal')) return true;
-  const gpr =
-    details.brand === 'gpr' ? gprContractWithdrawalEmail(to, details) : null;
+  const named =
+    details.brand === 'gpr'
+      ? await withGprNames(gprContractWithdrawalEmail(to, details))
+      : null;
+  const gpr = named?.email ?? null;
   const html = gpr
     ? renderPayoutEmailHtml(gpr)
     : generateContractWithdrawalEmailHtml(to, details);
   const plainText = gpr
     ? renderPayoutEmailText(gpr)
     : generateContractWithdrawalEmailText(to, details);
-  const fromName = gpr ? MAIL_BRANDS.gpr.name : 'CompanyPension';
+  const fromName = named?.fromName ?? 'CompanyPension';
   const subject = gpr
     ? gpr.subject
     : 'Confirmation of your CompanyPension contract withdrawal';
@@ -617,7 +639,7 @@ interface BrandedEmail {
   footnote?: string;
   /** Default: the stage's brand (services/mail-brand.ts). */
   brand?: MailBrand;
-  /** Sign-off line in the GPR layout ("Your … team"); none if unset. */
+  /** Sign-off line in the GPR layout (MAIL_BRANDS[brand].team); none if unset. */
   signature?: string;
   /** Where the recipient's reply goes; default: no Reply-To header. */
   replyTo?: string | null;
@@ -750,13 +772,15 @@ async function sendBrandedEmail(
     return true;
   }
   const brand = email.brand ?? defaultMailBrand();
-  const gpr = brand === 'gpr' ? gprBrandedEmail(email) : null;
+  const named =
+    brand === 'gpr' ? await withGprNames(gprBrandedEmail(email)) : null;
+  const gpr = named?.email ?? null;
   const html = gpr ? renderPayoutEmailHtml(gpr) : renderBrandedEmailHtml(email);
   const text = gpr ? renderPayoutEmailText(gpr) : renderBrandedEmailText(email);
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: mailbox(MAIL_BRANDS[brand].name, FROM_EMAIL),
+        Source: mailbox(named?.fromName ?? MAIL_BRANDS[brand].name, FROM_EMAIL),
         Destination: { ToAddresses: splitRecipients(to) },
         ReplyToAddresses: email.replyTo
           ? splitRecipients(email.replyTo)
@@ -897,7 +921,7 @@ export async function sendLawFirmInviteEmail(
     to,
     {
       brand,
-      signature: `Your ${name} team`,
+      signature: MAIL_BRANDS[brand].team,
       subject: `Your ${name} partner portal access (${details.firmName})`,
       heading: `Welcome to the ${name} partner portal`,
       paragraphs: [
@@ -928,7 +952,7 @@ export async function sendPortalSignInEmail(
     to,
     {
       brand,
-      signature: `Your ${name} team`,
+      signature: MAIL_BRANDS[brand].team,
       subject: `Your ${name} partner portal sign-in link`,
       heading: 'Sign in to the partner portal',
       paragraphs: [
@@ -981,7 +1005,7 @@ export async function sendClaimCorrectionRequestEmail(
     to,
     {
       brand,
-      signature: `Your ${name} team`,
+      signature: MAIL_BRANDS[brand].team,
       replyTo: details.replyTo ?? null,
       subject: details.documentLabel
         ? `Action needed: ${details.documentLabel}`
@@ -1025,7 +1049,7 @@ export async function sendFileFromConfirmEmail(
     to,
     {
       brand,
-      signature: `Your ${name} team`,
+      signature: MAIL_BRANDS[brand].team,
       replyTo: details.replyTo ?? null,
       subject: `Your application will be filed from ${date}`,
       heading: 'Has anything changed?',

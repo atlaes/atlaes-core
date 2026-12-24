@@ -23,6 +23,7 @@ import {
   type MailBrand,
 } from './mail-brand';
 import { sendClientMessageEmail } from './email';
+import { OpsSettingsService } from './ops-settings';
 
 export const CLIENT_MESSAGE_LIMITS = { subject: 200, body: 10000 } as const;
 
@@ -33,6 +34,8 @@ export interface ClientMessageContext {
   brand: MailBrand;
   /** Sender name the client sees. */
   fromName: string;
+  /** Sign-off the compose box starts with. */
+  signature: string;
 }
 
 export interface ClientMessageActor {
@@ -85,11 +88,14 @@ export class ClientMessagesService {
     const claim = await loadClaim(claimId);
     if (!claim) return null;
     const brand = mailBrandForClaim(claim);
+    const names =
+      brand === 'gpr' ? await OpsSettingsService.payoutSigner() : null;
     return {
       to: claim.email ?? null,
       replyTo: clientReplyTo(claim.communicationOwnerEmail, brand),
       brand,
-      fromName: MAIL_BRANDS[brand].name,
+      fromName: names?.senderName ?? MAIL_BRANDS[brand].name,
+      signature: names?.caseTeamName ?? MAIL_BRANDS[brand].team,
     };
   }
 

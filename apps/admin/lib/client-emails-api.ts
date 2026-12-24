@@ -11,6 +11,8 @@ export interface ClientMessageContext {
   replyTo: string;
   brand: 'gpr' | 'companypension';
   fromName: string;
+  /** Sign-off the compose box starts with. */
+  signature: string;
 }
 
 export type SendOutcome =

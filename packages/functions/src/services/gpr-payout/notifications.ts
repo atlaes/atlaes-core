@@ -12,7 +12,7 @@
  */
 
 import { EUR_EN } from './zahlungserklaerung';
-import { DEFAULT_COMMUNICATION_OWNER } from '../client-updates/case-columns';
+import { DEFAULT_PAYOUT_SIGNER } from '../ops-settings';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -110,11 +110,7 @@ export function reviewDeadlineFromReceipt(receivedAtFirm: Date): Date {
   const y = receivedAtFirm.getFullYear();
   const m = receivedAtFirm.getMonth() + 1;
   const lastDay = new Date(y, m + 1, 0).getDate();
-  const objection = new Date(
-    y,
-    m,
-    Math.min(receivedAtFirm.getDate(), lastDay)
-  );
+  const objection = new Date(y, m, Math.min(receivedAtFirm.getDate(), lastDay));
   return new Date(
     objection.getFullYear(),
     objection.getMonth(),
@@ -130,7 +126,7 @@ export function payoutNotification(
 ): PayoutNotification {
   const amount = `€${EUR_EN.format(input.amountEur)}`;
   const signature =
-    input.caseManagerSignature?.trim() || DEFAULT_COMMUNICATION_OWNER;
+    input.caseManagerSignature?.trim() || DEFAULT_PAYOUT_SIGNER.teamName;
 
   const reviewDate = (): string => {
     const d =
