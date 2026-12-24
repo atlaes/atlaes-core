@@ -61,13 +61,14 @@ import {
   isReplaceableRole,
   releaseBlock,
   releaseBlockMessage,
-  REPLACEABLE_DOCUMENT_ROLES,
+  replaceableRolesFor,
   reviewChecklistFor,
   type ReleaseBlock,
   type ReplaceableDocumentRole,
   type ReviewChecklistItem,
 } from './claim-review-rules';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
+import { isSurvivorClaim } from './survivor-claim';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Actor = {
@@ -113,6 +114,8 @@ export interface ReviewState {
   };
   /** A firm pack exists and the firm has not sent it: ops may reset it. */
   canResetPack: boolean;
+  /** Surviving-spouse claim: no automatic pack, never released by itself. */
+  packByHand: boolean;
   replaceableRoles: { role: ReplaceableDocumentRole; label: string }[];
 }
 
@@ -203,6 +206,7 @@ export class ClaimReviewService {
   static async getState(claimId: string): Promise<ReviewState> {
     const row = await this.row(claimId);
     const caseType = resolveCaseType(row);
+    const survivor = isSurvivorClaim(row);
     const gate = (await import('./law-firm')).gateInputOf(row);
     const block = releaseBlock(gate);
     const task = reviewTask(await openTaskOf(claimId));
@@ -223,8 +227,8 @@ export class ClaimReviewService {
       statusLabel: status ? REVIEW_STATUS_LABELS[status] : null,
       statusAt: row.reviewStatusAt ?? null,
       approvedBy,
-      checklist: reviewChecklistFor(caseType),
-      checked: cleanChecklist(caseType, row.reviewChecklist),
+      checklist: reviewChecklistFor(caseType, survivor),
+      checked: cleanChecklist(caseType, row.reviewChecklist, survivor),
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
@@ -234,7 +238,7 @@ export class ClaimReviewService {
             text: task.text,
             dueDate: task.dueDate,
             documentRole: task.documentRole ?? null,
-            documentLabel: isReplaceableRole(task.documentRole)
+            documentLabel: isReplaceableRole(task.documentRole, survivor)
               ? DOCUMENT_ROLE_LABELS[task.documentRole]
               : null,
             receivedAt: task.documentsReceivedAt ?? null,
@@ -250,7 +254,8 @@ export class ClaimReviewService {
         blockMessage: block ? releaseBlockMessage(block, gate) : null,
       },
       canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
-      replaceableRoles: REPLACEABLE_DOCUMENT_ROLES.map((role) => ({
+      packByHand: survivor,
+      replaceableRoles: replaceableRolesFor(survivor).map((role) => ({
         role,
         label: DOCUMENT_ROLE_LABELS[role],
       })),
@@ -354,7 +359,11 @@ export class ClaimReviewService {
     if (row.reviewStatus === 'approved') {
       throw new Error('Invalid review: the claim is already approved');
     }
-    const checked = cleanChecklist(resolveCaseType(row), input.checklist);
+    const checked = cleanChecklist(
+      resolveCaseType(row),
+      input.checklist,
+      isSurvivorClaim(row)
+    );
     const task = reviewTask(await openTaskOf(claimId));
     const now = new Date();
     await db.transaction(async (tx: any) => {
@@ -418,7 +427,7 @@ export class ClaimReviewService {
     const message = input.message.trim();
     if (!message) throw new Error('Invalid review: say what needs correcting');
     const role = input.documentRole ? input.documentRole : null;
-    if (role && !isReplaceableRole(role)) {
+    if (role && !isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid review: unknown document type');
     }
     const due = input.dueDate?.trim() || null;
@@ -491,7 +500,9 @@ export class ClaimReviewService {
         firstName: row.firstName,
         message,
         documentLabel:
-          role && isReplaceableRole(role) ? DOCUMENT_ROLE_LABELS[role] : null,
+          role && isReplaceableRole(role, isSurvivorClaim(row))
+            ? DOCUMENT_ROLE_LABELS[role]
+            : null,
         dueDate: due,
         taskUrl: channel === 'account' ? taskUrl(task.id) : null,
         replyTo: ctx.replyTo,
@@ -515,7 +526,7 @@ export class ClaimReviewService {
     fileName: string
   ): Promise<void> {
     const row = await this.row(claimId);
-    const role = isReplaceableRole(task.documentRole)
+    const role = isReplaceableRole(task.documentRole, isSurvivorClaim(row))
       ? task.documentRole
       : null;
     const now = new Date();
@@ -648,7 +659,7 @@ export class ClaimReviewService {
     role: string
   ): Promise<{ documentId: string; packReset: boolean }> {
     const row = await this.row(claimId);
-    if (!isReplaceableRole(role)) {
+    if (!isReplaceableRole(role, isSurvivorClaim(row))) {
       throw new Error('Invalid document: unknown document type');
     }
     if (row.lawFirmSubmittedAt) {
