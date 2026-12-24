@@ -215,7 +215,7 @@ export default function DocumentUpload({
             <span>Uploading...</span>
           </div>
         ) : (
-          <>
+          <div className="claims-upload-zone-content">
             <Upload className="claims-upload-icon" />
             <span className="claims-upload-label">{label}</span>
             <span className="claims-upload-hint">
@@ -227,7 +227,7 @@ export default function DocumentUpload({
             <span className="claims-upload-formats">
               Accepted: {accept.replace(/\./g, '').toUpperCase().replace(/,/g, ', ')}
             </span>
-          </>
+          </div>
         )}
       </div>
 
