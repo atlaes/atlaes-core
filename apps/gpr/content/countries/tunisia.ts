@@ -114,7 +114,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low}} to {{M-17.max2026Rounded}}.',
+          x: 'Among the refunds received in escrow for our clients in 2026 (all nationalities), the average refund was {{M-04.mean}} and the median {{M-04.median}} (calculated {{M-04.calculatedOn}}) — with 2026 refunds ranging from {{M-17.low2026}} to {{M-17.max2026Rounded}}.',
           sp: [],
         },
         {

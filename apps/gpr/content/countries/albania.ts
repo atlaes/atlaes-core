@@ -51,7 +51,7 @@ const page: CountryPageData = {
       blocks: [
         {
           t: 'p',
-          x: "Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low}} to {{M-17.max2026Rounded}}. The composition is statutory: 100% of the mandatory contributions deducted from your German salary, 50% of voluntary contributions, none of the employer's half. The employee rate has been 9.3% of gross salary since 2018, capped at the monthly Beitragsbemessungsgrenze of €8,450 in 2026 (2025: €8,050).",
+          x: "Across the refunds received in escrow for our clients in 2026 — all nationalities — refunds averaged {{M-04.mean}}, with a median of {{M-04.median}} (calculated {{M-04.calculatedOn}}), and 2026 refunds ranged from {{M-17.low2026}} to {{M-17.max2026Rounded}}. The composition is statutory: 100% of the mandatory contributions deducted from your German salary, 50% of voluntary contributions, none of the employer's half. The employee rate has been 9.3% of gross salary since 2018, capped at the monthly Beitragsbemessungsgrenze of €8,450 in 2026 (2025: €8,050).",
           sp: [],
         },
         {

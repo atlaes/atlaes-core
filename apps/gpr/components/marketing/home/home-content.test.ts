@@ -107,7 +107,7 @@ describe('homepage + how-it-works copy', () => {
     expect(HOME_META.ogDescription).toContain('more than three quarters');
     const intro = resolveTokens(INTRO.blocks[2].x);
     expect(intro).toContain('25 November 2026');
-    expect(intro).toContain('under €200 to over €53,000');
+    expect(intro).toContain('from €112 to over €77,000');
     expect(resolveTokens(STAT_TILES[1].figure)).toBe('78.0% within 90 days');
     expect(resolveTokens(REVIEWS_SECTION.header.x)).toContain(
       '4.98 out of 5 on ProvenExpert, based on more than 1,300 reviews, including reviews aggregated from three other sources (checked 24 November 2026)'
