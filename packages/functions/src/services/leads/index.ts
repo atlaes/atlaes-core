@@ -26,6 +26,7 @@ import {
 } from './emails/team-notice';
 import { renderWelcomeEmail } from './emails/welcome';
 import { sendLeadMail } from './emails/send';
+import { OpsSettingsService } from '../ops-settings';
 import { sendVblReminderDue, VBL_REMINDER_TYPE } from './vbl-reminder';
 import {
   GPR_ELIG_REMINDER_TYPE,
@@ -209,7 +210,7 @@ async function sendGuideDelivery(
     reminderOptIn: lead.reminderOptIn,
     guideUrl,
     pageUrl: leadsConfig.guides[guide].pageUrl,
-    senderName: leadsConfig.senderName,
+    senderName: (await OpsSettingsService.payoutSigner()).teamName,
   });
   return sendLeadMail({ to: lead.email, ...mail }, `${guide} guide delivery`);
 }
@@ -353,7 +354,7 @@ async function sendGuideReminder(lead: Lead): Promise<boolean> {
     applyLabel: formatApplyLabel(applyFromDate(cm)),
     pageUrl: leadsConfig.guides[guide].pageUrl,
     siteUrl: leadsConfig.siteUrl,
-    senderName: leadsConfig.senderName,
+    senderName: (await OpsSettingsService.payoutSigner()).teamName,
   });
   return sendLeadMail(
     { to: lead.email, ...mail },

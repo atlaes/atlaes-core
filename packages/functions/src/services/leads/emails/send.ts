@@ -4,6 +4,7 @@ import { env } from '../../../utils/env';
 import { isE2eTestAddress } from '../../../utils/e2e';
 import { logger, toErrorMeta } from '../../../utils/logger';
 import { splitRecipients } from '../../../utils/email-recipients';
+import { OpsSettingsService } from '../../ops-settings';
 import { leadsConfig } from '../config';
 import { mailbox } from '../../../utils/mail-headers';
 
@@ -27,7 +28,7 @@ export interface LeadMail {
 }
 
 /**
- * Sends from "<LEADS_SENDER_NAME> <LEADS_FROM_EMAIL>" with Reply-To set to
+ * Sends from "<sender name in Settings> <LEADS_FROM_EMAIL>" with Reply-To set to
  * the team mailbox. Logs instead of sending when SES is not linked (local
  * dev). Returns false on failure; callers decide whether that matters.
  */
@@ -52,9 +53,10 @@ export async function sendLeadMail(
     return true;
   }
   try {
+    const { senderName } = await OpsSettingsService.payoutSigner();
     await sesClient.send(
       new SendEmailCommand({
-        Source: mailbox(leadsConfig.senderName, leadsConfig.fromEmail),
+        Source: mailbox(senderName, leadsConfig.fromEmail),
         ReplyToAddresses: [leadsConfig.replyTo],
         Destination: { ToAddresses: splitRecipients(mail.to) },
         Message: {

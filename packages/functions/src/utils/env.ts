@@ -142,10 +142,6 @@ const baseEnvSchema = z.object({
   // Sender identity for lead mail. LEADS_FROM_EMAIL must be a verified SES
   // identity; it falls back to SES_FROM_EMAIL.
   LEADS_FROM_EMAIL: z.string().optional(),
-  LEADS_SENDER_NAME: z
-    .string()
-    .optional()
-    .default('Johannes Kühn | Germany Pension Refund'),
   LEADS_REPLY_TO: z
     .string()
     .optional()

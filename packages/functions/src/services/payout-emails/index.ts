@@ -88,7 +88,7 @@ import {
   type PayoutProduct,
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
-import { assignedManager, senderIdentity } from './signers';
+import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -679,7 +679,7 @@ export class PayoutEmailService {
       product === 'gpr'
         ? senderIdentity(
             product,
-            assignedManager(snap.manager, snap.managerEmail),
+            snap.manager,
             await OpsSettingsService.payoutSigner()
           )
         : senderIdentity(product, snap.manager);

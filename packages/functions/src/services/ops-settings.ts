@@ -23,8 +23,9 @@
  * - "payout_signing": pauses the signing of payment instructions (Johannes,
  *   21 Dec 2026: nobody signs before Vividius approved the wording). Paused
  *   in production until staff open it; open on staging and locally.
- * - "payout_signer": how GPR payout e-mails are signed (Johannes, 23 Dec
- *   2026): the case manager's first name, else the team name.
+ * - "payout_signer": the names in GPR client e-mails (Johannes, 24 Dec
+ *   2026): sender, signature of automated mails (payouts included) and
+ *   signature of personal updates. Never the case manager's own name.
  * - "summitfx_stall": working days after which a funded SummitFX payout
  *   without a dispatch shows under Needs attention (same message).
  *
@@ -236,11 +237,20 @@ export function defaultPayoutSigning(
 }
 
 export const payoutSignerSettingSchema = z.object({
-  signWith: z.enum(['first_name', 'full_name', 'team']).default('first_name'),
-  /** Signs when nobody is assigned, and always with 'team'. */
+  // Rows saved before 24 Dec 2026 also hold `signWith` (first name / full
+  // name / team); it is dropped, so an old choice cannot bring names back.
+  /** Sender display name of every client e-mail. */
+  senderName: line(80)
+    .pipe(z.string().min(1, 'Enter the sender name'))
+    .default('Germany Pension Refund'),
+  /** Signs automated e-mails, payout e-mails included. */
   teamName: line(80)
     .pipe(z.string().min(1, 'Enter the team name'))
     .default('Germany Pension Refund Team'),
+  /** Signs personal customer service updates. */
+  caseTeamName: line(80)
+    .pipe(z.string().min(1, 'Enter the case team name'))
+    .default('Your Case Management Team'),
 });
 export type PayoutSignerSetting = z.output<typeof payoutSignerSettingSchema>;
 export const DEFAULT_PAYOUT_SIGNER: PayoutSignerSetting =
@@ -347,7 +357,7 @@ const SETTINGS = {
     fallback: defaultPayoutSigning() as unknown,
   },
   payout_signer: {
-    label: 'Signature of payout e-mails (GPR)',
+    label: 'Names in client e-mails (GPR)',
     schema: payoutSignerSettingSchema,
     fallback: DEFAULT_PAYOUT_SIGNER as unknown,
   },

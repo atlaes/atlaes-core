@@ -52,6 +52,7 @@ import {
   DEFAULT_COMMUNICATION_OWNER,
   type ClaimCaseRow,
 } from './case-columns';
+import { OpsSettingsService } from '../ops-settings';
 import {
   addDays,
   computeWarnings,
@@ -298,19 +299,29 @@ export class ClientUpdatesService {
     return row.communicationOwner || DEFAULT_COMMUNICATION_OWNER;
   }
 
-  private static signature(row: ClaimCaseRow): string {
-    return row.caseManagerSignature || this.owner(row);
+  /**
+   * Personal updates are signed by the team (Johannes, 24 Dec 2026), never
+   * automatically with the owner's name. A signature set on the case by
+   * hand still counts.
+   */
+  private static async signature(row: ClaimCaseRow): Promise<string> {
+    return (
+      row.caseManagerSignature ||
+      (await OpsSettingsService.payoutSigner()).caseTeamName
+    );
   }
 
   /** Base variables every template can use, formatted for the client. */
-  private static baseVariables(row: ClaimCaseRow): TemplateVariables {
+  private static async baseVariables(
+    row: ClaimCaseRow
+  ): Promise<TemplateVariables> {
     return {
       firstName: claimantFirstName(row),
       pensionOffice: row.pensionOffice || row.drvOffice || null,
       submissionDate: row.submissionDate
         ? formatLongDate(row.submissionDate)
         : null,
-      caseManagerSignature: this.signature(row),
+      caseManagerSignature: await this.signature(row),
       reviewerName: row.reviewerName || null,
       reviewerRole: row.reviewerRole || null,
     };
@@ -977,7 +988,10 @@ export class ClientUpdatesService {
   }) {
     const row = input.row;
     const customerTaskOpen = !!customerTaskOf(row);
-    const variables = { ...this.baseVariables(row), ...input.variables };
+    const variables = {
+      ...(await this.baseVariables(row)),
+      ...input.variables,
+    };
     const rendered = renderTemplate({
       template: input.template,
       variables,
@@ -1156,7 +1170,7 @@ export class ClientUpdatesService {
       const template =
         patch.templateKey ?? (task.templateKey as ClientUpdateTemplate);
       const variables = {
-        ...this.baseVariables(row),
+        ...(await this.baseVariables(row)),
         ...(task.variables ?? {}),
         ...(patch.variables ?? {}),
       };
@@ -1287,7 +1301,7 @@ export class ClientUpdatesService {
       subject: task.draftSubject ?? '',
       paragraphs,
       button: buttonLabel ? { label: buttonLabel, url: accountUrl() } : null,
-      fromName: `${this.owner(row)} — Germany Pension Refund`,
+      fromName: (await OpsSettingsService.payoutSigner()).senderName,
       replyTo: clientReplyTo(row.communicationOwnerEmail, 'gpr'),
     });
     if (!ok) {

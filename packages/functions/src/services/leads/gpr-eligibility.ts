@@ -5,6 +5,7 @@ import { logger } from '../../utils/logger';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
+import { OpsSettingsService } from '../ops-settings';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
 import {
@@ -444,7 +445,7 @@ export async function sendEligibilityReminderDue(lead: Lead): Promise<boolean> {
     fileFromLabel: formatFileFromLabel(fileFrom),
     checkUrl: `${leadsConfig.siteUrl}/check/3-step`,
     siteUrl: leadsConfig.siteUrl,
-    senderName: leadsConfig.senderName,
+    senderName: (await OpsSettingsService.payoutSigner()).teamName,
   });
   return sendLeadMail(
     { to: lead.email, ...mail },

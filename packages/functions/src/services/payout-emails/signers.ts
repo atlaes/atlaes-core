@@ -1,17 +1,21 @@
 /**
- * Case-manager signatures for client e-mails (owner, Slack 30 Oct 2026):
- * name, role and a small headshot; GPR mails end with the Trustpilot
- * link. Headshots are served by the GPR site (apps/gpr/public/email/
- * signatures). A manager without a profile signs "Your case manager";
- * no manager at all → the team signature.
+ * Signatures of the payout e-mails.
  *
- * GPR (Johannes, 23 Dec 2026): signed with the first name of the assigned
- * case manager, else the team name; Settings → "payout_signer".
+ * GPR (Johannes, 24 Dec 2026): always the team, never the assigned case
+ * manager; names in Settings → "payout_signer". Ends with the Trustpilot
+ * link.
+ *
+ * CompanyPension (owner, Slack 30 Oct 2026): the case manager's name, role
+ * and a small headshot, served by the GPR site (apps/gpr/public/email/
+ * signatures). A manager without a profile signs "Your case manager"; no
+ * manager at all → the team signature.
  */
 
 import type { PayoutEmailSigner } from '../gpr-payout/email-templates/layout';
-import { DEFAULT_COMMUNICATION_OWNER } from '../client-updates/case-columns';
-import type { PayoutSignerSetting } from '../ops-settings';
+import {
+  DEFAULT_PAYOUT_SIGNER,
+  type PayoutSignerSetting,
+} from '../ops-settings';
 import type { PayoutProduct } from './templates';
 import { PRODUCT_FIELDS } from './templates';
 
@@ -70,37 +74,30 @@ export interface SenderIdentity {
 }
 
 /**
- * The person a case is assigned to. Every claim starts with the column
- * default as its owner; without an e-mail address nobody assigned it.
- */
-export function assignedManager(
-  owner: string | null | undefined,
-  ownerEmail: string | null | undefined
-): string | null {
-  const name = (owner ?? '').trim();
-  if (!name) return null;
-  if (name === DEFAULT_COMMUNICATION_OWNER && !(ownerEmail ?? '').trim())
-    return null;
-  return name;
-}
-
-/**
- * Sender display "[first name] | [brand]" and the signature; without a
- * manager "[brand] Team" with a team signature. `setting` is GPR's.
+ * Sender display name and signature. GPR: the names from the settings,
+ * whoever the case is assigned to. CompanyPension: "[first name] | [brand]"
+ * and the case manager's signature, else "[brand] Team".
  */
 export function senderIdentity(
   product: PayoutProduct,
   manager: string | null | undefined,
-  setting: PayoutSignerSetting | null = null
+  names: PayoutSignerSetting = DEFAULT_PAYOUT_SIGNER
 ): SenderIdentity {
   const brand = PRODUCT_FIELDS[product].brand;
   const trustpilot =
     product === 'gpr'
       ? { url: GPR_TRUSTPILOT_URL, label: 'See our reviews on Trustpilot' }
       : null;
-  const name = setting?.signWith === 'team' ? '' : (manager ?? '').trim();
+  if (product === 'gpr') {
+    return {
+      fromName: names.senderName,
+      hasManager: false,
+      signer: { name: names.teamName, role: '', brand: '', trustpilot },
+    };
+  }
+  const name = (manager ?? '').trim();
   if (!name) {
-    const team = setting?.teamName ?? `${brand} Team`;
+    const team = `${brand} Team`;
     return {
       fromName: team,
       hasManager: false,
@@ -110,12 +107,11 @@ export function senderIdentity(
   const profile = signerProfile(name);
   const base = siteBase();
   const fullName = profile?.name ?? name;
-  const firstName = fullName.split(/\s+/)[0];
   return {
-    fromName: `${firstName} | ${brand}`,
+    fromName: `${fullName.split(/\s+/)[0]} | ${brand}`,
     hasManager: true,
     signer: {
-      name: setting?.signWith === 'first_name' ? firstName : fullName,
+      name: fullName,
       role: profile?.role ?? 'Your case manager',
       brand,
       headshotUrl:

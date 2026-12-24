@@ -20,7 +20,7 @@ import {
 
 const QUERY_KEY = ['admin-ops-settings'];
 
-/** Settings → who signs GPR payout e-mails, and when SummitFX is late. */
+/** Settings → names in GPR client e-mails, and when SummitFX is late. */
 export function PayoutServiceCard() {
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
   const signer = settings.data?.find((s) => s.key === 'payout_signer');
@@ -28,7 +28,7 @@ export function PayoutServiceCard() {
   return (
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">
-        Payout e-mails and SummitFX (GPR)
+        Client e-mail names and SummitFX (GPR)
       </h2>
       {settings.isLoading ? (
         <Spinner />
@@ -59,59 +59,67 @@ function Changed({ setting }: { setting: OpsSetting }) {
   );
 }
 
+const NAME_FIELDS: {
+  key: keyof PayoutSignerSetting;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: 'senderName',
+    label: 'Sender name',
+    hint: 'Shown as the sender of every e-mail to a client.',
+  },
+  {
+    key: 'teamName',
+    label: 'Signature of automated e-mails',
+    hint: 'Signs payout, sign-in and reminder e-mails, whoever the case is assigned to.',
+  },
+  {
+    key: 'caseTeamName',
+    label: 'Signature of personal updates',
+    hint: 'Signs client updates and starts the sign-off when you write to a client.',
+  },
+];
+
 function SignerForm({ setting }: { setting: OpsSetting }) {
   const queryClient = useQueryClient();
   const current = setting.value as PayoutSignerSetting;
   const [form, setForm] = useState(current);
+  const value: PayoutSignerSetting = {
+    senderName: form.senderName.trim(),
+    teamName: form.teamName.trim(),
+    caseTeamName: form.caseTeamName.trim(),
+  };
   const save = useMutation({
-    mutationFn: () =>
-      saveOpsSetting('payout_signer', {
-        signWith: form.signWith,
-        teamName: form.teamName.trim(),
-      }),
+    mutationFn: () => saveOpsSetting('payout_signer', value),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
-  const changed =
-    form.signWith !== current.signWith ||
-    form.teamName.trim() !== current.teamName;
+  const complete = NAME_FIELDS.every((f) => value[f.key]);
+  const changed = NAME_FIELDS.some((f) => value[f.key] !== current[f.key]);
   return (
     <form
       className="space-y-3 pb-4"
       onSubmit={(e) => {
         e.preventDefault();
-        save.mutate();
+        if (complete) save.mutate();
       }}
     >
-      <Field label="Sign payout e-mails with" htmlFor="signer-mode">
-        <select
-          id="signer-mode"
-          className={inputClass}
-          value={form.signWith}
-          onChange={(e) =>
-            setForm({
-              ...form,
-              signWith: e.target.value as PayoutSignerSetting['signWith'],
-            })
-          }
+      {NAME_FIELDS.map((f) => (
+        <Field
+          key={f.key}
+          label={f.label}
+          htmlFor={`names-${f.key}`}
+          hint={f.hint}
         >
-          <option value="first_name">Case manager’s first name</option>
-          <option value="full_name">Case manager’s full name</option>
-          <option value="team">Always the team name</option>
-        </select>
-      </Field>
-      <Field
-        label="Team name"
-        htmlFor="signer-team"
-        hint="Signs when no case manager is assigned."
-      >
-        <input
-          id="signer-team"
-          className={inputClass}
-          maxLength={80}
-          value={form.teamName}
-          onChange={(e) => setForm({ ...form, teamName: e.target.value })}
-        />
-      </Field>
+          <input
+            id={`names-${f.key}`}
+            className={inputClass}
+            maxLength={80}
+            value={form[f.key]}
+            onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
+          />
+        </Field>
+      ))}
       {save.isError && (
         <ErrorText error={save.error} fallback="Could not save" />
       )}
@@ -119,7 +127,7 @@ function SignerForm({ setting }: { setting: OpsSetting }) {
       <Button
         type="submit"
         size="sm"
-        disabled={!changed || !form.teamName.trim() || save.isPending}
+        disabled={!changed || !complete || save.isPending}
       >
         {save.isPending ? 'Saving…' : 'Save'}
       </Button>
