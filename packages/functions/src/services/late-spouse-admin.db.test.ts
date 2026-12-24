@@ -9,6 +9,7 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { ClaimsApplicationService } from './claims-application';
+import { ClaimReviewService } from './claim-review';
 import { getLateSpouse } from './late-spouse-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -166,5 +167,100 @@ describe('late spouse on the admin claim page', () => {
     await expect(
       getLateSpouse('00000000-0000-4000-8000-000000000000')
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('the ATLAES check of a surviving-spouse claim', () => {
+  it('never releases an approved claim to the firm', async () => {
+    const c = await newClaim({
+      claimType: 'surviving_spouse',
+      status: 'submitted',
+      handlingRoute: 'law_firm',
+      reviewStatus: 'pending',
+    });
+    const before = await ClaimReviewService.getState(c.claimId);
+    expect(before.packByHand).toBe(true);
+    expect(before.checklist.map((i) => i.key)).not.toContain('abmeldung');
+
+    const r = await ClaimReviewService.approve(c.claimId, c.userId, {
+      checklist: { passport: true, marriage_certificate: true },
+    });
+    expect(r).toEqual({ released: false, block: 'survivor_pack' });
+    const after = await ClaimReviewService.getState(c.claimId);
+    expect(after.status).toBe('approved');
+    expect(after.release.released).toBe(false);
+    expect(after.checked).toEqual({
+      passport: true,
+      marriage_certificate: true,
+    });
+  });
+
+  it('asks for a new death certificate, on survivor claims only', async () => {
+    const fields = {
+      status: 'submitted',
+      handlingRoute: 'law_firm',
+      reviewStatus: 'pending',
+    };
+    const survivor = await newClaim({
+      ...fields,
+      claimType: 'surviving_spouse',
+    });
+    const own = await newClaim(fields);
+    const ask = { message: 'Please send a clearer scan.' };
+    await ClaimReviewService.requestCorrection(
+      survivor.claimId,
+      survivor.userId,
+      { ...ask, documentRole: 'death_certificate' }
+    );
+    const s = await ClaimReviewService.getState(survivor.claimId);
+    expect(s.correction?.documentLabel).toBe('Death certificate');
+    await expect(
+      ClaimReviewService.requestCorrection(own.claimId, own.userId, {
+        ...ask,
+        documentRole: 'death_certificate',
+      })
+    ).rejects.toThrow('unknown document type');
+  });
+
+  it('puts the uploaded certificate in place of the old one', async () => {
+    const c = await newClaim({
+      claimType: 'surviving_spouse',
+      status: 'submitted',
+      handlingRoute: 'law_firm',
+      reviewStatus: 'changes_requested',
+    });
+    await attach(c, 'death_certificate', { lastName: 'Old' });
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: c.userId,
+        fileName: 'new.pdf',
+        fileType: 'application/pdf',
+        fileSize: 10,
+        s3Key: `documents/${tag}/new`,
+        status: 'completed',
+      })
+      .returning();
+    await ClaimReviewService.onCorrectionUploaded(
+      c.claimId,
+      {
+        id: 'task',
+        text: 'A clearer scan',
+        dueDate: null,
+        button: 'Upload',
+        contactLogId: null,
+        createdAt: new Date().toISOString(),
+        source: 'review',
+        documentRole: 'death_certificate',
+      },
+      doc.id,
+      c.userId,
+      'new.pdf'
+    );
+    const roles = await db
+      .select({ id: claimDocuments.documentId })
+      .from(claimDocuments)
+      .where(eq(claimDocuments.claimId, c.claimId));
+    expect(roles).toEqual([{ id: doc.id }]);
   });
 });

@@ -73,6 +73,7 @@ import {
 } from './claim-review-rules';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
+import { isSurvivorClaim } from './survivor-claim';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -310,6 +311,7 @@ export function gateInputOf(
     pensionType?: string | null;
     applicationId?: string | null;
     submissionHold: string | null;
+    claimType?: string | null;
     reviewStatus?: string | null;
     fileFrom?: string | null;
   },
@@ -322,6 +324,7 @@ export function gateInputOf(
     submissionHold: claim.submissionHold ?? null,
     reviewStatus: (claim.reviewStatus ??
       null) as ReleaseGateInput['reviewStatus'],
+    survivor: isSurvivorClaim(claim),
     fileFrom: claim.fileFrom ?? null,
     today: isoToday(now),
   };
