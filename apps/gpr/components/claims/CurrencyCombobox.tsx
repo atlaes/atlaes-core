@@ -166,7 +166,7 @@ export function CurrencyCombobox({
         autoCapitalize="none"
         spellCheck={false}
         disabled={disabled}
-        className={`${inputClassName} gpr-cc-input`}
+        className={`${inputClassName} gpr-cc-input gpr-cc-select`}
         placeholder={placeholder}
         value={text}
         onChange={(e) => {

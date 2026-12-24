@@ -7,6 +7,7 @@ import { EXTERNAL } from '@/content/registries/links';
 import { HEADER_NAV, type NavItem } from '@/content/site';
 import { t } from '@/content/tokens';
 import { SmartLink } from '../ui/SmartLink';
+import { MenuCloser } from './MenuCloser';
 
 const CTA_LABEL = 'Claim Refund';
 
@@ -132,8 +133,8 @@ function NavList({
  * Server-rendered header (Global Main Navigation 104:83): dark trust bar,
  * two-line wordmark, uppercase navigation on one line (≥1360px) with the
  * "Rules by Country" dropdown, the navy "CLAIM REFUND" pill and a 1px
- * #f1f1f1 hairline. No client JavaScript — the dropdown and the phone
- * menu are `<details>` elements. The trust bar sits before `<header>` so
+ * #f1f1f1 hairline. The dropdown and the phone menu are `<details>`
+ * elements and open without JavaScript; `MenuCloser` closes them. The trust bar sits before `<header>` so
  * that, with motion on, only the header row is sticky (the layout's
  * MotionObserver adds `data-scrolled` for the soft shadow).
  */
@@ -180,6 +181,7 @@ export function SiteHeader() {
           </div>
         </div>
         <div className="mk-header-rule" />
+        <MenuCloser />
       </header>
     </>
   );
