@@ -2114,6 +2114,11 @@ export class PayoutFlowService {
         .where(eq(users.id, claim.userId))
         .limit(1);
       if (!u?.email) return;
+      const names = await OpsSettingsService.payoutSigner();
+      const button = {
+        label: 'Continue with your payout',
+        url: `${accountUrl()}/payout/release`,
+      };
       // The spec promises this message but gives no text for it.
       await sendClientUpdateEmail({
         to: u.email,
@@ -2121,12 +2126,12 @@ export class PayoutFlowService {
         paragraphs: [
           `Hi ${claim.firstName || 'there'},`,
           'We have finished our check. You can now continue with your payout in your Germany Pension Refund account.',
+          // The renderer turns this line into the button.
+          `${button.label}: ${button.url}`,
+          `Best regards,\n${names.teamName}`,
         ],
-        button: {
-          label: 'Continue with your payout',
-          url: `${accountUrl()}/payout/release`,
-        },
-        fromName: 'Germany Pension Refund',
+        button,
+        fromName: names.senderName,
       });
     } catch (error) {
       logger.error('Payout: continue notice failed', {
@@ -2796,6 +2801,7 @@ export class PayoutFlowService {
       .where(eq(users.id, claim.userId))
       .limit(1);
     if (u?.email) {
+      const names = await OpsSettingsService.payoutSigner();
       // Wording provisional (the brief names the notice but gives no text).
       await sendClientUpdateEmail({
         to: u.email,
@@ -2804,8 +2810,9 @@ export class PayoutFlowService {
           `Hi ${claim.firstName || 'there'},`,
           'The bank details for your refund payout were just confirmed in your Germany Pension Refund account. Because they differ from the details we had on file, or the account is held by someone else or in another country, our team will review them before the transfer.',
           'If you did not make this change, please reply to this e-mail straight away.',
+          `Best regards,\n${names.teamName}`,
         ],
-        fromName: 'Germany Pension Refund',
+        fromName: names.senderName,
       });
     }
     await sendOpsLawFirmActivityEmail({

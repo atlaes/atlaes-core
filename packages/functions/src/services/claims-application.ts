@@ -64,6 +64,11 @@ import {
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, creditFor, normalizePartner } from './partners';
 import { abmeldungFields } from './abmeldung-ocr';
+import {
+  isSurvivorClaim,
+  validateSurvivorIntake,
+  type LateSpouseDetails,
+} from './survivor-claim';
 import { intakePlan } from './payout-flow/intake-profiles';
 import { countryCode } from './payout-flow/bank-validation';
 
@@ -71,6 +76,8 @@ import { countryCode } from './payout-flow/bank-validation';
 export interface CompletedSteps {
   claimType?: boolean;
   passportUpload?: boolean;
+  lateSpouse?: boolean; // surviving spouse
+  marriageCertificate?: boolean; // surviving spouse
   currentAddress?: boolean;
   germanSocialInsurance?: boolean;
   lastAddressInGermany?: boolean;
@@ -100,6 +107,10 @@ export interface ClaimPersonalInfo {
   birthName?: string;
   /** Other previous surnames (V0901 "Frühere Namen"). */
   formerNames?: string;
+  /** Surviving-spouse claims: the late spouse as confirmed (S03b). */
+  lateSpouse?: LateSpouseDetails | null;
+  /** Surviving-spouse claims: must lie after the date of death. */
+  marriageCertificateIssueDate?: string | null;
 }
 
 export interface ClaimCurrentAddress {
@@ -265,6 +276,8 @@ export interface Claim {
   passportExpiryDate: string | null;
   birthName: string | null;
   formerNames: string | null;
+  lateSpouse: LateSpouseDetails | null;
+  marriageCertificateIssueDate: string | null;
 
   // Current Address
   currentAddressLine1: string | null;
@@ -504,6 +517,8 @@ function mapRowToClaim(row: any): Claim {
     passportExpiryDate: row.passportExpiryDate,
     birthName: row.birthName ?? null,
     formerNames: row.formerNames ?? null,
+    lateSpouse: row.lateSpouse ?? null,
+    marriageCertificateIssueDate: row.marriageCertificateIssueDate ?? null,
     currentAddressLine1: row.currentAddressLine1,
     currentAddressLine2: row.currentAddressLine2,
     currentCity: row.currentCity,
@@ -1486,15 +1501,28 @@ export class ClaimsApplicationService {
       // claim with a German address is still a VBL claim.
       if (claim.caseType === 'drv_refund') {
         if (!claim.claimType) errors.push('Claim type is required');
-        // The pack needs the last German address and the move-out date on
-        // every path: with an uploaded Abmeldebestätigung they are read
-        // from it and confirmed by the client (F2 O06b), otherwise typed.
-        const hasAbmeldung = docs.some((d) => d.documentRole === 'abmeldung');
-        if (claim.abmeldungMethod === 'uploaded' && !hasAbmeldung)
-          errors.push('Abmeldung document is required');
-        if (!claim.germanStreet) errors.push('German address is required');
-        if (!claim.germanCity) errors.push('German city is required');
-        if (!claim.moveOutDate) errors.push('Move out date is required');
+        // Surviving spouse (F2 S01–S13): the late spouse is the insured
+        // person and the flow has no last-address step of its own.
+        const survivor = isSurvivorClaim(claim);
+        if (survivor) {
+          errors.push(
+            ...validateSurvivorIntake(
+              claim,
+              docs.map((d) => d.documentRole)
+            )
+          );
+        } else {
+          // The pack needs the last German address and the move-out date
+          // on every path: with an uploaded Abmeldebestätigung they are
+          // read from it and confirmed by the client (F2 O06b), otherwise
+          // typed.
+          const hasAbmeldung = docs.some((d) => d.documentRole === 'abmeldung');
+          if (claim.abmeldungMethod === 'uploaded' && !hasAbmeldung)
+            errors.push('Abmeldung document is required');
+          if (!claim.germanStreet) errors.push('German address is required');
+          if (!claim.germanCity) errors.push('German city is required');
+          if (!claim.moveOutDate) errors.push('Move out date is required');
+        }
         // Payout account: optional when the client chose "Add bank details
         // later" (the release step asks for it, GPR-Payout-Fields-v2
         // flow.defer); an unmapped currency may be saved without a number.
@@ -1516,9 +1544,12 @@ export class ClaimsApplicationService {
           )
             errors.push('IBAN or account number is required');
         }
+        // Decides the reply form of an own refund; a survivor claim never
+        // carries one (handover 17 Dec 2026).
         if (
-          claim.germanContributionMonths === null ||
-          claim.germanContributionMonths === undefined
+          !survivor &&
+          (claim.germanContributionMonths === null ||
+            claim.germanContributionMonths === undefined)
         )
           errors.push('German contribution months are required');
         if (!claim.confirmationAccuracyAccepted)
@@ -1534,9 +1565,11 @@ export class ClaimsApplicationService {
         // Check required steps for GPR
         const requiredSteps: ClaimStepName[] = [
           'claimType',
-          'passportUpload',
+          ...(survivor
+            ? (['lateSpouse', 'passportUpload', 'marriageCertificate'] as const)
+            : (['passportUpload'] as const)),
           'currentAddress',
-          'lastAddressInGermany',
+          ...(survivor ? [] : (['lastAddressInGermany'] as const)),
           'bankDetails',
           'signDocuments',
           'identityConfirmationForm',

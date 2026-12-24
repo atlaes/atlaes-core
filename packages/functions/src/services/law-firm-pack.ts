@@ -21,6 +21,8 @@ import {
 
 /** Minimal claim shape the mapper needs (subset of claims.$inferSelect). */
 export interface DrvClaimFields {
+  /** 'surviving_spouse' claims have no automated pack yet (see below). */
+  claimType?: string | null;
   firstName: string | null;
   lastName: string | null;
   dateOfBirth: string | null;
@@ -571,6 +573,15 @@ export function drvPackClientFromClaim(c: DrvClaimFields): DrvPackMapping {
   need('last German address', c.germanStreet && c.germanCity ? 'ok' : null);
   need('passport number', c.passportNumber);
   need('German contribution months', c.germanContributionMonths);
+  // Surviving spouse: the late spouse is the insured person (V0901 1.2,
+  // sections 3 and 9), the applicant fills the A1002, and the pack has no
+  // Rückantwort or Willenserklärung (Johannes, 17 Dec 2026). The pack
+  // builder only knows refunds to the insured person, so it must never
+  // run for these claims; ops prepare the survivor pack by hand.
+  if (c.claimType === 'surviving_spouse')
+    missing.push(
+      'survivor pack (V0901 1.2 with the late spouse as insured person) is not automated yet'
+    );
 
   const citizenshipIso = countryIso(c.nationality);
   const residenceIso = countryIso(c.currentCountry);

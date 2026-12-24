@@ -6,7 +6,9 @@
  * A claim on the law-firm route reaches the firm only when
  *   - it is past draft,
  *   - no submission hold is set,
- *   - ops approved it (review_status 'approved'), and
+ *   - ops approved it (review_status 'approved'),
+ *   - the platform can build its pack (not yet for surviving-spouse claims),
+ *     and
  *   - its earliest filing date (file_from), if any, has been reached.
  */
 
@@ -24,6 +26,7 @@ export type ReleaseBlock =
   | 'hold'
   | 'review_pending'
   | 'review_changes_requested'
+  | 'survivor_pack'
   | 'file_from';
 
 export interface ReleaseGateInput {
@@ -31,6 +34,8 @@ export interface ReleaseGateInput {
   route: 'law_firm' | 'direct';
   submissionHold: string | null;
   reviewStatus: ClaimReviewStatus | null;
+  /** Surviving-spouse claim: its pack is prepared by hand. */
+  survivor: boolean;
   fileFrom: IsoDate | null;
   today: IsoDate;
 }
@@ -43,6 +48,7 @@ export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
   if (input.reviewStatus === 'changes_requested')
     return 'review_changes_requested';
   if (input.reviewStatus !== 'approved') return 'review_pending';
+  if (input.survivor) return 'survivor_pack';
   if (input.fileFrom && input.fileFrom > input.today) return 'file_from';
   return null;
 }
@@ -62,6 +68,8 @@ export function releaseBlockMessage(
       return 'Invalid release: the claim has not passed the ATLAES check yet';
     case 'review_changes_requested':
       return 'Invalid release: a correction from the client is still open';
+    case 'survivor_pack':
+      return 'Invalid release: the paperwork for a surviving-spouse claim is prepared by hand; the firm portal cannot build it yet';
     case 'file_from':
       return `Invalid release: the claim can only be filed from ${input.fileFrom}; it is released on that day`;
   }
@@ -160,6 +168,21 @@ const DRV_CHECKS: ReviewChecklistItem[] = [
   },
 ];
 
+/** The intake asks a surviving spouse for no Abmeldung. */
+const SURVIVOR_CHECKS: ReviewChecklistItem[] = [
+  ...DRV_CHECKS.filter((i) => i.key !== 'abmeldung'),
+  {
+    key: 'late_spouse',
+    label:
+      'Death certificate and the late spouse’s passport are readable and match the late spouse details',
+  },
+  {
+    key: 'marriage_certificate',
+    label:
+      'Marriage certificate names both spouses and was issued after the date of death',
+  },
+];
+
 const BAV_CHECKS: ReviewChecklistItem[] = [
   {
     key: 'provider',
@@ -173,8 +196,10 @@ const BAV_CHECKS: ReviewChecklistItem[] = [
 ];
 
 export function reviewChecklistFor(
-  caseType: ClaimCaseType
+  caseType: ClaimCaseType,
+  survivor = false
 ): ReviewChecklistItem[] {
+  if (survivor) return [...COMMON_CHECKS, ...SURVIVOR_CHECKS];
   if (caseType === 'drv_refund') return [...COMMON_CHECKS, ...DRV_CHECKS];
   if (caseType === 'bav_cashout') return [...COMMON_CHECKS, ...BAV_CHECKS];
   return COMMON_CHECKS;
@@ -183,11 +208,12 @@ export function reviewChecklistFor(
 /** Keeps only known keys that were ticked. */
 export function cleanChecklist(
   caseType: ClaimCaseType,
-  input: unknown
+  input: unknown,
+  survivor = false
 ): Record<string, true> {
   const out: Record<string, true> = {};
   if (!input || typeof input !== 'object') return out;
-  for (const item of reviewChecklistFor(caseType)) {
+  for (const item of reviewChecklistFor(caseType, survivor)) {
     if ((input as Record<string, unknown>)[item.key] === true)
       out[item.key] = true;
   }
@@ -210,15 +236,34 @@ export const REPLACEABLE_DOCUMENT_ROLES = [
   'employment_end_proof',
   'bank_proof',
 ] as const satisfies readonly ClaimDocumentRole[];
+/** Also replaceable on surviving-spouse claims. */
+const SURVIVOR_REPLACEABLE_ROLES = [
+  'death_certificate',
+  'deceased_passport',
+  'marriage_certificate',
+] as const satisfies readonly ClaimDocumentRole[];
 export type ReplaceableDocumentRole =
-  (typeof REPLACEABLE_DOCUMENT_ROLES)[number];
+  | (typeof REPLACEABLE_DOCUMENT_ROLES)[number]
+  | (typeof SURVIVOR_REPLACEABLE_ROLES)[number];
+
+export function replaceableRolesFor(
+  survivor: boolean
+): readonly ReplaceableDocumentRole[] {
+  return survivor
+    ? [
+        ...REPLACEABLE_DOCUMENT_ROLES.filter((r) => r !== 'abmeldung'),
+        ...SURVIVOR_REPLACEABLE_ROLES,
+      ]
+    : REPLACEABLE_DOCUMENT_ROLES;
+}
 
 export function isReplaceableRole(
-  role: unknown
+  role: unknown,
+  survivor = false
 ): role is ReplaceableDocumentRole {
   return (
     typeof role === 'string' &&
-    (REPLACEABLE_DOCUMENT_ROLES as readonly string[]).includes(role)
+    (replaceableRolesFor(survivor) as readonly string[]).includes(role)
   );
 }
 
@@ -232,4 +277,7 @@ export const DOCUMENT_ROLE_LABELS: Record<ReplaceableDocumentRole, string> = {
   employer_consent: 'Employer consent',
   employment_end_proof: 'Proof of employment end',
   bank_proof: 'Bank confirmation',
+  death_certificate: 'Death certificate',
+  deceased_passport: 'Late spouse’s passport',
+  marriage_certificate: 'Marriage certificate',
 };

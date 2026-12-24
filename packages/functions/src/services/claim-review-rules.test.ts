@@ -16,11 +16,26 @@ const open: ReleaseGateInput = {
   route: 'law_firm',
   submissionHold: null,
   reviewStatus: 'approved',
+  survivor: false,
   fileFrom: null,
   today: '2026-12-15',
 };
 
 describe('releaseBlock', () => {
+  it('keeps an approved surviving-spouse claim from the firm', () => {
+    const survivor = { ...open, survivor: true };
+    expect(releaseBlock(survivor)).toBe('survivor_pack');
+    expect(releaseBlock({ ...survivor, fileFrom: '2027-03-01' })).toBe(
+      'survivor_pack'
+    );
+    expect(releaseBlock({ ...survivor, reviewStatus: 'pending' })).toBe(
+      'review_pending'
+    );
+    expect(releaseBlockMessage('survivor_pack', survivor)).toMatch(
+      /^Invalid release: .*by hand/
+    );
+  });
+
   it('releases an approved, unheld law-firm claim', () => {
     expect(releaseBlock(open)).toBeNull();
   });
@@ -155,6 +170,21 @@ describe('checklist', () => {
     expect(bav).not.toContain('a1002');
   });
 
+  it('checks the certificates instead of the Abmeldung for a survivor', () => {
+    const keys = reviewChecklistFor('drv_refund', true).map((i) => i.key);
+    expect(keys).toEqual([
+      'passport',
+      'signatures',
+      'bank',
+      'a1002',
+      'late_spouse',
+      'marriage_certificate',
+    ]);
+    expect(
+      cleanChecklist('drv_refund', { abmeldung: true, late_spouse: true }, true)
+    ).toEqual({ late_spouse: true });
+  });
+
   it('keeps only known, ticked keys', () => {
     expect(
       cleanChecklist('drv_refund', {
@@ -174,5 +204,18 @@ describe('isReplaceableRole', () => {
     expect(isReplaceableRole('passport')).toBe(true);
     expect(isReplaceableRole('bav_extra')).toBe(false);
     expect(isReplaceableRole(null)).toBe(false);
+  });
+
+  it('accepts the late spouse documents on survivor claims only', () => {
+    for (const role of [
+      'death_certificate',
+      'deceased_passport',
+      'marriage_certificate',
+    ]) {
+      expect(isReplaceableRole(role)).toBe(false);
+      expect(isReplaceableRole(role, true)).toBe(true);
+    }
+    expect(isReplaceableRole('abmeldung', true)).toBe(false);
+    expect(isReplaceableRole('passport', true)).toBe(true);
   });
 });

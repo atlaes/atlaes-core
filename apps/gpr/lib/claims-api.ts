@@ -67,6 +67,10 @@ export type ClaimWorkflowTransitionState =
 export type ClaimStepName =
   | 'claimType'
   | 'passportUpload'
+  // Surviving spouse (Figma F2 S03–S06): the late spouse's certificate,
+  // passport and details, and the marriage certificate.
+  | 'lateSpouse'
+  | 'marriageCertificate'
   | 'currentAddress'
   | 'germanSocialInsurance'
   | 'lastAddressInGermany'
@@ -81,7 +85,33 @@ export type ClaimDocumentRole =
   | 'payslip'
   | 'abmeldung'
   | 'bank_statement'
-  | 'certified_id_form';
+  | 'certified_id_form'
+  // Surviving spouse
+  | 'death_certificate'
+  | 'deceased_passport'
+  | 'marriage_certificate';
+
+/**
+ * The late spouse as the client confirmed them (surviving-spouse claims,
+ * backend services/survivor-claim LateSpouseDetails). Sent whole.
+ */
+export interface LateSpouseDetails {
+  firstName?: string;
+  lastName?: string;
+  birthName?: string;
+  formerNames?: string;
+  dateOfBirth?: string;
+  placeOfBirth?: string;
+  nationality?: string;
+  gender?: 'male' | 'female' | 'other';
+  dateOfDeath?: string;
+  causeOfDeath?: string;
+  causeUnknown?: boolean;
+  /** V0901 9.1; null until the client answers. */
+  deathFromAccident?: boolean | null;
+  /** The late spouse's German pension insurance number. */
+  svNummer?: string;
+}
 
 export type CertifyingAuthority =
   | 'notary_public'
@@ -128,6 +158,10 @@ export interface Claim {
   birthName?: string;
   /** Other previous surnames (V0901 "Frühere Namen"). */
   formerNames?: string;
+
+  // Surviving spouse
+  lateSpouse?: LateSpouseDetails | null;
+  marriageCertificateIssueDate?: string | null;
 
   // Current Address
   currentAddressLine1?: string;
@@ -255,6 +289,25 @@ export interface PassportOCRData {
   mrz2?: string;
 }
 
+/** Read from a death certificate (backend survivor-ocr). */
+export interface DeathCertificateOCRData {
+  firstName: string;
+  lastName: string;
+  birthName: string;
+  dateOfBirth: string;
+  placeOfBirth: string;
+  dateOfDeath: string;
+  placeOfDeath: string;
+  causeOfDeath: string;
+}
+
+/** Read from a marriage certificate (backend survivor-ocr). */
+export interface MarriageCertificateOCRData {
+  /** Date this copy was issued, '' when not read. */
+  issueDate: string;
+  marriageDate: string;
+}
+
 /** Read from a deregistration certificate (backend abmeldung-ocr). */
 export interface AbmeldungOCRData {
   streetAddress: string;
@@ -269,6 +322,10 @@ export interface UploadDocumentResult {
   ocr?: PassportOCRData | null;
   /** Set for an abmeldung upload that OCR could read. */
   abmeldungOcr?: AbmeldungOCRData | null;
+  /** Set for a death certificate upload that OCR could read. */
+  deathCertificateOcr?: DeathCertificateOCRData | null;
+  /** Set for a marriage certificate upload that OCR could read. */
+  marriageCertificateOcr?: MarriageCertificateOCRData | null;
   /** Set when the file was saved but OCR could not read it. */
   ocrError?: string;
 }
@@ -299,6 +356,8 @@ export interface UpdateClaimRequestFlat {
   birthName?: string;
   /** Other previous surnames (V0901 "Frühere Namen"). */
   formerNames?: string;
+  lateSpouse?: LateSpouseDetails | null;
+  marriageCertificateIssueDate?: string | null;
   currentAddressLine1?: string;
   currentAddressLine2?: string;
   currentCity?: string;
@@ -544,8 +603,16 @@ export const claimsApi = {
       claimDocument: transformDocumentResponse(
         attachResponse.data.claimDocument
       ),
-      ocr: role === 'abmeldung' ? null : ocrData || null,
+      // Passport OCR for both passports; the other roles have their own.
+      ocr:
+        role === 'passport' || role === 'deceased_passport'
+          ? ocrData || null
+          : null,
       abmeldungOcr: role === 'abmeldung' ? ocrData || null : null,
+      deathCertificateOcr:
+        role === 'death_certificate' ? ocrData || null : null,
+      marriageCertificateOcr:
+        role === 'marriage_certificate' ? ocrData || null : null,
       ocrError: uploadResponse.data.ocrError,
     };
   },

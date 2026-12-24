@@ -17,6 +17,8 @@ export type MailBrand = 'companypension' | 'gpr';
 export interface MailBrandInfo {
   /** Display name, also the sender name. */
   name: string;
+  /** Sign-off of automated mails. */
+  team: string;
   /** Customer support address named in the mails. */
   supportEmail: string;
 }
@@ -24,10 +26,14 @@ export interface MailBrandInfo {
 export const MAIL_BRANDS: Record<MailBrand, MailBrandInfo> = {
   companypension: {
     name: 'CompanyPension',
+    team: 'Your CompanyPension team',
     supportEmail: 'support@companypension.de',
   },
   gpr: {
     name: GPR_BRAND,
+    // Johannes, 24 Dec 2026: one team identity in every automated mail.
+    // The mails sent take the name from Settings ("payout_signer").
+    team: `${GPR_BRAND} Team`,
     supportEmail: 'refund@germanypensionrefund.com',
   },
 };

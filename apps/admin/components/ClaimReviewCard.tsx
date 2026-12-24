@@ -25,6 +25,8 @@ import {
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
 const BLOCK_HINT: Record<string, string> = {
+  survivor_pack:
+    'Checked. The paperwork for a surviving-spouse claim is prepared by hand; the claim is not released to the firm.',
   hold: 'Resolve the hold first; the case goes to the firm once it is cleared.',
   file_from: 'Checked. It goes to the firm on its earliest filing date.',
 };
@@ -86,7 +88,9 @@ export function ClaimReviewCard({
           ? 'Approved and released to the law firm.'
           : data.release.block === 'file_from'
             ? `Approved. It goes to the firm on ${formatDate(data.fileFrom)}.`
-            : 'Approved.'
+            : data.release.block === 'survivor_pack'
+              ? 'Approved. Not released: the paperwork is prepared by hand.'
+              : 'Approved.'
       ),
   });
   const ask = useMutation({
@@ -208,6 +212,12 @@ export function ClaimReviewCard({
       <div className="flex flex-wrap gap-2">
         <Button
           size="sm"
+          disabled={s.packByHand}
+          title={
+            s.packByHand
+              ? 'No automatic pack for surviving-spouse claims yet'
+              : undefined
+          }
           onClick={() =>
             onPreview({
               title: 'Pack preview (not for submission)',
@@ -299,7 +309,9 @@ export function ClaimReviewCard({
           >
             {approve.isPending
               ? 'Approving…'
-              : 'Approve and release to the firm'}
+              : s.packByHand
+                ? 'Approve'
+                : 'Approve and release to the firm'}
           </Button>
           <Button
             disabled={busy || sent}
@@ -418,9 +430,11 @@ export function ClaimReviewCard({
             </div>
           </Field>
           <p className="mt-1 text-xs text-gray-500">
-            {s.fileFrom
-              ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : 'The client gets an “anything changed?” e-mail two months before.'}`
-              : 'Empty: released as soon as it is checked.'}
+            {s.packByHand
+              ? 'For your reference: this claim is not released automatically.'
+              : s.fileFrom
+                ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : 'The client gets an “anything changed?” e-mail two months before.'}`
+                : 'Empty: released as soon as it is checked.'}
           </p>
         </div>
         <div>

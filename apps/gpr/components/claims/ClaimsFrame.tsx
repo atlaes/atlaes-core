@@ -6,9 +6,10 @@ import type { ReactNode } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   useClaimsStore,
-  SIDEBAR_SECTIONS,
-  ALL_STEPS,
+  sectionsFor,
+  stepsFor,
 } from '@/lib/stores/claims-store';
+import type { ClaimStepName, ClaimType } from '@/lib/claims-api';
 
 const HELP_HREF = '/contact-us';
 
@@ -91,13 +92,14 @@ export function ClaimsFrame({
 
 /** Six sections; a section is on once the current step is in or past it. */
 function ClaimsProgress() {
-  const { currentStep, goToStep } = useClaimsStore();
-  const current = SIDEBAR_SECTIONS.findIndex((s) =>
+  const { currentStep, goToStep, claimType } = useClaimsStore();
+  const sections = sectionsFor(claimType);
+  const current = sections.findIndex((s) =>
     s.steps.some((step) => step.name === currentStep)
   );
   return (
     <ol className="claims-progress" aria-label="Progress">
-      {SIDEBAR_SECTIONS.map((section, i) => (
+      {sections.map((section, i) => (
         <li
           key={section.id}
           data-on={i <= current ? 'true' : 'false'}
@@ -117,12 +119,17 @@ function ClaimsProgress() {
 }
 
 /** "Your claim · Step 3 of 10 · Current Address" for the top bar. */
-export function claimStepTitle(stepName: string): string {
-  const index = ALL_STEPS.indexOf(stepName as (typeof ALL_STEPS)[number]);
+export function claimStepTitle(
+  stepName: string,
+  claimType?: ClaimType | null
+): string {
+  const steps = stepsFor(claimType);
+  const index = steps.indexOf(stepName as ClaimStepName);
   const label =
-    SIDEBAR_SECTIONS.flatMap((s) => s.steps).find((s) => s.name === stepName)
-      ?.label ?? '';
+    sectionsFor(claimType)
+      .flatMap((s) => s.steps)
+      .find((s) => s.name === stepName)?.label ?? '';
   return index < 0
     ? 'Your claim'
-    : `Your claim · Step ${index + 1} of ${ALL_STEPS.length} · ${label}`;
+    : `Your claim · Step ${index + 1} of ${steps.length} · ${label}`;
 }

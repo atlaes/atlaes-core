@@ -66,7 +66,7 @@ function Composer({
 }) {
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState(
-    `${firstName ? `Dear ${firstName},` : 'Hello,'}\n\n\n\nKind regards,\nYour ${context.fromName} team`
+    `${firstName ? `Dear ${firstName},` : 'Hello,'}\n\n\n\nKind regards,\n${context.signature}`
   );
   const send = useMutation({
     mutationFn: () => sendClientMessage(claimId, { subject, body }),

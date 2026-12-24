@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   clientReplyTo,
+  MAIL_BRANDS,
   defaultMailBrand,
   mailBrandForClaim,
 } from './mail-brand';
@@ -124,10 +125,10 @@ describe('GPR law-firm and ops mails', () => {
         subject: 'Your Germany Pension Refund partner portal access (Firm)',
         heading: 'Welcome to the Germany Pension Refund partner portal',
         paragraphs: ['You have been invited.'],
-        signature: 'Your Germany Pension Refund team',
+        signature: MAIL_BRANDS.gpr.team,
       })
     );
-    expect(text).toContain('Best regards,\nYour Germany Pension Refund team');
+    expect(text).toContain('Best regards,\nGermany Pension Refund Team');
   });
 });
 

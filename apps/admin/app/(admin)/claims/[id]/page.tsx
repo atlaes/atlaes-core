@@ -22,6 +22,7 @@ import {
 } from '@/lib/admin-api';
 import { V0901AnswersCard } from '@/components/V0901AnswersCard';
 import { DrvPackDataCard } from '@/components/DrvPackDataCard';
+import { LateSpouseCard } from '@/components/LateSpouseCard';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
@@ -58,6 +59,10 @@ const STAGE_REASON_LABELS: Record<string, string> = {
   retirement: 'Retirement',
   relocation: 'Relocation',
   other: 'Other',
+};
+
+const CLAIM_TYPE_LABELS: Record<string, string> = {
+  surviving_spouse: 'Surviving spouse',
 };
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
@@ -97,6 +102,9 @@ const ROLE_LABELS: Record<string, string> = {
   employment_end_proof: 'Employment end proof',
   foreign_health_insurance: 'Foreign health insurance',
   bank_proof: 'Bank proof',
+  death_certificate: 'Death certificate',
+  deceased_passport: 'Late spouse’s passport',
+  marriage_certificate: 'Marriage certificate',
 };
 
 function maskIban(iban: string | null) {
@@ -530,10 +538,19 @@ export default function ClaimDetailPage() {
             </Section>
           )}
 
-          <Section title="Claim details">
+          {claim.claimType === 'surviving_spouse' && (
+            <LateSpouseCard
+              claimId={claim.id}
+              version={claim.updatedAt}
+              onPreview={setViewer}
+              wrap={(body) => <Section title="Late spouse (insured person)">{body}</Section>}
+            />
+          )}
+
+          <Section title={claim.claimType === 'surviving_spouse' ? 'Claim details (surviving spouse, the applicant)' : 'Claim details'}>
             <dl className="grid gap-x-8 sm:grid-cols-2">
               <div>
-                <Row label="Claim type" value={claim.claimType} />
+                <Row label="Claim type" value={claim.claimType ? CLAIM_TYPE_LABELS[claim.claimType] ?? claim.claimType : null} />
                 <Row label="Salutation" value={claim.salutation === 'herr' ? 'Herr' : claim.salutation === 'frau' ? 'Frau' : null} />
                 <Row label="Date of birth" value={formatDate(claim.dateOfBirth)} />
                 <Row label="Place of birth" value={claim.placeOfBirth} />

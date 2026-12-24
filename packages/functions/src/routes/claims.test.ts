@@ -455,6 +455,69 @@ describe('Claims Routes', () => {
       expect((await put('2025-06-30')).status).toBe(200);
     });
 
+    it('keeps the late spouse apart from the surviving spouse', async () => {
+      const { token } = await createTestUserWithToken();
+      const auth = { Authorization: `Bearer ${token}` };
+      const createRes = await request(
+        'POST',
+        '/api/claims',
+        { caseType: 'drv_refund' },
+        auth
+      );
+      const { claim } = await createRes.json();
+      createdClaimIds.push(claim.id);
+
+      const lateSpouse = {
+        firstName: 'Thabo',
+        lastName: 'Mokoena',
+        dateOfBirth: '1961-04-02',
+        dateOfDeath: '2025-11-03',
+        causeUnknown: true,
+        deathFromAccident: null,
+      };
+      const res = await request(
+        'PUT',
+        `/api/claims/${claim.id}`,
+        {
+          claimType: 'surviving_spouse',
+          firstName: 'Naledi',
+          lastName: 'Nkosi',
+          lateSpouse,
+          marriageCertificateIssueDate: '2025-12-01',
+        },
+        auth
+      );
+      const data = await res.json();
+      expect(res.status).toBe(200);
+      expect(data.claim.firstName).toBe('Naledi');
+      expect(data.claim.lateSpouse).toEqual(lateSpouse);
+      expect(data.claim.marriageCertificateIssueDate).toBe('2025-12-01');
+
+      // Only the late spouse's own fields: no passport data on it.
+      const bad = await request(
+        'PUT',
+        `/api/claims/${claim.id}`,
+        { lateSpouse: { ...lateSpouse, passportNumber: 'X1' } },
+        auth
+      );
+      expect(bad.status).toBe(400);
+
+      // Submission names what a survivor claim still needs.
+      const validate = await request(
+        'GET',
+        `/api/claims/${claim.id}/validate`,
+        undefined,
+        auth
+      );
+      const v = await validate.json();
+      const errors: string[] = v.validation?.errors ?? v.errors ?? [];
+      expect(errors).toContain(
+        'Please answer whether your late spouse died as a result of an accident'
+      );
+      expect(errors).toContain('Death certificate is required');
+      expect(errors).not.toContain('Move out date is required');
+    });
+
     it('updates claim with address info', async () => {
       const { token } = await createTestUserWithToken();
 

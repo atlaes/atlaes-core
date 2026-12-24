@@ -12,6 +12,7 @@ export type ReleaseBlock =
   | 'hold'
   | 'review_pending'
   | 'review_changes_requested'
+  | 'survivor_pack'
   | 'file_from';
 
 export interface ReviewState {
@@ -44,6 +45,8 @@ export interface ReviewState {
     blockMessage: string | null;
   };
   canResetPack: boolean;
+  /** Surviving-spouse claim: no automatic pack, never released by itself. */
+  packByHand: boolean;
   replaceableRoles: { role: string; label: string }[];
 }
 

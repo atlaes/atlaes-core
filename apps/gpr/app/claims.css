@@ -3307,3 +3307,26 @@ button.claims-exit {
     gap: 16px;
   }
 }
+
+/* Surviving spouse intro checklist (Figma F2 S02) */
+.claims-checklist {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.claims-checklist li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  color: #181818;
+}
+
+.claims-checklist svg {
+  color: #002691;
+  flex-shrink: 0;
+}
