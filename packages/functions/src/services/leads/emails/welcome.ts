@@ -4,6 +4,7 @@
  * GPR-PTS-2026-Q4-v3, TM-01/M-12/M-19). Verbatim. The script attached the
  * customer agreement from Drive; without an attachment the script's own
  * "we'll send it in our personal follow-up" variant applies.
+ * Stays a personal letter from Johannes, signed as co-founder (28 Dec 2026).
  */
 import type { RenderedEmail } from './delivery';
 
@@ -101,7 +102,7 @@ export function renderWelcomeEmail(input: WelcomeEmailInput): RenderedEmail {
     photoTd +
     '<td style="vertical-align:middle">' +
     '<div style="font-size:17px;font-weight:bold">Johannes Kühn</div>' +
-    '<div style="color:#5f6368;margin:2px 0 8px">Senior Case Manager</div>' +
+    '<div style="color:#5f6368;margin:2px 0 8px">Co-Founder, Germany Pension Refund</div>' +
     '<div>📞 <a href="' +
     input.calendlyUrl +
     '" style="color:#1a73e8">Schedule a Call</a></div>' +
@@ -135,7 +136,7 @@ export function renderWelcomeEmail(input: WelcomeEmailInput): RenderedEmail {
     'Book a call: ' +
     input.calendlyUrl +
     '\n\n' +
-    'Warm regards from Berlin,\nJohannes Kühn — Germany Pension Refund (ATLAES GmbH)\n' +
+    'Warm regards from Berlin,\nJohannes Kühn\nCo-Founder, Germany Pension Refund\n\nATLAES GmbH, ' +
     'Kaskelstraße 46, 10317 Berlin · ' +
     input.siteUrl;
 
