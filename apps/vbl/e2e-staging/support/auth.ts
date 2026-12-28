@@ -100,6 +100,15 @@ export async function loginViaMagicLink(
   url.searchParams.set('token', token);
   url.searchParams.set('redirect', redirectUrl);
   await page.goto(url.toString());
+  // The link works once, so the page signs in only on a click. Click again
+  // if the first one came before the page was hydrated; once a click has
+  // counted, the button is gone.
+  const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+  await expect(signIn).toBeVisible({ timeout: 20_000 });
+  await expect(async () => {
+    if (await signIn.isVisible()) await signIn.click({ timeout: 2_000 });
+    await expect(signIn).toBeHidden({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
   await expect(
     page.getByRole('heading', { name: 'Login Successful!' })
   ).toBeVisible({ timeout: 20_000 });
