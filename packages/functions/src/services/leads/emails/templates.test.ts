@@ -208,6 +208,16 @@ describe('renderWelcomeEmail', () => {
     expect(mail.text).toContain('234 of 300 (78.0%) within 90 days');
   });
 
+  it('is signed by Johannes as co-founder', () => {
+    const mail = renderWelcomeEmail(base);
+    expect(mail.html).toContain('>Johannes Kühn</div>');
+    expect(mail.html).toContain('>Co-Founder, Germany Pension Refund</div>');
+    expect(mail.text).toContain(
+      'Johannes Kühn\nCo-Founder, Germany Pension Refund\n'
+    );
+    expect(mail.html + mail.text).not.toContain('Senior Case Manager');
+  });
+
   it('adds the waiting paragraph and the photo when configured', () => {
     const mail = renderWelcomeEmail({
       ...base,
