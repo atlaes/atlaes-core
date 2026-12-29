@@ -13,6 +13,7 @@ import {
   CLAIM_SUBMISSION_HOLDS,
 } from '../drizzle/schema/claims';
 import { getPresignedUrl } from '../utils/s3';
+import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
 import {
@@ -1102,6 +1103,31 @@ const postingDateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   reason: z.string().trim().min(1).max(1000),
 });
+
+/** What the correction form has to warn about. */
+admin.get(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const editedDrafts = await ClientUpdatesService.editedPostingDrafts(
+        c.req.param('id')
+      );
+      return c.json({ success: true, editedDrafts });
+    } catch (error) {
+      const missing =
+        error instanceof Error && error.message === 'Claim not found';
+      if (!missing) logger.error('Admin posting date check error:', error);
+      return c.json(
+        {
+          success: false,
+          error: missing ? 'Claim not found' : 'Failed to check the drafts',
+        },
+        missing ? 404 : 500
+      );
+    }
+  }
+);
 
 /** Corrects the posting date the firm recorded; the firm cannot (ch. 11). */
 admin.post(

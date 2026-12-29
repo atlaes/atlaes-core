@@ -13,6 +13,7 @@ import {
 import { claimsTable } from '../drizzle/schema/claims';
 import lawFirm from './law-firm';
 import admin from './admin';
+import clientUpdatesAdmin from './client-updates-admin';
 import { AuthService } from '../utils/auth';
 import { ClientUpdatesService } from '../services/client-updates';
 
@@ -135,6 +136,7 @@ describe('Law firm portal routes', () => {
 
     app = new Hono();
     app.route('/api/law-firm', lawFirm);
+    app.route('/api/admin/client-updates', clientUpdatesAdmin);
     app.route('/api/admin', admin);
 
     firmA = await makeFirm(`Firm A ${stamp}`);
@@ -607,6 +609,92 @@ describe('Law firm portal routes', () => {
         }
       });
 
+      // The database pool has 10 connections: more parallel saves than that
+      // must not leave the API waiting for itself.
+      const answers = async (all: Promise<Response>[]) => {
+        const late = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('the API hangs')), 8000)
+        );
+        const res = await Promise.race([Promise.all(all), late]);
+        expect(res.map((r) => r.status)).toEqual(all.map(() => 200));
+        const other = await Promise.race([
+          request('GET', '/api/law-firm/claims', memberA.token),
+          late,
+        ]);
+        expect(other.status).toBe(200);
+      };
+
+      it('survives 15 parallel saves on one case', async () => {
+        const claim = await postable();
+        const save = () =>
+          Array.from({ length: 15 }, () => post(claim.id, '2026-09-10'));
+        await answers(save());
+        await answers(save());
+        // Also when the schedule is still to be started.
+        await testClient`DELETE FROM claims.client_update_tasks WHERE claim_id = ${claim.id}::uuid`;
+        await testClient`UPDATE claims.claims SET submission_date = NULL WHERE id = ${claim.id}::uuid`;
+        await answers(save());
+        expect((await load(claim.id)).posted).toBe('2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+      }, 30_000);
+
+      it('survives 15 parallel first postings on different cases', async () => {
+        const claims = await Promise.all(
+          Array.from({ length: 15 }, () => postable())
+        );
+        await answers(claims.map((c) => post(c.id, '2026-09-10')));
+        for (const c of claims) {
+          expect((await load(c.id)).posted).toBe('2026-09-10');
+          expect(await drafts(c.id)).toHaveLength(1);
+        }
+      }, 30_000);
+
+      it('a repeat repairs a first e-mail that could not be drafted', async () => {
+        const claim = await postable();
+        const name = `no_draft_${stamp}`;
+        await testClient.unsafe(`
+          CREATE FUNCTION claims.${name}() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no draft'; END $$;
+          CREATE TRIGGER ${name} BEFORE INSERT ON claims.client_update_tasks
+            FOR EACH ROW WHEN (NEW.claim_id = '${claim.id}')
+            EXECUTE FUNCTION claims.${name}()`);
+        try {
+          expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        } finally {
+          await testClient.unsafe(`DROP FUNCTION claims.${name}() CASCADE`);
+        }
+        // Date and draft are saved together or not at all.
+        expect((await load(claim.id)).posted).toBeNull();
+        await post(claim.id, '2026-09-10');
+        expect((await load(claim.id)).posted).toBe('2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+
+        // A case left without the draft by the earlier version.
+        await testClient`DELETE FROM claims.client_update_tasks WHERE claim_id = ${claim.id}::uuid`;
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+        // Sent or cancelled counts as drafted.
+        await testClient`UPDATE claims.client_update_tasks SET status = 'cancelled' WHERE claim_id = ${claim.id}::uuid`;
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+      });
+
+      it('refuses the posting on a case that is not released', async () => {
+        const claim = await postable();
+        const release = (at: Date | null) =>
+          testDb
+            .update(claimsTable)
+            .set({ lawFirmReleasedAt: at })
+            .where(eq(claimsTable.id, claim.id));
+        await release(null);
+        const refused = await post(claim.id, '2026-09-10');
+        expect(refused.status).toBe(400);
+        expect((await refused.json()).error).toMatch(/not released/);
+        expect((await load(claim.id)).law_firm_submitted_at).toBeNull();
+        await release(new Date());
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+      });
+
       it('refuses the posting while ATLAES holds the case', async () => {
         const claim = await postable();
         const hold = (value: string | null) =>
@@ -748,6 +836,68 @@ describe('Law firm portal routes', () => {
           reason,
           adminEmail: adminUser.user.email,
         });
+      });
+
+      it('a correction leaves an edited draft alone and blocks it until checked', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        const updates = (method: string, path: string, body?: object) =>
+          request(
+            method,
+            `/api/admin/client-updates${path}`,
+            adminUser.token,
+            body
+          );
+        const preview = async () =>
+          (
+            await request(
+              'GET',
+              `/api/admin/claims/${claim.id}/law-firm/posting-date`,
+              adminUser.token
+            )
+          ).json();
+        expect(await preview()).toMatchObject({ editedDrafts: 0 });
+        const text = `${draft.draft_body}\n\nPS: written by hand.`;
+        await updates('PATCH', `/tasks/${draft.id}`, { draftBody: text });
+        expect(await preview()).toMatchObject({ editedDrafts: 1 });
+
+        const res = await correct(claim.id, {
+          date: '2026-09-01',
+          reason: 'Posting receipt',
+        });
+        expect(await res.json()).toMatchObject({
+          draftsRebuilt: 0,
+          draftsToCheck: 1,
+        });
+        expect((await drafts(claim.id))[0].draft_body).toBe(text);
+        const [log] = await testClient`
+          SELECT details FROM shared.audit_logs
+          WHERE resource_id = ${claim.id}::uuid
+            AND action = 'client_updates_draft_posting_date_changed'`;
+        expect(log.details).toMatchObject({
+          taskId: draft.id,
+          edited: true,
+          previousBody: text,
+        });
+
+        const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+        const blocked = await send();
+        expect(blocked.status).toBe(409);
+        expect((await blocked.json()).problems.join()).toMatch(
+          /Posting date changed from 10 September 2026 to 1 September 2026/
+        );
+        // Saving text is not the confirmation.
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          draftBody: text.replaceAll('10 September', '1 September'),
+        });
+        expect((await send()).status).toBe(409);
+        expect(
+          (await updates('POST', `/tasks/${draft.id}/confirm-dates`)).status
+        ).toBe(200);
+        expect((await (await send()).json()).problems ?? []).not.toContainEqual(
+          expect.stringMatching(/Posting date changed/)
+        );
       });
 
       it('a correction keeps a client date that was already promised', async () => {

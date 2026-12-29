@@ -143,6 +143,23 @@ router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   }
 });
 
+/** POST /tasks/:taskId/confirm-dates — checked after a posting-date change. */
+router.post(
+  '/tasks/:taskId/confirm-dates',
+  validateUuidParams('taskId'),
+  async (c) => {
+    try {
+      const task = await ClientUpdatesService.confirmDraftDates(
+        c.req.param('taskId'),
+        actorOf(c)
+      );
+      return c.json({ success: true, task });
+    } catch (error) {
+      return fail(c, error, 'Client-update date check');
+    }
+  }
+);
+
 const sendSchema = z.object({
   promisedUpdateDate: isoDate.nullable().optional(),
   routineAcknowledgement: z.boolean().optional(),

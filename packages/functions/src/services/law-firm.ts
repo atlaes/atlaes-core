@@ -7,7 +7,18 @@
  * that forgets the scope sees nothing, which is the safe failure.
  */
 
-import { and, asc, count, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  ilike,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
@@ -2044,6 +2055,11 @@ export class LawFirmService {
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
       );
     }
+    if (input.event === 'submitted' && !claim.lawFirmReleasedAt) {
+      throw new Error(
+        'Invalid event: the case is not released to you, so the submission cannot be recorded; please contact ATLAES'
+      );
+    }
     // The pack is built and frozen at the firm's first download; a
     // submission recorded before that has no pack on file matching what
     // went to the provider.
@@ -2082,7 +2098,9 @@ export class LawFirmService {
             ? and(
                 eq(claimsTable.id, claimId),
                 isNull(claimsTable.lawFirmSubmittedAt),
-                isNull(claimsTable.submissionHold)
+                isNull(claimsTable.submissionHold),
+                isNotNull(claimsTable.lawFirmReleasedAt),
+                isNotNull(claimsTable.submissionPackS3Key)
               )
             : eq(claimsTable.id, claimId)
         )
@@ -2121,7 +2139,7 @@ export class LawFirmService {
       });
       return true;
     });
-    // Another request saved the posting (or a hold) meanwhile: check again.
+    // The posting, a hold or a withdrawal was saved meanwhile: check again.
     if (!recorded) return this.recordCaseEvent(firmId, claimId, userId, input);
 
     if (input.event !== 'downloaded') {
@@ -2149,25 +2167,17 @@ export class LawFirmService {
   /**
    * Client-update engine: the law firm's posting date is the one clock for
    * the update schedule (Rules for Karl). Non-fatal: the posting stands even
-   * if the schedule cannot be started; saving the same date again retries.
-   * One request at a time per case, so the first e-mail is drafted once.
+   * if the schedule cannot be started; saving the same date again retries
+   * what is missing.
    */
   private static async startClientUpdates(
     claimId: string,
     date: string,
-    onlyIfMissing = false
+    keepExisting = false
   ): Promise<void> {
     try {
       const { ClientUpdatesService } = await import('./client-updates');
-      await db.transaction(async (tx: any) => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtext(${`client-updates-start:${claimId}`}))`
-        );
-        const started = (await ClientUpdatesService.getCase(claimId))
-          ?.submissionDate;
-        if (started === date || (started && onlyIfMissing)) return;
-        await ClientUpdatesService.onSubmitted(claimId, date);
-      });
+      await ClientUpdatesService.onSubmitted(claimId, date, { keepExisting });
     } catch (error) {
       logger.error('Client-update schedule not started on submission', {
         claimId,
@@ -2190,8 +2200,9 @@ export class LawFirmService {
     correctedDate: string;
     nextClientUpdateDue: string | null;
     promiseKept: boolean;
-    draftsUpdated: number;
-    draftsFailed: boolean;
+    draftsRebuilt: number;
+    /** Edited drafts, blocked until someone checked their dates. */
+    draftsToCheck: number;
   }> {
     const { date } = input;
     const reason = input.reason.trim();
@@ -2230,7 +2241,8 @@ export class LawFirmService {
       const schedule = await ClientUpdatesService.moveSubmissionDate(
         tx,
         claimId,
-        date
+        date,
+        admin
       );
       const details = {
         previousDate,
@@ -2262,22 +2274,6 @@ export class LawFirmService {
 
     // The schedule never started (see startClientUpdates): start it now.
     if (!saved.schedule) await this.startClientUpdates(claimId, date, true);
-    let draftsUpdated = 0;
-    let draftsFailed = false;
-    if (saved.schedule) {
-      try {
-        draftsUpdated = await ClientUpdatesService.refreshDraftDates(
-          claimId,
-          admin
-        );
-      } catch (error) {
-        draftsFailed = true;
-        logger.error('Drafts not updated after a posting-date correction', {
-          claimId,
-          error,
-        });
-      }
-    }
     return {
       previousDate: saved.previousDate,
       correctedDate: date,
@@ -2285,8 +2281,8 @@ export class LawFirmService {
         (await ClientUpdatesService.getCase(claimId))?.nextClientUpdateDue ??
         null,
       promiseKept: saved.schedule?.promiseKept ?? false,
-      draftsUpdated,
-      draftsFailed,
+      draftsRebuilt: saved.schedule?.draftsRebuilt ?? 0,
+      draftsToCheck: saved.schedule?.draftsToCheck ?? 0,
     };
   }
 
