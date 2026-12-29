@@ -47,3 +47,11 @@
   font-size: 0.9rem;
   color: #6b7280;
 }
+/* Employer suggestions (components/claims/EmployerInput.tsx): the
+   highlighted row is not a stored choice, so it is not bold. */
+.gpr-employer-option[aria-selected='true'] {
+  font-weight: 400;
+}
+.gpr-employer-city {
+  color: #6b7280;
+}
