@@ -26,6 +26,7 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { needsDecisionConfirmation } from '@/lib/letters-api';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { DelayNote, TransferProgress } from './TransferProgress';
@@ -576,6 +577,7 @@ function PublishUpload({
   const [recipient, setRecipient] = useState<DecisionRecipient>('client');
   const [notificationDate, setNotificationDate] = useState('');
   const [deadline, setDeadline] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
   const publish = useMutation({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
@@ -585,9 +587,11 @@ function PublishUpload({
         recipient,
         notificationDate: notificationDate || null,
         objectionDeadline: deadline || null,
+        confirmRefundDecision: confirmed,
       }),
     onSuccess: onDone,
   });
+  const mustConfirm = needsDecisionConfirmation(publish.error);
   return (
     <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
       <p>
@@ -670,10 +674,25 @@ function PublishUpload({
           onObjectionDeadline={setDeadline}
         />
       )}
+      {mustConfirm && (
+        <label className="flex items-start gap-2 text-sm text-gray-800">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            I opened the upload and confirm that the pension office grants the
+            refund.
+          </span>
+        </label>
+      )}
       <Button
         variant="primary"
         disabled={
           publish.isPending ||
+          (mustConfirm && !confirmed) ||
           !receivedAt ||
           oneDateMissing(notificationDate, deadline)
         }

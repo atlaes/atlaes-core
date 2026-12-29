@@ -77,6 +77,7 @@ beforeAll(async () => {
       receivedAt: todayBerlin(),
       refundAmountEur: 4250,
       runExtraction: false,
+      confirmRefundDecision: true,
     },
     { id: adminId }
   );

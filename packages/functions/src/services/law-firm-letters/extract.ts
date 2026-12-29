@@ -6,9 +6,9 @@
  *    addressee name and the letter date.
  *  - classifyLetter: refund decision / request for documents / rejection /
  *    other, by simple keyword rules. A hint for ATLAES, never a trigger.
- *  - matchLetter: one confident match (VSNR + name of one case, or the AZ
- *    of one case) or a reason for the reconciliation queue. A name alone
- *    never matches.
+ *  - matchLetter: one case confirmed by two of AZ, VSNR and name without
+ *    contradicting evidence, or a reason for the reconciliation queue. One
+ *    detail alone never matches.
  */
 
 import type {
@@ -225,6 +225,44 @@ const caseVsnr = (c: LetterCandidate) =>
     .map((v) => (v ? compact(v) : ''))
     .filter((v) => v.length >= 10);
 
+const TITLES = new Set(['DR', 'PROF', 'DIPL', 'ING', 'HERR', 'HERRN', 'FRAU']);
+
+/** The file number the DRV quotes back to the firm ("Ihr Zeichen: …"). */
+const LABELLED_AZ =
+  /(?:ihre?s?\s+zeichen|ihr\s+az|ihre\s+nachricht)[^\d\n]{0,30}\n?[^\d\n]{0,10}(\d{5}-\d{2})\b/gi;
+
+/**
+ * The person the letter names is someone else: another surname, or the same
+ * surname with a different first name (a spouse, a sibling).
+ */
+function namesSomeoneElse(
+  letterName: string | null,
+  c: LetterCandidate
+): boolean {
+  if (!letterName || (!c.lastName && !c.birthName)) return false;
+  const norm = normalizeText(letterName);
+  const surname = [c.lastName, c.birthName].find((n) => containsName(norm, n));
+  if (!surname) return true;
+  const surnameParts = normalizeText(surname).trim().split(' ');
+  const rest = norm
+    .trim()
+    .split(' ')
+    .filter((p) => p.length > 1 && !TITLES.has(p) && !surnameParts.includes(p));
+  const first = normalizeText(c.firstName ?? '')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+  return (
+    !!rest.length && !!first.length && !first.some((p) => rest.includes(p))
+  );
+}
+
+/**
+ * Files a letter only when one case is confirmed by two of Aktenzeichen,
+ * VSNR and name (current or birth surname count once) and nothing in the
+ * letter contradicts it. Everything else waits for ATLAES with the case as
+ * a suggestion (handover v1.2, ch. 05 "Match the case").
+ */
 export function matchLetter(
   text: string,
   fields: LetterExtraction,
@@ -232,76 +270,84 @@ export function matchLetter(
 ): LetterMatch {
   const norm = normalizeText(text);
   const compactText = compact(text);
-  const ids = (cs: LetterCandidate[]) => cs.map((c) => c.claimId);
-  const nameFits = (c: LetterCandidate) =>
-    containsName(norm, c.lastName) || containsName(norm, c.birthName);
+  const labelledAz = [...text.matchAll(LABELLED_AZ)].map((m) => m[1]);
+  const queue = (
+    reason: LetterMatchReason,
+    cs: LetterCandidate[]
+  ): LetterMatch => ({
+    claimId: null,
+    method: null,
+    reason,
+    candidates: cs.map((c) => c.claimId),
+  });
 
-  const byAz = candidates.filter(
-    (c) => !!c.lawFirmRef && fields.az.includes(c.lawFirmRef.trim())
+  const evidence = candidates.map((c) => {
+    const ref = c.lawFirmRef?.trim() || null;
+    const known = caseVsnr(c);
+    const az = !!ref && fields.az.includes(ref);
+    const vsnr = known.some((v) => compactText.includes(v));
+    const otherName = namesSomeoneElse(fields.name, c);
+    const name =
+      !otherName &&
+      (containsName(norm, c.lastName) || containsName(norm, c.birthName));
+    return {
+      c,
+      az,
+      vsnr,
+      name,
+      otherName,
+      conflict:
+        otherName ||
+        (!vsnr && known.length > 0 && fields.vsnr.length > 0) ||
+        (!az && !!ref && labelledAz.length > 0),
+      score: Number(az) + Number(vsnr) + Number(name),
+    };
+  });
+  const strong = evidence.filter((e) => e.az || e.vsnr);
+  const cases = (es: typeof evidence) => es.map((e) => e.c);
+
+  if (
+    strong.some((e) => e.az) &&
+    strong.some((e) => e.vsnr) &&
+    !strong.some((e) => e.az && e.vsnr)
+  ) {
+    return queue('conflict', cases(strong));
+  }
+
+  let eligible = strong.filter((e) => e.score >= 2 && !e.conflict);
+  // Two cases of the same person: the file number tells them apart.
+  if (eligible.length > 1 && eligible.filter((e) => e.az).length === 1)
+    eligible = eligible.filter((e) => e.az);
+  if (eligible.length === 1) {
+    const [e] = eligible;
+    const method = !e.az ? 'vsnr_name' : e.vsnr ? 'az_vsnr' : 'az_name';
+    return { claimId: e.c.claimId, method, reason: method, candidates: [] };
+  }
+  if (eligible.length > 1) return queue('ambiguous', cases(eligible));
+  if (strong.length > 1) return queue('ambiguous', cases(strong));
+  if (strong.length === 1) {
+    const [e] = strong;
+    return queue(
+      e.otherName
+        ? 'name_conflict'
+        : e.conflict
+          ? 'conflict'
+          : e.az
+            ? 'az_only'
+            : 'vsnr_without_name',
+      cases(strong)
+    );
+  }
+
+  const byName = evidence.filter(
+    (e) => e.name && containsName(norm, e.c.firstName)
   );
-  const byVsnr = candidates.filter((c) =>
-    caseVsnr(c).some((v) => compactText.includes(v))
-  );
-
-  if (byAz.length === 1) {
-    const az = byAz[0];
-    if (byVsnr.length && !byVsnr.some((c) => c.claimId === az.claimId)) {
-      return {
-        claimId: null,
-        method: null,
-        reason: 'conflict',
-        candidates: ids([az, ...byVsnr]),
-      };
-    }
-    return { claimId: az.claimId, method: 'az', reason: 'az', candidates: [] };
-  }
-  if (byAz.length > 1) {
-    return {
-      claimId: null,
-      method: null,
-      reason: 'ambiguous',
-      candidates: ids(byAz),
-    };
-  }
-
-  const vsnrName = byVsnr.filter(nameFits);
-  if (vsnrName.length === 1) {
-    return {
-      claimId: vsnrName[0].claimId,
-      method: 'vsnr_name',
-      reason: 'vsnr_name',
-      candidates: [],
-    };
-  }
-  if (byVsnr.length > 1) {
-    return {
-      claimId: null,
-      method: null,
-      reason: 'ambiguous',
-      candidates: ids(vsnrName.length ? vsnrName : byVsnr),
-    };
-  }
-  if (byVsnr.length === 1) {
-    return {
-      claimId: null,
-      method: null,
-      reason: 'vsnr_without_name',
-      candidates: ids(byVsnr),
-    };
-  }
-
-  const byName = candidates.filter(
-    (c) => nameFits(c) && containsName(norm, c.firstName)
-  );
-  if (byName.length) {
-    return {
-      claimId: null,
-      method: null,
-      reason: byName.length === 1 ? 'name_only' : 'ambiguous',
-      candidates: ids(byName),
-    };
-  }
-  return { claimId: null, method: null, reason: 'none', candidates: [] };
+  if (byName.length)
+    return queue(
+      byName.length === 1 ? 'name_only' : 'ambiguous',
+      cases(byName)
+    );
+  return queue('none', []);
 }
 
 export const LETTER_TYPE_LABELS: Record<LetterType, string> = {
@@ -313,11 +359,15 @@ export const LETTER_TYPE_LABELS: Record<LetterType, string> = {
 
 export const MATCH_REASON_LABELS: Record<LetterMatchReason, string> = {
   vsnr_name: 'VSNR and name',
-  az: 'Aktenzeichen',
+  az_name: 'Aktenzeichen and name',
+  az_vsnr: 'Aktenzeichen and VSNR',
+  az: 'Aktenzeichen only (old rule)',
+  az_only: 'Aktenzeichen found, but no name or VSNR confirms the case',
+  name_conflict: 'Aktenzeichen or VSNR fits, but the letter names someone else',
   vsnr_without_name: 'VSNR found, but the client name is not in the letter',
   name_only: 'Only the client name fits — needs confirmation',
   ambiguous: 'Several cases fit',
-  conflict: 'Aktenzeichen and VSNR point at different cases',
+  conflict: 'Aktenzeichen and VSNR contradict each other or the case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
 };

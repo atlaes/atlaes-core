@@ -96,6 +96,7 @@ describe('formal objection deadline (db)', () => {
         receivedAt: addDaysIso(today, -60),
         refundAmountEur: 5000,
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       admin()
     );

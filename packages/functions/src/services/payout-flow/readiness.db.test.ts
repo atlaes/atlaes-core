@@ -102,6 +102,7 @@ describe('payout readiness gate (db)', () => {
         receivedAt: todayBerlin(),
         refundAmountEur: 4800,
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       admin()
     );
@@ -209,7 +210,12 @@ describe('direct route is not gated (db)', () => {
   it('the decision alone opens the review and ends the CS updates', async () => {
     const d = await PayoutFlowService.recordDecision(
       directClaim,
-      { file: pdf(), receivedAt: todayBerlin(), runExtraction: false },
+      {
+        file: pdf(),
+        receivedAt: todayBerlin(),
+        runExtraction: false,
+        confirmRefundDecision: true,
+      },
       admin()
     );
     const st = await PayoutFlowService.getClientState(directUser);

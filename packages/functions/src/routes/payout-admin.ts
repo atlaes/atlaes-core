@@ -176,6 +176,7 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
+        confirmRefundDecision: str('confirmRefundDecision') === 'true',
       },
       actorOf(c)
     );
@@ -425,6 +426,7 @@ const publishSchema = z.object({
   // Verified by Vividius; entered together or not at all.
   notificationDate: isoDate.nullish(),
   objectionDeadline: isoDate.nullish(),
+  confirmRefundDecision: z.boolean().optional(),
 });
 
 router.post(

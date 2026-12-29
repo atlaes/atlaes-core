@@ -55,8 +55,16 @@ function fail(c: Context, error: unknown, fallback: string) {
           ? 400
           : 500;
   if (status === 500) logger.error(`${fallback}:`, toErrorMeta(error));
+  const code =
+    error instanceof LetterError || error instanceof PayoutFlowError
+      ? error.code
+      : undefined;
   return c.json(
-    { success: false, error: status === 500 ? fallback : message },
+    {
+      success: false,
+      error: status === 500 ? fallback : message,
+      ...(code ? { code } : {}),
+    },
     status
   );
 }
@@ -232,6 +240,7 @@ const completeSchema = z.discriminatedUnion('action', [
     receivedAt: isoDate.nullable().optional(),
     notificationDate: isoDate.nullable().optional(),
     objectionDeadline: isoDate.nullable().optional(),
+    confirmRefundDecision: z.boolean().optional(),
     note: note.nullable().optional(),
   }),
   z.object({

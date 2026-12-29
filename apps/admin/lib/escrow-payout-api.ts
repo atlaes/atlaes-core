@@ -290,6 +290,8 @@ export async function publishDecision(
     recipient: DecisionRecipient | null;
     notificationDate?: string | null;
     objectionDeadline?: string | null;
+    /** Staff read the upload: it grants the refund. */
+    confirmRefundDecision?: boolean;
   }
 ) {
   await apiClient.post(

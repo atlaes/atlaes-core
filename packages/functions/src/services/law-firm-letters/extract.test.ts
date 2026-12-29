@@ -131,9 +131,84 @@ describe('matchLetter', () => {
     expect(r).toMatchObject({ claimId: 'c-sharma', method: 'vsnr_name' });
   });
 
-  it('the firm AZ of exactly one case → matched', () => {
-    const r = m('Ihr Zeichen: 06160-26', [SHARMA, OKAFOR]);
-    expect(r).toMatchObject({ claimId: 'c-okafor', method: 'az' });
+  it('the firm AZ alone → queue with the case as a suggestion', () => {
+    expect(m('Ihr Zeichen: 06160-26', [SHARMA, OKAFOR])).toEqual({
+      claimId: null,
+      method: null,
+      reason: 'az_only',
+      candidates: ['c-okafor'],
+    });
+  });
+
+  it('AZ + name and AZ + VSNR → matched', () => {
+    expect(
+      m('Ihr Zeichen: 06160-26\nHerrn\nJoseph Okafor', [SHARMA, OKAFOR])
+    ).toMatchObject({ claimId: 'c-okafor', method: 'az_name' });
+    expect(
+      m('Ihr Zeichen: 06160-26\nVSNR 45 020790 O 213', [SHARMA, OKAFOR])
+    ).toMatchObject({ claimId: 'c-okafor', method: 'az_vsnr' });
+  });
+
+  it('the birth name counts as the name, once', () => {
+    const c = cand({ ...OKAFOR, lastName: 'Okafor', birthName: 'Adeyemi' });
+    expect(
+      m('Ihr Zeichen: 06160-26\nHerrn\nJoseph Adeyemi', [c])
+    ).toMatchObject({ claimId: 'c-okafor', method: 'az_name' });
+    expect(
+      m('Sehr geehrter Herr Okafor, geb. Adeyemi, Joseph', [c]).claimId
+    ).toBeNull();
+  });
+
+  it('someone else named on the letter → queue, even with AZ and VSNR', () => {
+    expect(
+      m('Herrn\nPeter Completely-Other\nIhr Zeichen: 06160-26', [OKAFOR])
+    ).toEqual({
+      claimId: null,
+      method: null,
+      reason: 'name_conflict',
+      candidates: ['c-okafor'],
+    });
+    expect(
+      m('Herrn\nPeter Other\nIhr Zeichen: 06160-26\nVSNR 45 020790 O 213', [
+        OKAFOR,
+      ]).reason
+    ).toBe('name_conflict');
+    // Same surname, another first name: a spouse or sibling.
+    expect(
+      m('Frau\nGrace Okafor\nIhr Zeichen: 06160-26', [OKAFOR]).reason
+    ).toBe('name_conflict');
+    // A title or a missing first name is no contradiction.
+    expect(
+      m('Herrn\nDr. Okafor\nIhr Zeichen: 06160-26', [OKAFOR]).claimId
+    ).toBe('c-okafor');
+  });
+
+  it('another VSNR or another quoted file number contradicts the case', () => {
+    expect(
+      m('Herrn\nJoseph Okafor\nIhr Zeichen: 06160-26\nVSNR 11111111A111', [
+        OKAFOR,
+      ]).reason
+    ).toBe('conflict');
+    expect(
+      m('Herrn\nJoseph Okafor\nIhr Zeichen: 09999-25\nVSNR 45020790O213', [
+        OKAFOR,
+      ]).reason
+    ).toBe('conflict');
+    // A phone extension only looks like a file number.
+    expect(
+      m('Telefon 0511 82912-34\nHerrn\nJoseph Okafor\nVSNR 45020790O213', [
+        OKAFOR,
+      ]).claimId
+    ).toBe('c-okafor');
+  });
+
+  it('two cases of one person: the file number decides, else ambiguous', () => {
+    const again = cand({ ...SHARMA, claimId: 'c-again', lawFirmRef: null });
+    const text = 'Frau\nAnita Sharma\nVSNR 10 140388 S 501';
+    expect(m(text, [SHARMA, again]).reason).toBe('ambiguous');
+    expect(m(`${text}\nIhr Zeichen: 06152-26`, [SHARMA, again]).claimId).toBe(
+      'c-sharma'
+    );
   });
 
   it('a name alone never matches', () => {

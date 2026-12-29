@@ -44,16 +44,26 @@ export const LETTER_TYPES = [
 ] as const;
 export type LetterType = (typeof LETTER_TYPES)[number];
 
-export const LETTER_MATCH_METHODS = ['vsnr_name', 'az', 'admin'] as const;
+export const LETTER_MATCH_METHODS = [
+  'vsnr_name',
+  'az_name',
+  'az_vsnr',
+  'az', // the Aktenzeichen alone: letters filed before 30 Dec 2026 only
+  'admin',
+] as const;
 export type LetterMatchMethod = (typeof LETTER_MATCH_METHODS)[number];
 
 export const LETTER_MATCH_REASONS = [
   'vsnr_name', // matched: VSNR of one case + its name in the letter
-  'az', // matched: the firm's Aktenzeichen of one case
+  'az_name', // matched: the firm's Aktenzeichen + the name
+  'az_vsnr', // matched: the firm's Aktenzeichen + the VSNR
+  'az', // old rule (Aktenzeichen alone), not given any more
+  'az_only', // the Aktenzeichen fits one case, but nothing confirms it
+  'name_conflict', // AZ or VSNR fits, but the letter names someone else
   'vsnr_without_name', // VSNR fits one case, but its name is not in the letter
   'name_only', // only a client name fits — never auto-matched
   'ambiguous', // several cases fit
-  'conflict', // AZ and VSNR point at different cases
+  'conflict', // AZ and VSNR contradict each other or the case
   'none', // nothing found
   'ocr_failed', // the file could not be read
 ] as const;

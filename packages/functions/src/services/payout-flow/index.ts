@@ -826,6 +826,32 @@ export function findDuplicateRelease(
   return null;
 }
 
+/**
+ * Only a letter that grants the refund becomes a refund decision (handover
+ * v1.2, ch. 06). `read` is the extraction's answer: false blocks; no answer
+ * (extraction off, failed or unclear) needs staff to confirm they read it.
+ * GPR only: the extraction does not know VBL or bAV letters.
+ */
+function assertRefundDecision(
+  claim: ClaimRow,
+  read: boolean | null | undefined,
+  confirmed: boolean | undefined
+): void {
+  if (resolveCaseType(claim) !== 'drv_refund') return;
+  if (read === false)
+    throw new PayoutFlowError(
+      'This document does not read as a refund decision, so it was not recorded. Handle a rejection or a request under DRV letters (Notify client, or Mark handled with a note); if this is a client upload, ask the client for the refund decision itself.',
+      409,
+      'not_a_refund_decision'
+    );
+  if (read !== true && !confirmed)
+    throw new PayoutFlowError(
+      'We could not tell from the text whether this is a refund decision. Open the document and confirm that it grants the refund.',
+      409,
+      'decision_type_unconfirmed'
+    );
+}
+
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) =>
     v && typeof v === 'object' && !Array.isArray(v)
@@ -1459,6 +1485,8 @@ export class PayoutFlowService {
       objectionDeadline?: IsoDate | null;
       publish?: boolean;
       source?: 'admin' | 'client_upload';
+      /** Staff read the letter: it grants the refund. */
+      confirmRefundDecision?: boolean;
       /** A client's pages merged into one PDF may exceed the 10MB limit. */
       maxBytes?: number;
     },
@@ -1468,14 +1496,6 @@ export class PayoutFlowService {
     checkUpload(input.file, input.maxBytes);
     const verified = verifiedDates(claim, input, actor);
     const bytes = Buffer.from(await input.file.arrayBuffer());
-    const documentId = await this.storeFile(
-      claim,
-      'bescheid',
-      { name: input.file.name, type: input.file.type, bytes },
-      'drv_refund_decision',
-      'drv_refund_decision'
-    );
-
     let pageCount: number | null = null;
     if (input.file.type === 'application/pdf') {
       try {
@@ -1518,7 +1538,24 @@ export class PayoutFlowService {
       drvOffice?: string | null;
       decisionDate?: string | null;
       refundAmount?: string | null;
+      isRefundDecision?: boolean | null;
     };
+    const source = input.source ?? 'admin';
+    // Before anything is stored: a refused file leaves no document behind.
+    // A client's own upload is checked when staff publish it.
+    if (source === 'admin')
+      assertRefundDecision(
+        claim,
+        details.isRefundDecision,
+        input.confirmRefundDecision
+      );
+    const documentId = await this.storeFile(
+      claim,
+      'bescheid',
+      { name: input.file.name, type: input.file.type, bytes },
+      'drv_refund_decision',
+      'drv_refund_decision'
+    );
     const receivedAt =
       input.receivedAt && isIsoDate(input.receivedAt)
         ? input.receivedAt
@@ -1529,7 +1566,6 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Invalid review due date');
       dates.clientReviewBy = input.reviewBy;
     }
-    const source = input.source ?? 'admin';
     const publish = source === 'admin' && input.publish !== false;
     const atlaesReceivedAt =
       input.atlaesReceivedAt && isIsoDate(input.atlaesReceivedAt)
@@ -1588,6 +1624,8 @@ export class PayoutFlowService {
       objectionDeadline: row.objectionDeadline,
       deadlineVerified: !!row.deadlineVerifiedAt,
       extractionError,
+      isRefundDecision: details.isRefundDecision ?? null,
+      confirmedByStaff: !!input.confirmRefundDecision,
     });
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
@@ -1828,6 +1866,8 @@ export class PayoutFlowService {
       recipient?: DecisionRecipient | null;
       notificationDate?: IsoDate | null;
       objectionDeadline?: IsoDate | null;
+      /** Staff read the letter: it grants the refund. */
+      confirmRefundDecision?: boolean;
     },
     actor: Actor
   ): Promise<DecisionView> {
@@ -1845,6 +1885,12 @@ export class PayoutFlowService {
     if (!d) throw new PayoutFlowError('Decision not found', 404);
     if (d.publishedAt)
       throw new PayoutFlowError('The decision is already published', 409);
+    const read = (
+      d.extraction as {
+        details?: { isRefundDecision?: boolean | null };
+      } | null
+    )?.details?.isRefundDecision;
+    assertRefundDecision(claim, read, input.confirmRefundDecision);
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       publishedAt: new Date(),
       publishedBy: actor.id,
@@ -1899,6 +1945,8 @@ export class PayoutFlowService {
       notificationDate: row.notificationDate,
       objectionDeadline: row.objectionDeadline,
       deadlineVerified: !!row.deadlineVerifiedAt,
+      isRefundDecision: read ?? null,
+      confirmedByStaff: !!input.confirmRefundDecision,
     });
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(

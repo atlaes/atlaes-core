@@ -10,6 +10,7 @@ import {
   getLetterFile,
   getLetters,
   MATCH_REASON_LABELS,
+  needsDecisionConfirmation,
   NEXT_STEP_LABELS,
   searchLetterCases,
   type AdminLetter,
@@ -418,6 +419,7 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
   const [due, setDue] = useState('');
   const [source, setSource] = useState<'customer' | 'file'>('customer');
   const [note, setNote] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
 
   const complete = useMutation({
     mutationFn: () =>
@@ -429,6 +431,7 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
               receivedAt,
               notificationDate: notificationDate || null,
               objectionDeadline: objectionDeadline || null,
+              confirmRefundDecision: confirmed,
               note: note.trim() || null,
             }
           : action === 'notify_client'
@@ -443,9 +446,18 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       ),
     onSuccess: refresh,
   });
+  // A rejection is never recorded as a decision; any other letter that was
+  // not clearly read as one needs a person who read it.
+  const isRejection = l.letterType === 'rejection';
+  const mustConfirm =
+    l.letterType !== 'refund_decision' ||
+    needsDecisionConfirmation(complete.error);
   const ready =
     action === 'record_decision'
-      ? !!receivedAt && !notificationDate === !objectionDeadline
+      ? !isRejection &&
+        !!receivedAt &&
+        !notificationDate === !objectionDeadline &&
+        (!mustConfirm || confirmed)
       : action === 'notify_client'
         ? !!customerAction.trim()
         : !!note.trim();
@@ -476,7 +488,14 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
           </button>
         ))}
       </div>
-      {action === 'record_decision' && (
+      {action === 'record_decision' && isRejection && (
+        <p className="text-sm text-red-700">
+          This letter reads as a rejection, so it cannot be recorded as a refund
+          decision. Check the reason and the objection deadline with Anna, then
+          use “Mark handled” with a note.
+        </p>
+      )}
+      {action === 'record_decision' && !isRejection && (
         <>
           <p className="text-sm text-gray-600">
             Records this Bescheid on the case. Enter the notification date and
@@ -520,6 +539,20 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
               />
             </Field>
           </div>
+          {mustConfirm && (
+            <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-gray-800">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                The letter was not clearly read as a refund decision. I opened
+                it and confirm that the pension office grants the refund.
+              </span>
+            </label>
+          )}
         </>
       )}
       {action === 'notify_client' && (
@@ -539,7 +572,11 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
             />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Due" htmlFor={`due-${l.id}`}>
+            <Field
+              label="Client has to answer by"
+              htmlFor={`due-${l.id}`}
+              hint="Shown in the e-mail. Without it the draft keeps a placeholder you have to fill in."
+            >
               <input
                 id={`due-${l.id}`}
                 type="date"

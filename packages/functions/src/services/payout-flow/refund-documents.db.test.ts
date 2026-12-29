@@ -155,6 +155,7 @@ describe('outstanding refund documents (db)', () => {
         receivedAt: '2026-11-19',
         refundAmountEur: 4300,
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       { id: adminId }
     );
