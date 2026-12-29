@@ -157,13 +157,16 @@ lawFirmPayouts.use(
 const payouts = requireFirmRight('payouts');
 const statements = requireFirmRight('statements');
 
-/** Statement lines without the outgoing transfers, unless they may see them. */
+/**
+ * Statement lines without the outgoing transfers, unless they may see them.
+ * A line whose amount could not be read may be one, so it stays out too.
+ */
 function statementFor(c: Context, result: StatementImportResult) {
   if (c.get('firm').membership.rights.payouts) return result;
   return {
     ...result,
     lines: result.lines.filter(
-      (l) => l.status !== 'debit' && !(l.amount != null && l.amount < 0)
+      (l) => l.status !== 'debit' && l.amount != null && l.amount >= 0
     ),
   };
 }

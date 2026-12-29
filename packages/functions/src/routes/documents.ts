@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
 import { logger } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
+import { listOwnDocuments } from '../services/own-documents';
 import { db } from '../utils/db';
 import { documents } from '../drizzle/schema/shared';
 import {
@@ -250,30 +251,7 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
 documentsRouter.get('/', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
-    const { and, eq, isNull, ne, or } = await import('drizzle-orm');
-
-    const userDocuments = await db
-      .select({
-        id: documents.id,
-        fileName: documents.fileName,
-        fileType: documents.fileType,
-        fileSize: documents.fileSize,
-        documentType: documents.documentType,
-        status: documents.status,
-        createdAt: documents.createdAt,
-      })
-      .from(documents)
-      .where(
-        and(
-          eq(documents.userId, user.id),
-          // Transfer evidence: shown on the payout once staff published it.
-          or(
-            isNull(documents.documentType),
-            ne(documents.documentType, 'payment_confirmation')
-          )
-        )
-      )
-      .orderBy(documents.createdAt);
+    const userDocuments = await listOwnDocuments(user.id);
 
     return c.json({
       success: true,

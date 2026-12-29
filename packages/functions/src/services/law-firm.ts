@@ -86,6 +86,12 @@ export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
 /** Presigned download URLs handed to the firm expire after 15 minutes. */
 export const LAW_FIRM_DOWNLOAD_URL_TTL_SECONDS = 15 * 60;
 
+/** Case events about one letter or uploaded file. */
+const LETTER_EVENTS = new Set([
+  'correspondence_uploaded',
+  'drv_letter_received',
+]);
+
 export const CORRESPONDENCE_MAX_BYTES = 10 * 1024 * 1024;
 export const CORRESPONDENCE_ALLOWED_TYPES = new Set([
   'application/pdf',
@@ -1118,7 +1124,8 @@ export class LawFirmService {
   /**
    * Full claim row, only if it is in the firm's scope. `visibleOnly`
    * additionally applies the release/submission visibility rule (case
-   * screen and downloads); events and correspondence keep the wider scope.
+   * screen and all downloads); recording an event and uploading
+   * correspondence keep the wider scope.
    */
   static async getClaimRowForFirm(
     firmId: string,
@@ -1163,13 +1170,18 @@ export class LawFirmService {
         ? drvPackClientFromClaim(claim)
         : null;
 
-    const [correspondence, events, userInfo] = await Promise.all([
-      rights.letters
-        ? this.listCorrespondence(claimId, {
-            hidePayoutDocuments: !rights.payouts,
-          })
-        : [],
-      this.listCaseEvents(claimId),
+    const correspondence = rights.letters
+      ? await this.listCorrespondence(claimId, {
+          hidePayoutDocuments: !rights.payouts,
+        })
+      : [];
+    const [events, userInfo] = await Promise.all([
+      this.listCaseEvents(
+        claimId,
+        rights.letters && rights.payouts
+          ? {}
+          : { lettersShown: correspondence.map((c) => c.id) }
+      ),
       ClaimsApplicationService.getClaimUserInfo(claimId),
     ]);
 
@@ -2131,7 +2143,14 @@ export class LawFirmService {
     return { caseState: next };
   }
 
-  static async listCaseEvents(claimId: string): Promise<CaseEventEntry[]> {
+  /**
+   * The firm's events on a case. `lettersShown` lists the correspondence the
+   * reader may see: events of any other letter are left out with their note.
+   */
+  static async listCaseEvents(
+    claimId: string,
+    opts: { lettersShown?: string[] } = {}
+  ): Promise<CaseEventEntry[]> {
     // Filtered in JS rather than with a jsonb operator so it works no
     // matter how the driver serialised the metadata column.
     const rows = await db
@@ -2143,6 +2162,13 @@ export class LawFirmService {
     for (const r of rows) {
       const m = parseMetadata(r.metadata);
       if (m.type !== 'law_firm_event') continue;
+      if (
+        opts.lettersShown &&
+        LETTER_EVENTS.has(String(m.event)) &&
+        !opts.lettersShown.includes(String(m.correspondenceId))
+      ) {
+        continue;
+      }
       events.push({
         id: r.id,
         event: String(m.event ?? ''),
@@ -2362,7 +2388,7 @@ export class LawFirmService {
 
   /**
    * Presigned URL for one correspondence file. `firmId` restricts to the
-   * firm's own claims; admins pass null.
+   * cases the firm can open now; admins pass null.
    */
   static async getCorrespondenceDownload(
     claimId: string,
@@ -2375,7 +2401,9 @@ export class LawFirmService {
     fileType: string;
   } | null> {
     if (firmId) {
-      const claim = await this.getClaimRowForFirm(firmId, claimId);
+      const claim = await this.getClaimRowForFirm(firmId, claimId, {
+        visibleOnly: true,
+      });
       if (!claim) return null;
     }
     const [row] = await db

@@ -16,7 +16,11 @@ import {
   LAW_FIRM_RIGHTS,
   type LawFirmRight,
 } from '../drizzle/schema/shared';
-import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
+import {
+  claimCorrespondence,
+  claimsTable,
+  claimWorkflowStates,
+} from '../drizzle/schema/claims';
 import { lawFirmLetters as letterRows } from '../drizzle/schema/law-firm-letters';
 import {
   statementImports,
@@ -26,6 +30,7 @@ import lawFirm from './law-firm';
 import lawFirmLetters from './law-firm-letters';
 import { lawFirmPayouts } from './law-firm-payouts';
 import admin from './admin';
+import { listOwnDocuments } from '../services/own-documents';
 import { AuthService } from '../utils/auth';
 
 // Rights per person in the law-firm portal (migration 0064).
@@ -255,6 +260,14 @@ describe('law firm rights per person', () => {
         status: 'debit',
         dedupeHash: `${stamp}-2`,
       },
+      {
+        importId,
+        lawFirmId: firmId,
+        lineNo: 3,
+        reference: 'outgoing, amount unreadable',
+        status: 'invalid',
+        dedupeHash: `${stamp}-3`,
+      },
     ]);
     letterId = await makeLetter('other');
     decisionLetterId = await makeLetter('refund_decision');
@@ -356,6 +369,109 @@ describe('law firm rights per person', () => {
     const filing = await makeMember('filing', ['filing']);
     const own = await (await request('GET', url, filing.token)).json();
     expect(own.correspondence).toEqual([]);
+  });
+
+  it('shows letter events only to those who may see the letter', async () => {
+    const url = `/api/law-firm/claims/${claimId}`;
+    const event = (metadata: object) => ({
+      claimId,
+      state: 'submitted',
+      triggeredBy: 'law_firm',
+      metadata: { type: 'law_firm_event', ...metadata },
+    });
+    await db.insert(claimWorkflowStates).values([
+      event({ event: 'downloaded', note: 'plain event' }),
+      event({
+        event: 'correspondence_uploaded',
+        correspondenceId: letterId,
+        note: 'note on a letter',
+      }),
+      event({
+        event: 'correspondence_uploaded',
+        correspondenceId: decisionLetterId,
+        note: 'Bescheid 6.768,32 EUR an Kunde',
+      }),
+      event({
+        event: 'drv_letter_received',
+        correspondenceId: decisionLetterId,
+        letterType: 'refund_decision',
+      }),
+    ]);
+    const seen = async (tag: string, rights: LawFirmRight[]) => {
+      const who = await makeMember(tag, rights);
+      const body = await (await request('GET', url, who.token)).json();
+      await db
+        .delete(lawFirmMembers)
+        .where(eq(lawFirmMembers.id, who.member.id));
+      return body.events
+        .map((e: { event: string; note: string | null }) => e.note ?? e.event)
+        .sort();
+    };
+    expect(await seen('ev-filing', ['filing'])).toEqual(['plain event']);
+    expect(await seen('ev-letters', ['filing', 'letters'])).toEqual([
+      'note on a letter',
+      'plain event',
+    ]);
+    expect(await seen('ev-payouts', ['filing', 'letters', 'payouts'])).toEqual([
+      'Bescheid 6.768,32 EUR an Kunde',
+      'drv_letter_received',
+      'note on a letter',
+      'plain event',
+    ]);
+    // ATLAES still sees everything.
+    const ops = await request(
+      'GET',
+      `/api/admin/claims/${claimId}/correspondence`,
+      adminUser.token
+    );
+    expect((await ops.json()).events).toHaveLength(4);
+  });
+
+  it('closes the letters together with the case after the 24 hours', async () => {
+    const who = await makeMember('late', ['filing', 'letters']);
+    const url = `/api/law-firm/claims/${claimId}/correspondence/${letterId}/download`;
+    const set = (submitted: Date | null, saved: Date | null) =>
+      db
+        .update(claimsTable)
+        .set({ lawFirmSubmittedAt: submitted, lawFirmSubmissionSavedAt: saved })
+        .where(eq(claimsTable.id, claimId));
+    try {
+      await set(new Date(), new Date());
+      expect((await request('GET', url, who.token)).status).toBe(200);
+      await set(new Date(), new Date(Date.now() - 25 * 3600_000));
+      expect((await request('GET', url, who.token)).status).toBe(404);
+      const ops = await request(
+        'GET',
+        `/api/admin/claims/${claimId}/correspondence/${letterId}/download`,
+        adminUser.token
+      );
+      expect(ops.status).toBe(200);
+    } finally {
+      await set(null, null);
+    }
+  });
+
+  it('the general document list has no law-firm files, but the person’s own uploads', async () => {
+    const who = await makeMember('docs', ['filing']);
+    const file = (fileName: string, documentType: string | null) => ({
+      userId: who.user.id,
+      fileName,
+      fileType: 'application/pdf',
+      fileSize: 1,
+      s3Key: `test/${stamp}-${fileName}`,
+      documentType,
+      status: 'completed',
+    });
+    await db
+      .insert(documents)
+      .values([
+        file('bescheid.pdf', 'drv_letter'),
+        file('antwort.pdf', 'correspondence'),
+        file('passport.pdf', 'passport'),
+        file('untyped.pdf', null),
+      ]);
+    const names = (await listOwnDocuments(who.user.id)).map((d) => d.fileName);
+    expect(names.sort()).toEqual(['passport.pdf', 'untyped.pdf']);
   });
 
   it('returns the rights, and a change counts on the next request of an open session', async () => {
