@@ -6,8 +6,10 @@
  * PayoutFlowService only looks at the same case.
  *
  * The amount always has to agree. On top of that either the reference is
- * the same, or the value date is the same and one side has no reference:
- * two different references are two credits, however equal they look.
+ * the same or the value date is. Two different references on the same day
+ * are two credits, however equal they look, but only while the other
+ * booking stands: money that was returned or cancelled is looking for its
+ * case, and a reference typed by hand does not make it another credit.
  */
 
 import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
@@ -36,10 +38,14 @@ export async function bookedElsewhere(input: {
     .trim()
     .replace(/\s+/g, ' ')
     .toLowerCase();
-  const sameCredit = (valueDate: unknown, column: unknown) => {
+  const sameCredit = (
+    valueDate: unknown,
+    column: unknown,
+    undone: ReturnType<typeof sql>
+  ) => {
     const known = sql`lower(regexp_replace(trim(coalesce(${column}, '')), '\\s+', ' ', 'g'))`;
     return reference
-      ? sql`(${known} = ${reference} or (${known} = '' and ${valueDate} = ${input.valueDate}))`
+      ? sql`(${known} = ${reference} or (${valueDate} = ${input.valueDate} and (${known} = '' or ${undone})))`
       : sql`${valueDate} = ${input.valueDate}`;
   };
 
@@ -60,7 +66,11 @@ export async function bookedElsewhere(input: {
     .where(
       and(
         eq(statementLines.amount, amount),
-        sameCredit(statementLines.valueDate, statementLines.reference),
+        sameCredit(
+          statementLines.valueDate,
+          statementLines.reference,
+          sql`true`
+        ),
         // Assigned again meanwhile: that case's release is found below.
         isNull(statementLines.claimId)
       )
@@ -83,7 +93,11 @@ export async function bookedElsewhere(input: {
       and(
         ne(payoutReleases.claimId, input.claimId),
         eq(payoutReleases.amountReceivedEur, amount),
-        sameCredit(payoutReleases.valueDate, payoutReleases.statementReference)
+        sameCredit(
+          payoutReleases.valueDate,
+          payoutReleases.statementReference,
+          sql`${payoutReleases.status} = 'cancelled'`
+        )
       )
     )
     .orderBy(desc(payoutReleases.createdAt))

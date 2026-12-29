@@ -6,7 +6,7 @@
  * manager matches it. The audit log only records it.
  */
 
-import { readinessGap } from './readiness';
+import { amountsMatch, readinessGap } from './readiness';
 import type { ReadinessDecision, ReadinessRelease } from './readiness';
 import { awardState } from './additional-award';
 
@@ -21,7 +21,7 @@ export const isMatchHeld = (r: HeldRelease): boolean =>
 
 /** What staff read once the amounts agree and the hold is all that is left. */
 export const matchHeldNote = (r: HeldRelease): string =>
-  `${r.matchHeldReason ?? 'The decision and the funds differed before.'} The decision was corrected or replaced since. A manager has to match it to the funds before the client is invited.`;
+  `${r.matchHeldReason ?? 'The decision and the funds differed before.'} The decision was corrected or replaced since. A manager has to match it to the funds, with a reason, before the client is invited.`;
 
 const euro = (v: string | number | null) => `€${Number(v).toFixed(2)}`;
 
@@ -30,24 +30,40 @@ const euro = (v: string | number | null) => `€${Number(v).toFixed(2)}`;
  * None while the decision still agrees with one of them or belongs to
  * another payout: then it says nothing about the others. A decision
  * without an amount states no difference.
+ *
+ * A further award is only as good as the prior award entered for it, so a
+ * prior award other than what was paid out so far (`expectedPriorEur`) is a
+ * difference too, whenever the funds arrived, unless a manager entered it.
  */
 export function differingReleases<R extends ReadinessRelease>(
   decision: ReadinessDecision | null,
-  releases: R[]
+  releases: R[],
+  expectedPriorEur: number | null = null
 ): { release: R; reason: string }[] {
   if (!decision?.publishedAt) return [];
   const live = releases.filter((r) => r.status !== 'cancelled');
   if (live.some((r) => r.decisionId === decision.id && r.matchedAt)) return [];
   const waiting = live.filter((r) => r.status === 'open' && !r.matchedAt);
+  const award = awardState(decision, live);
+  const prior = Number(decision.priorAwardEur);
+  if (
+    award.kind === 'additional' &&
+    !decision.awardApprovedBy &&
+    expectedPriorEur !== null &&
+    !amountsMatch(prior, expectedPriorEur)
+  )
+    return waiting.map((release) => ({
+      release,
+      reason: `The earlier award was entered as ${euro(prior)}, but ${euro(expectedPriorEur)} is on file.`,
+    }));
   if (
     waiting.some(
       (r) => readinessGap(decision, r, releases) !== 'amount_mismatch'
     )
   )
     return [];
-  const { payableEur } = awardState(decision, live);
   return waiting.map((release) => ({
     release,
-    reason: `The decision said ${euro(payableEur)}, but ${euro(release.amountReceivedEur)} arrived.`,
+    reason: `The decision said ${euro(award.payableEur)}, but ${euro(release.amountReceivedEur)} arrived.`,
   }));
 }

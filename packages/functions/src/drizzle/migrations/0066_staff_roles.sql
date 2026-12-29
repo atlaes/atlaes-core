@@ -37,8 +37,21 @@ ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "match_held_by" 
 --> statement-breakpoint
 ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "match_held_reason" text;
 --> statement-breakpoint
+ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "match_note" text;
+--> statement-breakpoint
+ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "match_evidence_document_id" uuid;
+--> statement-breakpoint
+ALTER TABLE "claims"."payout_decisions" ADD COLUMN IF NOT EXISTS "award_approved_by" uuid;
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "claims"."payout_releases" ADD CONSTRAINT "payout_releases_match_evidence_document_id_documents_id_fk" FOREIGN KEY ("match_evidence_document_id") REFERENCES "shared"."documents"("id") ON DELETE set null ON UPDATE no action;
+EXCEPTION
+ WHEN duplicate_object THEN null;
+END $$;
+--> statement-breakpoint
 -- Releases already waiting with such a difference. As in the code: not when
--- the decision agrees with a waiting release or was matched to another one.
+-- the decision agrees with a waiting release or was matched to another one,
+-- not for a further award nobody explained yet, and never for bAV.
 WITH latest AS (
 	SELECT DISTINCT ON (d."claim_id") d.*
 	FROM "claims"."payout_decisions" d
@@ -48,17 +61,19 @@ WITH latest AS (
 	SELECT l."id", l."claim_id",
 		CASE
 			WHEN NOT EXISTS (SELECT 1 FROM "claims"."payout_releases" s WHERE s."claim_id" = l."claim_id" AND s."status" = 'signed') THEN l."refund_amount_eur"
-			WHEN l."award_basis" = 'additional' THEN l."refund_amount_eur"
-			WHEN l."award_basis" = 'cumulative' THEN l."refund_amount_eur" - l."prior_award_eur"
+			WHEN l."award_basis" = 'additional' AND l."prior_award_eur" > 0 AND l."refund_amount_eur" > 0 THEN l."refund_amount_eur"
+			WHEN l."award_basis" = 'cumulative' AND l."prior_award_eur" > 0 AND l."refund_amount_eur" > l."prior_award_eur" THEN l."refund_amount_eur" - l."prior_award_eur"
 		END AS "amount"
 	FROM latest l
+	INNER JOIN "claims"."claims" c ON c."id" = l."claim_id"
+	WHERE c."case_type" IS DISTINCT FROM 'bav_cashout'
 )
 UPDATE "claims"."payout_releases" r
 SET "match_held_at" = now(),
 	"match_held_reason" = 'The decision said €' || round(p."amount", 2) || ', but €' || round(r."amount_received_eur", 2) || ' arrived.'
 FROM payable p
 WHERE p."claim_id" = r."claim_id"
-	AND p."amount" >= 0
+	AND p."amount" IS NOT NULL
 	AND r."status" = 'open' AND r."matched_at" IS NULL AND r."match_held_at" IS NULL
 	AND NOT EXISTS (
 		SELECT 1 FROM "claims"."payout_releases" o

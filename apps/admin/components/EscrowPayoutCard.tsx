@@ -1083,11 +1083,13 @@ function Readiness({
           variant="primary"
           disabled={busy}
           onClick={() => {
-            if (x.gap) {
+            if (x.gap || x.managerNote) {
               const note = window.prompt(
                 x.gap === 'decision_paid'
                   ? 'Why does this credit belong to the decision that was already paid out?'
-                  : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                  : !x.gap
+                    ? 'The amounts agree now, but not before. Why do you approve this match?'
+                    : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
               );
               if (note && note.trim()) onMatch(note.trim());
             } else if (

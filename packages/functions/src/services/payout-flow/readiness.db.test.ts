@@ -137,7 +137,7 @@ describe('payout readiness gate (db)', () => {
   it('staff match needs a reason when the amounts differ', async () => {
     await expect(
       PayoutFlowService.matchRelease(releaseId, {}, admin())
-    ).rejects.toMatchObject({ status: 400, code: 'note_required' });
+    ).rejects.toMatchObject({ status: 400, code: 'reason_required' });
     await PayoutFlowService.matchRelease(
       releaseId,
       { note: 'Law firm confirmed: interest added by DRV' },

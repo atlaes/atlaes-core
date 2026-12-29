@@ -32,6 +32,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   fundsReceipts,
   invoices,
+  payoutLines,
   statementImports,
   statementLines,
 } from '../drizzle/schema/payout-queue';
@@ -193,6 +194,7 @@ afterAll(async () => {
       .where(eq(statementLines.importId, importId));
     await db.delete(statementImports).where(eq(statementImports.id, importId));
   }
+  await db.delete(payoutLines).where(inArray(payoutLines.claimId, extraClaims));
   await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
   await db.delete(claimsTable).where(inArray(claimsTable.id, extraClaims));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
@@ -375,14 +377,9 @@ describe('case manager', () => {
     // Now the amounts agree, matching by hand still needs a manager.
     const byHand = await call('case_manager', 'POST', a.match, { note: 'x' });
     expect(byHand.status).toBe(403);
-    expect((await call('manager', 'POST', a.match, {})).status).toBe(200);
+    const reason = { note: 'Misread, the letter says 5000' };
+    expect((await call('manager', 'POST', a.match, reason)).status).toBe(200);
     expect((await a.row()).matchedAt).not.toBeNull();
-
-    // A manager's own correction opens it at once, as before.
-    const b = await wait();
-    const own = await json(await call('manager', 'PATCH', b.decision, patch));
-    expect(own.note).toBeNull();
-    expect((await b.row()).matchedBy).toBe('auto');
   });
 
   it('cannot settle a difference with another decision either', async () => {
@@ -564,6 +561,24 @@ describe('case manager', () => {
     expect((await book(c, { amountEur: 10.5 })).status).toBe(201);
     // Without a reference the amount and the day are all there is.
     expect((await book(d, { reference: null })).status).toBe(403);
+    // Once a booking is cancelled, another reference hides nothing.
+    const [release] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, a));
+    const retyped = { reference: `REF C ${tag}` };
+    await call(
+      'manager',
+      'POST',
+      `/admin/payout/releases/${release.id}/cancel`,
+      {
+        reason: 'Wrong case',
+      }
+    );
+    expect((await book(d, retyped)).status).toBe(403);
+    expect(
+      (await book(d, { ...retyped, valueDate: '2026-12-11' })).status
+    ).toBe(201);
   });
 });
 
@@ -668,6 +683,17 @@ describe('a known difference stays with a manager', () => {
     }
   };
 
+  async function runMigration() {
+    const file = await readFile(
+      fileURLToPath(
+        new URL('../drizzle/migrations/0066_staff_roles.sql', import.meta.url)
+      ),
+      'utf8'
+    );
+    for (const statement of file.split('--> statement-breakpoint'))
+      await db.execute(sql.raw(statement));
+  }
+
   const ROUTES: [string, (who: Who, w: Waiting) => Promise<Response>][] = [
     [
       'correcting the decision',
@@ -708,13 +734,262 @@ describe('a known difference stays with a manager', () => {
     await PayoutFlowService.matchReleases(w.claim, { id: ids.client });
     expect((await w.row()).matchedAt).toBeNull();
 
-    // The same step by a manager opens it.
+    // The same step by a manager still needs the approval with a reason.
     const m = await waiting('HeldManager');
     expect((await run('manager', m)).status).toBeLessThan(300);
-    expect(await m.row()).toMatchObject({
-      matchedBy: 'auto',
-      matchHeldAt: null,
+    expect((await m.row()).matchedAt).toBeNull();
+  });
+
+  it('a manager approves with a reason, and evidence if there is any', async () => {
+    const w = await waiting('Approved');
+    await ROUTES[0][1]('manager', w);
+    const other = await waiting('OtherCase');
+    const approve = (body: object) =>
+      call(
+        'manager',
+        'POST',
+        `/admin/payout/releases/${w.release.id}/match`,
+        body
+      );
+    for (const note of [undefined, null, '  ']) {
+      const res = await approve({ note });
+      expect(res.status).toBe(400);
+      expect((await json(res)).code).toBe('reason_required');
+    }
+    const note = 'Misread, the letter says 5000';
+    const document = async (id: string) =>
+      (
+        await db
+          .select({ id: payoutDecisions.documentId })
+          .from(payoutDecisions)
+          .where(eq(payoutDecisions.id, id))
+      )[0].id;
+    for (const evidenceDocumentId of [
+      'nope',
+      await document(other.decision.id),
+    ])
+      expect((await approve({ note, evidenceDocumentId })).status).toBe(400);
+    expect((await w.row()).matchedAt).toBeNull();
+    const evidenceDocumentId = await document(w.decision.id);
+    expect((await approve({ note, evidenceDocumentId })).status).toBe(200);
+    expect(await w.row()).toMatchObject({
+      matchedBy: ids.manager,
+      matchNote: note,
+      matchEvidenceDocumentId: evidenceDocumentId,
+      matchHeldReason: 'The decision said €7000.00, but €5000.00 arrived.',
     });
+    const [entry] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_release_matched'),
+          eq(auditLogs.resourceId, w.claim)
+        )
+      );
+    expect(entry).toMatchObject({
+      userId: ids.manager,
+      details: {
+        note,
+        evidenceDocumentId,
+        amountEur: '5000.00',
+        decisionAmountEur: '5000.00',
+        heldFor: 'The decision said €7000.00, but €5000.00 arrived.',
+      },
+    });
+  });
+
+  it.each(ROUTES)('%s, after the automatic check failed', async (_n, run) => {
+    const spy = vi
+      .spyOn(PayoutFlowService, 'matchReleases')
+      .mockRejectedValue(new Error('connection lost'));
+    let w: Waiting;
+    try {
+      w = await waiting('Swallowed');
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await w.row()).matchHeldAt).toBeNull();
+    expect((await run('case_manager', w)).status).toBeLessThan(300);
+    const row = await w.row();
+    expect(row.matchHeldAt).not.toBeNull();
+    expect(row.matchedAt).toBeNull();
+  });
+
+  describe('further award', () => {
+    // 4000 was awarded and paid; the next decision says 7000.
+    async function further(credit: number | null, basis: object = {}) {
+      const claim = await makeClaim('Further');
+      const first = await recordDecision(claim, 4000);
+      const paid = await PayoutFlowService.onFundsRecorded(claim, {
+        amountEur: 4000,
+        valueDate: '2026-11-03',
+      });
+      await db
+        .update(payoutReleases)
+        .set({ status: 'signed', signedAt: new Date(), decisionId: first.id })
+        .where(eq(payoutReleases.id, paid.id));
+      const arrive = (amountEur: number) =>
+        PayoutFlowService.onFundsRecorded(claim, {
+          amountEur,
+          valueDate: '2026-12-03',
+        });
+      if (credit !== null) await arrive(credit);
+      const decision = await recordDecision(claim, 7000);
+      if (Object.keys(basis).length)
+        await db
+          .update(payoutDecisions)
+          .set(basis)
+          .where(eq(payoutDecisions.id, decision.id));
+      const row = async () =>
+        (
+          await db
+            .select()
+            .from(payoutReleases)
+            .where(
+              and(
+                eq(payoutReleases.claimId, claim),
+                eq(payoutReleases.status, 'open')
+              )
+            )
+        )[0];
+      const explain = async (who: Who, priorAwardEur: number) => {
+        const res = await call(
+          who,
+          'PATCH',
+          `/admin/payout/claims/${claim}/decision/${decision.id}`,
+          { awardBasis: 'cumulative', priorAwardEur }
+        );
+        expect(res.status).toBe(200);
+      };
+      return { claim, row, explain, arrive };
+    }
+
+    it('the prior award cannot be chosen to fit', async () => {
+      const atOnce = await further(1500);
+      await atOnce.explain('case_manager', 5500);
+      expect(await atOnce.row()).toMatchObject({ matchedAt: null });
+      expect((await atOnce.row()).matchHeldAt).not.toBeNull();
+
+      const later = await further(1500);
+      await later.explain('case_manager', 4000);
+      await later.explain('case_manager', 5500);
+      expect((await later.row()).matchedAt).toBeNull();
+      expect((await later.row()).matchHeldReason).not.toBeNull();
+
+      // Entered before the money: no release to hold yet.
+      const before = await further(null);
+      await before.explain('case_manager', 5500);
+      await before.arrive(1500);
+      expect((await before.row()).matchedAt).toBeNull();
+      expect((await before.row()).matchHeldReason).toBe(
+        'The earlier award was entered as €5500.00, but €4000.00 is on file.'
+      );
+    });
+
+    it('explaining it while the funds wait is for a manager', async () => {
+      const cm = await further(3000);
+      await cm.explain('case_manager', 4000);
+      expect((await cm.row()).matchedAt).toBeNull();
+      expect((await cm.row()).matchHeldAt).not.toBeNull();
+      const manager = await further(3000);
+      await manager.explain('manager', 4000);
+      expect((await manager.row()).matchedBy).toBe('auto');
+      // Also a prior award of their own.
+      const own = await further(1500);
+      await own.explain('manager', 5500);
+      expect((await own.row()).matchedBy).toBe('auto');
+      // Explained before the funds, with the award on file: nothing to hide.
+      const early = await further(null);
+      await early.explain('case_manager', 4000);
+      await early.arrive(3000);
+      expect((await early.row()).matchedBy).toBe('auto');
+    });
+
+    it('migration 0066 holds a real difference only', async () => {
+      const cases = {
+        differs: await further(1500, {
+          awardBasis: 'cumulative',
+          priorAwardEur: '4000',
+        }),
+        additional: await further(1500, {
+          awardBasis: 'additional',
+          priorAwardEur: '4000',
+        }),
+        noPrior: await further(1500, { awardBasis: 'additional' }),
+        nothingNew: await further(1500, {
+          awardBasis: 'cumulative',
+          priorAwardEur: '7000',
+        }),
+        unexplained: await further(1500),
+        equal: await further(3000, {
+          awardBasis: 'cumulative',
+          priorAwardEur: '4000',
+        }),
+      };
+      const bav = await waiting('Bav');
+      await db
+        .update(claimsTable)
+        .set({ caseType: 'bav_cashout' })
+        .where(eq(claimsTable.id, bav.claim));
+      await db
+        .update(payoutReleases)
+        .set({ matchHeldAt: null, matchHeldReason: null })
+        .where(eq(payoutReleases.claimId, bav.claim));
+      await runMigration();
+      await runMigration();
+      const reasons = Object.fromEntries(
+        await Promise.all(
+          Object.entries(cases).map(async ([k, c]) => [
+            k,
+            (await c.row()).matchHeldReason,
+          ])
+        )
+      );
+      expect(reasons).toEqual({
+        differs: 'The decision said €3000.00, but €1500.00 arrived.',
+        additional: 'The decision said €7000.00, but €1500.00 arrived.',
+        noPrior: null,
+        nothingNew: null,
+        unexplained: null,
+        equal: null,
+      });
+      expect((await bav.row()).matchHeldAt).toBeNull();
+    });
+  });
+
+  it('cancelling one of two credits checks the other again', async () => {
+    const run = async (decided: number, cancelled: 0 | 1) => {
+      const claim = await makeClaim('Two');
+      const first = await PayoutFlowService.onFundsRecorded(claim, {
+        amountEur: 5000,
+        valueDate: '2026-12-03',
+      });
+      // The flow refuses a second open credit; older cases can have one.
+      const { id: _id, ...copy } = first;
+      const [second] = await db
+        .insert(payoutReleases)
+        .values({ ...copy, amountReceivedEur: '3000.00' })
+        .returning();
+      const credits = [first, second];
+      await recordDecision(claim, decided);
+      const res = await call(
+        'manager',
+        'POST',
+        `/admin/payout/releases/${credits[cancelled].id}/cancel`,
+        { reason: 'Wrong case' }
+      );
+      expect(res.status).toBe(200);
+      const [row] = await db
+        .select()
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, credits[1 - cancelled].id));
+      return { matchedBy: row.matchedBy, held: !!row.matchHeldAt };
+    };
+    const held = { matchedBy: null, held: true };
+    expect(await run(3000, 1)).toEqual(held);
+    expect(await run(9000, 1)).toEqual(held);
+    expect(await run(5000, 1)).toEqual({ matchedBy: 'auto', held: false });
   });
 
   it('a draft from before the funds arrived', async () => {
@@ -824,15 +1099,8 @@ describe('a known difference stays with a manager', () => {
         .set({ matchHeldAt: null, matchHeldBy: null, matchHeldReason: null })
         .where(eq(payoutReleases.id, differs.release.id));
     await clear();
-    const file = await readFile(
-      fileURLToPath(
-        new URL('../drizzle/migrations/0066_staff_roles.sql', import.meta.url)
-      ),
-      'utf8'
-    );
-    for (let i = 0; i < 2; i++)
-      for (const statement of file.split('--> statement-breakpoint'))
-        await db.execute(sql.raw(statement));
+    await runMigration();
+    await runMigration();
     expect((await differs.row()).matchHeldReason).toBe(
       'The decision said €7000.00, but €5000.00 arrived.'
     );
@@ -1173,6 +1441,61 @@ describe('caller', () => {
       plannedCall: { label: 'Call again', status: 'open' },
     });
     expect((await call('caller', 'GET', claim)).status).toBe(200);
+  });
+
+  it('keeps the planned call when a review replaces the reminder', async () => {
+    const c = await makeClaim('Reviewed');
+    const claim = `/admin/client-updates/claims/${c}`;
+    const plan = `${claim}/office-action`;
+    const view = async () => json(await call('case_manager', 'GET', claim));
+    const reminder = {
+      ...officeAction('Check the written reminder'),
+      type: 'written_reminder_review',
+    };
+    await call('manager', 'PUT', plan, reminder);
+    const next = {
+      ...officeAction('Call again'),
+      type: 'follow_up',
+      dueDate: '2026-12-01',
+    };
+    await call('caller', 'PUT', plan, next);
+    const review = { ...officeAction('Review'), type: 'senior_review' };
+    await call('manager', 'PUT', plan, review);
+    // Overdue, and the case manager is told so.
+    expect((await view()).warnings).toContainEqual({
+      kind: 'office_action_overdue',
+      since: '2026-12-02',
+      detail: 'Call again was due on 2026-12-01.',
+    });
+
+    const put = async (body: object) =>
+      (await call('caller', 'PUT', plan, body)).status;
+    const moved = {
+      ...next,
+      dueDate: '2027-01-20',
+      status: 'rescheduled',
+      reason: 'Office closed',
+    };
+    expect(await put(moved)).toBe(200);
+    expect((await view()).case.nextOfficeAction).toMatchObject({
+      ...review,
+      status: 'open',
+      plannedCall: { dueDate: '2027-01-20', status: 'rescheduled' },
+    });
+    expect((await view()).warnings).toEqual([]);
+    expect(await put({ ...review, status: 'done', reason: 'x' })).toBe(403);
+    expect(await put({ ...reminder, status: 'done', reason: 'x' })).toBe(403);
+    expect(await put({ ...next, status: 'done' })).toBe(403);
+    expect(
+      await put({ ...next, status: 'done', reason: 'Decision arrived' })
+    ).toBe(200);
+    expect((await view()).case.nextOfficeAction).toMatchObject({
+      ...review,
+      status: 'open',
+      plannedCall: { status: 'done' },
+    });
+    // Nothing planned any more: the review stays with the others.
+    expect(await put(next)).toBe(403);
   });
 
   it('plans calls only', async () => {
