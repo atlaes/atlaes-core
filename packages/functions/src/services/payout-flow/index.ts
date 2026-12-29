@@ -1651,7 +1651,7 @@ export class PayoutFlowService {
   private static async invoiceForStaff(r: {
     id: string;
     claimId: string;
-    status: string;
+    status: string | null;
     payoutHoldAt: Date | null;
   }): Promise<string | null> {
     if (r.status === 'rejected' || r.status === 'completed')
