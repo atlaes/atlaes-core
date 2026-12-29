@@ -354,6 +354,28 @@ export async function rereleaseClaimToFirm(
   return data;
 }
 
+export interface PostingDateCorrection {
+  previousDate: string;
+  correctedDate: string;
+  nextClientUpdateDue: string | null;
+  /** The next client date was already promised in a sent e-mail. */
+  promiseKept: boolean;
+  draftsUpdated: number;
+  draftsFailed: boolean;
+}
+
+/** Correct the posting date the firm recorded; does not reopen the case. */
+export async function correctPostingDate(
+  id: string,
+  input: { date: string; reason: string }
+): Promise<PostingDateCorrection> {
+  const { data } = await apiClient.post(
+    `/admin/claims/${id}/law-firm/posting-date`,
+    input
+  );
+  return data;
+}
+
 export interface BavRecipientInput {
   addresseeType: 'employer' | 'provider';
   name: string;
