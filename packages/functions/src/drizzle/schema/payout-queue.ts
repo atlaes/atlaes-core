@@ -39,9 +39,11 @@ import { lawFirms, users } from './shared';
 import { payoutReleases } from './payout';
 
 export const STATEMENT_LINE_STATUSES = [
-  'matched', // credit matched to a case → E1 recorded
-  'unmatched', // credit in the reconciliation queue
-  'assigned', // unmatched credit later assigned by ATLAES → E1 recorded
+  'matched', // credit matched to a case, funds booked (E1)
+  // In the reconciliation queue. With a claimId: matched to that case, but
+  // the funds are not booked (yet); a repeated upload finishes it.
+  'unmatched',
+  'assigned', // unmatched credit later assigned by ATLAES, funds booked
   'dismissed', // ATLAES decided it is not a refund receipt
   'debit', // outgoing / zero line, ignored
   'duplicate', // already imported from an earlier statement
@@ -59,6 +61,7 @@ export const statementImports = claims.table(
     uploadedBy: uuid('uploaded_by').references(() => users.id),
     fileName: varchar('file_name', { length: 255 }).notNull(),
     fileKind: varchar('file_kind', { length: 10 }).notNull(), // 'xlsx' | 'csv'
+    // The original file; null when storing it failed (or before Dec 2026).
     s3Key: varchar('s3_key', { length: 500 }),
     columnMap: jsonb('column_map').notNull(),
     lineCount: integer('line_count').notNull().default(0),
@@ -100,8 +103,12 @@ export const statementLines = claims.table(
     resolvedBy: uuid('resolved_by').references(() => users.id),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolutionNote: text('resolution_note'),
-    // sha256(firm|value date|amount|reference|payer) — the same booking in
-    // two overlapping statements is imported once.
+    // The automatic booking on `claimId` was started and has not finished:
+    // only such a line may be booked by a repeated upload (0063).
+    bookingStartedAt: timestamp('booking_started_at', { withTimezone: true }),
+    // sha256(firm|value date|amount|reference|payer). The same booking in
+    // two overlapping statements is imported once; identical lines within
+    // one statement are separate payments (counted, not dropped).
     dedupeHash: varchar('dedupe_hash', { length: 64 }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   },
@@ -198,6 +205,13 @@ export const invoices = claims.table(
     voucherDate: date('voucher_date').notNull(),
     pdfS3Key: varchar('pdf_s3_key', { length: 500 }),
     lastError: text('last_error'),
+    // Migration 0063. While no providerId is on record: 'not_created' = the
+    // last attempt is known not to have made a voucher; 'unknown' (also
+    // null) = it may have, so a retry looks for it in the provider first.
+    createOutcome: varchar('create_outcome', { length: 20 }),
+    createAttemptedAt: timestamp('create_attempted_at', {
+      withTimezone: true,
+    }),
     issuedAt: timestamp('issued_at', { withTimezone: true }),
     paidAt: timestamp('paid_at', { withTimezone: true }),
     paidOn: date('paid_on'),

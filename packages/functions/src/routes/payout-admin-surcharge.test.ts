@@ -13,6 +13,7 @@ import {
   type InvoiceProvider,
 } from '../services/invoicing';
 import { FundsService } from '../services/payout-queue/funds';
+import { publishedDecision } from '../test/payout';
 import payoutAdmin from './payout-admin';
 
 // EUR 50 deregistration surcharge against a real database (migration 0028):
@@ -189,6 +190,7 @@ describe('admin deregistration surcharge', () => {
   });
 
   it('flows into E1: release, receipt and a separate invoice line', async () => {
+    await publishedDecision(claimId, 3038.49);
     const result = await FundsService.recordFundsReceived({
       claimId,
       amountEur: 3038.49,

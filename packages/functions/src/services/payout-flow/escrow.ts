@@ -137,6 +137,18 @@ async function updateClaim(
   return row;
 }
 
+/** Pending without an answer from Lexware: it may exist there. */
+const invoiceUnconfirmed = (i: {
+  status: string;
+  provider: string;
+  providerId: string | null;
+  createOutcome: string | null;
+}) =>
+  i.status === 'pending' &&
+  !i.providerId &&
+  i.provider !== 'none' &&
+  i.createOutcome !== 'not_created';
+
 export class PayoutEscrowService {
   // ---------------- client ----------------
 
@@ -1078,7 +1090,11 @@ export class PayoutEscrowService {
     const invoiceRows = releases.length
       ? await db
           .select({
+            id: invoices.id,
             releaseId: fundsReceipts.payoutReleaseId,
+            provider: invoices.provider,
+            providerId: invoices.providerId,
+            createOutcome: invoices.createOutcome,
             status: invoices.status,
             invoiceNumber: invoices.invoiceNumber,
             lastError: invoices.lastError,
@@ -1107,9 +1123,42 @@ export class PayoutEscrowService {
             status: row.status,
             invoiceNumber: row.invoiceNumber ?? null,
             error: row.status === 'pending' ? (row.lastError ?? null) : null,
+            unconfirmed: invoiceUnconfirmed(row),
           }
         : null;
     };
+    // Documents no live release shows: a cancellation Lexware has not
+    // confirmed, or the invoice of a cancelled release that is still open.
+    const cancelled = new Set(
+      releases.filter((r) => r.status === 'cancelled').map((r) => r.id)
+    );
+    const openDocuments = [
+      ...invoiceRows
+        .filter(
+          (i) =>
+            ['pending', 'issued'].includes(i.status) &&
+            cancelled.has(i.releaseId ?? '')
+        )
+        .map((i) => ({ ...i, kind: 'invoice' as const })),
+      ...(
+        await db
+          .select()
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.claimId, claimId),
+              eq(invoices.kind, 'cancellation'),
+              eq(invoices.status, 'pending')
+            )
+          )
+      ).map((i) => ({ ...i, kind: 'cancellation' as const })),
+    ].map((i) => ({
+      id: i.id,
+      kind: i.kind,
+      invoiceNumber: i.invoiceNumber ?? null,
+      error: i.lastError ?? null,
+      unconfirmed: i.status === 'pending' && invoiceUnconfirmed(i),
+    }));
     // Spec v1.5: GPR releases wait for the decision to be matched to them.
     const gated = readinessGated(claim);
     const decisions = await db
@@ -1292,6 +1341,7 @@ export class PayoutEscrowService {
             ),
           }))
       ),
+      openDocuments,
       // Every live release, for the admin controls that unblock it: the
       // Lexware invoice (its number is needed before the client can sign)
       // and the payout-details review (holds the

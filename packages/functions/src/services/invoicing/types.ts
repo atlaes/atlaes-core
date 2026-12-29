@@ -44,6 +44,11 @@ export interface CreateInvoiceInput {
    * `lineItemName` over `grossAmount`.
    */
   lines?: CreateInvoiceLine[];
+  /**
+   * Our own mark for this receipt (invoiceReference), printed as a neutral
+   * reference line: a voucher that carries it is certainly ours.
+   */
+  reference?: string | null;
 }
 
 export interface CreatedInvoice {
@@ -62,6 +67,41 @@ export interface CreatedInvoice {
  */
 export interface CreateHooks {
   onCreated?: (providerId: string) => Promise<void>;
+}
+
+export type VoucherKind = 'invoice' | 'cancellation';
+
+/** What a voucher whose creation got no reply must look like. */
+export interface VoucherQuery {
+  customer: Pick<InvoiceCustomer, 'name' | 'contactId'>;
+  /** Gross total, EUR. */
+  grossAmount: number;
+  /** The first attempt to create it; anything older is another voucher. */
+  since: Date;
+  /** The mark the voucher carries when it was created with one. */
+  reference?: string | null;
+  /** Vouchers that already belong to another document of ours. */
+  exclude?: string[];
+}
+
+/** A voucher in the provider that may be the one looked for. */
+export interface FoundVoucher {
+  providerId: string;
+  voucherNumber: string | null;
+  /**
+   * Our reference, or (for vouchers without one) the same contact, with
+   * the same amount and time, and a voucher in force. false: it only shares
+   * some of that (or was voided), so staff have to look at it.
+   */
+  certain: boolean;
+}
+
+/**
+ * Thrown by a create call when the provider certainly made no voucher (it
+ * refused the request). Every other failure leaves the outcome unknown.
+ */
+export function certainlyNotCreated(error: unknown): boolean {
+  return (error as { notCreated?: unknown } | null)?.notCreated === true;
 }
 
 export interface MarkPaidResult {
@@ -88,6 +128,17 @@ export interface InvoiceProvider {
     input: CreateInvoiceInput,
     hooks?: CreateHooks
   ): Promise<CreatedInvoice>;
+  /** Number and PDF of a cancellation document created earlier. */
+  readCancellation?(providerId: string): Promise<CreatedInvoice>;
+  /**
+   * Vouchers that may be the one a create call got no reply for. An empty
+   * list is a statement that none exists: anything less than a complete
+   * look throws. Absent when the provider cannot be searched.
+   */
+  findVouchers?(
+    kind: VoucherKind,
+    query: VoucherQuery
+  ): Promise<FoundVoucher[]>;
   /**
    * Creates the client as a contact and returns its id, kept per client
    * and reused for later invoices. Absent when the provider has none.

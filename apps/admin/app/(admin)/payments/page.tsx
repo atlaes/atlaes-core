@@ -5,10 +5,12 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   assignPayment,
+  assignQuestion,
   dismissPayment,
   getUnmatchedPayments,
   searchPaymentCases,
   UNMATCHED_PAYMENTS_KEY,
+  type AssignConfirmation,
   type ReconciliationCase,
   type UnmatchedPayment,
 } from '@/lib/reconciliation-api';
@@ -27,8 +29,9 @@ import {
 /**
  * Reconciliation queue: escrow receipts from the firms' account statements
  * that matched no case automatically (no VSNR / Aktenzeichen, or several
- * cases fit). Assigning one records E1 "Funds received" on the case — fee,
- * invoice and the client's release step start from there.
+ * cases fit), possible duplicates, and credits whose booking failed or was
+ * interrupted. Assigning one records E1 "Funds received" on the case with
+ * the fee; the GPR invoice waits for the match with the decision.
  */
 
 const eur = (n: number | null) =>
@@ -54,7 +57,7 @@ export default function PaymentsPage() {
     <div>
       <PageHeader
         title="Unmatched payments"
-        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and starts the fee, invoice and client release step) or dismiss it if it is not a refund."
+        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and fixes the fee; the invoice and the client’s invitation follow once the published decision is matched to these funds, for CompanyPension right away) or dismiss it if it is not a refund."
       />
       {lines.isLoading && <Spinner />}
       {lines.isError && (
@@ -114,10 +117,23 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
     queryFn: () => searchPaymentCases(l.id, q),
     enabled: q.trim().length >= 2,
   });
-  const assign = useMutation({
-    mutationFn: (claimId: string) => assignPayment(l.id, claimId, note.trim()),
+  const assign = useMutation<
+    void,
+    Error & { response?: { data?: { error?: string } } },
+    { claimId: string; confirmation?: AssignConfirmation }
+  >({
+    mutationFn: (v) =>
+      assignPayment(l.id, v.claimId, note.trim(), v.confirmation),
     onSuccess: refresh,
   });
+  const [reason, setReason] = useState('');
+  const question = assign.isError ? assignQuestion(assign.error) : null;
+  const confirm = (more: AssignConfirmation) =>
+    assign.variables &&
+    assign.mutate({
+      claimId: assign.variables.claimId,
+      confirmation: { ...assign.variables.confirmation, ...more },
+    });
   const dismiss = useMutation({
     mutationFn: () => dismissPayment(l.id, dismissNote.trim()),
     onSuccess: refresh,
@@ -139,7 +155,10 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         size="sm"
         variant="primary"
         disabled={assign.isPending}
-        onClick={() => assign.mutate(c.claimId)}
+        onClick={() => {
+          setReason('');
+          assign.mutate({ claimId: c.claimId });
+        }}
       >
         Assign {eur(l.amount)} to this case
       </Button>
@@ -151,6 +170,11 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
       {l.payer && (
         <p className="text-sm text-gray-700">
           <span className="text-gray-500">Payer:</span> {l.payer}
+        </p>
+      )}
+      {l.resolutionNote && (
+        <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {l.resolutionNote}
         </p>
       )}
       {l.firmSuggestion && (
@@ -203,8 +227,47 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
             className={inputClass}
           />
         </Field>
-        {assign.isError && (
+        {question === 'second_payment_waits' && (
+          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {assign.error?.response?.data?.error}
+          </p>
+        )}
+        {assign.isError && question !== 'second_payment_waits' && (
           <ErrorText error={assign.error} fallback="Could not assign" />
+        )}
+        {question === 'recorded_on_other_case' && (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={assign.isPending}
+            onClick={() => confirm({ confirmOtherCase: true })}
+          >
+            I checked: not the same money, assign it
+          </Button>
+        )}
+        {question === 'funds_already_recorded' && (
+          <div className="space-y-2">
+            <Field
+              label="Why is this a second, separate payment?"
+              htmlFor={`separate-${l.id}`}
+            >
+              <input
+                id={`separate-${l.id}`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g. two credits on the bank statement, confirmed by the firm"
+                className={inputClass}
+              />
+            </Field>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={reason.trim().length < 3 || assign.isPending}
+              onClick={() => confirm({ separateReason: reason.trim() })}
+            >
+              Book as a second, separate payment
+            </Button>
+          </div>
         )}
       </section>
 

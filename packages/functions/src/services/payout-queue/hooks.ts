@@ -16,6 +16,11 @@ export interface FundsRecordedEvent {
   statementReference: string | null;
   actorId: string | null;
   confirmAdditionalPayment?: boolean;
+  confirmSeparatePayment?: boolean;
+  fromStatement?: boolean;
+  /** Run in the transaction that creates the release; a throw undoes all. */
+  beforeBooking?: (tx: any) => Promise<void>;
+  onBooked?: (tx: any, releaseId: string) => Promise<void>;
 }
 
 /** Returns the payout_releases row id the flow created. */
@@ -29,6 +34,10 @@ export async function notifyPayoutFlowFundsRecorded(
       valueDate: event.valueDate,
       statementReference: event.statementReference,
       confirmAdditionalPayment: event.confirmAdditionalPayment ?? false,
+      confirmSeparatePayment: event.confirmSeparatePayment ?? false,
+      fromStatement: event.fromStatement ?? false,
+      beforeBooking: event.beforeBooking,
+      onBooked: event.onBooked,
     },
     event.actorId ? { id: event.actorId } : null
   );

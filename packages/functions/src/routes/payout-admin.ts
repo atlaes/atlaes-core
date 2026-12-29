@@ -233,7 +233,8 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = fundsSchema.safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
   try {
-    // Through P3's FundsService: funds receipt + this flow's hook + invoice.
+    // Through P3's FundsService: funds receipt + this flow's hook; the invoice follows
+    // the match with the decision.
     const result = await FundsService.recordFundsReceived({
       claimId: pid(c, 'id'),
       amountEur: parsed.data.amountEur,
@@ -285,9 +286,16 @@ router.put(
 // Lexware assigns the number; there is no way to enter one by hand.
 router.post('/releases/:id/invoice', validateUuidParams('id'), async (c) => {
   try {
+    // confirmedAbsent: staff looked in Lexware, the invoice that got no
+    // answer is not there.
+    const input = z
+      .object({ confirmedAbsent: z.boolean().optional() })
+      .safeParse((await c.req.json().catch(() => null)) ?? {});
+    if (!input.success) return bad(c, input.error.flatten());
     const invoice = await InvoicingService.issueForRelease(
       pid(c, 'id'),
-      actorOf(c).id
+      actorOf(c).id,
+      input.data
     );
     return c.json({
       success: true,

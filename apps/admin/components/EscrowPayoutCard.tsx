@@ -8,6 +8,8 @@ import {
   clearReleaseReview,
   cancelRelease,
   createReleaseInvoice,
+  settleLexwareDocument,
+  type OpenLexwareDocument,
   downloadTransferMateCsv,
   getEscrow,
   matchRelease,
@@ -266,6 +268,10 @@ export function EscrowPayoutCard({
       </div>
 
       <DecisionReports reports={s.reports ?? []} onDone={refresh} />
+
+      {(s.openDocuments ?? []).length > 0 && (
+        <OpenDocuments documents={s.openDocuments} onDone={refresh} />
+      )}
 
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (
@@ -688,6 +694,68 @@ function PublishUpload({
   );
 }
 
+/** Lexware documents staff have to settle, outside any live release. */
+function OpenDocuments({
+  documents,
+  onDone,
+}: {
+  documents: OpenLexwareDocument[];
+  onDone: () => void;
+}) {
+  const act = useMutation({
+    mutationFn: (fn: () => Promise<unknown>) => fn(),
+    onSettled: onDone,
+  });
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+      <p className="font-medium">Lexware documents to settle</p>
+      {documents.map((d) => (
+        <div key={d.id} className="space-y-1">
+          <p className="text-xs">
+            {d.kind === 'cancellation'
+              ? 'The cancellation document of an invoice is not confirmed.'
+              : `The release was cancelled, but its invoice${d.invoiceNumber ? ` ${d.invoiceNumber}` : ''} was not.`}
+            {d.error ? ` ${d.error}` : ''}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={act.isPending}
+              onClick={() => act.mutate(() => settleLexwareDocument(d))}
+            >
+              {d.unconfirmed
+                ? 'Look it up in Lexware again'
+                : d.kind === 'cancellation'
+                  ? 'Complete the cancellation in Lexware'
+                  : 'Cancel the invoice'}
+            </Button>
+            {d.unconfirmed && (
+              <Button
+                variant="danger"
+                disabled={act.isPending}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      d.kind === 'cancellation'
+                        ? 'Did you look in Lexware, and is there no cancellation document for this invoice? A new one is created now.'
+                        : 'Did you look in Lexware, and is there no invoice for this client and amount? It is closed here without a cancellation document.'
+                    )
+                  )
+                    act.mutate(() => settleLexwareDocument(d, true));
+                }}
+              >
+                I checked: not in Lexware
+              </Button>
+            )}
+          </div>
+        </div>
+      ))}
+      {act.isError && (
+        <ErrorText error={act.error} fallback="Could not settle it" />
+      )}
+    </div>
+  );
+}
+
 const REVIEW_REASON_LABEL: Record<string, string> = {
   bank_details_changed: 'Bank details changed',
   holder_not_client: 'Account holder is not the client',
@@ -727,6 +795,8 @@ function ReleaseRow({
   // A number on the release with no Lexware invoice behind it was typed in
   // by hand before this was locked down.
   const handTyped = !!r.invoiceNumber && !issued;
+  const waitsForMatch =
+    r.status === 'open' && r.readiness.gated && !r.readiness.matchedAt;
   return (
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -746,7 +816,9 @@ function ReleaseRow({
           {issued
             ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
             : r.invoiceNeeded
-              ? 'No Lexware invoice yet'
+              ? waitsForMatch
+                ? 'Invoice follows the match with the decision'
+                : 'No Lexware invoice yet'
               : 'No invoice: the maximum fee is already paid'}
         </span>
       </div>
@@ -765,7 +837,7 @@ function ReleaseRow({
             : 'Recorded without the fees of the earlier payout, so it is held. Cancel this release and record the funds again.'}
         </p>
       )}
-      {!issued && r.invoiceNeeded && (
+      {!issued && r.invoiceNeeded && !waitsForMatch && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           {handTyped && (
             <p>
@@ -786,8 +858,28 @@ function ReleaseRow({
                   act.mutate(() => createReleaseInvoice(r.releaseId))
                 }
               >
-                {act.isPending ? 'Creating...' : 'Create invoice in Lexware'}
+                {act.isPending
+                  ? 'Checking...'
+                  : inv?.unconfirmed
+                    ? 'Look it up in Lexware again'
+                    : 'Create invoice in Lexware'}
               </Button>
+              {inv?.unconfirmed && (
+                <Button
+                  variant="danger"
+                  disabled={act.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        'Did you look in Lexware, and is there no invoice for this client and amount? A new one is created now.'
+                      )
+                    )
+                      act.mutate(() => createReleaseInvoice(r.releaseId, true));
+                  }}
+                >
+                  Not in Lexware: create it
+                </Button>
+              )}
             </>
           ) : (
             <p className="text-xs">
