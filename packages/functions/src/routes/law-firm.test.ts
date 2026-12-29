@@ -439,6 +439,95 @@ describe('Law firm portal routes', () => {
       expect(until - Date.now()).toBeLessThanOrEqual(24 * 3600_000);
     });
 
+    it('records the posting once: a repeat neither extends access nor changes the date', async () => {
+      const claim = await makeClaim(claimant.user.id, {
+        handlingRoute: 'law_firm',
+        lawFirmId: firmA.id,
+        lawFirmCaseState: 'downloaded',
+        lawFirmAssignedAt: new Date(),
+        lawFirmReleasedAt: new Date(),
+        submissionPackS3Key: 'claims/test/submission-pack.pdf',
+      });
+      const post = (date: string) =>
+        request(
+          'POST',
+          `/api/law-firm/claims/${claim.id}/events`,
+          memberA.token,
+          { event: 'submitted', date }
+        );
+      const row = async () =>
+        (
+          await testDb
+            .select()
+            .from(claimsTable)
+            .where(eq(claimsTable.id, claim.id))
+        )[0];
+      const events = async () =>
+        Number(
+          (
+            await testClient`
+              SELECT count(*) AS n FROM shared.audit_logs
+              WHERE resource_id = ${claim.id}::uuid
+                AND action = 'law_firm_case_submitted'`
+          )[0].n
+        );
+
+      // Not a calendar day, and not in the future (Berlin calendar).
+      const bad = await post('2026-02-31');
+      expect(bad.status).toBe(400);
+      expect((await bad.json()).error).toMatch(/not a valid date/);
+      const tomorrow = await post(
+        new Date(Date.now() + 26 * 3600_000).toISOString().slice(0, 10)
+      );
+      expect(tomorrow.status).toBe(400);
+      expect((await tomorrow.json()).error).toMatch(/in the future/);
+      expect((await row()).lawFirmSubmittedAt).toBeNull();
+
+      // Two saves at the same moment are one posting.
+      const both = await Promise.all([post('2026-09-10'), post('2026-09-10')]);
+      expect(both.map((r) => r.status)).toEqual([200, 200]);
+      expect(await events()).toBe(1);
+
+      const savedAt = new Date(Date.now() - 23 * 3600_000);
+      await testDb
+        .update(claimsTable)
+        .set({ lawFirmSubmissionSavedAt: savedAt })
+        .where(eq(claimsTable.id, claim.id));
+      expect((await post('2026-09-10')).status).toBe(200);
+      const other = await post('2026-09-11');
+      expect(other.status).toBe(400);
+      expect((await other.json()).error).toMatch(/2026-09-10 is already/);
+      const after = await row();
+      expect(after.lawFirmSubmissionSavedAt?.getTime()).toBe(savedAt.getTime());
+      expect(after.lawFirmSubmittedAt?.toISOString().slice(0, 10)).toBe(
+        '2026-09-10'
+      );
+      expect(await events()).toBe(1);
+
+      // After the 24 hours a repeat does not bring the case back; the
+      // re-release by ATLAES does, without a second posting.
+      const old = new Date(Date.now() - 25 * 3600_000);
+      await testDb
+        .update(claimsTable)
+        .set({ lawFirmSubmissionSavedAt: old })
+        .where(eq(claimsTable.id, claim.id));
+      await post('2026-09-10');
+      const open = () =>
+        request('GET', `/api/law-firm/claims/${claim.id}`, memberA.token);
+      expect((await open()).status).toBe(404);
+      const again = await request(
+        'POST',
+        `/api/admin/claims/${claim.id}/law-firm/rerelease`,
+        adminUser.token
+      );
+      expect(again.status).toBe(200);
+      expect((await open()).status).toBe(200);
+      expect((await row()).lawFirmSubmissionSavedAt?.getTime()).toBe(
+        old.getTime()
+      );
+      expect(await events()).toBe(1);
+    });
+
     it('cannot record events on another firm’s case', async () => {
       const res = await request(
         'POST',

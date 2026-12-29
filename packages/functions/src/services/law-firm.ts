@@ -74,6 +74,7 @@ import {
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 import { isSurvivorClaim } from './survivor-claim';
+import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -1856,6 +1857,12 @@ export class LawFirmService {
 
   // ---------------- case events ----------------
 
+  /**
+   * Records what the firm did on a case. The posting ("submitted") is
+   * recorded once: its first save fixes the date and starts the 24 hours of
+   * access. Saving the same date again changes nothing; another date is
+   * refused, since the date is the start of the DRV clock.
+   */
   static async recordCaseEvent(
     firmId: string,
     claimId: string,
@@ -1874,6 +1881,21 @@ export class LawFirmService {
     if (!check.ok) throw new Error(`Invalid event: ${check.reason}`);
     if (input.event === 'submitted' && !input.date) {
       throw new Error('Invalid event: submission date is required');
+    }
+    if (input.event === 'submitted' && !isIsoDate(input.date!)) {
+      throw new Error('Invalid event: the submission date is not a valid date');
+    }
+    if (input.event === 'submitted' && claim.lawFirmSubmittedAt) {
+      const recorded = claim.lawFirmSubmittedAt.toISOString().slice(0, 10);
+      if (recorded === input.date) return { caseState: current };
+      throw new Error(
+        `Invalid event: the submission date ${recorded} is already recorded; ask ATLAES if it is wrong`
+      );
+    }
+    if (input.event === 'submitted' && input.date! > todayBerlin()) {
+      throw new Error(
+        'Invalid event: the submission date cannot be in the future'
+      );
     }
     // The pack is built and frozen at the firm's first download; a
     // submission recorded before that has no pack on file matching what
@@ -1904,11 +1926,20 @@ export class LawFirmService {
     if (input.event === 'response_received') patch.lawFirmResponseAt = when;
     if (input.event === 'closed') patch.lawFirmClosedAt = now;
 
-    await db.transaction(async (tx: any) => {
-      await tx
+    const recorded = await db.transaction(async (tx: any) => {
+      const updated = await tx
         .update(claimsTable)
         .set(patch)
-        .where(eq(claimsTable.id, claimId));
+        .where(
+          input.event === 'submitted'
+            ? and(
+                eq(claimsTable.id, claimId),
+                isNull(claimsTable.lawFirmSubmittedAt)
+              )
+            : eq(claimsTable.id, claimId)
+        )
+        .returning({ id: claimsTable.id });
+      if (updated.length === 0) return false;
       await tx.insert(claimWorkflowStates).values({
         claimId,
         state: claim.status,
@@ -1940,7 +1971,10 @@ export class LawFirmService {
           note: input.note ?? null,
         },
       });
+      return true;
     });
+    // Another request saved the posting meanwhile: answer as for a repeat.
+    if (!recorded) return this.recordCaseEvent(firmId, claimId, userId, input);
 
     if (input.event !== 'downloaded') {
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
