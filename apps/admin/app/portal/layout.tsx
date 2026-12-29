@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
-import { getFirmMe } from '@/lib/law-firm-api';
+import { getFirmMe, type LawFirmRight } from '@/lib/law-firm-api';
 import { Spinner } from '@/components/ui';
 
 /**
@@ -15,26 +15,38 @@ import { Spinner } from '@/components/ui';
  *
  * Pages own their content width: the case pages use a 960px column, the
  * payout queue runs full width.
+ *
+ * Each area needs its own right of the signed-in person. The API enforces
+ * that; here the areas without the right are left out.
  */
-const NAV: { href: string; label: string; match: (p: string) => boolean }[] = [
+const NAV: {
+  href: string;
+  label: string;
+  right: LawFirmRight;
+  match: (p: string) => boolean;
+}[] = [
   {
     href: '/portal',
     label: 'Released cases',
+    right: 'filing',
     match: (p) => p === '/portal' || p.startsWith('/portal/claims'),
   },
   {
     href: '/portal/letters',
     label: 'Letter upload',
+    right: 'letters',
     match: (p) => p.startsWith('/portal/letters'),
   },
   {
     href: '/portal/payouts',
     label: 'Payout queue',
+    right: 'payouts',
     match: (p) => p.startsWith('/portal/payouts'),
   },
   {
     href: '/portal/statements',
     label: 'Statement upload',
+    right: 'statements',
     match: (p) => p.startsWith('/portal/statements'),
   },
 ];
@@ -64,15 +76,38 @@ export default function PortalLayout({
     queryFn: getFirmMe,
     enabled: allowed,
     retry: false,
+    // Rights can change during a session.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
   });
+  const rights = meQuery.data?.membership.rights;
+  const nav = NAV.filter((item) => rights?.[item.right]);
+  const area = NAV.find((item) => item.match(pathname));
+  const areaAllowed = !area || !!rights?.[area.right];
+  // The portal opens on the released cases; without that right, on the
+  // first area the person has.
+  const redirectTo =
+    rights && !areaAllowed && pathname === '/portal' ? nav[0]?.href : undefined;
 
-  if (isLoading || !allowed) return <Spinner full />;
+  useEffect(() => {
+    if (redirectTo) router.replace(redirectTo);
+  }, [redirectTo, router]);
 
-  const meErrorCode = (
-    meQuery.error as { response?: { data?: { code?: string } } } | null
-  )?.response?.data?.code;
+  if (isLoading || !allowed || meQuery.isLoading) return <Spinner full />;
 
-  if (meQuery.isError && meErrorCode === 'ip_not_allowed') {
+  const meResponse = (
+    meQuery.error as {
+      response?: { status?: number; data?: { code?: string } };
+    } | null
+  )?.response;
+  const meErrorCode = meResponse?.data?.code;
+  // A failed background refresh (network) keeps the open page; a refusal
+  // does not.
+  const meRefused =
+    meQuery.isError && (!meQuery.data || meResponse?.status === 403);
+
+  if (meRefused && meErrorCode === 'ip_not_allowed') {
     return (
       <div className="min-h-screen bg-white">
         <div className="mx-auto max-w-md px-4 py-16 text-center">
@@ -91,7 +126,7 @@ export default function PortalLayout({
     );
   }
 
-  if (meQuery.isError) {
+  if (meRefused) {
     return (
       <div className="min-h-screen bg-white">
         <div className="mx-auto max-w-md px-4 py-16 text-center">
@@ -143,7 +178,7 @@ export default function PortalLayout({
               aria-label="Portal"
               className="flex flex-wrap items-center gap-x-5 gap-y-1"
             >
-              {NAV.map((item) => {
+              {nav.map((item) => {
                 const active = item.match(pathname);
                 return (
                   <Link
@@ -177,7 +212,17 @@ export default function PortalLayout({
           </div>
         </div>
       </header>
-      <main>{children}</main>
+      <main>
+        {areaAllowed ? (
+          children
+        ) : redirectTo ? (
+          <Spinner full />
+        ) : (
+          <p className="mx-auto max-w-md px-4 py-16 text-center text-[15px] leading-[1.5] text-[#4b4f58]">
+            You do not have access to this area.
+          </p>
+        )}
+      </main>
     </div>
   );
 }

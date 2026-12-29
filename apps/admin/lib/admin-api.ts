@@ -3,6 +3,7 @@ import type {
   CaseEventEntry,
   CorrespondenceItem,
   LawFirmMembership,
+  LawFirmRights,
   LawFirmSummary,
 } from './law-firm-api';
 
@@ -461,11 +462,25 @@ export async function inviteLawFirmMember(
     firstName: string;
     lastName: string;
     role?: 'member' | 'firm_admin';
+    /** New or returning member only; payouts are set separately. */
+    rights?: Omit<LawFirmRights, 'payouts'>;
   }
 ): Promise<LawFirmMembership & { email: string; magicLinkUrl?: string }> {
   const { data } = await apiClient.post(
     `/admin/law-firms/${firmId}/members`,
     input
+  );
+  return data.member;
+}
+
+export async function setLawFirmMemberRights(
+  firmId: string,
+  memberId: string,
+  rights: Partial<LawFirmRights>
+): Promise<LawFirmMembership> {
+  const { data } = await apiClient.patch(
+    `/admin/law-firms/${firmId}/members/${memberId}/rights`,
+    rights
   );
   return data.member;
 }

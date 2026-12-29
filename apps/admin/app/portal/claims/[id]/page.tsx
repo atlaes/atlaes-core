@@ -8,6 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import {
   getFirmCase,
   getFirmCorrespondenceDownload,
+  getFirmMe,
   getFirmDownload,
   recordFirmEvent,
   setFirmReference,
@@ -102,6 +103,9 @@ export default function PortalCasePage() {
     retry: false,
   });
 
+  // Same query as the portal layout.
+  const meQuery = useQuery({ queryKey: ['firm-me'], queryFn: getFirmMe });
+
   const refreshLists = () => {
     queryClient.invalidateQueries({ queryKey: ['firm-claims'] });
     queryClient.invalidateQueries({ queryKey: ['firm-summary'] });
@@ -164,6 +168,7 @@ export default function PortalCasePage() {
   }
 
   const { claim, events, correspondence } = caseQuery.data;
+  const canUploadLetters = !!meQuery.data?.membership.rights?.letters;
   const chip = caseTypeChip(claim.caseType);
   const isBav = claim.caseType === 'bav_cashout';
   const az = claim.lawFirmRef;
@@ -639,17 +644,19 @@ export default function PortalCasePage() {
                 </p>
               </PortalCard>
               {downloadsCard}
-              <ReturnChannelCard
-                claimId={id}
-                isBav={isBav}
-                incoming={incoming}
-                onOpen={open}
-                onUploaded={() =>
-                  queryClient.invalidateQueries({
-                    queryKey: ['firm-case', id],
-                  })
-                }
-              />
+              {canUploadLetters && (
+                <ReturnChannelCard
+                  claimId={id}
+                  isBav={isBav}
+                  incoming={incoming}
+                  onOpen={open}
+                  onUploaded={() =>
+                    queryClient.invalidateQueries({
+                      queryKey: ['firm-case', id],
+                    })
+                  }
+                />
+              )}
             </>
           ) : (
             <>
