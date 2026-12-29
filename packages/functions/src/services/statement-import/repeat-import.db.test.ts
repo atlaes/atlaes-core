@@ -479,7 +479,7 @@ describe('identical credits', () => {
     // One open release per case: the second follows once this is signed.
     await expect(
       StatementImportService.assign({ ...args, separateReason })
-    ).rejects.toMatchObject({ status: 409 });
+    ).rejects.toThrow(/Assign the second one once that is signed/);
     await sign(c.id);
     await expect(StatementImportService.assign(args)).rejects.toMatchObject({
       code: 'funds_already_recorded',

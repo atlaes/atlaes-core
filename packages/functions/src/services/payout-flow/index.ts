@@ -1235,7 +1235,9 @@ export class PayoutFlowService {
     const open = existing.find((r) => r.status === 'open');
     if (open) {
       throw new PayoutFlowError(
-        `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
+        input.confirmSeparatePayment
+          ? `The first payment of this case is still waiting for the client's signature (open release ${open.id}). Assign the second one once that is signed`
+          : `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
         409
       );
     }
