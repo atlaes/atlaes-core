@@ -15,9 +15,9 @@ import {
 } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { users } from '../../drizzle/schema/shared';
+import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { invoices } from '../../drizzle/schema/payout-queue';
@@ -489,6 +489,20 @@ describe('a matched release without an invoice', () => {
       .set({ matchedAt: new Date(Date.now() - 3_600_000) })
       .where(eq(payoutReleases.id, releaseId));
 
+  /** Today's notice about the case went out a day earlier. */
+  const yesterday = (claimId: string) =>
+    db
+      .update(auditLogs)
+      .set({
+        details: sql`${auditLogs.details} || '{"day":"2000-01-01"}'::jsonb`,
+      })
+      .where(
+        and(
+          eq(auditLogs.resourceId, claimId),
+          eq(auditLogs.action, 'invoice_alert')
+        )
+      );
+
   it('is reported at once and created by the daily check', async () => {
     const id = await newClaim();
     await publishedDecision(id, 4000);
@@ -512,11 +526,12 @@ describe('a matched release without an invoice', () => {
     expect(await PayoutFlowService.sweepMissingInvoices()).toEqual({
       found: 0,
       missing: 0,
+      skipped: 0,
     });
     expect(count('invoice')).toBe(made);
   });
 
-  it('is reported again when the daily check fails too', async () => {
+  it('is reported once a day while the daily check fails too', async () => {
     const id = await newClaim();
     await publishedDecision(id, 4000);
     vi.spyOn(InvoicingService, 'createForRelease').mockRejectedValue(
@@ -525,20 +540,175 @@ describe('a matched release without an invoice', () => {
     const { payoutReleaseId } = await fund(id);
     await aged(payoutReleaseId);
     expect((await PayoutFlowService.sweepMissingInvoices()).missing).toBe(1);
-    expect(missing()).toHaveLength(2);
+    expect(missing()).toHaveLength(1);
     vi.mocked(InvoicingService.createForRelease).mockRestore();
 
-    // Without the key the check only reports; no empty row stays behind.
+    // The next day. Without the key the check only reports; no empty row
+    // stays behind.
+    await yesterday(id);
     setInvoiceProviderForTests(new NoopInvoiceProvider());
     try {
       expect((await PayoutFlowService.sweepMissingInvoices()).missing).toBe(1);
     } finally {
       setInvoiceProviderForTests(provider);
     }
-    expect(missing()).toHaveLength(3);
+    expect(missing()).toHaveLength(2);
     expect(await rows(id)).toHaveLength(0);
     await PayoutFlowService.sweepMissingInvoices();
     expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+  });
+
+  it('a notice that was not sent does not count', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    vi.mocked(mail.sendOpsClaimAttentionEmail).mockResolvedValueOnce(false);
+    lx.mode = 'refused';
+    const { payoutReleaseId } = await fund(id);
+    expect(notices).toHaveLength(0);
+    await aged(payoutReleaseId);
+    await later((await rows(id))[0].id);
+    await PayoutFlowService.sweepMissingInvoices();
+    await InvoicingService.createForRelease(payoutReleaseId);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('matched while Lexware was not connected: told, then created', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    setInvoiceProviderForTests(new NoopInvoiceProvider());
+    let releaseId: string;
+    try {
+      releaseId = (await fund(id)).payoutReleaseId;
+    } finally {
+      setInvoiceProviderForTests(provider);
+    }
+    const [row] = await rows(id);
+    expect(row).toMatchObject({ status: 'pending', provider: 'none' });
+    expect(notices).toHaveLength(1);
+    expect(notices[0].detailLines.join(' ')).toMatch(
+      /Needs a click: Lexware is not connected/
+    );
+    await aged(releaseId);
+    await later(row.id);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect((await release(releaseId)).invoiceNumber).toMatch(/^NR-/);
+  });
+
+  it('refused by Lexware (401): created once the key is fixed', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    lx.mode = 'refused';
+    const { payoutReleaseId } = await fund(id);
+    const [row] = await rows(id);
+    expect(row.createOutcome).toBe('not_created');
+    expect(notices.map((m) => m.detailLines.join(' '))).toEqual([
+      expect.stringMatching(/401.*No click needed: the daily check/),
+    ]);
+    lx.mode = 'ok';
+    await aged(payoutReleaseId);
+    await later(row.id);
+    const made = count('invoice');
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect(count('invoice')).toBe(made + 1);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('a lost reply is looked up; what stays doubtful needs a click', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    lx.mode = 'lost';
+    const { payoutReleaseId } = await fund(id);
+    lx.mode = 'ok';
+    const [row] = await rows(id);
+    expect(row).toMatchObject({ createOutcome: 'unknown' });
+    expect(row.lastError).toBeTruthy();
+    await aged(payoutReleaseId);
+    await later(row.id);
+    await yesterday(id);
+    const made = count('invoice');
+    lx.search = () => {
+      throw new Error('GET /voucherlist failed: 403');
+    };
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(count('invoice')).toBe(made);
+    expect(notices).toHaveLength(2);
+    expect(notices[1].detailLines.join(' ')).toMatch(
+      /Needs a click: look for the document in Lexware/
+    );
+    lx.search = null;
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ id: row.id, status: 'issued' }]);
+    expect(count('invoice')).toBe(made);
+  });
+
+  it('starts no retry when the time is nearly over, but tells ops', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    lx.mode = 'refused';
+    const { payoutReleaseId } = await fund(id);
+    lx.mode = 'ok';
+    await aged(payoutReleaseId);
+    await later((await rows(id))[0].id);
+    await yesterday(id);
+    const sent = lx.sent.length;
+    expect(
+      await PayoutFlowService.sweepMissingInvoices({ timeLeftMs: () => 60_000 })
+    ).toEqual({ found: 1, missing: 1, skipped: 1 });
+    expect(lx.sent).toHaveLength(sent);
+    expect(notices).toHaveLength(2);
+    await PayoutFlowService.sweepMissingInvoices({ timeLeftMs: () => 200_000 });
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+  });
+
+  it('no notice while another call is creating the invoice', async () => {
+    const id = await newClaim();
+    const { payoutReleaseId } = await fund(id);
+    await db
+      .update(payoutReleases)
+      .set({ matchedAt: new Date() })
+      .where(eq(payoutReleases.id, payoutReleaseId));
+    lx.delay = 200;
+    await Promise.allSettled(
+      [1, 2, 3, 4].map(() => InvoicingService.createForRelease(payoutReleaseId))
+    );
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect(notices).toHaveLength(0);
+  });
+
+  it('several calls that fail at once send one notice', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    lx.mode = 'refused';
+    const { payoutReleaseId } = await fund(id);
+    await yesterday(id);
+    notices = [];
+    await Promise.allSettled(
+      [1, 2, 3, 4].map(() => InvoicingService.createForRelease(payoutReleaseId))
+    );
+    expect(notices).toHaveLength(1);
+  });
+
+  it('CompanyPension: told when it fails before a row exists', async () => {
+    const step = vi
+      .spyOn(InvoicingService, 'createForRelease')
+      .mockRejectedValue(new Error('connection lost'));
+    const id = await newClaim({ caseType: 'bav_cashout' });
+    expect((await fund(id)).invoiceStatus).toBeNull();
+    expect(missing()).toHaveLength(1);
+    expect(missing()[0].detailLines.join(' ')).toMatch(
+      /connection lost.*Needs a click: it is not repeated automatically/
+    );
+    // Without a connection there is no notice, as before.
+    step.mockRestore();
+    setInvoiceProviderForTests(new NoopInvoiceProvider());
+    try {
+      await fund(await newClaim({ caseType: 'bav_cashout' }));
+    } finally {
+      setInvoiceProviderForTests(provider);
+    }
+    expect(notices).toHaveLength(1);
   });
 
   it('funds recorded before migration 0063 ran are picked up', async () => {

@@ -144,6 +144,7 @@ export class FundsService {
       actorId: input.actorId ?? null,
       confirmAdditionalPayment: input.confirmAdditionalPayment ?? false,
       confirmSeparatePayment: input.confirmSeparatePayment ?? false,
+      fromStatement: !!input.statementLineId,
       beforeBooking: async (tx) => {
         if (input.statementLineId)
           await this.takeStatementLine(
@@ -208,12 +209,21 @@ export class FundsService {
     // arrives. Everything else does not wait for one.
     let invoiceNumber: string | null = null;
     let invoiceStatus: string | null = null;
-    try {
-      if (!readinessGated(claim))
+    if (!readinessGated(claim))
+      try {
         await InvoicingService.createForRelease(
           payoutReleaseId,
           input.actorId ?? null
         );
+      } catch (error) {
+        logger.error('[Funds] invoice step failed', toErrorMeta(error));
+        // The daily check does not cover these: ATLAES has to know.
+        await InvoicingService.alertMissing(
+          payoutReleaseId,
+          error instanceof Error ? error.message : 'error'
+        );
+      }
+    try {
       const [inv] = await db
         .select()
         .from(invoices)
@@ -229,7 +239,7 @@ export class FundsService {
       invoiceNumber = inv?.invoiceNumber ?? null;
       invoiceStatus = inv?.status ?? null;
     } catch (error) {
-      logger.error('[Funds] invoice step failed', toErrorMeta(error));
+      logger.error('[Funds] reading the invoice failed', toErrorMeta(error));
     }
 
     return {

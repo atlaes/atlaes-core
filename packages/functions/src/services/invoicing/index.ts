@@ -44,6 +44,7 @@ import { setReleaseInvoiceNumber } from '../payout-queue/hooks';
 import { readinessGated } from '../payout-flow/readiness';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
+import { todayBerlin } from '../payout-flow/deadlines';
 import { invoicingConfig } from './config';
 import { buildInvoiceInput, invoiceReference } from './build';
 import { LexofficeInvoiceProvider } from './lexoffice';
@@ -109,6 +110,14 @@ export interface RetryOptions {
 type ClaimRow = typeof claimsTable.$inferSelect;
 type ReceiptRow = typeof fundsReceipts.$inferSelect;
 
+const UNCERTAIN = 'It is not certain whether';
+
+/** A create call for this row is running: its outcome is not written yet. */
+const inFlight = (row: InvoiceRow) =>
+  !row.lastError &&
+  !!row.createAttemptedAt &&
+  Date.now() - row.createAttemptedAt.getTime() < SETTLE_MS;
+
 /** The provider certainly holds no voucher for this pending row. */
 const neverCreated = (row: InvoiceRow) =>
   !row.providerId &&
@@ -147,8 +156,10 @@ export class InvoicingService {
     if (any && opts.onlyFirst) return null;
     const existing = await this.liveInvoice(db, receipt.id);
     if (existing && existing.status !== 'pending') return existing;
-    if (existing && (await getInvoiceProvider()).name === 'none')
+    if (existing && (await getInvoiceProvider()).name === 'none') {
+      if (readinessGated(claim)) await this.alertPending(claim, existing.id);
       return existing;
+    }
     let created: InvoiceRow;
     try {
       // A pending one from before the match: retried the safe way.
@@ -159,8 +170,12 @@ export class InvoicingService {
       if (!existing || !(error instanceof InvoicingError)) throw error;
       created = (await this.liveInvoice(db, receipt.id)) ?? existing;
     }
-    if (created.status === 'pending' && created.provider !== 'none')
-      await this.alertOps(claim, created);
+    // CompanyPension without a connection stays as it is (no mail).
+    if (
+      created.status === 'pending' &&
+      (created.provider !== 'none' || readinessGated(claim))
+    )
+      await this.alertPending(claim, created.id);
     return created;
   }
 
@@ -410,25 +425,143 @@ export class InvoicingService {
     return created;
   }
 
-  /** Internal notice: nobody is looking when an automatic invoice fails. */
+  /**
+   * Tells ops about a document that stayed pending. The row is read again
+   * first: another caller may have completed it, or is creating it now and
+   * reports the outcome itself.
+   */
+  private static async alertPending(
+    claim: ClaimRow,
+    invoiceId: string
+  ): Promise<void> {
+    const [row] = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.id, invoiceId))
+      .limit(1);
+    if (row?.status === 'pending' && !inFlight(row))
+      await this.alertOps(claim, row, row.lastError);
+  }
+
+  /**
+   * The invoice step of a release failed, maybe before there was a row.
+   * Never throws.
+   */
+  static async alertMissing(releaseId: string, reason: string): Promise<void> {
+    try {
+      const [receipt] = await db
+        .select()
+        .from(fundsReceipts)
+        .where(eq(fundsReceipts.payoutReleaseId, releaseId))
+        .orderBy(desc(fundsReceipts.createdAt))
+        .limit(1);
+      if (!receipt) return;
+      // The case and the notice must go out even when the invoices cannot
+      // be read (that may be the very reason).
+      const row = await this.liveInvoice(db, receipt.id).catch(() => null);
+      if (row && (row.status !== 'pending' || inFlight(row))) return;
+      await this.alertOps(await this.claimOf(receipt.claimId), row, reason);
+    } catch (error) {
+      logger.error('[Invoicing] ops notice failed', {
+        releaseId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /** What staff have to do, or that the daily check does it. */
+  private static async nextStep(
+    claim: ClaimRow,
+    row: InvoiceRow | null
+  ): Promise<string> {
+    if ((await getInvoiceProvider()).name === 'none')
+      return 'Needs a click: Lexware is not connected here. Save the API key in admin Settings, then open the case, Escrow payout, and create the invoice.';
+    if (row?.lastError?.startsWith(UNCERTAIN))
+      return 'Needs a click: look for the document in Lexware, then open the case, Escrow payout, and follow the note there.';
+    // The daily check covers invoices of matched releases only.
+    if (!readinessGated(claim) || row?.kind === 'cancellation')
+      return 'Needs a click: it is not repeated automatically. Open the case, Escrow payout, and create it there.';
+    return 'No click needed: the daily check tries again. If Lexware refused the API key, save a working one in admin Settings first. You can also create the invoice now on the case, under Escrow payout.';
+  }
+
+  /**
+   * Internal notice: nobody is looking when an automatic invoice fails. At
+   * most one per case, day and kind of document.
+   */
   private static async alertOps(
     claim: ClaimRow,
-    row: InvoiceRow
+    row: InvoiceRow | null,
+    reason: string | null
   ): Promise<void> {
-    const name = [claim.firstName, claim.lastName].filter(Boolean).join(' ');
-    const { adminCaseUrl } = await import('../client-updates');
-    await sendOpsClaimAttentionEmail({
-      brand: mailBrandForClaim(claim),
-      subject: `Lexware ${documentName(row.kind)} not confirmed: ${name || claim.id}`,
-      summary: `The Lexware ${documentName(row.kind)} for ${name || 'this case'} could not be completed.`,
-      detailLines: [
-        row.lastError ?? 'Lexware has not confirmed it.',
-        'The payout waits for it. Open the case, Escrow payout, and follow the note there.',
-      ],
-      claimUrl: adminCaseUrl(claim.id),
-    }).catch((error: unknown) =>
-      logger.error('[Invoicing] ops notice failed', toErrorMeta(error))
-    );
+    const kind = row?.kind ?? 'invoice';
+    const day = todayBerlin();
+    try {
+      const next = await this.nextStep(claim, row);
+      const mine: string | null = await db.transaction(async (tx: any) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`invoice-alert:${claim.id}`}, 0))`
+        );
+        const [sent] = await tx
+          .select({ id: auditLogs.id })
+          .from(auditLogs)
+          .where(
+            and(
+              eq(auditLogs.resourceId, claim.id),
+              eq(auditLogs.action, 'invoice_alert'),
+              sql`${auditLogs.details}->>'day' = ${day}`,
+              sql`${auditLogs.details}->>'kind' = ${kind}`,
+              sql`${auditLogs.details}->>'sent' is distinct from 'false'`
+            )
+          )
+          .limit(1);
+        if (sent) return null;
+        const [log] = await tx
+          .insert(auditLogs)
+          .values({
+            action: 'invoice_alert',
+            resource: 'claim',
+            resourceId: claim.id,
+            details: { day, kind, invoiceId: row?.id ?? null },
+          })
+          .returning({ id: auditLogs.id });
+        return log.id;
+      });
+      if (!mine) return;
+      const name =
+        [claim.firstName, claim.lastName].filter(Boolean).join(' ') || claim.id;
+      const { adminCaseUrl } = await import('../client-updates');
+      const sent = await sendOpsClaimAttentionEmail({
+        brand: mailBrandForClaim(claim),
+        subject: row
+          ? `Lexware ${documentName(kind)} not confirmed: ${name}`
+          : `Invoice missing: ${name}`,
+        summary: row
+          ? `The Lexware ${documentName(kind)} for ${name} could not be completed.`
+          : `The funds of ${name} are booked, but the Lexware invoice was not created.`,
+        detailLines: [
+          (reason ?? 'Lexware has not confirmed it.').slice(0, 500),
+          'The payout waits for it.',
+          next,
+        ],
+        claimUrl: adminCaseUrl(claim.id),
+      }).catch((error: unknown) => {
+        logger.error('[Invoicing] ops notice failed', toErrorMeta(error));
+        return false;
+      });
+      // Not sent: the next failure of the day may try again.
+      if (!sent)
+        await db
+          .update(auditLogs)
+          .set({
+            details: { day, kind, invoiceId: row?.id ?? null, sent: false },
+          })
+          .where(eq(auditLogs.id, mine));
+    } catch (error) {
+      logger.error('[Invoicing] ops notice failed', {
+        claimId: claim.id,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /**
@@ -558,7 +691,7 @@ export class InvoicingService {
       await this.auditReconciled(row, actorId, 'confirmed_absent', { doubt });
       return null;
     }
-    const message = `It is not certain whether this ${name} exists in Lexware, so no second one was created. ${doubt} Look it up in Lexware.`;
+    const message = `${UNCERTAIN} this ${name} exists in Lexware, so no second one was created. ${doubt} Look it up in Lexware.`;
     await db
       .update(invoices)
       .set({ lastError: message })
@@ -1134,7 +1267,7 @@ export class InvoicingService {
       ? await this.createCancellationDocument(cancelRow, opts.actorId)
       : cancelRow;
     if (cancellation.status === 'pending' && cancellation.provider !== 'none')
-      await this.alertOps(await this.claimOf(row.claimId), cancellation);
+      await this.alertPending(await this.claimOf(row.claimId), cancellation.id);
     await db.insert(auditLogs).values({
       userId: opts.actorId,
       action: 'invoice_cancelled',

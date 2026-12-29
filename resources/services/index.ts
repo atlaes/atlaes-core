@@ -264,8 +264,8 @@ export const clientUpdatesCron = new sst.aws.Cron('ClientUpdatesCron', {
 });
 
 // Daily escrow payout e-mail engine (E1–E5, reminders, payout tasks).
-// 07:00 UTC = 08:00/09:00 Berlin, a client-friendly send time. It also
-// retries Lexware invoices that were never created, so it needs the key: the
+// 07:00 UTC = 08:00/09:00 Berlin, a client-friendly send time. With the time
+// left it retries missing Lexware invoices, so it needs the key: the
 // one saved in admin Settings (sealed with TOTP_ENCRYPTION_KEY) or, outside
 // production, the GitHub secret. With neither it only alerts ATLAES.
 export const payoutEmailsCron = new sst.aws.Cron('PayoutEmailsCron', {

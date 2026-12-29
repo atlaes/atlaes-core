@@ -27,6 +27,8 @@ import {
   asc,
   desc,
   eq,
+  or,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -789,6 +791,9 @@ function deregistrationSurchargeView(
 
 const DUPLICATE_WINDOW_DAYS = 14;
 
+/** The daily invoice check starts no further try with less time left. */
+const SWEEP_MIN_LEFT_MS = 120_000;
+
 /** An earlier release that records the same money, or null. */
 export function findDuplicateRelease(
   releases: Pick<
@@ -1135,6 +1140,8 @@ export class PayoutFlowService {
       confirmAdditionalPayment?: boolean;
       /** Also with the same reference: staff decided on this very credit. */
       confirmSeparatePayment?: boolean;
+      /** A credit of an account statement, not typed in by hand. */
+      fromStatement?: boolean;
       /** Written with the release or not at all (funds receipt, line). */
       beforeBooking?: (tx: any) => Promise<void>;
       onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -1215,6 +1222,7 @@ export class PayoutFlowService {
       statementReference?: string | null;
       confirmAdditionalPayment?: boolean;
       confirmSeparatePayment?: boolean;
+      fromStatement?: boolean;
     }
   ): Promise<{
     release: ReleaseRow;
@@ -1235,10 +1243,11 @@ export class PayoutFlowService {
     const open = existing.find((r) => r.status === 'open');
     if (open) {
       throw new PayoutFlowError(
-        input.confirmSeparatePayment
-          ? `The first payment of this case is still waiting for the client's signature (open release ${open.id}). Assign the second one once that is signed`
+        input.fromStatement
+          ? `This looks like a second payment to the same case: EUR ${open.amountReceivedEur}, value date ${open.valueDate}, is recorded and waits for the client's signature. A second payment can be assigned once the client has signed the first payout. If it is the same money, dismiss this line`
           : `Funds are already recorded for this case (open release ${open.id}); cancel it before recording again`,
-        409
+        409,
+        input.fromStatement ? 'second_payment_waits' : undefined
       );
     }
     // Once the client has signed, the release is no longer "open", so the
@@ -1385,8 +1394,8 @@ export class PayoutFlowService {
     actor: Actor | null,
     opts: { onlyFirst?: boolean } = {}
   ): Promise<void> {
+    const { InvoicingService } = await import('../invoicing');
     try {
-      const { InvoicingService } = await import('../invoicing');
       await InvoicingService.createForRelease(
         releaseId,
         actor?.id ?? null,
@@ -1399,68 +1408,30 @@ export class PayoutFlowService {
       });
       // Refused for a reason staff see on the release (cancelled meanwhile).
       if ((error as Error)?.name === 'InvoicingError') return;
-      await this.alertInvoiceMissing(
+      await InvoicingService.alertMissing(
         releaseId,
         error instanceof Error ? error.message : 'error'
       );
     }
   }
 
-  /** Internal notice (ATLAES only) about a matched release without invoice. */
-  private static async alertInvoiceMissing(
-    releaseId: string,
-    reason: string
-  ): Promise<void> {
-    try {
-      const [r] = await db
-        .select({ claimId: payoutReleases.claimId })
-        .from(payoutReleases)
-        .where(eq(payoutReleases.id, releaseId))
-        .limit(1);
-      if (!r) return;
-      const claim = await this.getClaim(r.claimId);
-      await sendOpsClaimAttentionEmail({
-        brand: mailBrandForClaim(claim),
-        subject: `Invoice missing: ${claimantName(claim)}`,
-        summary: `The decision and the funds of ${claimantName(claim)} are matched, but the Lexware invoice was not created.`,
-        detailLines: [
-          `Reason: ${reason.slice(0, 300)}`,
-          'The client cannot sign until it exists. Open the case, Escrow payout, and create the invoice there. The daily check tries again.',
-        ],
-        claimUrl: adminCaseUrl(claim.id),
-      });
-    } catch (error) {
-      logger.error('Payout: invoice notice failed', {
-        releaseId,
-        ...toErrorMeta(error),
-      });
-    }
-  }
-
   /**
-   * Daily check: open releases that are matched but have no invoice, or
-   * one whose creation stopped halfway (process ended, deploy). Tried again
-   * the safe way; ops hear of each one that still has none.
+   * Daily check: open releases that are matched but have no invoice Lexware
+   * confirmed: none at all, or a pending one (no connection at the time,
+   * refused, no answer, process ended). Tried again the safe way, which
+   * looks a doubtful one up first; ops hear of each that is still missing.
+   * No new try starts once `timeLeftMs` is short: a Lexware that does not
+   * answer can hold one release for about two minutes.
    */
   static async sweepMissingInvoices(
-    now: Date = new Date()
-  ): Promise<{ found: number; missing: number }> {
+    opts: { now?: Date; timeLeftMs?: () => number } = {}
+  ): Promise<{ found: number; missing: number; skipped: number }> {
     // Younger ones may still be under way.
-    const before = new Date(now.getTime() - 10 * 60_000);
-    const live = and(
-      eq(invoices.fundsReceiptId, fundsReceipts.id),
-      eq(invoices.kind, 'invoice'),
-      ne(invoices.status, 'cancelled')
-    );
-    const stopped = and(
-      eq(invoices.status, 'pending'),
-      inArray(invoices.createOutcome, ['unknown', 'created']),
-      isNull(invoices.lastError),
-      lt(invoices.createAttemptedAt, before)
-    );
+    const before = new Date((opts.now ?? new Date()).getTime() - 10 * 60_000);
     const rows = await db
       .select({
         id: payoutReleases.id,
+        claimId: payoutReleases.claimId,
         fee: fundsReceipts.fee,
         atlaesShare: fundsReceipts.atlaesShare,
         valueDate: fundsReceipts.valueDate,
@@ -1478,44 +1449,74 @@ export class PayoutFlowService {
             db
               .select({ id: invoices.id })
               .from(invoices)
-              .where(and(live, sql`(${stopped}) is not true`))
+              .where(
+                and(
+                  eq(invoices.fundsReceiptId, fundsReceipts.id),
+                  eq(invoices.kind, 'invoice'),
+                  ne(invoices.status, 'cancelled'),
+                  or(
+                    ne(invoices.status, 'pending'),
+                    gte(invoices.createAttemptedAt, before)
+                  )
+                )
+              )
           )
         )
-      );
+      )
+      // Not always the same ones first when the time does not suffice.
+      .orderBy(sql`random()`);
     const cfg = invoicingConfig();
-    const due = rows.filter(
-      (r) =>
-        invoiceAmount(
-          {
-            fee: Number(r.fee),
-            atlaesShare: Number(r.atlaesShare),
-            valueDate: r.valueDate,
-          },
-          cfg
-        ) > 0
+    const due = new Map(
+      rows
+        .filter(
+          (r) =>
+            invoiceAmount(
+              {
+                fee: Number(r.fee),
+                atlaesShare: Number(r.atlaesShare),
+                valueDate: r.valueDate,
+              },
+              cfg
+            ) > 0
+        )
+        .map((r) => [r.id, r.claimId])
     );
     let missing = 0;
+    let skipped = 0;
     const { InvoicingService, getInvoiceProvider } =
       await import('../invoicing');
-    for (const { id } of due) {
+    for (const [id, claimId] of due) {
+      const late = (opts.timeLeftMs?.() ?? Infinity) < SWEEP_MIN_LEFT_MS;
       // Without a connection a retry would only leave an empty row behind.
-      if ((await getInvoiceProvider()).name === 'none') {
-        await this.alertInvoiceMissing(
+      if (late || (await getInvoiceProvider()).name === 'none') {
+        await InvoicingService.alertMissing(
           id,
-          'Lexware is not connected for the daily check'
+          late
+            ? 'The daily check ran out of time before this invoice'
+            : 'Lexware is not connected for the daily check'
         );
+        if (late) skipped++;
         missing++;
         continue;
       }
       await this.invoiceMatched(id, null);
-      if (!(await InvoicingService.hasInvoice(id))) missing++;
+      // The client can be invited now.
+      if (await InvoicingService.hasInvoice(id))
+        await PayoutEmailService.run(claimId).catch((error: unknown) =>
+          logger.error('Payout: e-mails after the invoice failed', {
+            claimId,
+            ...toErrorMeta(error),
+          })
+        );
+      else missing++;
     }
-    if (due.length)
+    if (due.size)
       logger.warn('Payout: matched releases without invoice', {
-        found: due.length,
+        found: due.size,
         missing,
+        skipped,
       });
-    return { found: due.length, missing };
+    return { found: due.size, missing, skipped };
   }
 
   /**

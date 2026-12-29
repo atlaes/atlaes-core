@@ -17,6 +17,7 @@ export interface FundsRecordedEvent {
   actorId: string | null;
   confirmAdditionalPayment?: boolean;
   confirmSeparatePayment?: boolean;
+  fromStatement?: boolean;
   /** Run in the transaction that creates the release; a throw undoes all. */
   beforeBooking?: (tx: any) => Promise<void>;
   onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -34,6 +35,7 @@ export async function notifyPayoutFlowFundsRecorded(
       statementReference: event.statementReference,
       confirmAdditionalPayment: event.confirmAdditionalPayment ?? false,
       confirmSeparatePayment: event.confirmSeparatePayment ?? false,
+      fromStatement: event.fromStatement ?? false,
       beforeBooking: event.beforeBooking,
       onBooked: event.onBooked,
     },
