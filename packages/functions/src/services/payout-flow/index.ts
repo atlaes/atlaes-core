@@ -78,7 +78,10 @@ import {
   type ZahlungserklaerungText,
 } from '../gpr-payout/zahlungserklaerung';
 import { PayoutEmailService } from '../payout-emails';
-import { sendOpsLawFirmActivityEmail } from '../email';
+import {
+  sendOpsClaimAttentionEmail,
+  sendOpsLawFirmActivityEmail,
+} from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { dailyTransferLimitEur } from '../payout-queue/config';
@@ -1126,6 +1129,9 @@ export class PayoutFlowService {
        * otherwise be refused as the same money recorded twice).
        */
       confirmAdditionalPayment?: boolean;
+      /** Written with the release or not at all (funds receipt, line). */
+      beforeBooking?: (tx: any) => Promise<void>;
+      onBooked?: (tx: any, releaseId: string) => Promise<void>;
     },
     actor: Actor | null = null
   ): Promise<ReleaseRow> {
@@ -1145,7 +1151,10 @@ export class PayoutFlowService {
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
         .for('update');
-      return this.insertRelease(tx, claim, input);
+      await input.beforeBooking?.(tx);
+      const inserted = await this.insertRelease(tx, claim, input);
+      await input.onBooked?.(tx, inserted.release.id);
+      return inserted;
     });
     const { release, split, prior, previousId } = recorded;
     await this.audit(actor, 'payout_funds_recorded', claimId, {
@@ -1351,7 +1360,51 @@ export class PayoutFlowService {
       amountEur: row.amountReceivedEur,
       matchedBy: 'auto',
     });
+    await this.invoiceMatched(row.id, actor);
     return row.id;
+  }
+
+  /**
+   * Decision and funds belong together now, whichever came first: create
+   * the invoice before the client is invited (handover v1.2, ch. 07). A
+   * failure keeps the match; signing and the invitation wait for the
+   * number (`invoice_missing`).
+   */
+  private static async invoiceMatched(
+    releaseId: string,
+    actor: Actor | null,
+    opts: { onlyFirst?: boolean } = {}
+  ): Promise<void> {
+    try {
+      const { InvoicingService } = await import('../invoicing');
+      await InvoicingService.createForRelease(
+        releaseId,
+        actor?.id ?? null,
+        opts
+      );
+    } catch (error) {
+      logger.error('Payout: invoice after the match failed', {
+        releaseId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /**
+   * Finishes what an interrupted booking left out: the match, the first
+   * invoice and the e-mails of the open release. Repeats nothing.
+   */
+  static async recheckOpenRelease(
+    claimId: string,
+    actor: Actor | null = null
+  ): Promise<void> {
+    const open = (await this.releases(claimId)).find(
+      (r) => r.status === 'open'
+    );
+    if (!open) return;
+    await this.matchReleases(claimId, actor);
+    await this.invoiceMatched(open.id, actor, { onlyFirst: true });
+    await PayoutEmailService.run(claimId);
   }
 
   /**
@@ -1425,6 +1478,7 @@ export class PayoutFlowService {
       note,
       matchedBy: 'staff',
     });
+    await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(r.claimId);
   }
 
@@ -2268,25 +2322,31 @@ export class PayoutFlowService {
           cancelledInvoices.push(inv.id);
         } catch (error) {
           // Already cancelled, or paid: ops handle it in the invoices list.
+          // An invoice that may exist in Lexware stays pending and is
+          // listed on the case until staff settle it.
           invoiceErrors.push(
             error instanceof Error ? error.message : String(error)
           );
         }
       }
       if (receipt.statementLineId) {
-        await db
-          .update(fundsReceipts)
-          .set({ statementLineId: null })
-          .where(eq(fundsReceipts.id, receipt.id));
-        await db
-          .update(statementLines)
-          .set({
-            status: 'unmatched',
-            claimId: null,
-            resolvedBy: null,
-            resolvedAt: null,
-          })
-          .where(eq(statementLines.id, receipt.statementLineId));
+        const lineId = receipt.statementLineId;
+        await db.transaction(async (tx: any) => {
+          await tx
+            .update(fundsReceipts)
+            .set({ statementLineId: null })
+            .where(eq(fundsReceipts.id, receipt.id));
+          await tx
+            .update(statementLines)
+            .set({
+              status: 'unmatched',
+              // No case: a repeated upload must not book it again by itself.
+              claimId: null,
+              resolvedBy: null,
+              resolvedAt: null,
+            })
+            .where(eq(statementLines.id, lineId));
+        });
       }
     }
 
@@ -2301,6 +2361,16 @@ export class PayoutFlowService {
         .map((x) => x.statementLineId)
         .filter(Boolean),
     });
+    if (invoiceErrors.length) {
+      const claim = await this.getClaim(r.claimId);
+      await sendOpsClaimAttentionEmail({
+        brand: mailBrandForClaim(claim),
+        subject: `Invoice of a cancelled release is open: ${claimantName(claim)}`,
+        summary: `The release for ${claimantName(claim)} was cancelled, but its invoice was not.`,
+        detailLines: invoiceErrors,
+        claimUrl: adminCaseUrl(r.claimId),
+      }).catch(() => false);
+    }
     await PayoutEmailService.run(r.claimId);
   }
 

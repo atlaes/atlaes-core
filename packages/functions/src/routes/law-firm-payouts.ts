@@ -26,7 +26,8 @@ import {
   PayoutQueueError,
   PayoutQueueService,
 } from '../services/payout-queue';
-import { InvoicingService } from '../services/invoicing';
+import { InvoicingError, InvoicingService } from '../services/invoicing';
+import { PayoutFlowError } from '../services/payout-flow';
 import { STATEMENT_MAX_BYTES } from '../services/payout-queue/config';
 import {
   pendingTransferMateRows,
@@ -60,6 +61,9 @@ function fail(c: Context, error: unknown, fallback: string) {
       { success: false, error: error.message, code: error.code },
       409
     );
+  // Written for staff: why the booking or the invoice step was refused.
+  if (error instanceof PayoutFlowError || error instanceof InvoicingError)
+    return c.json({ success: false, error: error.message }, error.status);
   const message = error instanceof Error ? error.message : fallback;
   const status = /not found$/i.test(message)
     ? 404
@@ -595,14 +599,22 @@ adminPayouts.get(
   }
 );
 
+/** Staff looked in Lexware: the unconfirmed document is not there. */
+const confirmedAbsentSchema = z.object({
+  confirmedAbsent: z.boolean().optional(),
+});
+
 adminPayouts.post(
   '/invoices/:id/retry',
   validateUuidParams('id'),
   async (c) => {
     try {
+      const parsed = await body(c, confirmedAbsentSchema.nullable());
+      if (!parsed.success) return invalid(c, parsed);
       const invoice = await InvoicingService.retryPending(
         c.req.param('id') as string,
-        c.get('user').id
+        c.get('user').id,
+        { confirmedAbsent: parsed.data?.confirmedAbsent }
       );
       return c.json({ success: true, invoice });
     } catch (error) {
@@ -622,6 +634,7 @@ adminPayouts.post(
         z.object({
           reason: z.string().trim().min(1).max(1000),
           reissue: z.boolean().default(true),
+          confirmedAbsent: z.boolean().optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -631,6 +644,7 @@ adminPayouts.post(
           reissue: parsed.data.reissue,
           reason: parsed.data.reason,
           actorId: c.get('user').id,
+          confirmedAbsent: parsed.data.confirmedAbsent,
         }
       );
       return c.json({ success: true, ...result });

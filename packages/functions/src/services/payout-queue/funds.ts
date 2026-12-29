@@ -10,11 +10,16 @@
  *     refund / mismatch flags on the claim, ClientUpdatesService
  *     .onFundsReceived, A1/A3 e-mail (gpr-payout/notifications templates,
  *     sent once per event).
- *  3. Invoice in Lexoffice; the number goes onto the claim and the release
- *     before the client can sign the ZE.
+ *     Release, receipt and the statement line's status are written in one
+ *     transaction: funds are booked completely or not at all, and a
+ *     statement line is booked at most once.
+ *  3. Invoice in Lexoffice once the funds are matched to the published
+ *     decision (payout-flow, both arrival orders). Cases that do not wait
+ *     for the match (CompanyPension) are invoiced right here. The number
+ *     goes onto the claim and the release before the client can sign.
  */
 
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
@@ -22,7 +27,11 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutDecisions } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
+  invoices,
+  statementLines,
   type FundsReceiptRow,
+  type StatementLineRow,
+  type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
 import type { FeeSplit } from '../drv-pack/fee';
 import { payoutFeeConfig } from './config';
@@ -30,7 +39,6 @@ import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
 import {
-  needsInvoice,
   PayoutFlowError,
   PayoutFlowService,
   splitReceivedFunds,
@@ -41,11 +49,22 @@ import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 
 export { isAmountMismatch };
 
+/** PayoutFlowError code: the line needs no booking (any more). */
+export const LINE_RESOLVED = 'statement_line_resolved';
+
 export interface RecordFundsInput {
   claimId: string;
   amountEur: number;
   valueDate: string; // YYYY-MM-DD
   statementLineId?: string | null;
+  /**
+   * The line is taken only from one of these states (someone else may have
+   * resolved it meanwhile) and gets `set` together with the booking.
+   */
+  statementLine?: {
+    from: StatementLineStatus[];
+    set: Partial<Omit<StatementLineRow, 'id'>>;
+  };
   statementReference?: string | null;
   actorId?: string | null;
   /** Admin only: a further payment, not the same money recorded again. */
@@ -108,6 +127,8 @@ export class FundsService {
     const amountMismatch = isAmountMismatch(payable, split.amountReceived);
 
     // Release flow first: it validates the event and owns the client side.
+    // The receipt is part of its transaction.
+    let booked: FundsReceiptRow | null = null;
     const payoutReleaseId = await notifyPayoutFlowFundsRecorded({
       claimId: claim.id,
       amountReceivedEur: split.amountReceived,
@@ -115,30 +136,42 @@ export class FundsService {
       statementReference: input.statementReference ?? null,
       actorId: input.actorId ?? null,
       confirmAdditionalPayment: input.confirmAdditionalPayment ?? false,
+      beforeBooking: async (tx) => {
+        if (input.statementLineId)
+          await this.takeStatementLine(
+            tx,
+            input.statementLineId,
+            input.statementLine
+          );
+      },
+      onBooked: async (tx, releaseId) => {
+        const [row] = await tx
+          .insert(fundsReceipts)
+          .values({
+            claimId: claim.id,
+            statementLineId: input.statementLineId ?? null,
+            payoutReleaseId: releaseId,
+            amountReceived: split.amountReceived.toFixed(2),
+            valueDate: input.valueDate,
+            fee: split.fee.toFixed(2),
+            feeCapped: split.capped,
+            smallRefund: split.smallRefund,
+            lawFirmFee: split.lawFirmFee.toFixed(2),
+            atlaesShare: split.atlaesShare.toFixed(2),
+            clientAmount: split.clientAmount.toFixed(2),
+            deregistrationSurcharge: split.deregistrationSurcharge.toFixed(2),
+            feeConfig: cfg,
+            decisionAmount:
+              decisionAmount != null ? decisionAmount.toFixed(2) : null,
+            amountMismatch,
+            recordedBy: input.actorId ?? null,
+          })
+          .returning();
+        booked = row;
+      },
     });
-
-    const [receipt] = await db
-      .insert(fundsReceipts)
-      .values({
-        claimId: claim.id,
-        statementLineId: input.statementLineId ?? null,
-        payoutReleaseId,
-        amountReceived: split.amountReceived.toFixed(2),
-        valueDate: input.valueDate,
-        fee: split.fee.toFixed(2),
-        feeCapped: split.capped,
-        smallRefund: split.smallRefund,
-        lawFirmFee: split.lawFirmFee.toFixed(2),
-        atlaesShare: split.atlaesShare.toFixed(2),
-        clientAmount: split.clientAmount.toFixed(2),
-        deregistrationSurcharge: split.deregistrationSurcharge.toFixed(2),
-        feeConfig: cfg,
-        decisionAmount:
-          decisionAmount != null ? decisionAmount.toFixed(2) : null,
-        amountMismatch,
-        recordedBy: input.actorId ?? null,
-      })
-      .returning();
+    if (!booked) throw new Error('Funds receipt was not written');
+    const receipt: FundsReceiptRow = booked;
 
     await db.insert(auditLogs).values({
       userId: input.actorId ?? null,
@@ -163,22 +196,30 @@ export class FundsService {
       },
     });
 
-    // Invoice (Lexoffice) — the number must exist before the ZE.
+    // GPR: created by the match (payout-flow), now or when the decision
+    // arrives. Everything else does not wait for one.
     let invoiceNumber: string | null = null;
     let invoiceStatus: string | null = null;
-    // None for an additional refund once the fee cap is used up.
-    const [release] = (await PayoutFlowService.releases(claim.id)).filter(
-      (r) => r.id === payoutReleaseId
-    );
     try {
-      if (!release || needsInvoice(release)) {
-        const inv = await InvoicingService.createForReceipt(
-          receipt.id,
+      if (!readinessGated(claim))
+        await InvoicingService.createForRelease(
+          payoutReleaseId,
           input.actorId ?? null
         );
-        invoiceNumber = inv.invoiceNumber;
-        invoiceStatus = inv.status;
-      }
+      const [inv] = await db
+        .select()
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.fundsReceiptId, receipt.id),
+            eq(invoices.kind, 'invoice'),
+            ne(invoices.status, 'cancelled')
+          )
+        )
+        .orderBy(desc(invoices.createdAt))
+        .limit(1);
+      invoiceNumber = inv?.invoiceNumber ?? null;
+      invoiceStatus = inv?.status ?? null;
     } catch (error) {
       logger.error('[Funds] invoice step failed', toErrorMeta(error));
     }
@@ -191,5 +232,45 @@ export class FundsService {
       invoiceStatus,
       amountMismatch,
     };
+  }
+  /** Locks the line and refuses one that is booked or resolved already. */
+  private static async takeStatementLine(
+    tx: any,
+    lineId: string,
+    take: RecordFundsInput['statementLine']
+  ): Promise<void> {
+    await tx
+      .select({ id: statementLines.id })
+      .from(statementLines)
+      .where(eq(statementLines.id, lineId))
+      .for('update');
+    const [receipt] = await tx
+      .select({ id: fundsReceipts.id })
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.statementLineId, lineId))
+      .limit(1);
+    if (receipt)
+      throw new PayoutFlowError(
+        'The funds of this statement line are already booked',
+        409,
+        LINE_RESOLVED
+      );
+    if (!take) return;
+    const [line] = await tx
+      .update(statementLines)
+      .set(take.set)
+      .where(
+        and(
+          eq(statementLines.id, lineId),
+          inArray(statementLines.status, take.from)
+        )
+      )
+      .returning({ id: statementLines.id });
+    if (!line)
+      throw new PayoutFlowError(
+        'This statement line was already resolved',
+        409,
+        LINE_RESOLVED
+      );
   }
 }

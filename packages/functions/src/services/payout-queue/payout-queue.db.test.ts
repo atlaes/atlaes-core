@@ -26,6 +26,7 @@ import {
 import { PayoutOnHoldError, PayoutQueueService } from '.';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
+import { publishedDecision } from '../../test/payout';
 
 const FIRM = DEFAULT_LAW_FIRM_ID;
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -94,6 +95,7 @@ beforeAll(async () => {
       })
       .returning();
     claimIds.push(c.id);
+    await publishedDecision(c.id, [3038.49, 29601.9][i]);
   }
 });
 

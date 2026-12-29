@@ -1,14 +1,21 @@
 /**
- * Invoicing (platform brief Part 2 §1 and §6). On E1 the platform creates
- * the ATLAES invoice in Lexoffice; Lexoffice assigns the sequential
- * number, which is stored on the invoice row, on the claim
+ * Invoicing (platform brief Part 2 §1 and §6). Once the funds are matched
+ * to the published decision (handover v1.2, ch. 07 "Reconcile before
+ * invoicing"; cases without that match: once the funds are booked) the
+ * platform creates the ATLAES invoice in Lexoffice; Lexoffice assigns the
+ * sequential number, which is stored on the invoice row, on the claim
  * (`claims.invoice_number`) and on the client's release row
  * (`payout_releases.invoice_number`, read by the ZE). Invoice PDF stored
  * on the case. "Paid" when the ATLAES payout line is marked paid.
  * Corrections only by cancellation + new invoice, never by editing.
+ *
+ * One document per receipt: the row is claimed under a lock before the
+ * provider is called, and a call without a reply leaves `create_outcome`
+ * 'unknown'. Such a row is looked up in the provider before anything is
+ * created again; when that proves nothing, staff decide.
  */
 
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
@@ -23,15 +30,20 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { claimPayoutColumns } from '../payout-queue/claim-columns';
 import { setReleaseInvoiceNumber } from '../payout-queue/hooks';
+import { readinessGated } from '../payout-flow/readiness';
+import { sendOpsClaimAttentionEmail } from '../email';
+import { mailBrandForClaim } from '../mail-brand';
 import { invoicingConfig } from './config';
 import { buildInvoiceInput } from './build';
 import { LexofficeInvoiceProvider } from './lexoffice';
 import { NoopInvoiceProvider } from './noop';
 import { resolveLexofficeKey } from '../integration-settings';
-import type {
-  CreatedInvoice,
-  CreateInvoiceInput,
-  InvoiceProvider,
+import {
+  certainlyNotCreated,
+  type CreatedInvoice,
+  type CreateInvoiceInput,
+  type InvoiceProvider,
+  type VoucherKind,
 } from './types';
 
 export * from './types';
@@ -72,97 +84,243 @@ export class InvoicingError extends Error {
   }
 }
 
+/**
+ * How long a create call without an answer is left alone: it may still be
+ * running, and a new voucher takes a moment to show up in Lexware's list.
+ */
+const SETTLE_MS = 5 * 60_000;
+
+export interface RetryOptions {
+  /** Staff looked in Lexware themselves: the document is not there. */
+  confirmedAbsent?: boolean;
+}
+
+type ClaimRow = typeof claimsTable.$inferSelect;
+type ReceiptRow = typeof fundsReceipts.$inferSelect;
+
+/** The provider certainly holds no voucher for this pending row. */
+const neverCreated = (row: InvoiceRow) =>
+  !row.providerId &&
+  (row.provider === 'none' || row.createOutcome === 'not_created');
+
+const documentName = (kind: string) =>
+  kind === 'cancellation' ? 'cancellation document' : 'invoice';
+
 export class InvoicingService {
   /** Create (or return the existing) invoice for a funds receipt. */
   static async createForReceipt(
     receiptId: string,
     actorId: string | null = null
   ): Promise<InvoiceRow> {
-    const [existing] = await db
+    const existing = await this.liveInvoice(db, receiptId);
+    return existing ?? this.issue(receiptId, actorId);
+  }
+
+  /**
+   * The automatic step: the release may be invoiced now (funds booked and,
+   * where the case needs it, matched to the decision). Null when there is
+   * nothing to do yet. Safe to call from every path that can complete the
+   * match, also at the same moment; ops hear of an invoice that failed.
+   */
+  static async createForRelease(
+    releaseId: string,
+    actorId: string | null = null,
+    opts: { onlyFirst?: boolean } = {}
+  ): Promise<InvoiceRow | null> {
+    const [receipt] = await db
+      .select()
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.payoutReleaseId, releaseId))
+      .orderBy(desc(fundsReceipts.createdAt))
+      .limit(1);
+    if (!receipt) return null;
+    const { claim, input } = await this.receiptInput(receipt);
+    if (!(input.grossAmount > 0)) return null;
+    if (await this.releaseProblem(db, claim, releaseId)) return null;
+    const [any] = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(eq(invoices.fundsReceiptId, receipt.id))
+      .limit(1);
+    if (any && opts.onlyFirst) return null;
+    const existing = await this.liveInvoice(db, receipt.id);
+    if (existing && existing.status !== 'pending') return existing;
+    if (existing && (await getInvoiceProvider()).name === 'none')
+      return existing;
+    let created: InvoiceRow;
+    try {
+      // A pending one from before the match: retried the safe way.
+      created = existing
+        ? await this.retryPending(existing.id, actorId)
+        : await this.issue(receipt.id, actorId);
+    } catch (error) {
+      if (!existing || !(error instanceof InvoicingError)) throw error;
+      created = (await this.liveInvoice(db, receipt.id)) ?? existing;
+    }
+    if (created.status === 'pending' && created.provider !== 'none')
+      await this.alertOps(claim, created);
+    return created;
+  }
+
+  private static async liveInvoice(
+    tx: any,
+    receiptId: string
+  ): Promise<InvoiceRow | null> {
+    const [row] = await tx
       .select()
       .from(invoices)
       .where(
         and(
           eq(invoices.fundsReceiptId, receiptId),
-          eq(invoices.kind, 'invoice')
+          eq(invoices.kind, 'invoice'),
+          ne(invoices.status, 'cancelled')
         )
       )
       .orderBy(desc(invoices.createdAt))
       .limit(1);
-    if (existing && existing.status !== 'cancelled') return existing;
-    return this.issue(receiptId, actorId);
+    return row ?? null;
+  }
+
+  /**
+   * Why a release must not be invoiced, or null. The row is share-locked,
+   * so a cancellation at the same moment either waits for the invoice row
+   * or is seen here.
+   */
+  private static async releaseProblem(
+    tx: any,
+    claim: ClaimRow,
+    releaseId: string | null
+  ): Promise<string | null> {
+    if (!releaseId) return null;
+    const [release] = await tx
+      .select({
+        status: payoutReleases.status,
+        matchedAt: payoutReleases.matchedAt,
+      })
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1)
+      .for('share');
+    if (!release) return null;
+    if (release.status === 'cancelled') return 'The release was cancelled';
+    if (
+      release.status === 'open' &&
+      !release.matchedAt &&
+      readinessGated(claim)
+    )
+      return 'Match the published decision to these funds first; the invoice is then created automatically';
+    return null;
+  }
+
+  private static async receiptInput(receipt: ReceiptRow): Promise<{
+    claim: ClaimRow;
+    input: CreateInvoiceInput;
+  }> {
+    const claim = await this.claimOf(receipt.claimId);
+    return {
+      claim,
+      input: buildInvoiceInput(
+        claim,
+        {
+          fee: Number(receipt.fee),
+          atlaesShare: Number(receipt.atlaesShare),
+          valueDate: receipt.valueDate,
+          deregistrationSurcharge: Number(receipt.deregistrationSurcharge ?? 0),
+        },
+        invoicingConfig(),
+        todayIso()
+      ),
+    };
+  }
+
+  private static async claimOf(claimId: string): Promise<ClaimRow> {
+    const [claim] = await db
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim) throw new Error('Claim not found');
+    return claim;
+  }
+
+  private static async receiptById(id: string): Promise<ReceiptRow> {
+    const [receipt] = await db
+      .select()
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.id, id))
+      .limit(1);
+    if (!receipt) throw new Error('Funds receipt not found');
+    return receipt;
   }
 
   private static async issue(
     receiptId: string,
     actorId: string | null
   ): Promise<InvoiceRow> {
-    const [receipt] = await db
-      .select()
-      .from(fundsReceipts)
-      .where(eq(fundsReceipts.id, receiptId))
-      .limit(1);
-    if (!receipt) throw new Error('Funds receipt not found');
-    const [claim] = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.id, receipt.claimId))
-      .limit(1);
-    if (!claim) throw new Error('Claim not found');
-
-    const cfg = invoicingConfig();
-    const provider = await getInvoiceProvider();
-    const voucherDate = todayIso();
-    const input = buildInvoiceInput(
-      claim,
-      {
-        fee: Number(receipt.fee),
-        atlaesShare: Number(receipt.atlaesShare),
-        valueDate: receipt.valueDate,
-        deregistrationSurcharge: Number(receipt.deregistrationSurcharge ?? 0),
-      },
-      cfg,
-      voucherDate
-    );
+    const receipt = await this.receiptById(receiptId);
+    const { claim, input } = await this.receiptInput(receipt);
     // Additional refund after the fee cap was used up: nothing to invoice.
     if (!(input.grossAmount > 0))
       throw new InvoicingError('This payout has no fee to invoice', 409);
+    const provider = await getInvoiceProvider();
+
+    // One live invoice per receipt: whoever gets the lock second is given
+    // the row of the first.
+    const claimed = await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: fundsReceipts.id })
+        .from(fundsReceipts)
+        .where(eq(fundsReceipts.id, receipt.id))
+        .for('update');
+      const live = await this.liveInvoice(tx, receipt.id);
+      if (live) return { row: live, mine: false };
+      const problem = await this.releaseProblem(
+        tx,
+        claim,
+        receipt.payoutReleaseId
+      );
+      if (problem) throw new InvoicingError(problem, 409);
+      const [row] = await tx
+        .insert(invoices)
+        .values({
+          claimId: claim.id,
+          fundsReceiptId: receipt.id,
+          kind: 'invoice',
+          provider: provider.name,
+          status: 'pending',
+          grossAmount: input.grossAmount.toFixed(2),
+          taxRatePercent: input.taxRatePercent.toFixed(2),
+          voucherDate: input.voucherDate,
+          createOutcome: 'unknown',
+          createAttemptedAt: new Date(),
+        })
+        .returning();
+      return { row: row as InvoiceRow, mine: true };
+    });
+    if (!claimed.mine) return claimed.row;
+    return this.createInvoice(claimed.row, claim, receipt, input, actorId);
+  }
+
+  /** Creates the voucher for a row this call has claimed. */
+  private static async createInvoice(
+    row: InvoiceRow,
+    claim: ClaimRow,
+    receipt: ReceiptRow,
+    input: CreateInvoiceInput,
+    actorId: string | null
+  ): Promise<InvoiceRow> {
+    const provider = await getInvoiceProvider();
     const contactError = await this.attachContact(
       provider,
       claim.userId,
       input
     );
-
-    const [row] = await db
-      .insert(invoices)
-      .values({
-        claimId: claim.id,
-        fundsReceiptId: receipt.id,
-        kind: 'invoice',
-        provider: provider.name,
-        status: 'pending',
-        grossAmount: input.grossAmount.toFixed(2),
-        taxRatePercent: input.taxRatePercent.toFixed(2),
-        voucherDate,
-      })
-      .returning();
-
-    let created: CreatedInvoice;
-    try {
-      created = await provider.createInvoice(input, {
-        onCreated: (providerId) => this.recordProviderId(row.id, providerId),
-      });
-    } catch (error) {
-      logger.error('[Invoicing] invoice creation failed', toErrorMeta(error));
-      created = {
-        status: 'pending',
-        providerId: null,
-        invoiceNumber: null,
-        error:
-          error instanceof Error ? error.message : 'Invoice creation failed',
-      };
-    }
-    const updated = await this.applyCreated(row, created);
+    const updated = await this.applyCreated(
+      row,
+      await this.attempt(row, (onCreated) =>
+        provider.createInvoice(input, { onCreated })
+      )
+    );
     if (updated.invoiceNumber) {
       await this.propagateNumber(updated, receipt.payoutReleaseId, actorId);
     }
@@ -175,6 +333,7 @@ export class InvoicingService {
         invoiceId: updated.id,
         provider: updated.provider,
         status: updated.status,
+        outcome: updated.createOutcome,
         invoiceNumber: updated.invoiceNumber,
         grossAmount: updated.grossAmount,
         error: updated.lastError,
@@ -183,6 +342,271 @@ export class InvoicingService {
       },
     });
     return updated;
+  }
+
+  /** Runs a create call and records what is known about its outcome. */
+  private static async attempt(
+    row: InvoiceRow,
+    create: (
+      onCreated: (providerId: string) => Promise<void>
+    ) => Promise<CreatedInvoice>
+  ): Promise<CreatedInvoice> {
+    let created: CreatedInvoice;
+    let notCreated = false;
+    try {
+      created = await create((id) => this.recordProviderId(row.id, id));
+      notCreated = !created.providerId && row.provider === 'none';
+    } catch (error) {
+      logger.error('[Invoicing] creation failed', {
+        invoiceId: row.id,
+        kind: row.kind,
+        ...toErrorMeta(error),
+      });
+      notCreated = certainlyNotCreated(error);
+      const reason = error instanceof Error ? error.message : 'Creation failed';
+      created = {
+        status: 'pending',
+        providerId: null,
+        invoiceNumber: null,
+        error: notCreated
+          ? reason
+          : `No answer from Lexware, so the ${documentName(row.kind)} may exist there. It is looked up in Lexware before another one is created. (${reason})`,
+      };
+    }
+    await db
+      .update(invoices)
+      .set({
+        createOutcome: created.providerId
+          ? 'created'
+          : notCreated
+            ? 'not_created'
+            : 'unknown',
+      })
+      .where(and(eq(invoices.id, row.id), isNull(invoices.providerId)));
+    return created;
+  }
+
+  /** Internal notice: nobody is looking when an automatic invoice fails. */
+  private static async alertOps(
+    claim: ClaimRow,
+    row: InvoiceRow
+  ): Promise<void> {
+    const name = [claim.firstName, claim.lastName].filter(Boolean).join(' ');
+    const { adminCaseUrl } = await import('../client-updates');
+    await sendOpsClaimAttentionEmail({
+      brand: mailBrandForClaim(claim),
+      subject: `Lexware ${documentName(row.kind)} not confirmed: ${name || claim.id}`,
+      summary: `The Lexware ${documentName(row.kind)} for ${name || 'this case'} could not be completed.`,
+      detailLines: [
+        row.lastError ?? 'Lexware has not confirmed it.',
+        'The payout waits for it. Open the case, Escrow payout, and follow the note there.',
+      ],
+      claimUrl: adminCaseUrl(claim.id),
+    }).catch((error: unknown) =>
+      logger.error('[Invoicing] ops notice failed', toErrorMeta(error))
+    );
+  }
+
+  /**
+   * A pending row whose create call got no answer: finds out whether the
+   * voucher exists. Found: its id is put on the row, which is returned.
+   * Null: it certainly does not exist (or staff confirmed so). Anything
+   * less throws, with the reason kept on the row for staff.
+   */
+  private static async reconcile(
+    row: InvoiceRow,
+    actorId: string | null,
+    opts: RetryOptions
+  ): Promise<InvoiceRow | null> {
+    if (row.providerId) return row;
+    if (neverCreated(row)) return null;
+    const name = documentName(row.kind);
+    const attempted = row.createAttemptedAt ?? row.createdAt;
+    if (attempted && Date.now() - attempted.getTime() < SETTLE_MS)
+      throw new InvoicingError(
+        `Lexware was asked for this ${name} a moment ago and has not confirmed it. Try again in a few minutes; it is looked up first, so no second one is created.`,
+        409
+      );
+
+    const claim = await this.claimOf(row.claimId);
+    const provider = await getInvoiceProvider();
+    let doubt: string;
+    try {
+      if (!provider.findVouchers)
+        throw new Error('Lexware is not connected or cannot be searched');
+      const input = buildInvoiceInput(
+        claim,
+        {
+          fee: Number(row.grossAmount),
+          atlaesShare: Number(row.grossAmount),
+          valueDate: row.voucherDate,
+        },
+        invoicingConfig(),
+        row.voucherDate
+      );
+      const found = await provider.findVouchers(row.kind as VoucherKind, {
+        customer: {
+          name: input.customer.name,
+          contactId: await this.knownContact(
+            provider,
+            claim.userId,
+            input.customer.name
+          ),
+        },
+        grossAmount: Number(row.grossAmount),
+        since: row.createdAt ?? attempted ?? new Date(0),
+      });
+      const recorded = found.length
+        ? await db
+            .select({ id: invoices.providerId })
+            .from(invoices)
+            .where(
+              inArray(
+                invoices.providerId,
+                found.map((v) => v.providerId)
+              )
+            )
+        : [];
+      const open = found.filter(
+        (v) => !recorded.some((r) => r.id === v.providerId)
+      );
+      if (!open.length) {
+        await this.auditReconciled(row, actorId, 'absent');
+        return null;
+      }
+      const certain = open.filter((v) => v.certain);
+      if (certain.length === 1) {
+        const adopted = await this.adopt(row, certain[0].providerId);
+        if (adopted) {
+          await this.auditReconciled(row, actorId, 'found', {
+            providerId: adopted.providerId,
+          });
+          return adopted;
+        }
+      }
+      doubt = `Lexware holds ${open.length === 1 ? 'a document' : `${open.length} documents`} that may be this ${name}: ${open
+        .map((v) => v.voucherNumber ?? v.providerId)
+        .join(', ')}.`;
+    } catch (error) {
+      doubt = `Lexware could not be checked (${error instanceof Error ? error.message : 'error'}).`;
+    }
+    if (opts.confirmedAbsent) {
+      await this.auditReconciled(row, actorId, 'confirmed_absent', { doubt });
+      return null;
+    }
+    const message = `It is not certain whether this ${name} exists in Lexware, so no second one was created. ${doubt} Look it up in Lexware.`;
+    await db
+      .update(invoices)
+      .set({ lastError: message })
+      .where(and(eq(invoices.id, row.id), eq(invoices.status, 'pending')));
+    await this.auditReconciled(row, actorId, 'uncertain', { doubt });
+    throw new InvoicingError(message, 409);
+  }
+
+  private static async auditReconciled(
+    row: InvoiceRow,
+    actorId: string | null,
+    result: 'found' | 'absent' | 'uncertain' | 'confirmed_absent',
+    details: Record<string, unknown> = {}
+  ): Promise<void> {
+    await db.insert(auditLogs).values({
+      userId: actorId,
+      action: 'invoice_reconciled',
+      resource: 'claim',
+      resourceId: row.claimId,
+      details: { invoiceId: row.id, kind: row.kind, result, ...details },
+    });
+  }
+
+  /** Puts a found voucher on the row; null when another row has it. */
+  private static async adopt(
+    row: InvoiceRow,
+    providerId: string
+  ): Promise<InvoiceRow | null> {
+    return db.transaction(async (tx: any) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`invoice-voucher:${providerId}`}, 0))`
+      );
+      const [taken] = await tx
+        .select({ id: invoices.id })
+        .from(invoices)
+        .where(eq(invoices.providerId, providerId))
+        .limit(1);
+      if (taken) return null;
+      const [updated] = await tx
+        .update(invoices)
+        .set({ providerId, createOutcome: 'created' })
+        .where(
+          and(
+            eq(invoices.id, row.id),
+            eq(invoices.status, 'pending'),
+            isNull(invoices.providerId)
+          )
+        )
+        .returning();
+      return updated ?? null;
+    });
+  }
+
+  /**
+   * Claims a pending row for one more create call. Only one of several
+   * callers gets it: the others saw an attempt that is no longer the last.
+   */
+  private static async claimAttempt(
+    row: InvoiceRow,
+    provider: InvoiceProvider,
+    input: CreateInvoiceInput
+  ): Promise<InvoiceRow> {
+    const [claimed] = await db
+      .update(invoices)
+      .set({
+        provider: provider.name,
+        voucherDate: input.voucherDate,
+        grossAmount: input.grossAmount.toFixed(2),
+        taxRatePercent: input.taxRatePercent.toFixed(2),
+        createOutcome: 'unknown',
+        createAttemptedAt: new Date(),
+        lastError: null,
+      })
+      .where(
+        and(
+          eq(invoices.id, row.id),
+          eq(invoices.status, 'pending'),
+          isNull(invoices.providerId),
+          row.createAttemptedAt
+            ? eq(invoices.createAttemptedAt, row.createAttemptedAt)
+            : isNull(invoices.createAttemptedAt)
+        )
+      )
+      .returning();
+    if (!claimed)
+      throw new InvoicingError(
+        'This document is being created right now; reload in a moment',
+        409
+      );
+    return claimed;
+  }
+
+  private static async knownContact(
+    provider: InvoiceProvider,
+    userId: string,
+    name: string
+  ): Promise<string | null> {
+    const [known] = await db
+      .select({ id: invoiceContacts.providerContactId })
+      .from(invoiceContacts)
+      .where(
+        and(
+          eq(invoiceContacts.userId, userId),
+          eq(invoiceContacts.provider, provider.name),
+          eq(
+            invoiceContacts.customerKey,
+            name.trim().toLowerCase().slice(0, 255)
+          )
+        )
+      )
+      .limit(1);
+    return known?.id ?? null;
   }
 
   /**
@@ -248,7 +672,7 @@ export class InvoicingService {
   ): Promise<void> {
     await db
       .update(invoices)
-      .set({ providerId })
+      .set({ providerId, createOutcome: 'created' })
       .where(eq(invoices.id, invoiceId));
   }
 
@@ -316,11 +740,13 @@ export class InvoicingService {
    * the release's funds receipt, or re-runs one that stayed pending (no key
    * at the time, Lexware down). The number always comes from Lexware; ops
    * never type one. Refused while Lexware is not connected, so the click
-   * cannot leave another pending row behind.
+   * cannot leave another pending row behind, and while the release still
+   * waits for its decision.
    */
   static async issueForRelease(
     releaseId: string,
-    actorId: string | null
+    actorId: string | null,
+    opts: RetryOptions = {}
   ): Promise<InvoiceRow> {
     const [receipt] = await db
       .select({ id: fundsReceipts.id })
@@ -331,39 +757,30 @@ export class InvoicingService {
     if (!receipt) {
       throw new InvoicingError('No funds receipt for this release', 404);
     }
-    const [latest] = await db
-      .select()
-      .from(invoices)
-      .where(
-        and(
-          eq(invoices.fundsReceiptId, receipt.id),
-          eq(invoices.kind, 'invoice')
-        )
-      )
-      .orderBy(desc(invoices.createdAt))
-      .limit(1);
-    if (latest && (latest.status === 'issued' || latest.status === 'paid')) {
-      return latest;
-    }
+    const latest = await this.liveInvoice(db, receipt.id);
+    if (latest && latest.status !== 'pending') return latest;
     if ((await getInvoiceProvider()).name !== 'lexoffice') {
       throw new InvoicingError(
         'Lexware is not connected. Add the API key under Settings, then create the invoice.',
         409
       );
     }
-    return latest?.status === 'pending'
-      ? this.retryPending(latest.id, actorId)
+    return latest
+      ? this.retryPending(latest.id, actorId, opts)
       : this.issue(receipt.id, actorId);
   }
 
   /**
-   * Re-run a pending invoice (provider was down / key added later). One
-   * that already exists in Lexware (its id is on the row; only reading its
-   * number failed) is read again, never created a second time.
+   * Re-run a pending invoice or cancellation document (provider was down /
+   * key added later). One that already exists in Lexware (its id is on the
+   * row; only reading its number failed) is read again. One whose creation
+   * got no answer is looked up first, and created again only when it
+   * certainly does not exist.
    */
   static async retryPending(
     invoiceId: string,
-    actorId: string | null
+    actorId: string | null,
+    opts: RetryOptions = {}
   ): Promise<InvoiceRow> {
     const [row] = await db
       .select()
@@ -373,44 +790,56 @@ export class InvoicingService {
     if (!row) throw new Error('Invoice not found');
     if (
       row.status !== 'pending' ||
-      row.kind !== 'invoice' ||
-      !row.fundsReceiptId
+      (row.kind === 'invoice' ? !row.fundsReceiptId : !row.cancelsInvoiceId)
     ) {
       throw new Error('Invalid state: only pending invoices can be retried');
     }
-    if (row.providerId) return this.readBack(row, actorId);
-    await db
-      .update(invoices)
-      .set({
-        status: 'cancelled',
-        cancelledAt: new Date(),
-        lastError: 'superseded by retry',
-      })
-      .where(eq(invoices.id, row.id));
-    return this.issue(row.fundsReceiptId, actorId);
+    const existing = await this.reconcile(row, actorId, opts);
+    if (existing) return this.readBack(existing, actorId);
+    if (row.kind === 'cancellation')
+      return this.createCancellationDocument(row, actorId);
+
+    const receipt = await this.receiptById(row.fundsReceiptId as string);
+    const { claim, input } = await this.receiptInput(receipt);
+    const problem = await this.releaseProblem(
+      db,
+      claim,
+      receipt.payoutReleaseId
+    );
+    if (problem) throw new InvoicingError(problem, 409);
+    const claimed = await this.claimAttempt(
+      row,
+      await getInvoiceProvider(),
+      input
+    );
+    return this.createInvoice(claimed, claim, receipt, input, actorId);
   }
 
-  /** Reads number and PDF of an invoice that already exists in Lexware. */
+  /** Reads number and PDF of a document that already exists in Lexware. */
   private static async readBack(
     row: InvoiceRow,
-    actorId: string | null
+    actorId: string | null,
+    /** false: about to be cancelled, so nothing may start from its number. */
+    propagate = true
   ): Promise<InvoiceRow> {
     const provider = await getInvoiceProvider();
+    const cancellation = row.kind === 'cancellation';
+    if (cancellation && !provider.readCancellation)
+      throw new InvoicingError('Lexware is not connected', 409);
     const updated = await this.applyCreated(
       row,
-      await provider.readInvoice(row.providerId as string)
+      await (cancellation
+        ? provider.readCancellation!(row.providerId as string)
+        : provider.readInvoice(row.providerId as string))
     );
-    if (updated.invoiceNumber && updated.fundsReceiptId) {
-      const [receipt] = await db
-        .select({ payoutReleaseId: fundsReceipts.payoutReleaseId })
-        .from(fundsReceipts)
-        .where(eq(fundsReceipts.id, updated.fundsReceiptId))
-        .limit(1);
-      await this.propagateNumber(
-        updated,
-        receipt?.payoutReleaseId ?? null,
-        actorId
-      );
+    if (
+      propagate &&
+      !cancellation &&
+      updated.invoiceNumber &&
+      updated.fundsReceiptId
+    ) {
+      const receipt = await this.receiptById(updated.fundsReceiptId);
+      await this.propagateNumber(updated, receipt.payoutReleaseId, actorId);
     }
     await db.insert(auditLogs).values({
       userId: actorId,
@@ -419,9 +848,85 @@ export class InvoicingService {
       resourceId: row.claimId,
       details: {
         invoiceId: row.id,
+        kind: row.kind,
         providerId: row.providerId,
         status: updated.status,
         invoiceNumber: updated.invoiceNumber,
+        error: updated.lastError,
+      },
+    });
+    return updated;
+  }
+
+  /** What a cancellation document says: it mirrors the invoice lines. */
+  private static async cancellationInput(
+    invoice: InvoiceRow,
+    claim: ClaimRow
+  ): Promise<CreateInvoiceInput> {
+    const receipt = invoice.fundsReceiptId
+      ? await this.receiptById(invoice.fundsReceiptId)
+      : null;
+    const voucherDate = todayIso();
+    return {
+      ...buildInvoiceInput(
+        claim,
+        {
+          fee: Number(invoice.grossAmount),
+          atlaesShare: Number(invoice.grossAmount),
+          valueDate: voucherDate,
+          deregistrationSurcharge: Number(
+            receipt?.deregistrationSurcharge ?? 0
+          ),
+        },
+        invoicingConfig(),
+        voucherDate
+      ),
+      grossAmount: Number(invoice.grossAmount),
+      taxRatePercent: Number(invoice.taxRatePercent),
+    };
+  }
+
+  /** Creates the document of a pending cancellation row (again). */
+  private static async createCancellationDocument(
+    row: InvoiceRow,
+    actorId: string | null
+  ): Promise<InvoiceRow> {
+    const [original] = await db
+      .select()
+      .from(invoices)
+      .where(eq(invoices.id, row.cancelsInvoiceId as string))
+      .limit(1);
+    if (!original?.providerId)
+      throw new Error('Invalid state: the cancelled invoice has no document');
+    const provider = await getInvoiceProvider();
+    const claim = await this.claimOf(row.claimId);
+    const input = await this.cancellationInput(original, claim);
+    const claimed = await this.claimAttempt(row, provider, input);
+    await this.attachContact(provider, claim.userId, input);
+    const updated = await this.applyCreated(
+      claimed,
+      await this.attempt(claimed, (onCreated) =>
+        provider.createCancellation(
+          {
+            providerId: original.providerId as string,
+            invoiceNumber: original.invoiceNumber,
+          },
+          input,
+          { onCreated }
+        )
+      )
+    );
+    await db.insert(auditLogs).values({
+      userId: actorId,
+      action: 'invoice_cancellation_created',
+      resource: 'claim',
+      resourceId: row.claimId,
+      details: {
+        invoiceId: original.id,
+        cancellationId: updated.id,
+        status: updated.status,
+        outcome: updated.createOutcome,
+        cancellationNumber: updated.invoiceNumber,
         error: updated.lastError,
       },
     });
@@ -482,106 +987,84 @@ export class InvoicingService {
   /**
    * Correction (brief §6): cancellation document for the issued invoice,
    * optionally followed by a new invoice for the same receipt. The issued
-   * invoice itself is never edited.
+   * invoice itself is never edited. A pending invoice whose creation got
+   * no answer is looked up first: if it exists it needs a cancellation.
    */
   static async cancel(
     invoiceId: string,
-    opts: { reissue: boolean; actorId: string | null; reason: string }
+    opts: {
+      reissue: boolean;
+      actorId: string | null;
+      reason: string;
+    } & RetryOptions
   ): Promise<{ cancellation: InvoiceRow; reissued: InvoiceRow | null }> {
-    const [row] = await db
+    const [stored] = await db
       .select()
       .from(invoices)
       .where(eq(invoices.id, invoiceId))
       .limit(1);
-    if (!row) throw new Error('Invoice not found');
-    if (row.kind !== 'invoice' || row.status === 'cancelled') {
+    if (!stored) throw new Error('Invoice not found');
+    if (stored.kind !== 'invoice' || stored.status === 'cancelled') {
       throw new Error('Invalid state: invoice is not cancellable');
     }
-    if (row.status === 'paid') {
+    if (stored.status === 'paid') {
       throw new Error('Invalid state: a paid invoice cannot be cancelled here');
     }
-    const [claim] = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.id, row.claimId))
-      .limit(1);
-    if (!claim) throw new Error('Claim not found');
+    let row = stored;
+    if (stored.status === 'pending') {
+      const existing = await this.reconcile(stored, opts.actorId, opts);
+      // Its number is what the correction refers to.
+      if (existing) row = await this.readBack(existing, opts.actorId, false);
+    }
 
-    // The credit note mirrors the invoice lines (surcharge line included).
-    const [receipt] = row.fundsReceiptId
-      ? await db
-          .select({ surcharge: fundsReceipts.deregistrationSurcharge })
-          .from(fundsReceipts)
-          .where(eq(fundsReceipts.id, row.fundsReceiptId))
-          .limit(1)
-      : [];
-
-    const cfg = invoicingConfig();
+    // The invoice is taken out of use and its cancellation row written in
+    // one step, so two cancellations never make two documents.
     const provider = await getInvoiceProvider();
-    const voucherDate = todayIso();
-    const input = {
-      ...buildInvoiceInput(
-        claim,
-        {
-          fee: Number(row.grossAmount),
-          atlaesShare: Number(row.grossAmount),
-          valueDate: voucherDate,
-          deregistrationSurcharge: Number(receipt?.surcharge ?? 0),
-        },
-        cfg,
-        voucherDate
-      ),
-      grossAmount: Number(row.grossAmount),
-      taxRatePercent: Number(row.taxRatePercent),
-    };
-    if (row.providerId) {
-      await this.attachContact(provider, claim.userId, input);
-    }
-
-    const [cancelRow] = await db
-      .insert(invoices)
-      .values({
-        claimId: row.claimId,
-        fundsReceiptId: row.fundsReceiptId,
-        kind: 'cancellation',
-        cancelsInvoiceId: row.id,
-        provider: provider.name,
-        status: 'pending',
-        grossAmount: row.grossAmount,
-        taxRatePercent: row.taxRatePercent,
-        voucherDate,
-      })
-      .returning();
-
-    let created: CreatedInvoice;
-    if (row.providerId) {
-      try {
-        created = await provider.createCancellation(
-          { providerId: row.providerId, invoiceNumber: row.invoiceNumber },
-          input,
-          {
-            onCreated: (providerId) =>
-              this.recordProviderId(cancelRow.id, providerId),
-          }
-        );
-      } catch (error) {
-        logger.error('[Invoicing] cancellation failed', toErrorMeta(error));
-        created = {
-          status: 'pending',
-          providerId: null,
-          invoiceNumber: null,
-          error: error instanceof Error ? error.message : 'Cancellation failed',
-        };
-      }
-    } else {
-      // Never issued at the provider: nothing to cancel there.
-      created = { status: 'issued', providerId: null, invoiceNumber: null };
-    }
-    const cancellation = await this.applyCreated(cancelRow, created);
-    await db
-      .update(invoices)
-      .set({ status: 'cancelled', cancelledAt: new Date() })
-      .where(eq(invoices.id, row.id));
+    const cancelRow = await db.transaction(async (tx: any) => {
+      const [taken] = await tx
+        .update(invoices)
+        .set({ status: 'cancelled', cancelledAt: new Date() })
+        .where(
+          and(
+            eq(invoices.id, row.id),
+            inArray(invoices.status, ['pending', 'issued']),
+            row.providerId
+              ? eq(invoices.providerId, row.providerId)
+              : and(
+                  isNull(invoices.providerId),
+                  row.createAttemptedAt
+                    ? eq(invoices.createAttemptedAt, row.createAttemptedAt)
+                    : isNull(invoices.createAttemptedAt)
+                )
+          )
+        )
+        .returning();
+      if (!taken)
+        throw new InvoicingError('The invoice changed meanwhile; reload', 409);
+      const [created] = await tx
+        .insert(invoices)
+        .values({
+          claimId: row.claimId,
+          fundsReceiptId: row.fundsReceiptId,
+          kind: 'cancellation',
+          cancelsInvoiceId: row.id,
+          provider: provider.name,
+          // Never issued at the provider: nothing to cancel there.
+          ...(row.providerId
+            ? { status: 'pending', createOutcome: 'not_created' }
+            : { status: 'issued', issuedAt: new Date() }),
+          grossAmount: row.grossAmount,
+          taxRatePercent: row.taxRatePercent,
+          voucherDate: todayIso(),
+        })
+        .returning();
+      return created as InvoiceRow;
+    });
+    const cancellation = row.providerId
+      ? await this.createCancellationDocument(cancelRow, opts.actorId)
+      : cancelRow;
+    if (cancellation.status === 'pending' && cancellation.provider !== 'none')
+      await this.alertOps(await this.claimOf(row.claimId), cancellation);
     await db.insert(auditLogs).values({
       userId: opts.actorId,
       action: 'invoice_cancelled',
@@ -611,7 +1094,19 @@ export class InvoicingService {
         );
 
     let reissued: InvoiceRow | null = null;
-    if (opts.reissue && row.fundsReceiptId) {
+    const receipt = row.fundsReceiptId
+      ? await this.receiptById(row.fundsReceiptId)
+      : null;
+    // Not matched to the decision yet: the new invoice follows the match.
+    if (
+      opts.reissue &&
+      row.fundsReceiptId &&
+      !(await this.releaseProblem(
+        db,
+        await this.claimOf(row.claimId),
+        receipt?.payoutReleaseId ?? null
+      ))
+    ) {
       reissued = await this.issue(row.fundsReceiptId, opts.actorId);
     } else {
       await db

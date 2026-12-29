@@ -16,6 +16,7 @@ import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
+import { publishedDecision } from '../../test/payout';
 import {
   InvoicingError,
   InvoicingService,
@@ -144,6 +145,7 @@ async function claimWithFunds(n: number) {
     })
     .returning();
   setInvoiceProviderForTests(notConnected);
+  await publishedDecision(claim.id, 4200);
   const funds = await FundsService.recordFundsReceived({
     claimId: claim.id,
     amountEur: 4200,
@@ -213,7 +215,7 @@ describe('InvoicingService.issueForRelease', () => {
     expect(lexwareCalls).toBe(calls + 1);
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
 
-    // The superseded pending row is cancelled; one live invoice remains.
+    // One live invoice remains.
     const live = await db
       .select()
       .from(invoices)
