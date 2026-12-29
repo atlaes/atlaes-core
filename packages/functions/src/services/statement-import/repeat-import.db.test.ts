@@ -236,17 +236,18 @@ describe('interrupted import', () => {
     expect((await line(goneLine.id)).status).toBe('dismissed');
   });
 
-  it('an assignment that fails leaves the payment in the queue', async () => {
+  it('an interrupted assignment leaves the payment in the queue', async () => {
     const c = await newCase();
     await upload(csv(`21.12.26;21.12.26;OHNE NAMEN ${tag};DRV Bund;77,00`));
     const l = (await queued()).find((x) => x.amount === 77)!;
     const args = { lineId: l.id, claimId: c.id, adminId: userId };
-    vi.spyOn(FundsService, 'recordFundsReceived').mockRejectedValueOnce(
-      new Error('stopped')
-    );
-    await expect(StatementImportService.assign(args)).rejects.toThrow(
-      'stopped'
-    );
+    // The process dies during the assignment.
+    const dead = vi
+      .spyOn(FundsService, 'recordFundsReceived')
+      .mockImplementation(() => new Promise(() => {}));
+    void StatementImportService.assign(args);
+    await vi.waitFor(() => expect(dead).toHaveBeenCalled(), 5000);
+    dead.mockRestore();
     expect((await line(l.id)).status).toBe('unmatched');
     const both = await Promise.allSettled([
       StatementImportService.assign(args),
@@ -312,7 +313,19 @@ describe('identical credits', () => {
     const buf = csv(c.row('720,00'), c.row('720,00'));
     await publishedDecision(c.id, 720);
     const before = created;
-    await Promise.all([upload(buf), upload(buf), upload(buf)]);
+    // Slow enough that all of them are under way together.
+    await db.execute(
+      sql`create or replace function claims.zz_slow() returns trigger language plpgsql as 'begin perform pg_sleep(0.3); return new; end'`
+    );
+    await db.execute(
+      sql`create trigger zz_slow before insert on claims.statement_imports for each row execute function claims.zz_slow()`
+    );
+    try {
+      await Promise.all([upload(buf), upload(buf), upload(buf)]);
+    } finally {
+      await db.execute(sql`drop trigger zz_slow on claims.statement_imports`);
+      await db.execute(sql`drop function claims.zz_slow()`);
+    }
     const own = (
       await db
         .select()
