@@ -72,6 +72,7 @@ import {
   type CaseWarning,
   type IsoDate,
 } from './schedule';
+import { reportedOffices, settleOfficeReports } from './office-reports';
 import {
   checkBeforeSend,
   eventReplacesScheduledDraft,
@@ -122,6 +123,13 @@ function claimantName(row: ClaimCaseRow): string {
     row.id.slice(0, 8)
   );
 }
+
+/** Office actions that are a phone call; a logged enquiry completes them. */
+const CALL_ACTIONS: OfficeActionType[] = [
+  'status_enquiry',
+  'follow_up',
+  'confirm_receipt_new_office',
+];
 
 function officeActionOf(row: ClaimCaseRow): NextOfficeAction | null {
   return (row.nextOfficeAction as NextOfficeAction | null) ?? null;
@@ -274,6 +282,17 @@ export class ClientUpdatesService {
     claimId: string,
     patch: Partial<typeof claimCase.$inferInsert>
   ): Promise<void> {
+    // A call planned next to the office action outlives a new action.
+    const action = patch.nextOfficeAction as NextOfficeAction | undefined;
+    if (action && action.plannedCall === undefined) {
+      const current = await this.getCase(claimId);
+      const call = current && officeActionOf(current)?.plannedCall;
+      if (call)
+        patch = {
+          ...patch,
+          nextOfficeAction: { ...action, plannedCall: call },
+        };
+    }
     await db
       .update(claimCase)
       .set({ ...patch, updatedAt: new Date() })
@@ -568,6 +587,7 @@ export class ClientUpdatesService {
       Object.entries(rest).filter(([, v]) => v !== undefined)
     ) as Partial<typeof claimCase.$inferInsert>;
     if (Object.keys(clean).length) await this.patchCase(claimId, clean);
+    if (rest.pensionOffice !== undefined) await settleOfficeReports(claimId);
     if (submissionDate && !row.submissionDate) {
       await this.onSubmitted(claimId, submissionDate);
     }
@@ -588,6 +608,8 @@ export class ClientUpdatesService {
       owner: string;
       status?: 'open' | 'done' | 'rescheduled';
       reason?: string | null;
+      /** A call next to an open written reminder, which stays as it is. */
+      besideReminder?: boolean;
     },
     actor: Actor
   ): Promise<NextOfficeAction> {
@@ -597,8 +619,13 @@ export class ClientUpdatesService {
     if (status === 'rescheduled' && !input.reason?.trim()) {
       throw new Error('Rescheduling an office action needs a reason');
     }
+    const beside =
+      input.besideReminder &&
+      current?.type === 'written_reminder_review' &&
+      current.status !== 'done';
+    const replaces = beside ? current.plannedCall : current;
     const action: NextOfficeAction = {
-      id: current?.type === input.type ? current.id : randomUUID(),
+      id: replaces?.type === input.type ? replaces.id : randomUUID(),
       type: input.type,
       label: input.label,
       dueDate: input.dueDate,
@@ -607,10 +634,19 @@ export class ClientUpdatesService {
       reason: input.reason ?? null,
       completedAt: status === 'done' ? new Date().toISOString() : null,
     };
-    await this.patchCase(claimId, { nextOfficeAction: action });
+    await this.patchCase(claimId, {
+      nextOfficeAction: beside
+        ? { ...current, plannedCall: action }
+        : CALL_ACTIONS.includes(input.type)
+          ? // The new call takes the place of one planned beside a reminder.
+            { ...action, plannedCall: null }
+          : action,
+    });
     await this.audit(actor, 'client_updates_office_action', claimId, {
       ...action,
+      ...(beside ? { besideAction: current.id } : {}),
     });
+    if (beside) return action;
     if (status === 'done') await this.ensureOfficeAction(claimId);
     return (await this.requireCase(claimId))
       .nextOfficeAction as NextOfficeAction;
@@ -754,11 +790,7 @@ export class ClientUpdatesService {
 
     // Office actions completed by this contact (only the matching one).
     const completes: Partial<Record<ContactType, OfficeActionType[]>> = {
-      status_enquiry: [
-        'status_enquiry',
-        'follow_up',
-        'confirm_receipt_new_office',
-      ],
+      status_enquiry: CALL_ACTIONS,
       written_reminder: ['written_reminder_review'],
       complaint: ['senior_review'],
       documents_forwarded: ['send_response'],
@@ -774,6 +806,20 @@ export class ClientUpdatesService {
         completedAt: new Date().toISOString(),
         contactLogId: contact.id,
       };
+    }
+    // The call planned beside a written reminder.
+    const call = action?.plannedCall;
+    if (action && call && call.status !== 'done') {
+      if (completes[input.type]?.includes(call.type))
+        patch.nextOfficeAction = {
+          ...(patch.nextOfficeAction ?? action),
+          plannedCall: {
+            ...call,
+            status: 'done',
+            completedAt: new Date().toISOString(),
+            contactLogId: contact.id,
+          },
+        };
     }
 
     // Transfer: nothing restarts; add "confirm receipt at new office".
@@ -1420,6 +1466,7 @@ export class ClientUpdatesService {
         )
       );
 
+    const reported = await reportedOffices(rows);
     let draftsCreated = 0;
     let seniorReviewsCreated = 0;
     const warnings: Array<CaseWarning & { claimId: string; claimant: string }> =
@@ -1557,6 +1604,7 @@ export class ClientUpdatesService {
           fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
           stoppedAt,
           refundTracked: readinessGated(row),
+          reportedOffice: reported.get(row.id) ?? null,
         },
         today
       )) {
@@ -1601,6 +1649,7 @@ export class ClientUpdatesService {
       .where(
         sql`${claimCase.status} <> 'draft' and (${claimCase.submissionDate} is not null or ${claimCase.lawFirmReleasedAt} is not null or ${claimCase.fundsReceivedAt} is not null)`
       );
+    const reported = await reportedOffices(rows);
     const out: Array<CaseWarning & { claimId: string; claimant: string }> = [];
     for (const row of rows) {
       for (const w of computeWarnings(
@@ -1616,6 +1665,7 @@ export class ClientUpdatesService {
           fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
           stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
           refundTracked: readinessGated(row),
+          reportedOffice: reported.get(row.id) ?? null,
         },
         today
       )) {
@@ -1649,6 +1699,7 @@ export class ClientUpdatesService {
   static async getAdminCase(claimId: string, now: Date = new Date()) {
     const row = await this.requireCase(claimId);
     const today = todayIso(now);
+    const reported = await reportedOffices([row]);
     const [contacts, tasks, letters, taskDocs] = await Promise.all([
       this.listContacts(claimId),
       this.listTasks({ claimId }),
@@ -1679,6 +1730,7 @@ export class ClientUpdatesService {
         fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
         stoppedAt,
         refundTracked: readinessGated(row),
+        reportedOffice: reported.get(row.id) ?? null,
       },
       today
     );

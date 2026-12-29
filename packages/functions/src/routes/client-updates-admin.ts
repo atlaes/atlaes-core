@@ -398,7 +398,11 @@ router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
   try {
     const action = await ClientUpdatesService.setOfficeAction(
       c.req.param('id'),
-      parsed.data,
+      {
+        ...parsed.data,
+        // The caller never replaces a written reminder.
+        besideReminder: !can(await staffRoleOf(c), 'cases.work'),
+      },
       actorOf(c)
     );
     return c.json({ success: true, nextOfficeAction: action });

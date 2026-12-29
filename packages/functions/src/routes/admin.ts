@@ -666,7 +666,9 @@ admin.get('/follow-ups', async (c) => {
       success: true,
       ...(await FollowUpsService.list(
         list as FollowUpList,
-        range as FollowUpRange
+        range as FollowUpRange,
+        new Date(),
+        { caller: !can(await staffRoleOf(c), 'cases.work') }
       )),
     });
   } catch (error) {
@@ -677,12 +679,10 @@ admin.get('/follow-ups', async (c) => {
 
 admin.get('/follow-ups/counts', async (c) => {
   try {
-    const due = await FollowUpsService.dueCounts();
-    const clientList = can(await staffRoleOf(c), 'cases.work');
-    return c.json({
-      success: true,
-      due: clientList ? due : { ...due, client: 0 },
+    const due = await FollowUpsService.dueCounts(new Date(), {
+      caller: !can(await staffRoleOf(c), 'cases.work'),
     });
+    return c.json({ success: true, due });
   } catch (error) {
     logger.error('Admin follow-up counts error', toErrorMeta(error));
     return c.json({ success: false, error: 'Failed to count follow-ups' }, 500);

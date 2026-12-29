@@ -140,6 +140,11 @@ export interface NextOfficeAction {
   reason?: string | null; // required when rescheduled
   completedAt?: string | null;
   contactLogId?: string | null;
+  /**
+   * A call planned by the caller while a written reminder is open. Both are
+   * on the pension office list; the reminder stays as it is.
+   */
+  plannedCall?: Omit<NextOfficeAction, 'plannedCall'> | null;
 }
 
 /** Full contact history; latest entry shown in the overview. */

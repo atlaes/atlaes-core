@@ -8,11 +8,11 @@
  * caller while it has an entry there. Logging a successful call closes that
  * entry, so the claim stays open to the person who logged it for the rest
  * of the day's work (24 hours) or until the next action is set, which puts
- * it back on the list.
+ * it back on the list. Closing the claim ends that at once.
  */
 
 import type { Context } from 'hono';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
   clientContactLog,
@@ -52,15 +52,21 @@ export async function callerMayUse(c: Context): Promise<boolean> {
 
 const COMPLETED_CALL_MS = 24 * 60 * 60 * 1000;
 
-async function officeActionOf(
+/** No call follows on these; `withdrawn` is not set by the admin today. */
+const CLOSED_STATUSES = ['completed', 'rejected', 'withdrawn'];
+
+async function officeCase(
   claimId: string
-): Promise<NextOfficeAction | null> {
+): Promise<{ action: NextOfficeAction | null; closed: boolean }> {
   const [row] = await db
-    .select({ action: claimCase.nextOfficeAction })
+    .select({ action: claimCase.nextOfficeAction, status: claimCase.status })
     .from(claimCase)
     .where(eq(claimCase.id, claimId))
     .limit(1);
-  return row?.action ?? null;
+  return {
+    action: row?.action ?? null,
+    closed: CLOSED_STATUSES.includes(row?.status ?? ''),
+  };
 }
 
 /** This person's own call completed the office action, and none follows. */
@@ -68,17 +74,24 @@ async function justCompletedCall(
   claimId: string,
   userId: string
 ): Promise<boolean> {
-  const action = await officeActionOf(claimId);
-  if (action?.status !== 'done' || !action.contactLogId || !action.completedAt)
-    return false;
-  if (Date.now() - Date.parse(action.completedAt) > COMPLETED_CALL_MS)
-    return false;
+  const { action, closed } = await officeCase(claimId);
+  if (closed) return false;
+  // The action itself, or a call planned beside a written reminder.
+  const contactIds = [action, action?.plannedCall].flatMap((a) =>
+    a?.status === 'done' &&
+    a.contactLogId &&
+    a.completedAt &&
+    Date.now() - Date.parse(a.completedAt) <= COMPLETED_CALL_MS
+      ? [a.contactLogId]
+      : []
+  );
+  if (!contactIds.length) return false;
   const [own] = await db
     .select({ id: clientContactLog.id })
     .from(clientContactLog)
     .where(
       and(
-        eq(clientContactLog.id, action.contactLogId),
+        inArray(clientContactLog.id, contactIds),
         eq(clientContactLog.claimId, claimId),
         eq(clientContactLog.loggedBy, userId)
       )
@@ -115,11 +128,16 @@ export async function callerActionProblem(
   claimId: string,
   input: { type: string; status?: string }
 ): Promise<string | null> {
-  const current = await officeActionOf(claimId);
+  const { action: current } = await officeCase(claimId);
   const open = current && current.status !== 'done' ? current : null;
-  if (open && !CALL_ACTION_TYPES.includes(open.type))
+  // A call can be planned beside a written reminder, which stays open.
+  const reminder = open?.type === 'written_reminder_review';
+  if (open && !reminder && !CALL_ACTION_TYPES.includes(open.type))
     return 'The open action on this case is not a pension office call. Please ask a case manager to change it.';
-  if (!CALLER_ACTION_TYPES.includes(input.type) && input.type !== open?.type)
+  if (
+    !CALLER_ACTION_TYPES.includes(input.type) &&
+    (reminder || input.type !== open?.type)
+  )
     return 'Your role can plan calls to the pension office only (status enquiry or follow-up).';
   if (input.status === 'done') return 'Log the call to complete it.';
   return null;

@@ -26,12 +26,14 @@ import type {
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
 import { claimCase } from './client-updates/case-columns';
+import { reportedOffices } from './client-updates/office-reports';
 import { readinessGated } from './payout-flow/readiness';
 import {
   addDays,
   decisionChaseDate,
   diffDays,
   isFundsBeforeDecision,
+  officeChangeLabel,
   todayIso,
   type IsoDate,
 } from './client-updates/schedule';
@@ -44,6 +46,7 @@ export type FollowUpRange = (typeof FOLLOW_UP_RANGES)[number];
 export type FollowUpKind =
   | 'office_action'
   | 'decision_missing'
+  | 'office_change'
   | 'client_update'
   | 'customer_task';
 
@@ -72,6 +75,8 @@ export interface FollowUpCase {
   pensionOffice: string | null;
   communicationOwner: string | null;
   nextOfficeAction: NextOfficeAction | null;
+  /** Reported on a call, no transfer recorded yet. */
+  reportedOffice?: { office: string; reportedOn: IsoDate } | null;
   nextClientUpdateDue: IsoDate | null;
   openCustomerTask: OpenCustomerTask | null;
   decisionReceivedAt: IsoDate | null;
@@ -128,6 +133,18 @@ export function buildFollowUps(
       const a = c.nextOfficeAction;
       if (a?.dueDate && a.status !== 'done') {
         push('office_action', a.dueDate, a.label, a.owner || null);
+      }
+      const call = a?.plannedCall;
+      if (call?.dueDate && call.status !== 'done') {
+        push('office_action', call.dueDate, call.label, call.owner || null);
+      }
+      if (c.reportedOffice) {
+        push(
+          'office_change',
+          c.reportedOffice.reportedOn,
+          officeChangeLabel(c.reportedOffice.office),
+          c.communicationOwner
+        );
       }
       if (
         !c.refundTracked &&
@@ -199,7 +216,8 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
     );
   if (rows.length === 0) return [];
   const ids = rows.map((r: { id: string }) => r.id);
-  const [meta, drafts] = await Promise.all([
+  const [reported, meta, drafts] = await Promise.all([
+    reportedOffices(rows),
     db
       .select({
         id: claimsTable.id,
@@ -235,6 +253,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       pensionOffice: r.pensionOffice,
       communicationOwner: r.communicationOwner,
       nextOfficeAction: r.nextOfficeAction,
+      reportedOffice: reported.get(r.id) ?? null,
       nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
       openCustomerTask: r.openCustomerTask,
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
@@ -246,33 +265,40 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
   });
 }
 
+/** Office list items the caller works; a reported move is for a case manager. */
+const forCaller = (items: FollowUpItem[]) =>
+  items.filter((i) => i.kind !== 'office_change');
+
 export class FollowUpsService {
   static async list(
     list: FollowUpList,
     range: FollowUpRange,
-    now: Date = new Date()
+    now: Date = new Date(),
+    opts: { caller?: boolean } = {}
   ): Promise<{ today: IsoDate; items: FollowUpItem[] }> {
     const today = todayIso(now);
-    return {
-      today,
-      items: buildFollowUps(await loadCases(), list, range, today),
-    };
+    const items = buildFollowUps(await loadCases(), list, range, today);
+    return { today, items: opts.caller ? forCaller(items) : items };
   }
 
-  /** The claim has an entry on the pension office list, due or planned. */
+  /** The claim has an entry on the caller's list, due or planned. */
   static async onOfficeList(claimId: string): Promise<boolean> {
     const cases = await loadCases(claimId);
-    return buildFollowUps(cases, 'office', 'all', todayIso()).length > 0;
+    const items = buildFollowUps(cases, 'office', 'all', todayIso());
+    return forCaller(items).length > 0;
   }
 
   /** Items due today or overdue, per list (nav and tab badges). */
   static async dueCounts(
-    now: Date = new Date()
+    now: Date = new Date(),
+    opts: { caller?: boolean } = {}
   ): Promise<Record<FollowUpList, number>> {
     const today = todayIso(now);
     const cases = await loadCases();
+    const office = buildFollowUps(cases, 'office', 'due', today);
+    if (opts.caller) return { office: forCaller(office).length, client: 0 };
     return {
-      office: buildFollowUps(cases, 'office', 'due', today).length,
+      office: office.length,
       client: buildFollowUps(cases, 'client', 'due', today).length,
     };
   }
