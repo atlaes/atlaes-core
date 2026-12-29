@@ -126,17 +126,28 @@ export function callerContactProblem(input: {
 /** Why the caller may not set this office action, or null. */
 export async function callerActionProblem(
   claimId: string,
-  input: { type: string; status?: string }
+  input: { type: string; status?: string; reason?: string | null }
 ): Promise<string | null> {
   const { action: current } = await officeCase(claimId);
   const open = current && current.status !== 'done' ? current : null;
   // A call can be planned beside a written reminder, which stays open.
   const reminder = open?.type === 'written_reminder_review';
-  if (open && !reminder && !CALL_ACTION_TYPES.includes(open.type))
+  // One planned before stays theirs when a review takes the reminder's place.
+  const call = current?.plannedCall;
+  const planned =
+    !!open &&
+    !CALL_ACTION_TYPES.includes(open.type) &&
+    !!call &&
+    call.status !== 'done';
+  if (planned && input.status === 'done' && input.type === call.type)
+    return input.reason?.trim()
+      ? null
+      : 'Log the call to complete it, or give the reason why it is no longer needed.';
+  if (open && !reminder && !planned && !CALL_ACTION_TYPES.includes(open.type))
     return 'The open action on this case is not a pension office call. Please ask a case manager to change it.';
   if (
     !CALLER_ACTION_TYPES.includes(input.type) &&
-    (reminder || input.type !== open?.type)
+    (reminder || planned || input.type !== open?.type)
   )
     return 'Your role can plan calls to the pension office only (status enquiry or follow-up).';
   if (input.status === 'done') return 'Log the call to complete it.';

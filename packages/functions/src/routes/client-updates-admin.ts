@@ -400,8 +400,8 @@ router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
       c.req.param('id'),
       {
         ...parsed.data,
-        // The caller never replaces a written reminder.
-        besideReminder: !can(await staffRoleOf(c), 'cases.work'),
+        // The caller never replaces a written reminder or a review.
+        besideOther: !can(await staffRoleOf(c), 'cases.work'),
       },
       actorOf(c)
     );

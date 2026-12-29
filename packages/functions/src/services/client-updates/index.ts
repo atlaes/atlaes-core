@@ -608,8 +608,11 @@ export class ClientUpdatesService {
       owner: string;
       status?: 'open' | 'done' | 'rescheduled';
       reason?: string | null;
-      /** A call next to an open written reminder, which stays as it is. */
-      besideReminder?: boolean;
+      /**
+       * The caller's own call: next to an open written reminder, or planned
+       * there before a review took its place. The other action stays.
+       */
+      besideOther?: boolean;
     },
     actor: Actor
   ): Promise<NextOfficeAction> {
@@ -620,9 +623,12 @@ export class ClientUpdatesService {
       throw new Error('Rescheduling an office action needs a reason');
     }
     const beside =
-      input.besideReminder &&
-      current?.type === 'written_reminder_review' &&
-      current.status !== 'done';
+      input.besideOther &&
+      !!current &&
+      current.status !== 'done' &&
+      !CALL_ACTIONS.includes(current.type) &&
+      (current.type === 'written_reminder_review' ||
+        (!!current.plannedCall && current.plannedCall.status !== 'done'));
     const replaces = beside ? current.plannedCall : current;
     const action: NextOfficeAction = {
       id: replaces?.type === input.type ? replaces.id : randomUUID(),

@@ -225,6 +225,8 @@ export interface OfficeActionForWarnings {
   label: string;
   dueDate: IsoDate;
   status: 'open' | 'done' | 'rescheduled';
+  /** The caller's call beside it. */
+  plannedCall?: OfficeActionForWarnings | null;
 }
 
 export interface CaseForWarnings {
@@ -325,13 +327,13 @@ export function computeWarnings(
       detail: `Client update promised for ${c.nextClientUpdateDue} has not been sent.`,
     });
   }
-  if (!c.stoppedAt && isOfficeActionOverdue(c.nextOfficeAction, today)) {
-    out.push({
-      kind: 'office_action_overdue',
-      since: addDays(c.nextOfficeAction!.dueDate, 1),
-      detail: `${c.nextOfficeAction!.label} was due on ${c.nextOfficeAction!.dueDate}.`,
-    });
-  }
+  for (const action of [c.nextOfficeAction, c.nextOfficeAction?.plannedCall])
+    if (action && !c.stoppedAt && isOfficeActionOverdue(action, today))
+      out.push({
+        kind: 'office_action_overdue',
+        since: addDays(action.dueDate, 1),
+        detail: `${action.label} was due on ${action.dueDate}.`,
+      });
   if (
     !c.refundTracked &&
     isDecisionMissingAfterFunds(c.decisionReceivedAt, c.fundsReceivedAt, today)
