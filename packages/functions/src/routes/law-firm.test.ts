@@ -16,6 +16,8 @@ import admin from './admin';
 import clientUpdatesAdmin from './client-updates-admin';
 import { AuthService } from '../utils/auth';
 import { ClientUpdatesService } from '../services/client-updates';
+import * as clientMail from '../services/client-updates/emails/send';
+import { OpsSettingsService } from '../services/ops-settings';
 
 // Firm-scoped portal routes against a real database. Mirrors
 // claims-stop.test.ts so it runs in isolation:
@@ -915,6 +917,225 @@ describe('Law firm portal routes', () => {
         const row = await load(claim.id);
         expect(row.posted).toBe('2026-09-14');
         expect(row.due).toBe('2026-10-08');
+      });
+
+      const updates = (method: string, path: string, body?: object) =>
+        request(
+          method,
+          `/api/admin/client-updates${path}`,
+          adminUser.token,
+          body
+        );
+      const submitted = (id: string, body: object) =>
+        updates('POST', `/claims/${id}/submitted`, body);
+      const audits = (id: string, action: string) =>
+        testClient`
+          SELECT * FROM shared.audit_logs
+          WHERE resource_id = ${id}::uuid AND action = ${action}
+          ORDER BY created_at`;
+
+      it('ops cannot give a firm case a second posting date', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        for (const body of [
+          { submissionDate: '2026-09-01' },
+          { submissionDate: '2026-09-01', reason: 'Posting receipt' },
+        ]) {
+          const refused = await submitted(claim.id, body);
+          expect(refused.status).toBe(400);
+          expect((await refused.json()).error).toMatch(/Correct posting date/);
+        }
+        const row = await load(claim.id);
+        expect(row.posted).toBe('2026-09-10');
+        expect(row.due).toBe('2026-10-08');
+        expect(await drafts(claim.id)).toHaveLength(1);
+        expect(
+          (await submitted(claim.id, { submissionDate: '2026-09-10' })).status
+        ).toBe(200);
+        expect(await drafts(claim.id)).toHaveLength(1);
+      });
+
+      it('ops move a date they recorded themselves, with a reason', async () => {
+        const claim = await postable();
+        expect(
+          (await submitted(claim.id, { submissionDate: '2026-09-10' })).status
+        ).toBe(200);
+        const [first] = await audits(claim.id, 'client_updates_submitted');
+        expect(first.user_id).toBe(adminUser.user.id);
+
+        const reason = 'Posting receipt';
+        for (const bad of [
+          { submissionDate: '2026-09-01' },
+          { submissionDate: '2026-09-01', reason: '  ' },
+          { submissionDate: '2026-02-31', reason },
+          { submissionDate: day(3), reason },
+        ]) {
+          expect((await submitted(claim.id, bad)).status).toBe(400);
+        }
+        const moved = await submitted(claim.id, {
+          submissionDate: '2026-09-01',
+          reason,
+        });
+        expect(moved.status).toBe(200);
+        expect(await moved.json()).toMatchObject({
+          submissionDate: '2026-09-01',
+          nextClientUpdateDue: '2026-09-29',
+        });
+        const mails = await drafts(claim.id);
+        expect(mails).toHaveLength(1);
+        expect(mails[0].draft_body).toContain('29 September 2026');
+        const [log] = await audits(claim.id, 'client_updates_submission_moved');
+        expect(log.user_id).toBe(adminUser.user.id);
+        expect(log.details).toMatchObject({
+          previousSubmissionDate: '2026-09-10',
+          submissionDate: '2026-09-01',
+          reason,
+        });
+
+        // The firm's own posting then moves the same draft, too.
+        expect((await post(claim.id, '2026-09-03')).status).toBe(200);
+        expect((await load(claim.id)).posted).toBe('2026-09-03');
+        const after = await drafts(claim.id);
+        expect(after).toHaveLength(1);
+        expect(after[0].draft_body).toContain('1 October 2026');
+      });
+
+      it('a request cannot clear the block on an edited draft', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          draftBody: `${draft.draft_body}\n\nPS: written by hand.`,
+        });
+        await correct(claim.id, { date: '2026-09-01', reason: 'Receipt' });
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          variables: { __postingDateChanged: null, __other: 'x' },
+        });
+        const [after] = await drafts(claim.id);
+        expect(after.variables.__postingDateChanged).toBe(
+          '10 September 2026 to 1 September 2026'
+        );
+        expect(after.variables).not.toHaveProperty('__other');
+        expect(
+          (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+        ).toBe(409);
+      });
+
+      it('a first e-mail moved to another template is not drafted again', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        expect(
+          (await updates('PATCH', `/tasks/${draft.id}`, { templateKey: 'M1' }))
+            .status
+        ).toBe(200);
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(0);
+      });
+
+      describe('a correction while the e-mail is being sent', () => {
+        const prepared = async (edited: boolean) => {
+          const claim = await postable();
+          await testClient`
+            UPDATE claims.claims SET pension_office = 'DRV Bund'
+            WHERE id = ${claim.id}::uuid`;
+          await post(claim.id, '2026-09-10');
+          const [draft] = await drafts(claim.id);
+          expect(draft.unresolved_placeholders).toEqual([]);
+          if (edited)
+            await updates('PATCH', `/tasks/${draft.id}`, {
+              draftBody: `${draft.draft_body}\n\nPS: written by hand.`,
+            });
+          return { claim, draft };
+        };
+        const fix = async (id: string) => {
+          const res = await correct(id, {
+            date: '2026-09-01',
+            reason: 'Receipt',
+          });
+          expect(res.status).toBe(200);
+        };
+
+        it.each([true, false])(
+          'saved just before it leaves: the old text stays here (edited: %s)',
+          async (edited) => {
+            const { claim, draft } = await prepared(edited);
+            const mail = vi.spyOn(clientMail, 'sendClientUpdateEmail');
+            const signer = OpsSettingsService.payoutSigner;
+            const late = vi
+              .spyOn(OpsSettingsService, 'payoutSigner')
+              .mockImplementationOnce(async () => {
+                await fix(claim.id);
+                return signer.call(OpsSettingsService);
+              });
+            try {
+              const res = await updates('POST', `/tasks/${draft.id}/send`, {});
+              expect(res.status).toBe(409);
+              expect((await res.json()).problems.join()).toMatch(
+                edited ? /Posting date changed/ : /draft changed/
+              );
+              expect(mail).not.toHaveBeenCalled();
+              expect((await drafts(claim.id))[0].status).toBe('open');
+            } finally {
+              late.mockRestore();
+              mail.mockRestore();
+            }
+          }
+        );
+
+        it('saved while it leaves: a failed delivery comes back flagged', async () => {
+          const { claim, draft } = await prepared(true);
+          const mail = vi
+            .spyOn(clientMail, 'sendClientUpdateEmail')
+            .mockImplementationOnce(async () => {
+              // A second click meanwhile does not send it twice.
+              expect(
+                (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+              ).toBe(400);
+              await fix(claim.id);
+              return false;
+            });
+          try {
+            const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+            const failed = await send();
+            expect(failed.status).toBe(409);
+            expect((await failed.json()).problems.join()).toMatch(
+              /delivery failed/
+            );
+            expect((await drafts(claim.id))[0].status).toBe('open');
+            expect((await (await send()).json()).problems.join()).toMatch(
+              /Posting date changed/
+            );
+            expect(mail).toHaveBeenCalledTimes(1);
+
+            // An error on the way also gives the draft back.
+            await updates('POST', `/tasks/${draft.id}/confirm-dates`);
+            mail.mockRejectedValueOnce(new Error('mail server away'));
+            expect((await send()).status).toBe(500);
+            expect((await drafts(claim.id))[0].status).toBe('open');
+          } finally {
+            mail.mockRestore();
+          }
+        });
+
+        it('the daily run gives back a draft a crash left in sending', async () => {
+          const { claim, draft } = await prepared(false);
+          const leave = (minutes: number) =>
+            testClient`
+              UPDATE claims.client_update_tasks
+              SET status = 'sending',
+                updated_at = now() - ${minutes} * interval '1 minute'
+              WHERE id = ${draft.id}::uuid`;
+          await leave(5);
+          await ClientUpdatesService.runDaily();
+          expect((await drafts(claim.id))[0].status).toBe('sending');
+          await leave(90);
+          await ClientUpdatesService.runDaily();
+          expect((await drafts(claim.id))[0].status).toBe('open');
+          expect(
+            await audits(claim.id, 'client_updates_send_interrupted')
+          ).toHaveLength(1);
+        });
       });
     });
 

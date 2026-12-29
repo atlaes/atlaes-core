@@ -17,7 +17,7 @@
  *   - `onDecision` / `onFundsReceived` from wherever ops record those.
  */
 
-import { and, desc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, lt, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
@@ -87,6 +87,7 @@ import { ACCOUNT_COPY, BUTTON_UPLOAD, TEMPLATES } from './emails/templates';
 import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { clientReplyTo } from '../mail-brand';
+import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -142,6 +143,19 @@ type DraftRow = typeof clientUpdateTasks.$inferSelect;
  * the text ("<old> to <new>"). Blocks sending until confirmed.
  */
 const DATES_CHANGED = '__postingDateChanged';
+
+const datesChangedProblem = (change: string) =>
+  `Posting date changed from ${change} after this draft was edited: check the dates in the text, then confirm them`;
+
+/** Keys starting with "__" are the server's; a request cannot set them. */
+function clientVariables(variables: TemplateVariables = {}): TemplateVariables {
+  return Object.fromEntries(
+    Object.entries(variables).filter(([key]) => !key.startsWith('__'))
+  );
+}
+
+/** A send that takes longer than this was cut off (crash, restart). */
+const SEND_INTERRUPTED_MS = 60 * 60_000;
 
 /** The draft as its template gives it from the values stored on it. */
 function renderStoredDraft(row: ClaimCaseRow, task: DraftRow) {
@@ -425,7 +439,8 @@ export class ClientUpdatesService {
    * direct dispatch, or ops). Sets the one clock, the first promised client
    * date (+ 28 days), the first office action (+ 3 months) and drafts M0 for
    * today. Date and draft are saved together or not at all, so calling it
-   * again with the same date only adds an M0 that is missing.
+   * again with the same date only adds an M0 that is missing. Another date
+   * moves the schedule and its open drafts; it never adds a second M0.
    *
    * The draft is rendered before the transaction, which uses its own
    * connection only: a request must never hold one while it waits for a
@@ -435,7 +450,7 @@ export class ClientUpdatesService {
     claimId: string,
     submissionDate: Date | IsoDate,
     /** A repeat: a date that is already set stays. */
-    opts: { keepExisting?: boolean } = {}
+    opts: { keepExisting?: boolean; actor?: Pick<Actor, 'id'> } = {}
   ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate }> {
     const offered = isoFromDate(submissionDate)!;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -454,6 +469,13 @@ export class ClientUpdatesService {
             nextClientUpdateDue: row.nextClientUpdateDue ?? '',
           };
         }
+        await db.transaction(async (tx: any) => {
+          const locked = await this.lockCase(tx, claimId);
+          if (locked.submissionDate !== existing || locked.lastClientUpdateSent)
+            return;
+          await this.moveAndAudit(tx, claimId, offered, null, opts.actor);
+        });
+        continue; // look again: the date is now the recorded one
       }
       const posted = opts.keepExisting ? (existing ?? offered) : offered;
       const starts = existing !== posted;
@@ -531,7 +553,7 @@ export class ClientUpdatesService {
           .values(draft)
           .returning();
         await tx.insert(auditLogs).values({
-          userId: null,
+          userId: opts.actor?.id ?? null,
           action: 'client_updates_submitted',
           resource: 'claim',
           resourceId: claimId,
@@ -544,6 +566,87 @@ export class ClientUpdatesService {
       return result;
     }
     throw new Error('The case kept changing while the posting was saved');
+  }
+
+  /**
+   * Ops record the posting date. A date that differs from the recorded one
+   * is a correction and follows its rules (LawFirmService.correctPostingDate):
+   * with a reason, not in the future, open drafts rebuilt or flagged. A date
+   * the firm recorded is corrected there, so that both stay the same.
+   */
+  static async recordSubmission(
+    claimId: string,
+    input: { date: IsoDate; reason?: string | null },
+    actor: Actor
+  ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate }> {
+    const { date } = input;
+    const reason = input.reason?.trim();
+    await db.transaction(async (tx: any) => {
+      const row = await this.lockCase(tx, claimId);
+      this.requireFirmDate(row, date);
+      if (!row.submissionDate || row.submissionDate === date) return;
+      if (!reason) {
+        throw new Error(
+          `Invalid submission date: ${row.submissionDate} is already recorded; give a reason to change it`
+        );
+      }
+      if (!isIsoDate(date) || date > todayBerlin()) {
+        throw new Error(
+          'Invalid submission date: enter a valid date that is not in the future'
+        );
+      }
+      await this.moveAndAudit(tx, claimId, date, reason, actor);
+    });
+    const result = await this.onSubmitted(claimId, date, {
+      keepExisting: true,
+      actor,
+    });
+    if (result.submissionDate !== date) {
+      throw new Error(
+        `Invalid submission date: ${result.submissionDate} was recorded at the same moment; reload the case`
+      );
+    }
+    return result;
+  }
+
+  /** The schedule may not run from another date than the firm's posting. */
+  private static requireFirmDate(row: ClaimCaseRow, date: IsoDate): void {
+    const posted = isoFromDate(row.lawFirmSubmittedAt);
+    if (posted && posted !== date) {
+      throw new Error(
+        `Invalid submission date: the law firm recorded ${posted}; use "Correct posting date" on the claim page to change it`
+      );
+    }
+  }
+
+  private static async lockCase(
+    tx: any,
+    claimId: string
+  ): Promise<ClaimCaseRow> {
+    const [row] = await tx
+      .select()
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId))
+      .for('update');
+    if (!row) throw new Error('Claim not found');
+    return row;
+  }
+
+  private static async moveAndAudit(
+    tx: any,
+    claimId: string,
+    date: IsoDate,
+    reason: string | null,
+    actor?: Pick<Actor, 'id'>
+  ): Promise<void> {
+    const moved = await this.moveSubmissionDate(tx, claimId, date, actor);
+    await tx.insert(auditLogs).values({
+      userId: actor?.id ?? null,
+      action: 'client_updates_submission_moved',
+      resource: 'claim',
+      resourceId: claimId,
+      details: { submissionDate: date, reason, ...moved },
+    });
   }
 
   /**
@@ -563,7 +666,8 @@ export class ClientUpdatesService {
           eq(clientUpdateTasks.claimId, row.id),
           or(
             eq(clientUpdateTasks.templateKey, 'M0'),
-            eq(clientUpdateTasks.trigger, 'scheduled')
+            // M0 whose template staff changed, or a routine mail.
+            inArray(clientUpdateTasks.trigger, ['submitted', 'scheduled'])
           )
         )
       )
@@ -572,8 +676,8 @@ export class ClientUpdatesService {
   }
 
   /**
-   * The posting date was corrected (LawFirmService.correctPostingDate, in
-   * its transaction). The clock and the milestones derived from it move. A
+   * The posting date was corrected (LawFirmService.correctPostingDate or
+   * recordSubmission, in a transaction that locked the claim). The clock and the milestones derived from it move. A
    * client date already promised in a sent e-mail stays, as does an office
    * action staff rescheduled. Open drafts that print the date are rebuilt;
    * one staff edited keeps its text and cannot be sent until someone checked
@@ -583,7 +687,7 @@ export class ClientUpdatesService {
     tx: any,
     claimId: string,
     posted: IsoDate,
-    actor: Actor
+    actor?: Pick<Actor, 'id'>
   ): Promise<{
     previousSubmissionDate: IsoDate;
     previousNextClientUpdateDue: IsoDate | null;
@@ -671,7 +775,7 @@ export class ClientUpdatesService {
         .set(set)
         .where(eq(clientUpdateTasks.id, task.id));
       await tx.insert(auditLogs).values({
-        userId: actor.id,
+        userId: actor?.id ?? null,
         action: 'client_updates_draft_posting_date_changed',
         resource: 'claim',
         resourceId: claimId,
@@ -696,8 +800,8 @@ export class ClientUpdatesService {
   }
 
   /**
-   * The open drafts that print the posting date, and whether staff changed
-   * them: a draft that is not exactly what its template gives counts as
+   * The open drafts that print the posting date (also one being sent, which
+   * is open again if the delivery fails), and whether staff changed them: a draft that is not exactly what its template gives counts as
    * edited, so in doubt the text is kept.
    */
   private static async draftsWithPostingDate(
@@ -714,7 +818,7 @@ export class ClientUpdatesService {
         and(
           eq(clientUpdateTasks.claimId, row.id),
           eq(clientUpdateTasks.kind, 'client_update_draft'),
-          eq(clientUpdateTasks.status, 'open')
+          inArray(clientUpdateTasks.status, ['open', 'sending'])
         )
       );
     return open.flatMap((task) => {
@@ -874,12 +978,18 @@ export class ClientUpdatesService {
   ): Promise<ClaimCaseRow> {
     const row = await this.requireCase(claimId);
     const { submissionDate, ...rest } = patch;
+    if (submissionDate && !row.submissionDate) {
+      this.requireFirmDate(row, submissionDate);
+    }
     const clean = Object.fromEntries(
       Object.entries(rest).filter(([, v]) => v !== undefined)
     ) as Partial<typeof claimCase.$inferInsert>;
     if (Object.keys(clean).length) await this.patchCase(claimId, clean);
     if (submissionDate && !row.submissionDate) {
-      await this.onSubmitted(claimId, submissionDate);
+      await this.onSubmitted(claimId, submissionDate, {
+        keepExisting: true,
+        actor,
+      });
     }
     await this.audit(actor, 'client_updates_case_updated', claimId, patch);
     return this.requireCase(claimId);
@@ -1489,7 +1599,7 @@ export class ClientUpdatesService {
       const variables = {
         ...(await this.baseVariables(row)),
         ...(task.variables ?? {}),
-        ...(patch.variables ?? {}),
+        ...clientVariables(patch.variables),
       };
       const rendered = renderTemplate({
         template,
@@ -1536,15 +1646,98 @@ export class ClientUpdatesService {
         ...patch.draftBody.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g),
       ].map((m) => m[1]);
     }
+    // Not over a draft that is being sent or was flagged in the meantime.
     const [updated] = await db
       .update(clientUpdateTasks)
       .set(set)
-      .where(eq(clientUpdateTasks.id, taskId))
+      .where(and(eq(clientUpdateTasks.id, taskId), this.stillOpen(task)))
       .returning();
+    if (!updated) {
+      throw new Error('Task is not open any more or was changed; reload it');
+    }
     await this.audit(actor, 'client_updates_draft_edited', task.claimId, {
       taskId,
     });
     return updated;
+  }
+
+  /** Open, and no posting-date flag set or cleared since `task` was read. */
+  private static stillOpen(task: DraftRow) {
+    const flag = task.variables?.[DATES_CHANGED] ?? null;
+    return and(
+      eq(clientUpdateTasks.status, 'open'),
+      sql`${clientUpdateTasks.variables}->>${DATES_CHANGED}::text is not distinct from ${flag}::text`
+    );
+  }
+
+  /**
+   * Marks the draft as being sent, in one statement, if it is still the one
+   * that was checked: a posting-date correction saved since then flagged it
+   * or rebuilt its text. No connection is held while the e-mail goes out.
+   */
+  private static async claimForSending(task: DraftRow): Promise<boolean> {
+    const claimed = await db
+      .update(clientUpdateTasks)
+      .set({ status: 'sending', updatedAt: new Date() })
+      .where(
+        and(
+          eq(clientUpdateTasks.id, task.id),
+          this.stillOpen(task),
+          sql`${clientUpdateTasks.draftSubject} is not distinct from ${task.draftSubject}::text`,
+          sql`${clientUpdateTasks.draftBody} is not distinct from ${task.draftBody}::text`
+        )
+      )
+      .returning({ id: clientUpdateTasks.id });
+    return claimed.length > 0;
+  }
+
+  /** The e-mail did not go out: the draft can be edited and sent again. */
+  private static async reopenAfterSending(taskId: string): Promise<void> {
+    await db
+      .update(clientUpdateTasks)
+      .set({ status: 'open', updatedAt: new Date() })
+      .where(
+        and(
+          eq(clientUpdateTasks.id, taskId),
+          eq(clientUpdateTasks.status, 'sending')
+        )
+      );
+  }
+
+  /**
+   * Drafts a crash left in "sending" are open again. Whether the e-mail went
+   * out is not known, so the log and the audit trail say so.
+   */
+  private static async reopenInterruptedSends(now: Date): Promise<void> {
+    const reopened = await db
+      .update(clientUpdateTasks)
+      .set({ status: 'open', updatedAt: new Date() })
+      .where(
+        and(
+          eq(clientUpdateTasks.status, 'sending'),
+          lt(
+            clientUpdateTasks.updatedAt,
+            new Date(now.getTime() - SEND_INTERRUPTED_MS)
+          )
+        )
+      )
+      .returning({
+        id: clientUpdateTasks.id,
+        claimId: clientUpdateTasks.claimId,
+      });
+    for (const { id, claimId } of reopened) {
+      logger.warn('Client update was interrupted while sending', {
+        taskId: id,
+        claimId,
+      });
+      await db.insert(auditLogs).values({
+        userId: null,
+        action: 'client_updates_send_interrupted',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { taskId: id, delivery: 'unknown' },
+      });
+    }
   }
 
   /**
@@ -1590,9 +1783,7 @@ export class ClientUpdatesService {
     if (changed) {
       return {
         sent: false,
-        problems: [
-          `Posting date changed from ${changed} after this draft was edited: check the dates in the text, then confirm them`,
-        ],
+        problems: [datesChangedProblem(changed)],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
     }
@@ -1624,14 +1815,34 @@ export class ClientUpdatesService {
     const paragraphs = (task.draftBody ?? '').split(/\n\n/);
     const buttonLabel =
       TEMPLATES[task.templateKey as ClientUpdateTemplate]?.button;
-    const ok = await sendClientUpdateEmail({
+    const mail = {
       to,
       subject: task.draftSubject ?? '',
       paragraphs,
       button: buttonLabel ? { label: buttonLabel, url: accountUrl() } : null,
       fromName: (await OpsSettingsService.payoutSigner()).senderName,
       replyTo: clientReplyTo(row.communicationOwnerEmail, 'gpr'),
-    });
+    };
+    if (!(await this.claimForSending(task))) {
+      const now = await this.getTask(taskId);
+      if (now?.status !== 'open') throw new Error('Task is not open');
+      const change = now.variables?.[DATES_CHANGED];
+      return {
+        sent: false,
+        problems: [
+          change
+            ? datesChangedProblem(change)
+            : 'The draft changed while it was being sent: reload it and check the text',
+        ],
+        nextClientUpdateDue: row.nextClientUpdateDue,
+      };
+    }
+    let ok = false;
+    try {
+      ok = await sendClientUpdateEmail(mail);
+    } finally {
+      if (!ok) await this.reopenAfterSending(taskId);
+    }
     if (!ok) {
       return {
         sent: false,
@@ -1734,6 +1945,7 @@ export class ClientUpdatesService {
     warnings: Array<CaseWarning & { claimId: string; claimant: string }>;
   }> {
     const today = todayIso(now);
+    await this.reopenInterruptedSends(now);
     const rows = await db
       .select()
       .from(claimCase)
@@ -1802,7 +2014,7 @@ export class ClientUpdatesService {
               and(
                 eq(clientUpdateTasks.claimId, row.id),
                 eq(clientUpdateTasks.kind, 'client_update_draft'),
-                eq(clientUpdateTasks.status, 'open')
+                inArray(clientUpdateTasks.status, ['open', 'sending'])
               )
             )
             .limit(1);

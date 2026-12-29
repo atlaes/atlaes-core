@@ -93,6 +93,7 @@ export type ClientUpdateTaskKind = (typeof CLIENT_UPDATE_TASK_KINDS)[number];
 
 export const CLIENT_UPDATE_TASK_STATUSES = [
   'open',
+  'sending', // claimed by a send that is under way; back to open if it fails
   'sent',
   'superseded',
   'cancelled',
