@@ -12,6 +12,7 @@ import {
   hasClientDeadline,
   isOldDeadlineDraft,
   postingDateChange,
+  sendInterrupted,
   settlePromise,
   sendClientMessage,
   sendTask,
@@ -191,6 +192,11 @@ function DraftTask({
         </p>
       </div>
       {template?.note && <p className="text-xs text-gray-500">{template.note}</p>}
+      {sendInterrupted(task) && (
+        <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Sending was interrupted; the e-mail may already have gone out. Check the client&apos;s e-mail log before sending again.
+        </p>
+      )}
       {datesChanged && (
         <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           <p>Posting date changed from {datesChanged}. This draft was edited, so its text was kept: check the dates before sending.</p>

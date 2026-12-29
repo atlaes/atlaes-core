@@ -171,6 +171,9 @@ const DATES_CHANGED = '__postingDateChanged';
 const datesChangedProblem = (change: string) =>
   `Posting date changed from ${change} after this draft was edited: check the dates in the text, then confirm them`;
 
+/** Set on a draft whose sending was cut off; staff see a note (admin app). */
+const SEND_INTERRUPTED = '__sendInterrupted';
+
 /** Keys starting with "__" are the server's; a request cannot set them. */
 function clientVariables(variables: TemplateVariables = {}): TemplateVariables {
   return Object.fromEntries(
@@ -1959,7 +1962,10 @@ export class ClientUpdatesService {
   }
 
   /** The e-mail did not go out: the draft can be edited and sent again. */
-  private static async reopenAfterSending(taskId: string): Promise<void> {
+  private static async reopenAfterSending(
+    taskId: string,
+    claimId: string
+  ): Promise<void> {
     await db
       .update(clientUpdateTasks)
       .set({ status: 'open', updatedAt: new Date() })
@@ -1969,16 +1975,33 @@ export class ClientUpdatesService {
           eq(clientUpdateTasks.status, 'sending')
         )
       );
+    await this.dropEndedDrafts(claimId);
+  }
+
+  /**
+   * A draft in "sending" is left alone when the case ends. Open again, a
+   * routine one must not stay to be sent.
+   */
+  private static async dropEndedDrafts(claimId: string): Promise<void> {
+    const row = await this.requireCase(claimId);
+    if (updatesOff(row) || row.clientUpdateStoppedAt)
+      await this.cancelOpenTasks(claimId, 'case ended while sending', {
+        keepContactDrafts: true,
+      });
   }
 
   /**
    * Drafts a crash left in "sending" are open again. Whether the e-mail went
-   * out is not known, so the log and the audit trail say so.
+   * out is not known, so the log, the audit trail and the draft say so.
    */
   private static async reopenInterruptedSends(now: Date): Promise<void> {
     const reopened = await db
       .update(clientUpdateTasks)
-      .set({ status: 'open', updatedAt: new Date() })
+      .set({
+        status: 'open',
+        updatedAt: new Date(),
+        variables: sql`coalesce(${clientUpdateTasks.variables}, '{}'::jsonb) || ${JSON.stringify({ [SEND_INTERRUPTED]: 'true' })}::jsonb`,
+      })
       .where(
         and(
           eq(clientUpdateTasks.status, 'sending'),
@@ -2004,6 +2027,7 @@ export class ClientUpdatesService {
         resourceId: claimId,
         details: { taskId: id, delivery: 'unknown' },
       });
+      await this.dropEndedDrafts(claimId);
     }
   }
 
@@ -2132,7 +2156,7 @@ export class ClientUpdatesService {
     try {
       ok = await sendClientUpdateEmail(mail);
     } finally {
-      if (!ok) await this.reopenAfterSending(taskId);
+      if (!ok) await this.reopenAfterSending(taskId, row.id);
     }
     if (!ok) {
       return {

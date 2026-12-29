@@ -117,6 +117,11 @@ export function postingDateChange(task: ClientUpdateTask): string | null {
   return task.variables?.__postingDateChanged ?? null;
 }
 
+/** Reopened after a send that was cut off: it may have been delivered. */
+export function sendInterrupted(task: ClientUpdateTask): boolean {
+  return task.variables?.__sendInterrupted === 'true';
+}
+
 export async function confirmDraftDates(taskId: string): Promise<void> {
   await apiClient.post(`${BASE}/tasks/${taskId}/confirm-dates`);
 }

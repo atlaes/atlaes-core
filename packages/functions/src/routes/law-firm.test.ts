@@ -1136,7 +1136,52 @@ describe('Law firm portal routes', () => {
           expect(
             await audits(claim.id, 'client_updates_send_interrupted')
           ).toHaveLength(1);
+          // The admin app shows a note on it.
+          expect((await drafts(claim.id))[0].variables).toMatchObject({
+            __sendInterrupted: 'true',
+          });
         });
+
+        it.each([
+          ['closed', `status = 'rejected'`],
+          ['stopped', 'client_update_stopped_at = now()'],
+        ])(
+          'a routine draft of a case %s meanwhile is not offered again',
+          async (_name, set) => {
+            const { claim, draft } = await prepared(false);
+            const end = () =>
+              testClient.unsafe(
+                `UPDATE claims.claims SET ${set} WHERE id = '${claim.id}'`
+              );
+            const mail = vi
+              .spyOn(clientMail, 'sendClientUpdateEmail')
+              .mockImplementationOnce(async () => {
+                await end();
+                return false;
+              });
+            try {
+              await updates('POST', `/tasks/${draft.id}/send`, {});
+              expect((await drafts(claim.id))[0].status).toBe('cancelled');
+              // The same after a crash; an answer to a contact stays.
+              await testClient`
+                UPDATE claims.client_update_tasks
+                SET status = 'sending', updated_at = now() - interval '2 hours'
+                WHERE id = ${draft.id}::uuid`;
+              await ClientUpdatesService.runDaily();
+              expect((await drafts(claim.id))[0].status).toBe('cancelled');
+              await testClient`
+                UPDATE claims.client_update_tasks
+                SET status = 'sending', trigger = 'contact',
+                  updated_at = now() - interval '2 hours'
+                WHERE id = ${draft.id}::uuid`;
+              await ClientUpdatesService.runDaily();
+              expect((await drafts(claim.id))[0].status).toBe('open');
+              expect(mail).toHaveBeenCalledTimes(1);
+            } finally {
+              mail.mockRestore();
+            }
+          }
+        );
       });
     });
 
