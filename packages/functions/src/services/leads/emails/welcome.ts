@@ -1,144 +1,122 @@
 /**
- * English welcome auto-reply for refund-widget leads (sendWelcome in the
- * Apps Script, wording of v7.1/v7; timing figures as v7.5, 2026-11-24:
- * GPR-PTS-2026-Q4-v3, TM-01/M-12/M-19). Verbatim. The script attached the
- * customer agreement from Drive; without an attachment the script's own
- * "we'll send it in our personal follow-up" variant applies.
- * Stays a personal letter from Johannes, signed as co-founder (28 Dec 2026).
+ * Welcome letter to a new Germany Pension Refund account, sent once after
+ * the first sign-in (Johannes, 29 Dec 2026; wording verbatim). A personal
+ * letter from the founder: the only automated GPR mail not signed by the
+ * team. It replaced the auto-reply of the manual process, which asked for
+ * passport and bank details by e-mail.
  */
+import {
+  escapeHtml,
+  renderPayoutEmailHtml,
+  renderPayoutEmailText,
+  type PayoutEmailContent,
+} from '../../gpr-payout/email-templates/layout';
 import type { RenderedEmail } from './delivery';
 
 export interface WelcomeEmailInput {
-  firstName: string;
-  isWaiting: boolean;
-  canApplyFrom: string | null;
-  signaturePhotoUrl: string | null;
-  calendlyUrl: string;
-  reviewsUrl: string;
+  /** Usually unknown at sign-up: the greeting is then a plain "Hi,". */
+  firstName: string | null;
+  /** Opens the client's claims; asks for a sign-in first when needed. */
+  continueUrl: string;
+  /** Public URL of the portrait; null leaves it out. */
+  photoUrl: string | null;
+  /** Shown as www.GermanyPensionRefund.com. */
   siteUrl: string;
 }
 
-export const WELCOME_SUBJECT =
-  'Welcome — let’s secure your German pension refund 🇩🇪';
+export const WELCOME_SUBJECT = 'Welcome to Germany Pension Refund 🇩🇪';
 
-export function escHtml(s: string | null | undefined): string {
-  return String(s || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+const NAME = 'Johannes Kühn';
+const ROLE = 'Co-Founder, Germany Pension Refund';
+const ADDRESS = 'Kaskelstraße 46, 10317 Berlin, Germany';
+const SITE_LABEL = 'www.GermanyPensionRefund.com';
+const TRUSTPILOT_URL =
+  'https://www.trustpilot.com/review/germanypensionrefund.com?utm_medium=Trustbox&utm_source=EmailSignature2';
+const TRUSTPILOT_IMG =
+  'https://emailsignature.trustpilot.com/signature/en-US/2/5f09439ba4828200012059b1';
+
+const FONT =
+  "Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const TEXT = `margin:0;font-family:${FONT};font-size:15px;line-height:23px;color:#181818;`;
+
+/** Trustpilot's e-mail signature code as sent by Johannes, 29 Dec 2026. */
+const TRUSTPILOT_HTML = (() => {
+  const href = escapeHtml(TRUSTPILOT_URL);
+  const a = `<a href="${href}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;text-underline:none">`;
+  return (
+    `<p style="margin:0;font-family:Arial,Arial Black,Tahoma,Trebuchet MS,Verdana,sans-serif;font-size:12px;color:#aaa;text-decoration:none">${a}` +
+    `<img src="${TRUSTPILOT_IMG}/text.png" border="0" height="16" style="max-height:16px;margin:0;padding:0;width:auto;border:none" alt="Trustpilot rating"><br>` +
+    `<img src="${TRUSTPILOT_IMG}/stars.png" border="0" width="160" height="40" style="max-width:160px;width:100%;max-height:40px;border:none" alt="Trustpilot Stars"></a><br>` +
+    `${a}<img src="https://emailsignature.trustpilot.com/brand/s/2/logo.png" border="0" width="79" height="20" style="max-width:79px;width:100%;max-height:20px;border:none" alt="Trustpilot Logo"></a></p>`
+  );
+})();
+
+function signoff(
+  input: WelcomeEmailInput
+): NonNullable<PayoutEmailContent['customSignoff']> {
+  // Two inline blocks: side by side, or the text below the photo on phones.
+  const photo = input.photoUrl
+    ? `<div style="display:inline-block;vertical-align:middle;padding:0 16px 12px 0;"><img src="${escapeHtml(input.photoUrl)}" width="110" alt="${NAME}" style="display:block;width:110px;height:auto;border-radius:8px;border:0;"></div>`
+    : '';
+  const html =
+    `<tr><td style="padding:0 0 18px 0;"><p style="${TEXT}">Warm regards from Berlin,</p></td></tr>` +
+    `<tr><td style="padding:0 0 18px 0;"><p style="${TEXT}">Johannes</p></td></tr>` +
+    `<tr><td style="padding:0 0 18px 0;">${photo}` +
+    `<div style="display:inline-block;vertical-align:middle;padding:0 0 12px 0;"><p style="${TEXT}"><strong>${NAME}</strong><br>${ROLE}<br>` +
+    `<a href="${escapeHtml(input.siteUrl)}" target="_blank" style="color:#002691;">${SITE_LABEL}</a><br>${ADDRESS}</p></div>` +
+    `</td></tr><tr><td style="padding:0;">${TRUSTPILOT_HTML}</td></tr>`;
+  const text = [
+    'Warm regards from Berlin,',
+    'Johannes',
+    [NAME, ROLE, SITE_LABEL, ADDRESS].join('\n'),
+    `See our reviews on Trustpilot: ${TRUSTPILOT_URL}`,
+  ].join('\n\n');
+  return { html, text };
 }
 
 export function renderWelcomeEmail(input: WelcomeEmailInput): RenderedEmail {
-  const P = '<p style="margin:0 0 14px">';
-  const photoTd = input.signaturePhotoUrl
-    ? '<td style="padding-right:16px;vertical-align:top">' +
-      '<img src="' +
-      input.signaturePhotoUrl +
-      '" width="110" style="display:block;width:110px;height:auto;border-radius:4px" alt="Johannes Kühn"></td>'
-    : '';
-
-  const agreementHtml =
-    '<li>A signed copy of our <b>customer agreement</b> (we’ll send it in our personal follow-up)</li>';
-
-  const waitingHtml = input.isWaiting
-    ? P +
-      'One thing upfront about your timing: your claim can be filed from <b>' +
-      escHtml(input.canApplyFrom || 'the first possible date') +
-      '</b>. We prepare everything with you now, your file waits ' +
-      'ready to go, and about two months before your date we confirm with you that nothing has changed — ' +
-      'then your claim is filed on the first possible day. One thing off your list.</p>'
-    : '';
-
-  const html =
-    '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#202124;max-width:640px">' +
-    P +
-    'Hi ' +
-    escHtml(input.firstName) +
-    ',</p>' +
-    P +
-    'Thank you for reaching out — I’m really glad you contacted us. We’ll take care of your ' +
-    'refund from here and make the process as simple as possible for you.</p>' +
-    '<p style="margin:0 0 14px;color:#5f6368;font-style:italic">(This welcome is sent automatically the moment ' +
-    'your request arrives, so you don’t have to wait for our office hours to get started — I’ll ' +
-    'review your case personally together with our team during German working hours, and once you reply, one of us will always get back to you in person.)</p>' +
-    waitingHtml +
-    P +
-    'To get things started, I just need a few details. You can reply directly to this email — no special format needed.</p>' +
-    P +
-    '<b>Step 1 — Please send:</b></p>' +
-    '<ul style="margin:0 0 14px 0;padding-left:22px">' +
-    agreementHtml +
-    '<li>A scan of your <b>passport</b> (photo page + signature page)</li>' +
-    '</ul>' +
-    P +
-    '<b>Step 2 — Please confirm</b> (a short reply is enough):</p>' +
-    '<ul style="margin:0 0 14px 0;padding-left:22px">' +
-    '<li><b>German Social Insurance Number</b> (RV-Nr.)</li>' +
-    '<li><b>Current address</b></li>' +
-    '<li><b>Date you left Germany</b></li>' +
-    '<li><b>Last address in Germany</b></li>' +
-    '<li><b>Employer(s)</b></li>' +
-    '<li><b>Approx. employment periods</b></li>' +
-    '<li><b>Job title(s)</b></li>' +
-    '<li><b>Bank details</b> (bank name, account holder name, account number, SWIFT code and currency)</li>' +
-    '</ul>' +
-    P +
-    'If you deregistered your residence before leaving Germany, please also send the <b>Abmeldung</b>.</p>' +
-    P +
-    'Once we have your information, we prepare everything for you and handle the communication with the ' +
-    'pension office. More than three quarters of our 300 most recent completed refunds reached the client ' +
-    'escrow account within <b>three months</b> of complete submission — 234 of 300 (78.0%) within 90 days, ' +
-    'with a median of 35 days. Individual processing times vary.</p>' +
-    P +
-    'If you’d like to see how others experienced working with us, here’s a quick look:<br>' +
-    '👉 <a href="' +
-    input.reviewsUrl +
-    '" style="color:#1a73e8">Google Reviews</a></p>' +
-    P +
-    'If anything is unclear or if you’d prefer that I guide you through it step-by-step, I’m here to help.</p>' +
-    P +
-    'Warm regards from Berlin,<br>Johannes</p>' +
-    '<table cellpadding="0" cellspacing="0" style="margin-top:20px"><tr>' +
-    photoTd +
-    '<td style="vertical-align:middle">' +
-    '<div style="font-size:17px;font-weight:bold">Johannes Kühn</div>' +
-    '<div style="color:#5f6368;margin:2px 0 8px">Co-Founder, Germany Pension Refund</div>' +
-    '<div>📞 <a href="' +
-    input.calendlyUrl +
-    '" style="color:#1a73e8">Schedule a Call</a></div>' +
-    '</td></tr></table>' +
-    '<div style="margin-top:14px"><a href="' +
-    input.siteUrl +
-    '" style="color:#1a73e8">www.GermanyPensionRefund.com</a></div>' +
-    '<div style="color:#5f6368">Kaskelstraße 46, 10317 Berlin, Germany</div>' +
-    '</div>';
-
-  const text =
-    'Hi ' +
-    input.firstName +
-    ',\n\n' +
-    'Thank you for reaching out — we’ll take care of your refund from here.\n\n' +
-    (input.isWaiting
-      ? 'Your claim can be filed from ' +
-        (input.canApplyFrom || 'the first possible date') +
-        ' — we prepare everything now so it is filed on the first possible day.\n\n'
-      : '') +
-    'Step 1 — Please send: a signed copy of our customer agreement and a scan of your passport (photo + signature page).\n\n' +
-    'Step 2 — Please confirm: RV-Nr., current address, date you left Germany, last address in Germany, ' +
-    'employer(s), approx. employment periods, job title(s), bank details (bank name, account holder, ' +
-    'account number, SWIFT, currency). If you have your Abmeldung, please send it too.\n\n' +
-    'More than three quarters of our 300 most recent completed refunds reached the client escrow account ' +
-    'within three months of complete submission — 234 of 300 (78.0%) within 90 days, with a median of ' +
-    '35 days. Individual processing times vary.\n\n' +
-    'Reviews: ' +
-    input.reviewsUrl +
-    '\n' +
-    'Book a call: ' +
-    input.calendlyUrl +
-    '\n\n' +
-    'Warm regards from Berlin,\nJohannes Kühn\nCo-Founder, Germany Pension Refund\n\nATLAES GmbH, ' +
-    'Kaskelstraße 46, 10317 Berlin · ' +
-    input.siteUrl;
-
-  return { subject: WELCOME_SUBJECT, html, text };
+  const firstName = input.firstName?.trim();
+  const p = (text: string) => ({ kind: 'p' as const, text });
+  const mail: PayoutEmailContent = {
+    subject: WELCOME_SUBJECT,
+    preheader: 'A personal welcome from Johannes, one of the founders.',
+    blocks: [
+      p(firstName ? `Hi ${firstName},` : 'Hi,'),
+      p(
+        'I’m Johannes, one of the founders of Germany Pension Refund, and I wanted to personally welcome you.'
+      ),
+      p(
+        'You may have left Germany quite some time ago and now live thousands of miles away. Dealing with German authorities from abroad can be complicated, especially when you no longer speak the language regularly or have easy access to your old documents.'
+      ),
+      p(
+        'That’s precisely why we created Germany Pension Refund. We wanted to make it possible for people like you to claim back their pension contributions from anywhere in the world, with someone here in Germany taking care of things for them.'
+      ),
+      p(
+        'We’ve designed your online application to guide you through the process step by step. You can complete it at your own pace and return whenever it’s convenient for you.'
+      ),
+      {
+        kind: 'button',
+        label: 'Continue my application',
+        url: input.continueUrl,
+      },
+      p(
+        'Once you’ve completed your application, our team will carefully review everything, let you know if anything is missing and take care of the next steps. We’ll keep you informed throughout the process, right up to the moment you receive your refund.'
+      ),
+      p('And there’s one thing I’d particularly like you to know.'),
+      p(
+        'Behind this platform is a team of real people who are here to help you. If you’re unsure about a question, can’t find a document or simply want to speak to someone about your situation, just reply to this email. One of us will get back to you personally.'
+      ),
+      p(
+        'Thank you for placing your trust in us. I look forward to helping you get your pension contributions back.'
+      ),
+    ],
+    closing: '',
+    signature: '',
+    customSignoff: signoff(input),
+  };
+  return {
+    subject: mail.subject,
+    html: renderPayoutEmailHtml(mail),
+    text: renderPayoutEmailText(mail),
+  };
 }

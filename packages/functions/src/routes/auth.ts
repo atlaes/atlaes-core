@@ -25,6 +25,7 @@ import {
   createEligibilitySignup,
   eligibilityCheckSchema,
 } from '../services/leads/gpr-eligibility';
+import { sendGprWelcome } from '../services/leads';
 import { inheritPartnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
@@ -425,6 +426,13 @@ const GPR_ORIGINS = [
   'http://localhost:3002',
 ];
 
+/** The request comes from this stage's GPR app (GPR_FRONTEND_URL). */
+function isFromGprApp(origin: string | undefined): boolean {
+  if (!origin) return false;
+  const configured = process.env.GPR_FRONTEND_URL?.replace(/\/$/, '');
+  return origin === configured || GPR_ORIGINS.includes(origin);
+}
+
 /**
  * Where to send the user after sign-in: a path on the app's own origin.
  * One leading slash, not two (`//evil.com` is protocol-relative) and no
@@ -770,6 +778,28 @@ auth.post(
       }
 
       logger.info(`User logged in via magic link: ${user.email}`);
+
+      // The founder's welcome letter, once: when this sign-in created a
+      // client account from the GPR app. Never fails the sign-in.
+      if (
+        isNewUser &&
+        user.role !== 'admin' &&
+        isFromGprApp(c.req.header('origin'))
+      ) {
+        try {
+          await sendGprWelcome({
+            email: user.email,
+            firstName: user.profile?.firstName,
+          });
+        } catch (welcomeError) {
+          logger.error('Failed to send the GPR welcome e-mail:', {
+            message:
+              welcomeError instanceof Error
+                ? welcomeError.message
+                : String(welcomeError),
+          });
+        }
+      }
 
       return c.json({
         message: 'Login successful',

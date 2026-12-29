@@ -9,7 +9,7 @@
  */
 import type { Lead } from '../../../drizzle/schema/leads';
 import type { RenderedEmail } from './delivery';
-import { escHtml } from './welcome';
+import { escapeHtml as escHtml } from '../../gpr-payout/email-templates/layout';
 
 const MONTHS_EN = [
   'January',
