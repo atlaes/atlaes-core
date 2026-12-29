@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { logger } from '../../utils/logger';
 import * as s3 from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import {
@@ -303,6 +304,40 @@ describe('publish, reject and their records (db)', () => {
     expect(
       (await auditOf(claimId, 'decision_type_overridden'))[0].details.reason
     ).toBe('Partial award');
+  });
+
+  it('a file that stays linked after a failed recording is reported', async () => {
+    await uploaded('unlink', null);
+    const { claimId } = { ...last };
+    const audit = vi
+      .spyOn(PayoutFlowService, 'audit')
+      .mockRejectedValueOnce(new Error('audit down'));
+    const unlink = vi.spyOn(db, 'delete').mockImplementationOnce(() => {
+      throw new Error('unlink down');
+    });
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        PayoutFlowService.recordDecision(
+          claimId,
+          {
+            file: pdf(),
+            source: 'admin',
+            runExtraction: false,
+            confirmRefundDecision: true,
+          },
+          { id: adminId }
+        )
+      ).rejects.toThrow('audit down');
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('still linked'),
+        expect.objectContaining({ claimId, documentId: expect.any(String) })
+      );
+    } finally {
+      audit.mockRestore();
+      unlink.mockRestore();
+      log.mockRestore();
+    }
   });
 
   it('a failing task clean-up does not stop the follow-up steps', async () => {

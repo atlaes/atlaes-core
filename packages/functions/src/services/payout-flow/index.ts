@@ -1650,10 +1650,17 @@ export class PayoutFlowService {
       })
       .catch(async (error: unknown) => {
         // Not recorded: the file must not pass for the decision later.
-        await db
-          .delete(claimDocuments)
-          .where(eq(claimDocuments.documentId, documentId))
-          .catch(() => undefined);
+        try {
+          await db
+            .delete(claimDocuments)
+            .where(eq(claimDocuments.documentId, documentId));
+        } catch (unlinkError) {
+          logger.error('Payout: file of a failed recording is still linked', {
+            claimId,
+            documentId,
+            ...toErrorMeta(unlinkError),
+          });
+        }
         throw error;
       });
     // An unpublished decision is not a client-facing event yet.
