@@ -20,7 +20,7 @@ describe('passport OCR service', () => {
             pages: [
               {
                 markdown:
-                  'PASSPORT\nSurname: Citizen\nGiven names: Alex\nPassport No: NZ123456',
+                  'PASSPORT\nSurname: Citizen\nGiven names: Alex\nPassport No: NZ123456\nBorn 12 APR 1990 AUCKLAND\nIssued 15 JAN 2020\nExpires 15 JAN 2030',
               },
             ],
           }),

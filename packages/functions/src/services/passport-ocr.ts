@@ -6,6 +6,7 @@ import {
   startMistralDeadline,
   type MistralDeadline,
 } from './mistral-chat';
+import { verifyPassportFields } from './passport-mrz';
 
 export interface PassportOCRResult {
   success: boolean;
@@ -97,12 +98,19 @@ export async function extractPassportData(
       };
     }
 
-    const extractedData = await extractIdentityDetails({
+    const answered = await extractIdentityDetails({
       rawText,
       apiKey,
       model: process.env.MISTRAL_EXTRACTION_MODEL || DEFAULT_EXTRACTION_MODEL,
       deadline,
     });
+
+    // The model may misread or invent values: keep only what the text says.
+    const { data: extractedData, check } = verifyPassportFields(
+      answered,
+      rawText
+    );
+    logger.info('Passport fields checked against the OCR text', { ...check });
 
     logger.info('Passport data extracted successfully with Mistral', {
       hasFirstName: !!extractedData.firstName,
@@ -233,7 +241,7 @@ async function extractIdentityDetails({
     model,
     deadline,
     systemPrompt:
-      'Extract passport or national ID details from OCR text. Return only JSON with these string fields: firstName, lastName, dateOfBirth, gender, placeOfBirth, nationality, passportNumber, passportIssueDate, passportExpiryDate, issuingCountry, mrz1, mrz2. Use ISO dates YYYY-MM-DD when possible. For gender use male, female, or other. Use empty strings for unknown fields.',
+      'Extract passport or national ID details from OCR text. Return only JSON with these string fields: firstName, lastName, dateOfBirth, gender, placeOfBirth, nationality, passportNumber, passportIssueDate, passportExpiryDate, issuingCountry, mrz1, mrz2. Use ISO dates YYYY-MM-DD when possible. In the machine-readable line "P<XXXSURNAME<<GIVEN<NAMES" the three characters after "P<" are the issuing country and never part of the surname. Never guess: use only values that stand in the text. For gender use male, female, or other. Use empty strings for unknown fields.',
     userPrompt: `Extract identity document JSON from this OCR text:\n\n${rawText}`,
     errorContext: 'Mistral passport extraction failed',
   });
