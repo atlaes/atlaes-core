@@ -54,7 +54,7 @@ export const MATCH_REASON_LABELS: Record<string, string> = {
   vsnr_without_name: 'VSNR found, but the client name is not in the letter',
   name_only: 'Only the client name fits — confirm the case',
   ambiguous: 'Several cases fit',
-  conflict: 'Aktenzeichen and VSNR contradict each other or the case',
+  conflict: 'The letter carries a number that does not belong to this case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
 };
@@ -125,6 +125,12 @@ export function needsDecisionConfirmation(error: unknown): boolean {
   return e?.response?.data?.code === 'decision_type_unconfirmed';
 }
 
+/** The document does not read as a refund decision: blocked by default. */
+export function isNotADecision(error: unknown): boolean {
+  const e = error as { response?: { data?: { code?: string } } } | null;
+  return e?.response?.data?.code === 'not_a_refund_decision';
+}
+
 export type CompleteInput =
   | {
       action: 'record_decision';
@@ -134,6 +140,8 @@ export type CompleteInput =
       objectionDeadline?: string | null;
       /** Staff read the letter: it grants the refund. */
       confirmRefundDecision?: boolean;
+      /** "This is a refund decision after all": the written reason. */
+      decisionTypeOverride?: string | null;
       note?: string | null;
     }
   | {

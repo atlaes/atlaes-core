@@ -12,6 +12,7 @@ import {
   getEscrow,
   matchRelease,
   publishDecision,
+  rejectDecisionUpload,
   recordOnwardTransfer,
   resolvePayoutTask,
   saveDecisionDeadline,
@@ -26,7 +27,11 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
-import { needsDecisionConfirmation } from '@/lib/letters-api';
+import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
+import {
+  DecisionOverride,
+  OVERRIDE_REASON_MIN,
+} from '@/components/DecisionOverride';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { DelayNote, TransferProgress } from './TransferProgress';
@@ -578,6 +583,9 @@ function PublishUpload({
   const [notificationDate, setNotificationDate] = useState('');
   const [deadline, setDeadline] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [override, setOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [rejectReason, setRejectReason] = useState<string | null>(null);
   const publish = useMutation({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
@@ -588,10 +596,19 @@ function PublishUpload({
         notificationDate: notificationDate || null,
         objectionDeadline: deadline || null,
         confirmRefundDecision: confirmed,
+        decisionTypeOverride: override ? overrideReason.trim() : null,
       }),
     onSuccess: onDone,
   });
+  const reject = useMutation({
+    mutationFn: () =>
+      rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
+    onSuccess: onDone,
+  });
   const mustConfirm = needsDecisionConfirmation(publish.error);
+  const blocked = isNotADecision(publish.error);
+  const overridden =
+    override && overrideReason.trim().length >= OVERRIDE_REASON_MIN;
   return (
     <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
       <p>
@@ -674,6 +691,15 @@ function PublishUpload({
           onObjectionDeadline={setDeadline}
         />
       )}
+      {(blocked || override) && (
+        <DecisionOverride
+          id={upload.decisionId}
+          open={override}
+          reason={overrideReason}
+          onOpen={setOverride}
+          onReason={setOverrideReason}
+        />
+      )}
       {mustConfirm && (
         <label className="flex items-start gap-2 text-sm text-gray-800">
           <input
@@ -693,13 +719,47 @@ function PublishUpload({
         disabled={
           publish.isPending ||
           (mustConfirm && !confirmed) ||
+          ((blocked || override) && !overridden) ||
           !receivedAt ||
           oneDateMissing(notificationDate, deadline)
         }
         onClick={() => publish.mutate()}
       >
         Verify and publish
-      </Button>
+      </Button>{' '}
+      {rejectReason === null ? (
+        <Button onClick={() => setRejectReason('')}>Reject this upload</Button>
+      ) : (
+        <div className="space-y-2 border-t border-amber-200 pt-2">
+          <Field
+            label="Why is this not the refund decision? (required)"
+            htmlFor="reject-upload"
+            hint="For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out."
+          >
+            <textarea
+              id="reject-upload"
+              rows={2}
+              maxLength={1000}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Button
+            disabled={reject.isPending || rejectReason.trim().length < 5}
+            onClick={() => reject.mutate()}
+          >
+            Reject this upload
+          </Button>{' '}
+          <Button onClick={() => setRejectReason(null)}>Cancel</Button>
+          {reject.isError && (
+            <ErrorText
+              error={reject.error}
+              fallback="Could not reject the upload"
+            />
+          )}
+        </div>
+      )}
       {publish.isError && (
         <ErrorText error={publish.error} fallback="Could not publish" />
       )}

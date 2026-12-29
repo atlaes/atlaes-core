@@ -45,6 +45,7 @@ import {
 } from '../law-firm';
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
+import { isSurvivorClaim } from '../survivor-claim';
 import {
   classifyLetter,
   extractLetterFields,
@@ -165,15 +166,22 @@ async function firmCandidates(firmId: string): Promise<LetterCandidate[]> {
   const rows = await db
     .select({
       ...CASE_COLUMNS,
+      formerNames: claimsTable.formerNames,
+      claimType: claimsTable.claimType,
+      lateSpouse: claimsTable.lateSpouse,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
       applicationId: claimsTable.applicationId,
     })
     .from(claimsTable)
     .where(and(firmClaimScope(firmId), ne(claimsTable.status, 'draft')));
-  return rows.filter(
-    (r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund'
-  );
+  return rows
+    .filter((r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund')
+    .map((r: (typeof rows)[number]) => ({
+      ...r,
+      // Letters on a survivor claim may name the insured person instead.
+      insured: isSurvivorClaim(r) ? (r.lateSpouse ?? null) : null,
+    }));
 }
 
 async function firmCase(firmId: string, claimId: string) {
@@ -721,6 +729,8 @@ export class LawFirmLettersService {
           objectionDeadline?: string | null;
           /** Staff read the letter: it grants the refund. */
           confirmRefundDecision?: boolean;
+          /** "This is a refund decision after all": the written reason. */
+          decisionTypeOverride?: string | null;
           note?: string | null;
         }
       | {
@@ -744,15 +754,17 @@ export class LawFirmLettersService {
     let result: Record<string, unknown> = {};
 
     if (input.action === 'record_decision') {
-      if (letter.letterType === 'rejection') {
+      const override = input.decisionTypeOverride?.trim();
+      if (letter.letterType === 'rejection' && !override) {
         throw new LetterError(
-          'This letter reads as a rejection, so it cannot be recorded as a refund decision. Check the reason and the objection deadline with Anna, then use "Mark handled" with a note.',
+          'This letter reads as a rejection, so it was not recorded as a refund decision. Check the reason and the objection deadline with Anna, then use "Mark handled" with a note. If it does grant the refund, use "This is a refund decision after all" and give the reason.',
           409,
           'not_a_refund_decision'
         );
       }
       if (
         letter.letterType !== 'refund_decision' &&
+        !override &&
         !input.confirmRefundDecision
       ) {
         throw new LetterError(
@@ -775,6 +787,8 @@ export class LawFirmLettersService {
           notificationDate: input.notificationDate,
           objectionDeadline: input.objectionDeadline,
           confirmRefundDecision: input.confirmRefundDecision,
+          decisionTypeOverride: override,
+          letterType: letter.letterType,
         },
         actor
       );

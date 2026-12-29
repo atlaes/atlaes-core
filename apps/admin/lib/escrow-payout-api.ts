@@ -256,6 +256,20 @@ export interface EscrowView {
   tasks: EscrowTask[];
 }
 
+/** Not the refund decision: the client is asked in the account again. */
+export async function rejectDecisionUpload(
+  claimId: string,
+  decisionId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/decision/${decisionId}/reject-upload`,
+    {
+      reason,
+    }
+  );
+}
+
 export type DecisionRecipient = 'law_firm' | 'client' | 'atlaes';
 
 const base = (claimId: string) => `/admin/payout/claims/${claimId}`;
@@ -292,6 +306,8 @@ export async function publishDecision(
     objectionDeadline?: string | null;
     /** Staff read the upload: it grants the refund. */
     confirmRefundDecision?: boolean;
+    /** "This is a refund decision after all": the written reason. */
+    decisionTypeOverride?: string | null;
   }
 ) {
   await apiClient.post(

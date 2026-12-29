@@ -155,6 +155,7 @@ export class PayoutEscrowService {
     decisionRequest: {
       open: boolean;
       uploadedAt: string | null;
+      rejectedAt: string | null;
       notReceivedAt: string | null;
     };
     transfer: ClientTransferView | null;
@@ -166,16 +167,25 @@ export class PayoutEscrowService {
     // known to have gone to the client).
     const log = await PayoutEmailService.log(claim.id);
     const requested = log.some((l) => l.template === 'EM');
+    // A rejected upload asks for a new one on every case: the client
+    // started it, so this is no early payout contact.
+    const rejected =
+      decisionPublished || pending
+        ? null
+        : await PayoutFlowService.rejectedClientUpload(claim.id);
     const open =
-      !gated &&
-      !decisionPublished &&
-      live.length > 0 &&
-      (requested || !!claim.decisionDirectToClientAt);
+      !!rejected ||
+      (!gated &&
+        !decisionPublished &&
+        live.length > 0 &&
+        (requested || !!claim.decisionDirectToClientAt));
     if (open && !pending) {
       tasks.push({
         kind: 'upload_decision',
-        id: live[0].id,
-        title: 'Upload your decision letter',
+        id: rejected?.id ?? live[0].id,
+        title: rejected
+          ? 'Your upload was not the refund decision. Please upload it again'
+          : 'Upload your decision letter',
         dueDate: null,
         href: '/account/payout/decision',
       });
@@ -205,6 +215,7 @@ export class PayoutEscrowService {
       decisionRequest: {
         open,
         uploadedAt: pending ? iso(pending.createdAt) : null,
+        rejectedAt: rejected ? iso(rejected.updatedAt) : null,
         notReceivedAt: iso(claim.decisionNotReceivedAt),
       },
       transfer,

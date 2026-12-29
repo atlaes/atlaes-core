@@ -151,6 +151,12 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
     const amount = amountRaw ? Number(amountRaw.replace(',', '.')) : null;
     if (amount !== null && !(amount >= 0))
       return bad(c, { refundAmountEur: 'number' });
+    const decisionTypeOverride = str('decisionTypeOverride');
+    if (
+      decisionTypeOverride &&
+      (decisionTypeOverride.length < 5 || decisionTypeOverride.length > 1000)
+    )
+      return bad(c, { decisionTypeOverride: '5 to 1000 characters' });
     let periods: PayoutDecisionPeriod[] | null = null;
     const periodsRaw = str('periods');
     if (periodsRaw) {
@@ -177,6 +183,7 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         publish: str('publish') !== 'false',
         source: 'admin',
         confirmRefundDecision: str('confirmRefundDecision') === 'true',
+        decisionTypeOverride,
       },
       actorOf(c)
     );
@@ -427,6 +434,7 @@ const publishSchema = z.object({
   notificationDate: isoDate.nullish(),
   objectionDeadline: isoDate.nullish(),
   confirmRefundDecision: z.boolean().optional(),
+  decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
 });
 
 router.post(
@@ -445,6 +453,29 @@ router.post(
       return c.json({ success: true, decision });
     } catch (error) {
       return payoutFail(c, error, 'Admin publish decision');
+    }
+  }
+);
+
+/** The client uploaded something else; they are asked in the account again. */
+router.post(
+  '/claims/:id/decision/:decisionId/reject-upload',
+  validateUuidParams('id', 'decisionId'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: z.string().trim().min(5).max(1000) })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutFlowService.rejectUpload(
+        pid(c, 'id'),
+        pid(c, 'decisionId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin reject decision upload');
     }
   }
 );

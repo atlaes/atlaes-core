@@ -69,6 +69,7 @@ import {
 } from '../drv-pack/fee';
 import { invoiceAmount } from '../invoicing/build';
 import { invoicingConfig } from '../invoicing/config';
+import { checkDecisionType, logDecisionEvent } from './decision-type';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
 import {
@@ -153,6 +154,9 @@ export interface Actor {
   id: string;
   email?: string;
 }
+
+/** `payout_decisions.source` of a client upload staff rejected. */
+export const UPLOAD_REJECTED = 'upload_rejected';
 
 export class PayoutFlowError extends Error {
   constructor(
@@ -337,6 +341,8 @@ export interface ClientPayoutState {
   decisionRequest: {
     open: boolean;
     uploadedAt: string | null;
+    /** Staff rejected the last upload: not the refund decision. */
+    rejectedAt: string | null;
     notReceivedAt: string | null;
   };
   /** GPR: spec v1.5 of 18 Dec 2026. CompanyPension keeps the 30 Oct flow. */
@@ -826,32 +832,6 @@ export function findDuplicateRelease(
   return null;
 }
 
-/**
- * Only a letter that grants the refund becomes a refund decision (handover
- * v1.2, ch. 06). `read` is the extraction's answer: false blocks; no answer
- * (extraction off, failed or unclear) needs staff to confirm they read it.
- * GPR only: the extraction does not know VBL or bAV letters.
- */
-function assertRefundDecision(
-  claim: ClaimRow,
-  read: boolean | null | undefined,
-  confirmed: boolean | undefined
-): void {
-  if (resolveCaseType(claim) !== 'drv_refund') return;
-  if (read === false)
-    throw new PayoutFlowError(
-      'This document does not read as a refund decision, so it was not recorded. Handle a rejection or a request under DRV letters (Notify client, or Mark handled with a note); if this is a client upload, ask the client for the refund decision itself.',
-      409,
-      'not_a_refund_decision'
-    );
-  if (read !== true && !confirmed)
-    throw new PayoutFlowError(
-      'We could not tell from the text whether this is a refund decision. Open the document and confirm that it grants the refund.',
-      409,
-      'decision_type_unconfirmed'
-    );
-}
-
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, v) =>
     v && typeof v === 'object' && !Array.isArray(v)
@@ -920,6 +900,7 @@ export class PayoutFlowService {
       .where(
         and(
           eq(payoutDecisions.claimId, claimId),
+          ne(payoutDecisions.source, UPLOAD_REJECTED),
           publishedOnly ? isNotNull(payoutDecisions.publishedAt) : undefined
         )
       )
@@ -1487,6 +1468,10 @@ export class PayoutFlowService {
       source?: 'admin' | 'client_upload';
       /** Staff read the letter: it grants the refund. */
       confirmRefundDecision?: boolean;
+      /** "This is a refund decision after all": the written reason. */
+      decisionTypeOverride?: string | null;
+      /** Class of the DRV letter this comes from. */
+      letterType?: string | null;
       /** A client's pages merged into one PDF may exceed the 10MB limit. */
       maxBytes?: number;
     },
@@ -1543,12 +1528,18 @@ export class PayoutFlowService {
     const source = input.source ?? 'admin';
     // Before anything is stored: a refused file leaves no document behind.
     // A client's own upload is checked when staff publish it.
-    if (source === 'admin')
-      assertRefundDecision(
+    const overridden =
+      source === 'admin' &&
+      checkDecisionType(
         claim,
-        details.isRefundDecision,
-        input.confirmRefundDecision
-      );
+        {
+          letterType: input.letterType,
+          read: details.isRefundDecision,
+          confirmed: input.confirmRefundDecision,
+          overrideReason: input.decisionTypeOverride,
+        },
+        actor
+      ).overridden;
     const documentId = await this.storeFile(
       claim,
       'bescheid',
@@ -1624,9 +1615,23 @@ export class PayoutFlowService {
       objectionDeadline: row.objectionDeadline,
       deadlineVerified: !!row.deadlineVerifiedAt,
       extractionError,
+      extractionSkipped: input.runExtraction === false,
       isRefundDecision: details.isRefundDecision ?? null,
       confirmedByStaff: !!input.confirmRefundDecision,
+      typeOverridden: overridden,
     });
+    if (overridden)
+      await logDecisionEvent(
+        claim,
+        'decision_type_overridden',
+        input.decisionTypeOverride!.trim(),
+        actor,
+        {
+          decisionId: row.id,
+          letterType: input.letterType ?? null,
+          isRefundDecision: details.isRefundDecision ?? null,
+        }
+      );
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
     await this.flagPeriods(claim, row);
@@ -1673,6 +1678,8 @@ export class PayoutFlowService {
       )
       .limit(1);
     if (!d) throw new PayoutFlowError('Decision not found', 404);
+    if (d.source === UPLOAD_REJECTED)
+      throw new PayoutFlowError('This upload was rejected', 409);
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       correctedBy: actor.id,
       correctedAt: new Date(),
@@ -1868,6 +1875,8 @@ export class PayoutFlowService {
       objectionDeadline?: IsoDate | null;
       /** Staff read the letter: it grants the refund. */
       confirmRefundDecision?: boolean;
+      /** "This is a refund decision after all": the written reason. */
+      decisionTypeOverride?: string | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
@@ -1885,12 +1894,22 @@ export class PayoutFlowService {
     if (!d) throw new PayoutFlowError('Decision not found', 404);
     if (d.publishedAt)
       throw new PayoutFlowError('The decision is already published', 409);
+    if (d.source === UPLOAD_REJECTED)
+      throw new PayoutFlowError('This upload was rejected', 409);
     const read = (
       d.extraction as {
         details?: { isRefundDecision?: boolean | null };
       } | null
     )?.details?.isRefundDecision;
-    assertRefundDecision(claim, read, input.confirmRefundDecision);
+    const { overridden } = checkDecisionType(
+      claim,
+      {
+        read,
+        confirmed: input.confirmRefundDecision,
+        overrideReason: input.decisionTypeOverride,
+      },
+      actor
+    );
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       publishedAt: new Date(),
       publishedBy: actor.id,
@@ -1947,7 +1966,16 @@ export class PayoutFlowService {
       deadlineVerified: !!row.deadlineVerifiedAt,
       isRefundDecision: read ?? null,
       confirmedByStaff: !!input.confirmRefundDecision,
+      typeOverridden: overridden,
     });
+    if (overridden)
+      await logDecisionEvent(
+        claim,
+        'decision_type_overridden',
+        input.decisionTypeOverride!.trim(),
+        actor,
+        { decisionId, letterType: null, isRefundDecision: read ?? null }
+      );
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
@@ -1957,6 +1985,60 @@ export class PayoutFlowService {
     return decisionView(row, claim);
   }
 
+  /**
+   * The client uploaded something else: it leaves the pending state, so the
+   * client can upload again and is asked to in the account. The row and the
+   * file stay for the record. No e-mail goes out.
+   */
+  static async rejectUpload(
+    claimId: string,
+    decisionId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<void> {
+    const claim = await this.getClaim(claimId);
+    const [row] = await db
+      .update(payoutDecisions)
+      .set({ source: UPLOAD_REJECTED, updatedAt: new Date() })
+      .where(
+        and(
+          eq(payoutDecisions.id, decisionId),
+          eq(payoutDecisions.claimId, claimId),
+          eq(payoutDecisions.source, 'client_upload'),
+          isNull(payoutDecisions.publishedAt)
+        )
+      )
+      .returning();
+    if (!row)
+      throw new PayoutFlowError(
+        'There is no client upload waiting to be checked',
+        409
+      );
+    const { PayoutEscrowService } = await import('./escrow');
+    await PayoutEscrowService.resolveTasksByKind(
+      claimId,
+      ['decision_upload'],
+      actor.id
+    );
+    await logDecisionEvent(claim, 'decision_upload_rejected', reason, actor, {
+      decisionId,
+      documentId: row.documentId,
+    });
+  }
+
+  /** The client's last upload when staff rejected it and nothing followed. */
+  static async rejectedClientUpload(
+    claimId: string
+  ): Promise<DecisionRow | null> {
+    const [d] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(eq(payoutDecisions.claimId, claimId))
+      .orderBy(desc(payoutDecisions.createdAt))
+      .limit(1);
+    return d?.source === UPLOAD_REJECTED ? d : null;
+  }
+
   static async getAdminState(claimId: string) {
     const atlaesIban = await currentAtlaesIban();
     const claim = await this.getClaim(claimId);
@@ -1964,7 +2046,12 @@ export class PayoutFlowService {
       db
         .select()
         .from(payoutDecisions)
-        .where(eq(payoutDecisions.claimId, claimId))
+        .where(
+          and(
+            eq(payoutDecisions.claimId, claimId),
+            ne(payoutDecisions.source, UPLOAD_REJECTED)
+          )
+        )
         .orderBy(desc(payoutDecisions.createdAt)),
       this.releases(claimId),
       db

@@ -14,7 +14,7 @@
  *     before the client can sign the ZE.
  */
 
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
@@ -34,6 +34,7 @@ import {
   PayoutFlowError,
   PayoutFlowService,
   splitReceivedFunds,
+  UPLOAD_REJECTED,
 } from '../payout-flow';
 import { awardState } from '../payout-flow/additional-award';
 import { readinessGated } from '../payout-flow/readiness';
@@ -93,7 +94,12 @@ export class FundsService {
     const [decision] = await db
       .select()
       .from(payoutDecisions)
-      .where(eq(payoutDecisions.claimId, claim.id))
+      .where(
+        and(
+          eq(payoutDecisions.claimId, claim.id),
+          ne(payoutDecisions.source, UPLOAD_REJECTED)
+        )
+      )
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     const decisionAmount =

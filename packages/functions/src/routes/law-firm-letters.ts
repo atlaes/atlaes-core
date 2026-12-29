@@ -241,6 +241,7 @@ const completeSchema = z.discriminatedUnion('action', [
     notificationDate: isoDate.nullable().optional(),
     objectionDeadline: isoDate.nullable().optional(),
     confirmRefundDecision: z.boolean().optional(),
+    decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
     note: note.nullable().optional(),
   }),
   z.object({

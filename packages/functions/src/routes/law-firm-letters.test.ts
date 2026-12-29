@@ -689,6 +689,23 @@ describe('Return channel', () => {
       const [row] =
         await testClient`SELECT next_step_status FROM claims.law_firm_letters WHERE id = ${letter.id}::uuid`;
       expect(row.next_step_status).toBe('pending');
+
+      // The separate override, with the reason, records it after all.
+      const short = await complete(letter.id, {
+        action: 'record_decision',
+        decisionTypeOverride: ' ',
+      });
+      expect(short.status).toBe(400);
+      const reason = 'The letter grants the refund, see page 2';
+      const forced = await complete(letter.id, {
+        action: 'record_decision',
+        decisionTypeOverride: reason,
+      });
+      expect(forced.status).toBe(200);
+      expect(await decisionsOf(c.id)).toHaveLength(1);
+      const [log] =
+        await testClient`SELECT details FROM shared.audit_logs WHERE resource_id = ${c.id} AND action = 'decision_type_overridden'`;
+      expect(log.details).toMatchObject({ reason, letterType: 'rejection' });
     });
 
     it('extraction saying "not a refund decision" blocks it and stores nothing', async () => {

@@ -101,7 +101,7 @@ export const payoutDecisions = claims.table(
     reviewDueVerifiedAt: timestamp('review_due_verified_at', {
       withTimezone: true,
     }),
-    source: varchar('source', { length: 20 }).notNull().default('admin'), // admin | client_upload
+    source: varchar('source', { length: 20 }).notNull().default('admin'), // admin | client_upload | upload_rejected
     publishedAt: timestamp('published_at', { withTimezone: true }),
     publishedBy: uuid('published_by'),
     createdBy: uuid('created_by').references(() => users.id),
