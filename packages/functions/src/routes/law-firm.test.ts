@@ -545,6 +545,7 @@ describe('Law firm portal routes', () => {
           .slice(0, 10);
       const postable = () =>
         makeClaim(claimant.user.id, {
+          caseType: 'drv_refund',
           handlingRoute: 'law_firm',
           lawFirmId: firmA.id,
           lawFirmCaseState: 'downloaded',

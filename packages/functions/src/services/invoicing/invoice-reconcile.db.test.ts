@@ -129,6 +129,7 @@ const decide = (claimId: string, refundAmountEur: number) =>
       receivedAt: todayBerlin(),
       refundAmountEur,
       runExtraction: false,
+      confirmRefundDecision: true,
     },
     actor
   );

@@ -144,6 +144,7 @@ const recordDecision = (claim: string, refundAmountEur: number | null) =>
       runExtraction: false,
       publish: true,
       source: 'admin',
+      confirmRefundDecision: true,
     },
     { id: ids.manager }
   );
@@ -398,6 +399,7 @@ describe('case manager', () => {
     );
     form.set('refundAmountEur', '5000');
     form.set('runExtraction', 'false');
+    form.set('confirmRefundDecision', 'true');
     const res = await app.request(`/api/admin/payout/claims/${c}/decision`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokens.case_manager}` },
@@ -613,6 +615,7 @@ describe('a known difference stays with a manager', () => {
     form.set('file', pdf('c.pdf'));
     form.set('refundAmountEur', '5000');
     form.set('runExtraction', 'false');
+    form.set('confirmRefundDecision', 'true');
     form.set('publish', String(publish));
     return app.request(`/api/admin/payout/claims/${claim}/decision`, {
       method: 'POST',
@@ -638,7 +641,7 @@ describe('a known difference stays with a manager', () => {
       who,
       'POST',
       `/admin/payout/claims/${w.claim}/decision/${draft.id}/publish`,
-      {}
+      { confirmRefundDecision: true }
     );
   };
 
@@ -676,6 +679,7 @@ describe('a known difference stays with a manager', () => {
     try {
       return await call(who, 'POST', `/admin/letters/${letter.id}/complete`, {
         action: 'record_decision',
+        confirmRefundDecision: true,
       });
     } finally {
       spy.mockRestore();
@@ -1005,7 +1009,7 @@ describe('a known difference stays with a manager', () => {
       'case_manager',
       'POST',
       `/admin/payout/claims/${claim}/decision/${draft.id}/publish`,
-      {}
+      { confirmRefundDecision: true }
     );
     expect(res.status).toBe(200);
     expect((await json(res)).note).toMatch(/manager has to match/);
