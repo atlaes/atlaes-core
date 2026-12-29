@@ -46,6 +46,7 @@ import directSubmissionAdmin from './routes/direct-submission-admin';
 import claimReviewAdmin from './routes/claim-review-admin';
 import blog, { adminBlog } from './routes/blog';
 import partnersAdmin from './routes/partners-admin';
+import staffAdmin from './routes/staff-admin';
 import employersRoute from './routes/employers';
 import e2e from './routes/e2e';
 
@@ -103,6 +104,7 @@ app.route('/api/admin/blog', adminBlog);
 app.route('/api/admin/eligibility-leads', adminEligibilityLeads);
 app.route('/api/admin/eligibility-exclusions', adminEligibilityExclusions);
 app.route('/api/admin/partners', partnersAdmin);
+app.route('/api/admin/staff', staffAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).

@@ -23,6 +23,8 @@ export interface OutstandingRefund {
   receivedOn: string;
   amountEur: number | null;
   otherAmountEur: number | null;
+  /** The amounts agree now, but a manager has to match them: why. */
+  managerReason?: string | null;
   workingDay: number;
   alertOn: string;
   escalateOn: string;

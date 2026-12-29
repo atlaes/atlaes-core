@@ -68,6 +68,10 @@ export const payoutDecisions = claims.table(
     // had been awarded before. Set by staff, never guessed.
     awardBasis: varchar('award_basis', { length: 20 }), // additional | cumulative
     priorAwardEur: decimal('prior_award_eur', { precision: 12, scale: 2 }),
+    // Migration 0066. The manager who recorded basis and prior award; empty
+    // when someone who may not approve a difference did. Such a prior award
+    // has to be the one on file (payout-flow/match-hold.ts).
+    awardApprovedBy: uuid('award_approved_by'),
     periods: jsonb('periods').$type<PayoutDecisionPeriod[]>().default([]),
     // Formal objection deadline. GPR: only valid with deadlineVerifiedAt
     // (entered as verified by Vividius, never calculated; older rows hold
@@ -330,6 +334,18 @@ export const payoutReleases = claims.table(
     decisionId: uuid('decision_id').references(() => payoutDecisions.id),
     matchedAt: timestamp('matched_at', { withTimezone: true }),
     matchedBy: varchar('matched_by', { length: 40 }),
+    // Migration 0066. The decision and these funds differed: only a manager
+    // may match them, also after a correction (payout-flow/match-hold.ts).
+    // Counts while unmatched; held_by is null for an automatic check.
+    matchHeldAt: timestamp('match_held_at', { withTimezone: true }),
+    matchHeldBy: uuid('match_held_by'),
+    matchHeldReason: text('match_held_reason'),
+    // A match by hand: the reason and a document of the case behind it.
+    matchNote: text('match_note'),
+    matchEvidenceDocumentId: uuid('match_evidence_document_id').references(
+      () => documents.id,
+      { onDelete: 'set null' }
+    ),
     // Route B: the TransferMate onward payment (the law firm's transfer to
     // the collection account is only the funding).
     onwardAmount: decimal('onward_amount', { precision: 14, scale: 2 }),

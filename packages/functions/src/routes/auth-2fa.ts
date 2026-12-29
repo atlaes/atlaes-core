@@ -5,7 +5,7 @@ import { verify } from 'jsonwebtoken';
 import { getJwtSecret } from '../utils/env';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import { requireCapability, requireRole } from '../middleware/roles';
 import {
   FirmIpAllowlistService,
   TotpService,
@@ -226,6 +226,8 @@ twoFactor.post('/verify', async (c) => {
 
 const admin = new Hono();
 admin.use('*', authMiddleware, requireRole('admin'));
+admin.use('/users/*', requireCapability('staff.manage'));
+admin.use('/firms/*', requireCapability('law_firm_members.manage'));
 
 const uuid = z.string().uuid();
 

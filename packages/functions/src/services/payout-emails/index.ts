@@ -218,6 +218,18 @@ export class PayoutEmailService {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
+            // The same task, but what is left to do can change: amounts
+            // corrected, now waiting for a manager.
+            if (!opened && a.task === 'award_mismatch')
+              await db
+                .update(payoutTasks)
+                .set({ detail: a.detail })
+                .where(
+                  and(
+                    eq(payoutTasks.dedupeKey, a.key),
+                    eq(payoutTasks.status, 'open')
+                  )
+                );
             if (
               a.escalate &&
               (await RefundDocumentsService.markEscalated(a.key, a.detail))

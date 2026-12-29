@@ -54,6 +54,12 @@ import { PayoutOverviewService } from '../services/payout-flow/overview';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import {
+  denyWithout,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
 import { AWARD_BASES } from '../services/payout-flow/additional-award';
@@ -68,6 +74,10 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
+import {
+  auditReassignment,
+  bookedElsewhere,
+} from '../services/payout-queue/booked-elsewhere';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
   DECISION_RECIPIENTS,
@@ -179,7 +189,8 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
       },
       actorOf(c)
     );
-    return c.json({ success: true, decision }, 201);
+    const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+    return c.json({ success: true, decision, note }, 201);
   } catch (error) {
     return payoutFail(c, error, 'Admin payout decision');
   }
@@ -215,7 +226,8 @@ router.patch(
         parsed.data,
         actorOf(c)
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin payout decision correction');
     }
@@ -227,14 +239,55 @@ const fundsSchema = z.object({
   valueDate: isoDate,
   reference: z.string().max(500).nullable().optional(),
   confirmAdditionalPayment: z.boolean().optional(),
+  // Managers: this credit is known elsewhere and moves to this case.
+  confirmReassignment: z.boolean().optional(),
+  reassignmentReason: z.string().trim().max(1000).nullish(),
 });
 
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = fundsSchema.safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Overrides the duplicate-payment warning.
+  if (parsed.data.confirmAdditionalPayment) {
+    const denied = await denyWithout(c, 'money.approve_difference');
+    if (denied) return denied;
+  }
   try {
-    // Through P3's FundsService: funds receipt + this flow's hook; the invoice follows
-    // the match with the decision.
+    const known = await bookedElsewhere({
+      claimId: pid(c, 'id'),
+      amountEur: parsed.data.amountEur,
+      valueDate: parsed.data.valueDate,
+      reference: parsed.data.reference,
+    });
+    if (known) {
+      const reason =
+        known.kind === 'returned_line'
+          ? 'This credit was already booked once and came back when its release was cancelled.'
+          : 'A credit of this amount with the same reference or value date is already recorded on another case.';
+      const denied = await denyWithout(c, 'money.reassign', reason);
+      if (denied) return denied;
+      if (!parsed.data.confirmReassignment)
+        return c.json(
+          {
+            success: false,
+            error: `${reason} Confirm the reassignment, with a reason, to record it on this case.`,
+            code: 'confirm_reassignment',
+            otherClaimId: known.claimId,
+          },
+          409
+        );
+      if (!parsed.data.reassignmentReason)
+        return c.json(
+          {
+            success: false,
+            error: 'Give the reason for moving this credit to another case.',
+            code: 'reason_required',
+          },
+          400
+        );
+    }
+    // Through P3's FundsService: funds receipt + this flow's hook; the
+    // invoice follows the match with the decision.
     const result = await FundsService.recordFundsReceived({
       claimId: pid(c, 'id'),
       amountEur: parsed.data.amountEur,
@@ -243,6 +296,17 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       actorId: actorOf(c).id,
       confirmAdditionalPayment: parsed.data.confirmAdditionalPayment,
     });
+    if (known && parsed.data.reassignmentReason)
+      await auditReassignment({
+        from: known,
+        toClaimId: pid(c, 'id'),
+        toReleaseId: result.payoutReleaseId,
+        amountEur: parsed.data.amountEur,
+        valueDate: parsed.data.valueDate,
+        reference: parsed.data.reference ?? null,
+        reason: parsed.data.reassignmentReason,
+        actorId: actorOf(c).id,
+      });
     return c.json(
       {
         success: true,
@@ -352,10 +416,25 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       note?: unknown;
+      evidenceDocumentId?: unknown;
     };
+    const evidence = z
+      .string()
+      .uuid()
+      .nullish()
+      .safeParse(body.evidenceDocumentId);
+    if (!evidence.success)
+      return bad(c, { evidenceDocumentId: 'Document id required' });
     await PayoutFlowService.matchRelease(
       pid(c, 'id'),
-      { note: typeof body.note === 'string' ? body.note : null },
+      {
+        note: typeof body.note === 'string' ? body.note : null,
+        evidenceDocumentId: evidence.data ?? null,
+        mayApproveDifference: can(
+          await staffRoleOf(c),
+          'money.approve_difference'
+        ),
+      },
       actorOf(c)
     );
     return c.json({ success: true });
@@ -364,21 +443,26 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   }
 });
 
-router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
-  try {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      reason?: unknown;
-    };
-    await PayoutFlowService.cancelRelease(
-      pid(c, 'id'),
-      { reason: typeof body.reason === 'string' ? body.reason : '' },
-      actorOf(c)
-    );
-    return c.json({ success: true });
-  } catch (error) {
-    return payoutFail(c, error, 'Admin payout cancel release');
+router.post(
+  '/releases/:id/cancel',
+  validateUuidParams('id'),
+  requireCapability('money.reassign'),
+  async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as {
+        reason?: unknown;
+      };
+      await PayoutFlowService.cancelRelease(
+        pid(c, 'id'),
+        { reason: typeof body.reason === 'string' ? body.reason : '' },
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout cancel release');
+    }
   }
-});
+);
 
 router.get('/customer-inputs', async (c) => {
   try {
@@ -448,7 +532,8 @@ router.post(
         parsed.data,
         actorOf(c)
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin publish decision');
     }
@@ -460,6 +545,11 @@ router.put('/claims/:id/hold', validateUuidParams('id'), async (c) => {
     .object({ reason: z.string().trim().max(1000).nullable() })
     .safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Anyone may set a hold; an empty reason lifts it.
+  if (!parsed.data.reason) {
+    const denied = await denyWithout(c, 'payout_hold.release');
+    if (denied) return denied;
+  }
   try {
     await PayoutEscrowService.setPayoutHold(
       pid(c, 'id'),

@@ -11,6 +11,7 @@ export * from './payout-queue';
 export * from './integration-settings';
 export * from './payout-accounts';
 export * from './ops-settings';
+export * from './staff-roles';
 export * from './law-firm-letters';
 export * from './blog';
 export * from './payout-emails';

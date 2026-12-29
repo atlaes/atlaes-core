@@ -5,6 +5,7 @@ import type { AxiosRequestConfig } from 'axios';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import apiClient from '../lib/api';
 import { saveChallenge } from '../lib/two-factor-api';
+import type { StaffRole } from '../lib/staff-api';
 
 // Roles this app serves. Admins land on /claims, law-firm users on /portal.
 export type AppRole = 'admin' | 'law_firm';
@@ -23,6 +24,9 @@ export interface AdminUser {
   email: string;
   emailVerified: boolean;
   role: AppRole;
+  /** Admins only; the server enforces them (backend utils/staff-roles.ts). */
+  staffRole?: StaffRole;
+  capabilities?: string[];
   profile?: {
     id: string;
     firstName: string;
@@ -174,7 +178,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
 
       localStorage.setItem('accessToken', tokens.accessToken);
       localStorage.setItem('refreshToken', tokens.refreshToken);
-      setUser({ ...userData, role: payload.role });
+      // The sign-in answer has no staff role; /auth/me does.
+      const me = await apiClient
+        .get('/auth/me')
+        .then((r) => r.data.user)
+        .catch(() => userData);
+      setUser({ ...me, role: payload.role });
       return {};
     } catch (error: any) {
       throw new Error(

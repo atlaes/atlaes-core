@@ -60,6 +60,7 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
+import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
@@ -1391,6 +1392,13 @@ export class PayoutEscrowService {
                   : null,
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
+            // Set while only a manager may match (match-hold.ts).
+            managerNote:
+              gated &&
+              isMatchHeld(r) &&
+              readinessGap(published ?? null, r, releases) === null
+                ? matchHeldNote(r)
+                : null,
           },
         })),
       emails: emails.map((e) => ({

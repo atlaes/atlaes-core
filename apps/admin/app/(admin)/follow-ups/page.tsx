@@ -58,6 +58,7 @@ const RANGES: { key: FollowUpRange; label: string }[] = [
 const KIND_LABEL: Record<FollowUpItem['kind'], string> = {
   office_action: 'Office action',
   decision_missing: 'No Bescheid',
+  office_change: 'New office reported',
   client_update: 'Client update',
   customer_task: 'Client task',
 };

@@ -42,6 +42,9 @@ import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
+import { forbiddenMessage } from '../../utils/staff-roles';
+import { StaffRolesService } from '../staff-roles';
+import { differingReleases, isMatchHeld, matchHeldNote } from './match-hold';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
@@ -117,6 +120,7 @@ import {
   type AwardBasis,
   type AwardFigures,
   type PriorFees,
+  suggestedPriorAward,
 } from './additional-award';
 import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
@@ -961,6 +965,88 @@ export class PayoutFlowService {
     );
   }
 
+  /** The amounts agree, but a manager has to match them: why. */
+  static async managerMatchNote(claimId: string): Promise<string | null> {
+    if (!readinessGated(await this.getClaim(claimId))) return null;
+    const target = autoMatchTarget(
+      await this.latestDecision(claimId, true),
+      await this.releases(claimId)
+    );
+    return target && isMatchHeld(target) ? matchHeldNote(target) : null;
+  }
+
+  /**
+   * Writes a difference between the published decision and the waiting
+   * funds to the release, where it stays for a manager. Runs after every
+   * event (matchReleases) and, with `tx`, in the transaction of a staff
+   * correction before it is saved, so a failed later run hides nothing.
+   */
+  private static async holdDifferences(
+    claim: ClaimRow,
+    actor: Actor | null,
+    /** Set while the case still has to be saved. */
+    tx?: any,
+    /** Why everything waiting is held, whatever the decision says. */
+    always?: string | null
+  ): Promise<void> {
+    if (!readinessGated(claim)) return;
+    const run: typeof db = tx ?? db;
+    // Funds recorded at the same moment come before or after, not between.
+    if (tx)
+      await run
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claim.id))
+        .for('update');
+    const releases: ReleaseRow[] = await run
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, claim.id))
+      .orderBy(asc(payoutReleases.createdAt));
+    const decisions: DecisionRow[] = await run
+      .select()
+      .from(payoutDecisions)
+      .where(eq(payoutDecisions.claimId, claim.id))
+      .orderBy(desc(payoutDecisions.createdAt));
+    const decision = decisions.find((d) => d.publishedAt) ?? null;
+    const differing = differingReleases(
+      decision,
+      releases,
+      suggestedPriorAward(decisions, releases)
+    );
+    if (always && !differing.length)
+      for (const release of releases)
+        if (release.status === 'open' && !release.matchedAt)
+          differing.push({ release, reason: always });
+    for (const { release, reason } of differing) {
+      if (release.matchHeldAt) continue;
+      const [row] = await run
+        .update(payoutReleases)
+        .set({
+          matchHeldAt: new Date(),
+          matchHeldBy: actor?.id ?? null,
+          matchHeldReason: reason,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(payoutReleases.id, release.id),
+            isNull(payoutReleases.matchedAt),
+            isNull(payoutReleases.matchHeldAt)
+          )
+        )
+        .returning({ id: payoutReleases.id });
+      if (row)
+        await this.audit(
+          actor,
+          'payout_match_held',
+          claim.id,
+          { releaseId: release.id, decisionId: decision?.id, reason },
+          run
+        );
+    }
+  }
+
   private static async releaseForUser(
     userId: string,
     releaseId: string
@@ -1035,9 +1121,10 @@ export class PayoutFlowService {
     actor: Actor | null,
     action: string,
     claimId: string,
-    details: Record<string, unknown>
+    details: Record<string, unknown>,
+    executor: Pick<typeof db, 'insert'> = db
   ): Promise<void> {
-    await db.insert(auditLogs).values({
+    await executor.insert(auditLogs).values({
       userId: actor?.id ?? null,
       action,
       resource: 'claim',
@@ -1345,6 +1432,11 @@ export class PayoutFlowService {
    * Spec v1.5 §A: match the published decision to the waiting release when
    * the amounts agree to the cent and nothing is ambiguous. Anything else
    * stays for staff (matchRelease). Only GPR releases wait for a match.
+   *
+   * Every route that records funds or a decision ends here, so this is the
+   * one place that keeps a known difference for a manager: it is written to
+   * the release when seen, and afterwards only a manager's approval with a
+   * reason (matchRelease) opens it, never this run, whoever started it.
    */
   static async matchReleases(
     claimId: string,
@@ -1352,9 +1444,11 @@ export class PayoutFlowService {
   ): Promise<string | null> {
     const claim = await this.getClaim(claimId);
     if (!readinessGated(claim)) return null;
+    await this.holdDifferences(claim, actor);
     const decision = await this.latestDecision(claimId, true);
     const target = autoMatchTarget(decision, await this.releases(claimId));
     if (!decision || !target) return null;
+    if (isMatchHeld(target)) return null;
     const [row] = await db
       .update(payoutReleases)
       .set({
@@ -1367,7 +1461,9 @@ export class PayoutFlowService {
         and(
           eq(payoutReleases.id, target.id),
           eq(payoutReleases.status, 'open'),
-          isNull(payoutReleases.matchedAt)
+          isNull(payoutReleases.matchedAt),
+          // Held by another request meanwhile.
+          isNull(payoutReleases.matchHeldAt)
         )
       )
       .returning();
@@ -1544,7 +1640,14 @@ export class PayoutFlowService {
    */
   static async matchRelease(
     releaseId: string,
-    input: { note?: string | null },
+    input: {
+      /** Why; required for a difference and for a held release. */
+      note?: string | null;
+      /** A document of the case that supports it. */
+      evidenceDocumentId?: string | null;
+      /** False: only an exact match; a difference needs a manager. */
+      mayApproveDifference?: boolean;
+    },
     actor: Actor
   ): Promise<void> {
     const [r] = await db
@@ -1575,18 +1678,47 @@ export class PayoutFlowService {
         'award_unclear'
       );
     const note = input.note?.trim() || null;
-    if (gap && !note)
+    if (gap && input.mayApproveDifference === false)
       throw new PayoutFlowError(
-        'Explain why the decision and the funds belong together (the amounts do not match to the cent)',
-        400,
-        'note_required'
+        `The decision and the funds do not match to the cent. ${forbiddenMessage('money.approve_difference')}`,
+        403,
+        'role_forbidden'
       );
+    if (input.mayApproveDifference === false && isMatchHeld(r))
+      throw new PayoutFlowError(matchHeldNote(r), 403, 'role_forbidden');
+    if ((gap || isMatchHeld(r)) && !note)
+      throw new PayoutFlowError(
+        gap
+          ? 'Explain why the decision and the funds belong together (the amounts do not match to the cent)'
+          : `Give the reason for approving this match. ${r.matchHeldReason ?? ''}`.trim(),
+        400,
+        'reason_required'
+      );
+    const evidenceDocumentId = input.evidenceDocumentId ?? null;
+    if (evidenceDocumentId) {
+      const [linked] = await db
+        .select({ id: claimDocuments.id })
+        .from(claimDocuments)
+        .where(
+          and(
+            eq(claimDocuments.claimId, r.claimId),
+            eq(claimDocuments.documentId, evidenceDocumentId)
+          )
+        )
+        .limit(1);
+      if (!linked)
+        throw new PayoutFlowError(
+          'The evidence has to be a document of this case'
+        );
+    }
     const [row] = await db
       .update(payoutReleases)
       .set({
         decisionId: decision.id,
         matchedAt: new Date(),
         matchedBy: actor.id,
+        matchNote: note,
+        matchEvidenceDocumentId: evidenceDocumentId,
         updatedAt: new Date(),
       })
       .where(
@@ -1603,9 +1735,12 @@ export class PayoutFlowService {
       decisionId: decision.id,
       amountEur: r.amountReceivedEur,
       decisionAmountEur: decision.refundAmountEur,
+      payableEur: awardState(decision, releases).payableEur,
       gap,
       note,
+      evidenceDocumentId,
       matchedBy: 'staff',
+      ...(isMatchHeld(r) ? { heldFor: r.matchHeldReason } : {}),
     });
     await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(r.claimId);
@@ -1724,41 +1859,47 @@ export class PayoutFlowService {
       input.refundAmountEur ??
       (details.refundAmount ? Number(details.refundAmount) : null);
 
-    const [row] = await db
-      .insert(payoutDecisions)
-      .values({
-        claimId,
-        documentId,
-        receivedAt,
-        decisionDate: input.decisionDate ?? details.decisionDate ?? null,
-        office: input.office ?? details.drvOffice ?? null,
-        refundAmountEur:
-          amount !== null && Number.isFinite(amount) ? amount.toFixed(2) : null,
-        periods: input.periods ?? ocrPeriods,
-        objectionDeadline: hasFormalDeadline(claim)
-          ? null
-          : dates.objectionDeadline,
-        ...(verified ?? {}),
-        clientReviewBy:
-          verified && !input.reviewBy
-            ? capReviewDate(
-                dates.clientReviewBy,
-                verified.objectionDeadline,
-                todayBerlin()
-              )
-            : dates.clientReviewBy,
-        extraction: { ...(extraction ?? {}), pageCount },
-        extractionError,
-        recipient:
-          input.recipient ?? (source === 'admin' ? 'law_firm' : 'client'),
-        atlaesReceivedAt,
-        reviewDueVerifiedAt: input.reviewBy ? new Date() : null,
-        source,
-        publishedAt: publish ? new Date() : null,
-        publishedBy: publish ? actor.id : null,
-        createdBy: actor.id,
-      })
-      .returning();
+    const row: DecisionRow = await db.transaction(async (tx: any) => {
+      await this.holdDifferences(claim, actor, tx);
+      const [created] = await tx
+        .insert(payoutDecisions)
+        .values({
+          claimId,
+          documentId,
+          receivedAt,
+          decisionDate: input.decisionDate ?? details.decisionDate ?? null,
+          office: input.office ?? details.drvOffice ?? null,
+          refundAmountEur:
+            amount !== null && Number.isFinite(amount)
+              ? amount.toFixed(2)
+              : null,
+          periods: input.periods ?? ocrPeriods,
+          objectionDeadline: hasFormalDeadline(claim)
+            ? null
+            : dates.objectionDeadline,
+          ...(verified ?? {}),
+          clientReviewBy:
+            verified && !input.reviewBy
+              ? capReviewDate(
+                  dates.clientReviewBy,
+                  verified.objectionDeadline,
+                  todayBerlin()
+                )
+              : dates.clientReviewBy,
+          extraction: { ...(extraction ?? {}), pageCount },
+          extractionError,
+          recipient:
+            input.recipient ?? (source === 'admin' ? 'law_firm' : 'client'),
+          atlaesReceivedAt,
+          reviewDueVerifiedAt: input.reviewBy ? new Date() : null,
+          source,
+          publishedAt: publish ? new Date() : null,
+          publishedBy: publish ? actor.id : null,
+          createdBy: actor.id,
+        })
+        .returning();
+      return created;
+    });
     await this.audit(actor, 'payout_decision_recorded', claimId, {
       decisionId: row.id,
       documentId,
@@ -1890,13 +2031,48 @@ export class PayoutFlowService {
         awardTouched
       );
     if (patch.periods !== undefined) set.periods = patch.periods;
-    const [row] = await db
-      .update(payoutDecisions)
-      .set(set)
-      .where(eq(payoutDecisions.id, decisionId))
-      .returning();
+    // A further award whose amount nobody explained: whoever may not approve
+    // a difference must not explain it away while the funds wait.
+    const changesAward =
+      readinessGated(claim) &&
+      (awardTouched ||
+        (patch.refundAmountEur !== undefined && d.refundAmountEur !== null));
+    const mayApprove =
+      changesAward &&
+      (await StaffRolesService.staffCan(actor.id, 'money.approve_difference'));
+    if (awardTouched)
+      set.awardApprovedBy = mayApprove && set.awardBasis ? actor.id : null;
+    const explainsAward =
+      changesAward &&
+      !mayApprove &&
+      awardState(d, await this.releases(claimId)).kind === 'unclear';
+    const row: DecisionRow = await db.transaction(async (tx: any) => {
+      await this.holdDifferences(
+        claim,
+        actor,
+        tx,
+        explainsAward
+          ? 'It was not yet recorded what the amount of the further decision stands for when the funds arrived.'
+          : null
+      );
+      const [updated] = await tx
+        .update(payoutDecisions)
+        .set(set)
+        .where(eq(payoutDecisions.id, decisionId))
+        .returning();
+      return updated;
+    });
+    // Handover v1.2 ch. 07: keep the source and the former values.
+    const former = Object.fromEntries(
+      (Object.keys(set) as (keyof typeof set & keyof DecisionRow)[])
+        .filter((k) => !['correctedBy', 'correctedAt', 'updatedAt'].includes(k))
+        .map((k) => [k, d[k] ?? null])
+    );
     await this.audit(actor, 'payout_decision_corrected', claimId, {
       decisionId,
+      source: d.source,
+      documentId: d.documentId,
+      former,
       patch,
     });
     if (awardTouched || patch.refundAmountEur !== undefined) {
@@ -2063,11 +2239,15 @@ export class PayoutFlowService {
     set.atlaesReceivedAt =
       input.atlaesReceivedAt ?? d.atlaesReceivedAt ?? todayBerlin();
     if (input.recipient !== undefined) set.recipient = input.recipient;
-    const [row] = await db
-      .update(payoutDecisions)
-      .set(set)
-      .where(eq(payoutDecisions.id, decisionId))
-      .returning();
+    const row: DecisionRow = await db.transaction(async (tx: any) => {
+      await this.holdDifferences(claim, actor, tx);
+      const [published] = await tx
+        .update(payoutDecisions)
+        .set(set)
+        .where(eq(payoutDecisions.id, decisionId))
+        .returning();
+      return published;
+    });
     // The verification settles the client's upload task.
     const { PayoutEscrowService } = await import('./escrow');
     await PayoutEscrowService.resolveTasksByKind(
@@ -2500,6 +2680,14 @@ export class PayoutFlowService {
         claimUrl: adminCaseUrl(r.claimId),
       }).catch(() => false);
     }
+    // With this credit gone the decision can agree with what still waits,
+    // or differ from it.
+    await this.matchReleases(r.claimId, actor).catch((error) =>
+      logger.error('Payout: release match failed', {
+        claimId: r.claimId,
+        ...toErrorMeta(error),
+      })
+    );
     await PayoutEmailService.run(r.claimId);
   }
 

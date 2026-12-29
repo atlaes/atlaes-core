@@ -326,7 +326,7 @@ export function ClientEmailsCard({
           {data.warnings.length > 0 && (
             <ul className="space-y-1">
               {data.warnings.map((w) => (
-                <li key={`${w.kind}-${w.since}`}><StatusDot tone="bad">{w.detail}</StatusDot></li>
+                <li key={`${w.kind}-${w.since}-${w.detail}`}><StatusDot tone="bad">{w.detail}</StatusDot></li>
               ))}
             </ul>
           )}

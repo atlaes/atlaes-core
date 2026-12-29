@@ -175,6 +175,8 @@ export interface EscrowRelease {
       | null;
     /** Additional award: the newly payable amount. */
     decisionAmountEur: number | null;
+    /** Set while only a manager may match, with the reason. */
+    managerNote?: string | null;
   };
 }
 

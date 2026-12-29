@@ -13,7 +13,11 @@ import { z } from 'zod';
 import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import {
+  denyWithout,
+  requireCapability,
+  requireRole,
+} from '../middleware/roles';
 import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
@@ -493,6 +497,7 @@ lawFirmPayouts.post(
 export const adminPayouts = new Hono();
 
 adminPayouts.use('*', authMiddleware, requireRole('admin'));
+adminPayouts.use('/small-refunds.csv', requireCapability('finance.view'));
 
 /** "Priority payout requested" for one payout; reason null clears it. */
 adminPayouts.put(
@@ -575,6 +580,16 @@ adminPayouts.post(
         })
       );
       if (!parsed.success) return invalid(c, parsed);
+      // A first assignment is open to case managers; a credit that was
+      // booked before and came back is a reassignment.
+      if (
+        await StatementImportService.wasBookedBefore(
+          c.req.param('id') as string
+        )
+      ) {
+        const denied = await denyWithout(c, 'money.reassign');
+        if (denied) return denied;
+      }
       await StatementImportService.assign({
         lineId: c.req.param('id') as string,
         claimId: parsed.data.claimId,
@@ -600,6 +615,14 @@ adminPayouts.post(
         z.object({ note: z.string().trim().min(1).max(1000) })
       );
       if (!parsed.success) return invalid(c, parsed);
+      if (
+        await StatementImportService.wasBookedBefore(
+          c.req.param('id') as string
+        )
+      ) {
+        const denied = await denyWithout(c, 'money.reassign');
+        if (denied) return denied;
+      }
       await StatementImportService.dismiss({
         lineId: c.req.param('id') as string,
         adminId: c.get('user').id,

@@ -211,7 +211,8 @@ export type WarningKind =
   | 'customer_update_overdue'
   | 'office_action_overdue'
   | 'posting_date_unconfirmed'
-  | 'funds_before_decision';
+  | 'funds_before_decision'
+  | 'office_change_reported';
 
 export interface CaseWarning {
   kind: WarningKind;
@@ -224,6 +225,8 @@ export interface OfficeActionForWarnings {
   label: string;
   dueDate: IsoDate;
   status: 'open' | 'done' | 'rescheduled';
+  /** The caller's call beside it. */
+  plannedCall?: OfficeActionForWarnings | null;
 }
 
 export interface CaseForWarnings {
@@ -238,7 +241,13 @@ export interface CaseForWarnings {
   stoppedAt: IsoDate | null;
   /** GPR escrow: a missing Bescheid is on the outstanding-documents list. */
   refundTracked?: boolean;
+  /** Reported on a call, no transfer recorded (office-reports.ts). */
+  reportedOffice?: { office: string; reportedOn: IsoDate } | null;
 }
+
+/** What a case manager has to do about a reported move. */
+export const officeChangeLabel = (office: string) =>
+  `The pension office says the case moved to ${office}: confirm it and record the transfer`;
 
 /**
  * Posting date unconfirmed 7 days after handoff → admin warning. Never
@@ -318,13 +327,13 @@ export function computeWarnings(
       detail: `Client update promised for ${c.nextClientUpdateDue} has not been sent.`,
     });
   }
-  if (!c.stoppedAt && isOfficeActionOverdue(c.nextOfficeAction, today)) {
-    out.push({
-      kind: 'office_action_overdue',
-      since: addDays(c.nextOfficeAction!.dueDate, 1),
-      detail: `${c.nextOfficeAction!.label} was due on ${c.nextOfficeAction!.dueDate}.`,
-    });
-  }
+  for (const action of [c.nextOfficeAction, c.nextOfficeAction?.plannedCall])
+    if (action && !c.stoppedAt && isOfficeActionOverdue(action, today))
+      out.push({
+        kind: 'office_action_overdue',
+        since: addDays(action.dueDate, 1),
+        detail: `${action.label} was due on ${action.dueDate}.`,
+      });
   if (
     !c.refundTracked &&
     isDecisionMissingAfterFunds(c.decisionReceivedAt, c.fundsReceivedAt, today)
@@ -335,6 +344,12 @@ export function computeWarnings(
       detail: `Payment received (value date ${c.fundsReceivedAt}) but no Bescheid from the law firm after ${DECISION_AFTER_FUNDS_GRACE_DAYS} days: contact the pension office (letter lost or not sent?). No decision-review e-mail without a decision.`,
     });
   }
+  if (c.reportedOffice)
+    out.push({
+      kind: 'office_change_reported',
+      since: c.reportedOffice.reportedOn,
+      detail: `${officeChangeLabel(c.reportedOffice.office)}. If it did not move, save the current office on the case again.`,
+    });
   return out;
 }
 
