@@ -19,7 +19,7 @@
  *     goes onto the claim and the release before the client can sign.
  */
 
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
@@ -63,12 +63,19 @@ export interface RecordFundsInput {
    */
   statementLine?: {
     from: StatementLineStatus[];
+    /** Automatic booking: only while the line is still marked for it. */
+    started?: boolean;
     set: Partial<Omit<StatementLineRow, 'id'>>;
   };
   statementReference?: string | null;
   actorId?: string | null;
   /** Admin only: a further payment, not the same money recorded again. */
   confirmAdditionalPayment?: boolean;
+  /**
+   * Staff decided that an identical credit is a second payment, although
+   * it carries the reference of one already recorded (statement import).
+   */
+  confirmSeparatePayment?: boolean;
 }
 
 export interface RecordFundsResult {
@@ -136,6 +143,7 @@ export class FundsService {
       statementReference: input.statementReference ?? null,
       actorId: input.actorId ?? null,
       confirmAdditionalPayment: input.confirmAdditionalPayment ?? false,
+      confirmSeparatePayment: input.confirmSeparatePayment ?? false,
       beforeBooking: async (tx) => {
         if (input.statementLineId)
           await this.takeStatementLine(
@@ -262,7 +270,8 @@ export class FundsService {
       .where(
         and(
           eq(statementLines.id, lineId),
-          inArray(statementLines.status, take.from)
+          inArray(statementLines.status, take.from),
+          take.started ? isNotNull(statementLines.bookingStartedAt) : undefined
         )
       )
       .returning({ id: statementLines.id });

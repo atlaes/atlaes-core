@@ -15,7 +15,18 @@
  * created again; when that proves nothing, staff decide.
  */
 
-import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
@@ -34,7 +45,7 @@ import { readinessGated } from '../payout-flow/readiness';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { invoicingConfig } from './config';
-import { buildInvoiceInput } from './build';
+import { buildInvoiceInput, invoiceReference } from './build';
 import { LexofficeInvoiceProvider } from './lexoffice';
 import { NoopInvoiceProvider } from './noop';
 import { resolveLexofficeKey } from '../integration-settings';
@@ -107,15 +118,6 @@ const documentName = (kind: string) =>
   kind === 'cancellation' ? 'cancellation document' : 'invoice';
 
 export class InvoicingService {
-  /** Create (or return the existing) invoice for a funds receipt. */
-  static async createForReceipt(
-    receiptId: string,
-    actorId: string | null = null
-  ): Promise<InvoiceRow> {
-    const existing = await this.liveInvoice(db, receiptId);
-    return existing ?? this.issue(receiptId, actorId);
-  }
-
   /**
    * The automatic step: the release may be invoiced now (funds booked and,
    * where the case needs it, matched to the decision). Null when there is
@@ -160,6 +162,23 @@ export class InvoicingService {
     if (created.status === 'pending' && created.provider !== 'none')
       await this.alertOps(claim, created);
     return created;
+  }
+
+  /** The release has an invoice that Lexware confirmed. */
+  static async hasInvoice(releaseId: string): Promise<boolean> {
+    const [row] = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .innerJoin(fundsReceipts, eq(fundsReceipts.id, invoices.fundsReceiptId))
+      .where(
+        and(
+          eq(fundsReceipts.payoutReleaseId, releaseId),
+          eq(invoices.kind, 'invoice'),
+          inArray(invoices.status, ['issued', 'paid'])
+        )
+      )
+      .limit(1);
+    return !!row;
   }
 
   private static async liveInvoice(
@@ -219,17 +238,22 @@ export class InvoicingService {
     const claim = await this.claimOf(receipt.claimId);
     return {
       claim,
-      input: buildInvoiceInput(
-        claim,
-        {
-          fee: Number(receipt.fee),
-          atlaesShare: Number(receipt.atlaesShare),
-          valueDate: receipt.valueDate,
-          deregistrationSurcharge: Number(receipt.deregistrationSurcharge ?? 0),
-        },
-        invoicingConfig(),
-        todayIso()
-      ),
+      input: {
+        ...buildInvoiceInput(
+          claim,
+          {
+            fee: Number(receipt.fee),
+            atlaesShare: Number(receipt.atlaesShare),
+            valueDate: receipt.valueDate,
+            deregistrationSurcharge: Number(
+              receipt.deregistrationSurcharge ?? 0
+            ),
+          },
+          invoicingConfig(),
+          todayIso()
+        ),
+        reference: invoiceReference(receipt.id),
+      },
     };
   }
 
@@ -408,6 +432,39 @@ export class InvoicingService {
   }
 
   /**
+   * The first attempt for the same document that may have left a voucher in
+   * Lexware. Retries used to cancel the row and write a new one ("superseded
+   * by retry"), so the row at hand can be a later attempt.
+   */
+  private static async earlierAttempt(
+    row: InvoiceRow
+  ): Promise<InvoiceRow | null> {
+    const document =
+      row.kind === 'cancellation'
+        ? row.cancelsInvoiceId &&
+          eq(invoices.cancelsInvoiceId, row.cancelsInvoiceId)
+        : row.fundsReceiptId && eq(invoices.fundsReceiptId, row.fundsReceiptId);
+    if (!document || !row.createdAt) return null;
+    const [earlier] = await db
+      .select()
+      .from(invoices)
+      .where(
+        and(
+          document,
+          eq(invoices.kind, row.kind),
+          ne(invoices.id, row.id),
+          ne(invoices.provider, 'none'),
+          isNull(invoices.providerId),
+          sql`${invoices.createOutcome} is distinct from 'not_created'`,
+          lte(invoices.createdAt, row.createdAt)
+        )
+      )
+      .orderBy(asc(invoices.createdAt))
+      .limit(1);
+    return earlier ?? null;
+  }
+
+  /**
    * A pending row whose create call got no answer: finds out whether the
    * voucher exists. Found: its id is put on the row, which is returned.
    * Null: it certainly does not exist (or staff confirmed so). Anything
@@ -419,10 +476,15 @@ export class InvoicingService {
     opts: RetryOptions
   ): Promise<InvoiceRow | null> {
     if (row.providerId) return row;
-    if (neverCreated(row)) return null;
+    const earlier = await this.earlierAttempt(row);
+    if (neverCreated(row) && !earlier) return null;
     const name = documentName(row.kind);
     const attempted = row.createAttemptedAt ?? row.createdAt;
-    if (attempted && Date.now() - attempted.getTime() < SETTLE_MS)
+    if (
+      attempted &&
+      !neverCreated(row) &&
+      Date.now() - attempted.getTime() < SETTLE_MS
+    )
       throw new InvoicingError(
         `Lexware was asked for this ${name} a moment ago and has not confirmed it. Try again in a few minutes; it is looked up first, so no second one is created.`,
         409
@@ -444,6 +506,17 @@ export class InvoicingService {
         invoicingConfig(),
         row.voucherDate
       );
+      const recorded = (
+        await db
+          .select({ id: invoices.providerId })
+          .from(invoices)
+          .where(
+            and(
+              isNotNull(invoices.providerId),
+              eq(invoices.grossAmount, row.grossAmount)
+            )
+          )
+      ).map((r) => r.id as string);
       const found = await provider.findVouchers(row.kind as VoucherKind, {
         customer: {
           name: input.customer.name,
@@ -454,22 +527,13 @@ export class InvoicingService {
           ),
         },
         grossAmount: Number(row.grossAmount),
-        since: row.createdAt ?? attempted ?? new Date(0),
+        since: earlier?.createdAt ?? row.createdAt ?? attempted ?? new Date(0),
+        reference: row.fundsReceiptId
+          ? invoiceReference(row.fundsReceiptId)
+          : null,
+        exclude: recorded,
       });
-      const recorded = found.length
-        ? await db
-            .select({ id: invoices.providerId })
-            .from(invoices)
-            .where(
-              inArray(
-                invoices.providerId,
-                found.map((v) => v.providerId)
-              )
-            )
-        : [];
-      const open = found.filter(
-        (v) => !recorded.some((r) => r.id === v.providerId)
-      );
+      const open = found.filter((v) => !recorded.includes(v.providerId));
       if (!open.length) {
         await this.auditReconciled(row, actorId, 'absent');
         return null;
@@ -883,6 +947,7 @@ export class InvoicingService {
       ),
       grossAmount: Number(invoice.grossAmount),
       taxRatePercent: Number(invoice.taxRatePercent),
+      reference: receipt ? invoiceReference(receipt.id) : null,
     };
   }
 
@@ -1023,7 +1088,12 @@ export class InvoicingService {
     const cancelRow = await db.transaction(async (tx: any) => {
       const [taken] = await tx
         .update(invoices)
-        .set({ status: 'cancelled', cancelledAt: new Date() })
+        .set({
+          status: 'cancelled',
+          cancelledAt: new Date(),
+          // Looked up above: there is no such voucher.
+          ...(row.providerId ? {} : { createOutcome: 'not_created' }),
+        })
         .where(
           and(
             eq(invoices.id, row.id),

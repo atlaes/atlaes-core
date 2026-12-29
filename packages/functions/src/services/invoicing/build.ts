@@ -20,6 +20,10 @@ export interface InvoiceReceiptData {
   deregistrationSurcharge?: number;
 }
 
+/** The mark of a receipt's documents in the provider, e.g. R-1A2B3C4D5E6F. */
+export const invoiceReference = (receiptId: string) =>
+  `R-${receiptId.replace(/-/g, '').slice(0, 12).toUpperCase()}`;
+
 /** Amount invoiced for a receipt under the configured basis. */
 export function invoiceAmount(
   receipt: InvoiceReceiptData,

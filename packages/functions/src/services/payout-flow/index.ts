@@ -30,7 +30,9 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   ne,
+  notExists,
   sql,
 } from 'drizzle-orm';
 import { createHash, randomBytes, randomUUID } from 'crypto';
@@ -798,6 +800,7 @@ export function findDuplicateRelease(
     valueDate: string;
     statementReference?: string | null;
     confirmAdditionalPayment?: boolean;
+    confirmSeparatePayment?: boolean;
   }
 ): {
   id: string;
@@ -806,6 +809,7 @@ export function findDuplicateRelease(
   valueDate: string;
   sameReference: boolean;
 } | null {
+  if (input.confirmSeparatePayment) return null;
   const ref = input.statementReference?.trim() || null;
   const day = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
   for (const r of releases) {
@@ -1129,6 +1133,8 @@ export class PayoutFlowService {
        * otherwise be refused as the same money recorded twice).
        */
       confirmAdditionalPayment?: boolean;
+      /** Also with the same reference: staff decided on this very credit. */
+      confirmSeparatePayment?: boolean;
       /** Written with the release or not at all (funds receipt, line). */
       beforeBooking?: (tx: any) => Promise<void>;
       onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -1208,6 +1214,7 @@ export class PayoutFlowService {
       valueDate: IsoDate;
       statementReference?: string | null;
       confirmAdditionalPayment?: boolean;
+      confirmSeparatePayment?: boolean;
     }
   ): Promise<{
     release: ReleaseRow;
@@ -1368,7 +1375,8 @@ export class PayoutFlowService {
    * Decision and funds belong together now, whichever came first: create
    * the invoice before the client is invited (handover v1.2, ch. 07). A
    * failure keeps the match; signing and the invitation wait for the
-   * number (`invoice_missing`).
+   * number (`invoice_missing`), and ops are told, because nothing else
+   * shows it when no invoice row was written.
    */
   private static async invoiceMatched(
     releaseId: string,
@@ -1387,7 +1395,125 @@ export class PayoutFlowService {
         releaseId,
         ...toErrorMeta(error),
       });
+      // Refused for a reason staff see on the release (cancelled meanwhile).
+      if ((error as Error)?.name === 'InvoicingError') return;
+      await this.alertInvoiceMissing(
+        releaseId,
+        error instanceof Error ? error.message : 'error'
+      );
     }
+  }
+
+  /** Internal notice (ATLAES only) about a matched release without invoice. */
+  private static async alertInvoiceMissing(
+    releaseId: string,
+    reason: string
+  ): Promise<void> {
+    try {
+      const [r] = await db
+        .select({ claimId: payoutReleases.claimId })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .limit(1);
+      if (!r) return;
+      const claim = await this.getClaim(r.claimId);
+      await sendOpsClaimAttentionEmail({
+        brand: mailBrandForClaim(claim),
+        subject: `Invoice missing: ${claimantName(claim)}`,
+        summary: `The decision and the funds of ${claimantName(claim)} are matched, but the Lexware invoice was not created.`,
+        detailLines: [
+          `Reason: ${reason.slice(0, 300)}`,
+          'The client cannot sign until it exists. Open the case, Escrow payout, and create the invoice there. The daily check tries again.',
+        ],
+        claimUrl: adminCaseUrl(claim.id),
+      });
+    } catch (error) {
+      logger.error('Payout: invoice notice failed', {
+        releaseId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
+  /**
+   * Daily check: open releases that are matched but have no invoice, or
+   * one whose creation stopped halfway (process ended, deploy). Tried again
+   * the safe way; ops hear of each one that still has none.
+   */
+  static async sweepMissingInvoices(
+    now: Date = new Date()
+  ): Promise<{ found: number; missing: number }> {
+    // Younger ones may still be under way.
+    const before = new Date(now.getTime() - 10 * 60_000);
+    const live = and(
+      eq(invoices.fundsReceiptId, fundsReceipts.id),
+      eq(invoices.kind, 'invoice'),
+      ne(invoices.status, 'cancelled')
+    );
+    const stopped = and(
+      eq(invoices.status, 'pending'),
+      inArray(invoices.createOutcome, ['unknown', 'created']),
+      isNull(invoices.lastError),
+      lt(invoices.createAttemptedAt, before)
+    );
+    const rows = await db
+      .select({
+        id: payoutReleases.id,
+        fee: fundsReceipts.fee,
+        atlaesShare: fundsReceipts.atlaesShare,
+        valueDate: fundsReceipts.valueDate,
+      })
+      .from(payoutReleases)
+      .innerJoin(
+        fundsReceipts,
+        eq(fundsReceipts.payoutReleaseId, payoutReleases.id)
+      )
+      .where(
+        and(
+          eq(payoutReleases.status, 'open'),
+          lt(payoutReleases.matchedAt, before),
+          notExists(
+            db
+              .select({ id: invoices.id })
+              .from(invoices)
+              .where(and(live, sql`(${stopped}) is not true`))
+          )
+        )
+      );
+    const cfg = invoicingConfig();
+    const due = rows.filter(
+      (r) =>
+        invoiceAmount(
+          {
+            fee: Number(r.fee),
+            atlaesShare: Number(r.atlaesShare),
+            valueDate: r.valueDate,
+          },
+          cfg
+        ) > 0
+    );
+    let missing = 0;
+    const { InvoicingService, getInvoiceProvider } =
+      await import('../invoicing');
+    for (const { id } of due) {
+      // Without a connection a retry would only leave an empty row behind.
+      if ((await getInvoiceProvider()).name === 'none') {
+        await this.alertInvoiceMissing(
+          id,
+          'Lexware is not connected for the daily check'
+        );
+        missing++;
+        continue;
+      }
+      await this.invoiceMatched(id, null);
+      if (!(await InvoicingService.hasInvoice(id))) missing++;
+    }
+    if (due.length)
+      logger.warn('Payout: matched releases without invoice', {
+        found: due.length,
+        missing,
+      });
+    return { found: due.length, missing };
   }
 
   /**

@@ -3,14 +3,26 @@
  * v1.2, ch. 07): after decision and funds are matched, in either order,
  * and never again while Lexware may already hold it.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { invoices } from '../../drizzle/schema/payout-queue';
 import { publishedDecision } from '../../test/payout';
+import * as mail from '../email';
 import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
@@ -20,7 +32,14 @@ import {
   setInvoiceProviderForTests,
   type InvoiceProvider,
 } from '.';
-import type { FoundVoucher, VoucherKind } from './types';
+import { invoiceReference } from './build';
+import { NoopInvoiceProvider } from './noop';
+import type {
+  CreateInvoiceInput,
+  FoundVoucher,
+  VoucherKind,
+  VoucherQuery,
+} from './types';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const actor = { id: '' };
@@ -36,6 +55,8 @@ const lx = {
   /** Overrides the search. */
   search: null as null | (() => FoundVoucher[]),
   delay: 0,
+  sent: [] as CreateInvoiceInput[],
+  query: null as null | VoucherQuery,
 };
 const read = async (providerId: string) => ({
   status: 'issued' as const,
@@ -54,11 +75,15 @@ const make = async (kind: VoucherKind) => {
 };
 const provider: InvoiceProvider = {
   name: 'lexoffice',
-  createInvoice: () => make('invoice'),
+  createInvoice: (input) => {
+    lx.sent.push(input);
+    return make('invoice');
+  },
   createCancellation: () => make('cancellation'),
   readInvoice: read,
   readCancellation: read,
-  async findVouchers(kind) {
+  async findVouchers(kind, query) {
+    lx.query = query;
     if (lx.search) return lx.search();
     return lx.vouchers
       .slice(lx.mark)
@@ -339,6 +364,60 @@ describe('no answer from Lexware', () => {
     expect(await rows(id)).toHaveLength(1);
   });
 
+  it('looks for our reference, which the invoice carries', async () => {
+    const { row } = await lost();
+    await later(row.id);
+    await InvoicingService.retryPending(row.id, actor.id);
+    const mark = invoiceReference(row.fundsReceiptId!);
+    expect(lx.sent.at(-1)?.reference).toBe(mark);
+    expect(lx.query).toMatchObject({ reference: mark });
+  });
+
+  // The old retry cancelled the row and wrote a new one.
+  it.each([401, 500])(
+    'finds the invoice of an earlier attempt after a %s',
+    async (status) => {
+      const { id, row } = await lost();
+      const made = count('invoice');
+      const twoDays = new Date(Date.now() - 2 * 86_400_000);
+      const blank = { createOutcome: null, createAttemptedAt: null };
+      await db
+        .update(invoices)
+        .set({
+          ...blank,
+          status: 'cancelled',
+          lastError: 'superseded by retry',
+          createdAt: twoDays,
+        })
+        .where(eq(invoices.id, row.id));
+      const { id: _id, ...copy } = row;
+      const [second] = await db
+        .insert(invoices)
+        .values({
+          ...copy,
+          ...blank,
+          lastError: `Lexoffice POST /invoices?finalize=true failed: ${status} x`,
+          createdAt: new Date(Date.now() - 3_600_000),
+        })
+        .returning();
+      const file = readFileSync(
+        path.join(
+          __dirname,
+          '../../drizzle/migrations/0063_payment_safety.sql'
+        ),
+        'utf8'
+      );
+      for (const stmt of file.split('--> statement-breakpoint'))
+        await db.execute(sql.raw(stmt));
+      const [migrated] = (await rows(id)).filter((i) => i.id === second.id);
+      expect(migrated.createOutcome).toBeNull();
+      const done = await InvoicingService.retryPending(second.id, actor.id);
+      expect(done.status).toBe('issued');
+      expect(lx.query?.since).toEqual(twoDays);
+      expect(count('invoice')).toBe(made);
+    }
+  );
+
   it('cancelling a release cancels the invoice that did exist', async () => {
     const { id, row, releaseId } = await lost();
     // Not known yet: the release goes, the invoice stays on the case.
@@ -384,5 +463,122 @@ describe('no answer from Lexware', () => {
       { status: 'issued', kind: 'cancellation' }
     );
     expect(count('cancellation')).toBe(before + 1);
+  });
+});
+
+describe('a matched release without an invoice', () => {
+  let notices: { subject: string; detailLines: string[] }[] = [];
+  beforeEach(() => {
+    notices = [];
+    vi.spyOn(mail, 'sendOpsClaimAttentionEmail').mockImplementation(
+      async (m) => {
+        notices.push(m as (typeof notices)[number]);
+        return true;
+      }
+    );
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const missing = () =>
+    notices.filter((m) => m.subject.startsWith('Invoice missing'));
+  /** Matched a while ago. */
+  const aged = (releaseId: string) =>
+    db
+      .update(payoutReleases)
+      .set({ matchedAt: new Date(Date.now() - 3_600_000) })
+      .where(eq(payoutReleases.id, releaseId));
+
+  it('is reported at once and created by the daily check', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    const step = vi
+      .spyOn(InvoicingService, 'createForRelease')
+      .mockRejectedValue(new Error('connection lost'));
+    const { payoutReleaseId } = await fund(id);
+    expect((await release(payoutReleaseId)).matchedAt).not.toBeNull();
+    expect(await rows(id)).toHaveLength(0);
+    expect(missing()).toHaveLength(1);
+    expect(missing()[0].detailLines[0]).toMatch(/connection lost/);
+
+    // Just matched: may still be under way.
+    step.mockRestore();
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toHaveLength(0);
+    await aged(payoutReleaseId);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    const made = count('invoice');
+    expect(await PayoutFlowService.sweepMissingInvoices()).toEqual({
+      found: 0,
+      missing: 0,
+    });
+    expect(count('invoice')).toBe(made);
+  });
+
+  it('is reported again when the daily check fails too', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    vi.spyOn(InvoicingService, 'createForRelease').mockRejectedValue(
+      new Error('still down')
+    );
+    const { payoutReleaseId } = await fund(id);
+    await aged(payoutReleaseId);
+    expect((await PayoutFlowService.sweepMissingInvoices()).missing).toBe(1);
+    expect(missing()).toHaveLength(2);
+    vi.mocked(InvoicingService.createForRelease).mockRestore();
+
+    // Without the key the check only reports; no empty row stays behind.
+    setInvoiceProviderForTests(new NoopInvoiceProvider());
+    try {
+      expect((await PayoutFlowService.sweepMissingInvoices()).missing).toBe(1);
+    } finally {
+      setInvoiceProviderForTests(provider);
+    }
+    expect(missing()).toHaveLength(3);
+    expect(await rows(id)).toHaveLength(0);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+  });
+
+  it('funds recorded before migration 0063 ran are picked up', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    await db.execute(
+      sql`alter table claims.invoices rename column create_outcome to zz_outcome`
+    );
+    let releaseId: string;
+    try {
+      releaseId = (await fund(id)).payoutReleaseId;
+    } finally {
+      await db.execute(
+        sql`alter table claims.invoices rename column zz_outcome to create_outcome`
+      );
+    }
+    expect((await release(releaseId)).matchedAt).not.toBeNull();
+    expect(await rows(id)).toHaveLength(0);
+    await aged(releaseId);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect((await release(releaseId)).invoiceNumber).toMatch(/^NR-/);
+  });
+
+  it('an attempt the process did not survive is looked up', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    lx.mode = 'lost';
+    const { payoutReleaseId } = await fund(id);
+    lx.mode = 'ok';
+    const [row] = await rows(id);
+    await db
+      .update(invoices)
+      .set({ lastError: null })
+      .where(eq(invoices.id, row.id));
+    await later(row.id);
+    await aged(payoutReleaseId);
+    const made = count('invoice');
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ id: row.id, status: 'issued' }]);
+    expect(count('invoice')).toBe(made);
   });
 });

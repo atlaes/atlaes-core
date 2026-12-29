@@ -103,6 +103,9 @@ export const statementLines = claims.table(
     resolvedBy: uuid('resolved_by').references(() => users.id),
     resolvedAt: timestamp('resolved_at', { withTimezone: true }),
     resolutionNote: text('resolution_note'),
+    // The automatic booking on `claimId` was started and has not finished:
+    // only such a line may be booked by a repeated upload (0063).
+    bookingStartedAt: timestamp('booking_started_at', { withTimezone: true }),
     // sha256(firm|value date|amount|reference|payer). The same booking in
     // two overlapping statements is imported once; identical lines within
     // one statement are separate payments (counted, not dropped).

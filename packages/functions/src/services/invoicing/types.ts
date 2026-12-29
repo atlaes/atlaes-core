@@ -44,6 +44,11 @@ export interface CreateInvoiceInput {
    * `lineItemName` over `grossAmount`.
    */
   lines?: CreateInvoiceLine[];
+  /**
+   * Our own mark for this receipt (invoiceReference), printed as a neutral
+   * reference line: a voucher that carries it is certainly ours.
+   */
+  reference?: string | null;
 }
 
 export interface CreatedInvoice {
@@ -73,6 +78,10 @@ export interface VoucherQuery {
   grossAmount: number;
   /** The first attempt to create it; anything older is another voucher. */
   since: Date;
+  /** The mark the voucher carries when it was created with one. */
+  reference?: string | null;
+  /** Vouchers that already belong to another document of ours. */
+  exclude?: string[];
 }
 
 /** A voucher in the provider that may be the one looked for. */
@@ -80,8 +89,9 @@ export interface FoundVoucher {
   providerId: string;
   voucherNumber: string | null;
   /**
-   * Same customer, amount and time, and a voucher in force. false: it only
-   * shares some of that (or was voided), so staff have to look at it.
+   * Our reference, or (for vouchers without one) the same contact, with
+   * the same amount and time, and a voucher in force. false: it only shares
+   * some of that (or was voided), so staff have to look at it.
    */
   certain: boolean;
 }
