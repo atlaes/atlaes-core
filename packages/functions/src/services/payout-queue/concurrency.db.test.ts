@@ -3,9 +3,9 @@
  * day cannot both use the same free capacity. Real PostgreSQL, own firm.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { lawFirms, users } from '../../drizzle/schema/shared';
+import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
@@ -129,4 +129,41 @@ describe('Mark paid under concurrency (v1.6 §5)', () => {
       );
     expect(paid).toHaveLength(1);
   });
+
+  it('15 saves at once do not use up the database connections', async () => {
+    vi.spyOn(working, 'dailyTransferLimitEur').mockReturnValue(5_000_000);
+    const own = new Set<string>();
+    for (let i = 0; i < 15; i++)
+      own.add(await release(`Many${i}`, 1000 + i, '2026-12-03T09:00:00Z'));
+    const lines = (await PayoutQueueService.listQueue(firmId)).cases
+      .flatMap((c) => c.lines)
+      .filter((l) => l.kind === 'client' && l.amount < 2000);
+    expect(lines).toHaveLength(15);
+    const saves = Promise.all(
+      lines.map((l) =>
+        PayoutQueueService.markLinePaid({
+          firmId,
+          lineId: l.id,
+          paidOn: today,
+          actorId: staffId,
+        })
+      )
+    );
+    const frozen = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('frozen')), 20_000)
+    );
+    await Promise.race([saves, frozen]);
+    // The pool still answers something else.
+    await Promise.race([db.execute(sql`select 1`), frozen]);
+    const audits = await db
+      .select({ claimId: auditLogs.resourceId })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_line_paid'),
+          inArray(auditLogs.resourceId, [...own])
+        )
+      );
+    expect(audits.map((a) => a.claimId).sort()).toEqual([...own].sort());
+  }, 40_000);
 });
