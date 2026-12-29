@@ -6,6 +6,7 @@ import {
   afterEach,
   beforeAll,
   afterAll,
+  vi,
 } from 'vitest';
 import { Hono } from 'hono';
 import postgres from 'postgres';
@@ -15,6 +16,7 @@ import * as schema from '../drizzle/schema';
 import { users, profiles } from '../drizzle/schema/shared';
 import { pendingSessions } from '../drizzle/schema/gpr';
 import auth from './auth';
+import * as leadsService from '../services/leads';
 import jwt from 'jsonwebtoken';
 import { AuthService } from '../utils/auth';
 import { getJwtSecret } from '../utils/env';
@@ -400,6 +402,40 @@ describe('Auth Routes', () => {
       );
 
       if (data.user?.id) createdUserIds.push(data.user.id);
+    });
+
+    it('welcomes a new account from the GPR app, once', async () => {
+      const welcome = vi
+        .spyOn(leadsService, 'sendGprWelcome')
+        .mockResolvedValue(true);
+      const signIn = async (email: string, origin: string) => {
+        const res = await app.request('/api/auth/magic-link/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: origin },
+          body: JSON.stringify({
+            token: AuthService.generateMagicLinkToken(email),
+          }),
+        });
+        expect(res.status).toBe(200);
+        const data = (await res.json()) as any;
+        if (data.user?.id) createdUserIds.push(data.user.id);
+      };
+      try {
+        const gpr = uniqueEmail();
+        createdSessionEmails.push(gpr);
+        await signIn(gpr, 'https://staging.gpr.atlaes.de');
+        expect(welcome).toHaveBeenCalledTimes(1);
+        expect(welcome.mock.calls[0][0].email).toBe(gpr);
+        await signIn(gpr, 'https://staging.gpr.atlaes.de');
+        expect(welcome).toHaveBeenCalledTimes(1);
+
+        const vbl = uniqueEmail();
+        createdSessionEmails.push(vbl);
+        await signIn(vbl, 'https://staging.vbl.atlaes.de');
+        expect(welcome).toHaveBeenCalledTimes(1);
+      } finally {
+        welcome.mockRestore();
+      }
     });
 
     it('accepts a link once (tester run 21 Dec 2026, 3.4)', async () => {

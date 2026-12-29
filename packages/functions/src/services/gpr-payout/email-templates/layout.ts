@@ -41,6 +41,11 @@ export interface PayoutEmailContent {
   signature: string;
   /** Replaces closing + signature with the case-manager block. */
   signer?: PayoutEmailSigner | null;
+  /**
+   * Replaces every other sign-off: ready-made table rows (escaped by the
+   * caller) and their plain text. For the founder's welcome letter.
+   */
+  customSignoff?: { html: string; text: string } | null;
   /** Footer brand (defaults to Germany Pension Refund). */
   brand?: string;
 }
@@ -142,11 +147,13 @@ export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
 </td></tr>`;
 
   // No closing and no signature (internal ops notices) = no sign-off.
-  const signoff = email.signer
-    ? signerBlock(email.signer)
-    : !email.closing && !email.signature
-      ? ''
-      : `${email.closing ? row(paragraph(email.closing)) : ''}
+  const signoff = email.customSignoff
+    ? email.customSignoff.html
+    : email.signer
+      ? signerBlock(email.signer)
+      : !email.closing && !email.signature
+        ? ''
+        : `${email.closing ? row(paragraph(email.closing)) : ''}
 <tr><td style="padding:0;">${paragraph(`Best regards, ${email.signature}`, MUTED)}</td></tr>`;
   const brand = email.brand ?? GPR_BRAND;
   // Wordmark: GPR's two-line logo, otherwise the brand name.
@@ -206,7 +213,9 @@ export function renderPayoutEmailText(email: PayoutEmailContent): string {
     if (b.kind === 'bullets') return b.items.map((i) => `- ${i}`).join('\n\n');
     return `${b.label}: ${b.url}`;
   });
-  if (email.signer) {
+  if (email.customSignoff) {
+    parts.push(email.customSignoff.text);
+  } else if (email.signer) {
     const s = email.signer;
     parts.push(
       ['Kind regards,', s.name, s.role, s.brand].filter(Boolean).join('\n')
