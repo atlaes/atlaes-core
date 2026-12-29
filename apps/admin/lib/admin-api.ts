@@ -360,8 +360,17 @@ export interface PostingDateCorrection {
   nextClientUpdateDue: string | null;
   /** The next client date was already promised in a sent e-mail. */
   promiseKept: boolean;
-  draftsUpdated: number;
-  draftsFailed: boolean;
+  draftsRebuilt: number;
+  /** Edited drafts, blocked until someone checked their dates. */
+  draftsToCheck: number;
+}
+
+/** Edited e-mail drafts that a posting-date correction would flag. */
+export async function getEditedPostingDrafts(id: string): Promise<number> {
+  const { data } = await apiClient.get(
+    `/admin/claims/${id}/law-firm/posting-date`
+  );
+  return data.editedDrafts;
 }
 
 /** Correct the posting date the firm recorded; does not reopen the case. */

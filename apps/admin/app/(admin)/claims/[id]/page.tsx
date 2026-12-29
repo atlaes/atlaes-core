@@ -15,6 +15,7 @@ import {
   releaseClaimToFirm,
   rereleaseClaimToFirm,
   correctPostingDate,
+  getEditedPostingDrafts,
   setClaimRouting,
   updateClaimStatus,
   CASE_TYPE_LABELS,
@@ -232,9 +233,14 @@ export default function ClaimDetailPage() {
   const releaseMutation = useMutation({ mutationFn: () => releaseClaimToFirm(id), onSuccess: invalidate });
   const rereleaseMutation = useMutation({ mutationFn: () => rereleaseClaimToFirm(id), onSuccess: invalidate });
 
+  const editedDraftsQuery = useQuery({ queryKey: ['admin-posting-drafts', id], queryFn: () => getEditedPostingDrafts(id), enabled: !!postingForm, staleTime: 0 });
   const postingMutation = useMutation({
     mutationFn: (input: { date: string; reason: string }) => correctPostingDate(id, input),
-    onSuccess: () => { setPostingForm(null); invalidate(); },
+    onSuccess: () => {
+      setPostingForm(null);
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ['admin-client-update-case', id] });
+    },
   });
 
   const timeline = useMemo<TimelineItem[]>(() => {
@@ -416,7 +422,10 @@ export default function ClaimDetailPage() {
                 </Field>
               </div>
             </div>
-            <p className="text-xs text-gray-500">Moves the client-update schedule; a date already promised to the client stays. Unsent e-mail drafts that mention the posting date are rebuilt, so text typed into them is lost. The firm does not get access again.</p>
+            <p className="text-xs text-gray-500">Moves the client-update schedule; a date already promised to the client stays. Unsent e-mail drafts get the new date. The firm does not get access again.</p>
+            {(editedDraftsQuery.data ?? 0) > 0 && (
+              <p className="text-xs text-amber-700">An unsent e-mail to this client was edited by hand. Its text stays as it is, and it cannot be sent until someone has checked its dates under “Client e-mails”.</p>
+            )}
             <div className="flex gap-2">
               <Button variant="primary" disabled={postingMutation.isPending || !postingForm.date || !postingForm.reason.trim()} onClick={() => postingMutation.mutate(postingForm)}>{postingMutation.isPending ? 'Saving…' : 'Save corrected date'}</Button>
               <Button variant="ghost" onClick={() => setPostingForm(null)}>Cancel</Button>
@@ -425,11 +434,10 @@ export default function ClaimDetailPage() {
           </div>
         )}
         {postingMutation.isSuccess && (
-          <p className={`mt-2 text-xs ${postingMutation.data.draftsFailed ? 'text-amber-700' : 'text-gray-500'}`}>
+          <p className={`mt-2 text-xs ${postingMutation.data.draftsToCheck > 0 ? 'text-amber-700' : 'text-gray-500'}`}>
             {`Posting date is now ${formatDate(postingMutation.data.correctedDate)}.`}
             {postingMutation.data.nextClientUpdateDue && ` Next client update: ${formatDate(postingMutation.data.nextClientUpdateDue)}${postingMutation.data.promiseKept ? ' (already promised, unchanged)' : ''}.`}
-            {postingMutation.data.draftsUpdated > 0 && ' Check the open e-mail draft before sending it.'}
-            {postingMutation.data.draftsFailed && ' The open e-mail draft could not be updated: correct its dates before sending it.'}
+            {postingMutation.data.draftsToCheck > 0 && ' An edited e-mail draft is blocked until its dates are checked under “Client e-mails”.'}
           </p>
         )}
         {routeForm && (
