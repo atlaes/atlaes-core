@@ -9,8 +9,9 @@ import {
   integer,
   decimal,
   date,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 
 export const shared = pgSchema('shared');
 
@@ -232,3 +233,30 @@ export const lawFirmMembersRelations = relations(lawFirmMembers, ({ one }) => ({
     references: [users.id],
   }),
 }));
+
+/**
+ * Employer directory (migration 0062): suggestions for the employer
+ * question of the GPR and CompanyPension intake. Claims store the name as
+ * text and never reference a row here; a listed employer is no evidence of
+ * pension entitlement.
+ */
+export const employers = shared.table(
+  'employers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    name: varchar('name', { length: 255 }).notNull(),
+    cityHint: varchar('city_hint', { length: 100 }),
+    /** Other names the employer is found by. */
+    aliases: text('aliases')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** False hides it from the suggestions. */
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (t) => ({
+    nameIdx: uniqueIndex('employers_name_idx').on(sql`lower(${t.name})`),
+  })
+);

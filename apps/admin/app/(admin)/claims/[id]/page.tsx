@@ -562,6 +562,7 @@ export default function ClaimDetailPage() {
               <div>
                 <Row label="Address" value={[claim.currentAddressLine1, claim.currentAddressLine2, [claim.currentPostalCode, claim.currentCity].filter(Boolean).join(' '), claim.currentCountry].filter(Boolean).join(', ') || null} />
                 <Row label="Last German address" value={[claim.germanStreet, [claim.germanPostalCode, claim.germanCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null} />
+                {!isBav && <Row label="Last German employer" value={claim.employerName} />}
                 <Row label="Left Germany" value={formatDate(claim.moveOutDate)} />
                 <Row label="Abmeldung" value={claim.abmeldungMethod} />
                 <Row label="Health insurance" value={claim.healthInsuranceProviderName ? `${claim.healthInsuranceProviderName}${claim.healthInsuranceType ? ` (${claim.healthInsuranceType})` : ''}` : claim.healthInsuranceType} />

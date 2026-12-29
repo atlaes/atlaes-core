@@ -436,6 +436,14 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                 </span>
               </div>
               <div className="claims-review-item">
+                <span className="claims-review-label">
+                  Last employer in Germany
+                </span>
+                <span className="claims-review-value">
+                  {claim?.employerName || 'Not provided (optional)'}
+                </span>
+              </div>
+              <div className="claims-review-item">
                 <span className="claims-review-label">Payslip</span>
                 <span className="claims-review-value">
                   {getDocument('payslip') ? (
