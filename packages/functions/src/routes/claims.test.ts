@@ -5,7 +5,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import { eq } from 'drizzle-orm';
 import * as schema from '../drizzle/schema';
 import { users, profiles, documents, signatures } from '../drizzle/schema/shared';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import claims from './claims';
 import { AuthService } from '../utils/auth';
 import { claimPersonalInfo, claimCurrentAddress, claimBankDetails, completeClaim } from '../test/fixtures';
@@ -1144,6 +1144,49 @@ describe('Claims Routes', () => {
       expect(Array.isArray(data.history)).toBe(true);
       // History includes at least the transition we made
       expect(data.history.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('shows the owner no internal notes, names or ids', async () => {
+      const { token } = await createTestUserWithToken();
+      const auth = { Authorization: `Bearer ${token}` };
+      const created = (await (
+        await request('POST', '/api/claims', {}, auth)
+      ).json()) as any;
+      const claimId = created.claim.id;
+      createdClaimIds.push(claimId);
+      await testDb.insert(claimWorkflowStates).values({
+        claimId,
+        state: 'submitted',
+        triggeredBy: 'admin',
+        metadata: {
+          type: 'posting_date_corrected',
+          reason: 'internal reason',
+          note: 'internal note',
+          adminUserId: 'internal id',
+          adminEmail: 'internal@example.com',
+          firmId: 'internal firm',
+          fileName: 'internal.pdf',
+        },
+      });
+      const res = await request(
+        'GET',
+        `/api/claims/${claimId}/workflow/history`,
+        undefined,
+        auth
+      );
+      const text = await res.text();
+      expect(text).not.toContain('internal');
+      const { history } = JSON.parse(text);
+      expect(history.length).toBeGreaterThanOrEqual(2);
+      for (const entry of history) {
+        expect(Object.keys(entry).sort()).toEqual([
+          'claimId',
+          'createdAt',
+          'id',
+          'previousState',
+          'state',
+        ]);
+      }
     });
   });
 

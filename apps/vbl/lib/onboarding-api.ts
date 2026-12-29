@@ -294,8 +294,6 @@ export interface WorkflowHistoryEntry {
   claimId: string;
   state: string;
   previousState: string | null;
-  triggeredBy: string | null;
-  metadata: Record<string, unknown> | null;
   createdAt: string | null;
 }
 
