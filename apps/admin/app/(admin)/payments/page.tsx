@@ -236,14 +236,34 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
           <ErrorText error={assign.error} fallback="Could not assign" />
         )}
         {question === 'recorded_on_other_case' && (
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={assign.isPending}
-            onClick={() => confirm({ confirmOtherCase: true })}
-          >
-            I checked: not the same money, assign it
-          </Button>
+          <div className="space-y-2">
+            <Field
+              label="Why does this credit belong to this case?"
+              htmlFor={`moved-${l.id}`}
+            >
+              <input
+                id={`moved-${l.id}`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g. two credits on the bank statement, or typed on the wrong case"
+                className={inputClass}
+              />
+            </Field>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={reason.trim().length < 3 || assign.isPending}
+              onClick={() => {
+                confirm({
+                  confirmOtherCase: true,
+                  reassignmentReason: reason.trim(),
+                });
+                setReason('');
+              }}
+            >
+              I checked: assign it to this case
+            </Button>
+          </div>
         )}
         {question === 'funds_already_recorded' && (
           <div className="space-y-2">
@@ -288,7 +308,14 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
           size="sm"
           variant="danger"
           disabled={!dismissNote.trim() || dismiss.isPending}
-          onClick={() => dismiss.mutate()}
+          onClick={() => {
+            if (
+              window.confirm(
+                'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
+              )
+            )
+              dismiss.mutate();
+          }}
         >
           Dismiss
         </Button>

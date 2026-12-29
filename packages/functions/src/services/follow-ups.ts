@@ -312,6 +312,12 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
 const forCaller = (items: FollowUpItem[]) =>
   items.filter((i) => i.kind !== 'office_change');
 
+/**
+ * Nothing on a rejected claim is for the caller, although an action staff
+ * entered there stays on the list of the case managers.
+ */
+const callerCases = (cases: FollowUpCase[]) => cases.filter((c) => !c.rejected);
+
 export class FollowUpsService {
   static async list(
     list: FollowUpList,
@@ -320,13 +326,15 @@ export class FollowUpsService {
     opts: { caller?: boolean } = {}
   ): Promise<{ today: IsoDate; items: FollowUpItem[] }> {
     const today = todayIso(now);
-    const items = buildFollowUps(await loadCases(), list, range, today);
+    const loaded = await loadCases();
+    const cases = opts.caller ? callerCases(loaded) : loaded;
+    const items = buildFollowUps(cases, list, range, today);
     return { today, items: opts.caller ? forCaller(items) : items };
   }
 
   /** The claim has an entry on the caller's list, due or planned. */
   static async onOfficeList(claimId: string): Promise<boolean> {
-    const cases = await loadCases(claimId);
+    const cases = callerCases(await loadCases(claimId));
     const items = buildFollowUps(cases, 'office', 'all', todayIso());
     return forCaller(items).length > 0;
   }
@@ -337,7 +345,8 @@ export class FollowUpsService {
     opts: { caller?: boolean } = {}
   ): Promise<Record<FollowUpList, number>> {
     const today = todayIso(now);
-    const cases = await loadCases();
+    const loaded = await loadCases();
+    const cases = opts.caller ? callerCases(loaded) : loaded;
     const office = buildFollowUps(cases, 'office', 'due', today);
     if (opts.caller) return { office: forCaller(office).length, client: 0 };
     return {

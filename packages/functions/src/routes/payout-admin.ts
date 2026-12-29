@@ -364,6 +364,10 @@ router.post('/releases/:id/invoice', validateUuidParams('id'), async (c) => {
       .object({ confirmedAbsent: z.boolean().optional() })
       .safeParse((await c.req.json().catch(() => null)) ?? {});
     if (!input.success) return bad(c, input.error.flatten());
+    if (input.data.confirmedAbsent) {
+      const denied = await denyWithout(c, 'invoices.confirm_absent');
+      if (denied) return denied;
+    }
     const invoice = await InvoicingService.issueForRelease(
       pid(c, 'id'),
       actorOf(c).id,

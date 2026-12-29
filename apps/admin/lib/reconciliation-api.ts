@@ -52,8 +52,9 @@ export async function searchPaymentCases(
 
 /** What staff confirmed after the server found money that looks the same. */
 export interface AssignConfirmation {
-  /** Recorded by hand on another case, but not the same money. */
+  /** Known from another case; a manager books it here, with the reason. */
   confirmOtherCase?: boolean;
+  reassignmentReason?: string;
   /** Why this is a second, separate payment for the same case. */
   separateReason?: string;
 }

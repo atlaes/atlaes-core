@@ -43,6 +43,13 @@ import {
   type StatementLineRow,
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
+import { forbiddenMessage } from '../../utils/staff-roles';
+import { StaffRolesService } from '../staff-roles';
+import {
+  auditReassignment,
+  bookedElsewhere,
+  type BookedElsewhere,
+} from '../payout-queue/booked-elsewhere';
 import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
 import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
@@ -128,6 +135,7 @@ const HAND_RECORD_DAYS = 60;
 
 interface HandRecord {
   claimId: string;
+  releaseId: string | null;
   /** Of its release; null when it has none. */
   status: string | null;
   text: string;
@@ -139,12 +147,22 @@ const listHand = (records: HandRecord[]) =>
 const unbookedNote = (hand: HandRecord[]) =>
   `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`;
 
-/**
- * Who may decide that an identical credit is a second payment (handover
- * ch. 07: a disputed duplicate is approved by a manager). Every admin for
- * now. TODO: require the capability `money.approve_difference`.
- */
-async function assertMayApproveSecondPayment(_adminId: string): Promise<void> {}
+/** Handover ch. 07: a disputed duplicate, or money that moves, is a manager's. */
+async function assertMay(
+  adminId: string,
+  capability: 'money.approve_difference' | 'money.reassign',
+  found?: string
+): Promise<void> {
+  if (await StaffRolesService.staffCan(adminId, capability)) return;
+  throw new PayoutFlowError(
+    [found, forbiddenMessage(capability)].filter(Boolean).join(' '),
+    403,
+    'role_forbidden'
+  );
+}
+
+const MOVED_CREDIT =
+  'A credit of this amount with the same reference or value date was booked before, on another case or on a release that was cancelled.';
 
 /** Lines that stand for a credit of their own, not for one seen before. */
 const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
@@ -409,6 +427,14 @@ export class StatementImportService {
         await this.leaveToStaff(line, unbookedNote(hand));
         return;
       }
+      // The same rule as for staff: an upload never moves booked money.
+      if (await this.movedCredit(line, line.claimId!)) {
+        await this.leaveToStaff(
+          line,
+          `${MOVED_CREDIT} A manager has to decide which case it belongs to.`
+        );
+        return;
+      }
       await FundsService.recordFundsReceived({
         claimId: line.claimId!,
         amountEur: Number(line.amount),
@@ -498,6 +524,7 @@ export class StatementImportService {
         lawFirmRef: claimsTable.lawFirmRef,
         amount: fundsReceipts.amountReceived,
         valueDate: fundsReceipts.valueDate,
+        releaseId: payoutReleases.id,
         status: payoutReleases.status,
       })
       .from(fundsReceipts)
@@ -521,9 +548,23 @@ export class StatementImportService {
       .orderBy(asc(fundsReceipts.createdAt));
     return rows.map((r) => ({
       claimId: r.claimId,
+      releaseId: r.releaseId,
       status: r.status,
       text: `EUR ${r.amount}, value date ${r.valueDate}, case ${nameOf(r) || r.claimId}${r.lawFirmRef ? ` (${r.lawFirmRef})` : ''}`,
     }));
+  }
+
+  /** This credit is known from another case, or came back from one. */
+  private static movedCredit(
+    line: StatementLineRow,
+    claimId: string
+  ): Promise<BookedElsewhere | null> {
+    return bookedElsewhere({
+      claimId,
+      amountEur: Number(line.amount),
+      valueDate: line.valueDate!,
+      reference: line.reference,
+    });
   }
 
   /**
@@ -832,11 +873,13 @@ export class StatementImportService {
    * that looks recorded already is refused with a code, and booked only
    * with the matching confirmation:
    *  - `recorded_on_other_case`: recorded by hand on another case of the
-   *    firm → `confirmOtherCase`;
+   *    firm, or known from another booking (payout-queue/booked-elsewhere)
+   *    → `confirmOtherCase` with `reassignmentReason`;
    *  - `funds_already_recorded`: recorded on this case → `separateReason`,
    *    why this is a second, separate payment;
    *  - `second_payment_waits`: the first payout is not signed yet, so a
    *    second payment has to wait.
+   * Both confirmations are a manager's; anyone else is refused.
    */
   static async assign(input: {
     lineId: string;
@@ -844,8 +887,10 @@ export class StatementImportService {
     adminId: string;
     note?: string | null;
     confirmOtherCase?: boolean;
+    reassignmentReason?: string | null;
     separateReason?: string | null;
   }): Promise<void> {
+    const reason = input.reassignmentReason?.trim() || null;
     const separate = input.separateReason?.trim() || null;
     const [line] = await db
       .select()
@@ -866,7 +911,9 @@ export class StatementImportService {
         'Invalid claim: the case is not handled by the firm whose account received the funds'
       );
     }
-    if (separate) await assertMayApproveSecondPayment(input.adminId);
+    if (separate) await assertMay(input.adminId, 'money.approve_difference');
+    if (input.confirmOtherCase)
+      await assertMay(input.adminId, 'money.reassign');
     const hand = await this.handRecorded(line);
     // An open release is refused below, with what to do about it.
     const same = hand.filter(
@@ -879,14 +926,38 @@ export class StatementImportService {
         'funds_already_recorded'
       );
     const other = hand.filter((r) => r.claimId !== claim.id);
-    if (other.length && !input.confirmOtherCase)
-      throw new PayoutFlowError(
-        `The same amount was recorded by hand on another case of this firm: ${listHand(other)}. Check that it is not the same money`,
-        409,
-        'recorded_on_other_case'
-      );
+    const moved = await this.movedCredit(line, claim.id);
+    // Where the money was booked before, each case once.
+    const from: BookedElsewhere[] = moved ? [moved] : [];
+    for (const r of other)
+      if (!from.some((f) => f.claimId === r.claimId))
+        from.push({
+          kind: 'other_case',
+          claimId: r.claimId,
+          releaseId: r.releaseId,
+          statementLineId: null,
+        });
+    if (from.length) {
+      const found = other.length
+        ? `The same amount was recorded by hand on another case of this firm: ${listHand(other)}.`
+        : MOVED_CREDIT;
+      await assertMay(input.adminId, 'money.reassign', found);
+      if (!input.confirmOtherCase)
+        throw new PayoutFlowError(
+          `${found} Check whether it is the same money, then confirm with a reason`,
+          409,
+          'recorded_on_other_case'
+        );
+      if (!reason)
+        throw new PayoutFlowError(
+          'Give the reason for booking this credit on this case',
+          400,
+          'reason_required'
+        );
+    }
+    let toReleaseId: string;
     try {
-      await FundsService.recordFundsReceived({
+      const booked = await FundsService.recordFundsReceived({
         claimId: claim.id,
         amountEur: Number(line.amount),
         valueDate: line.valueDate!,
@@ -913,12 +984,24 @@ export class StatementImportService {
         statementReference: line.reference,
         actorId: input.adminId,
       });
+      toReleaseId = booked.payoutReleaseId;
     } catch (error) {
       if ((error as { code?: string }).code === LINE_RESOLVED)
         throw new Error('Invalid state: line already resolved');
       throw error;
     }
-    if (separate || (other.length && input.confirmOtherCase))
+    for (const f of from)
+      await auditReassignment({
+        from: f,
+        toClaimId: claim.id,
+        toReleaseId,
+        amountEur: Number(line.amount),
+        valueDate: line.valueDate!,
+        reference: line.reference,
+        reason: reason!,
+        actorId: input.adminId,
+      });
+    if (separate || other.length)
       await db.insert(auditLogs).values({
         userId: input.adminId,
         action: 'statement_line_confirmed',

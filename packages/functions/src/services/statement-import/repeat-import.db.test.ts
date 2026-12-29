@@ -123,7 +123,11 @@ beforeAll(async () => {
   firmId = f.id;
   const [u] = await db
     .insert(users)
-    .values({ email: `repeat-${tag}@example.com`, emailVerified: true })
+    .values({
+      email: `repeat-${tag}@example.com`,
+      emailVerified: true,
+      role: 'admin',
+    })
     .returning();
   userId = u.id;
 });
@@ -371,7 +375,14 @@ describe('only staff book a line from their queue', () => {
       code: 'recorded_on_other_case',
     });
     expect(await amounts(x.id)).toEqual([]);
-    await StatementImportService.assign({ ...args, confirmOtherCase: true });
+    const confirmed = { ...args, confirmOtherCase: true };
+    await expect(
+      StatementImportService.assign(confirmed)
+    ).rejects.toMatchObject({ status: 400, code: 'reason_required' });
+    await StatementImportService.assign({
+      ...confirmed,
+      reassignmentReason: 'two credits on the bank statement',
+    });
     expect(await amounts(x.id)).toEqual(['2000.00']);
     const [audit] = await db
       .select()
@@ -403,6 +414,7 @@ describe('only staff book a line from their queue', () => {
       claimId: x.id,
       adminId: userId,
       confirmOtherCase: true,
+      reassignmentReason: 'two credits on the bank statement',
     });
     expect(await amounts(x.id)).toEqual(['2050.00']);
   });

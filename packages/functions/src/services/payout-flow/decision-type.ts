@@ -11,6 +11,7 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../../drizzle/schema/claims';
+import { StaffRolesService } from '../staff-roles';
 import { PayoutFlowError, type Actor } from './index';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -26,24 +27,22 @@ export interface DecisionTypeEvidence {
   overrideReason?: string | null;
 }
 
-/**
- * Who may overrule the block. Any admin for now.
- * TODO: capability `decision.override_type` (staff roles, manager only).
- */
-export function canOverrideDecisionType(_actor: Actor): boolean {
-  return true;
+/** Who may overrule the block: managers (utils/staff-roles.ts). */
+export function canOverrideDecisionType(actor: Actor): Promise<boolean> {
+  return StaffRolesService.staffCan(actor.id, 'decision.override_type');
 }
 
 /**
  * Throws unless the document may become a refund decision. Returns whether
  * that took an override, which the caller then logs. The extraction only
- * counts for GPR: it does not know VBL or bAV letters.
+ * counts for GPR: it does not know VBL or bAV letters. Reads the staff role,
+ * so call it outside a transaction.
  */
-export function checkDecisionType(
+export async function checkDecisionType(
   claim: ClaimRow,
   e: DecisionTypeEvidence,
   actor: Actor
-): { overridden: boolean } {
+): Promise<{ overridden: boolean }> {
   const drv = resolveCaseType(claim) === 'drv_refund';
   const reason = e.overrideReason?.trim();
   if (e.letterType === 'rejection' || (drv && e.read === false)) {
@@ -53,7 +52,7 @@ export function checkDecisionType(
         409,
         'not_a_refund_decision'
       );
-    if (!canOverrideDecisionType(actor))
+    if (!(await canOverrideDecisionType(actor)))
       throw new PayoutFlowError(
         'You may not overrule the letter type; ask a manager',
         403,

@@ -34,6 +34,10 @@ export const CAPABILITIES = {
   'money.reassign': 'reassign money that was already booked',
   'money.approve_difference':
     'approve an amount difference or a further payment',
+  /** A rejection by its wording, published as a refund decision after all. */
+  'decision.override_type': 'overrule the type of a letter',
+  /** Creates the invoice although Lexware may already hold one. */
+  'invoices.confirm_absent': 'confirm that a document is not in Lexware',
   'finance.view': 'see financial totals and settlement exports',
   /** No route yet: original bank statement files are not served to staff. */
   'statements.download': 'download original bank statements',

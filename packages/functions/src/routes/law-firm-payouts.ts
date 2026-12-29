@@ -575,7 +575,9 @@ adminPayouts.post(
         z.object({
           claimId: z.string().uuid(),
           note: z.string().max(1000).optional(),
+          // Managers: the credit is known elsewhere and moves to this case.
           confirmOtherCase: z.boolean().optional(),
+          reassignmentReason: z.string().trim().max(1000).nullish(),
           separateReason: z.string().trim().min(3).max(500).optional(),
         })
       );
@@ -596,6 +598,7 @@ adminPayouts.post(
         adminId: c.get('user').id,
         note: parsed.data.note ?? null,
         confirmOtherCase: parsed.data.confirmOtherCase,
+        reassignmentReason: parsed.data.reassignmentReason,
         separateReason: parsed.data.separateReason,
       });
       return c.json({ success: true });
@@ -693,6 +696,10 @@ adminPayouts.post(
     try {
       const parsed = await body(c, confirmedAbsentSchema.nullable());
       if (!parsed.success) return invalid(c, parsed);
+      if (parsed.data?.confirmedAbsent) {
+        const denied = await denyWithout(c, 'invoices.confirm_absent');
+        if (denied) return denied;
+      }
       const invoice = await InvoicingService.retryPending(
         c.req.param('id') as string,
         c.get('user').id,
@@ -720,6 +727,10 @@ adminPayouts.post(
         })
       );
       if (!parsed.success) return invalid(c, parsed);
+      if (parsed.data.confirmedAbsent) {
+        const denied = await denyWithout(c, 'invoices.confirm_absent');
+        if (denied) return denied;
+      }
       const result = await InvoicingService.cancel(
         c.req.param('id') as string,
         {

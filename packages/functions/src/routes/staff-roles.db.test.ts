@@ -21,6 +21,7 @@ import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import {
   auditLogs,
+  lawFirmMembers,
   documents,
   lawFirms,
   users,
@@ -38,6 +39,7 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { PayoutFlowService } from '../services/payout-flow';
+import * as extraction from '../services/drv-refund-decision-extraction';
 import { deps as letterDeps } from '../services/law-firm-letters';
 import { StaffRolesService } from '../services/staff-roles';
 import type { StaffRole } from '../utils/staff-roles';
@@ -149,6 +151,17 @@ const recordDecision = (claim: string, refundAmountEur: number | null) =>
     { id: ids.manager }
   );
 
+const reassignments = (claimIds: string[]) =>
+  db
+    .select()
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.action, 'payout_funds_reassigned'),
+        inArray(auditLogs.resourceId, claimIds)
+      )
+    );
+
 const officeAction = (label: string) => ({
   type: 'status_enquiry' as const,
   label,
@@ -198,6 +211,7 @@ afterAll(async () => {
   await db.delete(payoutLines).where(inArray(payoutLines.claimId, extraClaims));
   await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
   await db.delete(claimsTable).where(inArray(claimsTable.id, extraClaims));
+  await db.delete(lawFirmMembers).where(eq(lawFirmMembers.lawFirmId, firmId));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
   await db.delete(documents).where(inArray(documents.userId, all));
   await db.delete(users).where(inArray(users.id, all));
@@ -487,8 +501,17 @@ describe('case manager', () => {
       expect((await json(res)).capability).toBe('money.reassign');
     }
 
-    const moved = await reconcile('manager', 'assign', { claimId: b });
+    const bare = await reconcile('manager', 'assign', { claimId: b });
+    expect(bare.status).toBe(409);
+    expect((await json(bare)).code).toBe('recorded_on_other_case');
+    const moved = await reconcile('manager', 'assign', {
+      claimId: b,
+      confirmOtherCase: true,
+      reassignmentReason: 'The reference names this client',
+    });
     expect(moved.status).toBe(200);
+    // This credit came back from case a and is kept on both histories.
+    expect(await reassignments([a, b])).toHaveLength(2);
 
     // The same credit on a third case.
     const third = await funds('case_manager', d, credit);
@@ -511,15 +534,9 @@ describe('case manager', () => {
       .select()
       .from(payoutReleases)
       .where(eq(payoutReleases.claimId, b));
-    const entries = await db
-      .select()
-      .from(auditLogs)
-      .where(
-        and(
-          eq(auditLogs.action, 'payout_funds_reassigned'),
-          inArray(auditLogs.resourceId, [b, d])
-        )
-      );
+    const entries = (await reassignments([b, d])).filter(
+      (e) => (e.details as { toClaimId: string }).toClaimId === d
+    );
     expect(entries).toHaveLength(2);
     for (const [on, other] of [
       [b, d],
@@ -540,6 +557,151 @@ describe('case manager', () => {
     const other = { amountEur: 99, valueDate: '2026-12-06', reference: null };
     const fresh = await makeClaim('Fresh');
     expect((await funds('case_manager', fresh, other)).status).toBe(201);
+  });
+
+  it('typed by hand on one case, then its statement line on another', async () => {
+    const [a, e] = [await makeClaim('Typed'), await makeClaim('Lined')];
+    const credit = { amountEur: 2718.28, valueDate: '2026-12-07' };
+    const typed = await call(
+      'case_manager',
+      'POST',
+      `/admin/payout/claims/${a}/funds`,
+      credit
+    );
+    expect(typed.status).toBe(201);
+    const [line] = await db
+      .insert(statementLines)
+      .values({
+        importId,
+        lawFirmId: firmId,
+        lineNo: 2,
+        dedupeHash: `${tag}-2`,
+        amount: '2718.28',
+        valueDate: credit.valueDate,
+        reference: `DRV ${tag} 78`,
+        status: 'unmatched',
+      })
+      .returning();
+    const assign = (who: Who, body: object = {}) =>
+      call(who, 'POST', `/admin/payouts/reconciliation/${line.id}/assign`, {
+        claimId: e,
+        ...body,
+      });
+    const confirmed = {
+      confirmOtherCase: true,
+      reassignmentReason: 'Typed on the wrong case',
+    };
+    for (const body of [
+      {},
+      confirmed,
+      { separateReason: 'two credits on the statement' },
+    ]) {
+      const res = await assign('case_manager', body);
+      expect(res.status).toBe(403);
+      expect((await json(res)).code).toBe('role_forbidden');
+    }
+    const open = async () =>
+      (
+        await db
+          .select()
+          .from(payoutReleases)
+          .where(eq(payoutReleases.claimId, e))
+      ).length;
+    expect(await open()).toBe(0);
+    expect((await json(await assign('manager'))).code).toBe(
+      'recorded_on_other_case'
+    );
+    const unexplained = await assign('manager', { confirmOtherCase: true });
+    expect((await json(unexplained)).code).toBe('reason_required');
+    expect(await open()).toBe(0);
+    expect((await assign('manager', confirmed)).status).toBe(200);
+    expect(await open()).toBe(1);
+    const entries = await reassignments([a, e]);
+    expect(entries.map((x) => x.resourceId).sort()).toEqual([a, e].sort());
+    for (const x of entries)
+      expect(x).toMatchObject({
+        userId: ids.manager,
+        details: {
+          fromClaimId: a,
+          toClaimId: e,
+          reason: 'Typed on the wrong case',
+        },
+      });
+  });
+
+  it('may not say that an invoice is not in Lexware', async () => {
+    for (const path of [
+      `/admin/payout/releases/${NIL}/invoice`,
+      `/admin/payouts/invoices/${NIL}/retry`,
+      `/admin/payouts/invoices/${NIL}/cancel`,
+    ]) {
+      const body = { confirmedAbsent: true, reason: 'typo', reissue: false };
+      const refused = await call('case_manager', 'POST', path, body);
+      expect(refused.status, path).toBe(403);
+      expect((await json(refused)).capability).toBe('invoices.confirm_absent');
+      expect((await call('manager', 'POST', path, body)).status).not.toBe(403);
+      const plain = { reason: 'typo', reissue: false };
+      expect((await call('case_manager', 'POST', path, plain)).status).not.toBe(
+        403
+      );
+    }
+  });
+
+  it('cannot overrule the type of a letter', async () => {
+    const send = (who: Who, claim: string) => {
+      const form = new FormData();
+      form.set(
+        'file',
+        new File([Buffer.from('%PDF-1.4\n%%EOF')], 'r.pdf', {
+          type: 'application/pdf',
+        })
+      );
+      form.set('refundAmountEur', '100');
+      form.set('decisionTypeOverride', 'It grants the refund on page 2');
+      return app.request(`/api/admin/payout/claims/${claim}/decision`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tokens[who]}` },
+        body: form,
+      });
+    };
+    const spy = vi
+      .spyOn(extraction, 'extractDrvRefundDecisionDetails')
+      .mockResolvedValue({
+        details: { isRefundDecision: false },
+        rawText: '',
+        confidence: 1,
+        missingFields: [],
+        model: 'test',
+      } as never);
+    try {
+      const claim = await makeClaim('Override');
+      const refused = await send('case_manager', claim);
+      expect(refused.status).toBe(403);
+      expect((await json(refused)).code).toBe('override_not_allowed');
+      expect((await send('manager', claim)).status).toBe(201);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('sets no law firm rights; a manager does', async () => {
+    const [member] = await db
+      .insert(lawFirmMembers)
+      .values({ lawFirmId: firmId, userId: ids.client })
+      .returning();
+    const path = `/admin/law-firms/${firmId}/members/${member.id}/rights`;
+    const body = { payouts: true };
+    const right = async () =>
+      (
+        await db
+          .select()
+          .from(lawFirmMembers)
+          .where(eq(lawFirmMembers.id, member.id))
+      )[0].rightPayouts;
+    expect((await call('case_manager', 'PATCH', path, body)).status).toBe(403);
+    expect(await right()).toBe(false);
+    expect((await call('manager', 'PATCH', path, body)).status).toBe(200);
+    expect(await right()).toBe(true);
   });
 
   it('books equal credits of different clients', async () => {
@@ -866,8 +1028,35 @@ describe('a known difference stays with a manager', () => {
         );
         expect(res.status).toBe(200);
       };
-      return { claim, row, explain, arrive };
+      const amend = (who: Who, refundAmountEur: number) =>
+        call(
+          who,
+          'PATCH',
+          `/admin/payout/claims/${claim}/decision/${decision.id}`,
+          { refundAmountEur }
+        );
+      return { claim, row, explain, arrive, amend };
     }
+
+    it('an approved prior award covers the approved amount only', async () => {
+      const cm = await further(null);
+      await cm.explain('manager', 5500);
+      expect((await cm.amend('case_manager', 7500)).status).toBe(200);
+      await cm.arrive(2000);
+      expect((await cm.row()).matchedAt).toBeNull();
+      expect((await cm.row()).matchHeldAt).not.toBeNull();
+      // The same amount again changes nothing; a manager approves anew.
+      for (const [who, amount, credit] of [
+        ['case_manager', 7000, 1500],
+        ['manager', 7500, 2000],
+      ] as const) {
+        const f = await further(null);
+        await f.explain('manager', 5500);
+        expect((await f.amend(who, amount)).status).toBe(200);
+        await f.arrive(credit);
+        expect((await f.row()).matchedBy).toBe('auto');
+      }
+    });
 
     it('the prior award cannot be chosen to fit', async () => {
       const atOnce = await further(1500);
@@ -1334,6 +1523,39 @@ describe('caller', () => {
       await db.update(claimsTable).set({ status }).where(eq(claimsTable.id, c));
       expect((await call('caller', 'GET', claim)).status, status).toBe(403);
     }
+  });
+
+  it('a rejected claim: the written action stays for case managers only', async () => {
+    const c = await makeClaim('Turned');
+    const plan = { ...officeAction('Return the file'), dueDate: '2026-01-15' };
+    const url = `/admin/client-updates/claims/${c}/office-action`;
+    expect((await call('manager', 'PUT', url, plan)).status).toBe(200);
+    const list = async (who: Who) =>
+      (
+        await json(
+          await call(who, 'GET', '/admin/follow-ups?list=office&range=all')
+        )
+      ).items.filter((i: { claimId: string }) => i.claimId === c);
+    const due = async (who: Who) =>
+      (await json(await call(who, 'GET', '/admin/follow-ups/counts'))).due
+        .office;
+    expect(await list('caller')).toHaveLength(1);
+    const before = [await due('caller'), await due('case_manager')];
+    await db
+      .update(claimsTable)
+      .set({ status: 'rejected' })
+      .where(eq(claimsTable.id, c));
+    expect(await list('case_manager')).toMatchObject([
+      { kind: 'office_action', label: 'Return the file' },
+    ]);
+    expect(await list('caller')).toEqual([]);
+    expect([await due('caller'), await due('case_manager')]).toEqual([
+      before[0] - 1,
+      before[1],
+    ]);
+    expect(
+      (await call('caller', 'GET', `/admin/client-updates/claims/${c}`)).status
+    ).toBe(403);
   });
 
   it('reports a new office to the case manager', async () => {
