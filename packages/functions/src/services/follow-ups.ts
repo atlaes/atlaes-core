@@ -175,7 +175,7 @@ const isoOf = (d: Date | string | null | undefined): IsoDate | null => {
 };
 
 /** Claims that can still need an action (no drafts, no rejected cases). */
-async function loadCases(): Promise<FollowUpCase[]> {
+async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
   const rows = await db
     .select({
       id: claimCase.id,
@@ -191,7 +191,12 @@ async function loadCases(): Promise<FollowUpCase[]> {
       clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
     })
     .from(claimCase)
-    .where(notInArray(claimCase.status, ['draft', 'rejected']));
+    .where(
+      and(
+        notInArray(claimCase.status, ['draft', 'rejected']),
+        claimId ? eq(claimCase.id, claimId) : undefined
+      )
+    );
   if (rows.length === 0) return [];
   const ids = rows.map((r: { id: string }) => r.id);
   const [meta, drafts] = await Promise.all([
@@ -252,6 +257,12 @@ export class FollowUpsService {
       today,
       items: buildFollowUps(await loadCases(), list, range, today),
     };
+  }
+
+  /** The claim has an entry on the pension office list, due or planned. */
+  static async onOfficeList(claimId: string): Promise<boolean> {
+    const cases = await loadCases(claimId);
+    return buildFollowUps(cases, 'office', 'all', todayIso()).length > 0;
   }
 
   /** Items due today or overdue, per list (nav and tab badges). */

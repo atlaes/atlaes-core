@@ -414,6 +414,13 @@
       "when": 1799000400000,
       "tag": "0062_employer_directory",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1799000800000,
+      "tag": "0066_staff_roles",
+      "breakpoints": true
     }
   ]
 }

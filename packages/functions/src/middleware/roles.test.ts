@@ -1,7 +1,8 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
 import { requireRole } from './roles';
 import type { AuthUser } from './auth';
+import { StaffRolesService } from '../services/staff-roles';
 
 function appWithUser(user: AuthUser | null, ...roles: string[]) {
   const app = new Hono();
@@ -21,6 +22,13 @@ const asRole = (role: string): AuthUser => ({
 });
 
 describe('requireRole', () => {
+  // The staff roles themselves: routes/staff-roles.db.test.ts.
+  let roleOf: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    roleOf = vi.spyOn(StaffRolesService, 'roleOf').mockResolvedValue('manager');
+  });
+  afterEach(() => roleOf.mockRestore());
+
   it('passes a listed role', async () => {
     const res = await appWithUser(asRole('law_firm'), 'law_firm').request('/x');
     expect(res.status).toBe(200);
