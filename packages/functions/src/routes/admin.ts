@@ -1220,6 +1220,16 @@ const inviteMemberSchema = z.object({
   firstName: z.string().min(1).max(100),
   lastName: z.string().min(1).max(100),
   role: z.enum(LAW_FIRM_MEMBER_ROLES).optional(),
+  // Payouts are not part of an invitation: a separate, deliberate step.
+  rights: z
+    .object({
+      filing: z.boolean(),
+      letters: z.boolean(),
+      statements: z.boolean(),
+    })
+    .partial()
+    .strict()
+    .optional(),
 });
 
 admin.post(
@@ -1245,6 +1255,44 @@ admin.post(
           : 500;
       if (status === 500) logger.error('Admin invite member error:', error);
       return c.json({ success: false, error: message }, status);
+    }
+  }
+);
+
+const memberRightsSchema = z
+  .object({
+    filing: z.boolean(),
+    letters: z.boolean(),
+    statements: z.boolean(),
+    payouts: z.boolean(),
+  })
+  .partial()
+  .strict()
+  .refine((r) => Object.keys(r).length > 0, 'No right given');
+
+admin.patch(
+  '/law-firms/:id/members/:memberId/rights',
+  validateUuidParams('id', 'memberId'),
+  zValidator('json', memberRightsSchema),
+  async (c) => {
+    try {
+      const member = await LawFirmService.setMemberRights(
+        c.req.param('id'),
+        c.req.param('memberId'),
+        c.get('user').id,
+        c.req.valid('json')
+      );
+      if (!member) {
+        return c.json({ success: false, error: 'Member not found' }, 404);
+      }
+      return c.json({ success: true, member });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('Invalid')) {
+        return c.json({ success: false, error: message }, 409);
+      }
+      logger.error('Admin member rights error:', error);
+      return c.json({ success: false, error: 'Failed to save rights' }, 500);
     }
   }
 );

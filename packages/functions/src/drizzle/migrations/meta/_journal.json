@@ -414,6 +414,13 @@
       "when": 1799000400000,
       "tag": "0062_employer_directory",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1799000600000,
+      "tag": "0064_law_firm_member_rights",
+      "breakpoints": true
     }
   ]
 }

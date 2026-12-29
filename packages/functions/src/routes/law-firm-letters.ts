@@ -13,6 +13,7 @@ import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
 import {
@@ -104,7 +105,8 @@ lawFirmLetters.use(
   authMiddleware,
   requireRole('law_firm', 'admin'),
   firmScope,
-  requirePortalSecurity
+  requirePortalSecurity,
+  requireFirmRight('letters')
 );
 
 lawFirmLetters.get('/', async (c) => {

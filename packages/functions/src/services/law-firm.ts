@@ -22,7 +22,9 @@ import {
   profiles,
   signatures,
   users,
+  LAW_FIRM_RIGHTS,
   type LawFirmMemberRole,
+  type LawFirmRights,
 } from '../drizzle/schema/shared';
 import {
   caseIdentifier,
@@ -75,6 +77,8 @@ import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 import { isSurvivorClaim } from './survivor-claim';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
+import { payoutDecisions } from '../drizzle/schema/payout';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -173,6 +177,7 @@ export interface LawFirmMembership {
   lawFirmId: string;
   userId: string;
   role: LawFirmMemberRole;
+  rights: LawFirmRights;
   active: boolean;
   firstSignInAt: Date | null;
   createdAt: Date | null;
@@ -256,6 +261,22 @@ function mapFirm(row: typeof lawFirms.$inferSelect): LawFirmSummary {
   };
 }
 
+function rightsOf(row: typeof lawFirmMembers.$inferSelect): LawFirmRights {
+  return {
+    filing: row.rightFiling,
+    letters: row.rightLetters,
+    statements: row.rightStatements,
+    payouts: row.rightPayouts,
+  };
+}
+
+const rightColumns = (rights: LawFirmRights) => ({
+  rightFiling: rights.filing,
+  rightLetters: rights.letters,
+  rightStatements: rights.statements,
+  rightPayouts: rights.payouts,
+});
+
 function mapMembership(
   row: typeof lawFirmMembers.$inferSelect
 ): LawFirmMembership {
@@ -264,6 +285,7 @@ function mapMembership(
     lawFirmId: row.lawFirmId,
     userId: row.userId,
     role: row.role as LawFirmMemberRole,
+    rights: rightsOf(row),
     active: row.active,
     firstSignInAt: row.firstSignInAt ?? null,
     createdAt: row.createdAt,
@@ -508,6 +530,10 @@ export class LawFirmService {
    * admin, or a named admin (utils/admin-allowlist) who has not signed in
    * yet, keeps or gets admin at sign-in and gains the membership, so
    * ops/developers can check the portal with one account.
+   *
+   * `rights` apply to a new or a returning member; an active member keeps
+   * the stored rights (resent invitation). Payouts are never granted here,
+   * only by setMemberRights.
    */
   static async inviteMember(
     firmId: string,
@@ -517,6 +543,7 @@ export class LawFirmService {
       firstName: string;
       lastName: string;
       role?: LawFirmMemberRole;
+      rights?: Partial<Omit<LawFirmRights, 'payouts'>>;
     }
   ): Promise<LawFirmMembership & { email: string; magicLinkUrl?: string }> {
     const firm = await this.getFirm(firmId);
@@ -546,6 +573,12 @@ export class LawFirmService {
     }
 
     const role: LawFirmMemberRole = input.role ?? 'member';
+    const newRights: LawFirmRights = {
+      filing: input.rights?.filing ?? true,
+      letters: input.rights?.letters ?? true,
+      statements: input.rights?.statements ?? true,
+      payouts: false,
+    };
     const membership = await db.transaction(async (tx: any) => {
       if (!keepsAdminRole) {
         await tx
@@ -558,7 +591,12 @@ export class LawFirmService {
       if (existing) {
         [row] = await tx
           .update(lawFirmMembers)
-          .set({ role, active: true, updatedAt: new Date() })
+          .set({
+            role,
+            active: true,
+            ...(existing.active ? {} : rightColumns(newRights)),
+            updatedAt: new Date(),
+          })
           .where(eq(lawFirmMembers.id, existing.id))
           .returning();
       } else {
@@ -568,6 +606,7 @@ export class LawFirmService {
             lawFirmId: firmId,
             userId: user!.id,
             role,
+            ...rightColumns(newRights),
             invitedBy: adminUserId,
           })
           .returning();
@@ -582,6 +621,7 @@ export class LawFirmService {
           memberUserId: user!.id,
           email,
           role,
+          rights: rightsOf(row),
           reinvite: !!existing,
           keepsAdminRole,
         },
@@ -644,6 +684,77 @@ export class LawFirmService {
       });
     });
     return true;
+  }
+
+  /**
+   * Sets the given rights of an active member; the others stay. Takes
+   * effect on the member's next request (getFirmContext reads them each
+   * time). Payouts belong to one person per firm: a second one is refused
+   * until the right is taken from the first. Null = no such active member.
+   */
+  static async setMemberRights(
+    firmId: string,
+    memberId: string,
+    adminUserId: string,
+    changes: Partial<LawFirmRights>
+  ): Promise<LawFirmMembership | null> {
+    return db.transaction(async (tx: any) => {
+      // The firm row serialises two grants made at the same time.
+      await tx
+        .select({ id: lawFirms.id })
+        .from(lawFirms)
+        .where(eq(lawFirms.id, firmId))
+        .for('update');
+      const members: (typeof lawFirmMembers.$inferSelect)[] = await tx
+        .select()
+        .from(lawFirmMembers)
+        .where(
+          and(
+            eq(lawFirmMembers.lawFirmId, firmId),
+            eq(lawFirmMembers.active, true)
+          )
+        )
+        .for('update');
+      const member = members.find((m) => m.id === memberId);
+      if (!member) return null;
+
+      const before = rightsOf(member);
+      const after = { ...before };
+      for (const right of LAW_FIRM_RIGHTS) {
+        if (changes[right] !== undefined) after[right] = changes[right]!;
+      }
+      if (LAW_FIRM_RIGHTS.every((r) => before[r] === after[r])) {
+        return mapMembership(member);
+      }
+      if (
+        after.payouts &&
+        !before.payouts &&
+        members.some((m) => m.id !== memberId && m.rightPayouts)
+      ) {
+        throw new Error(
+          'Invalid rights: another person at the firm has the payout right. Take it away there first.'
+        );
+      }
+
+      const [row] = await tx
+        .update(lawFirmMembers)
+        .set({ ...rightColumns(after), updatedAt: new Date() })
+        .where(eq(lawFirmMembers.id, memberId))
+        .returning();
+      await tx.insert(auditLogs).values({
+        userId: adminUserId,
+        action: 'law_firm_member_rights_changed',
+        resource: 'law_firm',
+        resourceId: firmId,
+        details: {
+          memberUserId: member.userId,
+          membershipId: memberId,
+          before,
+          after,
+        },
+      });
+      return mapMembership(row);
+    });
   }
 
   // ---------------- assignment (called from the routing switch) ----------------
@@ -1025,8 +1136,15 @@ export class LawFirmService {
     return row ?? null;
   }
 
-  /** What the firm sees on the case screen. No bank account beyond a mask. */
-  static async getCaseDetailForFirm(firmId: string, claimId: string) {
+  /**
+   * What the firm sees on the case screen. No bank account beyond a mask,
+   * and nothing of the payout for a person without the payout right.
+   */
+  static async getCaseDetailForFirm(
+    firmId: string,
+    claimId: string,
+    rights: LawFirmRights
+  ) {
     const claim = await this.getClaimRowForFirm(firmId, claimId, {
       visibleOnly: true,
     });
@@ -1046,7 +1164,11 @@ export class LawFirmService {
         : null;
 
     const [correspondence, events, userInfo] = await Promise.all([
-      this.listCorrespondence(claimId),
+      rights.letters
+        ? this.listCorrespondence(claimId, {
+            hidePayoutDocuments: !rights.payouts,
+          })
+        : [],
       this.listCaseEvents(claimId),
       ClaimsApplicationService.getClaimUserInfo(claimId),
     ]);
@@ -1061,7 +1183,7 @@ export class LawFirmService {
         caseIdentifier: caseIdentifier(claim),
         caseState: (claim.lawFirmCaseState ?? 'new') as LawFirmCaseState,
         lawFirmRef: claim.lawFirmRef,
-        payoutTarget: claim.payoutTarget,
+        payoutTarget: rights.payouts ? claim.payoutTarget : null,
         assignedAt: claim.lawFirmAssignedAt,
         downloadedAt: claim.lawFirmDownloadedAt,
         firmSubmittedAt: claim.lawFirmSubmittedAt,
@@ -1114,8 +1236,8 @@ export class LawFirmService {
             moveOutDate: claim.moveOutDate,
           },
           taxId: claim.taxId,
-          ibanMasked: maskIban(claim.iban),
-          accountHolderName: claim.accountHolderName,
+          ibanMasked: rights.payouts ? maskIban(claim.iban) : null,
+          accountHolderName: rights.payouts ? claim.accountHolderName : null,
         },
         bav: {
           route: bavRoute(claim.drvRefundReceived),
@@ -2151,8 +2273,50 @@ export class LawFirmService {
     };
   }
 
-  static async listCorrespondence(
+  /**
+   * Correspondence that is the case's refund decision: a payout document,
+   * open to the payout right only.
+   */
+  private static async isPayoutDocument(
     claimId: string
+  ): Promise<(row: { id: string; documentId: string | null }) => boolean> {
+    const [letters, decisions, roles] = await Promise.all([
+      db
+        .select({ id: lawFirmLetters.correspondenceId })
+        .from(lawFirmLetters)
+        .where(
+          and(
+            eq(lawFirmLetters.claimId, claimId),
+            or(
+              eq(lawFirmLetters.letterType, 'refund_decision'),
+              eq(lawFirmLetters.nextStepAction, 'record_decision')
+            )
+          )
+        ),
+      db
+        .select({ id: payoutDecisions.documentId })
+        .from(payoutDecisions)
+        .where(eq(payoutDecisions.claimId, claimId)),
+      db
+        .select({ id: claimDocuments.documentId })
+        .from(claimDocuments)
+        .where(
+          and(
+            eq(claimDocuments.claimId, claimId),
+            eq(claimDocuments.documentRole, 'drv_refund_decision')
+          )
+        ),
+    ]);
+    const correspondenceIds = new Set(letters.map((l) => l.id));
+    const documentIds = new Set([...decisions, ...roles].map((d) => d.id));
+    return (row) =>
+      correspondenceIds.has(row.id) ||
+      (!!row.documentId && documentIds.has(row.documentId));
+  }
+
+  static async listCorrespondence(
+    claimId: string,
+    opts: { hidePayoutDocuments?: boolean } = {}
   ): Promise<CorrespondenceItem[]> {
     const rows = await db
       .select({
@@ -2170,7 +2334,11 @@ export class LawFirmService {
       .leftJoin(users, eq(claimCorrespondence.uploadedBy, users.id))
       .where(eq(claimCorrespondence.claimId, claimId))
       .orderBy(desc(claimCorrespondence.createdAt));
-    return rows.map((r) => ({
+    const hidden = opts.hidePayoutDocuments
+      ? await this.isPayoutDocument(claimId)
+      : () => false;
+    const shown = rows.filter((r) => !hidden(r.row));
+    return shown.map((r) => ({
       id: r.row.id,
       claimId: r.row.claimId,
       direction: r.row.direction,
@@ -2199,7 +2367,8 @@ export class LawFirmService {
   static async getCorrespondenceDownload(
     claimId: string,
     correspondenceId: string,
-    firmId: string | null
+    firmId: string | null,
+    opts: { hidePayoutDocuments?: boolean } = {}
   ): Promise<{
     downloadUrl: string | null;
     fileName: string;
@@ -2211,6 +2380,8 @@ export class LawFirmService {
     }
     const [row] = await db
       .select({
+        id: claimCorrespondence.id,
+        documentId: claimCorrespondence.documentId,
         s3Key: documents.s3Key,
         fileName: documents.fileName,
         fileType: documents.fileType,
@@ -2225,6 +2396,12 @@ export class LawFirmService {
       )
       .limit(1);
     if (!row) return null;
+    if (
+      opts.hidePayoutDocuments &&
+      (await this.isPayoutDocument(claimId))(row)
+    ) {
+      return null;
+    }
     const downloadUrl = await getPresignedUrl(
       row.s3Key,
       firmId ? LAW_FIRM_DOWNLOAD_URL_TTL_SECONDS : 3600

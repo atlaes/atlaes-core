@@ -4,6 +4,7 @@ import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import {
   LAW_FIRM_CASE_EVENTS,
@@ -54,6 +55,10 @@ lawFirm.use(
   firmScope,
   requirePortalSecurity
 );
+
+// Every route except /me names the right it needs.
+const filing = requireFirmRight('filing');
+const letters = requireFirmRight('letters');
 
 function fail(c: Context, error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : fallback;
@@ -117,7 +122,7 @@ lawFirm.get('/me', (c) => {
 });
 
 // Counts for the header strip
-lawFirm.get('/summary', async (c) => {
+lawFirm.get('/summary', filing, async (c) => {
   try {
     const { firm } = c.get('firm');
     const summary = await LawFirmService.getQueueSummary(firm.id);
@@ -139,7 +144,7 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-lawFirm.get('/claims', async (c) => {
+lawFirm.get('/claims', filing, async (c) => {
   try {
     const { firm } = c.get('firm');
     const parsed = listQuerySchema.safeParse(c.req.query());
@@ -152,12 +157,13 @@ lawFirm.get('/claims', async (c) => {
 });
 
 // Case detail
-lawFirm.get('/claims/:id', validateUuidParams('id'), async (c) => {
+lawFirm.get('/claims/:id', filing, validateUuidParams('id'), async (c) => {
   try {
-    const { firm } = c.get('firm');
+    const { firm, membership } = c.get('firm');
     const detail = await LawFirmService.getCaseDetailForFirm(
       firm.id,
-      claimId(c)
+      claimId(c),
+      membership.rights
     );
     if (!detail) {
       return c.json({ success: false, error: 'Claim not found' }, 404);
@@ -170,28 +176,33 @@ lawFirm.get('/claims/:id', validateUuidParams('id'), async (c) => {
 
 // Package / copy download (15-minute presigned URL)
 for (const kind of ['package', 'copy'] as const) {
-  lawFirm.get(`/claims/:id/${kind}`, validateUuidParams('id'), async (c) => {
-    try {
-      const { firm } = c.get('firm');
-      const user = c.get('user');
-      const result = await LawFirmService.getDownloadForFirm(
-        firm.id,
-        claimId(c),
-        user.id,
-        kind,
-        clientIp(c)
-      );
-      if (!result) {
-        return c.json(
-          { success: false, error: `No ${kind} available for this case` },
-          404
+  lawFirm.get(
+    `/claims/:id/${kind}`,
+    filing,
+    validateUuidParams('id'),
+    async (c) => {
+      try {
+        const { firm } = c.get('firm');
+        const user = c.get('user');
+        const result = await LawFirmService.getDownloadForFirm(
+          firm.id,
+          claimId(c),
+          user.id,
+          kind,
+          clientIp(c)
         );
+        if (!result) {
+          return c.json(
+            { success: false, error: `No ${kind} available for this case` },
+            404
+          );
+        }
+        return c.json({ success: true, ...result });
+      } catch (error) {
+        return fail(c, error, `Failed to get ${kind}`);
       }
-      return c.json({ success: true, ...result });
-    } catch (error) {
-      return fail(c, error, `Failed to get ${kind}`);
     }
-  });
+  );
 }
 
 // File number (Aktenzeichen, mandatory pattern 12345-YY)
@@ -202,23 +213,28 @@ const referenceSchema = z.object({
     .regex(AKTENZEICHEN_PATTERN, 'Aktenzeichen must match 12345-YY'),
 });
 
-lawFirm.put('/claims/:id/reference', validateUuidParams('id'), async (c) => {
-  try {
-    const { firm } = c.get('firm');
-    const user = c.get('user');
-    const parsed = await parseJson(c, referenceSchema);
-    if (!parsed.success) return invalid(c, parsed);
-    const result = await LawFirmService.setFirmReference(
-      firm.id,
-      claimId(c),
-      user.id,
-      parsed.data.lawFirmRef
-    );
-    return c.json({ success: true, ...result });
-  } catch (error) {
-    return fail(c, error, 'Failed to set reference');
+lawFirm.put(
+  '/claims/:id/reference',
+  filing,
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const { firm } = c.get('firm');
+      const user = c.get('user');
+      const parsed = await parseJson(c, referenceSchema);
+      if (!parsed.success) return invalid(c, parsed);
+      const result = await LawFirmService.setFirmReference(
+        firm.id,
+        claimId(c),
+        user.id,
+        parsed.data.lawFirmRef
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return fail(c, error, 'Failed to set reference');
+    }
   }
-});
+);
 
 // Case events
 const eventSchema = z.object({
@@ -232,27 +248,33 @@ const eventSchema = z.object({
   note: z.string().max(1000).nullable().optional(),
 });
 
-lawFirm.post('/claims/:id/events', validateUuidParams('id'), async (c) => {
-  try {
-    const { firm } = c.get('firm');
-    const user = c.get('user');
-    const parsed = await parseJson(c, eventSchema);
-    if (!parsed.success) return invalid(c, parsed);
-    const result = await LawFirmService.recordCaseEvent(
-      firm.id,
-      claimId(c),
-      user.id,
-      parsed.data
-    );
-    return c.json({ success: true, ...result });
-  } catch (error) {
-    return fail(c, error, 'Failed to record event');
+lawFirm.post(
+  '/claims/:id/events',
+  filing,
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const { firm } = c.get('firm');
+      const user = c.get('user');
+      const parsed = await parseJson(c, eventSchema);
+      if (!parsed.success) return invalid(c, parsed);
+      const result = await LawFirmService.recordCaseEvent(
+        firm.id,
+        claimId(c),
+        user.id,
+        parsed.data
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return fail(c, error, 'Failed to record event');
+    }
   }
-});
+);
 
 // Correspondence upload (multipart: file, note?, receivedDate?)
 lawFirm.post(
   '/claims/:id/correspondence',
+  letters,
   validateUuidParams('id'),
   async (c) => {
     try {
@@ -297,14 +319,16 @@ lawFirm.post(
 
 lawFirm.get(
   '/claims/:id/correspondence/:corrId/download',
+  letters,
   validateUuidParams('id', 'corrId'),
   async (c) => {
     try {
-      const { firm } = c.get('firm');
+      const { firm, membership } = c.get('firm');
       const result = await LawFirmService.getCorrespondenceDownload(
         claimId(c),
         c.req.param('corrId') as string,
-        firm.id
+        firm.id,
+        { hidePayoutDocuments: !membership.rights.payouts }
       );
       if (!result) {
         return c.json({ success: false, error: 'Not found' }, 404);

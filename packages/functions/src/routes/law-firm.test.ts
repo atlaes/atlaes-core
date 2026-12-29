@@ -144,7 +144,12 @@ describe('Law firm portal routes', () => {
     adminUser = await makeUser('admin', 'admin');
     claimant = await makeUser('user', 'claimant');
     await testDb.insert(lawFirmMembers).values([
-      { lawFirmId: firmA.id, userId: memberA.user.id, role: 'member' },
+      {
+        lawFirmId: firmA.id,
+        userId: memberA.user.id,
+        role: 'member',
+        rightPayouts: true,
+      },
       { lawFirmId: firmB.id, userId: memberB.user.id, role: 'member' },
     ]);
 
