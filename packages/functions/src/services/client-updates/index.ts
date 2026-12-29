@@ -52,7 +52,9 @@ import {
   DEFAULT_COMMUNICATION_OWNER,
   isClientUpdateCase,
   isClosedCase,
+  officeActionEnded,
   openPromiseOf,
+  SEND_RESPONSE_LABEL,
   stoppedByClosing,
   updatesOff,
   type ClaimCaseRow,
@@ -62,10 +64,10 @@ import {
   addDays,
   computeWarnings,
   formatLongDate,
+  mentionsDate,
   initialNextUpdateDue,
   isDraftDue,
   isFortnightlyPhase,
-  isRoutineOfficeAction,
   isSequenceActive,
   milestones,
   nextScheduledOfficeAction,
@@ -137,9 +139,7 @@ function officeActionOf(row: ClaimCaseRow): NextOfficeAction | null {
 /** The office action people see: a routine one ends with the schedule. */
 function visibleOfficeAction(row: ClaimCaseRow): NextOfficeAction | null {
   const action = officeActionOf(row);
-  return action && updatesOff(row) && isRoutineOfficeAction(action)
-    ? null
-    : action;
+  return action && officeActionEnded(row, action) ? null : action;
 }
 
 /** When and why the sequence stopped; a mere closing gives way to an event. */
@@ -585,9 +585,10 @@ export class ClientUpdatesService {
     const row = await this.requireCase(claimId);
     if (!isClientUpdateCase(row)) return;
     const byStatus = reason === 'rejected' || reason === 'completed';
-    if (!row.clientUpdateStoppedAt || (!byStatus && stoppedByClosing(row)))
+    // The client's own stop or withdrawal outranks every earlier reason.
+    if (!row.clientUpdateStoppedAt || !byStatus)
       await this.patchCase(claimId, {
-        clientUpdateStoppedAt: new Date(),
+        clientUpdateStoppedAt: row.clientUpdateStoppedAt ?? new Date(),
         clientUpdateStopReason: reason,
       });
     await this.cancelOpenTasks(claimId, `claim ${reason}`, {
@@ -945,7 +946,7 @@ export class ClientUpdatesService {
       patch.nextOfficeAction = {
         id: randomUUID(),
         type: 'send_response',
-        label: 'Send the requested information to the pension office',
+        label: SEND_RESPONSE_LABEL,
         dueDate: due,
         owner: this.owner(row),
         status: 'open',
@@ -1388,7 +1389,7 @@ export class ClientUpdatesService {
       const old = task.variables as Record<string, string | null> | null;
       const stale =
         old?.date && old.date !== old.customerActionDate ? old.date : null;
-      if (unchecked && !(stale && patch.draftBody.includes(stale)))
+      if (unchecked && !(stale && mentionsDate(patch.draftBody, stale)))
         set.variables = {
           ...(task.variables ?? {}),
           ...(set.variables ?? {}),

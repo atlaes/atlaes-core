@@ -455,3 +455,46 @@ export function formatLongDate(date: IsoDate): string {
     timeZone: 'UTC',
   });
 }
+
+const MONTH_WORDS = [
+  'jan(?:uary|uar)?|jaenner|jänner',
+  'feb(?:ruary|ruar)?',
+  'mar(?:ch)?|märz|maerz|mrz',
+  'apr(?:il)?',
+  'may|mai',
+  'june?|juni',
+  'july?|juli',
+  'aug(?:ust)?',
+  'sept?(?:ember)?',
+  'o[ck]t(?:ober)?',
+  'nov(?:ember)?',
+  'de[cz](?:ember)?',
+];
+
+/**
+ * Whether a text names this date in a usual English or German form:
+ * "1 December 2026", "December 1st", "1. Dezember", "01.12.2026", "1/12/26",
+ * "2026-12-01". `date` is an ISO date or the long English form.
+ */
+export function mentionsDate(text: string, date: string): boolean {
+  const at = new Date(/^\d{4}-/.test(date) ? date : `${date} UTC`);
+  if (Number.isNaN(at.getTime())) return text.includes(date);
+  const [y, m, d] = [
+    at.getUTCFullYear(),
+    at.getUTCMonth() + 1,
+    at.getUTCDate(),
+  ];
+  const year = `(?:${y}|${String(y).slice(2)})`;
+  const word = `(?:${MONTH_WORDS[m - 1]})\\.?`;
+  const day = `0?${d}(?:st|nd|rd|th)?`;
+  // Without a year it is this date too; another year is not.
+  const rest = `(?!,?\\s*(?!${year}\\b)\\d{4})(?![\\d\\p{L}])`;
+  return [
+    `${day}\\.?\\s*(?:of\\s+)?${word}${rest}`,
+    `${word}\\s*${day}${rest}`,
+    `0?${d}\\s*[./-]\\s*0?${m}\\s*[./-]\\s*${year}(?!\\d)`,
+    `0?${d}\\.\\s?0?${m}\\.(?!\\s?\\d)`,
+    `0?${m}/0?${d}/${year}(?!\\d)`,
+    `${y}-0?${m}-0?${d}(?!\\d)`,
+  ].some((p) => new RegExp(`(?<![\\d\\p{L}])${p}`, 'iu').test(text));
+}

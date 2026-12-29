@@ -27,6 +27,7 @@ import type {
 } from '../drizzle/schema/client-updates';
 import {
   claimCase,
+  officeActionEnded,
   openPromiseOf,
   updatesOff,
 } from './client-updates/case-columns';
@@ -262,7 +263,12 @@ async function loadCases(): Promise<FollowUpCase[]> {
       lawFirmRef: m?.lawFirmRef ?? null,
       pensionOffice: r.pensionOffice,
       communicationOwner: r.communicationOwner,
-      nextOfficeAction: r.nextOfficeAction,
+      nextOfficeAction:
+        kind &&
+        r.nextOfficeAction &&
+        officeActionEnded({ ...r, ...kind }, r.nextOfficeAction)
+          ? null
+          : r.nextOfficeAction,
       nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
       openCustomerTask: r.openCustomerTask,
       decisionReceivedAt: isoOf(r.decisionReceivedAt),

@@ -25,6 +25,7 @@ import type {
 } from '../../drizzle/schema/client-updates';
 
 import { resolveCaseType } from '../../drizzle/schema/claims';
+import { isRoutineOfficeAction } from './schedule';
 
 const claimsSchema = pgSchema('claims');
 
@@ -116,6 +117,29 @@ export function stoppedByClosing(
   );
 }
 
+/** What the engine asks for after a DRV request we answer from the file. */
+export const SEND_RESPONSE_LABEL =
+  'Send the requested information to the pension office';
+
+/**
+ * An office action that ended with the case: a routine one on a closed
+ * case, and the engine's own response task once the client stopped or
+ * withdrew. An action staff entered never ends this way.
+ */
+export function officeActionEnded(
+  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
+  action: Pick<NextOfficeAction, 'type' | 'label'>
+): boolean {
+  if (updatesOff(row) && isRoutineOfficeAction(action)) return true;
+  return (
+    ['client_stopped', 'withdrawal'].includes(
+      row.clientUpdateStopReason ?? ''
+    ) &&
+    action.type === 'send_response' &&
+    action.label === SEND_RESPONSE_LABEL
+  );
+}
+
 /**
  * The date a closed GPR case still owes the client news by. Not when the
  * updates had already ended for another reason (payout, client's own stop).
@@ -131,7 +155,9 @@ export function openPromiseOf(
     >
 ): string | null {
   if (!isClientUpdateCase(row) || !isClosedCase(row)) return null;
-  if (row.clientUpdateStoppedAt && !stoppedByClosing(row)) return null;
+  // Only claims `onCaseClosed` closed. Older closed rows carry no reason, and
+  // some of those clients withdrew.
+  if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return null;
   return row.nextClientUpdateDue;
 }
 

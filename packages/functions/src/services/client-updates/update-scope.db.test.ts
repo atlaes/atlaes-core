@@ -152,11 +152,15 @@ describe('closed claims', () => {
     expect(await tasks(closed)).toHaveLength(0);
     expect(await tasks(done)).toHaveLength(0);
     expect(await tasks(running)).toHaveLength(1);
-    // Only the open promise, once its date has passed.
     expect(
       result.warnings.filter((w) => [closed, done].includes(w.claimId))
     ).toEqual([]);
-    expect(await followUps(done)).toEqual(['client_promise']);
+    // Closed before the close hook: no promise item (some of them withdrew).
+    expect(await followUps(done)).toEqual([]);
+    expect(await followUps(closed)).toEqual([]);
+    expect(
+      (await ClientUpdatesService.getAdminCase(closed)).case.openPromise
+    ).toBeNull();
   });
 
   it('an office action staff set stays visible after the rejection', async () => {
@@ -241,6 +245,35 @@ describe('after closing', () => {
     await patch(id, { status: 'rejected' });
     await ClientUpdatesService.onCaseClosed(id, 'client_stopped');
     expect(await followUps(id)).toEqual([]);
+  });
+
+  it('the response task ends with the client’s stop, a staff action does not', async () => {
+    const respond = {
+      id: 'r',
+      type: 'send_response' as const,
+      label: 'Send the requested information to the pension office',
+      dueDate: yesterday,
+      owner: 'Trixie',
+      status: 'open' as const,
+    };
+    const run = async (
+      name: string,
+      reason: 'rejected' | 'client_stopped' | 'withdrawal',
+      label = respond.label
+    ) => {
+      const id = await makeClaim(name, 'drv_refund', 'rejected');
+      await patch(id, {
+        submissionDate: posted,
+        nextOfficeAction: { ...respond, label },
+      });
+      await ClientUpdatesService.onCaseClosed(id, reason);
+      return [await kinds(id), await followUps(id)];
+    };
+    const shown = [['office_action_overdue'], ['office_action']];
+    expect(await run('resp-1', 'client_stopped')).toEqual([[], []]);
+    expect(await run('resp-2', 'withdrawal')).toEqual([[], []]);
+    expect(await run('resp-3', 'rejected')).toEqual(shown);
+    expect(await run('resp-4', 'withdrawal', 'Ask Anna first')).toEqual(shown);
   });
 
   it('a reopened claim gets its updates back, other stops stay', async () => {
@@ -332,6 +365,10 @@ describe('drafts written before the deadline fix', () => {
       ClientUpdatesService.updateTaskDraft(t.id, { draftBody }, admin());
     await save('Hello, please answer by 1 December 2026.');
     expect(await problems(t.id)).toMatch(/Check the deadline/);
+    for (const same of ['01.12.2026', '1. Dezember 2026', 'December 1, 2026'])
+      await save(`Hello, please answer by ${same}.`).then(async () =>
+        expect(await problems(t.id)).toMatch(/Check the deadline/)
+      );
     await save('Hello, please answer by 15 February 2027.');
     expect(await problems(t.id)).not.toMatch(/Check the deadline/);
   });

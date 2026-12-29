@@ -9,6 +9,7 @@ import {
   isFortnightlyPhase,
   isPostingDateUnconfirmed,
   latestNextUpdate,
+  mentionsDate,
   milestones,
   nextScheduledOfficeAction,
   nextUpdateDueAfterSend,
@@ -316,5 +317,41 @@ describe('office actions and stage', () => {
         fundsReceivedAt: '2026-12-05',
       })
     ).toBe('payout');
+  });
+});
+
+describe('mentionsDate', () => {
+  it.each([
+    '1 December 2026',
+    '1st of December 2026',
+    '01 Dec 2026',
+    'December 1, 2026',
+    'December 1st',
+    '1. Dezember 2026',
+    '1. Dez. 2026',
+    '01.12.2026',
+    '1.12.26',
+    '1.12.',
+    '01/12/2026',
+    '12/01/2026',
+    '2026-12-01',
+  ])('%s is 1 December 2026', (text) => {
+    expect(mentionsDate(`Reply by ${text}, please.`, '1 December 2026')).toBe(
+      true
+    );
+  });
+
+  it.each([
+    '11 December 2026',
+    '1 December 2027',
+    '1 January 2027',
+    '21.12.2026',
+    '01.12.2027',
+    'December 15, 2026',
+    '2026-12-10',
+  ])('%s is another date', (text) => {
+    expect(mentionsDate(`Reply by ${text}, please.`, '1 December 2026')).toBe(
+      false
+    );
   });
 });
