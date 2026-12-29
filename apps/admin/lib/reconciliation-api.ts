@@ -50,14 +50,37 @@ export async function searchPaymentCases(
   return data.cases;
 }
 
+/** What staff confirmed after the server found money that looks the same. */
+export interface AssignConfirmation {
+  /** Recorded by hand on another case, but not the same money. */
+  confirmOtherCase?: boolean;
+  /** Why this is a second, separate payment for the same case. */
+  separateReason?: string;
+}
+
+/** Refusals that staff can answer with an AssignConfirmation. */
+export type AssignQuestion =
+  | 'recorded_on_other_case'
+  | 'funds_already_recorded';
+
+export function assignQuestion(error: unknown): AssignQuestion | null {
+  const code = (error as { response?: { data?: { code?: string } } } | null)
+    ?.response?.data?.code;
+  return code === 'recorded_on_other_case' || code === 'funds_already_recorded'
+    ? code
+    : null;
+}
+
 export async function assignPayment(
   lineId: string,
   claimId: string,
-  note?: string
+  note?: string,
+  confirmation: AssignConfirmation = {}
 ): Promise<void> {
   await apiClient.post(`${BASE}/${lineId}/assign`, {
     claimId,
     note: note || undefined,
+    ...confirmation,
   });
 }
 

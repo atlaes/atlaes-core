@@ -5,10 +5,12 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   assignPayment,
+  assignQuestion,
   dismissPayment,
   getUnmatchedPayments,
   searchPaymentCases,
   UNMATCHED_PAYMENTS_KEY,
+  type AssignConfirmation,
   type ReconciliationCase,
   type UnmatchedPayment,
 } from '@/lib/reconciliation-api';
@@ -116,9 +118,18 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
     enabled: q.trim().length >= 2,
   });
   const assign = useMutation({
-    mutationFn: (claimId: string) => assignPayment(l.id, claimId, note.trim()),
+    mutationFn: (v: { claimId: string; confirmation?: AssignConfirmation }) =>
+      assignPayment(l.id, v.claimId, note.trim(), v.confirmation),
     onSuccess: refresh,
   });
+  const [reason, setReason] = useState('');
+  const question = assign.isError ? assignQuestion(assign.error) : null;
+  const confirm = (more: AssignConfirmation) =>
+    assign.variables &&
+    assign.mutate({
+      claimId: assign.variables.claimId,
+      confirmation: { ...assign.variables.confirmation, ...more },
+    });
   const dismiss = useMutation({
     mutationFn: () => dismissPayment(l.id, dismissNote.trim()),
     onSuccess: refresh,
@@ -140,7 +151,10 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         size="sm"
         variant="primary"
         disabled={assign.isPending}
-        onClick={() => assign.mutate(c.claimId)}
+        onClick={() => {
+          setReason('');
+          assign.mutate({ claimId: c.claimId });
+        }}
       >
         Assign {eur(l.amount)} to this case
       </Button>
@@ -211,6 +225,40 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         </Field>
         {assign.isError && (
           <ErrorText error={assign.error} fallback="Could not assign" />
+        )}
+        {question === 'recorded_on_other_case' && (
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={assign.isPending}
+            onClick={() => confirm({ confirmOtherCase: true })}
+          >
+            I checked: not the same money, assign it
+          </Button>
+        )}
+        {question === 'funds_already_recorded' && (
+          <div className="space-y-2">
+            <Field
+              label="Why is this a second, separate payment?"
+              htmlFor={`separate-${l.id}`}
+            >
+              <input
+                id={`separate-${l.id}`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="e.g. two credits on the bank statement, confirmed by the firm"
+                className={inputClass}
+              />
+            </Field>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={reason.trim().length < 3 || assign.isPending}
+              onClick={() => confirm({ separateReason: reason.trim() })}
+            >
+              Book as a second, separate payment
+            </Button>
+          </div>
         )}
       </section>
 
