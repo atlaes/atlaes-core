@@ -49,6 +49,7 @@ import { isSurvivorClaim } from '../survivor-claim';
 import {
   classifyLetter,
   extractLetterFields,
+  hasRejectionWording,
   LETTER_TYPE_LABELS,
   matchLetter,
   type LetterCandidate,
@@ -105,6 +106,8 @@ export interface AdminLetterView extends FirmLetterView {
   ocrStatus: string;
   ocrError: string | null;
   ocrText: string | null;
+  /** The text (also) says that something is refused. */
+  rejectionWording: boolean;
   extracted: LetterExtraction | null;
   matchMethod: LetterMatchMethod | null;
   candidates: CaseRef[];
@@ -531,6 +534,7 @@ export class LawFirmLettersService {
       ocrStatus: r.letter.ocrStatus,
       ocrError: r.letter.ocrError,
       ocrText: r.letter.ocrText,
+      rejectionWording: hasRejectionWording(r.letter.ocrText ?? ''),
       extracted: r.letter.extracted ?? null,
       matchMethod: r.letter.matchMethod ?? null,
       candidates: (r.letter.candidateClaimIds ?? [])

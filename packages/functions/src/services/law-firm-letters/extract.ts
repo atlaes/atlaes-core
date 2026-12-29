@@ -140,6 +140,8 @@ export function extractName(text: string): string | null {
         .replace(/[*#_|]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
+        // "Frau Maria Weber, c/o Joseph Okafor" names Maria Weber.
+        .replace(/(\S)\s*,?\s*\bc\/o\b.*$/i, '$1')
     )
     .filter(Boolean);
   const subject = extractSubject(lines);
@@ -190,13 +192,26 @@ const REFUND_DECISION =
 const DOCUMENT_REQUEST =
   /bitte (senden|reichen|schicken|uebersenden|legen) sie|benoetigen wir|fehlende unterlagen|unterlagen fehlen|\brueckfrage\b|\banforderung\b|reichen sie .{0,60}\bein\b|bitten wir (sie )?um (die )?(uebersendung|zusendung|vorlage)/;
 
+/** "Ein Erstattungsbetrag steht Ihnen nicht zu": the word, but no award. */
+const NO_AMOUNT =
+  /\bkein(en)? erstattungsbetrag\b|\berstattungsbetrag (steht|ergibt sich|besteht|errechnet sich)\b[^.]{0,60}\bnicht\b|\b(steht|ergibt sich|besteht)\b[^.]{0,40}\berstattungsbetrag\b[^.]{0,30}\bnicht\b/;
+
+/** For staff: the text refuses something, whatever else it says. */
+export function hasRejectionWording(text: string): boolean {
+  const t = foldText(text);
+  return REJECTION.test(t) || NO_AMOUNT.test(t);
+}
+
 export function classifyLetter(text: string): LetterType {
   const t = foldText(text);
   const rejects = REJECTION.test(t);
-  const grants = REFUND_DECISION.test(t);
+  const noAmount = NO_AMOUNT.test(t);
+  const grants = REFUND_DECISION.test(
+    t.replace(new RegExp(NO_AMOUNT, 'g'), ' ')
+  );
   // A negative sentence alone does not decide (handover ch. 06): a partial
   // award, or a rejection titled like a decision. Staff have to read it.
-  if (rejects && grants) return 'other';
+  if ((rejects || noAmount) && grants) return 'other';
   if (rejects) return 'rejection';
   if (grants) return 'refund_decision';
   if (DOCUMENT_REQUEST.test(t)) return 'document_request';
@@ -336,17 +351,38 @@ function canBe(letterName: string[], p: Person, lenient: boolean): boolean {
   });
 }
 
+const CLERK =
+  '(?:auskunft erteilt|ansprechpartner(?:in)?|(?:sach)?bearbeiter(?:in)?|sachbearbeitung|es schreibt ihnen|ihr kontakt|zustaendig(?: ist)?)';
+const CLERK_LABEL = new RegExp(`\\b${CLERK}\\b`);
+/** The label with nothing after it: its value is on the next line. */
+const CLERK_LABEL_OPEN = new RegExp(`\\b${CLERK}(?: ist)?\\s*:?\\s*$`);
+
+/** The name read from the letter is labelled as the office's clerk. */
+function isClerk(letterName: string, text: string): boolean {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => foldText(l).trim())
+    .filter(Boolean);
+  const name = foldText(letterName).trim();
+  const at = lines.findIndex((l) => l.includes(name));
+  if (at === -1) return false;
+  if (CLERK_LABEL.test(lines[at])) return true;
+  const above = /^(herrn?|frau)$/.test(lines[at - 1] ?? '') ? at - 2 : at - 1;
+  return CLERK_LABEL_OPEN.test(lines[above] ?? '');
+}
+
 /**
  * The letter names someone else: not the client (or the insured person) in
  * any of their names. A name that shares no surname with the case is
- * ignored when the client's full name stands elsewhere in the letter: that
- * is the clerk, not the addressee.
+ * ignored when it is the clerk's (or Aktenzeichen and VSNR both fit) and
+ * the client's full name stands elsewhere in the letter.
  */
 function namesSomeoneElse(
   letterName: string | null,
   words: string[],
   persons: Person[],
-  lenient: boolean
+  lenient: boolean,
+  clerk: boolean
 ): boolean {
   const name = nameWords(letterName);
   if (!name.length || !persons.length) return false;
@@ -354,7 +390,11 @@ function namesSomeoneElse(
   const relative = persons.some((p) =>
     p.surnames.some((s) => s.some((w) => !PARTICLES.has(w) && name.includes(w)))
   );
-  return relative || !persons.some((p) => fullNameIn(words, p));
+  return (
+    relative ||
+    !(lenient || clerk) ||
+    !persons.some((p) => fullNameIn(words, p))
+  );
 }
 
 /** The same person twice: a shared VSNR and the same name. */
@@ -365,6 +405,33 @@ function samePerson(a: LetterCandidate, b: LetterCandidate): boolean {
     caseVsnr(a).some((v) => caseVsnr(b).includes(v)) &&
     !!name(a) &&
     name(a) === name(b)
+  );
+}
+
+/**
+ * The letter names the person of another case of the firm: as the name read
+ * from it, or anywhere in full unless both numbers fit the picked case.
+ * People the picked case also covers (same name, survivor) do not count.
+ */
+function namesOtherCase(
+  readName: string[],
+  words: string[],
+  pick: { persons: Person[]; az: boolean; vsnr: boolean },
+  other: { persons: Person[] }
+): boolean {
+  const covered = (name: string[]) =>
+    pick.persons.some(
+      (p) =>
+        canBe(name, p, false) &&
+        p.surnames.some((s) => s.every((w) => name.includes(w)))
+    );
+  if (readName.length && !covered(readName))
+    if (other.persons.some((p) => canBe(readName, p, false))) return true;
+  if (pick.az && pick.vsnr) return false;
+  return other.persons.some(
+    (p) =>
+      fullNameIn(words, p) &&
+      !p.surnames.some((s) => covered([...p.first, ...s]))
   );
 }
 
@@ -383,6 +450,8 @@ export function matchLetter(
   const words = nameWords(text);
   const compactText = compact(text);
   const quoted = quotedAz(text);
+  const readName = nameWords(fields.name);
+  const clerk = !!fields.name && isClerk(fields.name, text);
   const queue = (
     reason: LetterMatchReason,
     cs: LetterCandidate[]
@@ -402,7 +471,13 @@ export function matchLetter(
     const foreignVsnr = fields.vsnr.filter(
       (v) => !known.some((k) => v.includes(k) || k.includes(v))
     );
-    const otherName = namesSomeoneElse(fields.name, words, persons, az && vsnr);
+    const otherName = namesSomeoneElse(
+      fields.name,
+      words,
+      persons,
+      az && vsnr,
+      clerk
+    );
     const name = !otherName && persons.some((p) => !!surnameIn(words, p));
     return {
       c,
@@ -413,7 +488,8 @@ export function matchLetter(
       persons,
       conflict:
         otherName ||
-        // Without a VSNR on the case, a single one may be news.
+        // Without a VSNR on the case a single one may be news; it is no
+        // evidence for the case either way.
         foreignVsnr.length > (known.length ? 0 : 1) ||
         (!!ref && quoted.some((q) => q !== ref)),
       score: Number(az) + Number(vsnr) + Number(name),
@@ -440,6 +516,10 @@ export function matchLetter(
     }
   }
   if (pick) {
+    const other = evidence.filter(
+      (e) => e !== pick && namesOtherCase(readName, words, pick!, e)
+    );
+    if (other.length) return queue('name_conflict', cases([pick, ...other]));
     if (pick.score >= 2 && !pick.conflict) {
       const method = !pick.az ? 'vsnr_name' : pick.vsnr ? 'az_vsnr' : 'az_name';
       return {

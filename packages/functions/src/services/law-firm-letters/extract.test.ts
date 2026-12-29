@@ -4,6 +4,7 @@ import {
   extractLetterDate,
   extractLetterFields,
   extractName,
+  hasRejectionWording,
   matchLetter,
   type LetterCandidate,
 } from './extract';
@@ -118,9 +119,35 @@ describe('classifyLetter', () => {
     ).toBe('other');
     expect(
       classifyLetter(
+        'Bescheid über die Beitragserstattung\nEin Erstattungsbetrag steht Ihnen nicht zu.'
+      )
+    ).toBe('other');
+    expect(
+      classifyLetter(
         'Bescheid über die Beitragserstattung\nIhnen werden 4.100,00 EUR erstattet.\nDie Erstattung des Arbeitgeberanteils wird abgelehnt.'
       )
     ).toBe('other');
+  });
+});
+
+describe('negated amounts and rejection wording', () => {
+  it.each([
+    'Ein Erstattungsbetrag steht Ihnen nicht zu.',
+    'Ihnen steht ein Erstattungsbetrag nicht zu.',
+    'Es ergibt sich kein Erstattungsbetrag.',
+  ])('%s → other', (text) => {
+    expect(classifyLetter(text)).toBe('other');
+    expect(hasRejectionWording(text)).toBe(true);
+  });
+
+  it('an award stays an award', () => {
+    const text =
+      'Erstattungsbescheid\nDer Erstattungsbetrag wird nicht verzinst.';
+    expect(classifyLetter(text)).toBe('refund_decision');
+    expect(hasRejectionWording(text)).toBe(false);
+    expect(hasRejectionWording(SPECIMEN_LETTERS.refundDecision.text)).toBe(
+      false
+    );
   });
 });
 
@@ -288,6 +315,69 @@ describe('matchLetter', () => {
         claimId: null,
         reason,
       });
+    });
+  });
+
+  describe('someone else is addressed, the client is only mentioned', () => {
+    const AZ = 'Ihr Zeichen: 06160-26';
+    it.each([
+      ['another client, c/o', `Frau\nAnita Sharma\nc/o Joseph Okafor\n${AZ}`],
+      [
+        'another client, c/o on one line',
+        `Frau Anita Sharma, c/o Joseph Okafor\n${AZ}`,
+      ],
+      [
+        'another client, both numbers fit',
+        `Frau\nAnita Sharma\nc/o Joseph Okafor\n${AZ}\nVSNR 45 020790 O 213`,
+      ],
+      [
+        'another client under a clerk label',
+        `Ansprechpartner:\nFrau Anita Sharma\n${AZ}\nJoseph Okafor`,
+      ],
+      ['another client in the text', `${AZ}\nJoseph Okafor, Anita Sharma`],
+      ['a stranger', `Frau\nMaria Weber\n${AZ}\nEhegatte: Joseph Okafor`],
+      [
+        'a stranger below a clerk line',
+        `Auskunft erteilt: Frau Schneider\nFrau\nMaria Weber\n${AZ}\nEhegatte: Joseph Okafor`,
+      ],
+    ])('%s → queue', (_, text) => {
+      expect(m(text, [OKAFOR, SHARMA])).toMatchObject({
+        claimId: null,
+        reason: 'name_conflict',
+      });
+    });
+
+    it('a VSNR the case cannot confirm is no evidence for it', () => {
+      const noVsnr = cand({ ...OKAFOR, vsnr: null });
+      expect(
+        m(
+          `Frau\nMaria Weber\n${AZ}\nVSNR 11 111111 A 111\nEhegatte: Joseph Okafor`,
+          [noVsnr]
+        ).claimId
+      ).toBeNull();
+    });
+
+    it('a clerk line, or both numbers, still lets the letter through', () => {
+      for (const clerk of [
+        'Es schreibt Ihnen:\nFrau Schneider',
+        'Ansprechpartnerin\nFrau\nSchneider',
+      ])
+        expect(
+          m(`${clerk}\nHerrn\nJoseph Okafor\n${AZ}`, [OKAFOR, SHARMA]).claimId
+        ).toBe('c-okafor');
+      expect(
+        m(`Frau Schneider\n${AZ}\nVSNR 45 020790 O 213\nHerrn\nJoseph Okafor`, [
+          OKAFOR,
+          SHARMA,
+        ]).claimId
+      ).toBe('c-okafor');
+    });
+
+    it('a second client of the same name does not hold the letter up', () => {
+      expect(
+        m('Frau\nAnita Sharma\nIhr Zeichen: 06152-26', [SHARMA, SHARMA_2])
+          .claimId
+      ).toBe('c-sharma');
     });
   });
 

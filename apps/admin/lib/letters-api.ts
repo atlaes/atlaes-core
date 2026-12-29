@@ -29,6 +29,8 @@ export interface AdminLetter {
   ocrStatus: string;
   ocrError: string | null;
   ocrText: string | null;
+  /** The text (also) says that something is refused. */
+  rejectionWording: boolean;
   extracted: {
     vsnr: string[];
     az: string[];

@@ -569,6 +569,12 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
                 className="mt-0.5"
               />
               <span>
+                {l.rejectionWording && (
+                  <strong className="block text-red-700">
+                    This letter also contains rejection wording. Check what is
+                    refused before you confirm.
+                  </strong>
+                )}
                 The letter was not clearly read as a refund decision. I opened
                 it and confirm that the pension office grants the refund.
               </span>
