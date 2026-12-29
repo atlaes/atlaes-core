@@ -76,6 +76,28 @@ describe('extractLetterFields', () => {
     expect(extractName('Herrn Joseph Okafor\n')).toBe('Joseph Okafor');
     expect(extractName('Nothing here')).toBeNull();
   });
+
+  it('names the client, not the lawyer the letter is addressed to', () => {
+    const toFirm =
+      'Frau\nKatja Chudoba\nVividius Rechtsanwälte\n10961 Berlin\n';
+    for (const subject of [
+      'Betr.: Herr Max Muster\nwohnhaft in Teststr. 49, SEOUL',
+      'Betr.: Herr\nwohnhaft in\nMax Muster\nTeststr. 49',
+      'Betr.: Herr Max Muster wohnhaft in Teststr. 49',
+      '**Betr.:** Herr Max Muster',
+    ]) {
+      expect(
+        extractName(`${toFirm}${subject}\nSehr geehrte Frau Chudoba,`)
+      ).toBe('Max Muster');
+    }
+  });
+
+  it('shows no name rather than the lawyer when no client is named', () => {
+    expect(
+      extractName('Frau\nKatja Chudoba\nVividius Rechtsanwälte\nBerlin')
+    ).toBeNull();
+    expect(extractName('Frau Katja Chudoba\nBerlin')).toBeNull();
+  });
 });
 
 describe('classifyLetter', () => {
