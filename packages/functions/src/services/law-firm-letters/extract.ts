@@ -106,26 +106,68 @@ export function extractLetterDate(text: string): string | null {
   return top?.iso ?? null;
 }
 
-/** Addressee or labelled insured person ("Herrn\nAnita Sharma"). */
+const PERSON = "[A-Za-zÀ-ÿ' .-]{3,80}";
+/** The firm's own lines in the address block, never the client. */
+const FIRM_LINE = /rechtsanw|kanzlei|vividius|chudoba/i;
+
+/**
+ * "Betr.: Herr Max Muster": who the letter is about when it is addressed to
+ * the firm. The OCR may put label, title and name on lines of their own.
+ */
+function extractSubject(lines: string[]): string | null {
+  const at = lines.findIndex((l) => /^betr(?:\.|eff)?\s*:/i.test(l));
+  if (at === -1) return null;
+  const block = lines
+    .slice(at, at + 5)
+    .join('\n')
+    .replace(/^betr(?:\.|eff)?\s*:\s*/i, '');
+  const title = /^(?:herrn?|frau)\s+/i.exec(block);
+  if (!title) return null;
+  const name = block
+    .slice(title[0].length)
+    .replace(/\bwohnhaft(?: in)?\b/gi, '\n')
+    .split(/\n|,|\bgeb\b/)
+    .map((l) => l.trim())
+    .find(Boolean);
+  return name && new RegExp(`^${PERSON}$`).test(name) ? name : null;
+}
+
+/**
+ * The client: the "Betr.:" person, the labelled insured person, or the
+ * addressee ("Herrn\nAnita Sharma") unless that is the law firm.
+ */
 export function extractName(text: string): string | null {
   const lines = text
     .split(/\r?\n/)
-    .map((l) => l.replace(/[*#_|]/g, '').trim())
+    .map((l) =>
+      l
+        .replace(/[*#_|]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
     .filter(Boolean);
+  const subject = extractSubject(lines);
+  if (subject) return subject;
+  const person = new RegExp(`^${PERSON}$`);
   for (let i = 0; i < lines.length; i++) {
     const labelled =
       /^(?:versicherte[rn]?|name der versicherten person|name)\s*:\s*(.{3,80})$/i.exec(
         lines[i]
       );
     if (labelled) return labelled[1].trim();
-    if (/^(herrn?|frau)$/i.test(lines[i]) && lines[i + 1]) {
-      const next = lines[i + 1];
-      if (/^[A-Za-zÀ-ÿ' .-]{3,80}$/.test(next)) return next;
+    const next = lines[i + 1];
+    if (/^(herrn?|frau)$/i.test(lines[i]) && next) {
+      // "Frau / Katja Chudoba / Vividius Rechtsanwälte": sent to the firm.
+      const toFirm =
+        FIRM_LINE.test(next) ||
+        (FIRM_LINE.test(lines[i + 2] ?? '') && !/^c\/o\b/i.test(lines[i + 2]));
+      if (person.test(next) && !toFirm) return next;
+      continue;
     }
-    const inline = /^(?:herrn?|frau)\s+([A-Za-zÀ-ÿ' .-]{3,80})$/i.exec(
+    const inline = new RegExp(`^(?:herrn?|frau)\\s+(${PERSON})$`, 'i').exec(
       lines[i]
     );
-    if (inline) return inline[1].trim();
+    if (inline && !FIRM_LINE.test(inline[1])) return inline[1].trim();
   }
   return null;
 }
