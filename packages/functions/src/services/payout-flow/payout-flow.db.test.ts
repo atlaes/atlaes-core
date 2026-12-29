@@ -122,6 +122,7 @@ describe('payout flow (db)', () => {
           },
         ],
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       { id: adminId }
     );
@@ -366,7 +367,12 @@ describe('payout flow (db)', () => {
     });
     const d = await PayoutFlowService.recordDecision(
       claimId,
-      { file, receivedAt: '2026-01-31', runExtraction: false },
+      {
+        file,
+        receivedAt: '2026-01-31',
+        runExtraction: false,
+        confirmRefundDecision: true,
+      },
       { id: adminId }
     );
     expect(d.formalDeadline).toEqual({ status: 'unverified', date: null });

@@ -49,6 +49,9 @@ export type DecisionRecipient = (typeof DECISION_RECIPIENTS)[number];
 export const PAYOUT_REVIEW_OUTCOMES = ['confirmed', 'disputed'] as const;
 export type PayoutReviewOutcome = (typeof PAYOUT_REVIEW_OUTCOMES)[number];
 
+/** `payout_decisions.source` of a client upload staff rejected. */
+export const UPLOAD_REJECTED = 'upload_rejected';
+
 export const payoutDecisions = claims.table(
   'payout_decisions',
   {
@@ -105,7 +108,7 @@ export const payoutDecisions = claims.table(
     reviewDueVerifiedAt: timestamp('review_due_verified_at', {
       withTimezone: true,
     }),
-    source: varchar('source', { length: 20 }).notNull().default('admin'), // admin | client_upload
+    source: varchar('source', { length: 20 }).notNull().default('admin'), // admin | client_upload | upload_rejected
     publishedAt: timestamp('published_at', { withTimezone: true }),
     publishedBy: uuid('published_by'),
     createdBy: uuid('created_by').references(() => users.id),

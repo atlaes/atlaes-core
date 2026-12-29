@@ -639,7 +639,8 @@ describe('bAV claim held at submission', () => {
     await ClaimReviewService.approve(claimId, admin.id);
     const released = await row(claimId);
     expect(released.lawFirmReleasedAt).not.toBeNull();
-    expect(await handoffTasks(claimId)).toHaveLength(1);
+    // Client updates are GPR only: the release writes no hand-over draft.
+    expect(await handoffTasks(claimId)).toHaveLength(0);
     expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(1);
     // Law-firm route: nothing goes to the lettershop.
     expect(lettershop).not.toHaveBeenCalled();

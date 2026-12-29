@@ -16,7 +16,7 @@
  * today), due within a week, or everything scheduled.
  */
 
-import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, eq, inArray, ne } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import type { ClaimCaseType } from '../drizzle/schema/claims';
@@ -25,7 +25,12 @@ import type {
   NextOfficeAction,
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
-import { claimCase } from './client-updates/case-columns';
+import {
+  claimCase,
+  openPromiseOf,
+  shownOfficeAction,
+  updatesOff,
+} from './client-updates/case-columns';
 import { reportedOffices } from './client-updates/office-reports';
 import { readinessGated } from './payout-flow/readiness';
 import {
@@ -33,6 +38,7 @@ import {
   decisionChaseDate,
   diffDays,
   isFundsBeforeDecision,
+  isRoutineOfficeAction,
   officeChangeLabel,
   todayIso,
   type IsoDate,
@@ -48,6 +54,7 @@ export type FollowUpKind =
   | 'decision_missing'
   | 'office_change'
   | 'client_update'
+  | 'client_promise'
   | 'customer_task';
 
 export interface FollowUpItem {
@@ -84,6 +91,12 @@ export interface FollowUpCase {
   clientUpdateStoppedAt: IsoDate | null;
   /** GPR escrow: followed on the outstanding-documents list instead. */
   refundTracked?: boolean;
+  /** Closed, or another service: nothing the update schedule created. */
+  updatesOff?: boolean;
+  /** Closed: the date the client was still promised news by. */
+  openPromise?: IsoDate | null;
+  /** Only an office action staff entered and an open promise are listed. */
+  rejected?: boolean;
   /** An open draft task exists for the scheduled update. */
   draftReady: boolean;
 }
@@ -131,14 +144,22 @@ export function buildFollowUps(
 
     if (list === 'office') {
       const a = c.nextOfficeAction;
-      if (a?.dueDate && a.status !== 'done') {
+      if (
+        a?.dueDate &&
+        a.status !== 'done' &&
+        !(c.updatesOff && isRoutineOfficeAction(a))
+      ) {
         push('office_action', a.dueDate, a.label, a.owner || null);
       }
       const call = a?.plannedCall;
-      if (call?.dueDate && call.status !== 'done') {
+      if (
+        call?.dueDate &&
+        call.status !== 'done' &&
+        !(c.updatesOff && isRoutineOfficeAction(call))
+      ) {
         push('office_action', call.dueDate, call.label, call.owner || null);
       }
-      if (c.reportedOffice) {
+      if (c.reportedOffice && !c.rejected) {
         push(
           'office_change',
           c.reportedOffice.reportedOn,
@@ -147,6 +168,7 @@ export function buildFollowUps(
         );
       }
       if (
+        !c.rejected &&
         !c.refundTracked &&
         isFundsBeforeDecision(c.decisionReceivedAt, c.fundsReceivedAt)
       ) {
@@ -158,7 +180,15 @@ export function buildFollowUps(
         );
       }
     } else {
-      if (c.nextClientUpdateDue && !c.clientUpdateStoppedAt) {
+      if (c.openPromise)
+        push(
+          'client_promise',
+          c.openPromise,
+          `Case closed, but the client was promised news by ${dateDe(c.openPromise)}`,
+          c.communicationOwner
+        );
+      if (c.rejected) continue;
+      if (c.nextClientUpdateDue && !c.clientUpdateStoppedAt && !c.updatesOff) {
         push(
           'client_update',
           c.nextClientUpdateDue,
@@ -191,11 +221,12 @@ const isoOf = (d: Date | string | null | undefined): IsoDate | null => {
   return d.toISOString().slice(0, 10);
 };
 
-/** Claims that can still need an action (no drafts, no rejected cases). */
+/** Claims that can still need an action. */
 async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
   const rows = await db
     .select({
       id: claimCase.id,
+      status: claimCase.status,
       firstName: claimCase.firstName,
       lastName: claimCase.lastName,
       pensionOffice: claimCase.pensionOffice,
@@ -206,11 +237,12 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       decisionReceivedAt: claimCase.decisionReceivedAt,
       fundsReceivedAt: claimCase.fundsReceivedAt,
       clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
+      clientUpdateStopReason: claimCase.clientUpdateStopReason,
     })
     .from(claimCase)
     .where(
       and(
-        notInArray(claimCase.status, ['draft', 'rejected']),
+        ne(claimCase.status, 'draft'),
         claimId ? eq(claimCase.id, claimId) : undefined
       )
     );
@@ -244,6 +276,12 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
   const draftIds = new Set(drafts.map((d: { claimId: string }) => d.claimId));
   return rows.map((r: (typeof rows)[number]) => {
     const m = metaById.get(r.id) as (typeof meta)[number] | undefined;
+    const kind = m && {
+      status: r.status,
+      caseType: m.caseType,
+      pensionType: m.pensionType,
+      applicationId: m.applicationId,
+    };
     return {
       id: r.id,
       firstName: r.firstName,
@@ -252,7 +290,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       lawFirmRef: m?.lawFirmRef ?? null,
       pensionOffice: r.pensionOffice,
       communicationOwner: r.communicationOwner,
-      nextOfficeAction: r.nextOfficeAction,
+      nextOfficeAction: kind
+        ? shownOfficeAction({ ...r, ...kind }, r.nextOfficeAction)
+        : r.nextOfficeAction,
       reportedOffice: reported.get(r.id) ?? null,
       nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
       openCustomerTask: r.openCustomerTask,
@@ -260,6 +300,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       fundsReceivedAt: isoOf(r.fundsReceivedAt),
       clientUpdateStoppedAt: isoOf(r.clientUpdateStoppedAt),
       refundTracked: !!m && readinessGated(m),
+      updatesOff: !kind || updatesOff(kind),
+      openPromise: kind ? openPromiseOf({ ...r, ...kind }) : null,
+      rejected: r.status === 'rejected',
       draftReady: draftIds.has(r.id),
     };
   });

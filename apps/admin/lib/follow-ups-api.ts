@@ -11,6 +11,7 @@ export type FollowUpKind =
   | 'decision_missing'
   | 'office_change'
   | 'client_update'
+  | 'client_promise'
   | 'customer_task';
 
 export interface FollowUpItem {

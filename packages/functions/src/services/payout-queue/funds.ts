@@ -24,7 +24,7 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions } from '../../drizzle/schema/payout';
+import { payoutDecisions, UPLOAD_REJECTED } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
@@ -119,7 +119,12 @@ export class FundsService {
     const [decision] = await db
       .select()
       .from(payoutDecisions)
-      .where(eq(payoutDecisions.claimId, claim.id))
+      .where(
+        and(
+          eq(payoutDecisions.claimId, claim.id),
+          ne(payoutDecisions.source, UPLOAD_REJECTED)
+        )
+      )
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     const decisionAmount =

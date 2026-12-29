@@ -88,10 +88,17 @@ export function DecisionUpload({ data }: { data: PayoutState }) {
 
   return (
     <PayoutFrame title={DECISION_TITLE}>
-      <Question
-        title="Have you received your refund decision?"
-        lead="Your refund has arrived, but we are still waiting for a copy of your refund decision (Bescheid). It may have been sent directly to you."
-      />
+      {req.rejectedAt ? (
+        <Question
+          title="Please upload your refund decision again"
+          lead="We checked your upload: it was not your refund decision. We need the letter from the German pension office that says how much is refunded to you (Bescheid)."
+        />
+      ) : (
+        <Question
+          title="Have you received your refund decision?"
+          lead="Your refund has arrived, but we are still waiting for a copy of your refund decision (Bescheid). It may have been sent directly to you."
+        />
+      )}
       <form onSubmit={submit} noValidate className="pay-col">
         <div className="pay-stack-10">
           <span className="pay-label">

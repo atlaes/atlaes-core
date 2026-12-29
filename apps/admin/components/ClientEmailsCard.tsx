@@ -9,7 +9,10 @@ import {
   draftPlaceholders,
   getClientUpdateCase,
   getMessageContext,
+  hasClientDeadline,
+  isOldDeadlineDraft,
   postingDateChange,
+  settlePromise,
   sendClientMessage,
   sendTask,
   updateTaskDraft,
@@ -152,6 +155,12 @@ function DraftTask({
     mutationFn: () => updateTaskDraft(task.id, { draftSubject: subject, draftBody: body }),
     onSuccess: onChanged,
   });
+  const old = isOldDeadlineDraft(task);
+  const [deadline, setDeadline] = useState('');
+  const putDeadline = useMutation({
+    mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline }),
+    onSuccess: onChanged,
+  });
   const send = useMutation({
     mutationFn: async () => {
       if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
@@ -198,6 +207,26 @@ function DraftTask({
         <textarea id={`task-body-${task.id}`} value={body} onChange={(e) => setBody(e.target.value)} rows={12} className={inputClass} />
       </Field>
       <PlaceholderHint text={`${subject}\n${body}`} />
+      {hasClientDeadline(task) && (
+        <div className="space-y-2">
+          {old && (
+            <p className="text-xs text-amber-800">
+              This draft may show the date of the letter instead of the client’s deadline. Enter the deadline below, or save the draft again, before sending.
+            </p>
+          )}
+          <Field
+            label="Client has to answer by"
+            htmlFor={`task-deadline-${task.id}`}
+            hint="Writes the draft again from the template with this date; your own changes to the text are lost."
+          >
+            <input id={`task-deadline-${task.id}`} type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} className={`${inputClass} max-w-[200px]`} />
+          </Field>
+          <Button size="sm" disabled={!deadline || putDeadline.isPending} onClick={() => putDeadline.mutate()}>
+            Put this date in the draft
+          </Button>
+          {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
+        </div>
+      )}
       <Field
         label="Next update promised by (optional)"
         htmlFor={`task-promised-${task.id}`}
@@ -210,7 +239,7 @@ function DraftTask({
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>
-        <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+        <Button size="sm" disabled={(!dirty && !old) || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? 'Saving…' : 'Save draft'}
         </Button>
       </div>
@@ -218,6 +247,24 @@ function DraftTask({
       {send.isError && <ErrorText error={send.error} fallback="Could not send the update" />}
       {save.isError && <ErrorText error={save.error} fallback="Could not save the draft" />}
     </li>
+  );
+}
+
+/** Closed case with a date the client still waits for. */
+function OpenPromise({ claimId, date, onChanged }: { claimId: string; date: string; onChanged: () => void }) {
+  const [note, setNote] = useState('');
+  const settle = useMutation({ mutationFn: () => settlePromise(claimId, note.trim()), onSuccess: onChanged });
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
+      <p className="font-medium text-amber-900">
+        The case is closed, but the client was promised news by {formatDate(date)}.
+      </p>
+      <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="How was the client informed? (required)" className={inputClass} />
+      <Button size="sm" disabled={settle.isPending || note.trim().length < 3} onClick={() => settle.mutate()}>
+        Client was informed
+      </Button>
+      {settle.isError && <ErrorText error={settle.error} fallback="Could not save" />}
+    </div>
   );
 }
 
@@ -323,6 +370,9 @@ export function ClientEmailsCard({
               <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{data.case.sequenceStopReason ? ` (${data.case.sequenceStopReason})` : ''}</StatusDot></div>
             )}
           </dl>
+          {data.case.openPromise && (
+            <OpenPromise claimId={data.case.claimId} date={data.case.openPromise} onChanged={refreshCase} />
+          )}
           {data.warnings.length > 0 && (
             <ul className="space-y-1">
               {data.warnings.map((w) => (

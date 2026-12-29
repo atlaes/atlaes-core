@@ -28,6 +28,8 @@ function describe(a: ActivityItem): string {
   const m = (a.metadata ?? {}) as Record<string, any>;
   if (m.type === 'admin_note') return `Ops left a note${m.note ? `: “${String(m.note).slice(0, 80)}”` : ''}`;
   if (m.type === 'law_firm_event') return `Law firm ${FIRM_EVENT_LABELS[String(m.event)] ?? String(m.event)}`;
+  if (m.action === 'decision_type_overridden') return 'Document recorded as a refund decision after all';
+  if (m.action === 'decision_upload_rejected') return 'Client upload rejected: not the refund decision';
   if (m.action === 'handling_route_update') return `Handling set to ${m.handlingRoute === 'law_firm' ? 'law firm' : 'direct'}`;
   if (a.previousState && a.previousState !== a.state) {
     return `Status ${CLAIM_STATUS_LABEL[a.previousState] ?? a.previousState} → ${CLAIM_STATUS_LABEL[a.state] ?? a.state}`;

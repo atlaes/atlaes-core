@@ -19,7 +19,11 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
 import {
   payoutTasks,
   refundFollowUps,
@@ -474,7 +478,8 @@ export class RefundDocumentsService {
           reference: caseReference(claim),
           owner: history.find((h) => h.owner)?.owner ?? claim.owner ?? null,
           unverifiedUpload:
-            item.kind === 'decision' && own.some((d) => !d.publishedAt),
+            item.kind === 'decision' &&
+            own.some((d) => !d.publishedAt && d.source !== UPLOAD_REJECTED),
           lastFollowUp: last,
           nextFollowUpOn: next,
           dueToday: item.phase !== 'waiting' && (!next || next <= today),

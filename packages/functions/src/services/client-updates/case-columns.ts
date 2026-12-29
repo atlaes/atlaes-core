@@ -24,6 +24,9 @@ import type {
   OpenCustomerTask,
 } from '../../drizzle/schema/client-updates';
 
+import { resolveCaseType } from '../../drizzle/schema/claims';
+import { isRoutineOfficeAction } from './schedule';
+
 const claimsSchema = pgSchema('claims');
 
 export const claimCase = claimsSchema.table('claims', {
@@ -80,5 +83,95 @@ export const claimCase = claimsSchema.table('claims', {
 });
 
 export type ClaimCaseRow = typeof claimCase.$inferSelect;
+
+type CaseKind = Pick<
+  ClaimCaseRow,
+  'caseType' | 'pensionType' | 'applicationId'
+>;
+
+/** Client updates are a GPR feature: DRV refunds only, no VBL or bAV case. */
+export function isClientUpdateCase(row: CaseKind): boolean {
+  return resolveCaseType(row) === 'drv_refund';
+}
+
+export function isClosedCase(row: Pick<ClaimCaseRow, 'status'>): boolean {
+  return row.status === 'rejected' || row.status === 'completed';
+}
+
+/**
+ * No routine updates for this case: another service, or closed. Checked on
+ * every read too, so rows written before this rule stay out of the lists.
+ */
+export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
+  return !isClientUpdateCase(row) || isClosedCase(row);
+}
+
+/** Stops that came from the status alone and end when the claim reopens. */
+export const CLOSED_STOP_REASONS = ['rejected', 'completed'] as const;
+
+export function stoppedByClosing(
+  row: Pick<ClaimCaseRow, 'clientUpdateStopReason'>
+): boolean {
+  return (CLOSED_STOP_REASONS as readonly (string | null)[]).includes(
+    row.clientUpdateStopReason
+  );
+}
+
+/** What the engine asks for after a DRV request we answer from the file. */
+export const SEND_RESPONSE_LABEL =
+  'Send the requested information to the pension office';
+
+/**
+ * An office action that ended with the case: a routine one on a closed
+ * case, and the engine's own response task once the client stopped or
+ * withdrew. An action staff entered never ends this way.
+ */
+export function officeActionEnded(
+  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
+  action: Pick<NextOfficeAction, 'type' | 'label'>
+): boolean {
+  if (updatesOff(row) && isRoutineOfficeAction(action)) return true;
+  return (
+    ['client_stopped', 'withdrawal'].includes(
+      row.clientUpdateStopReason ?? ''
+    ) &&
+    action.type === 'send_response' &&
+    action.label === SEND_RESPONSE_LABEL
+  );
+}
+
+/** The office action people see, or only the open call planned beside it. */
+export function shownOfficeAction(
+  row: Parameters<typeof officeActionEnded>[0],
+  action: NextOfficeAction | null
+): NextOfficeAction | null {
+  if (!action) return null;
+  const planned = action.plannedCall ?? null;
+  const call = planned && !officeActionEnded(row, planned) ? planned : null;
+  if (officeActionEnded(row, action))
+    return call && call.status !== 'done' ? call : null;
+  return call === planned ? action : { ...action, plannedCall: call };
+}
+
+/**
+ * The date a closed GPR case still owes the client news by. Not when the
+ * updates had already ended for another reason (payout, client's own stop).
+ */
+export function openPromiseOf(
+  row: CaseKind &
+    Pick<
+      ClaimCaseRow,
+      | 'status'
+      | 'nextClientUpdateDue'
+      | 'clientUpdateStoppedAt'
+      | 'clientUpdateStopReason'
+    >
+): string | null {
+  if (!isClientUpdateCase(row) || !isClosedCase(row)) return null;
+  // Only claims `onCaseClosed` closed. Older closed rows carry no reason, and
+  // some of those clients withdrew.
+  if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return null;
+  return row.nextClientUpdateDue;
+}
 
 export const DEFAULT_COMMUNICATION_OWNER = 'Trixie';

@@ -69,6 +69,7 @@ async function matchedCase(periods = PERIODS) {
       refundAmountEur: 2139,
       periods,
       runExtraction: false,
+      confirmRefundDecision: true,
     },
     { id: adminId }
   );

@@ -354,7 +354,7 @@ describe('renderTemplate', () => {
         ...base,
         documentOrDetail: 'your certified passport copy',
         plainEnglishReason: 'confirm your identity',
-        date: '9 December 2026',
+        customerActionDate: '9 December 2026',
         requestedItems:
           'A certified copy of the photo page of your current passport.',
         customerUpdateDate: '18 December 2026',
@@ -375,7 +375,7 @@ describe('renderTemplate', () => {
   it('Oldenburg-Bremen originals: Block B only when included', () => {
     const vars = {
       ...base,
-      date: '14 October 2026',
+      customerActionDate: '14 October 2026',
       officeDeadline: '14 October 2026',
       customerUpdateDate: '21 October 2026',
     };

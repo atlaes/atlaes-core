@@ -4,7 +4,7 @@
  * classified and matched within the firm's own cases (rules in
  * ./extract.ts).
  *
- *  - One confident match → filed to the case: correspondence entry
+ *  - One GPR case confirmed by two details → filed to the case: correspondence entry
  *    (provider_in, source 'return_channel'), case event "DRV letter
  *    received", audit row. The next step stays pending for ATLAES.
  *  - Anything else → needs_review in the ATLAES "needs attention" queue.
@@ -28,6 +28,7 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
+  resolveCaseType,
 } from '../../drizzle/schema/claims';
 import {
   lawFirmLetters,
@@ -46,9 +47,11 @@ import {
 } from '../law-firm';
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
+import { isSurvivorClaim } from '../survivor-claim';
 import {
   classifyLetter,
   extractLetterFields,
+  hasRejectionWording,
   LETTER_TYPE_LABELS,
   matchLetter,
   type LetterCandidate,
@@ -105,6 +108,8 @@ export interface AdminLetterView extends FirmLetterView {
   ocrStatus: string;
   ocrError: string | null;
   ocrText: string | null;
+  /** The text (also) says that something is refused. */
+  rejectionWording: boolean;
   extracted: LetterExtraction | null;
   matchMethod: LetterMatchMethod | null;
   candidates: CaseRef[];
@@ -118,7 +123,8 @@ export interface AdminLetterView extends FirmLetterView {
 export class LetterError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 400
+    readonly status: 400 | 404 | 409 = 400,
+    readonly code?: string
   ) {
     super(message);
   }
@@ -157,13 +163,30 @@ function caseRef(c: {
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
-/** The firm's cases the letter may belong to (never another firm's). */
+/**
+ * The firm's GPR cases the letter may belong to: never another firm's, and
+ * never another service's (ATLAES can still file to those by hand).
+ */
 async function firmCandidates(firmId: string): Promise<LetterCandidate[]> {
   const rows = await db
-    .select(CASE_COLUMNS)
+    .select({
+      ...CASE_COLUMNS,
+      formerNames: claimsTable.formerNames,
+      claimType: claimsTable.claimType,
+      lateSpouse: claimsTable.lateSpouse,
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+    })
     .from(claimsTable)
     .where(and(firmClaimScope(firmId), ne(claimsTable.status, 'draft')));
-  return rows;
+  return rows
+    .filter((r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund')
+    .map((r: (typeof rows)[number]) => ({
+      ...r,
+      // Letters on a survivor claim may name the insured person instead.
+      insured: isSurvivorClaim(r) ? (r.lateSpouse ?? null) : null,
+    }));
 }
 
 async function firmCase(firmId: string, claimId: string) {
@@ -547,6 +570,7 @@ export class LawFirmLettersService {
       ocrStatus: r.letter.ocrStatus,
       ocrError: r.letter.ocrError,
       ocrText: r.letter.ocrText,
+      rejectionWording: hasRejectionWording(r.letter.ocrText ?? ''),
       extracted: r.letter.extracted ?? null,
       matchMethod: r.letter.matchMethod ?? null,
       candidates: (r.letter.candidateClaimIds ?? [])
@@ -743,6 +767,10 @@ export class LawFirmLettersService {
           receivedAt?: string | null;
           notificationDate?: string | null;
           objectionDeadline?: string | null;
+          /** Staff read the letter: it grants the refund. */
+          confirmRefundDecision?: boolean;
+          /** "This is a refund decision after all": the written reason. */
+          decisionTypeOverride?: string | null;
           note?: string | null;
         }
       | {
@@ -766,6 +794,25 @@ export class LawFirmLettersService {
     let result: Record<string, unknown> = {};
 
     if (input.action === 'record_decision') {
+      const override = input.decisionTypeOverride?.trim();
+      if (letter.letterType === 'rejection' && !override) {
+        throw new LetterError(
+          'This letter reads as a rejection, so it was not recorded as a refund decision. Check the reason and the objection deadline with Anna, then use "Mark handled" with a note. If it does grant the refund, use "This is a refund decision after all" and give the reason.',
+          409,
+          'not_a_refund_decision'
+        );
+      }
+      if (
+        letter.letterType !== 'refund_decision' &&
+        !override &&
+        !input.confirmRefundDecision
+      ) {
+        throw new LetterError(
+          `This letter was read as "${LETTER_TYPE_LABELS[letter.letterType]}", not as a refund decision. Open it and confirm that it grants the refund, or choose another next step.`,
+          409,
+          'decision_type_unconfirmed'
+        );
+      }
       const bytes = await deps.download(letter.s3Key);
       const file = new File([new Uint8Array(bytes)], letter.fileName, {
         type: letter.fileType,
@@ -779,6 +826,9 @@ export class LawFirmLettersService {
           receivedAt: input.receivedAt || dayOf(letter.createdAt),
           notificationDate: input.notificationDate,
           objectionDeadline: input.objectionDeadline,
+          confirmRefundDecision: input.confirmRefundDecision,
+          decisionTypeOverride: override,
+          letterType: letter.letterType,
         },
         actor
       );

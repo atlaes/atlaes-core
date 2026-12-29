@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Hono } from 'hono';
 import postgres from 'postgres';
 import { eq } from 'drizzle-orm';
@@ -14,6 +14,7 @@ import { claimsTable } from '../drizzle/schema/claims';
 import lawFirmLetters, { adminLetters } from './law-firm-letters';
 import { AuthService } from '../utils/auth';
 import { deps } from '../services/law-firm-letters';
+import { ClientUpdatesService } from '../services/client-updates';
 import {
   SPECIMEN_LETTERS,
   specimenLetterPdf,
@@ -287,7 +288,7 @@ describe('Return channel', () => {
 
       const [letter] =
         await testClient`SELECT * FROM claims.law_firm_letters WHERE id = ${matchedId}::uuid`;
-      expect(letter.match_method).toBe('az'); // AZ 06152-26 is on the letter
+      expect(letter.match_method).toBe('az_vsnr'); // both are on the letter
       expect(letter.next_step_status).toBe('pending');
       expect(letter.extracted.vsnr).toEqual(['10140388S501']);
 
@@ -526,6 +527,11 @@ describe('Return channel', () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(body.result.template).toBe('E2A');
+      // The client's due date, not the date of the letter (5 Oct 2026).
+      const [draft] =
+        await testClient`SELECT draft_body FROM claims.client_update_tasks WHERE id = ${body.result.taskId}::uuid`;
+      expect(draft.draft_body).toContain('by 15 November 2026');
+      expect(draft.draft_body).not.toContain('5 October 2026');
       expect(body.letter).toMatchObject({
         nextStepStatus: 'done',
         nextStepAction: 'notify_client',
@@ -544,11 +550,24 @@ describe('Return channel', () => {
         Buffer.from(
           await specimenLetterPdf(SPECIMEN_LETTERS.refundDecision.text)
         );
-      const res = await request(
+      // No extraction in tests: staff have to confirm what the letter is.
+      const unconfirmed = await request(
         'POST',
         `/api/admin/letters/${matchedId}/complete`,
         adminUser.token,
         { action: 'record_decision', receivedAt: '2026-10-05' }
+      );
+      expect(unconfirmed.status).toBe(409);
+      expect((await unconfirmed.json()).code).toBe('decision_type_unconfirmed');
+      const res = await request(
+        'POST',
+        `/api/admin/letters/${matchedId}/complete`,
+        adminUser.token,
+        {
+          action: 'record_decision',
+          receivedAt: '2026-10-05',
+          confirmRefundDecision: true,
+        }
       );
       expect(res.status).toBe(200);
       const body = await res.json();
@@ -573,6 +592,216 @@ describe('Return channel', () => {
       expect(handled.letters.map((l: { id: string }) => l.id)).toEqual(
         expect.arrayContaining([matchedId, nameOnlyId, unreadableId])
       );
+    });
+  });
+
+  describe('launch fixes (wrong case, wrong date, wrong type)', () => {
+    let owner: Awaited<ReturnType<typeof makeUser>>;
+    beforeAll(async () => {
+      owner = await makeUser('user', `test-letters-fix-${stamp}@example.com`);
+    });
+    const letterText = async (text: string, name: string) => {
+      ocrTexts.set(name, text);
+      const form = new FormData();
+      form.append(
+        'file',
+        new File([await specimenLetterPdf(`${text}\n${name} ${stamp}`)], name, {
+          type: 'application/pdf',
+        }) as unknown as Blob
+      );
+      const res = await request(
+        'POST',
+        '/api/law-firm/letters',
+        memberA.token,
+        form
+      );
+      return (await res.json()).letter;
+    };
+    const complete = (id: string, body: object) =>
+      request(
+        'POST',
+        `/api/admin/letters/${id}/complete`,
+        adminUser.token,
+        body
+      );
+    const decisionsOf = (claimId: string) =>
+      testClient`SELECT id FROM claims.payout_decisions WHERE claim_id = ${claimId}::uuid`;
+
+    it('another person’s name on the letter keeps it out of the case', async () => {
+      const c = await makeClaim(owner.user.id, {
+        lawFirmId: firmA.id,
+        firstName: 'Lena',
+        lastName: 'Ivanova',
+        vsnr: '14010190I512',
+        lawFirmRef: '07777-26',
+      });
+      const letter = await letterText(
+        'Herrn\nPeter Completely-Other\nIhr Zeichen: 07777-26\nAllgemeine Information.',
+        'fix-other-name.pdf'
+      );
+      expect(letter).toMatchObject({
+        status: 'needs_review',
+        matchReason: 'name_conflict',
+        case: null,
+      });
+      const [row] =
+        await testClient`SELECT candidate_claim_ids FROM claims.law_firm_letters WHERE id = ${letter.id}::uuid`;
+      expect(row.candidate_claim_ids).toEqual([c.id]);
+    });
+
+    it('never files to a case of another service', async () => {
+      await makeClaim(owner.user.id, {
+        lawFirmId: firmA.id,
+        caseType: 'bav_cashout',
+        firstName: 'Greta',
+        lastName: 'Lindqvist',
+        vsnr: '14010190L513',
+        lawFirmRef: '07778-26',
+      });
+      const letter = await letterText(
+        'Frau\nGreta Lindqvist\nIhr Zeichen: 07778-26\nVSNR 14010190L513',
+        'fix-bav.pdf'
+      );
+      expect(letter).toMatchObject({
+        status: 'needs_review',
+        matchReason: 'none',
+      });
+    });
+
+    it('notify client without a due date leaves a placeholder and cannot be sent', async () => {
+      const c = await makeClaim(owner.user.id, {
+        lawFirmId: firmA.id,
+        firstName: 'Omar',
+        lastName: 'Haddad',
+        vsnr: '14010190H514',
+      });
+      const letter = await letterText(
+        'Herrn\nOmar Haddad\nVSNR 14010190H514\nDatum: 14.09.2026\nBitte senden Sie uns eine Kopie.',
+        'fix-no-due.pdf'
+      );
+      expect(letter.case?.claimId).toBe(c.id);
+      const res = await complete(letter.id, {
+        action: 'notify_client',
+        customerAction: 'Upload a copy of your passport',
+        infoRequestSource: 'customer',
+      });
+      expect(res.status).toBe(200);
+      const { result } = await res.json();
+      const task = (await ClientUpdatesService.getTask(result.taskId))!;
+      expect(task.unresolvedPlaceholders).toContain('customerActionDate');
+      expect(task.draftBody).not.toContain('14 September 2026');
+      // Every other gap filled: the missing date alone still blocks sending.
+      const edited = await ClientUpdatesService.updateTaskDraft(
+        task.id,
+        {
+          variables: {
+            documentOrDetail: 'a passport copy',
+            plainEnglishReason: 'check your identity',
+            pensionOffice: 'DRV Bund',
+          },
+        },
+        { id: adminUser.user.id, email: adminUser.user.email }
+      );
+      expect(edited.unresolvedPlaceholders).toEqual(['customerActionDate']);
+      const sent = await ClientUpdatesService.sendTask(task.id, {
+        id: adminUser.user.id,
+        email: adminUser.user.email,
+      });
+      expect(sent.sent).toBe(false);
+      expect(sent.problems).toContain('Unresolved placeholder in the draft');
+    });
+
+    it('a rejection cannot be recorded as a refund decision, confirmed or not', async () => {
+      const c = await makeClaim(owner.user.id, {
+        lawFirmId: firmA.id,
+        firstName: 'Mary',
+        lastName: 'Banda',
+        vsnr: '12010190B512',
+      });
+      const letter = await letterText(
+        'Frau\nMary Banda\nVSNR 12010190B512\nIhr Antrag auf Beitragserstattung wird abgelehnt.',
+        'fix-rejection.pdf'
+      );
+      expect(letter.letterType).toBe('rejection');
+      const res = await complete(letter.id, {
+        action: 'record_decision',
+        confirmRefundDecision: true,
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: 'not_a_refund_decision',
+        error: expect.stringContaining('Mark handled'),
+      });
+      expect(await decisionsOf(c.id)).toHaveLength(0);
+      const [row] =
+        await testClient`SELECT next_step_status FROM claims.law_firm_letters WHERE id = ${letter.id}::uuid`;
+      expect(row.next_step_status).toBe('pending');
+
+      // The separate override, with the reason, records it after all.
+      const short = await complete(letter.id, {
+        action: 'record_decision',
+        decisionTypeOverride: ' ',
+      });
+      expect(short.status).toBe(400);
+      const reason = 'The letter grants the refund, see page 2';
+      const forced = await complete(letter.id, {
+        action: 'record_decision',
+        decisionTypeOverride: reason,
+      });
+      expect(forced.status).toBe(200);
+      expect(await decisionsOf(c.id)).toHaveLength(1);
+      const [log] =
+        await testClient`SELECT details FROM shared.audit_logs WHERE resource_id = ${c.id} AND action = 'decision_type_overridden'`;
+      expect(log.details).toMatchObject({ reason, letterType: 'rejection' });
+    });
+
+    it('extraction saying "not a refund decision" blocks it and stores nothing', async () => {
+      const c = await makeClaim(owner.user.id, {
+        lawFirmId: firmA.id,
+        firstName: 'Nils',
+        lastName: 'Verhoeven',
+        vsnr: '12010190V515',
+      });
+      const text =
+        'Herrn\nNils Verhoeven\nVSNR 12010190V515\nWir haben Ihre Unterlagen erhalten.';
+      const letter = await letterText(text, 'fix-receipt.pdf');
+      expect(letter.letterType).toBe('other');
+      deps.download = async () => Buffer.from(await specimenLetterPdf(text));
+      // Not read as a decision: staff have to confirm first …
+      const first = await complete(letter.id, { action: 'record_decision' });
+      expect((await first.json()).code).toBe('decision_type_unconfirmed');
+
+      // … and the extraction still has the last word.
+      process.env.MISTRAL_API_KEY = 'test-key';
+      const json = (body: object) =>
+        new Response(JSON.stringify(body), { status: 200 });
+      const spy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (url) =>
+          String(url).includes('/ocr')
+            ? json({ pages: [{ markdown: text }] })
+            : json({
+                choices: [
+                  { message: { content: '{"isRefundDecision": false}' } },
+                ],
+              })
+        );
+      try {
+        const res = await complete(letter.id, {
+          action: 'record_decision',
+          confirmRefundDecision: true,
+        });
+        expect(spy).toHaveBeenCalled();
+        expect(res.status).toBe(409);
+        expect((await res.json()).code).toBe('not_a_refund_decision');
+      } finally {
+        spy.mockRestore();
+        delete process.env.MISTRAL_API_KEY;
+      }
+      expect(await decisionsOf(c.id)).toHaveLength(0);
+      expect(
+        await testClient`SELECT id FROM claims.claim_documents WHERE claim_id = ${c.id}::uuid`
+      ).toHaveLength(0);
     });
   });
 

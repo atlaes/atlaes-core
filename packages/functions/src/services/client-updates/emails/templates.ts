@@ -312,7 +312,7 @@ export const E2A: EmailTemplate = {
     "The pension office needs {{documentOrDetail}} so it can {{plainEnglishReason}}. We'll put the response together; we just need your help with this part.",
     // Platform rule: "Replace instructions to email documents with:
     // Please upload [document] to your account by [date]."
-    'Please upload {{documentOrDetail}} to your account by {{date}}.\n{{requestedItems}}',
+    'Please upload {{documentOrDetail}} to your account by {{customerActionDate}}.\n{{requestedItems}}',
     "If you're unsure which document to use, or don't have it available, let me know. We'll help you work out the next step.",
     "Once we've sent the response to the office, I'll confirm it with you. Either way, you'll hear from me by {{customerUpdateDate}}.",
     BUTTON_TOKEN,
@@ -364,7 +364,7 @@ export const OB_ORIGINALS: EmailTemplate = {
     'Hi {{firstName}},',
     "Deutsche Rentenversicherung Oldenburg-Bremen, the office handling your refund application, has asked us for the original power of attorney and payment declaration, signed by hand. A scan or a digitally signed version isn't enough for this office — it's a known requirement there, not a problem with your application.",
     "Here's what to do:",
-    "1. Print the attached power of attorney and payment declaration. (If you still have the originals you signed by hand earlier, you can send those instead of printing new ones.)\n2. Write today's date in the date field at the bottom of each document and sign next to it by hand.\n3. Post the originals directly to the pension office — not to us — by {{date}}:\n\n   Deutsche Rentenversicherung Oldenburg-Bremen\n   Hauptverwaltung\n   26112 Oldenburg\n   Germany",
+    "1. Print the attached power of attorney and payment declaration. (If you still have the originals you signed by hand earlier, you can send those instead of printing new ones.)\n2. Write today's date in the date field at the bottom of each document and sign next to it by hand.\n3. Post the originals directly to the pension office — not to us — by {{customerActionDate}}:\n\n   Deutsche Rentenversicherung Oldenburg-Bremen\n   Hauptverwaltung\n   26112 Oldenburg\n   Germany",
     'Please use a tracked service and send me the tracking number, so we know when the envelope arrives and can follow up with the office.',
     '{{blockB}}',
     "Once the tracking shows the envelope has been delivered, we'll check with the office that everything is in order and let you know. Your next update from me will arrive by {{customerUpdateDate}} in any case.",
@@ -381,7 +381,7 @@ export const OB_BLOCK_B: string[] = [
   'What this means in practice:',
   "1. German residence permit. Pension contributions are checked when a permanent residence permit (Niederlassungserlaubnis) is applied for, not afterwards. So this only matters if you might apply for a permanent German residence permit in the future and would need those months for it. If you still hold a German residence permit and want to be certain what the refund means for it, the immigration authority (Ausländerbehörde) of your last place of residence in Germany can tell you — we can't advise on immigration law.",
   "2. Pension in your country of residence. Once your contributions are refunded, your German insurance months are gone from your German record for good. Under a social security agreement, such months can sometimes count towards a pension in the country where you live. If you think you might need your German months for {{residencePensionName}}, please check with {{residencePensionAuthority}} before the office's deadline — we can't advise on {{residencePensionAdjective}} pension entitlements.",
-  "The office will continue with your refund unless it hears from you by {{officeDeadline}}. If you want to go ahead, there's nothing more you need to do about this sheet — but to save the office waiting for that date, we've attached a short confirmation that you've read the information and wish to proceed. Please sign it and put it in the envelope with the two originals. If you'd like to check either point first, tell me before {{date}} and we'll ask the office for more time.",
+  "The office will continue with your refund unless it hears from you by {{officeDeadline}}. If you want to go ahead, there's nothing more you need to do about this sheet — but to save the office waiting for that date, we've attached a short confirmation that you've read the information and wish to proceed. Please sign it and put it in the envelope with the two originals. If you'd like to check either point first, tell me before {{customerActionDate}} and we'll ask the office for more time.",
 ];
 
 /** Block B point 2 defaults (written for a client in Australia). */

@@ -245,6 +245,8 @@ export interface EscrowView {
     decisionId: string;
     uploadedAt: string | null;
     documentUrl: string | null;
+    /** The text (also) says that something is refused. */
+    rejectionWording: boolean;
   } | null;
   hold: { reason: string | null; at: string | null } | null;
   contactPause: {
@@ -260,6 +262,20 @@ export interface EscrowView {
   releases: EscrowRelease[];
   emails: EscrowEmail[];
   tasks: EscrowTask[];
+}
+
+/** Not the refund decision: the client is asked in the account again. */
+export async function rejectDecisionUpload(
+  claimId: string,
+  decisionId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/decision/${decisionId}/reject-upload`,
+    {
+      reason,
+    }
+  );
 }
 
 export type DecisionRecipient = 'law_firm' | 'client' | 'atlaes';
@@ -296,6 +312,10 @@ export async function publishDecision(
     recipient: DecisionRecipient | null;
     notificationDate?: string | null;
     objectionDeadline?: string | null;
+    /** Staff read the upload: it grants the refund. */
+    confirmRefundDecision?: boolean;
+    /** "This is a refund decision after all": the written reason. */
+    decisionTypeOverride?: string | null;
   }
 ) {
   await apiClient.post(
