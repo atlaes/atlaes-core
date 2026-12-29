@@ -3,6 +3,7 @@ import type {
   CaseEventEntry,
   CorrespondenceItem,
   LawFirmMembership,
+  LawFirmRights,
   LawFirmSummary,
 } from './law-firm-api';
 
@@ -353,6 +354,37 @@ export async function rereleaseClaimToFirm(
   return data;
 }
 
+export interface PostingDateCorrection {
+  previousDate: string;
+  correctedDate: string;
+  nextClientUpdateDue: string | null;
+  /** The next client date was already promised in a sent e-mail. */
+  promiseKept: boolean;
+  draftsRebuilt: number;
+  /** Edited drafts, blocked until someone checked their dates. */
+  draftsToCheck: number;
+}
+
+/** Edited e-mail drafts that a posting-date correction would flag. */
+export async function getEditedPostingDrafts(id: string): Promise<number> {
+  const { data } = await apiClient.get(
+    `/admin/claims/${id}/law-firm/posting-date`
+  );
+  return data.editedDrafts;
+}
+
+/** Correct the posting date the firm recorded; does not reopen the case. */
+export async function correctPostingDate(
+  id: string,
+  input: { date: string; reason: string }
+): Promise<PostingDateCorrection> {
+  const { data } = await apiClient.post(
+    `/admin/claims/${id}/law-firm/posting-date`,
+    input
+  );
+  return data;
+}
+
 export interface BavRecipientInput {
   addresseeType: 'employer' | 'provider';
   name: string;
@@ -461,11 +493,25 @@ export async function inviteLawFirmMember(
     firstName: string;
     lastName: string;
     role?: 'member' | 'firm_admin';
+    /** New or returning member only; payouts are set separately. */
+    rights?: Omit<LawFirmRights, 'payouts'>;
   }
 ): Promise<LawFirmMembership & { email: string; magicLinkUrl?: string }> {
   const { data } = await apiClient.post(
     `/admin/law-firms/${firmId}/members`,
     input
+  );
+  return data.member;
+}
+
+export async function setLawFirmMemberRights(
+  firmId: string,
+  memberId: string,
+  rights: Partial<LawFirmRights>
+): Promise<LawFirmMembership> {
+  const { data } = await apiClient.patch(
+    `/admin/law-firms/${firmId}/members/${memberId}/rights`,
+    rights
   );
   return data.member;
 }

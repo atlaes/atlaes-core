@@ -421,6 +421,13 @@
       "when": 1799000500000,
       "tag": "0063_payment_safety",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1799000600000,
+      "tag": "0064_law_firm_member_rights",
+      "breakpoints": true
     }
   ]
 }

@@ -5,9 +5,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mail, Send } from 'lucide-react';
 import {
   completeReviewTask,
+  confirmDraftDates,
   draftPlaceholders,
   getClientUpdateCase,
   getMessageContext,
+  postingDateChange,
   sendClientMessage,
   sendTask,
   updateTaskDraft,
@@ -159,6 +161,14 @@ function DraftTask({
       if (outcome.sent || dirty) onChanged();
     },
   });
+  const datesChanged = postingDateChange(task);
+  const confirm = useMutation({
+    mutationFn: async () => {
+      if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
+      await confirmDraftDates(task.id);
+    },
+    onSuccess: onChanged,
+  });
 
   return (
     <li className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
@@ -172,6 +182,15 @@ function DraftTask({
         </p>
       </div>
       {template?.note && <p className="text-xs text-gray-500">{template.note}</p>}
+      {datesChanged && (
+        <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>Posting date changed from {datesChanged}. This draft was edited, so its text was kept: check the dates before sending.</p>
+          <Button size="sm" disabled={confirm.isPending} onClick={() => confirm.mutate()}>
+            {confirm.isPending ? 'Saving…' : 'Dates are checked'}
+          </Button>
+          {confirm.isError && <ErrorText error={confirm.error} fallback="Could not save" />}
+        </div>
+      )}
       <Field label="Subject" htmlFor={`task-subject-${task.id}`}>
         <input id={`task-subject-${task.id}`} value={subject} onChange={(e) => setSubject(e.target.value)} className={inputClass} />
       </Field>
@@ -187,7 +206,7 @@ function DraftTask({
         <input id={`task-promised-${task.id}`} type="date" value={promised} onChange={(e) => setPromised(e.target.value)} className={`${inputClass} max-w-[200px]`} />
       </Field>
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>

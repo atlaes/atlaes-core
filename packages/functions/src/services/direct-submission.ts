@@ -826,7 +826,9 @@ export class DirectSubmissionService {
     // (same hook as the firm's posting date). Non-fatal.
     try {
       const { ClientUpdatesService } = await import('./client-updates');
-      await ClientUpdatesService.onSubmitted(claim.id, input.date);
+      await ClientUpdatesService.onSubmitted(claim.id, input.date, {
+        actor,
+      });
     } catch (error) {
       logger.error('Client-update schedule not started on direct dispatch', {
         claimId: claim.id,

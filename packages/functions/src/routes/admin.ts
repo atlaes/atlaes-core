@@ -13,6 +13,7 @@ import {
   CLAIM_SUBMISSION_HOLDS,
 } from '../drizzle/schema/claims';
 import { getPresignedUrl } from '../utils/s3';
+import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
 import {
@@ -1098,6 +1099,71 @@ admin.post(
   }
 );
 
+const postingDateSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().trim().min(1).max(1000),
+});
+
+/** What the correction form has to warn about. */
+admin.get(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const editedDrafts = await ClientUpdatesService.editedPostingDrafts(
+        c.req.param('id')
+      );
+      return c.json({ success: true, editedDrafts });
+    } catch (error) {
+      const missing =
+        error instanceof Error && error.message === 'Claim not found';
+      if (!missing) logger.error('Admin posting date check error:', error);
+      return c.json(
+        {
+          success: false,
+          error: missing ? 'Claim not found' : 'Failed to check the drafts',
+        },
+        missing ? 404 : 500
+      );
+    }
+  }
+);
+
+/** Corrects the posting date the firm recorded; the firm cannot (ch. 11). */
+admin.post(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const parsed = postingDateSchema.safeParse(
+        await c.req.json().catch(() => null)
+      );
+      if (!parsed.success) {
+        return c.json(
+          { success: false, error: 'A date and a reason are required' },
+          400
+        );
+      }
+      const result = await LawFirmService.correctPostingDate(
+        c.req.param('id'),
+        c.get('user'),
+        parsed.data
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to correct the date';
+      const statusCode = message.startsWith('Invalid')
+        ? 400
+        : message === 'Claim not found'
+          ? 404
+          : 500;
+      if (statusCode === 500) logger.error('Admin posting date error:', error);
+      return c.json({ success: false, error: message }, statusCode);
+    }
+  }
+);
+
 admin.post('/law-firm/overdue-check', async (c) => {
   try {
     const sent = await LawFirmService.warnOverdueSubmissions();
@@ -1220,6 +1286,16 @@ const inviteMemberSchema = z.object({
   firstName: z.string().min(1).max(100),
   lastName: z.string().min(1).max(100),
   role: z.enum(LAW_FIRM_MEMBER_ROLES).optional(),
+  // Payouts are not part of an invitation: a separate, deliberate step.
+  rights: z
+    .object({
+      filing: z.boolean(),
+      letters: z.boolean(),
+      statements: z.boolean(),
+    })
+    .partial()
+    .strict()
+    .optional(),
 });
 
 admin.post(
@@ -1245,6 +1321,44 @@ admin.post(
           : 500;
       if (status === 500) logger.error('Admin invite member error:', error);
       return c.json({ success: false, error: message }, status);
+    }
+  }
+);
+
+const memberRightsSchema = z
+  .object({
+    filing: z.boolean(),
+    letters: z.boolean(),
+    statements: z.boolean(),
+    payouts: z.boolean(),
+  })
+  .partial()
+  .strict()
+  .refine((r) => Object.keys(r).length > 0, 'No right given');
+
+admin.patch(
+  '/law-firms/:id/members/:memberId/rights',
+  validateUuidParams('id', 'memberId'),
+  zValidator('json', memberRightsSchema),
+  async (c) => {
+    try {
+      const member = await LawFirmService.setMemberRights(
+        c.req.param('id'),
+        c.req.param('memberId'),
+        c.get('user').id,
+        c.req.valid('json')
+      );
+      if (!member) {
+        return c.json({ success: false, error: 'Member not found' }, 404);
+      }
+      return c.json({ success: true, member });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('Invalid')) {
+        return c.json({ success: false, error: message }, 409);
+      }
+      logger.error('Admin member rights error:', error);
+      return c.json({ success: false, error: 'Failed to save rights' }, 500);
     }
   }
 );

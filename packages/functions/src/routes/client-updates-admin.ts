@@ -143,6 +143,23 @@ router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   }
 });
 
+/** POST /tasks/:taskId/confirm-dates — checked after a posting-date change. */
+router.post(
+  '/tasks/:taskId/confirm-dates',
+  validateUuidParams('taskId'),
+  async (c) => {
+    try {
+      const task = await ClientUpdatesService.confirmDraftDates(
+        c.req.param('taskId'),
+        actorOf(c)
+      );
+      return c.json({ success: true, task });
+    } catch (error) {
+      return fail(c, error, 'Client-update date check');
+    }
+  }
+);
+
 const sendSchema = z.object({
   promisedUpdateDate: isoDate.nullable().optional(),
   routineAcknowledgement: z.boolean().optional(),
@@ -261,14 +278,25 @@ router.patch('/claims/:id', validateUuidParams('id'), async (c) => {
   }
 });
 
-/** POST /claims/:id/submitted { submissionDate } — ops confirm the posting date. */
+/**
+ * POST /claims/:id/submitted { submissionDate, reason? } — ops confirm the
+ * posting date. Another date than the recorded one needs a reason; a date
+ * the law firm recorded is corrected on the claim page instead.
+ */
 router.post('/claims/:id/submitted', validateUuidParams('id'), async (c) => {
-  const parsed = await parseJson(c, z.object({ submissionDate: isoDate }));
+  const parsed = await parseJson(
+    c,
+    z.object({
+      submissionDate: isoDate,
+      reason: z.string().max(2000).nullable().optional(),
+    })
+  );
   if (!parsed.ok) return parsed.res;
   try {
-    const result = await ClientUpdatesService.onSubmitted(
+    const result = await ClientUpdatesService.recordSubmission(
       c.req.param('id'),
-      parsed.data.submissionDate
+      { date: parsed.data.submissionDate, reason: parsed.data.reason },
+      actorOf(c)
     );
     return c.json({ success: true, ...result });
   } catch (error) {

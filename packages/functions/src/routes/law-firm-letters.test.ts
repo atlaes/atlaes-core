@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Hono } from 'hono';
 import postgres from 'postgres';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../drizzle/schema';
 import {
@@ -347,8 +348,9 @@ describe('Return channel', () => {
       const a = await (
         await request('GET', '/api/law-firm/letters', memberA.token)
       ).json();
+      // The refund decision (matchedId) needs the payout right.
       expect(a.letters.map((l: { id: string }) => l.id).sort()).toEqual(
-        [matchedId, nameOnlyId, unreadableId].sort()
+        [nameOnlyId, unreadableId].sort()
       );
       const b = await (
         await request('GET', '/api/law-firm/letters', memberB.token)
@@ -356,6 +358,51 @@ describe('Return channel', () => {
       expect(b.letters).toHaveLength(1);
       // Firm B's letter names Okafor, who is not firm B's client.
       expect(b.letters[0].status).toBe('needs_review');
+    });
+
+    it('shows a colleague’s refund decision only with the payout right', async () => {
+      const colleague = await makeUser(
+        'law_firm',
+        `test-letters-colleague-${stamp}@example.com`
+      );
+      await testDb.insert(lawFirmMembers).values({
+        lawFirmId: firmA.id,
+        userId: colleague.user.id,
+        role: 'member',
+      });
+      const list = async () =>
+        (await request('GET', '/api/law-firm/letters', colleague.token)).text();
+      expect(await list()).not.toContain(matchedId);
+
+      // Uploading the same file still answers "already uploaded", without
+      // the case or the colleague.
+      const again = async () =>
+        (await upload(colleague.token, 'refundDecision')).json();
+      const receipt = await again();
+      expect(receipt).toMatchObject({
+        duplicate: true,
+        letter: {
+          id: matchedId,
+          status: 'matched',
+          uploadedBy: null,
+          case: null,
+        },
+      });
+      expect(JSON.stringify(receipt)).not.toMatch(/Sharma|140388|06152/);
+
+      // Read as something else, but recorded as the decision by ATLAES.
+      const setLetter = (type: string, action: string | null) =>
+        testClient`UPDATE claims.law_firm_letters SET letter_type = ${type}, next_step_action = ${action} WHERE id = ${matchedId}::uuid`;
+      await setLetter('other', 'record_decision');
+      expect(await list()).not.toContain(matchedId);
+      await setLetter('refund_decision', null);
+
+      await testDb
+        .update(lawFirmMembers)
+        .set({ rightPayouts: true })
+        .where(eq(lawFirmMembers.userId, colleague.user.id));
+      expect(await list()).toContain(matchedId);
+      expect((await again()).letter.case.name).toBe('Anita Sharma');
     });
   });
 

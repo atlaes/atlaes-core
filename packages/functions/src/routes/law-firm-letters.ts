@@ -13,6 +13,7 @@ import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
 import {
@@ -104,13 +105,16 @@ lawFirmLetters.use(
   authMiddleware,
   requireRole('law_firm', 'admin'),
   firmScope,
-  requirePortalSecurity
+  requirePortalSecurity,
+  requireFirmRight('letters')
 );
 
 lawFirmLetters.get('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
-    const letters = await LawFirmLettersService.listForFirm(firm.id);
+    const { firm, membership } = c.get('firm');
+    const letters = await LawFirmLettersService.listForFirm(firm.id, {
+      hidePayoutDocuments: !membership.rights.payouts,
+    });
     return c.json({ success: true, letters });
   } catch (error) {
     return fail(c, error, 'Failed to load letters');
@@ -120,7 +124,7 @@ lawFirmLetters.get('/', async (c) => {
 // One file per request; the page sends a batch two at a time.
 lawFirmLetters.post('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
+    const { firm, membership } = c.get('firm');
     const form = await c.req.formData();
     const file = form.get('file');
     if (!file || !(file instanceof File)) {
@@ -134,6 +138,7 @@ lawFirmLetters.post('/', async (c) => {
       userId: c.get('user').id,
       file,
       ip: portalClientIp(c),
+      hidePayoutDocuments: !membership.rights.payouts,
     });
     return c.json({ success: true, ...result }, result.duplicate ? 200 : 201);
   } catch (error) {

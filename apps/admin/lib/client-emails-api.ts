@@ -108,6 +108,15 @@ export async function updateTaskDraft(
   return data.task;
 }
 
+/** Set when the posting date changed after the draft was edited. */
+export function postingDateChange(task: ClientUpdateTask): string | null {
+  return task.variables?.__postingDateChanged ?? null;
+}
+
+export async function confirmDraftDates(taskId: string): Promise<void> {
+  await apiClient.post(`${BASE}/tasks/${taskId}/confirm-dates`);
+}
+
 export function sendTask(
   taskId: string,
   input: { promisedUpdateDate?: string | null }

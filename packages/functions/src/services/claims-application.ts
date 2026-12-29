@@ -463,6 +463,11 @@ export interface WorkflowStateEntry {
   createdAt: Date | null;
 }
 
+export type OwnerWorkflowEntry = Omit<
+  WorkflowStateEntry,
+  'triggeredBy' | 'metadata'
+>;
+
 /** What ops enter for a bAV letter recipient (admin claim page). */
 export interface BavRecipientInput {
   addresseeType: BavAddresseeType;
@@ -1387,12 +1392,13 @@ export class ClaimsApplicationService {
   }
 
   /**
-   * Get workflow history for a claim
+   * Workflow history for the claim's owner. The metadata holds internal
+   * notes, staff names and firm data, so it stays in the admin version.
    */
   static async getWorkflowHistory(
     claimId: string,
     userId: string
-  ): Promise<WorkflowStateEntry[]> {
+  ): Promise<OwnerWorkflowEntry[]> {
     try {
       const existing = await this.getClaim(claimId, userId);
       if (!existing) {
@@ -1410,8 +1416,6 @@ export class ClaimsApplicationService {
         claimId: row.claimId,
         state: row.state,
         previousState: row.previousState,
-        triggeredBy: row.triggeredBy,
-        metadata: row.metadata as Record<string, unknown> | null,
         createdAt: row.createdAt,
       }));
     } catch (error) {

@@ -45,11 +45,16 @@ export interface LawFirmSummary {
   active: boolean;
 }
 
+/** What one person at the firm may use (backend LAW_FIRM_RIGHTS). */
+export type LawFirmRight = 'filing' | 'letters' | 'statements' | 'payouts';
+export type LawFirmRights = Record<LawFirmRight, boolean>;
+
 export interface LawFirmMembership {
   id: string;
   lawFirmId: string;
   userId: string;
   role: 'member' | 'firm_admin';
+  rights: LawFirmRights;
   active: boolean;
   firstSignInAt: string | null;
   createdAt: string | null;

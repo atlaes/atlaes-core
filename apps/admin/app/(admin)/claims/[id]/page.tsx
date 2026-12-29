@@ -14,6 +14,8 @@ import {
   regeneratePackage,
   releaseClaimToFirm,
   rereleaseClaimToFirm,
+  correctPostingDate,
+  getEditedPostingDrafts,
   setClaimRouting,
   updateClaimStatus,
   CASE_TYPE_LABELS,
@@ -192,6 +194,7 @@ export default function ClaimDetailPage() {
   const [composing, setComposing] = useState(false);
   const [newNote, setNewNote] = useState('');
   const [routeForm, setRouteForm] = useState<{ handlingRoute: ClaimHandlingRoute; payoutTarget: ClaimPayoutTarget; lawFirmRef: string; note: string } | null>(null);
+  const [postingForm, setPostingForm] = useState<{ date: string; reason: string } | null>(null);
   const [viewer, setViewer] = useState<ViewerDoc | null>(null);
   const [editingRecipient, setEditingRecipient] = useState(false);
 
@@ -230,6 +233,16 @@ export default function ClaimDetailPage() {
   const releaseMutation = useMutation({ mutationFn: () => releaseClaimToFirm(id), onSuccess: invalidate });
   const rereleaseMutation = useMutation({ mutationFn: () => rereleaseClaimToFirm(id), onSuccess: invalidate });
 
+  const editedDraftsQuery = useQuery({ queryKey: ['admin-posting-drafts', id], queryFn: () => getEditedPostingDrafts(id), enabled: !!postingForm, staleTime: 0 });
+  const postingMutation = useMutation({
+    mutationFn: (input: { date: string; reason: string }) => correctPostingDate(id, input),
+    onSuccess: () => {
+      setPostingForm(null);
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ['admin-client-update-case', id] });
+    },
+  });
+
   const timeline = useMemo<TimelineItem[]>(() => {
     if (!detailQuery.data) return [];
     const items: TimelineItem[] = detailQuery.data.workflow.map((entry) => {
@@ -242,6 +255,9 @@ export default function ClaimDetailPage() {
           title: `Law firm ${FIRM_EVENT_LABELS[String(meta.event)] ?? String(meta.event)}${meta.channel ? ` by ${meta.channel}` : ''}${meta.date ? ` on ${formatDate(meta.date)}` : ''}${meta.lawFirmRef ? ` (${meta.lawFirmRef})` : ''}`,
           body: meta.note ?? null, actor: 'law firm',
         };
+      }
+      if (meta.type === 'posting_date_corrected') {
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Posting date corrected from ${formatDate(meta.previousDate)} to ${formatDate(meta.correctedDate)}`, body: meta.reason ?? null, actor: meta.adminEmail ?? 'ops' };
       }
       if (meta.action === 'submission_hold_set') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `On hold: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.reason ?? null, actor: entry.triggeredBy };
@@ -372,6 +388,11 @@ export default function ClaimDetailPage() {
                 {rereleaseMutation.isPending ? 'Re-releasing…' : 'Re-release for 24 h'}
               </Button>
             )}
+            {currentRoute === 'law_firm' && claim.lawFirmSubmittedAt && (
+              <Button disabled={!!postingForm} onClick={() => { postingMutation.reset(); setPostingForm({ date: claim.lawFirmSubmittedAt!.slice(0, 10), reason: '' }); }} title="The date the firm recorded for sending the case">
+                Correct posting date
+              </Button>
+            )}
           </div>
         </div>
         {(releaseMutation.isError || rereleaseMutation.isError) && (
@@ -388,6 +409,36 @@ export default function ClaimDetailPage() {
             <Button variant="ghost" onClick={() => { setPendingStatus(null); setStatusNote(''); }}>Cancel</Button>
             {statusMutation.isError && <div className="w-full"><ErrorText error={statusMutation.error} fallback="Could not update" /></div>}
           </div>
+        )}
+        {postingForm && (
+          <div className="mt-3 space-y-3 rounded-md border border-gray-200 bg-white p-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="Posting date" htmlFor="posting-date">
+                <input id="posting-date" type="date" value={postingForm.date} onChange={(e) => setPostingForm({ ...postingForm, date: e.target.value })} className={inputClass} />
+              </Field>
+              <div className="sm:col-span-2">
+                <Field label="Reason, and where the right date comes from" htmlFor="posting-reason">
+                  <input id="posting-reason" value={postingForm.reason} maxLength={1000} onChange={(e) => setPostingForm({ ...postingForm, reason: e.target.value })} className={inputClass} />
+                </Field>
+              </div>
+            </div>
+            <p className="text-xs text-gray-500">Moves the client-update schedule; a date already promised to the client stays. Unsent e-mail drafts get the new date. The firm does not get access again.</p>
+            {(editedDraftsQuery.data ?? 0) > 0 && (
+              <p className="text-xs text-amber-700">An unsent e-mail to this client was edited by hand. Its text stays as it is, and it cannot be sent until someone has checked its dates under “Client e-mails”.</p>
+            )}
+            <div className="flex gap-2">
+              <Button variant="primary" disabled={postingMutation.isPending || !postingForm.date || !postingForm.reason.trim()} onClick={() => postingMutation.mutate(postingForm)}>{postingMutation.isPending ? 'Saving…' : 'Save corrected date'}</Button>
+              <Button variant="ghost" onClick={() => setPostingForm(null)}>Cancel</Button>
+            </div>
+            {postingMutation.isError && <ErrorText error={postingMutation.error} fallback="Could not save the date" />}
+          </div>
+        )}
+        {postingMutation.isSuccess && (
+          <p className={`mt-2 text-xs ${postingMutation.data.draftsToCheck > 0 ? 'text-amber-700' : 'text-gray-500'}`}>
+            {`Posting date is now ${formatDate(postingMutation.data.correctedDate)}.`}
+            {postingMutation.data.nextClientUpdateDue && ` Next client update: ${formatDate(postingMutation.data.nextClientUpdateDue)}${postingMutation.data.promiseKept ? ' (already promised, unchanged)' : ''}.`}
+            {postingMutation.data.draftsToCheck > 0 && ' An edited e-mail draft is blocked until its dates are checked under “Client e-mails”.'}
+          </p>
         )}
         {routeForm && (
           <div className="mt-3 space-y-3 rounded-md border border-gray-200 bg-white p-3">
