@@ -185,16 +185,69 @@ export function extractLetterFields(text: string): LetterExtraction {
   };
 }
 
-const REJECTION =
-  /\babgelehnt\b|\bablehnung\b|\blehnen wir\b.{0,60}\bab\b|nicht (ent)?sprochen werden|kein(en)? anspruch auf (eine )?(beitrags)?erstattung|nicht erstattet werden|erstattung (ist|kommt) nicht (moeglich|in betracht)/;
-const REFUND_DECISION =
-  /bescheid (ueber|zur|zu ihrem antrag auf) (die )?(beitrags)?erstattung|erstattungsbescheid|beitragserstattung\s*-?\s*bescheid|erstatten wir ihnen|erstattungsbetrag/;
+// Phrase lists, matched against `foldText` output (lower case, "ae" for "ä",
+// single spaces). To teach a new wording, add one entry to its list. Written
+// from known DRV phrasing, not yet checked against a larger set of scans.
+
+/** Up to `n` characters of one sentence; dots in dates and "Abs. 1" pass. */
+const within = (n: number) => `(?:[^.]|(?<=\\d)\\.|\\.(?=\\s?\\d)){0,${n}}`;
+const anyOf = (phrases: string[], flags?: string) =>
+  new RegExp(phrases.map((p) => `(?:${p})`).join('|'), flags);
+
+/** The letter refuses the refund, or takes an earlier decision back. */
+const REJECTION_PHRASES = [
+  '\\babgelehnt\\b',
+  '\\bablehnung\\b',
+  '\\blehnen wir\\b.{0,60}\\bab\\b',
+  'nicht (?:ent)?sprochen werden',
+  `\\bantrag\\b${within(100)}\\bnicht ${within(30)}(?:entsprechen|entsprochen|stattgeben|stattgegeben)\\b`,
+  '\\bzurueckgewiesen\\b',
+  `\\bweisen wir\\b${within(100)}\\bzurueck\\b`,
+  `\\bvoraussetzungen\\b${within(140)}\\bnicht (?:mehr )?(?:erfuellt|gegeben|vor|vorliegen)\\b`,
+  'kein(?:en)? anspruch auf (?:\\w+ ){0,3}(?:beitrags)?erstattung',
+  `\\banspruch auf (?:\\w+ ){0,3}(?:beitrags)?erstattung\\b${within(40)}\\b(?:besteht|haben sie|ergibt sich|steht ihnen)\\b${within(40)}\\bnicht\\b`,
+  '\\berstattungsanspruch besteht (?:\\w+ ){0,3}nicht\\b',
+  'nicht erstattet werden',
+  `erstattung (?:ist|kommt|waere)\\b${within(60)}\\bnicht (?:moeglich|zulaessig|in betracht)`,
+  `\\b(?:ist|kommt|waere) (?:\\w+ ){0,3}(?:beitrags)?erstattung\\b${within(40)}\\bnicht (?:moeglich|zulaessig|in betracht)`,
+  // Revocation of an earlier decision.
+  `\\b(?:wir heben|heben wir)\\b${within(160)}\\bauf\\b`,
+  `\\b(?:wir nehmen|nehmen wir)\\b${within(60)}\\bbescheid\\b${within(100)}\\bzurueck\\b`,
+  `\\bbescheid\\b${within(120)}\\b(?:aufgehoben|widerrufen|zurueckgenommen)\\b`,
+];
+
+/** The word "Erstattungsbetrag", but nothing is paid. */
+const NO_AMOUNT_PHRASES = [
+  '\\bkein(?:en)? erstattungsbetrag\\b',
+  `\\berstattungsbetrag (?:steht|ergibt sich|besteht|errechnet sich)\\b${within(60)}\\bnicht\\b`,
+  `\\b(?:steht|ergibt sich|besteht)\\b${within(40)}\\berstattungsbetrag\\b${within(30)}\\bnicht\\b`,
+  '\\berstattungsbetrag\\b\\D{0,40}(?<![\\d.,])(?:0,00\\b|0(?:,-+)? ?(?:eur|€)|(?<=(?:eur|euro|€) ?)0(?![\\d.,]*\\d))',
+];
+
+/** Titles and sentences that make a letter a refund decision. */
+const REFUND_DECISION_PHRASES = [
+  'bescheid (?:ueber|zur|zu ihrem antrag auf) (?:die )?(?:beitrags)?erstattung',
+  'erstattungsbescheid',
+  'beitragserstattung\\s*-?\\s*bescheid',
+  'erstatten wir ihnen',
+  'erstattungsbetrag',
+];
+
+/**
+ * Grants without such a title. Not enough for a refund decision, but a
+ * letter that also refuses something is then no plain rejection.
+ */
+const GRANT_PHRASES = [
+  `\\bantrag\\b${within(100)}\\bwird (?:\\w+ ){0,2}?(?<!nicht )entsprochen\\b`,
+  '\\bwerden ihnen (?:(?!\\bnicht\\b|\\. [a-z]).){0,120}\\berstattet\\b',
+];
+
+const REJECTION = anyOf(REJECTION_PHRASES);
+const NO_AMOUNT = anyOf(NO_AMOUNT_PHRASES);
+const REFUND_DECISION = anyOf(REFUND_DECISION_PHRASES);
+const GRANT = anyOf(GRANT_PHRASES);
 const DOCUMENT_REQUEST =
   /bitte (senden|reichen|schicken|uebersenden|legen) sie|benoetigen wir|fehlende unterlagen|unterlagen fehlen|\brueckfrage\b|\banforderung\b|reichen sie .{0,60}\bein\b|bitten wir (sie )?um (die )?(uebersendung|zusendung|vorlage)/;
-
-/** "Ein Erstattungsbetrag steht Ihnen nicht zu": the word, but no award. */
-const NO_AMOUNT =
-  /\bkein(en)? erstattungsbetrag\b|\berstattungsbetrag (steht|ergibt sich|besteht|errechnet sich)\b[^.]{0,60}\bnicht\b|\b(steht|ergibt sich|besteht)\b[^.]{0,40}\berstattungsbetrag\b[^.]{0,30}\bnicht\b/;
 
 /** For staff: the text refuses something, whatever else it says. */
 export function hasRejectionWording(text: string): boolean {
@@ -207,12 +260,12 @@ export function classifyLetter(text: string): LetterType {
   const rejects = REJECTION.test(t);
   const noAmount = NO_AMOUNT.test(t);
   const grants = REFUND_DECISION.test(
-    t.replace(new RegExp(NO_AMOUNT, 'g'), ' ')
+    t.replace(anyOf(NO_AMOUNT_PHRASES, 'g'), ' ')
   );
   // A negative sentence alone does not decide (handover ch. 06): a partial
   // award, or a rejection titled like a decision. Staff have to read it.
   if ((rejects || noAmount) && grants) return 'other';
-  if (rejects) return 'rejection';
+  if (rejects) return GRANT.test(t) ? 'other' : 'rejection';
   if (grants) return 'refund_decision';
   if (DOCUMENT_REQUEST.test(t)) return 'document_request';
   return 'other';
@@ -351,24 +404,68 @@ function canBe(letterName: string[], p: Person, lenient: boolean): boolean {
   });
 }
 
-const CLERK =
-  '(?:auskunft erteilt|ansprechpartner(?:in)?|(?:sach)?bearbeiter(?:in)?|sachbearbeitung|es schreibt ihnen|ihr kontakt|zustaendig(?: ist)?)';
-const CLERK_LABEL = new RegExp(`\\b${CLERK}\\b`);
+/** "Ansprechpartner", "Ansprechpartnerin", "Ansprechpartner/in", "(in)" … */
+const OR_IN = '(?:\\s?[/:(-]{0,2}\\s?in\\)?)?';
+/** Labels of the clerk's name (folded text). Add new ones here. */
+const CLERK_LABELS = [
+  'auskunft erteilt',
+  'bearbeitet von',
+  `ansprechpartner${OR_IN}`,
+  `(?:sach)?bearbeiter${OR_IN}`,
+  'sachbearbeitung',
+  'es schreibt ihnen',
+  'ihr kontakt',
+  'zustaendig(?: ist)?',
+];
+/** Headers of the unit; a clerk may stand below, but so may an address. */
+const UNIT_HEADERS = ['dezernat', 'sachgebiet', 'team'];
+/** Lines of a contact block. */
+const CONTACT_LINES = [
+  'tel(?:efon)?',
+  'durchwahl',
+  '(?:tele)?fax',
+  'e-?mail',
+  'zimmer',
+  'raum',
+];
+const CLERK_LABEL = new RegExp(`\\b(?:${CLERK_LABELS.join('|')})(?![a-z])`);
 /** The label with nothing after it: its value is on the next line. */
-const CLERK_LABEL_OPEN = new RegExp(`\\b${CLERK}(?: ist)?\\s*:?\\s*$`);
+const CLERK_LABEL_OPEN = new RegExp(
+  `\\b(?:${CLERK_LABELS.join('|')})(?: ist)?\\s*:?\\s*$`
+);
+const UNIT_HEADER = new RegExp(`^(?:${UNIT_HEADERS.join('|')})\\b.{0,30}$`);
+const CONTACT_LINE = new RegExp(`^(?:${CONTACT_LINES.join('|')})(?![a-z])`);
 
-/** The name read from the letter is labelled as the office's clerk. */
+/**
+ * The name read from the letter is labelled as the office's clerk. Where
+ * the layout alone could also be an address block (below a unit header or a
+ * phone line), only a bare surname counts: an addressee has a first name.
+ */
 function isClerk(letterName: string, text: string): boolean {
   const lines = text
     .split(/\r?\n/)
-    .map((l) => foldText(l).trim())
+    .map((l) => foldText(l.replace(/[*#_|]/g, ' ')).trim())
     .filter(Boolean);
   const name = foldText(letterName).trim();
   const at = lines.findIndex((l) => l.includes(name));
   if (at === -1) return false;
   if (CLERK_LABEL.test(lines[at])) return true;
-  const above = /^(herrn?|frau)$/.test(lines[at - 1] ?? '') ? at - 2 : at - 1;
-  return CLERK_LABEL_OPEN.test(lines[above] ?? '');
+  const top = /^(herrn?|frau)$/.test(lines[at - 1] ?? '') ? at - 1 : at;
+  const above = lines[top - 1] ?? '';
+  if (CLERK_LABEL_OPEN.test(above)) return true;
+
+  const surnameOnly =
+    name
+      .split(' ')
+      .filter((w) => !TITLES.has(w.replace(/\./g, '').toUpperCase())).length ===
+    1;
+  if (!surnameOnly) return false;
+  const header = CONTACT_LINE.test(above) ? (lines[top - 2] ?? '') : above;
+  if (CLERK_LABEL_OPEN.test(header) || UNIT_HEADER.test(header)) return true;
+  return (
+    /^name\s*:/.test(lines[at]) &&
+    [above, lines[at + 1] ?? ''].some((l) => CONTACT_LINE.test(l))
+  );
 }
 
 /**

@@ -140,6 +140,59 @@ describe('negated amounts and rejection wording', () => {
     expect(hasRejectionWording(text)).toBe(true);
   });
 
+  const TITLE = 'Bescheid über die Beitragserstattung\n';
+  it.each([
+    'Ihrem Antrag können wir nicht entsprechen.',
+    'Ihrem Antrag vom 12.03.2026 nach § 210 Abs. 1 SGB VI können wir leider nicht entsprechen.',
+    'Die Voraussetzungen für die Erstattung nach § 210 Abs. 1a SGB VI sind nicht erfüllt.',
+    'Eine Erstattung ist daher derzeit nicht möglich.',
+    'Daher ist eine Erstattung der Beiträge nicht möglich.',
+    'Ein Anspruch auf Erstattung besteht nicht.',
+    'Ihr Antrag muss aus diesem Grund zurückgewiesen werden.',
+    'Wir heben den Bescheid vom 12. März 2026 auf.',
+    'Der Bescheid vom 12.03.2026 wird aufgehoben.',
+  ])('refusal: %s', (text) => {
+    expect(classifyLetter(text)).toBe('rejection');
+    expect(classifyLetter(TITLE + text)).toBe('other');
+    expect(hasRejectionWording(TITLE + text)).toBe(true);
+  });
+
+  it.each([
+    'Der Erstattungsbetrag beträgt 0,00 EUR.',
+    'Erstattungsbetrag: 0 EUR',
+    'Erstattungsbetrag: EUR 0,00',
+  ])('nothing is paid: %s', (text) => {
+    expect(classifyLetter(text)).toBe('other');
+    expect(classifyLetter(TITLE + text)).toBe('other');
+    expect(hasRejectionWording(text)).toBe(true);
+  });
+
+  it.each([
+    'Der Erstattungsbetrag beträgt 4.100,00 EUR.',
+    'Der Erstattungsbetrag beträgt 10,00 EUR.',
+    'Erstattungsbetrag: EUR 100',
+    'Mit der Erstattung wird das Versicherungsverhältnis aufgelöst. Ansprüche aus den Zeiten bestehen nicht mehr.',
+    'Gegen diesen Bescheid können Sie innerhalb eines Monats Widerspruch erheben.',
+  ])('no refusal: %s', (text) => {
+    expect(hasRejectionWording(text)).toBe(false);
+    expect(classifyLetter(TITLE + text)).toBe('refund_decision');
+  });
+
+  it('a grant without a title that refuses a part is no plain rejection', () => {
+    for (const grant of [
+      'Ihrem Antrag vom 12.03.2026 wird entsprochen.',
+      'Es werden Ihnen Beiträge in Höhe von 4.100,00 EUR erstattet.',
+    ]) {
+      expect(classifyLetter(grant)).toBe('other');
+      expect(
+        classifyLetter(`${grant} Der weitere Antrag wird abgelehnt.`)
+      ).toBe('other');
+    }
+    expect(classifyLetter('Ihrem Antrag wird nicht entsprochen.')).toBe(
+      'rejection'
+    );
+  });
+
   it('an award stays an award', () => {
     const text =
       'Erstattungsbescheid\nDer Erstattungsbetrag wird nicht verzinst.';
@@ -371,6 +424,46 @@ describe('matchLetter', () => {
           SHARMA,
         ]).claimId
       ).toBe('c-okafor');
+    });
+
+    const CLIENT = `Herrn\nJoseph Okafor\n${AZ}`;
+    it.each([
+      'Bearbeitet von\nFrau Schneider',
+      'Ansprechpartner/in\nFrau Schneider',
+      'Ansprechpartner(in):\nFrau Schneider',
+      'Sachbearbeiter/-in\nFrau Schneider',
+      '**Auskunft erteilt:**\nFrau Schneider',
+      'Name: Frau Schneider\nTelefon: 030 1234',
+      'Ansprechpartner/in\nName: Frau Erika Schneider',
+      'Auskunft erteilt\nTelefon 030 1234\nFrau Schneider',
+      'Bearbeitet von\nZimmer 12\nHerr Dr. Schneider',
+      'Dezernat 5\nFrau Schneider',
+      'Sachgebiet 12.3\nE-Mail: team@example.com\nFrau Schneider',
+      'Team Ausland\nFrau Schneider',
+    ])('clerk line: %s', (clerk) => {
+      expect(m(`${clerk}\n${CLIENT}`, [OKAFOR, SHARMA]).claimId).toBe(
+        'c-okafor'
+      );
+    });
+
+    it.each([
+      ['an address below a unit header', 'Dezernat 5\nFrau\nMaria Weber'],
+      ['the same on one line', 'Dezernat 5\nFrau Maria Weber'],
+      [
+        'an address below the phone line',
+        'Auskunft erteilt\nTelefon 030 1234\nFrau\nMaria Weber',
+      ],
+      [
+        'two lines between label and name',
+        'Auskunft erteilt\nTelefon 030 1234\nZimmer 12\nFrau Schneider',
+      ],
+      ['a name without a contact block', 'Name: Frau Weber'],
+      ['another client as the clerk', 'Dezernat 5\nFrau Sharma'],
+      ['another client, full label', 'Bearbeitet von\nFrau Anita Sharma'],
+    ])('no clerk line: %s → queue', (_, top) => {
+      expect(
+        m(`${top}\n${AZ}\nEhegatte: Joseph Okafor`, [OKAFOR, SHARMA])
+      ).toMatchObject({ claimId: null, reason: 'name_conflict' });
     });
 
     it('a second client of the same name does not hold the letter up', () => {
