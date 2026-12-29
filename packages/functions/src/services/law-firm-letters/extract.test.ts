@@ -110,12 +110,17 @@ describe('classifyLetter', () => {
     expect(classifyLetter(SPECIMEN_LETTERS[key].text)).toBe(type);
   });
 
-  it('a rejection that mentions the refund is still a rejection', () => {
+  it('rejection and refund wording together → staff decide', () => {
     expect(
       classifyLetter(
         'Bescheid über die Beitragserstattung\nIhr Antrag wird abgelehnt.'
       )
-    ).toBe('rejection');
+    ).toBe('other');
+    expect(
+      classifyLetter(
+        'Bescheid über die Beitragserstattung\nIhnen werden 4.100,00 EUR erstattet.\nDie Erstattung des Arbeitgeberanteils wird abgelehnt.'
+      )
+    ).toBe('other');
   });
 });
 
@@ -243,6 +248,135 @@ describe('matchLetter', () => {
     ]);
     expect(r.reason).toBe('conflict');
     expect(r.claimId).toBeNull();
+  });
+
+  describe('numbers of a second case or person', () => {
+    const NAMED = 'Frau\nAnita Sharma\n';
+    const V_A = 'VSNR 10 140388 S 501';
+    const V_B = 'VSNR 45 020790 O 213';
+    it.each([
+      ['AZ A + AZ B', `${NAMED}Ihr Zeichen: 06152-26, 06160-26`, 'ambiguous'],
+      ['AZ A + AZ B, no name', 'Ihr Zeichen: 06152-26 / 06160-26', 'ambiguous'],
+      [
+        'AZ A, AZ B in the text',
+        `${NAMED}Ihr Zeichen: 06152-26\nsiehe 06160-26`,
+        'ambiguous',
+      ],
+      ['VSNR A + VSNR B', `${NAMED}${V_A}\n${V_B}`, 'ambiguous'],
+      [
+        'AZ + VSNR of A, VSNR of B',
+        `${NAMED}Ihr Zeichen: 06152-26\n${V_A}\n${V_B}`,
+        'ambiguous',
+      ],
+      [
+        'VSNR A + unknown VSNR',
+        `${NAMED}${V_A}\nVSNR 11 111111 A 111`,
+        'conflict',
+      ],
+      [
+        'AZ A + unknown AZ',
+        `${NAMED}Ihr Zeichen: 06152-26, 09999-25\n${V_A}`,
+        'conflict',
+      ],
+      [
+        'AZ A + unknown AZ on the next line',
+        `${NAMED}Ihr Zeichen:\n06152-26 / 09999-25`,
+        'conflict',
+      ],
+    ])('%s → queue', (_, text, reason) => {
+      expect(m(text, [SHARMA, OKAFOR])).toMatchObject({
+        claimId: null,
+        reason,
+      });
+    });
+  });
+
+  describe('the right person, written differently', () => {
+    const AZ = 'Ihr Zeichen: 06170-26';
+    const V = 'VSNR 45 020790 M 213';
+    const one = (firstName: string, lastName: string, more = {}) =>
+      cand({
+        claimId: 'c',
+        firstName,
+        lastName,
+        vsnr: '45020790M213',
+        lawFirmRef: '06170-26',
+        ...more,
+      });
+    it.each([
+      [
+        'clerk above the addressee',
+        `Auskunft erteilt:\nFrau Schneider\n${AZ}\nHerrn\nPaul Meyer`,
+        one('Paul', 'Meyer'),
+      ],
+      ['Muller for Müller', `Frau\nEva Muller\n${AZ}`, one('Eva', 'Müller')],
+      ['Mueller for Müller', `Frau\nEva Mueller\n${AZ}`, one('Eva', 'Müller')],
+      [
+        'Lukasz for Łukasz',
+        `Herrn\nLukasz Malek\n${AZ}`,
+        one('Łukasz', 'Małek'),
+      ],
+      ['Soren for Søren', `Herrn\nSoren Moller\n${AZ}`, one('Søren', 'Møller')],
+      [
+        'former surname',
+        `Frau\nEva Brandt\n${AZ}`,
+        one('Eva', 'Meyer', { formerNames: 'Kruse, Brandt' }),
+      ],
+      [
+        'one of two surnames, both numbers',
+        `Frau\nMaria Garcia\n${AZ}\n${V}`,
+        one('Maria', 'Garcia Lopez'),
+      ],
+      [
+        'one misread letter, both numbers',
+        `Herrn\nPaul Meycr\n${AZ}\n${V}`,
+        one('Paul', 'Meyer'),
+      ],
+      [
+        'survivor claim names the insured person',
+        `Versicherter: Karl Weber\n${AZ}`,
+        one('Eva', 'Lang', {
+          insured: { firstName: 'Karl', lastName: 'Weber' },
+        }),
+      ],
+    ])('%s → matched', (_, text, c) => {
+      expect(m(text, [c])).toMatchObject({ claimId: 'c' });
+    });
+
+    it.each([
+      [
+        'a relative beside the full name',
+        `Frau\nEva Meyer\n${AZ}\nPaul Meyer`,
+        one('Paul', 'Meyer'),
+        'name_conflict',
+      ],
+      [
+        'a stranger with one number',
+        `Frau\nEva Schneider\n${AZ}`,
+        one('Paul', 'Meyer'),
+        'name_conflict',
+      ],
+      [
+        'a stranger with both numbers',
+        `Frau\nEva Schneider\n${AZ}\n${V}`,
+        one('Paul', 'Meyer'),
+        'name_conflict',
+      ],
+      [
+        'a misread name with one number',
+        `Herrn\nPaul Meycr\n${AZ}`,
+        one('Paul', 'Meyer'),
+        'name_conflict',
+      ],
+      [
+        'one of two surnames with one number',
+        `Frau\nMaria Garcia\n${AZ}`,
+        one('Maria', 'Garcia Lopez'),
+        'az_only',
+      ],
+    ])('%s → queue', (_, text, c, reason) => {
+      expect(m(text, [c])).toMatchObject({ claimId: null, reason });
+    });
   });
 
   it('nothing → none; cases of other firms are never candidates', () => {

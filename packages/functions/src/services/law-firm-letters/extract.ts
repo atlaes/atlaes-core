@@ -17,11 +17,7 @@ import type {
   LetterMatchReason,
   LetterType,
 } from '../../drizzle/schema/law-firm-letters';
-import {
-  compact,
-  containsName,
-  normalizeText,
-} from '../statement-import/match';
+import { compact, normalizeText } from '../statement-import/match';
 
 // 2-digit area + 6-digit birth date + birth-name initial + 2-digit serial
 // + check digit; usually printed "65 170839 J 003" or run together.
@@ -196,8 +192,13 @@ const DOCUMENT_REQUEST =
 
 export function classifyLetter(text: string): LetterType {
   const t = foldText(text);
-  if (REJECTION.test(t)) return 'rejection';
-  if (REFUND_DECISION.test(t)) return 'refund_decision';
+  const rejects = REJECTION.test(t);
+  const grants = REFUND_DECISION.test(t);
+  // A negative sentence alone does not decide (handover ch. 06): a partial
+  // award, or a rejection titled like a decision. Staff have to read it.
+  if (rejects && grants) return 'other';
+  if (rejects) return 'rejection';
+  if (grants) return 'refund_decision';
   if (DOCUMENT_REQUEST.test(t)) return 'document_request';
   return 'other';
 }
@@ -210,6 +211,15 @@ export interface LetterCandidate {
   vsnr: string | null;
   svNummer: string | null;
   lawFirmRef: string | null;
+  formerNames?: string | null;
+  /** Survivor claim: the deceased insured person the DRV writes about. */
+  insured?: {
+    firstName?: string | null;
+    lastName?: string | null;
+    birthName?: string | null;
+    formerNames?: string | null;
+    svNummer?: string | null;
+  } | null;
 }
 
 export interface LetterMatch {
@@ -221,56 +231,158 @@ export interface LetterMatch {
 }
 
 const caseVsnr = (c: LetterCandidate) =>
-  [c.vsnr, c.svNummer]
+  [c.vsnr, c.svNummer, c.insured?.svNummer]
     .map((v) => (v ? compact(v) : ''))
     .filter((v) => v.length >= 10);
 
 const TITLES = new Set(['DR', 'PROF', 'DIPL', 'ING', 'HERR', 'HERRN', 'FRAU']);
 
-/** The file number the DRV quotes back to the firm ("Ihr Zeichen: …"). */
-const LABELLED_AZ =
-  /(?:ihre?s?\s+zeichen|ihr\s+az|ihre\s+nachricht)[^\d\n]{0,30}\n?[^\d\n]{0,10}(\d{5}-\d{2})\b/gi;
+/** The label of the file number the DRV quotes back to the firm. */
+const AZ_LABEL = /ihre?s?\s+zeichen|ihr\s+az\b|ihre\s+nachricht/i;
+
+/** Every file number after "Ihr Zeichen:", on its line or the next one. */
+function quotedAz(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const azIn = (l: string) => [...l.matchAll(AZ_PATTERN)].map((m) => m[1]);
+  return lines.flatMap((line, i) => {
+    const label = AZ_LABEL.exec(line);
+    if (!label) return [];
+    const same = line.slice(label.index);
+    return /\d/.test(same) ? azIn(same) : azIn(lines[i + 1] ?? '');
+  });
+}
+
+/** Name words; "Müller", "Mueller" and "Muller" come out the same. */
+function nameWords(s: string | null | undefined): string[] {
+  return normalizeText(s ?? '')
+    .replace(/([AOU])E/g, '$1')
+    .trim()
+    .split(' ')
+    .filter((w) => w.length > 1);
+}
+
+const PARTICLES = new Set(
+  'VAN VON DER DEN DE DEL DA DOS DAS DI LA LE EL AL BIN ZU'.split(' ')
+);
+
+/** One letter wrong, missing or added; short words have to be exact. */
+function oneLetterOff(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  if (s.length < 4 || l.length - s.length > 1) return false;
+  let i = 0;
+  while (i < s.length && s[i] === l[i]) i++;
+  return s.slice(s.length === l.length ? i + 1 : i) === l.slice(i + 1);
+}
+
+interface Person {
+  first: string[];
+  /** Current, birth and former surnames, each as its words. */
+  surnames: string[][];
+}
+
+/** Who a letter on this case may name. */
+function personsOf(c: LetterCandidate): Person[] {
+  return [c, c.insured]
+    .map((p) => ({
+      first: nameWords(p?.firstName),
+      surnames: [
+        p?.lastName,
+        p?.birthName,
+        ...(p?.formerNames ?? '').split(/[,;/]|\bund\b|\band\b/i),
+      ]
+        .map(nameWords)
+        .filter((w) => w.length > 0),
+    }))
+    .filter((p) => p.surnames.length > 0);
+}
+
+const surnameIn = (words: string[], p: Person) =>
+  p.surnames.find((s) => s.every((w) => words.includes(w)));
+
+/** First name and full surname next to each other somewhere in the letter. */
+function fullNameIn(words: string[], p: Person): boolean {
+  return p.surnames.some((s) =>
+    words.some((_, i) => {
+      const near = words.slice(i, i + s.length + p.first.length + 1);
+      return (
+        s.every((w) => near.includes(w)) &&
+        p.first.some((w) => !s.includes(w) && near.includes(w))
+      );
+    })
+  );
+}
 
 /**
- * The person the letter names is someone else: another surname, or the same
- * surname with a different first name (a spouse, a sibling).
+ * The name read from the letter can be this person. `lenient` (Aktenzeichen
+ * and VSNR both fit) also accepts one misread letter per word.
+ */
+function canBe(letterName: string[], p: Person, lenient: boolean): boolean {
+  const same = lenient
+    ? oneLetterOff
+    : (a: string, b: string): boolean => a === b;
+  const has = (w: string) => letterName.some((l) => same(l, w));
+  const firstFits = p.first.some(has);
+  return p.surnames.some((s) => {
+    if (s.every(has)) {
+      const rest = letterName.filter(
+        (l) => !TITLES.has(l) && !s.some((w) => same(l, w))
+      );
+      return !rest.length || !p.first.length || firstFits;
+    }
+    // One of two surnames ("Maria Garcia" for "Garcia Lopez").
+    const main = s.filter((w) => !PARTICLES.has(w));
+    return firstFits && main.length > 1 && main.some((w) => has(w));
+  });
+}
+
+/**
+ * The letter names someone else: not the client (or the insured person) in
+ * any of their names. A name that shares no surname with the case is
+ * ignored when the client's full name stands elsewhere in the letter: that
+ * is the clerk, not the addressee.
  */
 function namesSomeoneElse(
   letterName: string | null,
-  c: LetterCandidate
+  words: string[],
+  persons: Person[],
+  lenient: boolean
 ): boolean {
-  if (!letterName || (!c.lastName && !c.birthName)) return false;
-  const norm = normalizeText(letterName);
-  const surname = [c.lastName, c.birthName].find((n) => containsName(norm, n));
-  if (!surname) return true;
-  const surnameParts = normalizeText(surname).trim().split(' ');
-  const rest = norm
-    .trim()
-    .split(' ')
-    .filter((p) => p.length > 1 && !TITLES.has(p) && !surnameParts.includes(p));
-  const first = normalizeText(c.firstName ?? '')
-    .trim()
-    .split(' ')
-    .filter(Boolean);
+  const name = nameWords(letterName);
+  if (!name.length || !persons.length) return false;
+  if (persons.some((p) => canBe(name, p, lenient))) return false;
+  const relative = persons.some((p) =>
+    p.surnames.some((s) => s.some((w) => !PARTICLES.has(w) && name.includes(w)))
+  );
+  return relative || !persons.some((p) => fullNameIn(words, p));
+}
+
+/** The same person twice: a shared VSNR and the same name. */
+function samePerson(a: LetterCandidate, b: LetterCandidate): boolean {
+  const name = (c: LetterCandidate) =>
+    nameWords(`${c.firstName ?? ''} ${c.lastName ?? ''}`).join(' ');
   return (
-    !!rest.length && !!first.length && !first.some((p) => rest.includes(p))
+    caseVsnr(a).some((v) => caseVsnr(b).includes(v)) &&
+    !!name(a) &&
+    name(a) === name(b)
   );
 }
 
 /**
  * Files a letter only when one case is confirmed by two of Aktenzeichen,
- * VSNR and name (current or birth surname count once) and nothing in the
- * letter contradicts it. Everything else waits for ATLAES with the case as
- * a suggestion (handover v1.2, ch. 05 "Match the case").
+ * VSNR and name (any surname of the person counts once), no other case of
+ * the firm is identified in it, and nothing contradicts it. Everything else
+ * waits for ATLAES with the cases as suggestions (handover v1.2, ch. 05
+ * "Match the case").
  */
 export function matchLetter(
   text: string,
   fields: LetterExtraction,
   candidates: LetterCandidate[]
 ): LetterMatch {
-  const norm = normalizeText(text);
+  const words = nameWords(text);
   const compactText = compact(text);
-  const labelledAz = [...text.matchAll(LABELLED_AZ)].map((m) => m[1]);
+  const quoted = quotedAz(text);
   const queue = (
     reason: LetterMatchReason,
     cs: LetterCandidate[]
@@ -284,55 +396,65 @@ export function matchLetter(
   const evidence = candidates.map((c) => {
     const ref = c.lawFirmRef?.trim() || null;
     const known = caseVsnr(c);
+    const persons = personsOf(c);
     const az = !!ref && fields.az.includes(ref);
     const vsnr = known.some((v) => compactText.includes(v));
-    const otherName = namesSomeoneElse(fields.name, c);
-    const name =
-      !otherName &&
-      (containsName(norm, c.lastName) || containsName(norm, c.birthName));
+    const foreignVsnr = fields.vsnr.filter(
+      (v) => !known.some((k) => v.includes(k) || k.includes(v))
+    );
+    const otherName = namesSomeoneElse(fields.name, words, persons, az && vsnr);
+    const name = !otherName && persons.some((p) => !!surnameIn(words, p));
     return {
       c,
       az,
       vsnr,
       name,
       otherName,
+      persons,
       conflict:
         otherName ||
-        (!vsnr && known.length > 0 && fields.vsnr.length > 0) ||
-        (!az && !!ref && labelledAz.length > 0),
+        // Without a VSNR on the case, a single one may be news.
+        foreignVsnr.length > (known.length ? 0 : 1) ||
+        (!!ref && quoted.some((q) => q !== ref)),
       score: Number(az) + Number(vsnr) + Number(name),
     };
   });
   const strong = evidence.filter((e) => e.az || e.vsnr);
   const cases = (es: typeof evidence) => es.map((e) => e.c);
 
-  if (
-    strong.some((e) => e.az) &&
-    strong.some((e) => e.vsnr) &&
-    !strong.some((e) => e.az && e.vsnr)
-  ) {
-    return queue('conflict', cases(strong));
+  let pick = strong.length === 1 ? strong[0] : null;
+  if (strong.length > 1) {
+    // Only two cases of the same person: the file number tells them apart.
+    const byAz = strong.filter((e) => e.az);
+    if (
+      byAz.length === 1 &&
+      strong.every((e) => e === byAz[0] || samePerson(e.c, byAz[0].c))
+    )
+      pick = byAz[0];
+    else {
+      const split =
+        byAz.length > 0 &&
+        strong.some((e) => e.vsnr) &&
+        !strong.some((e) => e.az && e.vsnr);
+      return queue(split ? 'conflict' : 'ambiguous', cases(strong));
+    }
   }
-
-  let eligible = strong.filter((e) => e.score >= 2 && !e.conflict);
-  // Two cases of the same person: the file number tells them apart.
-  if (eligible.length > 1 && eligible.filter((e) => e.az).length === 1)
-    eligible = eligible.filter((e) => e.az);
-  if (eligible.length === 1) {
-    const [e] = eligible;
-    const method = !e.az ? 'vsnr_name' : e.vsnr ? 'az_vsnr' : 'az_name';
-    return { claimId: e.c.claimId, method, reason: method, candidates: [] };
-  }
-  if (eligible.length > 1) return queue('ambiguous', cases(eligible));
-  if (strong.length > 1) return queue('ambiguous', cases(strong));
-  if (strong.length === 1) {
-    const [e] = strong;
+  if (pick) {
+    if (pick.score >= 2 && !pick.conflict) {
+      const method = !pick.az ? 'vsnr_name' : pick.vsnr ? 'az_vsnr' : 'az_name';
+      return {
+        claimId: pick.c.claimId,
+        method,
+        reason: method,
+        candidates: [],
+      };
+    }
     return queue(
-      e.otherName
+      pick.otherName
         ? 'name_conflict'
-        : e.conflict
+        : pick.conflict
           ? 'conflict'
-          : e.az
+          : pick.az
             ? 'az_only'
             : 'vsnr_without_name',
       cases(strong)
@@ -340,7 +462,14 @@ export function matchLetter(
   }
 
   const byName = evidence.filter(
-    (e) => e.name && containsName(norm, e.c.firstName)
+    (e) =>
+      e.name &&
+      e.persons.some(
+        (p) =>
+          !!surnameIn(words, p) &&
+          p.first.length > 0 &&
+          p.first.every((w) => words.includes(w))
+      )
   );
   if (byName.length)
     return queue(
@@ -367,7 +496,7 @@ export const MATCH_REASON_LABELS: Record<LetterMatchReason, string> = {
   vsnr_without_name: 'VSNR found, but the client name is not in the letter',
   name_only: 'Only the client name fits — needs confirmation',
   ambiguous: 'Several cases fit',
-  conflict: 'Aktenzeichen and VSNR contradict each other or the case',
+  conflict: 'The letter carries a number that does not belong to this case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
 };
