@@ -1077,6 +1077,7 @@ function Readiness({
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">Not open to the client yet</p>
       <p className="text-xs">{text}</p>
+      {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
       {x.gap !== 'decision_missing' && x.gap !== 'award_unclear' && (
         <Button
           variant="primary"

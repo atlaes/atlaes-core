@@ -9,7 +9,13 @@ import {
   type StaffMember,
   type StaffRole,
 } from '@/lib/staff-api';
-import { ErrorText, Spinner, formatDate, inputClass } from '@/components/ui';
+import {
+  Button,
+  ErrorText,
+  Spinner,
+  formatDate,
+  inputClass,
+} from '@/components/ui';
 
 const QUERY_KEY = ['admin-staff'];
 
@@ -23,6 +29,9 @@ export function StaffRolesCard() {
       setStaffRole(v.id, v.role),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
+
+  const setManager = (member: StaffMember) =>
+    save.mutate({ id: member.id, role: 'manager' });
 
   const change = (member: StaffMember, role: StaffRole) => {
     const self = member.id === user?.id;
@@ -44,6 +53,16 @@ export function StaffRolesCard() {
         payments, without settings, partner data, financial exports, lifting
         payout holds or reassigning money. Callers only see the pension office
         calls.
+      </p>
+      <p className="mt-2 max-w-md text-xs text-gray-500">
+        Do not use the caller role yet: the screen for callers is not built and
+        comes in a later step. Until then a caller can sign in but not work
+        here.
+      </p>
+      <p className="mt-2 max-w-md text-xs text-gray-500">
+        Everyone without a set role counts as a manager, developer accounts
+        included. Set Anna and Johannes as managers explicitly, then give the
+        others their role.
       </p>
       {staff.isLoading ? (
         <Spinner />
@@ -70,20 +89,33 @@ export function StaffRolesCard() {
                     : 'Default role, not set yet'}
                 </p>
               </div>
-              <div className="w-44 flex-none">
-                <select
-                  aria-label={`Role of ${m.name ?? m.email}`}
-                  className={inputClass}
-                  value={m.role}
-                  disabled={save.isPending}
-                  onChange={(e) => change(m, e.target.value as StaffRole)}
-                >
-                  {Object.entries(STAFF_ROLE_LABELS).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex flex-none items-center gap-2">
+                {!m.assigned && (
+                  <Button
+                    variant="secondary"
+                    disabled={save.isPending}
+                    onClick={() => setManager(m)}
+                  >
+                    Set as manager
+                  </Button>
+                )}
+                <div className="w-44">
+                  <select
+                    aria-label={`Role of ${m.name ?? m.email}`}
+                    className={inputClass}
+                    value={m.role}
+                    disabled={save.isPending}
+                    onChange={(e) => change(m, e.target.value as StaffRole)}
+                  >
+                    {Object.entries(STAFF_ROLE_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {value === 'caller'
+                          ? `${label} (not usable yet)`
+                          : label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </li>
           ))}
