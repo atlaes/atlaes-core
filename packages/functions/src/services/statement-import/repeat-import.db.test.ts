@@ -345,7 +345,7 @@ describe('only staff book a line from their queue', () => {
       status: 'unmatched',
       claimId: null,
       suggestedClaimIds: [c.id],
-      resolutionNote: expect.stringMatching(/already recorded/),
+      resolutionNote: expect.stringMatching(/Recorded by hand: EUR 4001\.00/),
     });
     await sign(c.id);
     await upload(csv(c.row('4.000,00')), 'week2.csv');
@@ -383,6 +383,37 @@ describe('only staff book a line from their queue', () => {
         )
       );
     expect(audit.userId).toBe(userId);
+  });
+
+  it('the first upload already checks what was recorded by hand', async () => {
+    const [x, y] = [await newCase(), await newCase()];
+    await byHand(y.id, 2050);
+    const r = await upload(csv(x.row('2.050,00')));
+    expect(statuses(r)).toEqual(['unmatched']);
+    expect(await amounts(x.id)).toEqual([]);
+    expect(await line(r.lines[0].id)).toMatchObject({
+      claimId: null,
+      suggestedClaimIds: [x.id],
+      resolutionNote: expect.stringMatching(
+        /Recorded by hand: EUR 2050\.00, value date 2026-12-21, case Test Zz/
+      ),
+    });
+    await StatementImportService.assign({
+      lineId: r.lines[0].id,
+      claimId: x.id,
+      adminId: userId,
+      confirmOtherCase: true,
+    });
+    expect(await amounts(x.id)).toEqual(['2050.00']);
+  });
+
+  it('a later credit for an unsigned payout is explained to staff', async () => {
+    const c = await newCase();
+    await upload(csv(c.row('610,00')));
+    const r = await upload(csv(c.row('45,00')), 'week2.csv');
+    const { resolutionNote } = await line(r.lines[0].id);
+    expect(resolutionNote).toMatch(/looks like a second payment/);
+    expect(resolutionNote).not.toMatch(/cancel/i);
   });
 
   it('recorded by hand on the same case weeks apart: asks before a second', async () => {
@@ -477,9 +508,20 @@ describe('identical credits', () => {
     };
     const separateReason = 'two credits on the bank statement';
     // One open release per case: the second follows once this is signed.
-    await expect(
-      StatementImportService.assign({ ...args, separateReason })
-    ).rejects.toThrow(/Assign the second one once that is signed/);
+    for (const reason of [undefined, separateReason]) {
+      const refused = await StatementImportService.assign({
+        ...args,
+        separateReason: reason,
+      }).catch((e: unknown) => e);
+      expect(refused).toMatchObject({
+        status: 409,
+        code: 'second_payment_waits',
+        message: expect.stringMatching(
+          /looks like a second payment to the same case.*can be assigned once the client has signed the first payout/
+        ),
+      });
+      expect((refused as Error).message).not.toMatch(/cancel/i);
+    }
     await sign(c.id);
     await expect(StatementImportService.assign(args)).rejects.toMatchObject({
       code: 'funds_already_recorded',

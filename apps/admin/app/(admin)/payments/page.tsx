@@ -117,8 +117,12 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
     queryFn: () => searchPaymentCases(l.id, q),
     enabled: q.trim().length >= 2,
   });
-  const assign = useMutation({
-    mutationFn: (v: { claimId: string; confirmation?: AssignConfirmation }) =>
+  const assign = useMutation<
+    void,
+    Error & { response?: { data?: { error?: string } } },
+    { claimId: string; confirmation?: AssignConfirmation }
+  >({
+    mutationFn: (v) =>
       assignPayment(l.id, v.claimId, note.trim(), v.confirmation),
     onSuccess: refresh,
   });
@@ -223,7 +227,12 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
             className={inputClass}
           />
         </Field>
-        {assign.isError && (
+        {question === 'second_payment_waits' && (
+          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {assign.error?.response?.data?.error}
+          </p>
+        )}
+        {assign.isError && question !== 'second_payment_waits' && (
           <ErrorText error={assign.error} fallback="Could not assign" />
         )}
         {question === 'recorded_on_other_case' && (

@@ -136,6 +136,9 @@ interface HandRecord {
 const listHand = (records: HandRecord[]) =>
   records.map((r) => r.text).join('; ');
 
+const unbookedNote = (hand: HandRecord[]) =>
+  `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`;
+
 /**
  * Who may decide that an identical credit is a second payment (handover
  * ch. 07: a disputed duplicate is approved by a manager). Every admin for
@@ -391,15 +394,21 @@ export class StatementImportService {
 
   /**
    * Books the funds of a line on the case it was matched to; the line
-   * becomes 'matched' in the same transaction. On failure it stays in the
-   * queue with the reason: for good when the booking was refused, until the
-   * next upload when it failed technically.
+   * becomes 'matched' in the same transaction. When staff recorded what may
+   * be the same money by hand, it goes to them instead. On failure it stays
+   * in the queue with the reason: for good when the booking was refused,
+   * until the next upload when it failed technically.
    */
   private static async bookLine(
     line: StatementLineRow,
     actorId: string
   ): Promise<void> {
     try {
+      const hand = await this.handRecorded(line, line.claimId);
+      if (hand.length) {
+        await this.leaveToStaff(line, unbookedNote(hand));
+        return;
+      }
       await FundsService.recordFundsReceived({
         claimId: line.claimId!,
         amountEur: Number(line.amount),
@@ -553,11 +562,10 @@ export class StatementImportService {
         // Shown as booked by an import from before Dec 2026 that stopped.
         const old = line.status !== 'unmatched';
         if (old ? this.isRunning(line) : !line.bookingStartedAt) continue;
-        const hand = await this.handRecorded(line, line.claimId);
-        if (old || hand.length)
+        if (old)
           await this.leaveToStaff(
             line,
-            `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`
+            unbookedNote(await this.handRecorded(line, line.claimId))
           );
         else await this.bookLine(line, actorId);
         await this.refreshCounts(line.importId);
@@ -826,7 +834,9 @@ export class StatementImportService {
    *  - `recorded_on_other_case`: recorded by hand on another case of the
    *    firm → `confirmOtherCase`;
    *  - `funds_already_recorded`: recorded on this case → `separateReason`,
-   *    why this is a second, separate payment.
+   *    why this is a second, separate payment;
+   *  - `second_payment_waits`: the first payout is not signed yet, so a
+   *    second payment has to wait.
    */
   static async assign(input: {
     lineId: string;

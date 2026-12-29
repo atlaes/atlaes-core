@@ -58,15 +58,21 @@ export interface AssignConfirmation {
   separateReason?: string;
 }
 
-/** Refusals that staff can answer with an AssignConfirmation. */
+/**
+ * Refusals with a next step: the first two take an AssignConfirmation, the
+ * third is a second payment that has to wait for the client's signature.
+ */
 export type AssignQuestion =
   | 'recorded_on_other_case'
-  | 'funds_already_recorded';
+  | 'funds_already_recorded'
+  | 'second_payment_waits';
 
 export function assignQuestion(error: unknown): AssignQuestion | null {
   const code = (error as { response?: { data?: { code?: string } } } | null)
     ?.response?.data?.code;
-  return code === 'recorded_on_other_case' || code === 'funds_already_recorded'
+  return code === 'recorded_on_other_case' ||
+    code === 'funds_already_recorded' ||
+    code === 'second_payment_waits'
     ? code
     : null;
 }
