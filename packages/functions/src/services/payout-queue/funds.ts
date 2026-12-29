@@ -19,7 +19,7 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions } from '../../drizzle/schema/payout';
+import { payoutDecisions, UPLOAD_REJECTED } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   type FundsReceiptRow,
@@ -34,7 +34,6 @@ import {
   PayoutFlowError,
   PayoutFlowService,
   splitReceivedFunds,
-  UPLOAD_REJECTED,
 } from '../payout-flow';
 import { awardState } from '../payout-flow/additional-award';
 import { readinessGated } from '../payout-flow/readiness';

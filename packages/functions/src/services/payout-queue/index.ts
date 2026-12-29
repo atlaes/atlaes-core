@@ -20,6 +20,7 @@ import {
   isNull,
   lt,
   ne,
+  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
@@ -28,7 +29,11 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
@@ -1473,7 +1478,21 @@ export class PayoutQueueService {
           .where(
             and(
               eq(claimDocuments.claimId, input.claimId),
-              eq(claimDocuments.documentRole, 'drv_refund_decision')
+              eq(claimDocuments.documentRole, 'drv_refund_decision'),
+              // Not a client upload staff rejected.
+              notInArray(
+                claimDocuments.documentId,
+                db
+                  .select({ id: payoutDecisions.documentId })
+                  .from(payoutDecisions)
+                  .where(
+                    and(
+                      eq(payoutDecisions.claimId, input.claimId),
+                      eq(payoutDecisions.source, UPLOAD_REJECTED),
+                      isNotNull(payoutDecisions.documentId)
+                    )
+                  )
+              )
             )
           )
           .orderBy(desc(claimDocuments.createdAt))

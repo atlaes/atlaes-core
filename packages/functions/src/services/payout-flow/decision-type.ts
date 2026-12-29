@@ -5,7 +5,6 @@
  * can override it with a written reason, which is kept on the timeline and
  * in the audit log.
  */
-import { db } from '../../utils/db';
 import { auditLogs } from '../../drizzle/schema/shared';
 import {
   claimsTable,
@@ -72,28 +71,46 @@ export function checkDecisionType(
   return { overridden: false };
 }
 
-/** A payout event on the claim timeline, with its audit row. */
+/** How staff settled the type, for the audit row of the decision. */
+export function typeAudit(
+  e: Omit<DecisionTypeEvidence, 'letterType'>,
+  overridden: boolean
+): Record<string, unknown> {
+  const reason = e.overrideReason?.trim() || null;
+  return {
+    isRefundDecision: e.read ?? null,
+    // A written reason is a confirmation too, also when nothing was blocked.
+    confirmedByStaff: !!e.confirmed || !!reason,
+    confirmedThrough: reason ? 'written_reason' : e.confirmed ? 'tick' : null,
+    typeReason: reason,
+    typeOverridden: overridden,
+  };
+}
+
+/**
+ * A payout event on the claim timeline, with its audit row. Runs on the
+ * caller's transaction, so the event and what it records stand together.
+ */
 export async function logDecisionEvent(
+  tx: any,
   claim: ClaimRow,
   action: 'decision_type_overridden' | 'decision_upload_rejected',
   reason: string,
   actor: Actor,
   details: Record<string, unknown>
 ): Promise<void> {
-  await db.transaction(async (tx: any) => {
-    await tx.insert(claimWorkflowStates).values({
-      claimId: claim.id,
-      state: claim.status,
-      previousState: claim.status,
-      triggeredBy: 'admin',
-      metadata: { action, note: reason, adminUserId: actor.id, ...details },
-    });
-    await tx.insert(auditLogs).values({
-      userId: actor.id,
-      action,
-      resource: 'claim',
-      resourceId: claim.id,
-      details: { reason, ...details },
-    });
+  await tx.insert(claimWorkflowStates).values({
+    claimId: claim.id,
+    state: claim.status,
+    previousState: claim.status,
+    triggeredBy: 'admin',
+    metadata: { action, note: reason, adminUserId: actor.id, ...details },
+  });
+  await tx.insert(auditLogs).values({
+    userId: actor.id,
+    action,
+    resource: 'claim',
+    resourceId: claim.id,
+    details: { reason, ...details },
   });
 }

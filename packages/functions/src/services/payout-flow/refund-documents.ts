@@ -16,11 +16,14 @@
  */
 
 import { and, desc, eq, inArray, isNotNull, isNull, ne } from 'drizzle-orm';
-import { UPLOAD_REJECTED } from './index';
 import { db } from '../../utils/db';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
 import {
   payoutTasks,
   refundFollowUps,

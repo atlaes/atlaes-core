@@ -48,6 +48,7 @@ import {
   payoutCustomerInputs,
   payoutDecisions,
   payoutReleases,
+  UPLOAD_REJECTED,
   type DecisionRecipient,
   type PayoutAccount,
   type PayoutDecisionPeriod,
@@ -69,7 +70,12 @@ import {
 } from '../drv-pack/fee';
 import { invoiceAmount } from '../invoicing/build';
 import { invoicingConfig } from '../invoicing/config';
-import { checkDecisionType, logDecisionEvent } from './decision-type';
+import {
+  checkDecisionType,
+  logDecisionEvent,
+  typeAudit,
+} from './decision-type';
+import { hasRejectionWording } from '../law-firm-letters/extract';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
 import {
@@ -154,9 +160,6 @@ export interface Actor {
   id: string;
   email?: string;
 }
-
-/** `payout_decisions.source` of a client upload staff rejected. */
-export const UPLOAD_REJECTED = 'upload_rejected';
 
 export class PayoutFlowError extends Error {
   constructor(
@@ -877,9 +880,12 @@ export class PayoutFlowService {
         .select({ claimId: payoutDecisions.claimId })
         .from(payoutDecisions)
         .where(
-          inArray(
-            payoutDecisions.claimId,
-            drv.map((r) => r.id)
+          and(
+            inArray(
+              payoutDecisions.claimId,
+              drv.map((r) => r.id)
+            ),
+            ne(payoutDecisions.source, UPLOAD_REJECTED)
           )
         );
       const ids = new Set(withDecision.map((d) => d.claimId));
@@ -1030,9 +1036,10 @@ export class PayoutFlowService {
     actor: Actor | null,
     action: string,
     claimId: string,
-    details: Record<string, unknown>
+    details: Record<string, unknown>,
+    tx: any = db
   ): Promise<void> {
-    await db.insert(auditLogs).values({
+    await tx.insert(auditLogs).values({
       userId: actor?.id ?? null,
       action,
       resource: 'claim',
@@ -1509,6 +1516,7 @@ export class PayoutFlowService {
           missingFields: res.missingFields,
           model: res.model,
           periods: ocrPeriods,
+          rejectionWording: hasRejectionWording(res.rawText ?? ''),
         };
       } catch (error) {
         extractionError =
@@ -1528,18 +1536,15 @@ export class PayoutFlowService {
     const source = input.source ?? 'admin';
     // Before anything is stored: a refused file leaves no document behind.
     // A client's own upload is checked when staff publish it.
+    const evidence = {
+      letterType: input.letterType,
+      read: details.isRefundDecision,
+      confirmed: input.confirmRefundDecision,
+      overrideReason: input.decisionTypeOverride,
+    };
     const overridden =
       source === 'admin' &&
-      checkDecisionType(
-        claim,
-        {
-          letterType: input.letterType,
-          read: details.isRefundDecision,
-          confirmed: input.confirmRefundDecision,
-          overrideReason: input.decisionTypeOverride,
-        },
-        actor
-      ).overridden;
+      checkDecisionType(claim, evidence, actor).overridden;
     const documentId = await this.storeFile(
       claim,
       'bescheid',
@@ -1568,70 +1573,89 @@ export class PayoutFlowService {
       input.refundAmountEur ??
       (details.refundAmount ? Number(details.refundAmount) : null);
 
-    const [row] = await db
-      .insert(payoutDecisions)
-      .values({
-        claimId,
-        documentId,
-        receivedAt,
-        decisionDate: input.decisionDate ?? details.decisionDate ?? null,
-        office: input.office ?? details.drvOffice ?? null,
-        refundAmountEur:
-          amount !== null && Number.isFinite(amount) ? amount.toFixed(2) : null,
-        periods: input.periods ?? ocrPeriods,
-        objectionDeadline: hasFormalDeadline(claim)
-          ? null
-          : dates.objectionDeadline,
-        ...(verified ?? {}),
-        clientReviewBy:
-          verified && !input.reviewBy
-            ? capReviewDate(
-                dates.clientReviewBy,
-                verified.objectionDeadline,
-                todayBerlin()
-              )
-            : dates.clientReviewBy,
-        extraction: { ...(extraction ?? {}), pageCount },
-        extractionError,
-        recipient:
-          input.recipient ?? (source === 'admin' ? 'law_firm' : 'client'),
-        atlaesReceivedAt,
-        reviewDueVerifiedAt: input.reviewBy ? new Date() : null,
-        source,
-        publishedAt: publish ? new Date() : null,
-        publishedBy: publish ? actor.id : null,
-        createdBy: actor.id,
-      })
-      .returning();
-    await this.audit(actor, 'payout_decision_recorded', claimId, {
-      decisionId: row.id,
+    const values = {
+      claimId,
       documentId,
       receivedAt,
-      atlaesReceivedAt,
-      source,
-      published: publish,
-      clientReviewBy: row.clientReviewBy,
-      notificationDate: row.notificationDate,
-      objectionDeadline: row.objectionDeadline,
-      deadlineVerified: !!row.deadlineVerifiedAt,
+      decisionDate: input.decisionDate ?? details.decisionDate ?? null,
+      office: input.office ?? details.drvOffice ?? null,
+      refundAmountEur:
+        amount !== null && Number.isFinite(amount) ? amount.toFixed(2) : null,
+      periods: input.periods ?? ocrPeriods,
+      objectionDeadline: hasFormalDeadline(claim)
+        ? null
+        : dates.objectionDeadline,
+      ...(verified ?? {}),
+      clientReviewBy:
+        verified && !input.reviewBy
+          ? capReviewDate(
+              dates.clientReviewBy,
+              verified.objectionDeadline,
+              todayBerlin()
+            )
+          : dates.clientReviewBy,
+      extraction: { ...(extraction ?? {}), pageCount },
       extractionError,
-      extractionSkipped: input.runExtraction === false,
-      isRefundDecision: details.isRefundDecision ?? null,
-      confirmedByStaff: !!input.confirmRefundDecision,
-      typeOverridden: overridden,
-    });
-    if (overridden)
-      await logDecisionEvent(
-        claim,
-        'decision_type_overridden',
-        input.decisionTypeOverride!.trim(),
-        actor,
-        {
-          decisionId: row.id,
-          letterType: input.letterType ?? null,
-          isRefundDecision: details.isRefundDecision ?? null,
-        }
-      );
+      recipient:
+        input.recipient ?? (source === 'admin' ? 'law_firm' : 'client'),
+      atlaesReceivedAt,
+      reviewDueVerifiedAt: input.reviewBy ? new Date() : null,
+      source,
+      publishedAt: publish ? new Date() : null,
+      publishedBy: publish ? actor.id : null,
+      createdBy: actor.id,
+    };
+    // The decision and its log stand or fall together. Only `tx` in here.
+    const row: DecisionRow = await db
+      .transaction(async (tx: any) => {
+        const [created] = await tx
+          .insert(payoutDecisions)
+          .values(values)
+          .returning();
+        await this.audit(
+          actor,
+          'payout_decision_recorded',
+          claimId,
+          {
+            decisionId: created.id,
+            documentId,
+            receivedAt,
+            atlaesReceivedAt,
+            source,
+            published: publish,
+            clientReviewBy: created.clientReviewBy,
+            notificationDate: created.notificationDate,
+            objectionDeadline: created.objectionDeadline,
+            deadlineVerified: !!created.deadlineVerifiedAt,
+            extractionError,
+            extractionSkipped: input.runExtraction === false,
+            ...typeAudit(evidence, overridden),
+          },
+          tx
+        );
+        if (overridden)
+          await logDecisionEvent(
+            tx,
+            claim,
+            'decision_type_overridden',
+            input.decisionTypeOverride!.trim(),
+            actor,
+            {
+              decisionId: created.id,
+              letterType: input.letterType ?? null,
+              isRefundDecision: details.isRefundDecision ?? null,
+            }
+          );
+        return created;
+      })
+      .catch(async (error: unknown) => {
+        // Not recorded: the file must not pass for the decision later.
+        await db
+          .delete(claimDocuments)
+          .where(eq(claimDocuments.documentId, documentId))
+          .catch(() => undefined);
+        throw error;
+      });
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
     await this.flagPeriods(claim, row);
@@ -1901,15 +1925,12 @@ export class PayoutFlowService {
         details?: { isRefundDecision?: boolean | null };
       } | null
     )?.details?.isRefundDecision;
-    const { overridden } = checkDecisionType(
-      claim,
-      {
-        read,
-        confirmed: input.confirmRefundDecision,
-        overrideReason: input.decisionTypeOverride,
-      },
-      actor
-    );
+    const evidence = {
+      read,
+      confirmed: input.confirmRefundDecision,
+      overrideReason: input.decisionTypeOverride,
+    };
+    const { overridden } = checkDecisionType(claim, evidence, actor);
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       publishedAt: new Date(),
       publishedBy: actor.id,
@@ -1945,37 +1966,52 @@ export class PayoutFlowService {
     set.atlaesReceivedAt =
       input.atlaesReceivedAt ?? d.atlaesReceivedAt ?? todayBerlin();
     if (input.recipient !== undefined) set.recipient = input.recipient;
-    const [row] = await db
-      .update(payoutDecisions)
-      .set(set)
-      .where(eq(payoutDecisions.id, decisionId))
-      .returning();
-    // The verification settles the client's upload task.
-    const { PayoutEscrowService } = await import('./escrow');
-    await PayoutEscrowService.resolveTasksByKind(
-      claimId,
-      ['decision_upload'],
-      actor.id
-    );
-    await this.audit(actor, 'payout_decision_published', claimId, {
-      decisionId,
-      reviewBy: row.clientReviewBy,
-      atlaesReceivedAt: row.atlaesReceivedAt,
-      notificationDate: row.notificationDate,
-      objectionDeadline: row.objectionDeadline,
-      deadlineVerified: !!row.deadlineVerifiedAt,
-      isRefundDecision: read ?? null,
-      confirmedByStaff: !!input.confirmRefundDecision,
-      typeOverridden: overridden,
-    });
-    if (overridden)
-      await logDecisionEvent(
-        claim,
-        'decision_type_overridden',
-        input.decisionTypeOverride!.trim(),
+    // The decision and its log stand or fall together. Only `tx` in here.
+    const row: DecisionRow = await db.transaction(async (tx: any) => {
+      const [published] = await tx
+        .update(payoutDecisions)
+        .set(set)
+        .where(
+          and(
+            eq(payoutDecisions.id, decisionId),
+            isNull(payoutDecisions.publishedAt),
+            ne(payoutDecisions.source, UPLOAD_REJECTED)
+          )
+        )
+        .returning();
+      if (!published)
+        throw new PayoutFlowError(
+          'Someone else has just published or rejected this upload; reload the page',
+          409
+        );
+      await this.audit(
         actor,
-        { decisionId, letterType: null, isRefundDecision: read ?? null }
+        'payout_decision_published',
+        claimId,
+        {
+          decisionId,
+          reviewBy: published.clientReviewBy,
+          atlaesReceivedAt: published.atlaesReceivedAt,
+          notificationDate: published.notificationDate,
+          objectionDeadline: published.objectionDeadline,
+          deadlineVerified: !!published.deadlineVerifiedAt,
+          ...typeAudit(evidence, overridden),
+        },
+        tx
       );
+      if (overridden)
+        await logDecisionEvent(
+          tx,
+          claim,
+          'decision_type_overridden',
+          input.decisionTypeOverride!.trim(),
+          actor,
+          { decisionId, letterType: null, isRefundDecision: read ?? null }
+        );
+      return published;
+    });
+    // The verification settles the client's upload task.
+    await this.settleUploadTask(claimId, actor);
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
@@ -1997,33 +2033,57 @@ export class PayoutFlowService {
     actor: Actor
   ): Promise<void> {
     const claim = await this.getClaim(claimId);
-    const [row] = await db
-      .update(payoutDecisions)
-      .set({ source: UPLOAD_REJECTED, updatedAt: new Date() })
-      .where(
-        and(
-          eq(payoutDecisions.id, decisionId),
-          eq(payoutDecisions.claimId, claimId),
-          eq(payoutDecisions.source, 'client_upload'),
-          isNull(payoutDecisions.publishedAt)
+    await db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .update(payoutDecisions)
+        .set({ source: UPLOAD_REJECTED, updatedAt: new Date() })
+        .where(
+          and(
+            eq(payoutDecisions.id, decisionId),
+            eq(payoutDecisions.claimId, claimId),
+            eq(payoutDecisions.source, 'client_upload'),
+            isNull(payoutDecisions.publishedAt)
+          )
         )
-      )
-      .returning();
-    if (!row)
-      throw new PayoutFlowError(
-        'There is no client upload waiting to be checked',
-        409
+        .returning();
+      if (!row)
+        throw new PayoutFlowError(
+          'There is no client upload waiting to be checked',
+          409
+        );
+      await logDecisionEvent(
+        tx,
+        claim,
+        'decision_upload_rejected',
+        reason,
+        actor,
+        {
+          decisionId,
+          documentId: row.documentId,
+        }
       );
-    const { PayoutEscrowService } = await import('./escrow');
-    await PayoutEscrowService.resolveTasksByKind(
-      claimId,
-      ['decision_upload'],
-      actor.id
-    );
-    await logDecisionEvent(claim, 'decision_upload_rejected', reason, actor, {
-      decisionId,
-      documentId: row.documentId,
     });
+    await this.settleUploadTask(claimId, actor);
+  }
+
+  /** After the commit; a failure here must not stop the steps that follow. */
+  private static async settleUploadTask(
+    claimId: string,
+    actor: Actor
+  ): Promise<void> {
+    try {
+      const { PayoutEscrowService } = await import('./escrow');
+      await PayoutEscrowService.resolveTasksByKind(
+        claimId,
+        ['decision_upload'],
+        actor.id
+      );
+    } catch (error) {
+      logger.error('Payout: upload task not closed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /** The client's last upload when staff rejected it and nothing followed. */

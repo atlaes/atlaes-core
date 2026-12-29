@@ -3,13 +3,20 @@
  * as a refund decision when it was not read as one (PostgreSQL).
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { auditLogs, users } from '../../drizzle/schema/shared';
-import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
+import * as s3 from '../../utils/s3';
+import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+} from '../../drizzle/schema/claims';
 import { payoutDecisions } from '../../drizzle/schema/payout';
+import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { PayoutFlowService } from '.';
 import { ClaimsApplicationService } from '../claims-application';
+import { PayoutQueueService } from '../payout-queue';
 import { PayoutEscrowService } from './escrow';
 import { todayBerlin } from './deadlines';
 
@@ -154,6 +161,14 @@ describe('publishing a client upload (db)', () => {
     const publish = await uploaded('needless', true);
     await publish(false, 'It is one');
     expect(await auditOf(last.claimId, 'decision_type_overridden')).toEqual([]);
+    expect(
+      (await auditOf(last.claimId, 'payout_decision_published'))[0].details
+    ).toMatchObject({
+      typeReason: 'It is one',
+      confirmedByStaff: true,
+      confirmedThrough: 'written_reason',
+      typeOverridden: false,
+    });
     // Unclear text: the written reason also covers the confirmation.
     const unclear = await uploaded('needless-2', null);
     expect((await unclear(false, 'It is one')).id).toBeTruthy();
@@ -204,6 +219,166 @@ describe('publishing a client upload (db)', () => {
   });
 });
 
+describe('publish, reject and their records (db)', () => {
+  it('of a publish and a reject at the same time only one goes through', async () => {
+    for (let i = 0; i < 6; i++) {
+      const publish = await uploaded(`race-${i}`, true);
+      const { claimId, decisionId } = { ...last };
+      const res = await Promise.allSettled([
+        publish(),
+        PayoutFlowService.rejectUpload(claimId, decisionId, 'Wrong letter', {
+          id: adminId,
+        }),
+      ]);
+      expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(
+        res.find((r): r is PromiseRejectedResult => r.status === 'rejected')
+          ?.reason
+      ).toMatchObject({ status: 409 });
+      const [row] = await db
+        .select()
+        .from(payoutDecisions)
+        .where(eq(payoutDecisions.id, decisionId));
+      expect(!!row.publishedAt).toBe(row.source === 'client_upload');
+    }
+  });
+
+  it('without its record nothing is published, rejected or stored', async () => {
+    const boom = `boom ${tag}`;
+    const publish = await uploaded('atomic', false);
+    const { claimId, decisionId } = { ...last };
+    const count = async () => ({
+      decisions: (
+        await db
+          .select()
+          .from(payoutDecisions)
+          .where(eq(payoutDecisions.claimId, claimId))
+      ).length,
+      files: (
+        await db
+          .select()
+          .from(claimDocuments)
+          .where(eq(claimDocuments.claimId, claimId))
+      ).length,
+      audits:
+        (await auditOf(claimId, 'payout_decision_published')).length +
+        (await auditOf(claimId, 'payout_decision_recorded')).length,
+    });
+    const before = await count();
+    await db.execute(
+      sql.raw(
+        `ALTER TABLE claims.claim_workflow_states ADD CONSTRAINT test_boom CHECK (metadata->>'note' IS DISTINCT FROM '${boom}') NOT VALID`
+      )
+    );
+    try {
+      await expect(publish(false, boom)).rejects.toThrow();
+      await expect(
+        PayoutFlowService.rejectUpload(claimId, decisionId, boom, {
+          id: adminId,
+        })
+      ).rejects.toThrow();
+      await expect(
+        PayoutFlowService.recordDecision(
+          claimId,
+          {
+            file: pdf(),
+            source: 'admin',
+            runExtraction: false,
+            letterType: 'rejection',
+            decisionTypeOverride: boom,
+          },
+          { id: adminId }
+        )
+      ).rejects.toThrow();
+    } finally {
+      await db.execute(
+        sql.raw(
+          'ALTER TABLE claims.claim_workflow_states DROP CONSTRAINT test_boom'
+        )
+      );
+    }
+    expect(await count()).toEqual(before);
+    // The retry works and keeps the reason.
+    expect((await publish(false, 'Partial award')).id).toBeTruthy();
+    expect(
+      (await auditOf(claimId, 'decision_type_overridden'))[0].details.reason
+    ).toBe('Partial award');
+  });
+
+  it('a failing task clean-up does not stop the follow-up steps', async () => {
+    const publish = await uploaded('followup', true);
+    const spy = vi
+      .spyOn(PayoutEscrowService, 'resolveTasksByKind')
+      .mockRejectedValue(new Error('down'));
+    try {
+      expect((await publish()).id).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await auditOf(last.claimId, 'client_updates_decision')).toHaveLength(
+      1
+    );
+  });
+
+  it('a rejected file is no decision: not for the claim shown, nor to download', async () => {
+    await uploaded('two-claims', false);
+    const { claimId, decisionId, userId } = { ...last };
+    const [firm] = await db
+      .insert(lawFirms)
+      .values({ name: `Type firm ${tag}` })
+      .returning();
+    const release = await PayoutFlowService.onFundsRecorded(claimId, {
+      amountEur: 5000,
+      valueDate: todayBerlin(),
+    });
+    await db.insert(payoutLines).values({
+      lawFirmId: firm.id,
+      claimId,
+      payoutReleaseId: release.id,
+      kind: 'client',
+      recipient: 'Mei',
+      amount: '4000.00',
+      account: 'test account',
+      transferMethod: 'SEPA',
+      reference: `Beitragserstattung ${tag}`,
+    });
+    const download = () =>
+      PayoutQueueService.getDownload({
+        firmId: firm.id,
+        kind: 'bescheid',
+        claimId,
+        actorId: adminId,
+      });
+    const spy = vi
+      .spyOn(s3, 'getPresignedUrl')
+      .mockImplementation(async (key: string) => key);
+    expect(await download()).not.toBeNull();
+    await PayoutFlowService.rejectUpload(claimId, decisionId, 'Wrong letter', {
+      id: adminId,
+    });
+    expect(await download()).toBeNull();
+    spy.mockRestore();
+    await db.delete(payoutLines).where(eq(payoutLines.claimId, claimId));
+    await db.delete(lawFirms).where(eq(lawFirms.id, firm.id));
+
+    const [newer] = await db
+      .insert(claimsTable)
+      .values({
+        userId,
+        status: 'submitted',
+        caseType: 'drv_refund',
+        firstName: 'Mei',
+        lastName: 'Tanaka',
+        updatedAt: new Date(Date.now() + 60_000),
+      })
+      .returning();
+    ids.push(newer.id);
+    expect((await PayoutFlowService.getClientState(userId)).claimId).toBe(
+      newer.id
+    );
+  });
+});
+
 describe('recording a decision as staff (db)', () => {
   const record = async (name: string, runExtraction: boolean, more = {}) => {
     await uploaded(name, null);
@@ -228,7 +403,14 @@ describe('recording a decision as staff (db)', () => {
       new Response(JSON.stringify(body), { status: 200 });
     const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
       String(url).includes('/ocr')
-        ? json({ pages: [{ markdown: 'Bescheid' }] })
+        ? json({
+            pages: [
+              {
+                markdown:
+                  'Erstattungsbescheid. Der Arbeitgeberanteil: Ihr Antrag wird abgelehnt.',
+              },
+            ],
+          })
         : json({
             choices: [{ message: { content: '{"isRefundDecision": true}' } }],
           })
@@ -240,6 +422,13 @@ describe('recording a decision as staff (db)', () => {
       spy.mockRestore();
       delete process.env.MISTRAL_API_KEY;
     }
+    const stored = await db
+      .select()
+      .from(payoutDecisions)
+      .where(eq(payoutDecisions.claimId, last.claimId));
+    expect(stored.map((d) => d.extraction)).toContainEqual(
+      expect.objectContaining({ rejectionWording: true })
+    );
     const rows = await auditOf(last.claimId, 'payout_decision_recorded');
     expect(rows.map((r) => r.details)).toContainEqual(
       expect.objectContaining({

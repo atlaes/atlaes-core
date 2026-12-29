@@ -573,6 +573,7 @@ function PublishUpload({
     decisionId: string;
     uploadedAt: string | null;
     documentUrl: string | null;
+    rejectionWording: boolean;
   };
   onDone: () => void;
 }) {
@@ -691,6 +692,12 @@ function PublishUpload({
           onObjectionDeadline={setDeadline}
         />
       )}
+      {upload.rejectionWording && !mustConfirm && (
+        <p className="text-sm text-red-700">
+          This letter also contains rejection wording. Check what is refused
+          before you publish.
+        </p>
+      )}
       {(blocked || override) && (
         <DecisionOverride
           id={upload.decisionId}
@@ -709,6 +716,12 @@ function PublishUpload({
             className="mt-0.5"
           />
           <span>
+            {upload.rejectionWording && (
+              <strong className="block text-red-700">
+                This letter also contains rejection wording. Check what is
+                refused before you confirm.
+              </strong>
+            )}
             I opened the upload and confirm that the pension office grants the
             refund.
           </span>

@@ -49,6 +49,9 @@ export type DecisionRecipient = (typeof DECISION_RECIPIENTS)[number];
 export const PAYOUT_REVIEW_OUTCOMES = ['confirmed', 'disputed'] as const;
 export type PayoutReviewOutcome = (typeof PAYOUT_REVIEW_OUTCOMES)[number];
 
+/** `payout_decisions.source` of a client upload staff rejected. */
+export const UPLOAD_REJECTED = 'upload_rejected';
+
 export const payoutDecisions = claims.table(
   'payout_decisions',
   {

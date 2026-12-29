@@ -1179,6 +1179,9 @@ export class PayoutEscrowService {
             decisionId: pending.id,
             uploadedAt: iso(pending.createdAt),
             documentUrl: await urlOf(pending.documentId),
+            rejectionWording:
+              (pending.extraction as { rejectionWording?: boolean } | null)
+                ?.rejectionWording === true,
           }
         : null,
       // The published decision and its verified deadline (editable).

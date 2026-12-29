@@ -241,6 +241,8 @@ export interface EscrowView {
     decisionId: string;
     uploadedAt: string | null;
     documentUrl: string | null;
+    /** The text (also) says that something is refused. */
+    rejectionWording: boolean;
   } | null;
   hold: { reason: string | null; at: string | null } | null;
   contactPause: {
