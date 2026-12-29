@@ -330,6 +330,12 @@ export const payoutReleases = claims.table(
     decisionId: uuid('decision_id').references(() => payoutDecisions.id),
     matchedAt: timestamp('matched_at', { withTimezone: true }),
     matchedBy: varchar('matched_by', { length: 40 }),
+    // Migration 0066. The decision and these funds differed: only a manager
+    // may match them, also after a correction (payout-flow/match-hold.ts).
+    // Emptied by the match; held_by is null for an automatic check.
+    matchHeldAt: timestamp('match_held_at', { withTimezone: true }),
+    matchHeldBy: uuid('match_held_by'),
+    matchHeldReason: text('match_held_reason'),
     // Route B: the TransferMate onward payment (the law firm's transfer to
     // the collection account is only the funding).
     onwardAmount: decimal('onward_amount', { precision: 14, scale: 2 }),

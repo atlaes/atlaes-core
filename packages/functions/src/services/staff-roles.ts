@@ -11,7 +11,9 @@ import { db } from '../utils/db';
 import { adminRoleUsable } from '../utils/admin-allowlist';
 import {
   DEFAULT_STAFF_ROLE,
+  can,
   isStaffRole,
+  type Capability,
   type StaffRole,
 } from '../utils/staff-roles';
 import { auditLogs, profiles, users } from '../drizzle/schema/shared';
@@ -70,6 +72,20 @@ export class StaffRolesService {
       if (!isMissingTable(error)) throw error;
     }
     return effectiveRole(stored);
+  }
+
+  /**
+   * For services that get an actor of any kind: only a staff account has
+   * capabilities, a client or law firm account never does.
+   */
+  static async staffCan(userId: string, cap: Capability): Promise<boolean> {
+    const [user] = await db
+      .select({ role: users.role })
+      .from(users)
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .limit(1);
+    if (user?.role !== 'admin') return false;
+    return can(await this.roleOf({ id: userId }), cap);
   }
 
   /** Everyone who can use the admin on this stage. */

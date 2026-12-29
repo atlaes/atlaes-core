@@ -60,7 +60,7 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
-import { isMatchHeld, MATCH_HELD_NOTE } from './match-hold';
+import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated } from './readiness';
 import {
   checkUpload,
@@ -1161,11 +1161,6 @@ export class PayoutEscrowService {
       published?.refundAmountEur != null
         ? Number(published.refundAmountEur)
         : null;
-    const waiting = gated
-      ? releases.find((r) => r.status === 'open' && !r.matchedAt)
-      : undefined;
-    const heldId =
-      waiting && (await isMatchHeld(claimId, waiting.id)) ? waiting.id : null;
     return {
       today: todayBerlin(),
       readinessGated: gated,
@@ -1348,7 +1343,12 @@ export class PayoutEscrowService {
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
             // Set while only a manager may match (match-hold.ts).
-            managerNote: r.id === heldId ? MATCH_HELD_NOTE : null,
+            managerNote:
+              gated &&
+              isMatchHeld(r) &&
+              readinessGap(published ?? null, r, releases) === null
+                ? matchHeldNote(r)
+                : null,
           },
         })),
       emails: emails.map((e) => ({

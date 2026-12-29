@@ -1,68 +1,134 @@
 /**
- * Funds typed in by hand (POST /api/admin/payout/claims/:id/funds) that are
- * already known elsewhere: a statement line that came back from a cancelled
- * release, or money recorded on another case. Recording them again moves
- * money between cases, which only a manager may do (handover v1.2 ch. 07).
- * The duplicate check of PayoutFlowService only looks at the same case.
+ * Funds about to be booked to a case that are already known elsewhere: a
+ * statement line that came back from a cancelled release, or money recorded
+ * on another case. Booking them again moves money between cases, which only
+ * a manager may do (handover v1.2 ch. 07). The duplicate check of
+ * PayoutFlowService only looks at the same case.
+ *
+ * The amount always has to agree. On top of that either the reference is
+ * the same, or the value date is the same and one side has no reference:
+ * two different references are two credits, however equal they look.
  */
 
-import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { statementLines } from '../../drizzle/schema/payout-queue';
+
+export interface BookedElsewhere {
+  kind: 'returned_line' | 'other_case';
+  /** The case the money was booked to. */
+  claimId: string;
+  /** Its release: cancelled for a returned line. */
+  releaseId: string | null;
+  statementLineId: string | null;
+}
 
 export async function bookedElsewhere(input: {
   claimId: string;
   amountEur: number;
   valueDate: string;
   reference?: string | null;
-}): Promise<'returned_line' | 'other_case' | null> {
+}): Promise<BookedElsewhere | null> {
   const amount = input.amountEur.toFixed(2);
   const reference = (input.reference ?? '')
     .trim()
     .replace(/\s+/g, ' ')
     .toLowerCase();
-  const sameReference = (column: unknown) =>
-    reference
-      ? sql`lower(regexp_replace(trim(${column}), '\\s+', ' ', 'g')) = ${reference}`
-      : undefined;
+  const sameCredit = (valueDate: unknown, column: unknown) => {
+    const known = sql`lower(regexp_replace(trim(coalesce(${column}, '')), '\\s+', ' ', 'g'))`;
+    return reference
+      ? sql`(${known} = ${reference} or (${known} = '' and ${valueDate} = ${input.valueDate}))`
+      : sql`${valueDate} = ${input.valueDate}`;
+  };
 
   const [line] = await db
-    .select({ id: statementLines.id })
+    .select({
+      id: statementLines.id,
+      claimId: auditLogs.resourceId,
+      releaseId: sql<string | null>`${auditLogs.details}->>'releaseId'`,
+    })
     .from(statementLines)
-    .where(
+    .innerJoin(
+      auditLogs,
       and(
-        or(
-          and(
-            eq(statementLines.amount, amount),
-            eq(statementLines.valueDate, input.valueDate)
-          ),
-          sameReference(statementLines.reference)
-        ),
-        // Assigned again meanwhile: that case's release is found below.
-        isNull(statementLines.claimId),
-        sql`exists (select 1 from shared.audit_logs a where a.action = 'payout_release_cancelled' and a.details->'statementLinesReopened' @> to_jsonb(array[${statementLines.id}::text]))`
+        eq(auditLogs.action, 'payout_release_cancelled'),
+        sql`${auditLogs.details}->'statementLinesReopened' @> to_jsonb(array[${statementLines.id}::text])`
       )
     )
+    .where(
+      and(
+        eq(statementLines.amount, amount),
+        sameCredit(statementLines.valueDate, statementLines.reference),
+        // Assigned again meanwhile: that case's release is found below.
+        isNull(statementLines.claimId)
+      )
+    )
+    .orderBy(desc(auditLogs.createdAt))
     .limit(1);
-  if (line) return 'returned_line';
+  if (line?.claimId)
+    return {
+      kind: 'returned_line',
+      claimId: line.claimId,
+      releaseId: line.releaseId,
+      statementLineId: line.id,
+    };
 
   // Cancelled releases count too: that money was booked to the other case.
   const [release] = await db
-    .select({ id: payoutReleases.id })
+    .select({ id: payoutReleases.id, claimId: payoutReleases.claimId })
     .from(payoutReleases)
     .where(
       and(
         ne(payoutReleases.claimId, input.claimId),
-        or(
-          and(
-            eq(payoutReleases.amountReceivedEur, amount),
-            eq(payoutReleases.valueDate, input.valueDate)
-          ),
-          sameReference(payoutReleases.statementReference)
-        )
+        eq(payoutReleases.amountReceivedEur, amount),
+        sameCredit(payoutReleases.valueDate, payoutReleases.statementReference)
       )
     )
+    .orderBy(desc(payoutReleases.createdAt))
     .limit(1);
-  return release ? 'other_case' : null;
+  return release
+    ? {
+        kind: 'other_case',
+        claimId: release.claimId,
+        releaseId: release.id,
+        statementLineId: null,
+      }
+    : null;
+}
+
+/** On both cases: who moved which credit from where to where, and why. */
+export async function auditReassignment(input: {
+  from: BookedElsewhere;
+  toClaimId: string;
+  toReleaseId: string | null;
+  amountEur: number;
+  valueDate: string;
+  reference?: string | null;
+  reason: string;
+  actorId: string;
+}): Promise<void> {
+  const { from, toClaimId, toReleaseId, actorId, ...rest } = input;
+  const details = {
+    ...rest,
+    fromClaimId: from.claimId,
+    fromReleaseId: from.releaseId,
+    statementLineId: from.statementLineId,
+    toClaimId,
+    toReleaseId,
+  };
+  const sides = [{ resourceId: toClaimId, otherClaimId: from.claimId }];
+  // A returned line can go back to its own case.
+  if (from.claimId !== toClaimId)
+    sides.push({ resourceId: from.claimId, otherClaimId: toClaimId });
+  await db.insert(auditLogs).values(
+    sides.map(({ resourceId, otherClaimId }) => ({
+      userId: actorId,
+      action: 'payout_funds_reassigned',
+      resource: 'claim',
+      resourceId,
+      details: { ...details, otherClaimId },
+    }))
+  );
 }

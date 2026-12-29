@@ -3,7 +3,17 @@
  * routers are mounted as in src/index.ts, so the blanket /api/admin gate
  * and each router's own guard both run.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { readFile } from 'fs/promises';
+import { fileURLToPath } from 'url';
 import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -16,7 +26,9 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
-import { payoutReleases } from '../drizzle/schema/payout';
+import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
+import { payoutTasks } from '../drizzle/schema/payout-emails';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   fundsReceipts,
   invoices,
@@ -25,6 +37,7 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { PayoutFlowService } from '../services/payout-flow';
+import { deps as letterDeps } from '../services/law-firm-letters';
 import { StaffRolesService } from '../services/staff-roles';
 import type { StaffRole } from '../utils/staff-roles';
 import admin from './admin';
@@ -34,6 +47,7 @@ import clientUpdatesAdmin from './client-updates-admin';
 import { adminEligibilityExclusions } from './eligibility-exclusions';
 import integrationsAdmin from './integrations-admin';
 import lawFirm from './law-firm';
+import { adminLetters } from './law-firm-letters';
 import { adminPayouts } from './law-firm-payouts';
 import partnersAdmin from './partners-admin';
 import payoutAdmin from './payout-admin';
@@ -46,6 +60,7 @@ app.route('/api/auth/2fa', authTwoFactor);
 app.route('/api/auth', auth);
 app.route('/api/admin', admin);
 app.route('/api/law-firm', lawFirm);
+app.route('/api/admin/letters', adminLetters);
 app.route('/api/admin/payouts', adminPayouts);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/admin/payout', payoutAdmin);
@@ -116,7 +131,7 @@ async function makeClaim(lastName: string): Promise<string> {
   return row.id;
 }
 
-const recordDecision = (claim: string, refundAmountEur: number) =>
+const recordDecision = (claim: string, refundAmountEur: number | null) =>
   PayoutFlowService.recordDecision(
     claim,
     {
@@ -178,6 +193,7 @@ afterAll(async () => {
       .where(eq(statementLines.importId, importId));
     await db.delete(statementImports).where(eq(statementImports.id, importId));
   }
+  await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
   await db.delete(claimsTable).where(inArray(claimsTable.id, extraClaims));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
   await db.delete(documents).where(inArray(documents.userId, all));
@@ -462,7 +478,7 @@ describe('case manager', () => {
       await funds('case_manager', b, { ...credit, reference: null }),
       await funds('case_manager', b, {
         ...credit,
-        amountEur: 1,
+        valueDate: '2026-12-09',
         reference: ` drv  ${tag} 77`,
       }),
       await funds('case_manager', b, { ...credit, confirmReassignment: true }),
@@ -483,12 +499,350 @@ describe('case manager', () => {
     expect(asked.status).toBe(409);
     expect((await json(asked)).code).toBe('confirm_reassignment');
     const confirmed = { ...credit, confirmReassignment: true };
-    expect((await funds('manager', d, confirmed)).status).toBe(201);
+    const unexplained = await funds('manager', d, confirmed);
+    expect(unexplained.status).toBe(400);
+    expect((await json(unexplained)).code).toBe('reason_required');
+    const explained = await funds('manager', d, {
+      ...confirmed,
+      reassignmentReason: 'The office confirmed the reference',
+    });
+    expect(explained.status).toBe(201);
+    const { releaseId } = await json(explained);
+    const [from] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, b));
+    const entries = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_funds_reassigned'),
+          inArray(auditLogs.resourceId, [b, d])
+        )
+      );
+    expect(entries).toHaveLength(2);
+    for (const [on, other] of [
+      [b, d],
+      [d, b],
+    ]) {
+      const entry = entries.find((e) => e.resourceId === on)!;
+      expect(entry.userId).toBe(ids.manager);
+      expect(entry.createdAt).toBeTruthy();
+      expect(entry.details).toMatchObject({
+        otherClaimId: other,
+        fromReleaseId: from.id,
+        toReleaseId: releaseId,
+        reason: 'The office confirmed the reference',
+      });
+    }
 
     // An unrelated credit stays open to the case manager.
     const other = { amountEur: 99, valueDate: '2026-12-06', reference: null };
     const fresh = await makeClaim('Fresh');
     expect((await funds('case_manager', fresh, other)).status).toBe(201);
+  });
+
+  it('books equal credits of different clients', async () => {
+    const [a, b, c, d] = [
+      await makeClaim('EqualA'),
+      await makeClaim('EqualB'),
+      await makeClaim('EqualC'),
+      await makeClaim('EqualD'),
+    ];
+    const book = (claim: string, body: object) =>
+      call('case_manager', 'POST', `/admin/payout/claims/${claim}/funds`, {
+        amountEur: 3210.55,
+        valueDate: '2026-12-10',
+        reference: `REF A ${tag}`,
+        ...body,
+      });
+    expect((await book(a, {})).status).toBe(201);
+    // Same amount and day, but its own reference.
+    expect((await book(b, { reference: `REF B ${tag}` })).status).toBe(201);
+    // A generic reference with another amount.
+    expect((await book(c, { amountEur: 10.5 })).status).toBe(201);
+    // Without a reference the amount and the day are all there is.
+    expect((await book(d, { reference: null })).status).toBe(403);
+  });
+});
+
+// The published decision said 7000 and 5000 arrived. Whatever makes the
+// amounts agree afterwards, only a manager opens the payout.
+describe('a known difference stays with a manager', () => {
+  const pdf = (name: string) =>
+    new File([Buffer.from('%PDF-1.4\n%%EOF')], name, {
+      type: 'application/pdf',
+    });
+
+  async function waiting(lastName: string, decided: number | null = 7000) {
+    const claim = await makeClaim(lastName);
+    const release = await PayoutFlowService.onFundsRecorded(claim, {
+      amountEur: 5000,
+      valueDate: '2026-12-03',
+    });
+    const decision = await recordDecision(claim, decided);
+    const row = async () =>
+      (
+        await db
+          .select()
+          .from(payoutReleases)
+          .where(eq(payoutReleases.id, release.id))
+      )[0];
+    return { claim, release, decision, row };
+  }
+  type Waiting = Awaited<ReturnType<typeof waiting>>;
+
+  const upload = (who: Who, claim: string, publish: boolean) => {
+    const form = new FormData();
+    form.set('file', pdf('c.pdf'));
+    form.set('refundAmountEur', '5000');
+    form.set('runExtraction', 'false');
+    form.set('publish', String(publish));
+    return app.request(`/api/admin/payout/claims/${claim}/decision`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokens[who]}` },
+      body: form,
+    });
+  };
+
+  const publishDraft = async (who: Who, w: Waiting) => {
+    // As the client-upload route stores it.
+    const draft = await PayoutFlowService.recordDecision(
+      w.claim,
+      {
+        file: pdf('d.pdf'),
+        refundAmountEur: 5000,
+        runExtraction: false,
+        publish: false,
+        source: 'client_upload',
+      },
+      { id: ids.client }
+    );
+    return call(
+      who,
+      'POST',
+      `/admin/payout/claims/${w.claim}/decision/${draft.id}/publish`,
+      {}
+    );
+  };
+
+  const recordLetter = async (who: Who, w: Waiting) => {
+    const [letter] = await db
+      .insert(lawFirmLetters)
+      .values({
+        lawFirmId: firmId,
+        fileName: 'b.pdf',
+        fileType: 'application/pdf',
+        fileSize: 14,
+        fileSha256: randomUUID().replace(/-/g, ''),
+        s3Key: 'test/b.pdf',
+        status: 'resolved',
+        ocrStatus: 'done',
+        letterType: 'refund_decision',
+        matchReason: 'none',
+        claimId: w.claim,
+        nextStepStatus: 'pending',
+      } as unknown as typeof lawFirmLetters.$inferInsert)
+      .returning();
+    const download = letterDeps.download;
+    letterDeps.download = async () => Buffer.from('%PDF-1.4\n%%EOF');
+    // Stands in for the OCR of the letter; everything else is the route's.
+    const real = PayoutFlowService.recordDecision.bind(PayoutFlowService);
+    const spy = vi
+      .spyOn(PayoutFlowService, 'recordDecision')
+      .mockImplementation((id, input, actor) =>
+        real(
+          id,
+          { ...input, refundAmountEur: 5000, runExtraction: false },
+          actor
+        )
+      );
+    try {
+      return await call(who, 'POST', `/admin/letters/${letter.id}/complete`, {
+        action: 'record_decision',
+      });
+    } finally {
+      spy.mockRestore();
+      letterDeps.download = download;
+    }
+  };
+
+  const ROUTES: [string, (who: Who, w: Waiting) => Promise<Response>][] = [
+    [
+      'correcting the decision',
+      async (who, w) =>
+        call(
+          who,
+          'PATCH',
+          `/admin/payout/claims/${w.claim}/decision/${w.decision.id}`,
+          { refundAmountEur: 5000 }
+        ),
+    ],
+    ['uploading another decision', (who, w) => upload(who, w.claim, true)],
+    ['publishing a draft', publishDraft],
+    ['recording a decision from a DRV letter', recordLetter],
+  ];
+
+  it.each(ROUTES)('%s', async (_name, run) => {
+    const w = await waiting('Held');
+    expect((await run('case_manager', w)).status).toBeLessThan(300);
+    const held = await w.row();
+    expect(held.matchedAt).toBeNull();
+    expect(held.matchHeldReason).toBe(
+      'The decision said €7000.00, but €5000.00 arrived.'
+    );
+    expect(await PayoutFlowService.managerMatchNote(w.claim)).toMatch(
+      /manager has to match/
+    );
+    // Neither the automatic run nor a lost audit entry opens it.
+    await db
+      .delete(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_match_held'),
+          eq(auditLogs.resourceId, w.claim)
+        )
+      );
+    await PayoutFlowService.matchReleases(w.claim);
+    await PayoutFlowService.matchReleases(w.claim, { id: ids.client });
+    expect((await w.row()).matchedAt).toBeNull();
+
+    // The same step by a manager opens it.
+    const m = await waiting('HeldManager');
+    expect((await run('manager', m)).status).toBeLessThan(300);
+    expect(await m.row()).toMatchObject({
+      matchedBy: 'auto',
+      matchHeldAt: null,
+    });
+  });
+
+  it('a draft from before the funds arrived', async () => {
+    const claim = await makeClaim('Early');
+    await recordDecision(claim, 7000);
+    const draft = (await json(await upload('case_manager', claim, false)))
+      .decision;
+    const release = await PayoutFlowService.onFundsRecorded(claim, {
+      amountEur: 5000,
+      valueDate: '2026-12-03',
+    });
+    const res = await call(
+      'case_manager',
+      'POST',
+      `/admin/payout/claims/${claim}/decision/${draft.id}/publish`,
+      {}
+    );
+    expect(res.status).toBe(200);
+    expect((await json(res)).note).toMatch(/manager has to match/);
+    const [row] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, release.id));
+    expect(row.matchedAt).toBeNull();
+  });
+
+  it('without a difference nothing waits for a manager', async () => {
+    // Funds arrive for an untouched decision, no staff involved.
+    const a = await makeClaim('Exact');
+    await recordDecision(a, 5000);
+    const auto = await PayoutFlowService.onFundsRecorded(a, {
+      amountEur: 5000,
+      valueDate: '2026-12-03',
+    });
+    const [row] = await db
+      .select()
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, auto.id));
+    expect(row.matchedBy).toBe('auto');
+
+    // The decision had no amount: entering it states no difference.
+    const b = await waiting('NoAmount', null);
+    const filled = await call(
+      'case_manager',
+      'PATCH',
+      `/admin/payout/claims/${b.claim}/decision/${b.decision.id}`,
+      { refundAmountEur: 5000 }
+    );
+    expect((await json(filled)).note).toBeNull();
+    expect((await b.row()).matchedBy).toBe('auto');
+  });
+
+  it('keeps the former values and tells staff who has to act', async () => {
+    const w = await waiting('Former');
+    const task = async () =>
+      (
+        await db
+          .select()
+          .from(payoutTasks)
+          .where(eq(payoutTasks.dedupeKey, `award_mismatch:${w.release.id}`))
+      )[0].detail;
+    expect(await task()).toMatch(/Check both and confirm the match/);
+    await ROUTES[0][1]('case_manager', w);
+    expect(await task()).toMatch(
+      /The decision said €7000.00, but €5000.00 arrived. A manager has to approve the match/
+    );
+    const [entry] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_decision_corrected'),
+          eq(auditLogs.resourceId, w.claim)
+        )
+      );
+    expect(entry.details).toMatchObject({
+      source: 'admin',
+      former: { refundAmountEur: '7000.00' },
+      patch: { refundAmountEur: 5000 },
+    });
+    await call(
+      'manager',
+      'PATCH',
+      `/admin/payout/claims/${w.claim}/decision/${w.decision.id}`,
+      { awardBasis: null, priorAwardEur: null }
+    );
+    const later = await db
+      .select({ details: auditLogs.details })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_decision_corrected'),
+          eq(auditLogs.resourceId, w.claim)
+        )
+      );
+    expect(
+      later.some((e) => 'awardBasis' in ((e.details as any).former ?? {}))
+    ).toBe(true);
+  });
+
+  it('migration 0066 marks what waits already, and can run again', async () => {
+    const differs = await waiting('Backfill');
+    const missing = await waiting('BackfillNone', null);
+    const clear = () =>
+      db
+        .update(payoutReleases)
+        .set({ matchHeldAt: null, matchHeldBy: null, matchHeldReason: null })
+        .where(eq(payoutReleases.id, differs.release.id));
+    await clear();
+    const file = await readFile(
+      fileURLToPath(
+        new URL('../drizzle/migrations/0066_staff_roles.sql', import.meta.url)
+      ),
+      'utf8'
+    );
+    for (let i = 0; i < 2; i++)
+      for (const statement of file.split('--> statement-breakpoint'))
+        await db.execute(sql.raw(statement));
+    expect((await differs.row()).matchHeldReason).toBe(
+      'The decision said €7000.00, but €5000.00 arrived.'
+    );
+    expect((await missing.row()).matchHeldAt).toBeNull();
+    expect(
+      await db
+        .select()
+        .from(payoutDecisions)
+        .where(eq(payoutDecisions.claimId, differs.claim))
+    ).toHaveLength(1);
   });
 });
 
@@ -688,6 +1042,137 @@ describe('caller', () => {
         (await call('caller', 'PUT', `${claim}/office-action`, body)).status
       ).toBe(403);
     expect(await state()).toEqual(before);
+  });
+
+  const logCall = {
+    contactDate: '2026-12-20',
+    channel: 'phone',
+    type: 'status_enquiry',
+    outcome: 'Reached the office',
+  };
+
+  it('loses access when the claim is closed', async () => {
+    for (const status of ['withdrawn', 'rejected', 'completed']) {
+      const c = await makeClaim('Closed');
+      const claim = `/admin/client-updates/claims/${c}`;
+      const plan = officeAction('Go');
+      await call('manager', 'PUT', `${claim}/office-action`, plan);
+      await call('caller', 'POST', `${claim}/contacts`, logCall);
+      expect((await call('caller', 'GET', claim)).status).toBe(200);
+      await db.update(claimsTable).set({ status }).where(eq(claimsTable.id, c));
+      expect((await call('caller', 'GET', claim)).status, status).toBe(403);
+    }
+  });
+
+  it('reports a new office to the case manager', async () => {
+    const c = await makeClaim('Moved');
+    const claim = `/admin/client-updates/claims/${c}`;
+    const report = async () => {
+      await call(
+        'manager',
+        'PUT',
+        `${claim}/office-action`,
+        officeAction('Go')
+      );
+      const res = await call('caller', 'POST', `${claim}/contacts`, {
+        ...logCall,
+        newOffice: 'DRV Nord',
+      });
+      expect(res.status).toBe(201);
+    };
+    const items = async (who: Who) =>
+      (
+        (await json(await call(who, 'GET', '/admin/follow-ups?range=all')))
+          .items as { claimId: string; kind: string; label: string }[]
+      ).filter((i) => i.claimId === c && i.kind === 'office_change');
+    const warnings = async () =>
+      (
+        (await json(await call('case_manager', 'GET', claim))).warnings as {
+          kind: string;
+          detail: string;
+        }[]
+      ).filter((w) => w.kind === 'office_change_reported');
+
+    await call('manager', 'PATCH', claim, { pensionOffice: 'DRV Bund' });
+    await report();
+    const view = await json(await call('case_manager', 'GET', claim));
+    expect(view.contacts[0].newOffice).toBe('DRV Nord');
+    expect(view.case.pensionOffice).toBe('DRV Bund');
+    expect((await warnings())[0].detail).toMatch(/moved to DRV Nord/);
+    expect((await items('case_manager'))[0].label).toMatch(
+      /The pension office says the case moved to DRV Nord/
+    );
+    expect(await items('caller')).toEqual([]);
+
+    // Checked and wrong: the office is saved again.
+    await call('case_manager', 'PATCH', claim, { pensionOffice: 'DRV Bund' });
+    expect(await warnings()).toEqual([]);
+    // Reported again and right: the transfer is recorded.
+    await report();
+    expect(await warnings()).toHaveLength(1);
+    await call('case_manager', 'POST', `${claim}/contacts`, {
+      ...logCall,
+      type: 'transfer',
+      newOffice: 'Deutsche Rentenversicherung Nord',
+    });
+    expect(await warnings()).toEqual([]);
+    expect(await items('case_manager')).toEqual([]);
+  });
+
+  it('plans a call beside a written reminder, which stays', async () => {
+    const c = await makeClaim('Reminder');
+    const claim = `/admin/client-updates/claims/${c}`;
+    const plan = `${claim}/office-action`;
+    const reminder = {
+      ...officeAction('Check the written reminder'),
+      type: 'written_reminder_review',
+      owner: 'Trixie',
+    };
+    await call('manager', 'PUT', plan, reminder);
+    const action = async () =>
+      (await json(await call('manager', 'GET', claim))).case.nextOfficeAction;
+
+    const next = { ...officeAction('Call again'), type: 'follow_up' };
+    expect((await call('caller', 'PUT', plan, next)).status).toBe(200);
+    expect(await action()).toMatchObject({
+      ...reminder,
+      status: 'open',
+      plannedCall: { label: 'Call again', status: 'open' },
+    });
+    const { items } = await json(
+      await call('caller', 'GET', '/admin/follow-ups?range=all')
+    );
+    expect(
+      items
+        .filter((i: { claimId: string }) => i.claimId === c)
+        .map((i: { label: string }) => i.label)
+        .sort()
+    ).toEqual(['Call again', 'Check the written reminder']);
+
+    // Not the reminder itself.
+    for (const body of [
+      { ...reminder, status: 'done' },
+      { ...reminder, status: 'rescheduled', reason: 'x' },
+      { ...next, type: 'senior_review' },
+    ])
+      expect((await call('caller', 'PUT', plan, body)).status).toBe(403);
+
+    // Logging the call completes the call only.
+    await call('caller', 'POST', `${claim}/contacts`, logCall);
+    expect(await action()).toMatchObject({
+      type: 'written_reminder_review',
+      status: 'open',
+      plannedCall: { status: 'done' },
+    });
+
+    // A planned call outlives the reminder.
+    await call('caller', 'PUT', plan, next);
+    await call('manager', 'PUT', plan, { ...reminder, status: 'done' });
+    expect(await action()).toMatchObject({
+      status: 'done',
+      plannedCall: { label: 'Call again', status: 'open' },
+    });
+    expect((await call('caller', 'GET', claim)).status).toBe(200);
   });
 
   it('plans calls only', async () => {

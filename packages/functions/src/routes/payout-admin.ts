@@ -74,7 +74,10 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
-import { bookedElsewhere } from '../services/payout-queue/booked-elsewhere';
+import {
+  auditReassignment,
+  bookedElsewhere,
+} from '../services/payout-queue/booked-elsewhere';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
   DECISION_RECIPIENTS,
@@ -183,10 +186,6 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
-        mayApproveDifference: can(
-          await staffRoleOf(c),
-          'money.approve_difference'
-        ),
       },
       actorOf(c)
     );
@@ -225,13 +224,7 @@ router.patch(
         pid(c, 'id'),
         pid(c, 'decisionId'),
         parsed.data,
-        actorOf(c),
-        {
-          mayApproveDifference: can(
-            await staffRoleOf(c),
-            'money.approve_difference'
-          ),
-        }
+        actorOf(c)
       );
       const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
       return c.json({ success: true, decision, note });
@@ -248,6 +241,7 @@ const fundsSchema = z.object({
   confirmAdditionalPayment: z.boolean().optional(),
   // Managers: this credit is known elsewhere and moves to this case.
   confirmReassignment: z.boolean().optional(),
+  reassignmentReason: z.string().trim().max(1000).nullish(),
 });
 
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
@@ -267,19 +261,29 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
     });
     if (known) {
       const reason =
-        known === 'returned_line'
+        known.kind === 'returned_line'
           ? 'This credit was already booked once and came back when its release was cancelled.'
-          : 'A credit with this reference, or this amount and value date, is already recorded on another case.';
+          : 'A credit of this amount with the same reference or value date is already recorded on another case.';
       const denied = await denyWithout(c, 'money.reassign', reason);
       if (denied) return denied;
       if (!parsed.data.confirmReassignment)
         return c.json(
           {
             success: false,
-            error: `${reason} Confirm the reassignment to record it on this case.`,
+            error: `${reason} Confirm the reassignment, with a reason, to record it on this case.`,
             code: 'confirm_reassignment',
+            otherClaimId: known.claimId,
           },
           409
+        );
+      if (!parsed.data.reassignmentReason)
+        return c.json(
+          {
+            success: false,
+            error: 'Give the reason for moving this credit to another case.',
+            code: 'reason_required',
+          },
+          400
         );
     }
     // Through P3's FundsService: funds receipt + this flow's hook + invoice.
@@ -291,6 +295,17 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       actorId: actorOf(c).id,
       confirmAdditionalPayment: parsed.data.confirmAdditionalPayment,
     });
+    if (known && parsed.data.reassignmentReason)
+      await auditReassignment({
+        from: known,
+        toClaimId: pid(c, 'id'),
+        toReleaseId: result.payoutReleaseId,
+        amountEur: parsed.data.amountEur,
+        valueDate: parsed.data.valueDate,
+        reference: parsed.data.reference ?? null,
+        reason: parsed.data.reassignmentReason,
+        actorId: actorOf(c).id,
+      });
     return c.json(
       {
         success: true,
@@ -500,7 +515,8 @@ router.post(
         parsed.data,
         actorOf(c)
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin publish decision');
     }

@@ -71,7 +71,9 @@ function help(i: OutstandingRefund): string {
   if (i.kind === 'reconcile')
     return i.otherAmountEur === null
       ? 'The decision is on file without a refund amount. Enter it on the case, or confirm the match there.'
-      : i.otherAmountEur === i.amountEur
+      : i.managerReason
+        ? `The amounts agree now, but not before the decision was corrected or replaced. ${i.managerReason} A manager has to approve the match on the case.`
+        : i.otherAmountEur === i.amountEur
         ? 'The amounts agree, but it is unclear which payment the decision belongs to. Confirm the match on the case.'
         : `The decision awards ${euro(i.otherAmountEur)}. Check both and confirm the match, or correct the record, on the case.`;
   const wait =
