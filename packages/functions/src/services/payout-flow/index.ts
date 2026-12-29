@@ -38,6 +38,7 @@ import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
+import { forbiddenMessage } from '../../utils/staff-roles';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import {
   claimDocuments,
@@ -1362,7 +1363,11 @@ export class PayoutFlowService {
    */
   static async matchRelease(
     releaseId: string,
-    input: { note?: string | null },
+    input: {
+      note?: string | null;
+      /** False: only an exact match; a difference needs a manager. */
+      mayApproveDifference?: boolean;
+    },
     actor: Actor
   ): Promise<void> {
     const [r] = await db
@@ -1393,6 +1398,12 @@ export class PayoutFlowService {
         'award_unclear'
       );
     const note = input.note?.trim() || null;
+    if (gap && input.mayApproveDifference === false)
+      throw new PayoutFlowError(
+        `The decision and the funds do not match to the cent. ${forbiddenMessage('money.approve_difference')}`,
+        403,
+        'role_forbidden'
+      );
     if (gap && !note)
       throw new PayoutFlowError(
         'Explain why the decision and the funds belong together (the amounts do not match to the cent)',

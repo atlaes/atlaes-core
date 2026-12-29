@@ -30,7 +30,13 @@ import { inheritPartnerFromLeads } from '../services/partners';
 import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
-import { isAdminAllowed, isNamedAdmin } from '../utils/admin-allowlist';
+import {
+  adminRoleUsable,
+  isAdminAllowed,
+  isNamedAdmin,
+} from '../utils/admin-allowlist';
+import { ROLE_CAPABILITIES } from '../utils/staff-roles';
+import { StaffRolesService } from '../services/staff-roles';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 import { eq } from 'drizzle-orm';
@@ -270,6 +276,17 @@ auth.post('/logout', optionalAuthMiddleware, async (c) => {
   }
 });
 
+/** Admins only: staff role and what it allows, for the admin app. */
+async function staffAccess(user: {
+  id: string;
+  email: string;
+  role?: string | null;
+}) {
+  if (user.role !== 'admin' || !adminRoleUsable(user.email)) return {};
+  const staffRole = await StaffRolesService.roleOf(user);
+  return { staffRole, capabilities: ROLE_CAPABILITIES[staffRole] };
+}
+
 // Get current user endpoint: the token's claims plus the stored profile, in
 // the shape of the sign-in responses, so a reloaded app can show the name.
 auth.get('/me', authMiddleware, async (c) => {
@@ -286,6 +303,7 @@ auth.get('/me', authMiddleware, async (c) => {
         emailVerified: stored.emailVerified,
         role: stored.role || user.role || 'user',
         profile: stored.profile,
+        ...(await staffAccess(stored)),
       },
     });
   } catch (error) {

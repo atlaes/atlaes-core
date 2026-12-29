@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import { requireCapability, staffRoleOf } from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
@@ -675,9 +677,11 @@ admin.get('/follow-ups', async (c) => {
 
 admin.get('/follow-ups/counts', async (c) => {
   try {
+    const due = await FollowUpsService.dueCounts();
+    const clientList = can(await staffRoleOf(c), 'cases.work');
     return c.json({
       success: true,
-      due: await FollowUpsService.dueCounts(),
+      due: clientList ? due : { ...due, client: 0 },
     });
   } catch (error) {
     logger.error('Admin follow-up counts error', toErrorMeta(error));
@@ -1200,6 +1204,12 @@ admin.get('/law-firms', async (c) => {
     return c.json({ success: false, error: 'Failed to get law firms' }, 500);
   }
 });
+
+// Everything under a firm's members (invite, rights, remove): managers only.
+admin.use(
+  '/law-firms/:id/members/*',
+  requireCapability('law_firm_members.manage')
+);
 
 admin.get('/law-firms/:id/members', validateUuidParams('id'), async (c) => {
   try {

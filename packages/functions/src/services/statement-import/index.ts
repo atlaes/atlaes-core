@@ -626,6 +626,25 @@ export class StatementImportService {
     await this.refreshCounts(line.importId);
   }
 
+  /**
+   * The credit was booked to a case and came back when its release was
+   * cancelled (PayoutFlowService.cancelRelease lists the lines it reopens;
+   * the line itself keeps no trace).
+   */
+  static async wasBookedBefore(lineId: string): Promise<boolean> {
+    const [row] = await db
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'payout_release_cancelled'),
+          sql`${auditLogs.details}->'statementLinesReopened' @> ${JSON.stringify([lineId])}::jsonb`
+        )
+      )
+      .limit(1);
+    return !!row;
+  }
+
   /** ATLAES: not a refund receipt (e.g. fee refund, wrong booking). */
   static async dismiss(input: {
     lineId: string;

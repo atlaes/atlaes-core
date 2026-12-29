@@ -1,6 +1,11 @@
 import { Hono } from 'hono';
 import { authMiddleware } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import {
+  requireCapability,
+  requireRole,
+  staffRoleOf,
+} from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { logger, toErrorMeta } from '../utils/logger';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import {
@@ -43,6 +48,9 @@ import {
  */
 const partnersAdmin = new Hono();
 partnersAdmin.use('*', authMiddleware, requireRole('admin'));
+// Managers only. Case managers still see a claim's referral, below.
+partnersAdmin.use('/report', requireCapability('partners.manage'));
+partnersAdmin.use('/introductions/*', requireCapability('partners.manage'));
 
 partnersAdmin.get('/report', async (c) => {
   const range = parseQuarter(c.req.query('quarter') || currentQuarter());
@@ -61,9 +69,16 @@ partnersAdmin.get('/report', async (c) => {
   }
 });
 
-partnersAdmin.get('/register', (c) =>
-  c.json({ success: true, partners: PARTNER_REGISTER })
-);
+partnersAdmin.get('/register', async (c) => {
+  // The terms are commercial data; the claim card only needs the names.
+  const full = can(await staffRoleOf(c), 'partners.manage');
+  return c.json({
+    success: true,
+    partners: full
+      ? PARTNER_REGISTER
+      : PARTNER_REGISTER.map(({ id, label }) => ({ id, label })),
+  });
+});
 
 partnersAdmin.get(
   '/claims/:id/attribution',
@@ -83,6 +98,7 @@ partnersAdmin.get(
 partnersAdmin.put(
   '/claims/:id/attribution',
   validateUuidParams('id'),
+  requireCapability('partners.manage'),
   async (c) => {
     let body: unknown;
     try {

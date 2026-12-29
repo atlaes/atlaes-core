@@ -5,7 +5,7 @@ import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { rateLimiter } from '../middleware/rate-limiter';
 import { authMiddleware } from '../middleware/auth';
-import { requireRole } from '../middleware/roles';
+import { requireCapability, requireRole } from '../middleware/roles';
 import { auditLogs } from '../drizzle/schema/shared';
 import { OpsSettingsService } from '../services/ops-settings';
 
@@ -121,7 +121,12 @@ export interface ExclusionStat {
 }
 
 export const adminEligibilityExclusions = new Hono();
-adminEligibilityExclusions.use('*', authMiddleware, requireRole('admin'));
+adminEligibilityExclusions.use(
+  '*',
+  authMiddleware,
+  requireRole('admin'),
+  requireCapability('settings.edit')
+);
 
 adminEligibilityExclusions.get('/stats', async (c) => {
   try {

@@ -54,6 +54,12 @@ import { PayoutOverviewService } from '../services/payout-flow/overview';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import {
+  denyWithout,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
 import { AWARD_BASES } from '../services/payout-flow/additional-award';
@@ -232,6 +238,11 @@ const fundsSchema = z.object({
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = fundsSchema.safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Overrides the duplicate-payment warning.
+  if (parsed.data.confirmAdditionalPayment) {
+    const denied = await denyWithout(c, 'money.approve_difference');
+    if (denied) return denied;
+  }
   try {
     // Through P3's FundsService: funds receipt + this flow's hook + invoice.
     const result = await FundsService.recordFundsReceived({
@@ -347,7 +358,13 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
     };
     await PayoutFlowService.matchRelease(
       pid(c, 'id'),
-      { note: typeof body.note === 'string' ? body.note : null },
+      {
+        note: typeof body.note === 'string' ? body.note : null,
+        mayApproveDifference: can(
+          await staffRoleOf(c),
+          'money.approve_difference'
+        ),
+      },
       actorOf(c)
     );
     return c.json({ success: true });
@@ -356,21 +373,26 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   }
 });
 
-router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
-  try {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      reason?: unknown;
-    };
-    await PayoutFlowService.cancelRelease(
-      pid(c, 'id'),
-      { reason: typeof body.reason === 'string' ? body.reason : '' },
-      actorOf(c)
-    );
-    return c.json({ success: true });
-  } catch (error) {
-    return payoutFail(c, error, 'Admin payout cancel release');
+router.post(
+  '/releases/:id/cancel',
+  validateUuidParams('id'),
+  requireCapability('money.reassign'),
+  async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as {
+        reason?: unknown;
+      };
+      await PayoutFlowService.cancelRelease(
+        pid(c, 'id'),
+        { reason: typeof body.reason === 'string' ? body.reason : '' },
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout cancel release');
+    }
   }
-});
+);
 
 router.get('/customer-inputs', async (c) => {
   try {
@@ -452,6 +474,11 @@ router.put('/claims/:id/hold', validateUuidParams('id'), async (c) => {
     .object({ reason: z.string().trim().max(1000).nullable() })
     .safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Anyone may set a hold; an empty reason lifts it.
+  if (!parsed.data.reason) {
+    const denied = await denyWithout(c, 'payout_hold.release');
+    if (denied) return denied;
+  }
   try {
     await PayoutEscrowService.setPayoutHold(
       pid(c, 'id'),
