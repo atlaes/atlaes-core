@@ -38,11 +38,14 @@ const MATCHED_BY: Record<string, string> = {
   staff: 'staff',
 };
 
-const TERMS: Record<PartnerDef['terms'], string> = {
+const TERMS: Record<NonNullable<PartnerDef['terms']>, string> = {
   paid: 'paid',
   track: 'tracked only',
   manual: 'manual',
 };
+
+const partnerLabel = (p: PartnerDef) =>
+  p.terms ? `${p.label} (${TERMS[p.terms]})` : p.label;
 
 function touchLine(t: AttributionTouch): string {
   const where = t.entryPath
@@ -112,7 +115,7 @@ export function PartnerAttributionCard({
   const label = (id: string | null | undefined) => {
     if (!id) return null;
     const def = register.data?.find((p) => p.id === id);
-    return def ? `${def.label} (${TERMS[def.terms]})` : id;
+    return def ? partnerLabel(def) : id;
   };
 
   const open = () => {
@@ -224,7 +227,7 @@ export function PartnerAttributionCard({
                 <option value="">No partner</option>
                 {(register.data ?? []).map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label} ({TERMS[p.terms]})
+                    {partnerLabel(p)}
                   </option>
                 ))}
               </select>
