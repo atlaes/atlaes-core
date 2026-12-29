@@ -5,7 +5,8 @@ import {
   renderClaimLeadTeamNotice,
   renderGuideTeamNotice,
 } from './team-notice';
-import { renderWelcomeEmail, WELCOME_SUBJECT } from './welcome';
+import { renderReceiptEmail } from './receipt';
+import { renderWelcomeEmail } from './welcome';
 import { ID02_DE_GUIDE, ID02_DE_OPTION } from './guides';
 
 const SENDER = 'Johannes Kühn | Germany Pension Refund';
@@ -184,61 +185,72 @@ describe('team notices', () => {
 
 describe('renderWelcomeEmail', () => {
   const base = {
-    firstName: 'Ana <b>',
-    isWaiting: false,
-    canApplyFrom: null,
-    signaturePhotoUrl: null,
-    calendlyUrl: 'https://calendly.com/x',
-    reviewsUrl: 'https://maps.example/reviews',
+    firstName: null,
+    continueUrl: 'https://gpr.example/claims',
+    photoUrl: 'https://gpr.example/email/signatures/johannes-kuehn.png',
     siteUrl: SITE,
   };
 
-  it('escapes the name, uses the follow-up agreement variant, no photo cell', () => {
+  it('is the founder letter with the button to the application', () => {
     const mail = renderWelcomeEmail(base);
-    expect(mail.subject).toBe(WELCOME_SUBJECT);
-    expect(mail.html).toContain('Hi Ana &lt;b&gt;,');
-    expect(mail.html).toContain(
-      '<li>A signed copy of our <b>customer agreement</b> (we’ll send it in our personal follow-up)</li>'
-    );
-    expect(mail.html).not.toContain('cid:');
-    expect(mail.html).not.toContain('<img');
+    expect(mail.subject).toBe('Welcome to Germany Pension Refund 🇩🇪');
+    expect(mail.html).toContain('>Hi,</p>');
+    expect(mail.html).toContain('href="https://gpr.example/claims"');
     expect(mail.text).toContain(
-      'Step 1 — Please send: a signed copy of our customer agreement and a scan of your passport'
+      'Continue my application: https://gpr.example/claims'
     );
-    expect(mail.text).toContain('234 of 300 (78.0%) within 90 days');
-  });
-
-  it('is signed by Johannes as co-founder', () => {
-    const mail = renderWelcomeEmail(base);
-    expect(mail.html).toContain('>Johannes Kühn</div>');
-    expect(mail.html).toContain('>Co-Founder, Germany Pension Refund</div>');
+    expect(mail.html).toContain('<strong>Johannes Kühn</strong>');
+    expect(mail.html).toContain('Co-Founder, Germany Pension Refund');
+    expect(mail.html).toContain(`src="${base.photoUrl}"`);
     expect(mail.text).toContain(
       'Johannes Kühn\nCo-Founder, Germany Pension Refund\n'
     );
-    expect(mail.html + mail.text).not.toContain('Senior Case Manager');
+    expect(mail.html).not.toContain('Best regards');
   });
 
-  it('adds the waiting paragraph and the photo when configured', () => {
-    const mail = renderWelcomeEmail({
-      ...base,
-      isWaiting: true,
-      canApplyFrom: '1 April 2027',
-      signaturePhotoUrl: 'https://cdn.example/jk.jpg',
-    });
-    expect(mail.html).toContain(
-      'your claim can be filed from <b>1 April 2027</b>.'
-    );
-    expect(mail.html).toContain('<img src="https://cdn.example/jk.jpg"');
-    expect(mail.text).toContain('Your claim can be filed from 1 April 2027');
+  it('carries the Trustpilot signature with escaped links', () => {
+    const { html } = renderWelcomeEmail(base);
+    expect(html.match(/utm_medium=Trustbox&amp;utm_source=/g)).toHaveLength(2);
+    expect(html).toContain('/5f09439ba4828200012059b1/stars.png"');
   });
 
-  it('escapes the publicly supplied canApplyFrom in the HTML', () => {
-    const mail = renderWelcomeEmail({
-      ...base,
-      isWaiting: true,
-      canApplyFrom: '<a href="https://evil.example">x</a>',
-    });
-    expect(mail.html).not.toContain('<a href="https://evil.example">');
-    expect(mail.html).toContain('&lt;a href=');
+  it('asks for no documents or data by e-mail', () => {
+    const mail = renderWelcomeEmail(base);
+    expect(mail.html + mail.text).not.toMatch(/passport|bank details|SWIFT/i);
+  });
+
+  it('greets by first name when known, escaped', () => {
+    const mail = renderWelcomeEmail({ ...base, firstName: 'Ana <b>' });
+    expect(mail.html).toContain('Hi Ana &lt;b&gt;,');
+    expect(mail.text.startsWith('Hi Ana <b>,')).toBe(true);
+  });
+
+  it('leaves the photo out when there is none', () => {
+    const { html } = renderWelcomeEmail({ ...base, photoUrl: null });
+    expect(html).not.toContain('johannes-kuehn.png');
+  });
+});
+
+describe('renderReceiptEmail', () => {
+  const base = {
+    firstName: 'Ana',
+    hasMessage: true,
+    checkUrl: 'https://gpr.example/check/3-step',
+    teamName: 'Germany Pension Refund Team',
+  };
+
+  it('confirms a contact message, signed by the team', () => {
+    const mail = renderReceiptEmail(base);
+    expect(mail.subject).toBe('We’ve received your message');
+    expect(mail.text).toContain('Hi Ana,');
+    expect(mail.text).toContain('Best regards,\nGermany Pension Refund Team');
+    expect(mail.html).not.toContain('Check my eligibility');
+    expect(mail.html + mail.text).not.toMatch(/Johannes|passport|bank/i);
+  });
+
+  it('offers the eligibility check to a widget lead without a message', () => {
+    const mail = renderReceiptEmail({ ...base, hasMessage: false });
+    expect(mail.subject).toBe('We’ve received your request');
+    expect(mail.html).toContain('href="https://gpr.example/check/3-step"');
   });
 });

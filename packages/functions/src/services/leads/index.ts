@@ -24,6 +24,7 @@ import {
   renderClaimLeadTeamNotice,
   renderGuideTeamNotice,
 } from './emails/team-notice';
+import { renderReceiptEmail } from './emails/receipt';
 import { renderWelcomeEmail } from './emails/welcome';
 import { sendLeadMail } from './emails/send';
 import { OpsSettingsService } from '../ops-settings';
@@ -109,7 +110,7 @@ function blank(value: string | null | undefined): string | null {
 }
 
 /**
- * Stores the lead, then sends the delivery/welcome e-mail and the team
+ * Stores the lead, then sends the delivery/receipt e-mail and the team
  * notice. Mail failures are logged and leave the *_sent_at stamps null;
  * they never fail the request (the lead is already stored).
  */
@@ -179,7 +180,7 @@ export async function createLead(
 
   const delivered = guide
     ? await sendGuideDelivery(lead, guide)
-    : await sendWelcome(lead);
+    : await sendReceipt(lead);
   const noticed = guide
     ? await sendGuideTeamNotice(lead, guide)
     : await sendClaimLeadTeamNotice(lead);
@@ -215,17 +216,40 @@ async function sendGuideDelivery(
   return sendLeadMail({ to: lead.email, ...mail }, `${guide} guide delivery`);
 }
 
-async function sendWelcome(lead: Lead): Promise<boolean> {
+/** The GPR app of this stage (sign-in, claims, eligibility check). */
+function gprAppUrl(): string {
+  return (process.env.GPR_FRONTEND_URL || leadsConfig.siteUrl).replace(
+    /\/$/,
+    ''
+  );
+}
+
+async function sendReceipt(lead: Lead): Promise<boolean> {
+  const mail = renderReceiptEmail({
+    firstName: lead.firstName,
+    hasMessage: !!lead.message,
+    checkUrl: `${gprAppUrl()}/check/3-step`,
+    teamName: (await OpsSettingsService.payoutSigner()).teamName,
+  });
+  return sendLeadMail({ to: lead.email, ...mail }, 'lead receipt');
+}
+
+/**
+ * The founder's welcome letter to a new GPR account. The caller sends it
+ * when the first sign-in creates the account, so each client gets it once.
+ */
+export async function sendGprWelcome(user: {
+  email: string;
+  firstName?: string | null;
+}): Promise<boolean> {
+  const base = gprAppUrl();
   const mail = renderWelcomeEmail({
-    firstName: lead.firstName ?? '',
-    isWaiting: lead.verdict === 'warn',
-    canApplyFrom: lead.canApplyFrom,
-    signaturePhotoUrl: leadsConfig.signaturePhotoUrl ?? null,
-    calendlyUrl: leadsConfig.calendlyUrl,
-    reviewsUrl: leadsConfig.reviewsUrl,
+    firstName: user.firstName ?? null,
+    continueUrl: `${base}/claims`,
+    photoUrl: `${base}/email/signatures/johannes-kuehn.png`,
     siteUrl: leadsConfig.siteUrl,
   });
-  return sendLeadMail({ to: lead.email, ...mail }, 'widget welcome');
+  return sendLeadMail({ to: user.email, ...mail }, 'GPR welcome');
 }
 
 async function sendGuideTeamNotice(
