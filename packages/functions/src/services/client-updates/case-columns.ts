@@ -24,6 +24,8 @@ import type {
   OpenCustomerTask,
 } from '../../drizzle/schema/client-updates';
 
+import { resolveCaseType } from '../../drizzle/schema/claims';
+
 const claimsSchema = pgSchema('claims');
 
 export const claimCase = claimsSchema.table('claims', {
@@ -80,5 +82,27 @@ export const claimCase = claimsSchema.table('claims', {
 });
 
 export type ClaimCaseRow = typeof claimCase.$inferSelect;
+
+type CaseKind = Pick<
+  ClaimCaseRow,
+  'caseType' | 'pensionType' | 'applicationId'
+>;
+
+/** Client updates are a GPR feature: DRV refunds only, no VBL or bAV case. */
+export function isClientUpdateCase(row: CaseKind): boolean {
+  return resolveCaseType(row) === 'drv_refund';
+}
+
+export function isClosedCase(row: Pick<ClaimCaseRow, 'status'>): boolean {
+  return row.status === 'rejected' || row.status === 'completed';
+}
+
+/**
+ * No routine updates for this case: another service, or closed. Checked on
+ * every read too, so rows written before this rule stay out of the lists.
+ */
+export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
+  return !isClientUpdateCase(row) || isClosedCase(row);
+}
 
 export const DEFAULT_COMMUNICATION_OWNER = 'Trixie';

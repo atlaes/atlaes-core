@@ -2123,6 +2123,14 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
+      // Client-update engine: no routine "still waiting" mail on a closed
+      // claim. Non-fatal; the engine also checks the status itself.
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onCaseClosed(claimId, 'rejected');
+      } catch (error) {
+        logger.error('Client-update close hook failed', { claimId, error });
+      }
       logger.info(
         `Claim stopped at confirm step: ${claimId} (reasons: ${reasons.join(', ')})`
       );
@@ -2441,6 +2449,16 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
+      if (newStatus === 'rejected' || newStatus === 'completed') {
+        // Client-update engine: no routine "still waiting" mail on a closed
+        // claim. Non-fatal; the engine also checks the status itself.
+        try {
+          const { ClientUpdatesService } = await import('./client-updates');
+          await ClientUpdatesService.onCaseClosed(claimId, newStatus);
+        } catch (error) {
+          logger.error('Client-update close hook failed', { claimId, error });
+        }
+      }
       logger.info(
         `Claim ${claimId} status updated: ${currentStatus} -> ${newStatus} by admin ${adminUserId}`
       );

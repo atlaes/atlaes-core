@@ -415,6 +415,15 @@ export class ContractWithdrawalService {
       throw error;
     }
 
+    if (!applicationAlreadySubmitted) {
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onCaseClosed(resolved.claim.id, 'rejected');
+      } catch (error) {
+        logger.error('Client-update close hook failed', toErrorMeta(error));
+      }
+    }
+
     logger.info(
       `Contract withdrawal confirmed for claim ${resolved.claim.id} (path: ${path}, submitted: ${applicationAlreadySubmitted})`
     );

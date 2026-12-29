@@ -361,8 +361,10 @@ export function stageFor(c: {
 export function isSequenceActive(c: {
   submissionDate: IsoDate | null;
   stoppedAt: IsoDate | null;
+  /** Closed case or another service: see `updatesOff` (case-columns). */
+  off?: boolean;
 }): boolean {
-  return !!c.submissionDate && !c.stoppedAt;
+  return !!c.submissionDate && !c.stoppedAt && !c.off;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +377,28 @@ export interface ScheduledOfficeAction {
   dueDate: IsoDate;
 }
 
+const SCHEDULED_ACTION_LABELS: Record<ScheduledOfficeAction['type'], string> = {
+  status_enquiry:
+    'Contact the pension office to check where the application stands',
+  written_reminder_review: 'Review whether a written reminder should be sent',
+  senior_review: 'Senior review of the case and the follow-up so far',
+};
+
+/**
+ * An office action the engine set on its own, as opposed to one staff
+ * entered. Only these disappear with the schedule; an explicit follow-up
+ * stays visible on a closed case.
+ */
+export function isRoutineOfficeAction(a: {
+  type: string;
+  label: string;
+}): boolean {
+  return (
+    a.type === 'confirm_receipt_new_office' ||
+    SCHEDULED_ACTION_LABELS[a.type as ScheduledOfficeAction['type']] === a.label
+  );
+}
+
 /** The next schedule-driven office action after `asOf` (none once past + 6). */
 export function nextScheduledOfficeAction(
   submissionDate: IsoDate,
@@ -384,17 +408,17 @@ export function nextScheduledOfficeAction(
   const all: ScheduledOfficeAction[] = [
     {
       type: 'status_enquiry',
-      label: 'Contact the pension office to check where the application stands',
+      label: SCHEDULED_ACTION_LABELS.status_enquiry,
       dueDate: m.statusEnquiryDue,
     },
     {
       type: 'written_reminder_review',
-      label: 'Review whether a written reminder should be sent',
+      label: SCHEDULED_ACTION_LABELS.written_reminder_review,
       dueDate: m.writtenReminderReviewDue,
     },
     {
       type: 'senior_review',
-      label: 'Senior review of the case and the follow-up so far',
+      label: SCHEDULED_ACTION_LABELS.senior_review,
       dueDate: m.seniorReviewDue,
     },
   ];

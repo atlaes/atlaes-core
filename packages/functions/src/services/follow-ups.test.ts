@@ -58,6 +58,32 @@ describe('buildFollowUps', () => {
     expect(ids('all')).toEqual(['past', 'today', 'soon', 'later']);
   });
 
+  it('updates off (closed or another service): only explicit follow-ups stay', () => {
+    const routine = {
+      ...officeAction('2026-12-01'),
+      label: 'Contact the pension office to check where the application stands',
+    };
+    const off: FollowUpCase = {
+      ...base,
+      updatesOff: true,
+      nextOfficeAction: routine,
+      nextClientUpdateDue: '2026-12-10',
+    };
+    expect(buildFollowUps([off], 'office', 'all', today)).toEqual([]);
+    expect(buildFollowUps([off], 'client', 'all', today)).toEqual([]);
+    expect(
+      buildFollowUps([{ ...off, updatesOff: false }], 'office', 'all', today)
+    ).toHaveLength(1);
+    const explicit = {
+      ...off,
+      rejected: true,
+      nextOfficeAction: officeAction('2026-12-15'),
+    };
+    expect(
+      buildFollowUps([explicit], 'office', 'all', today).map((i) => i.kind)
+    ).toEqual(['office_action']);
+  });
+
   it('drops done office actions', () => {
     const c = { ...base, nextOfficeAction: officeAction('2026-12-01', 'done') };
     expect(buildFollowUps([c], 'office', 'all', today)).toEqual([]);

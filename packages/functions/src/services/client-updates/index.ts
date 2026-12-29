@@ -17,7 +17,7 @@
  *   - `onDecision` / `onFundsReceived` from wherever ops record those.
  */
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
@@ -50,6 +50,9 @@ import {
 import {
   claimCase,
   DEFAULT_COMMUNICATION_OWNER,
+  isClientUpdateCase,
+  isClosedCase,
+  updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
 import { OpsSettingsService } from '../ops-settings';
@@ -60,6 +63,7 @@ import {
   initialNextUpdateDue,
   isDraftDue,
   isFortnightlyPhase,
+  isRoutineOfficeAction,
   isSequenceActive,
   milestones,
   nextScheduledOfficeAction,
@@ -69,6 +73,7 @@ import {
   todayIso,
   toIsoDate,
   transferConfirmReceiptDue,
+  type CaseForWarnings,
   type CaseWarning,
   type IsoDate,
 } from './schedule';
@@ -125,6 +130,32 @@ function claimantName(row: ClaimCaseRow): string {
 
 function officeActionOf(row: ClaimCaseRow): NextOfficeAction | null {
   return (row.nextOfficeAction as NextOfficeAction | null) ?? null;
+}
+
+/** The office action people see: a routine one ends with the schedule. */
+function visibleOfficeAction(row: ClaimCaseRow): NextOfficeAction | null {
+  const action = officeActionOf(row);
+  return action && updatesOff(row) && isRoutineOfficeAction(action)
+    ? null
+    : action;
+}
+
+function warningInput(row: ClaimCaseRow): CaseForWarnings {
+  const off = updatesOff(row);
+  return {
+    // The posting-date watch covers every law-firm case until it is closed.
+    handoffDate: isClosedCase(row)
+      ? null
+      : isoFromDate(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
+    submissionDate: row.submissionDate,
+    nextClientUpdateDue: off ? null : row.nextClientUpdateDue,
+    lastClientUpdateSent: row.lastClientUpdateSent,
+    nextOfficeAction: visibleOfficeAction(row),
+    decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
+    fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
+    stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
+    refundTracked: readinessGated(row),
+  };
 }
 
 /**
@@ -354,6 +385,7 @@ export class ClientUpdatesService {
   ): Promise<{ taskId: string } | null> {
     const row = await this.requireCase(claimId);
     if (row.submissionDate) return null; // already posted; nothing to announce
+    if (updatesOff(row)) return null;
     // Released again (e.g. after a correction in the ATLAES check): one T1
     // draft is enough.
     const [earlier] = await db
@@ -393,7 +425,7 @@ export class ClientUpdatesService {
   static async onSubmitted(
     claimId: string,
     submissionDate: Date | IsoDate
-  ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate }> {
+  ): Promise<{ submissionDate: IsoDate; nextClientUpdateDue: IsoDate | null }> {
     const row = await this.requireCase(claimId);
     const posted = isoFromDate(submissionDate)!;
 
@@ -410,6 +442,17 @@ export class ClientUpdatesService {
           nextClientUpdateDue: row.nextClientUpdateDue ?? '',
         };
       }
+    }
+
+    // Another service or a closed case: keep the posting date (it ends the
+    // posting-date warning), but start no update schedule.
+    if (updatesOff(row)) {
+      await this.patchCase(claimId, { submissionDate: posted });
+      await this.audit(null, 'client_updates_submitted', claimId, {
+        submissionDate: posted,
+        nextClientUpdateDue: null,
+      });
+      return { submissionDate: posted, nextClientUpdateDue: null };
     }
 
     const nextDue = initialNextUpdateDue(posted);
@@ -506,6 +549,29 @@ export class ClientUpdatesService {
     await this.audit(null, 'client_updates_payout_invited', claimId, {
       invitedAt: invitedAt.toISOString(),
     });
+  }
+
+  /**
+   * The claim was rejected, stopped or completed: the routine updates end
+   * and their waiting drafts and reviews step aside. A draft staff prepared
+   * for a specific contact stays; so do explicit follow-ups.
+   */
+  static async onCaseClosed(
+    claimId: string,
+    reason: 'rejected' | 'completed',
+    actor: Actor | null = null
+  ): Promise<void> {
+    const row = await this.requireCase(claimId);
+    if (!isClientUpdateCase(row)) return;
+    if (!row.clientUpdateStoppedAt)
+      await this.patchCase(claimId, {
+        clientUpdateStoppedAt: new Date(),
+        clientUpdateStopReason: reason,
+      });
+    await this.cancelOpenTasks(claimId, `claim ${reason}`, {
+      keepContactDrafts: true,
+    });
+    await this.audit(actor, 'client_updates_case_closed', claimId, { reason });
   }
 
   /**
@@ -623,6 +689,7 @@ export class ClientUpdatesService {
       !isSequenceActive({
         submissionDate: row.submissionDate,
         stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
+        off: updatesOff(row),
       })
     )
       return;
@@ -903,8 +970,13 @@ export class ClientUpdatesService {
       plainEnglishReason: d.plainEnglishReason ?? d.reason ?? null,
       documentOrDetail: d.documentOrDetail ?? d.item ?? null,
       documents: d.documents ?? null,
+      // The date the client has to act by; never the letter's own date.
       customerActionDate:
-        fmt(input.customerActionDue) ?? fmt(d.customerActionDate),
+        fmt(input.customerActionDue) ??
+        fmt(d.customerActionDate) ??
+        (input.type === 'info_request' && input.infoRequestSource !== 'file'
+          ? fmt(d.date)
+          : null),
       requestedItems: d.requestedItems ?? input.customerAction ?? null,
       oldOffice:
         row.pensionOffice &&
@@ -1081,7 +1153,8 @@ export class ClientUpdatesService {
 
   private static async cancelOpenTasks(
     claimId: string,
-    reason: string
+    reason: string,
+    opts: { keepContactDrafts?: boolean } = {}
   ): Promise<void> {
     await db
       .update(clientUpdateTasks)
@@ -1093,7 +1166,10 @@ export class ClientUpdatesService {
       .where(
         and(
           eq(clientUpdateTasks.claimId, claimId),
-          eq(clientUpdateTasks.status, 'open')
+          eq(clientUpdateTasks.status, 'open'),
+          opts.keepContactDrafts
+            ? ne(clientUpdateTasks.trigger, 'contact')
+            : undefined
         )
       );
   }
@@ -1113,16 +1189,27 @@ export class ClientUpdatesService {
         firstName: claimCase.firstName,
         lastName: claimCase.lastName,
         nextClientUpdateDue: claimCase.nextClientUpdateDue,
+        status: claimCase.status,
+        caseType: claimCase.caseType,
+        pensionType: claimCase.pensionType,
+        applicationId: claimCase.applicationId,
       })
       .from(clientUpdateTasks)
       .innerJoin(claimCase, eq(claimCase.id, clientUpdateTasks.claimId))
       .where(conds.length ? and(...conds) : undefined)
       .orderBy(clientUpdateTasks.dueDate, clientUpdateTasks.createdAt);
-    return rows.map((r) => ({
-      ...r.task,
-      claimantName: [r.firstName, r.lastName].filter(Boolean).join(' '),
-      nextClientUpdateDue: r.nextClientUpdateDue,
-    }));
+    return rows
+      .filter(
+        (r) =>
+          r.task.status !== 'open' ||
+          r.task.trigger === 'contact' ||
+          !updatesOff(r)
+      )
+      .map((r) => ({
+        ...r.task,
+        claimantName: [r.firstName, r.lastName].filter(Boolean).join(' '),
+        nextClientUpdateDue: r.nextClientUpdateDue,
+      }));
   }
 
   static async getTask(taskId: string) {
@@ -1256,6 +1343,21 @@ export class ClientUpdatesService {
     if (task.kind !== 'client_update_draft')
       throw new Error('Not an e-mail task');
     const row = await this.requireCase(task.claimId);
+
+    if (updatesOff(row) && task.trigger !== 'contact') {
+      await this.cancelOpenTasks(row.id, 'no routine updates', {
+        keepContactDrafts: true,
+      });
+      return {
+        sent: false,
+        problems: [
+          isClosedCase(row)
+            ? 'The claim is closed; routine updates are no longer sent'
+            : 'Routine client updates are for GPR claims only',
+        ],
+        nextClientUpdateDue: row.nextClientUpdateDue,
+      };
+    }
 
     // Replace a stale draft: a decision or funds event closes the sequence.
     if (row.clientUpdateStoppedAt && task.trigger !== 'contact') {
@@ -1430,6 +1532,7 @@ export class ClientUpdatesService {
       const active = isSequenceActive({
         submissionDate: row.submissionDate,
         stoppedAt,
+        off: updatesOff(row),
       });
 
       if (active) {
@@ -1544,22 +1647,7 @@ export class ClientUpdatesService {
         }
       }
 
-      for (const w of computeWarnings(
-        {
-          handoffDate: isoFromDate(
-            row.lawFirmReleasedAt ?? row.lawFirmAssignedAt
-          ),
-          submissionDate: row.submissionDate,
-          nextClientUpdateDue: row.nextClientUpdateDue,
-          lastClientUpdateSent: row.lastClientUpdateSent,
-          nextOfficeAction: officeActionOf(row),
-          decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
-          fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
-          stoppedAt,
-          refundTracked: readinessGated(row),
-        },
-        today
-      )) {
+      for (const w of computeWarnings(warningInput(row), today)) {
         warnings.push({ ...w, claimId: row.id, claimant: claimantName(row) });
       }
     }
@@ -1603,22 +1691,7 @@ export class ClientUpdatesService {
       );
     const out: Array<CaseWarning & { claimId: string; claimant: string }> = [];
     for (const row of rows) {
-      for (const w of computeWarnings(
-        {
-          handoffDate: isoFromDate(
-            row.lawFirmReleasedAt ?? row.lawFirmAssignedAt
-          ),
-          submissionDate: row.submissionDate,
-          nextClientUpdateDue: row.nextClientUpdateDue,
-          lastClientUpdateSent: row.lastClientUpdateSent,
-          nextOfficeAction: officeActionOf(row),
-          decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
-          fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
-          stoppedAt: isoFromDate(row.clientUpdateStoppedAt),
-          refundTracked: readinessGated(row),
-        },
-        today
-      )) {
+      for (const w of computeWarnings(warningInput(row), today)) {
         out.push({ ...w, claimId: row.id, claimant: claimantName(row) });
       }
     }
@@ -1665,23 +1738,7 @@ export class ClientUpdatesService {
         .where(eq(clientTaskDocuments.claimId, claimId))
         .orderBy(desc(clientTaskDocuments.createdAt)),
     ]);
-    const stoppedAt = isoFromDate(row.clientUpdateStoppedAt);
-    const warnings = computeWarnings(
-      {
-        handoffDate: isoFromDate(
-          row.lawFirmReleasedAt ?? row.lawFirmAssignedAt
-        ),
-        submissionDate: row.submissionDate,
-        nextClientUpdateDue: row.nextClientUpdateDue,
-        lastClientUpdateSent: row.lastClientUpdateSent,
-        nextOfficeAction: officeActionOf(row),
-        decisionReceivedAt: isoFromDate(row.decisionReceivedAt),
-        fundsReceivedAt: isoFromDate(row.fundsReceivedAt),
-        stoppedAt,
-        refundTracked: readinessGated(row),
-      },
-      today
-    );
+    const warnings = computeWarnings(warningInput(row), today);
     return {
       case: {
         claimId: row.id,
@@ -1701,10 +1758,10 @@ export class ClientUpdatesService {
         reviewerName: row.reviewerName,
         reviewerRole: row.reviewerRole,
         caseManagerSignature: row.caseManagerSignature,
-        nextClientUpdateDue: row.nextClientUpdateDue,
+        nextClientUpdateDue: updatesOff(row) ? null : row.nextClientUpdateDue,
         lastClientUpdateSent: row.lastClientUpdateSent,
         openCustomerTask: customerTaskOf(row),
-        nextOfficeAction: officeActionOf(row),
+        nextOfficeAction: visibleOfficeAction(row),
         decisionReceivedAt: row.decisionReceivedAt,
         fundsReceivedAt: row.fundsReceivedAt,
         fundsBeforeDecision: row.fundsBeforeDecision,
@@ -1856,7 +1913,7 @@ export class ClientUpdatesService {
       .where(and(eq(claimsTable.id, row.id), eq(signatures.userId, userId)));
 
     const task = customerTaskOf(row);
-    const action = officeActionOf(row);
+    const action = visibleOfficeAction(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
 
     const activity: AccountPanel['activity'] = [];
@@ -1969,9 +2026,10 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
 
-    const nextUpdateDate = row.clientUpdateStoppedAt
-      ? null
-      : row.nextClientUpdateDue;
+    const nextUpdateDate =
+      row.clientUpdateStoppedAt || updatesOff(row)
+        ? null
+        : row.nextClientUpdateDue;
     return {
       claimId: row.id,
       stage,
