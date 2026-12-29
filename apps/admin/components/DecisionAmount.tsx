@@ -28,8 +28,10 @@ const amount = (v: string): number | null =>
 function opensBy(waiting: EscrowRelease['readiness'] | null): string {
   if (waiting?.heldReason)
     return 'The funds that wait are held for a manager, who has to match them with a reason. This amount alone does not open the payout.';
+  if (waiting?.gap === 'award_unclear')
+    return 'Funds are waiting already. The payout opens only if a manager saves this and the credit is exactly this amount; otherwise a manager has to match them, with a reason.';
   if (waiting)
-    return 'Funds are waiting already. If a manager saves this and the credit is exactly this amount, the payout opens by itself; otherwise a manager has to match them, with a reason.';
+    return 'Funds are waiting already. If they are exactly this amount, the payout opens as soon as you save this; otherwise a manager has to match them, with a reason.';
   return 'The payout opens by itself if the credit is exactly this amount.';
 }
 
