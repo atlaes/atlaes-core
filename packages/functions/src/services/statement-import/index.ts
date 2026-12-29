@@ -4,22 +4,41 @@
  * a case by VSNR/name in the payment reference. A match records "funds
  * received" (amount and value date authoritative) via FundsService;
  * unmatched credits go to the ATLAES reconciliation queue.
+ *
+ * An import can stop at any point and be repeated: a line is 'matched'
+ * only together with its booked funds (one transaction). Until then it
+ * waits in the queue with the case it was matched to, and a repeated
+ * upload books it. Uploads of one firm are stored one after the other, so
+ * the same credit in two files at the same time is still one credit.
  */
 
-import { and, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  ne,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
+  fundsReceipts,
   statementImports,
   statementLines,
   type StatementImportRow,
   type StatementLineRow,
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
-import { FundsService } from '../payout-queue/funds';
+import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
+import { PayoutFlowService } from '../payout-flow';
 import {
   extractRows,
   findHeaderRow,
@@ -88,6 +107,16 @@ export interface LastUpload {
 
 const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim();
+
+/** Note on a line between storing it and booking its funds. */
+const NOT_BOOKED =
+  'Matched to a case, but the funds are not booked yet. If this does not change within a few minutes, the import was interrupted: check the case, then assign the payment.';
+const POSSIBLE_DUPLICATE =
+  'Possible duplicate: another credit with the same date, amount, reference and payer was already imported. Check whether two payments arrived before assigning or dismissing it.';
+
+/** Lines that stand for a credit of their own, not for one seen before. */
+const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
+  !['duplicate', 'debit', 'invalid'].includes(l.status);
 
 export interface ReconciliationCase {
   claimId: string;
@@ -208,35 +237,10 @@ export class StatementImportService {
     const candidates = await this.candidates(input.firmId);
 
     const hashes = parsed.rows.map((r) => statementLineHash(input.firmId, r));
-    const known = new Set(
-      hashes.length
-        ? (
-            await db
-              .select({ h: statementLines.dedupeHash })
-              .from(statementLines)
-              .where(
-                and(
-                  eq(statementLines.lawFirmId, input.firmId),
-                  inArray(statementLines.dedupeHash, hashes)
-                )
-              )
-          ).map((r) => r.h)
-        : []
-    );
-
-    const [imp] = await db
-      .insert(statementImports)
-      .values({
-        lawFirmId: input.firmId,
-        uploadedBy: input.userId,
-        fileName: input.fileName.slice(0, 255),
-        fileKind: kind,
-        columnMap,
-        lineCount: parsed.rows.length,
-      })
-      .returning();
-
-    const s3Key = `law-firm/${input.firmId}/statements/${imp.id}/${input.fileName.replace(/[^\w.\-]+/g, '_')}`;
+    const importId = randomUUID();
+    const safeName = input.fileName.replace(/[^\w.\-]+/g, '_').slice(-200);
+    let s3Key: string | null =
+      `law-firm/${input.firmId}/statements/${importId}/${safeName}`;
     try {
       await uploadFile(
         s3Key,
@@ -246,83 +250,213 @@ export class StatementImportService {
           : 'text/csv'
       );
     } catch (error) {
+      // The money matters more than the copy: import without it.
       logger.error('[Statement] file upload failed', toErrorMeta(error));
+      s3Key = null;
     }
 
-    const seenInFile = new Set<string>();
-    const values = parsed.rows.map((r, i) => {
-      const hash = hashes[i];
-      let status: StatementLineStatus;
-      let match: ReturnType<typeof matchStatementLine> | null = null;
-      if (r.amount == null || r.valueDate == null) status = 'invalid';
-      else if (r.amount <= 0) status = 'debit';
-      else if (known.has(hash) || seenInFile.has(hash)) status = 'duplicate';
-      else {
-        match = matchStatementLine(r.reference, candidates, r.payer);
-        status = match.claimId ? 'matched' : 'unmatched';
-      }
-      seenInFile.add(hash);
-      return {
-        importId: imp.id,
+    const { stored, earlier } = await db.transaction(async (tx: any) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`statement-import:${input.firmId}`}, 0))`
+      );
+      const sameLines: StatementLineRow[] = hashes.length
+        ? await tx
+            .select()
+            .from(statementLines)
+            .where(
+              and(
+                eq(statementLines.lawFirmId, input.firmId),
+                inArray(statementLines.dedupeHash, [...new Set(hashes)])
+              )
+            )
+        : [];
+      const known = sameLines.filter(isOwnCredit);
+      const seen = new Map<string, number>();
+      for (const l of known)
+        seen.set(l.dedupeHash, (seen.get(l.dedupeHash) ?? 0) + 1);
+      const inFile = new Map<string, number>();
+
+      await tx.insert(statementImports).values({
+        id: importId,
         lawFirmId: input.firmId,
-        lineNo: r.line,
-        valueDate: r.valueDate,
-        amount: r.amount == null ? null : r.amount.toFixed(2),
-        reference: r.reference,
-        payer: r.payer.slice(0, 255) || null,
-        raw: r.raw,
-        status,
-        matchReason: match?.reason ?? null,
-        claimId: match?.claimId ?? null,
-        suggestedClaimIds: match?.suggestions.length ? match.suggestions : null,
-        dedupeHash: hash,
-      };
+        uploadedBy: input.userId,
+        fileName: input.fileName.slice(0, 255),
+        fileKind: kind,
+        s3Key,
+        columnMap,
+        lineCount: parsed.rows.length,
+      });
+      const values = parsed.rows.map((r, i) => {
+        const hash = hashes[i];
+        let status: StatementLineStatus;
+        let match: ReturnType<typeof matchStatementLine> | null = null;
+        let claimId: string | null = null;
+        let suggestions: string[] = [];
+        let note: string | null = null;
+        if (r.amount == null || r.valueDate == null) status = 'invalid';
+        else if (r.amount <= 0) status = 'debit';
+        else {
+          // Identical lines in one file are separate payments. As many of
+          // them as were imported before are those same payments again.
+          const nth = (inFile.get(hash) ?? 0) + 1;
+          inFile.set(hash, nth);
+          if (nth <= (seen.get(hash) ?? 0)) status = 'duplicate';
+          else {
+            status = 'unmatched';
+            match = matchStatementLine(r.reference, candidates, r.payer);
+            suggestions = match.claimId ? [match.claimId] : match.suggestions;
+            // Staff decide on a second one; nothing is booked for it.
+            if (nth > 1) note = POSSIBLE_DUPLICATE;
+            else if (match.claimId) {
+              claimId = match.claimId;
+              note = NOT_BOOKED;
+            }
+          }
+        }
+        return {
+          importId,
+          lawFirmId: input.firmId,
+          lineNo: r.line,
+          valueDate: r.valueDate,
+          amount: r.amount == null ? null : r.amount.toFixed(2),
+          reference: r.reference,
+          payer: r.payer.slice(0, 255) || null,
+          raw: r.raw,
+          status,
+          matchReason: match?.reason ?? null,
+          claimId,
+          suggestedClaimIds: suggestions.length ? suggestions : null,
+          resolutionNote: note,
+          dedupeHash: hash,
+        };
+      });
+      const rows: StatementLineRow[] = values.length
+        ? await tx.insert(statementLines).values(values).returning()
+        : [];
+      await this.refreshCounts(importId, tx);
+      return { stored: rows, earlier: known };
     });
-    const lineRows = values.length
-      ? await db.insert(statementLines).values(values).returning()
-      : [];
 
-    // E1 per matched line.
-    for (const line of lineRows.filter((l) => l.status === 'matched')) {
-      try {
-        await FundsService.recordFundsReceived({
-          claimId: line.claimId!,
-          amountEur: Number(line.amount),
-          valueDate: line.valueDate!,
-          statementLineId: line.id,
-          statementReference: line.reference,
-          actorId: input.userId,
-        });
-      } catch (error) {
-        logger.error('[Statement] recording funds failed', toErrorMeta(error));
-        await db
-          .update(statementLines)
-          .set({
-            status: 'unmatched',
-            resolutionNote: `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`,
-          })
-          .where(eq(statementLines.id, line.id));
-      }
-    }
+    for (const line of stored)
+      if (line.claimId) await this.bookLine(line, input.userId);
+    // The same credits from an earlier upload that stopped halfway.
+    await this.finishEarlier(earlier, input.userId);
 
-    await this.refreshCounts(imp.id);
+    await this.refreshCounts(importId);
     await db.insert(auditLogs).values({
       userId: input.userId,
       action: 'law_firm_statement_upload',
       resource: 'law_firm',
       resourceId: input.firmId,
       details: {
-        importId: imp.id,
+        importId,
         fileName: input.fileName,
         lines: parsed.rows.length,
+        originalStored: !!s3Key,
       },
       ipAddress: input.ip ?? null,
     });
-    return (await this.getImport(input.firmId, imp.id))!;
+    return (await this.getImport(input.firmId, importId))!;
   }
 
-  private static async refreshCounts(importId: string): Promise<void> {
-    const lines = await db
+  /**
+   * Books the funds of a line on the case it was matched to; the line
+   * becomes 'matched' in the same transaction. On failure it stays in the
+   * queue with the reason.
+   */
+  private static async bookLine(
+    line: StatementLineRow,
+    actorId: string
+  ): Promise<void> {
+    try {
+      await FundsService.recordFundsReceived({
+        claimId: line.claimId!,
+        amountEur: Number(line.amount),
+        valueDate: line.valueDate!,
+        statementLineId: line.id,
+        statementLine: {
+          // Exactly the state it was read in: staff may have resolved it.
+          from: [line.status as StatementLineStatus],
+          set: {
+            status: line.status === 'assigned' ? 'assigned' : 'matched',
+            claimId: line.claimId,
+            suggestedClaimIds: null,
+            resolutionNote: null,
+          },
+        },
+        statementReference: line.reference,
+        actorId,
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code === LINE_RESOLVED) return;
+      logger.error('[Statement] recording funds failed', toErrorMeta(error));
+      await db
+        .update(statementLines)
+        .set({
+          status: 'unmatched',
+          suggestedClaimIds: [line.claimId!],
+          resolutionNote: `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`,
+        })
+        .where(
+          and(
+            eq(statementLines.id, line.id),
+            eq(statementLines.status, line.status),
+            // Booked by a parallel upload meanwhile: leave it alone.
+            notExists(
+              db
+                .select({ id: fundsReceipts.id })
+                .from(fundsReceipts)
+                .where(eq(fundsReceipts.statementLineId, line.id))
+            )
+          )
+        );
+    }
+  }
+
+  /**
+   * Lines of earlier uploads that turned up again: books those that were
+   * matched but never booked, and lets booked ones finish their match and
+   * invoice. Lines without a case (unmatched, possible duplicates, taken
+   * back by staff) and dismissed ones stay as they are.
+   */
+  private static async finishEarlier(
+    earlier: StatementLineRow[],
+    actorId: string
+  ): Promise<void> {
+    const lines = earlier.filter(
+      (l) =>
+        l.claimId && ['matched', 'assigned', 'unmatched'].includes(l.status)
+    );
+    if (!lines.length) return;
+    const receipts = await db
+      .select({ id: fundsReceipts.statementLineId })
+      .from(fundsReceipts)
+      .where(
+        inArray(
+          fundsReceipts.statementLineId,
+          lines.map((l) => l.id)
+        )
+      );
+    const booked = new Set(receipts.map((r) => r.id));
+    for (const line of lines) {
+      if (booked.has(line.id)) {
+        await PayoutFlowService.recheckOpenRelease(line.claimId!, {
+          id: actorId,
+        }).catch((error: unknown) =>
+          logger.error('[Statement] recheck failed', toErrorMeta(error))
+        );
+      } else {
+        await this.bookLine(line, actorId);
+        await this.refreshCounts(line.importId);
+      }
+    }
+  }
+
+  private static async refreshCounts(
+    importId: string,
+    tx: any = db
+  ): Promise<void> {
+    const lines: StatementLineRow[] = await tx
       .select()
       .from(statementLines)
       .where(eq(statementLines.importId, importId));
@@ -331,7 +465,7 @@ export class StatementImportService {
     );
     const unmatched = lines.filter((l) => l.status === 'unmatched');
     const total = matched.reduce((s, l) => s + Number(l.amount ?? 0), 0);
-    await db
+    await tx
       .update(statementImports)
       .set({
         matchedCount: matched.length,
@@ -585,42 +719,29 @@ export class StatementImportService {
         'Invalid claim: the case is not handled by the firm whose account received the funds'
       );
     }
-    const [claimed] = await db
-      .update(statementLines)
-      .set({
-        status: 'assigned',
-        claimId: claim.id,
-        resolvedBy: input.adminId,
-        resolvedAt: new Date(),
-        resolutionNote: input.note ?? null,
-      })
-      .where(
-        and(
-          eq(statementLines.id, line.id),
-          eq(statementLines.status, 'unmatched')
-        )
-      )
-      .returning();
-    if (!claimed) throw new Error('Invalid state: line already resolved');
     try {
       await FundsService.recordFundsReceived({
         claimId: claim.id,
         amountEur: Number(line.amount),
         valueDate: line.valueDate!,
         statementLineId: line.id,
+        // Assigned together with the booking, or not at all.
+        statementLine: {
+          from: ['unmatched'],
+          set: {
+            status: 'assigned',
+            claimId: claim.id,
+            resolvedBy: input.adminId,
+            resolvedAt: new Date(),
+            resolutionNote: input.note ?? null,
+          },
+        },
         statementReference: line.reference,
         actorId: input.adminId,
       });
     } catch (error) {
-      await db
-        .update(statementLines)
-        .set({
-          status: 'unmatched',
-          claimId: null,
-          resolvedAt: null,
-          resolvedBy: null,
-        })
-        .where(eq(statementLines.id, line.id));
+      if ((error as { code?: string }).code === LINE_RESOLVED)
+        throw new Error('Invalid state: line already resolved');
       throw error;
     }
     await this.refreshCounts(line.importId);
