@@ -2016,19 +2016,32 @@ export class LawFirmService {
     if (input.event === 'submitted' && !input.date) {
       throw new Error('Invalid event: submission date is required');
     }
-    if (input.event === 'submitted' && !isIsoDate(input.date!)) {
-      throw new Error('Invalid event: the submission date is not a valid date');
+    const dated =
+      input.event === 'submitted'
+        ? 'submission date'
+        : input.event === 'response_received'
+          ? 'response date'
+          : null;
+    if (dated && input.date && !isIsoDate(input.date)) {
+      throw new Error(`Invalid event: the ${dated} is not a valid date`);
     }
     if (input.event === 'submitted' && claim.lawFirmSubmittedAt) {
       const recorded = claim.lawFirmSubmittedAt.toISOString().slice(0, 10);
-      if (recorded === input.date) return { caseState: current };
+      if (recorded === input.date) {
+        // Nothing to save again, but the client updates may still be due.
+        await this.startClientUpdates(claimId, input.date, true);
+        return { caseState: current };
+      }
       throw new Error(
         `Invalid event: the submission date ${recorded} is already recorded; ask ATLAES if it is wrong`
       );
     }
-    if (input.event === 'submitted' && input.date! > todayBerlin()) {
+    if (dated && input.date && input.date > todayBerlin()) {
+      throw new Error(`Invalid event: the ${dated} cannot be in the future`);
+    }
+    if (input.event === 'submitted' && claim.submissionHold) {
       throw new Error(
-        'Invalid event: the submission date cannot be in the future'
+        'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
       );
     }
     // The pack is built and frozen at the firm's first download; a
@@ -2068,7 +2081,8 @@ export class LawFirmService {
           input.event === 'submitted'
             ? and(
                 eq(claimsTable.id, claimId),
-                isNull(claimsTable.lawFirmSubmittedAt)
+                isNull(claimsTable.lawFirmSubmittedAt),
+                isNull(claimsTable.submissionHold)
               )
             : eq(claimsTable.id, claimId)
         )
@@ -2107,7 +2121,7 @@ export class LawFirmService {
       });
       return true;
     });
-    // Another request saved the posting meanwhile: answer as for a repeat.
+    // Another request saved the posting (or a hold) meanwhile: check again.
     if (!recorded) return this.recordCaseEvent(firmId, claimId, userId, input);
 
     if (input.event !== 'downloaded') {
@@ -2126,21 +2140,154 @@ export class LawFirmService {
       }).catch(() => false);
     }
 
-    // Client-update engine: the law firm's posting date is the one clock
-    // for the update schedule (Rules for Karl). Non-fatal: the event stands
-    // even if the schedule cannot be started.
     if (input.event === 'submitted' && input.date) {
+      await this.startClientUpdates(claimId, input.date);
+    }
+    return { caseState: next };
+  }
+
+  /**
+   * Client-update engine: the law firm's posting date is the one clock for
+   * the update schedule (Rules for Karl). Non-fatal: the posting stands even
+   * if the schedule cannot be started; saving the same date again retries.
+   * One request at a time per case, so the first e-mail is drafted once.
+   */
+  private static async startClientUpdates(
+    claimId: string,
+    date: string,
+    onlyIfMissing = false
+  ): Promise<void> {
+    try {
+      const { ClientUpdatesService } = await import('./client-updates');
+      await db.transaction(async (tx: any) => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext(${`client-updates-start:${claimId}`}))`
+        );
+        const started = (await ClientUpdatesService.getCase(claimId))
+          ?.submissionDate;
+        if (started === date || (started && onlyIfMissing)) return;
+        await ClientUpdatesService.onSubmitted(claimId, date);
+      });
+    } catch (error) {
+      logger.error('Client-update schedule not started on submission', {
+        claimId,
+        error,
+      });
+    }
+  }
+
+  /**
+   * ATLAES corrects the posting date the firm recorded. Changes ATLAES's
+   * record and the client-update schedule that runs from it; the firm's
+   * access depends on when the posting was saved and stays as it is.
+   */
+  static async correctPostingDate(
+    claimId: string,
+    admin: { id: string; email: string },
+    input: { date: string; reason: string }
+  ): Promise<{
+    previousDate: string;
+    correctedDate: string;
+    nextClientUpdateDue: string | null;
+    promiseKept: boolean;
+    draftsUpdated: number;
+    draftsFailed: boolean;
+  }> {
+    const { date } = input;
+    const reason = input.reason.trim();
+    if (!reason) throw new Error('Invalid correction: a reason is required');
+    if (!isIsoDate(date)) {
+      throw new Error('Invalid correction: the date is not a valid date');
+    }
+    if (date > todayBerlin()) {
+      throw new Error('Invalid correction: the date cannot be in the future');
+    }
+    const { ClientUpdatesService } = await import('./client-updates');
+    const now = new Date();
+    const saved = await db.transaction(async (tx: any) => {
+      const [claim] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (!claim) throw new Error('Claim not found');
+      if (!claim.lawFirmSubmittedAt) {
+        throw new Error(
+          'Invalid correction: the law firm has not recorded a posting date yet'
+        );
+      }
+      const previousDate = claim.lawFirmSubmittedAt.toISOString().slice(0, 10);
+      if (previousDate === date) {
+        throw new Error(`Invalid correction: ${date} is already recorded`);
+      }
+      await tx
+        .update(claimsTable)
+        .set({
+          lawFirmSubmittedAt: new Date(`${date}T12:00:00Z`),
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      const schedule = await ClientUpdatesService.moveSubmissionDate(
+        tx,
+        claimId,
+        date
+      );
+      const details = {
+        previousDate,
+        correctedDate: date,
+        reason,
+        clientUpdates: schedule,
+      };
+      await tx.insert(claimWorkflowStates).values({
+        claimId,
+        state: claim.status,
+        previousState: claim.status,
+        triggeredBy: 'admin',
+        metadata: {
+          type: 'posting_date_corrected',
+          ...details,
+          userId: admin.id,
+          adminEmail: admin.email,
+        },
+      });
+      await tx.insert(auditLogs).values({
+        userId: admin.id,
+        action: 'law_firm_posting_date_corrected',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { firmId: claim.lawFirmId, ...details },
+      });
+      return { previousDate, schedule };
+    });
+
+    // The schedule never started (see startClientUpdates): start it now.
+    if (!saved.schedule) await this.startClientUpdates(claimId, date, true);
+    let draftsUpdated = 0;
+    let draftsFailed = false;
+    if (saved.schedule) {
       try {
-        const { ClientUpdatesService } = await import('./client-updates');
-        await ClientUpdatesService.onSubmitted(claimId, input.date);
+        draftsUpdated = await ClientUpdatesService.refreshDraftDates(
+          claimId,
+          admin
+        );
       } catch (error) {
-        logger.error('Client-update schedule not started on submission', {
+        draftsFailed = true;
+        logger.error('Drafts not updated after a posting-date correction', {
           claimId,
           error,
         });
       }
     }
-    return { caseState: next };
+    return {
+      previousDate: saved.previousDate,
+      correctedDate: date,
+      nextClientUpdateDue:
+        (await ClientUpdatesService.getCase(claimId))?.nextClientUpdateDue ??
+        null,
+      promiseKept: saved.schedule?.promiseKept ?? false,
+      draftsUpdated,
+      draftsFailed,
+    };
   }
 
   /**

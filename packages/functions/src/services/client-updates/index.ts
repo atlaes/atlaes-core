@@ -457,6 +457,118 @@ export class ClientUpdatesService {
   }
 
   /**
+   * The posting date was corrected (LawFirmService.correctPostingDate, in
+   * its transaction). The clock and the milestones derived from it move. A
+   * client date already promised in a sent e-mail stays, as does an office
+   * action staff rescheduled. Null when the schedule never started.
+   */
+  static async moveSubmissionDate(
+    tx: any,
+    claimId: string,
+    posted: IsoDate
+  ): Promise<{
+    previousSubmissionDate: IsoDate;
+    previousNextClientUpdateDue: IsoDate | null;
+    nextClientUpdateDue: IsoDate | null;
+    promiseKept: boolean;
+  } | null> {
+    const [row]: ClaimCaseRow[] = await tx
+      .select()
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId))
+      .limit(1);
+    if (!row?.submissionDate) return null;
+    const due = row.nextClientUpdateDue;
+    const promised = due
+      ? await tx
+          .select({ id: clientUpdateTasks.id })
+          .from(clientUpdateTasks)
+          .where(
+            and(
+              eq(clientUpdateTasks.claimId, claimId),
+              eq(clientUpdateTasks.status, 'sent'),
+              eq(clientUpdateTasks.promisedUpdateDate, due)
+            )
+          )
+          .limit(1)
+      : [];
+    const promiseKept = promised.length > 0;
+    const nextDue = due && !promiseKept ? initialNextUpdateDue(posted) : due;
+
+    const dueOf = (date: IsoDate, type: string) => {
+      const m = milestones(date);
+      if (type === 'status_enquiry') return m.statusEnquiryDue;
+      if (type === 'written_reminder_review') return m.writtenReminderReviewDue;
+      if (type === 'senior_review') return m.seniorReviewDue;
+      return null;
+    };
+    const action = officeActionOf(row);
+    const moved =
+      action?.status === 'open' &&
+      action.dueDate === dueOf(row.submissionDate, action.type)
+        ? { ...action, dueDate: dueOf(posted, action.type)! }
+        : action;
+
+    await tx
+      .update(claimCase)
+      .set({
+        submissionDate: posted,
+        nextClientUpdateDue: nextDue,
+        nextOfficeAction: moved,
+        updatedAt: new Date(),
+      })
+      .where(eq(claimCase.id, claimId));
+    return {
+      previousSubmissionDate: row.submissionDate,
+      previousNextClientUpdateDue: due,
+      nextClientUpdateDue: nextDue,
+      promiseKept,
+    };
+  }
+
+  /**
+   * Rebuilds the open e-mail drafts that print the posting date, after it
+   * was corrected. Text staff typed into such a draft is replaced.
+   */
+  static async refreshDraftDates(
+    claimId: string,
+    actor: Actor
+  ): Promise<number> {
+    const row = await this.requireCase(claimId);
+    const submissionDate = row.submissionDate
+      ? formatLongDate(row.submissionDate)
+      : null;
+    if (!submissionDate) return 0;
+    const open = await db
+      .select()
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, claimId),
+          eq(clientUpdateTasks.kind, 'client_update_draft'),
+          eq(clientUpdateTasks.status, 'open')
+        )
+      );
+    let updated = 0;
+    for (const task of open) {
+      const variables: TemplateVariables = { submissionDate };
+      // M0 promises the first client date, which moved with the posting.
+      if (task.templateKey === 'M0') {
+        variables.date = formatLongDate(
+          initialNextUpdateDue(row.submissionDate!)
+        );
+      }
+      const uses = templateVariables(task.templateKey as ClientUpdateTemplate);
+      if (!uses.includes('submissionDate') && task.templateKey !== 'M0') {
+        continue;
+      }
+      await this.updateTaskDraft(task.id, { variables }, actor);
+      updated += 1;
+    }
+    return updated;
+  }
+
+  /**
    * A decision arrived: stop the waiting sequence (A2/A3 take over).
    * `keepSequence` (GPR, payout spec v1.5): record the date only; the
    * regular updates continue until the payout invitation (onPayoutInvited).

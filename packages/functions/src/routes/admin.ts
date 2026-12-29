@@ -1098,6 +1098,46 @@ admin.post(
   }
 );
 
+const postingDateSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().trim().min(1).max(1000),
+});
+
+/** Corrects the posting date the firm recorded; the firm cannot (ch. 11). */
+admin.post(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const parsed = postingDateSchema.safeParse(
+        await c.req.json().catch(() => null)
+      );
+      if (!parsed.success) {
+        return c.json(
+          { success: false, error: 'A date and a reason are required' },
+          400
+        );
+      }
+      const result = await LawFirmService.correctPostingDate(
+        c.req.param('id'),
+        c.get('user'),
+        parsed.data
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to correct the date';
+      const statusCode = message.startsWith('Invalid')
+        ? 400
+        : message === 'Claim not found'
+          ? 404
+          : 500;
+      if (statusCode === 500) logger.error('Admin posting date error:', error);
+      return c.json({ success: false, error: message }, statusCode);
+    }
+  }
+);
+
 admin.post('/law-firm/overdue-check', async (c) => {
   try {
     const sent = await LawFirmService.warnOverdueSubmissions();

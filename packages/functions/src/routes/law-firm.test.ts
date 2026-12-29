@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Hono } from 'hono';
 import postgres from 'postgres';
 import { eq } from 'drizzle-orm';
@@ -14,6 +14,7 @@ import { claimsTable } from '../drizzle/schema/claims';
 import lawFirm from './law-firm';
 import admin from './admin';
 import { AuthService } from '../utils/auth';
+import { ClientUpdatesService } from '../services/client-updates';
 
 // Firm-scoped portal routes against a real database. Mirrors
 // claims-stop.test.ts so it runs in isolation:
@@ -531,6 +532,240 @@ describe('Law firm portal routes', () => {
         old.getTime()
       );
       expect(await events()).toBe(1);
+    });
+
+    describe('around the posting', () => {
+      const day = (offset: number) =>
+        new Date(Date.now() + offset * 24 * 3600_000)
+          .toISOString()
+          .slice(0, 10);
+      const postable = () =>
+        makeClaim(claimant.user.id, {
+          handlingRoute: 'law_firm',
+          lawFirmId: firmA.id,
+          lawFirmCaseState: 'downloaded',
+          lawFirmAssignedAt: new Date(),
+          lawFirmReleasedAt: new Date(),
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
+        });
+      const event = (id: string, body: object) =>
+        request(
+          'POST',
+          `/api/law-firm/claims/${id}/events`,
+          memberA.token,
+          body
+        );
+      const post = (id: string, date: string) =>
+        event(id, { event: 'submitted', date });
+      const load = async (id: string) =>
+        (
+          await testClient`
+            SELECT *, submission_date::text AS posted,
+              next_client_update_due::text AS due
+            FROM claims.claims WHERE id = ${id}::uuid`
+        )[0];
+      const drafts = (id: string) =>
+        testClient`
+          SELECT * FROM claims.client_update_tasks
+          WHERE claim_id = ${id}::uuid AND template_key = 'M0'
+          ORDER BY created_at`;
+      const correct = (id: string, body: object, token = adminUser.token) =>
+        request(
+          'POST',
+          `/api/admin/claims/${id}/law-firm/posting-date`,
+          token,
+          body
+        );
+
+      it('a same-date repeat starts the client updates when the first save could not', async () => {
+        const claim = await postable();
+        const start = vi
+          .spyOn(ClientUpdatesService, 'onSubmitted')
+          .mockRejectedValueOnce(new Error('database away'));
+        try {
+          expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+          const failed = await load(claim.id);
+          expect(failed.posted).toBeNull();
+
+          const repeats = await Promise.all([
+            post(claim.id, '2026-09-10'),
+            post(claim.id, '2026-09-10'),
+          ]);
+          expect(repeats.map((r) => r.status)).toEqual([200, 200]);
+          const healed = await load(claim.id);
+          expect(healed.posted).toBe('2026-09-10');
+          expect(healed.due).toBe('2026-10-08');
+          expect(await drafts(claim.id)).toHaveLength(1);
+          // No new access.
+          expect(healed.law_firm_submission_saved_at).toEqual(
+            failed.law_firm_submission_saved_at
+          );
+          await post(claim.id, '2026-09-10');
+          expect(await drafts(claim.id)).toHaveLength(1);
+        } finally {
+          start.mockRestore();
+        }
+      });
+
+      it('refuses the posting while ATLAES holds the case', async () => {
+        const claim = await postable();
+        const hold = (value: string | null) =>
+          testClient`UPDATE claims.claims SET submission_hold = ${value} WHERE id = ${claim.id}::uuid`;
+        await hold('manual_submission_required');
+        const refused = await post(claim.id, '2026-09-10');
+        expect(refused.status).toBe(400);
+        expect((await refused.json()).error).toMatch(/on hold/);
+        expect((await load(claim.id)).law_firm_submitted_at).toBeNull();
+
+        await hold(null);
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        // Already posted: the date stands, a repeat is still answered.
+        await hold('manual_submission_required');
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+      });
+
+      it('refuses a response dated in the future', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const future = await event(claim.id, {
+          event: 'response_received',
+          date: day(3),
+        });
+        expect(future.status).toBe(400);
+        expect((await future.json()).error).toMatch(/in the future/);
+        expect((await load(claim.id)).law_firm_response_at).toBeNull();
+        const ok = await event(claim.id, {
+          event: 'response_received',
+          date: '2026-10-01',
+        });
+        expect(ok.status).toBe(200);
+      });
+
+      it('ATLAES corrects the posting date with a reason, without opening the case', async () => {
+        const claim = await postable();
+        expect(
+          (await correct(claim.id, { date: '2026-09-01', reason: 'Beleg' }))
+            .status
+        ).toBe(400); // nothing recorded yet
+        await post(claim.id, '2026-09-10');
+        await testDb
+          .update(claimsTable)
+          .set({
+            lawFirmSubmissionSavedAt: new Date(Date.now() - 25 * 3600_000),
+          })
+          .where(eq(claimsTable.id, claim.id));
+        // Fixed here: which milestone is next depends on today.
+        const action = {
+          id: 'a1',
+          type: 'senior_review',
+          label: 'Senior review',
+          dueDate: '2027-03-10',
+          owner: 'Trixie',
+          status: 'open',
+        };
+        await testClient`
+          UPDATE claims.claims SET next_office_action = ${testClient.json(action)}
+          WHERE id = ${claim.id}::uuid`;
+        const before = await load(claim.id);
+
+        const reason = 'Posting receipt shows 1 September';
+        for (const bad of [
+          { date: '2026-09-01' },
+          { date: '2026-09-01', reason: '   ' },
+          { date: '2026-02-31', reason },
+          { date: day(3), reason },
+          { date: '2026-09-10', reason },
+        ]) {
+          expect((await correct(claim.id, bad)).status).toBe(400);
+        }
+        expect(
+          (
+            await correct(
+              claim.id,
+              { date: '2026-09-01', reason },
+              memberA.token
+            )
+          ).status
+        ).toBe(403);
+
+        const res = await correct(claim.id, { date: '2026-09-01', reason });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          nextClientUpdateDue: '2026-09-29',
+          promiseKept: false,
+        });
+        const after = await load(claim.id);
+        expect(String(after.law_firm_submitted_at).slice(0, 10)).toBe(
+          '2026-09-01'
+        );
+        expect(after.posted).toBe('2026-09-01');
+        expect(after.due).toBe('2026-09-29');
+        expect(after.next_office_action.dueDate).toBe('2027-03-01');
+
+        // The unsent first mail carries the corrected dates.
+        const mails = await drafts(claim.id);
+        expect(mails).toHaveLength(1);
+        expect(mails[0].draft_body).toContain('1 September 2026');
+        expect(mails[0].draft_body).toContain('29 September 2026');
+        expect(mails[0].draft_body).not.toContain('10 September 2026');
+
+        // Access is as before: over.
+        expect(after.law_firm_submission_saved_at).toEqual(
+          before.law_firm_submission_saved_at
+        );
+        expect(after.law_firm_rereleased_until).toBeNull();
+        expect(
+          (
+            await request(
+              'GET',
+              `/api/law-firm/claims/${claim.id}`,
+              memberA.token
+            )
+          ).status
+        ).toBe(404);
+
+        const [log] = await testClient`
+          SELECT * FROM shared.audit_logs
+          WHERE resource_id = ${claim.id}::uuid
+            AND action = 'law_firm_posting_date_corrected'`;
+        expect(log.user_id).toBe(adminUser.user.id);
+        expect(log.details).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          reason,
+        });
+        const states = await testClient`
+          SELECT metadata FROM claims.claim_workflow_states
+          WHERE claim_id = ${claim.id}::uuid`;
+        expect(
+          states.find((s) => s.metadata.type === 'posting_date_corrected')
+            ?.metadata
+        ).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          reason,
+          adminEmail: adminUser.user.email,
+        });
+      });
+
+      it('a correction keeps a client date that was already promised', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        await testClient`
+          UPDATE claims.client_update_tasks
+          SET status = 'sent', promised_update_date = '2026-10-08'
+          WHERE claim_id = ${claim.id}::uuid AND template_key = 'M0'`;
+        const res = await correct(claim.id, {
+          date: '2026-09-14',
+          reason: 'Typing mistake',
+        });
+        expect(await res.json()).toMatchObject({ promiseKept: true });
+        const row = await load(claim.id);
+        expect(row.posted).toBe('2026-09-14');
+        expect(row.due).toBe('2026-10-08');
+      });
     });
 
     it('cannot record events on another firm’s case', async () => {
