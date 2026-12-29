@@ -150,9 +150,6 @@ const baseEnvSchema = z.object({
     .string()
     .optional()
     .default('https://www.germanypensionrefund.com'),
-  // Optional public URL of the signature photo shown in the widget welcome
-  // e-mail (was an inline Drive image). Unset = no photo.
-  LEADS_SIGNATURE_PHOTO_URL: z.string().optional(),
 });
 
 const envSchema = baseEnvSchema.merge(e2eEnvSchema);
