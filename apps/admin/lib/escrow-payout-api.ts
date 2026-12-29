@@ -117,6 +117,8 @@ export interface EscrowRelease {
     status: 'pending' | 'issued' | 'paid' | 'cancelled';
     invoiceNumber: string | null;
     error: string | null;
+    /** No answer from Lexware: the invoice may exist there. */
+    unconfirmed: boolean;
   } | null;
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
@@ -251,6 +253,8 @@ export interface EscrowView {
   decisionDirectToClientAt: string | null;
   decisionNotReceivedAt: string | null;
   transfers: EscrowTransfer[];
+  /** Lexware documents to settle that no live release shows. */
+  openDocuments: OpenLexwareDocument[];
   releases: EscrowRelease[];
   emails: EscrowEmail[];
   tasks: EscrowTask[];
@@ -504,8 +508,43 @@ export async function setExpectedArrival(
  * Creates the release's invoice in Lexware, or re-runs one that stayed
  * pending. Lexware assigns the number; it cannot be typed in.
  */
-export async function createReleaseInvoice(releaseId: string) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/invoice`);
+export async function createReleaseInvoice(
+  releaseId: string,
+  /** Staff looked in Lexware: an unconfirmed invoice is not there. */
+  confirmedAbsent = false
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/invoice`, {
+    confirmedAbsent,
+  });
+}
+
+/** Lexware document of the case that no live release shows. */
+export interface OpenLexwareDocument {
+  id: string;
+  kind: 'invoice' | 'cancellation';
+  invoiceNumber: string | null;
+  error: string | null;
+  unconfirmed: boolean;
+}
+
+/**
+ * Settles one: looks a cancellation document up in Lexware (and creates it
+ * if it is missing), or cancels the invoice of a cancelled release.
+ */
+export async function settleLexwareDocument(
+  d: OpenLexwareDocument,
+  confirmedAbsent = false
+) {
+  if (d.kind === 'cancellation')
+    await apiClient.post(`/admin/payouts/invoices/${d.id}/retry`, {
+      confirmedAbsent,
+    });
+  else
+    await apiClient.post(`/admin/payouts/invoices/${d.id}/cancel`, {
+      reason: 'Release cancelled',
+      reissue: false,
+      confirmedAbsent,
+    });
 }
 
 /** Clears "payout details need review"; a signed release is then queued. */

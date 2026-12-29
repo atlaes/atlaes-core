@@ -22,6 +22,8 @@ export interface UnmatchedPayment {
   matchReason: MatchReason | null;
   matchReasonText: string | null;
   firmSuggestion: string | null;
+  /** Why it waits: possible duplicate, booking failed or interrupted. */
+  resolutionNote: string | null;
   importId: string;
   fileName: string;
   firm: { id: string; name: string } | null;

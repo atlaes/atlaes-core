@@ -97,8 +97,9 @@ function LexwareCard() {
             Lexware Office
           </h2>
           <p className="mt-0.5 text-xs text-gray-500">
-            Creates the ATLAES invoice when funds arrive. Without a key,
-            invoices stay pending.
+            Creates the ATLAES invoice once the published decision is matched to
+            the funds (CompanyPension: when the funds are recorded). Without a
+            key, invoices stay pending.
           </p>
         </div>
         {s && (

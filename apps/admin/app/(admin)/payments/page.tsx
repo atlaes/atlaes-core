@@ -27,8 +27,9 @@ import {
 /**
  * Reconciliation queue: escrow receipts from the firms' account statements
  * that matched no case automatically (no VSNR / Aktenzeichen, or several
- * cases fit). Assigning one records E1 "Funds received" on the case — fee,
- * invoice and the client's release step start from there.
+ * cases fit), possible duplicates, and credits whose booking failed or was
+ * interrupted. Assigning one records E1 "Funds received" on the case with
+ * the fee; the GPR invoice waits for the match with the decision.
  */
 
 const eur = (n: number | null) =>
@@ -54,7 +55,7 @@ export default function PaymentsPage() {
     <div>
       <PageHeader
         title="Unmatched payments"
-        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and starts the fee, invoice and client release step) or dismiss it if it is not a refund."
+        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and fixes the fee; the invoice and the client’s invitation follow once the published decision is matched to these funds, for CompanyPension right away) or dismiss it if it is not a refund."
       />
       {lines.isLoading && <Spinner />}
       {lines.isError && (
@@ -151,6 +152,11 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
       {l.payer && (
         <p className="text-sm text-gray-700">
           <span className="text-gray-500">Payer:</span> {l.payer}
+        </p>
+      )}
+      {l.resolutionNote && (
+        <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {l.resolutionNote}
         </p>
       )}
       {l.firmSuggestion && (
