@@ -14,10 +14,10 @@ import {
   it,
   vi,
 } from 'vitest';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import * as s3 from '../../utils/s3';
-import { lawFirms, users } from '../../drizzle/schema/shared';
+import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
@@ -184,7 +184,13 @@ describe('interrupted import', () => {
       await db.execute(sql`drop function claims.zz_fail()`);
     }
     expect(statuses(first)).toEqual(['unmatched']);
-    expect(first.lines[0].resolutionNote).toMatch(/Recording funds failed/);
+    expect((await line(first.lines[0].id)).resolutionNote).toMatch(
+      /Recording funds failed/
+    );
+    // The firm does not read notes written for staff.
+    expect(first.lines[0].resolutionNote).toBe(
+      'ATLAES is checking this payment.'
+    );
     expect(await releases(c.id)).toHaveLength(0);
 
     await upload(buf);
@@ -283,7 +289,222 @@ describe('interrupted import', () => {
   });
 });
 
+const byHand = (claimId: string, amountEur: number, valueDate = '2026-12-21') =>
+  FundsService.recordFundsReceived({
+    claimId,
+    amountEur,
+    valueDate,
+    actorId: userId,
+  });
+const sign = (claimId: string) =>
+  db
+    .update(payoutReleases)
+    .set({ status: 'signed', signedAt: new Date() })
+    .where(eq(payoutReleases.claimId, claimId));
+const amounts = async (claimId: string) =>
+  (await receipts(claimId)).map((r) => r.amountReceived).sort();
+const migrate = async () => {
+  const file = readFileSync(
+    path.join(__dirname, '../../drizzle/migrations/0063_payment_safety.sql'),
+    'utf8'
+  );
+  for (const stmt of file.split('--> statement-breakpoint'))
+    await db.execute(sql.raw(stmt));
+};
+/** Shown as booked by the old import, which stopped before the funds. */
+async function halfLine(
+  c: { id: string; row: (amount: string) => string },
+  amount: string,
+  set: Partial<typeof statementLines.$inferInsert> = {}
+) {
+  const dead = vi
+    .spyOn(FundsService, 'recordFundsReceived')
+    .mockRejectedValue(new Error('stopped'));
+  const r = await upload(csv(c.row(amount)));
+  dead.mockRestore();
+  await db
+    .update(statementLines)
+    .set({
+      status: 'matched',
+      claimId: c.id,
+      resolutionNote: null,
+      bookingStartedAt: null,
+      createdAt: new Date(Date.now() - 86_400_000),
+      ...set,
+    })
+    .where(eq(statementLines.importId, r.id));
+  return r.lines[0].id;
+}
+
+describe('only staff book a line from their queue', () => {
+  it('a refused booking is not repeated after the client signed', async () => {
+    const c = await newCase();
+    await byHand(c.id, 4001);
+    const first = await upload(csv(c.row('4.000,00')));
+    expect(await line(first.lines[0].id)).toMatchObject({
+      status: 'unmatched',
+      claimId: null,
+      suggestedClaimIds: [c.id],
+      resolutionNote: expect.stringMatching(/already recorded/),
+    });
+    await sign(c.id);
+    await upload(csv(c.row('4.000,00')), 'week2.csv');
+    expect(await amounts(c.id)).toEqual(['4001.00']);
+    expect(await releases(c.id)).toHaveLength(1);
+  });
+
+  it('recorded by hand on another case: named, not booked, staff confirm', async () => {
+    const [x, y] = [await newCase(), await newCase()];
+    const id = await halfLine(x, '2.000,00');
+    await byHand(y.id, 2000);
+    await migrate();
+    expect((await line(id)).resolutionNote).toMatch(
+      /No booking is linked to this line; it may have been recorded by hand.*2000\.00, value date 2026-12-21, case Test Zz/
+    );
+    await upload(csv(x.row('2.000,00')), 'overlap.csv');
+    expect(await amounts(x.id)).toEqual([]);
+    expect((await line(id)).status).toBe('unmatched');
+
+    const args = { lineId: id, claimId: x.id, adminId: userId };
+    await expect(StatementImportService.assign(args)).rejects.toMatchObject({
+      status: 409,
+      code: 'recorded_on_other_case',
+    });
+    expect(await amounts(x.id)).toEqual([]);
+    await StatementImportService.assign({ ...args, confirmOtherCase: true });
+    expect(await amounts(x.id)).toEqual(['2000.00']);
+    const [audit] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, x.id),
+          eq(auditLogs.action, 'statement_line_confirmed')
+        )
+      );
+    expect(audit.userId).toBe(userId);
+  });
+
+  it('recorded by hand on the same case weeks apart: asks before a second', async () => {
+    const c = await newCase();
+    const id = await halfLine(c, '3.000,00');
+    await byHand(c.id, 3000, '2026-12-05');
+    await sign(c.id);
+    await migrate();
+    await upload(csv(c.row('3.000,00')), 'overlap.csv');
+    expect(await amounts(c.id)).toEqual(['3000.00']);
+    await expect(
+      StatementImportService.assign({
+        lineId: id,
+        claimId: c.id,
+        adminId: userId,
+      })
+    ).rejects.toMatchObject({ code: 'funds_already_recorded' });
+    expect(await amounts(c.id)).toEqual(['3000.00']);
+  });
+
+  it('an interrupted line is not finished once staff recorded it', async () => {
+    const [x, y] = [await newCase(), await newCase()];
+    for (const [on, amount] of [
+      [y, 2100],
+      [x, 2201],
+    ] as const) {
+      const row = x.row(on === y ? '2.100,00' : '2.200,00');
+      const dead = vi
+        .spyOn(FundsService, 'recordFundsReceived')
+        .mockRejectedValue(new Error('stopped'));
+      const r = await upload(csv(row));
+      dead.mockRestore();
+      expect((await line(r.lines[0].id)).bookingStartedAt).not.toBeNull();
+      await byHand(on.id, amount);
+      await sign(on.id);
+      await upload(csv(row), 'overlap.csv');
+      expect(await line(r.lines[0].id)).toMatchObject({
+        status: 'unmatched',
+        claimId: null,
+        resolutionNote: expect.stringMatching(/recorded by hand/i),
+      });
+    }
+    expect(await amounts(x.id)).toEqual(['2201.00']);
+  });
+
+  it('an old half line the migration left alone goes to staff', async () => {
+    const c = await newCase();
+    const id = await halfLine(c, '2.300,00', {
+      createdAt: new Date(Date.now() - 30 * 60_000),
+    });
+    await migrate();
+    expect((await line(id)).status).toBe('matched');
+    await upload(csv(c.row('2.300,00')));
+    expect(await line(id)).toMatchObject({
+      status: 'unmatched',
+      claimId: null,
+    });
+    expect(await amounts(c.id)).toEqual([]);
+  });
+
+  it('the migration keeps what staff wrote', async () => {
+    const c = await newCase();
+    const resolvedAt = new Date(Date.now() - 86_400_000);
+    const id = await halfLine(c, '2.400,00', {
+      status: 'assigned',
+      resolvedBy: userId,
+      resolvedAt,
+      resolutionNote: 'AZ checked.',
+    });
+    await migrate();
+    await migrate();
+    expect(await line(id)).toMatchObject({
+      status: 'unmatched',
+      claimId: null,
+      suggestedClaimIds: [c.id],
+      resolvedBy: userId,
+      resolvedAt,
+      resolutionNote:
+        'AZ checked. No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.',
+    });
+  });
+});
+
 describe('identical credits', () => {
+  it('staff can book the second as a separate payment, with a reason', async () => {
+    const c = await newCase();
+    const r = await upload(csv(c.row('500,00'), c.row('500,00')));
+    const args = {
+      lineId: r.lines[1].id,
+      claimId: c.id,
+      adminId: userId,
+    };
+    const separateReason = 'two credits on the bank statement';
+    // One open release per case: the second follows once this is signed.
+    await expect(
+      StatementImportService.assign({ ...args, separateReason })
+    ).rejects.toMatchObject({ status: 409 });
+    await sign(c.id);
+    await expect(StatementImportService.assign(args)).rejects.toMatchObject({
+      code: 'funds_already_recorded',
+    });
+    expect(await receipts(c.id)).toHaveLength(1);
+    await StatementImportService.assign({ ...args, separateReason });
+    expect(await amounts(c.id)).toEqual(['500.00', '500.00']);
+    expect(await line(args.lineId)).toMatchObject({
+      status: 'assigned',
+      resolutionNote: `Second, separate payment: ${separateReason}`,
+    });
+    const audit = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, c.id),
+          eq(auditLogs.action, 'statement_line_confirmed')
+        )
+      );
+    expect(audit).toMatchObject([
+      { userId, details: { separatePaymentReason: separateReason } },
+    ]);
+  });
+
   it('keeps both, books the first, asks staff about the second', async () => {
     const c = await newCase();
     const buf = csv(c.row('700,00'), c.row('700,00'));
@@ -408,16 +629,11 @@ describe('migration 0063', () => {
       ])
       .returning();
 
-    const file = readFileSync(
-      path.join(__dirname, '../../drizzle/migrations/0063_payment_safety.sql'),
-      'utf8'
-    );
     for (let i = 0; i < 2; i++) {
-      for (const stmt of file.split('--> statement-breakpoint'))
-        await db.execute(sql.raw(stmt));
+      await migrate();
       expect(await line(lost.id)).toMatchObject({
         status: 'unmatched',
-        claimId: half.id,
+        claimId: null,
         suggestedClaimIds: [half.id],
       });
       expect((await line(running.id)).status).toBe('matched');

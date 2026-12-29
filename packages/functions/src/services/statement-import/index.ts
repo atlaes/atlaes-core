@@ -7,17 +7,22 @@
  *
  * An import can stop at any point and be repeated: a line is 'matched'
  * only together with its booked funds (one transaction). Until then it
- * waits in the queue with the case it was matched to, and a repeated
- * upload books it. Uploads of one firm are stored one after the other, so
- * the same credit in two files at the same time is still one credit.
+ * waits in the queue, and a repeated upload books it, but only while it is
+ * marked as started (`booking_started_at`): the booking was interrupted or
+ * failed technically. Once it was refused, or staff may have recorded the
+ * money by hand, only an action of staff books it. Uploads of one firm are
+ * stored one after the other, so the same credit in two files at the same
+ * time is still one credit.
  */
 
 import {
   and,
+  asc,
   desc,
   eq,
   inArray,
   isNotNull,
+  isNull,
   ne,
   notExists,
   or,
@@ -29,6 +34,7 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   statementImports,
@@ -38,7 +44,7 @@ import {
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
 import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
-import { PayoutFlowService } from '../payout-flow';
+import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
   extractRows,
   findHeaderRow,
@@ -113,6 +119,29 @@ const NOT_BOOKED =
   'Matched to a case, but the funds are not booked yet. If this does not change within a few minutes, the import was interrupted: check the case, then assign the payment.';
 const POSSIBLE_DUPLICATE =
   'Possible duplicate: another credit with the same date, amount, reference and payer was already imported. Check whether two payments arrived before assigning or dismissing it.';
+
+/** What the firm reads instead: notes are written for ATLAES staff. */
+const FIRM_NOTE = 'ATLAES is checking this payment.';
+
+/** How far apart the dates of a hand record and its statement line may be. */
+const HAND_RECORD_DAYS = 60;
+
+interface HandRecord {
+  claimId: string;
+  /** Of its release; null when it has none. */
+  status: string | null;
+  text: string;
+}
+
+const listHand = (records: HandRecord[]) =>
+  records.map((r) => r.text).join('; ');
+
+/**
+ * Who may decide that an identical credit is a second payment (handover
+ * ch. 07: a disputed duplicate is approved by a manager). Every admin for
+ * now. TODO: require the capability `money.approve_difference`.
+ */
+async function assertMayApproveSecondPayment(_adminId: string): Promise<void> {}
 
 /** Lines that stand for a credit of their own, not for one seen before. */
 const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
@@ -327,6 +356,7 @@ export class StatementImportService {
           claimId,
           suggestedClaimIds: suggestions.length ? suggestions : null,
           resolutionNote: note,
+          bookingStartedAt: claimId ? new Date() : null,
           dedupeHash: hash,
         };
       });
@@ -362,7 +392,8 @@ export class StatementImportService {
   /**
    * Books the funds of a line on the case it was matched to; the line
    * becomes 'matched' in the same transaction. On failure it stays in the
-   * queue with the reason.
+   * queue with the reason: for good when the booking was refused, until the
+   * next upload when it failed technically.
    */
   private static async bookLine(
     line: StatementLineRow,
@@ -377,9 +408,11 @@ export class StatementImportService {
         statementLine: {
           // Exactly the state it was read in: staff may have resolved it.
           from: [line.status as StatementLineStatus],
+          started: true,
           set: {
-            status: line.status === 'assigned' ? 'assigned' : 'matched',
+            status: 'matched',
             claimId: line.claimId,
+            bookingStartedAt: null,
             suggestedClaimIds: null,
             resolutionNote: null,
           },
@@ -390,34 +423,105 @@ export class StatementImportService {
     } catch (error) {
       if ((error as { code?: string }).code === LINE_RESOLVED) return;
       logger.error('[Statement] recording funds failed', toErrorMeta(error));
-      await db
-        .update(statementLines)
-        .set({
-          status: 'unmatched',
-          suggestedClaimIds: [line.claimId!],
-          resolutionNote: `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`,
-        })
-        .where(
-          and(
-            eq(statementLines.id, line.id),
-            eq(statementLines.status, line.status),
-            // Booked by a parallel upload meanwhile: leave it alone.
-            notExists(
-              db
-                .select({ id: fundsReceipts.id })
-                .from(fundsReceipts)
-                .where(eq(fundsReceipts.statementLineId, line.id))
+      const note = `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`;
+      if (error instanceof PayoutFlowError) await this.leaveToStaff(line, note);
+      else
+        await db
+          .update(statementLines)
+          .set({ resolutionNote: note })
+          .where(
+            and(
+              eq(statementLines.id, line.id),
+              eq(statementLines.status, line.status),
+              isNotNull(statementLines.bookingStartedAt)
             )
-          )
-        );
+          );
     }
   }
 
   /**
-   * Lines of earlier uploads that turned up again: books those that were
-   * matched but never booked, and lets booked ones finish their match and
-   * invoice. Lines without a case (unmatched, possible duplicates, taken
-   * back by staff) and dismissed ones stay as they are.
+   * Puts an unbooked line in front of staff without a case (only as a
+   * suggestion), so that nothing but an action of staff can book it.
+   */
+  private static async leaveToStaff(
+    line: StatementLineRow,
+    note: string
+  ): Promise<void> {
+    await db
+      .update(statementLines)
+      .set({
+        status: 'unmatched',
+        claimId: null,
+        bookingStartedAt: null,
+        suggestedClaimIds: [line.claimId!],
+        resolutionNote: note,
+      })
+      .where(
+        and(
+          eq(statementLines.id, line.id),
+          eq(statementLines.status, line.status),
+          // Booked by a parallel upload meanwhile: leave it alone.
+          notExists(
+            db
+              .select({ id: fundsReceipts.id })
+              .from(fundsReceipts)
+              .where(eq(fundsReceipts.statementLineId, line.id))
+          )
+        )
+      );
+  }
+
+  /**
+   * Funds of the same firm and amount that staff recorded by hand around
+   * the same time: they may be the money of this line. With `caseId` also
+   * other amounts on that case (a typing error).
+   */
+  private static async handRecorded(
+    line: StatementLineRow,
+    caseId: string | null = null
+  ): Promise<HandRecord[]> {
+    if (line.amount == null || !line.valueDate) return [];
+    const rows = await db
+      .select({
+        claimId: claimsTable.id,
+        firstName: claimsTable.firstName,
+        lastName: claimsTable.lastName,
+        lawFirmRef: claimsTable.lawFirmRef,
+        amount: fundsReceipts.amountReceived,
+        valueDate: fundsReceipts.valueDate,
+        status: payoutReleases.status,
+      })
+      .from(fundsReceipts)
+      .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
+      .leftJoin(
+        payoutReleases,
+        eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
+      )
+      .where(
+        and(
+          isNull(fundsReceipts.statementLineId),
+          eq(claimsTable.lawFirmId, line.lawFirmId),
+          or(
+            eq(fundsReceipts.amountReceived, line.amount),
+            caseId ? eq(fundsReceipts.claimId, caseId) : undefined
+          ),
+          sql`abs(${fundsReceipts.valueDate} - ${line.valueDate}::date) <= ${HAND_RECORD_DAYS}`,
+          sql`${payoutReleases.status} is distinct from 'cancelled'`
+        )
+      )
+      .orderBy(asc(fundsReceipts.createdAt));
+    return rows.map((r) => ({
+      claimId: r.claimId,
+      status: r.status,
+      text: `EUR ${r.amount}, value date ${r.valueDate}, case ${nameOf(r) || r.claimId}${r.lawFirmRef ? ` (${r.lawFirmRef})` : ''}`,
+    }));
+  }
+
+  /**
+   * Lines of earlier uploads that turned up again: books those whose
+   * booking was started and never finished, and lets booked ones finish
+   * their match and invoice. All others stay as they are: a line in the
+   * staff queue is booked by staff only.
    */
   private static async finishEarlier(
     earlier: StatementLineRow[],
@@ -446,10 +550,24 @@ export class StatementImportService {
           logger.error('[Statement] recheck failed', toErrorMeta(error))
         );
       } else {
-        await this.bookLine(line, actorId);
+        // Shown as booked by an import from before Dec 2026 that stopped.
+        const old = line.status !== 'unmatched';
+        if (old ? this.isRunning(line) : !line.bookingStartedAt) continue;
+        const hand = await this.handRecorded(line, line.claimId);
+        if (old || hand.length)
+          await this.leaveToStaff(
+            line,
+            `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`
+          );
+        else await this.bookLine(line, actorId);
         await this.refreshCounts(line.importId);
       }
     }
+  }
+
+  private static isRunning(line: StatementLineRow): boolean {
+    const since = line.resolvedAt ?? line.createdAt;
+    return !!since && Date.now() - since.getTime() < 10 * 60_000;
   }
 
   private static async refreshCounts(
@@ -476,7 +594,8 @@ export class StatementImportService {
   }
 
   private static async viewLines(
-    lines: StatementLineRow[]
+    lines: StatementLineRow[],
+    forFirm: boolean
   ): Promise<StatementLineView[]> {
     const claimIds = [
       ...new Set(lines.map((l) => l.claimId).filter(Boolean)),
@@ -511,7 +630,11 @@ export class StatementImportService {
             ? { claimId: c.id, name: nameOf(c), vsnr: c.vsnr }
             : null,
           firmSuggestion: l.firmSuggestion,
-          resolutionNote: l.resolutionNote,
+          resolutionNote: !forFirm
+            ? l.resolutionNote
+            : l.status === 'unmatched' && l.resolutionNote
+              ? FIRM_NOTE
+              : null,
         };
       });
   }
@@ -549,7 +672,7 @@ export class StatementImportService {
       matchedCount: row.matchedCount,
       unmatchedCount: row.unmatchedCount,
       matchedTotal: Number(row.matchedTotal),
-      lines: await this.viewLines(lines),
+      lines: await this.viewLines(lines, !!firmId),
     };
   }
 
@@ -584,7 +707,10 @@ export class StatementImportService {
           : eq(statementLines.status, 'unmatched')
       )
       .orderBy(desc(statementLines.createdAt));
-    const views = await this.viewLines(rows.map((r) => r.line));
+    const views = await this.viewLines(
+      rows.map((r) => r.line),
+      !!firmId
+    );
     const suggestionIds = [
       ...new Set(rows.flatMap((r) => r.line.suggestedClaimIds ?? [])),
     ];
@@ -693,13 +819,24 @@ export class StatementImportService {
     });
   }
 
-  /** ATLAES assigns an unmatched receipt to a case → E1 on that case. */
+  /**
+   * ATLAES assigns an unmatched receipt to a case → E1 on that case. Money
+   * that looks recorded already is refused with a code, and booked only
+   * with the matching confirmation:
+   *  - `recorded_on_other_case`: recorded by hand on another case of the
+   *    firm → `confirmOtherCase`;
+   *  - `funds_already_recorded`: recorded on this case → `separateReason`,
+   *    why this is a second, separate payment.
+   */
   static async assign(input: {
     lineId: string;
     claimId: string;
     adminId: string;
     note?: string | null;
+    confirmOtherCase?: boolean;
+    separateReason?: string | null;
   }): Promise<void> {
+    const separate = input.separateReason?.trim() || null;
     const [line] = await db
       .select()
       .from(statementLines)
@@ -719,6 +856,25 @@ export class StatementImportService {
         'Invalid claim: the case is not handled by the firm whose account received the funds'
       );
     }
+    if (separate) await assertMayApproveSecondPayment(input.adminId);
+    const hand = await this.handRecorded(line);
+    // An open release is refused below, with what to do about it.
+    const same = hand.filter(
+      (r) => r.claimId === claim.id && r.status !== 'open'
+    );
+    if (same.length && !separate)
+      throw new PayoutFlowError(
+        `These funds may already be recorded for this case: ${listHand(same)}. If it is the same money, dismiss this line; if not, confirm a second, separate payment`,
+        409,
+        'funds_already_recorded'
+      );
+    const other = hand.filter((r) => r.claimId !== claim.id);
+    if (other.length && !input.confirmOtherCase)
+      throw new PayoutFlowError(
+        `The same amount was recorded by hand on another case of this firm: ${listHand(other)}. Check that it is not the same money`,
+        409,
+        'recorded_on_other_case'
+      );
     try {
       await FundsService.recordFundsReceived({
         claimId: claim.id,
@@ -733,9 +889,17 @@ export class StatementImportService {
             claimId: claim.id,
             resolvedBy: input.adminId,
             resolvedAt: new Date(),
-            resolutionNote: input.note ?? null,
+            bookingStartedAt: null,
+            resolutionNote:
+              [
+                input.note?.trim(),
+                separate && `Second, separate payment: ${separate}`,
+              ]
+                .filter(Boolean)
+                .join(' ') || null,
           },
         },
+        confirmSeparatePayment: !!separate,
         statementReference: line.reference,
         actorId: input.adminId,
       });
@@ -744,6 +908,19 @@ export class StatementImportService {
         throw new Error('Invalid state: line already resolved');
       throw error;
     }
+    if (separate || (other.length && input.confirmOtherCase))
+      await db.insert(auditLogs).values({
+        userId: input.adminId,
+        action: 'statement_line_confirmed',
+        resource: 'claim',
+        resourceId: claim.id,
+        details: {
+          lineId: line.id,
+          amount: line.amount,
+          separatePaymentReason: separate,
+          recordedByHandElsewhere: other.map((r) => r.text),
+        },
+      });
     await this.refreshCounts(line.importId);
   }
 
@@ -757,6 +934,7 @@ export class StatementImportService {
       .update(statementLines)
       .set({
         status: 'dismissed',
+        bookingStartedAt: null,
         resolvedBy: input.adminId,
         resolvedAt: new Date(),
         resolutionNote: input.note,

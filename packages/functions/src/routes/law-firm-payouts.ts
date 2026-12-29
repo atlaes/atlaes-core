@@ -63,7 +63,16 @@ function fail(c: Context, error: unknown, fallback: string) {
     );
   // Written for staff: why the booking or the invoice step was refused.
   if (error instanceof PayoutFlowError || error instanceof InvoicingError)
-    return c.json({ success: false, error: error.message }, error.status);
+    return c.json(
+      {
+        success: false,
+        error: error.message,
+        ...(error instanceof PayoutFlowError && error.code
+          ? { code: error.code }
+          : {}),
+      },
+      error.status
+    );
   const message = error instanceof Error ? error.message : fallback;
   const status = /not found$/i.test(message)
     ? 404
@@ -515,6 +524,8 @@ adminPayouts.post(
         z.object({
           claimId: z.string().uuid(),
           note: z.string().max(1000).optional(),
+          confirmOtherCase: z.boolean().optional(),
+          separateReason: z.string().trim().min(3).max(500).optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -523,6 +534,8 @@ adminPayouts.post(
         claimId: parsed.data.claimId,
         adminId: c.get('user').id,
         note: parsed.data.note ?? null,
+        confirmOtherCase: parsed.data.confirmOtherCase,
+        separateReason: parsed.data.separateReason,
       });
       return c.json({ success: true });
     } catch (error) {
