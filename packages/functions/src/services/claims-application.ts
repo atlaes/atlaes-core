@@ -1405,7 +1405,12 @@ export class ClaimsApplicationService {
         .where(eq(claimWorkflowStates.claimId, claimId))
         .orderBy(sql`${claimWorkflowStates.createdAt} DESC`);
 
-      return result.map((row) => ({
+      // The client's own view: staff reasons on uploads and letters stay out.
+      const internal = ['decision_type_overridden', 'decision_upload_rejected'];
+      const shown = result.filter(
+        (row) => !internal.includes(String((row.metadata as any)?.action))
+      );
+      return shown.map((row) => ({
         id: row.id,
         claimId: row.claimId,
         state: row.state,
@@ -2127,7 +2132,7 @@ export class ClaimsApplicationService {
       // claim. Non-fatal; the engine also checks the status itself.
       try {
         const { ClientUpdatesService } = await import('./client-updates');
-        await ClientUpdatesService.onCaseClosed(claimId, 'rejected');
+        await ClientUpdatesService.onCaseClosed(claimId, 'client_stopped');
       } catch (error) {
         logger.error('Client-update close hook failed', { claimId, error });
       }
@@ -2449,15 +2454,14 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
-      if (newStatus === 'rejected' || newStatus === 'completed') {
-        // Client-update engine: no routine "still waiting" mail on a closed
-        // claim. Non-fatal; the engine also checks the status itself.
-        try {
-          const { ClientUpdatesService } = await import('./client-updates');
-          await ClientUpdatesService.onCaseClosed(claimId, newStatus);
-        } catch (error) {
-          logger.error('Client-update close hook failed', { claimId, error });
-        }
+      // Client-update engine: no routine "still waiting" mail on a closed
+      // claim, and a reopened one starts again. Non-fatal; the engine also
+      // checks the status itself.
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onStatusChanged(claimId, newStatus);
+      } catch (error) {
+        logger.error('Client-update status hook failed', { claimId, error });
       }
       logger.info(
         `Claim ${claimId} status updated: ${currentStatus} -> ${newStatus} by admin ${adminUserId}`

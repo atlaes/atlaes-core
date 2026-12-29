@@ -59,6 +59,7 @@ const KIND_LABEL: Record<FollowUpItem['kind'], string> = {
   office_action: 'Office action',
   decision_missing: 'No Bescheid',
   client_update: 'Client update',
+  client_promise: 'Promise to client',
   customer_task: 'Client task',
 };
 

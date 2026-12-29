@@ -123,6 +123,7 @@ const draftPatchSchema = z.object({
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
   includeBlockB: z.boolean().optional(),
+  customerActionDue: isoDate.optional(),
   draftSubject: z.string().max(300).optional(),
   draftBody: z.string().max(20000).optional(),
 });
@@ -260,6 +261,29 @@ router.patch('/claims/:id', validateUuidParams('id'), async (c) => {
     return fail(c, error, 'Client-update case edit');
   }
 });
+
+/** POST /claims/:id/promise-settled { note } — closed case: news given. */
+router.post(
+  '/claims/:id/promise-settled',
+  validateUuidParams('id'),
+  async (c) => {
+    const parsed = await parseJson(
+      c,
+      z.object({ note: z.string().trim().min(3).max(1000) })
+    );
+    if (!parsed.ok) return parsed.res;
+    try {
+      await ClientUpdatesService.settlePromise(
+        c.req.param('id'),
+        parsed.data.note,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Client-update promise');
+    }
+  }
+);
 
 /** POST /claims/:id/submitted { submissionDate } — ops confirm the posting date. */
 router.post('/claims/:id/submitted', validateUuidParams('id'), async (c) => {

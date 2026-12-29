@@ -105,4 +105,34 @@ export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
   return !isClientUpdateCase(row) || isClosedCase(row);
 }
 
+/** Stops that came from the status alone and end when the claim reopens. */
+export const CLOSED_STOP_REASONS = ['rejected', 'completed'] as const;
+
+export function stoppedByClosing(
+  row: Pick<ClaimCaseRow, 'clientUpdateStopReason'>
+): boolean {
+  return (CLOSED_STOP_REASONS as readonly (string | null)[]).includes(
+    row.clientUpdateStopReason
+  );
+}
+
+/**
+ * The date a closed GPR case still owes the client news by. Not when the
+ * updates had already ended for another reason (payout, client's own stop).
+ */
+export function openPromiseOf(
+  row: CaseKind &
+    Pick<
+      ClaimCaseRow,
+      | 'status'
+      | 'nextClientUpdateDue'
+      | 'clientUpdateStoppedAt'
+      | 'clientUpdateStopReason'
+    >
+): string | null {
+  if (!isClientUpdateCase(row) || !isClosedCase(row)) return null;
+  if (row.clientUpdateStoppedAt && !stoppedByClosing(row)) return null;
+  return row.nextClientUpdateDue;
+}
+
 export const DEFAULT_COMMUNICATION_OWNER = 'Trixie';

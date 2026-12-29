@@ -418,7 +418,10 @@ export class ContractWithdrawalService {
     if (!applicationAlreadySubmitted) {
       try {
         const { ClientUpdatesService } = await import('./client-updates');
-        await ClientUpdatesService.onCaseClosed(resolved.claim.id, 'rejected');
+        await ClientUpdatesService.onCaseClosed(
+          resolved.claim.id,
+          'withdrawal'
+        );
       } catch (error) {
         logger.error('Client-update close hook failed', toErrorMeta(error));
       }

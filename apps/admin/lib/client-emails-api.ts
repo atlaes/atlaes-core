@@ -54,6 +54,8 @@ export interface ClientUpdateCase {
     stage: string | null;
     communicationOwner: string;
     nextClientUpdateDue: string | null;
+    /** Closed case: the client was still promised news by this date. */
+    openPromise: string | null;
     lastClientUpdateSent: string | null;
     sequenceStoppedAt: string | null;
     sequenceStopReason: string | null;
@@ -101,6 +103,8 @@ export async function updateTaskDraft(
   patch: {
     draftSubject?: string;
     draftBody?: string;
+    /** E2A / originals: the client's deadline; rewrites the draft. */
+    customerActionDue?: string;
     variables?: Record<string, string | null>;
   }
 ): Promise<ClientUpdateTask> {
@@ -113,6 +117,23 @@ export function sendTask(
   input: { promisedUpdateDate?: string | null }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
+}
+
+/** Closed case: the client got the promised news another way. */
+export async function settlePromise(claimId: string, note: string): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/promise-settled`, { note });
+}
+
+const DEADLINE_TEMPLATES = ['E2A', 'OB_ORIGINALS'];
+
+/** The template names the date the client has to act by. */
+export function hasClientDeadline(task: ClientUpdateTask): boolean {
+  return DEADLINE_TEMPLATES.includes(task.templateKey ?? '');
+}
+
+/** Written before the deadline fix: has to be saved again before sending. */
+export function isOldDeadlineDraft(task: ClientUpdateTask): boolean {
+  return hasClientDeadline(task) && task.variables?.__deadlineChecked !== 'true';
 }
 
 export async function completeReviewTask(

@@ -236,6 +236,8 @@ export interface CaseForWarnings {
   decisionReceivedAt: IsoDate | null;
   fundsReceivedAt: IsoDate | null;
   stoppedAt: IsoDate | null;
+  /** Closed case: the date the client was still promised news by. */
+  openPromise?: IsoDate | null;
   /** GPR escrow: a missing Bescheid is on the outstanding-documents list. */
   refundTracked?: boolean;
 }
@@ -318,7 +320,19 @@ export function computeWarnings(
       detail: `Client update promised for ${c.nextClientUpdateDue} has not been sent.`,
     });
   }
-  if (!c.stoppedAt && isOfficeActionOverdue(c.nextOfficeAction, today)) {
+  if (isCustomerUpdateOverdue(c.openPromise ?? null, today)) {
+    out.push({
+      kind: 'customer_update_overdue',
+      since: addDays(c.openPromise!, 1),
+      detail: `The case is closed, but the client was promised news by ${c.openPromise}. Write to them, or mark the promise as done.`,
+    });
+  }
+  // The end of the schedule ends its own actions only; one staff entered
+  // (an objection deadline, say) warns until it is done.
+  if (
+    isOfficeActionOverdue(c.nextOfficeAction, today) &&
+    !(c.stoppedAt && isRoutineOfficeAction(c.nextOfficeAction!))
+  ) {
     out.push({
       kind: 'office_action_overdue',
       since: addDays(c.nextOfficeAction!.dueDate, 1),

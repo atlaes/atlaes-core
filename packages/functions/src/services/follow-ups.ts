@@ -25,7 +25,11 @@ import type {
   NextOfficeAction,
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
-import { claimCase, updatesOff } from './client-updates/case-columns';
+import {
+  claimCase,
+  openPromiseOf,
+  updatesOff,
+} from './client-updates/case-columns';
 import { readinessGated } from './payout-flow/readiness';
 import {
   addDays,
@@ -46,6 +50,7 @@ export type FollowUpKind =
   | 'office_action'
   | 'decision_missing'
   | 'client_update'
+  | 'client_promise'
   | 'customer_task';
 
 export interface FollowUpItem {
@@ -82,7 +87,9 @@ export interface FollowUpCase {
   refundTracked?: boolean;
   /** Closed, or another service: nothing the update schedule created. */
   updatesOff?: boolean;
-  /** Only an office action staff entered themselves is still listed. */
+  /** Closed: the date the client was still promised news by. */
+  openPromise?: IsoDate | null;
+  /** Only an office action staff entered and an open promise are listed. */
   rejected?: boolean;
   /** An open draft task exists for the scheduled update. */
   draftReady: boolean;
@@ -150,7 +157,15 @@ export function buildFollowUps(
           null
         );
       }
-    } else if (!c.rejected) {
+    } else {
+      if (c.openPromise)
+        push(
+          'client_promise',
+          c.openPromise,
+          `Case closed, but the client was promised news by ${dateDe(c.openPromise)}`,
+          c.communicationOwner
+        );
+      if (c.rejected) continue;
       if (c.nextClientUpdateDue && !c.clientUpdateStoppedAt && !c.updatesOff) {
         push(
           'client_update',
@@ -200,6 +215,7 @@ async function loadCases(): Promise<FollowUpCase[]> {
       decisionReceivedAt: claimCase.decisionReceivedAt,
       fundsReceivedAt: claimCase.fundsReceivedAt,
       clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
+      clientUpdateStopReason: claimCase.clientUpdateStopReason,
     })
     .from(claimCase)
     .where(ne(claimCase.status, 'draft'));
@@ -232,6 +248,12 @@ async function loadCases(): Promise<FollowUpCase[]> {
   const draftIds = new Set(drafts.map((d: { claimId: string }) => d.claimId));
   return rows.map((r: (typeof rows)[number]) => {
     const m = metaById.get(r.id) as (typeof meta)[number] | undefined;
+    const kind = m && {
+      status: r.status,
+      caseType: m.caseType,
+      pensionType: m.pensionType,
+      applicationId: m.applicationId,
+    };
     return {
       id: r.id,
       firstName: r.firstName,
@@ -247,14 +269,8 @@ async function loadCases(): Promise<FollowUpCase[]> {
       fundsReceivedAt: isoOf(r.fundsReceivedAt),
       clientUpdateStoppedAt: isoOf(r.clientUpdateStoppedAt),
       refundTracked: !!m && readinessGated(m),
-      updatesOff:
-        !m ||
-        updatesOff({
-          status: r.status,
-          caseType: m.caseType,
-          pensionType: m.pensionType,
-          applicationId: m.applicationId,
-        }),
+      updatesOff: !kind || updatesOff(kind),
+      openPromise: kind ? openPromiseOf({ ...r, ...kind }) : null,
       rejected: r.status === 'rejected',
       draftReady: draftIds.has(r.id),
     };

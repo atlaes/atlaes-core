@@ -240,22 +240,26 @@ describe('computeWarnings', () => {
     ).toEqual([]);
   });
 
-  it('a stopped sequence raises no update/office warnings', () => {
-    const kinds = computeWarnings(
-      {
-        ...base,
-        stoppedAt: '2026-09-25',
-        decisionReceivedAt: '2026-09-25',
-        nextOfficeAction: {
-          type: 'status_enquiry',
-          label: 'x',
-          dueDate: '2026-09-20',
-          status: 'open',
+  it('a stopped sequence warns only about an action staff entered', () => {
+    const kinds = (label: string) =>
+      computeWarnings(
+        {
+          ...base,
+          stoppedAt: '2026-09-25',
+          decisionReceivedAt: '2026-09-25',
+          nextOfficeAction: {
+            type: 'status_enquiry',
+            label,
+            dueDate: '2026-09-20',
+            status: 'open',
+          },
         },
-      },
-      '2026-10-10'
-    );
-    expect(kinds).toEqual([]);
+        '2026-10-10'
+      ).map((w) => w.kind);
+    expect(
+      kinds('Contact the pension office to check where the application stands')
+    ).toEqual([]);
+    expect(kinds('Objection deadline')).toEqual(['office_action_overdue']);
   });
 });
 

@@ -136,7 +136,8 @@ describe('closed claims', () => {
       milestone: 'cancelled',
       contact: 'open', // prepared by staff: theirs to send or drop
     });
-    expect(await followUps(id)).toEqual([]);
+    // The routine is over; the date promised to the client is not.
+    expect(await followUps(id)).toEqual(['client_promise']);
   });
 
   it('the daily run skips claims closed before this rule; open ones go on', async () => {
@@ -151,10 +152,11 @@ describe('closed claims', () => {
     expect(await tasks(closed)).toHaveLength(0);
     expect(await tasks(done)).toHaveLength(0);
     expect(await tasks(running)).toHaveLength(1);
+    // Only the open promise, once its date has passed.
     expect(
       result.warnings.filter((w) => [closed, done].includes(w.claimId))
     ).toEqual([]);
-    expect(await followUps(done)).toEqual([]);
+    expect(await followUps(done)).toEqual(['client_promise']);
   });
 
   it('an office action staff set stays visible after the rejection', async () => {
@@ -184,6 +186,159 @@ describe('closed claims', () => {
     });
     expect(res.sent).toBe(false);
     expect(res.problems[0]).toMatch(/closed/);
+  });
+});
+
+describe('after closing', () => {
+  const admin = () => ({ id: adminId, email: 'admin@example.com' });
+  const yesterday = addDays(today, -1);
+  const kinds = async (id: string) =>
+    (await ClientUpdatesService.listWarnings())
+      .filter((w) => w.claimId === id)
+      .map((w) => w.kind);
+  const close = (id: string, status = 'rejected') =>
+    ClaimsApplicationService.updateClaimStatus(id, status as never, adminId);
+
+  it('an overdue office action staff set keeps its warning', async () => {
+    const id = await makeClaim('overdue', 'drv_refund');
+    await patch(id, { submissionDate: posted });
+    await ClientUpdatesService.setOfficeAction(
+      id,
+      {
+        type: 'custom',
+        label: 'Objection deadline: decide with Anna',
+        dueDate: yesterday,
+        owner: 'Anna',
+      },
+      admin()
+    );
+    await close(id);
+    expect(await kinds(id)).toEqual(['office_action_overdue']);
+    const daily = await ClientUpdatesService.runDaily();
+    expect(
+      daily.warnings.filter((w) => w.claimId === id).map((w) => w.kind)
+    ).toEqual(['office_action_overdue']);
+  });
+
+  it('a promised date stays until staff say the client was informed', async () => {
+    const id = await makeClaim('promise', 'drv_refund');
+    await legacy(id);
+    await patch(id, { nextClientUpdateDue: yesterday });
+    await close(id);
+    expect(await followUps(id)).toEqual(['client_promise']);
+    expect(await kinds(id)).toEqual(['customer_update_overdue']);
+    await ClientUpdatesService.settlePromise(id, 'Called them', admin());
+    expect(await followUps(id)).toEqual([]);
+    expect(await kinds(id)).toEqual([]);
+    await expect(
+      ClientUpdatesService.settlePromise(id, 'Again', admin())
+    ).rejects.toThrow(/no promise/);
+  });
+
+  it('the client’s own stop leaves no promise behind', async () => {
+    const id = await makeClaim('own-stop', 'drv_refund');
+    await legacy(id);
+    await patch(id, { status: 'rejected' });
+    await ClientUpdatesService.onCaseClosed(id, 'client_stopped');
+    expect(await followUps(id)).toEqual([]);
+  });
+
+  it('a reopened claim gets its updates back, other stops stay', async () => {
+    const id = await makeClaim('reopened', 'drv_refund');
+    await legacy(id);
+    await close(id);
+    await patch(id, { status: 'processing' });
+    await ClientUpdatesService.onStatusChanged(id, 'processing');
+    expect(await row(id)).toMatchObject({
+      clientUpdateStoppedAt: null,
+      clientUpdateStopReason: null,
+      nextClientUpdateDue: today,
+    });
+
+    for (const reason of ['client_stopped', 'withdrawal'] as const) {
+      const other = await makeClaim(`stop-${reason}`, 'drv_refund');
+      await legacy(other);
+      await ClientUpdatesService.onCaseClosed(other, reason);
+      await ClientUpdatesService.onStatusChanged(other, 'processing');
+      expect((await row(other)).clientUpdateStopReason).toBe(reason);
+    }
+  });
+
+  it('every status change passes through the reopen hook', async () => {
+    const id = await makeClaim('hook', 'drv_refund', 'submitted');
+    await patch(id, {
+      clientUpdateStoppedAt: new Date(),
+      clientUpdateStopReason: 'rejected',
+    });
+    await close(id, 'processing');
+    expect((await row(id)).clientUpdateStoppedAt).toBeNull();
+  });
+});
+
+describe('drafts written before the deadline fix', () => {
+  const admin = () => ({ id: adminId, email: 'admin@example.com' });
+  const oldDraft = async (name: string, templateKey: string) => {
+    const id = await makeClaim(name, 'drv_refund');
+    const [t] = await db
+      .insert(clientUpdateTasks)
+      .values({
+        claimId: id,
+        kind: 'client_update_draft',
+        trigger: 'contact',
+        templateKey,
+        assignedTo: 'Trixie',
+        dueDate: today,
+        draftSubject: 'Please answer',
+        draftBody: 'Please answer by 1 December 2026.',
+        variables: { date: '1 December 2026', office: 'DRV Bund' },
+        status: 'open',
+      })
+      .returning();
+    return t;
+  };
+  const problems = async (id: string) =>
+    (await ClientUpdatesService.sendTask(id, admin())).problems.join(' ');
+
+  it.each(['E2A', 'OB_ORIGINALS'])(
+    '%s: not sent until it is saved again',
+    async (template) => {
+      const t = await oldDraft(`old-${template}`, template);
+      expect(await problems(t.id)).toMatch(/Check the deadline/);
+      await ClientUpdatesService.updateTaskDraft(
+        t.id,
+        { draftSubject: t.draftSubject!, draftBody: t.draftBody! },
+        admin()
+      );
+      const saved = (await ClientUpdatesService.getTask(t.id))!;
+      expect(saved.draftBody).not.toContain('answer by 1 December 2026');
+      expect(await problems(t.id)).not.toMatch(/Check the deadline/);
+    }
+  );
+
+  it('a deadline entered by staff is written into the draft', async () => {
+    const t = await oldDraft('old-due', 'E2A');
+    await ClientUpdatesService.updateTaskDraft(
+      t.id,
+      { customerActionDue: '2027-02-15' },
+      admin()
+    );
+    const saved = (await ClientUpdatesService.getTask(t.id))!;
+    expect(saved.draftBody).toContain('15 February 2027');
+  });
+
+  it('own text counts once the old date is gone', async () => {
+    const t = await oldDraft('old-text', 'E2A');
+    const save = (draftBody: string) =>
+      ClientUpdatesService.updateTaskDraft(t.id, { draftBody }, admin());
+    await save('Hello, please answer by 1 December 2026.');
+    expect(await problems(t.id)).toMatch(/Check the deadline/);
+    await save('Hello, please answer by 15 February 2027.');
+    expect(await problems(t.id)).not.toMatch(/Check the deadline/);
+  });
+
+  it('other templates are not affected', async () => {
+    const t = await oldDraft('old-m4', 'M4');
+    expect(await problems(t.id)).not.toMatch(/Check the deadline/);
   });
 });
 
