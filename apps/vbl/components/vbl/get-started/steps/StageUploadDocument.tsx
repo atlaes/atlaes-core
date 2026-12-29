@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useEligibility } from '@/contexts/EligibilityContext';
 import { yearOptions } from '@/lib/year-options';
+import { EmployerInput } from '@/components/vbl/EmployerInput';
 import {
   StageContributionDurationType,
   StagePost2001ContributionDurationType,
@@ -740,11 +741,9 @@ export const StageUploadDocument: React.FC = () => {
             <span className="mb-2 block text-[14px] font-semibold text-[#4A4F58]">
               Employer, stage or orchestra
             </span>
-            <input
+            <EmployerInput
               value={form.employerName}
-              onChange={(event) =>
-                updateForm({ employerName: event.target.value })
-              }
+              onChange={(employerName) => updateForm({ employerName })}
               placeholder="Employer, stage or orchestra"
               className="h-12 w-full rounded-[8px] border border-[#D3DAE8] bg-white px-4 text-[16px] text-[#1F2937] shadow-sm transition-all focus:border-[#9FE870] focus:outline-none focus:ring-2 focus:ring-[#9FE870]/20"
             />

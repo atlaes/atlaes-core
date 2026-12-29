@@ -281,9 +281,13 @@ export async function completeBavEmployment(page: Page, e: BavEmployment) {
   await expect(
     page.getByRole('heading', { name: 'Your employment in Germany' })
   ).toBeVisible({ timeout: 15_000 });
-  await page
-    .getByPlaceholder('e.g. Muster Technologies GmbH')
-    .fill(e.employerName);
+  const employer = page.getByPlaceholder('e.g. Muster Technologies GmbH');
+  // A suggestion from the employer directory fills the field in; a name that
+  // is not listed is accepted as typed.
+  await employer.fill('adidas');
+  await page.getByRole('option', { name: /^adidas AG/ }).click();
+  await expect(employer).toHaveValue('adidas AG');
+  await employer.fill(e.employerName);
   await fillDateParts(page, 'Last day of employment', e.employmentEndDate);
   await page
     .getByPlaceholder('Your employee or personnel number, if you know it')
