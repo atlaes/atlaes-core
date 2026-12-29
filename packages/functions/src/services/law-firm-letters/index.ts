@@ -17,13 +17,15 @@
  */
 
 import { createHash, randomUUID } from 'crypto';
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
 import { downloadFile, getPresignedUrl, uploadFile } from '../../utils/s3';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
+import { payoutDecisions } from '../../drizzle/schema/payout';
 import {
   claimCorrespondence,
+  claimDocuments,
   claimsTable,
   claimWorkflowStates,
 } from '../../drizzle/schema/claims';
@@ -190,6 +192,21 @@ async function casesById(ids: string[]): Promise<Map<string, CaseRef>> {
   );
 }
 
+/**
+ * Letters that are not a refund decision, by the same marks as
+ * LawFirmService.isPayoutDocument.
+ */
+const notPayoutDocument = () =>
+  and(
+    ne(lawFirmLetters.letterType, 'refund_decision'),
+    or(
+      isNull(lawFirmLetters.nextStepAction),
+      ne(lawFirmLetters.nextStepAction, 'record_decision')
+    ),
+    sql`not exists (select 1 from ${payoutDecisions} where ${payoutDecisions.documentId} = ${lawFirmLetters.documentId})`,
+    sql`not exists (select 1 from ${claimDocuments} where ${claimDocuments.documentId} = ${lawFirmLetters.documentId} and ${claimDocuments.documentRole} = 'drv_refund_decision')`
+  );
+
 async function loadLetter(letterId: string): Promise<LetterRow> {
   const [row] = await db
     .select()
@@ -268,6 +285,8 @@ export class LawFirmLettersService {
     userId: string;
     file: File;
     ip?: string | null;
+    /** The uploader has no payout right (answer for a duplicate). */
+    hidePayoutDocuments?: boolean;
   }): Promise<UploadResult> {
     const { firmId, userId, file } = input;
     if (file.size === 0)
@@ -303,7 +322,18 @@ export class LawFirmLettersService {
         ipAddress: input.ip ?? null,
       });
       const [view] = await this.listForFirm(firmId, { ids: [existing.id] });
-      return { duplicate: true, letter: view };
+      const [open] = input.hidePayoutDocuments
+        ? await this.listForFirm(firmId, {
+            ids: [existing.id],
+            hidePayoutDocuments: true,
+          })
+        : [view];
+      // A refund decision someone sent before: say that it is here, not
+      // whose case it is or who sent it.
+      return {
+        duplicate: true,
+        letter: open ?? { ...view, fileName, uploadedBy: null, case: null },
+      };
     }
 
     const ext = fileName.split('.').pop()?.toLowerCase() || 'bin';
@@ -403,7 +433,12 @@ export class LawFirmLettersService {
   /** The firm's own uploads, newest first. */
   static async listForFirm(
     firmId: string,
-    opts: { ids?: string[]; limit?: number } = {}
+    opts: {
+      ids?: string[];
+      limit?: number;
+      /** Leave out refund decisions (reader without the payout right). */
+      hidePayoutDocuments?: boolean;
+    } = {}
   ): Promise<FirmLetterView[]> {
     const rows = await db
       .select({ letter: lawFirmLetters, uploadedBy: users.email })
@@ -412,7 +447,8 @@ export class LawFirmLettersService {
       .where(
         and(
           eq(lawFirmLetters.lawFirmId, firmId),
-          opts.ids ? inArray(lawFirmLetters.id, opts.ids) : undefined
+          opts.ids ? inArray(lawFirmLetters.id, opts.ids) : undefined,
+          opts.hidePayoutDocuments ? notPayoutDocument() : undefined
         )
       )
       .orderBy(desc(lawFirmLetters.createdAt))

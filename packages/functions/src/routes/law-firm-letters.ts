@@ -111,8 +111,10 @@ lawFirmLetters.use(
 
 lawFirmLetters.get('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
-    const letters = await LawFirmLettersService.listForFirm(firm.id);
+    const { firm, membership } = c.get('firm');
+    const letters = await LawFirmLettersService.listForFirm(firm.id, {
+      hidePayoutDocuments: !membership.rights.payouts,
+    });
     return c.json({ success: true, letters });
   } catch (error) {
     return fail(c, error, 'Failed to load letters');
@@ -122,7 +124,7 @@ lawFirmLetters.get('/', async (c) => {
 // One file per request; the page sends a batch two at a time.
 lawFirmLetters.post('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
+    const { firm, membership } = c.get('firm');
     const form = await c.req.formData();
     const file = form.get('file');
     if (!file || !(file instanceof File)) {
@@ -136,6 +138,7 @@ lawFirmLetters.post('/', async (c) => {
       userId: c.get('user').id,
       file,
       ip: portalClientIp(c),
+      hidePayoutDocuments: !membership.rights.payouts,
     });
     return c.json({ success: true, ...result }, result.duplicate ? 200 : 201);
   } catch (error) {
