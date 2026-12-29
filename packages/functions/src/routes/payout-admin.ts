@@ -74,6 +74,7 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
+import { bookedElsewhere } from '../services/payout-queue/booked-elsewhere';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
   DECISION_RECIPIENTS,
@@ -182,10 +183,15 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
+        mayApproveDifference: can(
+          await staffRoleOf(c),
+          'money.approve_difference'
+        ),
       },
       actorOf(c)
     );
-    return c.json({ success: true, decision }, 201);
+    const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+    return c.json({ success: true, decision, note }, 201);
   } catch (error) {
     return payoutFail(c, error, 'Admin payout decision');
   }
@@ -219,9 +225,16 @@ router.patch(
         pid(c, 'id'),
         pid(c, 'decisionId'),
         parsed.data,
-        actorOf(c)
+        actorOf(c),
+        {
+          mayApproveDifference: can(
+            await staffRoleOf(c),
+            'money.approve_difference'
+          ),
+        }
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin payout decision correction');
     }
@@ -233,6 +246,8 @@ const fundsSchema = z.object({
   valueDate: isoDate,
   reference: z.string().max(500).nullable().optional(),
   confirmAdditionalPayment: z.boolean().optional(),
+  // Managers: this credit is known elsewhere and moves to this case.
+  confirmReassignment: z.boolean().optional(),
 });
 
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
@@ -244,6 +259,29 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
     if (denied) return denied;
   }
   try {
+    const known = await bookedElsewhere({
+      claimId: pid(c, 'id'),
+      amountEur: parsed.data.amountEur,
+      valueDate: parsed.data.valueDate,
+      reference: parsed.data.reference,
+    });
+    if (known) {
+      const reason =
+        known === 'returned_line'
+          ? 'This credit was already booked once and came back when its release was cancelled.'
+          : 'A credit with this reference, or this amount and value date, is already recorded on another case.';
+      const denied = await denyWithout(c, 'money.reassign', reason);
+      if (denied) return denied;
+      if (!parsed.data.confirmReassignment)
+        return c.json(
+          {
+            success: false,
+            error: `${reason} Confirm the reassignment to record it on this case.`,
+            code: 'confirm_reassignment',
+          },
+          409
+        );
+    }
     // Through P3's FundsService: funds receipt + this flow's hook + invoice.
     const result = await FundsService.recordFundsReceived({
       claimId: pid(c, 'id'),

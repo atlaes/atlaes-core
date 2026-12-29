@@ -76,7 +76,9 @@ export const requireRole =
  */
 export async function denyWithout(
   c: Context,
-  capability: Capability
+  capability: Capability,
+  /** What was found, said before who may do it. */
+  reason?: string
 ): Promise<Response | null> {
   const user = c.get('user');
   if (user?.role === 'admin' && can(await staffRoleOf(c), capability))
@@ -84,12 +86,24 @@ export async function denyWithout(
   return c.json(
     {
       success: false,
-      error: forbiddenMessage(capability),
+      error: [reason, forbiddenMessage(capability)].filter(Boolean).join(' '),
       code: 'role_forbidden',
       capability,
     },
     403
   );
+}
+
+/** 403 for a caller when the check found a reason, else null. */
+export async function denyCaller(
+  c: Context,
+  problem: () => string | null | Promise<string | null>
+): Promise<Response | null> {
+  if (can(await staffRoleOf(c), 'cases.work')) return null;
+  const error = await problem();
+  return error
+    ? c.json({ success: false, error, code: 'role_forbidden' }, 403)
+    : null;
 }
 
 /** Route guard for one capability; mount after requireRole('admin'). */

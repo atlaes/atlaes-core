@@ -552,6 +552,14 @@ adminPayouts.post(
         z.object({ note: z.string().trim().min(1).max(1000) })
       );
       if (!parsed.success) return invalid(c, parsed);
+      if (
+        await StatementImportService.wasBookedBefore(
+          c.req.param('id') as string
+        )
+      ) {
+        const denied = await denyWithout(c, 'money.reassign');
+        if (denied) return denied;
+      }
       await StatementImportService.dismiss({
         lineId: c.req.param('id') as string,
         adminId: c.get('user').id,

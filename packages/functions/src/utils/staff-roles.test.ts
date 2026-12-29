@@ -3,7 +3,7 @@ import {
   CAPABILITIES,
   ROLE_CAPABILITIES,
   can,
-  defaultStaffRole,
+  DEFAULT_STAFF_ROLE,
   forbiddenMessage,
   type Capability,
 } from './staff-roles';
@@ -27,14 +27,8 @@ describe('staff role capabilities', () => {
     expect(ROLE_CAPABILITIES.caller).toEqual(['calls.work']);
   });
 
-  it('defaults to manager, except for the named case manager', () => {
-    expect(defaultStaffRole('anna@atlaes.de')).toBe('manager');
-    expect(defaultStaffRole('johannes@atlaes.de')).toBe('manager');
-    expect(defaultStaffRole('someone@example.com')).toBe('manager');
-    expect(defaultStaffRole(null)).toBe('manager');
-    expect(defaultStaffRole(' Trixie@GermanyPensionRefund.com ')).toBe(
-      'case_manager'
-    );
+  it('defaults to manager', () => {
+    expect(DEFAULT_STAFF_ROLE).toBe('manager');
   });
 
   it('says who can do it', () => {

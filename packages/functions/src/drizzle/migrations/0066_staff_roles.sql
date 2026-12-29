@@ -1,8 +1,8 @@
 -- Staff roles inside the admin (handover v1.2 ch. 02): manager,
--- case_manager or caller, one row per admin user. No row means the default
--- of utils/staff-roles.ts (manager for everyone except the named case
--- manager), so nobody loses access when this is applied. A table of its own
--- rather than a column on shared.users, so sign-in never depends on it.
+-- case_manager or caller, one row per admin user. No row means manager, so
+-- applying this changes nobody's access; a manager sets the roles in the
+-- admin afterwards. A table of its own rather than a column on shared.users,
+-- so sign-in never depends on it.
 -- Idempotent.
 CREATE TABLE IF NOT EXISTS "shared"."staff_roles" (
 	"user_id" uuid PRIMARY KEY NOT NULL,

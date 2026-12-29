@@ -10,7 +10,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { adminRoleUsable } from '../utils/admin-allowlist';
 import {
-  defaultStaffRole,
+  DEFAULT_STAFF_ROLE,
   isStaffRole,
   type StaffRole,
 } from '../utils/staff-roles';
@@ -39,11 +39,8 @@ export interface StaffMember {
 }
 
 /** The stored role; an unknown value gets the least access. */
-function effectiveRole(
-  stored: string | null | undefined,
-  email: string
-): StaffRole {
-  if (stored == null) return defaultStaffRole(email);
+function effectiveRole(stored: string | null | undefined): StaffRole {
+  if (stored == null) return DEFAULT_STAFF_ROLE;
   return isStaffRole(stored) ? stored : 'caller';
 }
 
@@ -60,7 +57,7 @@ export class StaffRolesService {
    * Between a deploy and its migration the table is missing; no role can
    * have been set yet, so the default applies. Any other error is thrown.
    */
-  static async roleOf(user: { id: string; email: string }): Promise<StaffRole> {
+  static async roleOf(user: { id: string }): Promise<StaffRole> {
     let stored: string | null = null;
     try {
       const [row] = await db
@@ -72,7 +69,7 @@ export class StaffRolesService {
     } catch (error) {
       if (!isMissingTable(error)) throw error;
     }
-    return effectiveRole(stored, user.email);
+    return effectiveRole(stored);
   }
 
   /** Everyone who can use the admin on this stage. */
@@ -101,7 +98,7 @@ export class StaffRolesService {
         id: r.id,
         email: r.email,
         name: [r.firstName, r.lastName].filter(Boolean).join(' ') || null,
-        role: effectiveRole(r.role, r.email),
+        role: effectiveRole(r.role),
         assigned: r.role != null,
         updatedAt: r.updatedAt?.toISOString() ?? null,
         updatedByEmail: r.updatedByEmail ?? null,

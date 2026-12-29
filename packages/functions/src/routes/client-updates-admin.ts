@@ -11,10 +11,14 @@ import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
 import {
-  denyWithout,
+  denyCaller,
   requireCapability,
   staffRoleOf,
 } from '../middleware/roles';
+import {
+  callerActionProblem,
+  callerContactProblem,
+} from '../middleware/caller-routes';
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
@@ -387,6 +391,10 @@ const officeActionSchema = z.object({
 router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, officeActionSchema);
   if (!parsed.ok) return parsed.res;
+  const denied = await denyCaller(c, () =>
+    callerActionProblem(c.req.param('id') as string, parsed.data)
+  );
+  if (denied) return denied;
   try {
     const action = await ClientUpdatesService.setOfficeAction(
       c.req.param('id'),
@@ -490,15 +498,15 @@ router.get('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
 router.post('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, contactSchema);
   if (!parsed.ok) return parsed.res;
-  // Becomes a task in the client's account.
-  if (parsed.data.customerAction?.trim()) {
-    const denied = await denyWithout(c, 'customer.contact');
-    if (denied) return denied;
-  }
+  const denied = await denyCaller(c, () => callerContactProblem(parsed.data));
+  if (denied) return denied;
   try {
     const result = await ClientUpdatesService.logContact(
       c.req.param('id'),
-      parsed.data,
+      // A caller logs under their own name.
+      can(await staffRoleOf(c), 'cases.work')
+        ? parsed.data
+        : { ...parsed.data, loggedByName: null },
       actorOf(c)
     );
     return c.json({ success: true, ...result }, 201);

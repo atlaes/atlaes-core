@@ -61,17 +61,10 @@ export function can(role: StaffRole, capability: Capability): boolean {
 }
 
 /**
- * Admins nobody assigned a role are managers: full access, as before roles
- * existed. The one exception is the case manager the handover names, whose
- * account the admin allowlist knows. A role set in the admin wins.
+ * Admins nobody assigned a role: full access, as before roles existed. A
+ * manager sets the other roles under Settings.
  */
-const DEFAULT_ROLES: Record<string, StaffRole> = {
-  'trixie@germanypensionrefund.com': 'case_manager',
-};
-
-export function defaultStaffRole(email: string | null | undefined): StaffRole {
-  return DEFAULT_ROLES[(email ?? '').trim().toLowerCase()] ?? 'manager';
-}
+export const DEFAULT_STAFF_ROLE: StaffRole = 'manager';
 
 export function forbiddenMessage(capability: Capability): string {
   const who =
