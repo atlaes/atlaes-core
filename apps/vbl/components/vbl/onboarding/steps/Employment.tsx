@@ -9,6 +9,7 @@ import {
   type BavDurchfuehrungsweg,
 } from '@/contexts/OnboardingContext';
 import { DatePartsInput } from '../DatePartsInput';
+import { EmployerInput } from '../../EmployerInput';
 
 interface EmploymentProps {
   onNext: () => void;
@@ -180,10 +181,10 @@ export const Employment: React.FC<EmploymentProps> = ({ onNext }) => {
             label="Employer (legal name)"
             showMissing={showMissing && missing.employerName}
           />
-          <input
-            type="text"
+          <EmployerInput
             value={employment.employerName}
-            onChange={(e) => updateEmployment({ employerName: e.target.value })}
+            onChange={(employerName) => updateEmployment({ employerName })}
+            invalid={showMissing && missing.employerName}
             placeholder="e.g. Muster Technologies GmbH"
             className={`${INPUT_CLASS} ${
               showMissing && missing.employerName
