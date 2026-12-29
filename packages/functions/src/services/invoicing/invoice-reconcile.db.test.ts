@@ -18,11 +18,13 @@ import path from 'path';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, users } from '../../drizzle/schema/shared';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
+import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { payoutReleases } from '../../drizzle/schema/payout';
-import { invoices } from '../../drizzle/schema/payout-queue';
+import { fundsReceipts, invoices } from '../../drizzle/schema/payout-queue';
 import { publishedDecision } from '../../test/payout';
 import * as mail from '../email';
+import { claimPayoutColumns } from '../payout-queue/claim-columns';
 import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
@@ -137,6 +139,13 @@ const rows = async (claimId: string, kind = 'invoice') =>
   (await InvoicingService.listForClaim(claimId)).filter((i) => i.kind === kind);
 const release = async (id: string) =>
   (await db.select().from(payoutReleases).where(eq(payoutReleases.id, id)))[0];
+const invitations = async (claimId: string) =>
+  (
+    await db
+      .select()
+      .from(payoutEmailLog)
+      .where(eq(payoutEmailLog.claimId, claimId))
+  ).filter((m) => m.eventKey.startsWith('E1:')).length;
 /** The last attempt was long enough ago to look it up. */
 const later = (id: string) =>
   db
@@ -183,6 +192,31 @@ describe('invoice after the match', () => {
       { refundAmountEur: 4000 },
       actor
     );
+    // The difference was seen: held for a manager, so no invoice and no
+    // invitation, also when an interrupted run is finished or by the check.
+    const held = await release(f.payoutReleaseId);
+    expect(held).toMatchObject({ matchedAt: null, invitedAt: null });
+    expect(held.matchHeldAt).not.toBeNull();
+    await PayoutFlowService.recheckOpenRelease(id, actor);
+    await PayoutFlowService.sweepMissingInvoices({
+      now: new Date(Date.now() + 3_600_000),
+    });
+    expect(await rows(id)).toHaveLength(0);
+    expect(await invitations(id)).toBe(0);
+    await expect(
+      PayoutFlowService.matchRelease(f.payoutReleaseId, {}, actor)
+    ).rejects.toMatchObject({ code: 'reason_required' });
+    expect(count('invoice')).toBe(before);
+
+    const approve = () =>
+      PayoutFlowService.matchRelease(
+        f.payoutReleaseId,
+        { note: 'typing error in the decision' },
+        actor
+      );
+    await approve();
+    await approve().catch(() => undefined);
+    await PayoutFlowService.recheckOpenRelease(id, actor);
     expect(await rows(id)).toHaveLength(1);
     expect((await release(f.payoutReleaseId)).invoiceNumber).toMatch(/^NR-/);
     expect(count('invoice')).toBe(before + 1);
@@ -688,6 +722,161 @@ describe('a matched release without an invoice', () => {
     await Promise.allSettled(
       [1, 2, 3, 4].map(() => InvoicingService.createForRelease(payoutReleaseId))
     );
+    expect(notices).toHaveLength(1);
+  });
+
+  const typed = (releaseId: string, invoiceNumber: string) =>
+    db
+      .update(payoutReleases)
+      .set({ invoiceNumber })
+      .where(eq(payoutReleases.id, releaseId));
+  /** Matched a while ago; the invoice step did not run. */
+  const uninvoiced = async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    const step = vi
+      .spyOn(InvoicingService, 'createForRelease')
+      .mockResolvedValue(null);
+    const { payoutReleaseId } = await fund(id);
+    step.mockRestore();
+    await aged(payoutReleaseId);
+    return { id, releaseId: payoutReleaseId };
+  };
+  const setClaim = (id: string, set: object) =>
+    db.update(claimsTable).set(set).where(eq(claimsTable.id, id));
+  const forStaff: [
+    string,
+    RegExp,
+    (id: string, releaseId: string) => Promise<unknown>,
+  ][] = [
+    [
+      'a rejected claim',
+      /rejected or withdrawn/,
+      (id) => setClaim(id, { status: 'rejected' }),
+    ],
+    [
+      'a completed claim',
+      /completed/,
+      (id) => setClaim(id, { status: 'completed' }),
+    ],
+    [
+      'a withdrawn contract',
+      /withdrew/,
+      (id) =>
+        db.insert(contractWithdrawals).values({
+          claimId: id,
+          userId,
+          policyVersion: 'test',
+          declarationText: 'test',
+          receivedAt: new Date(),
+        }),
+    ],
+    [
+      'a payout hold',
+      /on hold/,
+      (id) => setClaim(id, { payoutHoldAt: new Date() }),
+    ],
+    [
+      'a number typed by hand',
+      /invoice number entered by hand \(RE-HAND\): check Lexware/,
+      (_id, releaseId) => typed(releaseId, 'RE-HAND'),
+    ],
+    [
+      'a number typed on the case',
+      /invoice number entered by hand \(RE-HAND\): check Lexware/,
+      (id) =>
+        db
+          .update(claimPayoutColumns)
+          .set({ invoiceNumber: 'RE-HAND' })
+          .where(eq(claimPayoutColumns.id, id)),
+    ],
+  ];
+  it.each(forStaff)('%s is left to staff', async (_name, text, arrange) => {
+    const { id, releaseId } = await uninvoiced();
+    await arrange(id, releaseId);
+    const sent = lx.sent.length;
+    const number = (await release(releaseId)).invoiceNumber;
+    for (let i = 0; i < 2; i++)
+      expect(await PayoutFlowService.sweepMissingInvoices()).toEqual({
+        found: 1,
+        missing: 1,
+        skipped: 1,
+      });
+    expect(lx.sent).toHaveLength(sent);
+    expect(await rows(id)).toHaveLength(0);
+    expect((await release(releaseId)).invoiceNumber).toBe(number);
+    expect(await invitations(id)).toBe(0);
+    // Listed once a day.
+    expect(notices).toHaveLength(1);
+    expect(notices[0].subject).toMatch(/^Invoice needs a decision/);
+    expect(notices[0].detailLines.join(' ')).toMatch(text);
+    await setClaim(id, { status: 'submitted', payoutHoldAt: null });
+    await db
+      .update(payoutReleases)
+      .set({ status: 'cancelled' })
+      .where(eq(payoutReleases.id, releaseId));
+  });
+
+  it('a number typed by hand stays until staff looked in Lexware', async () => {
+    const { id, releaseId } = await uninvoiced();
+    await typed(releaseId, 'RE-HAND');
+    const view = await PayoutEscrowService.adminView(id);
+    expect(view.releases[0].typedInvoiceNumber).toBe('RE-HAND');
+    const sent = lx.sent.length;
+    expect(await InvoicingService.createForRelease(releaseId)).toBeNull();
+    await expect(
+      InvoicingService.issueForRelease(releaseId, actor.id)
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/RE-HAND was entered by hand/),
+    });
+    const [receipt] = await db
+      .select()
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.payoutReleaseId, releaseId));
+    const [pending] = await db
+      .insert(invoices)
+      .values({
+        claimId: id,
+        fundsReceiptId: receipt.id,
+        provider: 'none',
+        status: 'pending',
+        createOutcome: 'not_created',
+        grossAmount: '211.50',
+        taxRatePercent: '19.00',
+        voucherDate: todayBerlin(),
+      })
+      .returning();
+    await expect(
+      InvoicingService.retryPending(pending.id, actor.id)
+    ).rejects.toMatchObject({ status: 409 });
+    expect(lx.sent).toHaveLength(sent);
+    expect((await release(releaseId)).invoiceNumber).toBe('RE-HAND');
+    await InvoicingService.issueForRelease(releaseId, actor.id, {
+      confirmedAbsent: true,
+    });
+    expect(lx.sent).toHaveLength(sent + 1);
+    expect((await release(releaseId)).invoiceNumber).toMatch(/^NR-/);
+  });
+
+  it('a row that was certainly not created is reported at once', async () => {
+    const { id, releaseId } = await uninvoiced();
+    const [receipt] = await db
+      .select()
+      .from(fundsReceipts)
+      .where(eq(fundsReceipts.payoutReleaseId, releaseId));
+    await db.insert(invoices).values({
+      claimId: id,
+      fundsReceiptId: receipt.id,
+      provider: 'none',
+      status: 'pending',
+      createOutcome: 'not_created',
+      createAttemptedAt: new Date(),
+      grossAmount: '211.50',
+      taxRatePercent: '19.00',
+      voucherDate: todayBerlin(),
+    });
+    await InvoicingService.alertMissing(releaseId, 'not connected');
     expect(notices).toHaveLength(1);
   });
 

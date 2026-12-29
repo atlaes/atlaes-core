@@ -43,6 +43,7 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
+import { hasExistingWithdrawal } from '../contract-withdrawal';
 import { StaffRolesService } from '../staff-roles';
 import { differingReleases, isMatchHeld, matchHeldNote } from './match-hold';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
@@ -1534,7 +1535,9 @@ export class PayoutFlowService {
    * refused, no answer, process ended). Tried again the safe way, which
    * looks a doubtful one up first; ops hear of each that is still missing.
    * No new try starts once `timeLeftMs` is short: a Lexware that does not
-   * answer can hold one release for about two minutes.
+   * answer can hold one release for about two minutes. Cases that staff
+   * have to look at first (closed, withdrawn, on hold, number typed by
+   * hand) are only listed for ops: no invoice, no invitation.
    */
   static async sweepMissingInvoices(
     opts: { now?: Date; timeLeftMs?: () => number } = {}
@@ -1545,6 +1548,8 @@ export class PayoutFlowService {
       .select({
         id: payoutReleases.id,
         claimId: payoutReleases.claimId,
+        status: claimsTable.status,
+        payoutHoldAt: claimsTable.payoutHoldAt,
         fee: fundsReceipts.fee,
         atlaesShare: fundsReceipts.atlaesShare,
         valueDate: fundsReceipts.valueDate,
@@ -1554,9 +1559,11 @@ export class PayoutFlowService {
         fundsReceipts,
         eq(fundsReceipts.payoutReleaseId, payoutReleases.id)
       )
+      .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
       .where(
         and(
           eq(payoutReleases.status, 'open'),
+          // Under match hold = not matched: never in here.
           lt(payoutReleases.matchedAt, before),
           notExists(
             db
@@ -1592,13 +1599,21 @@ export class PayoutFlowService {
               cfg
             ) > 0
         )
-        .map((r) => [r.id, r.claimId])
+        .map((r) => [r.id, r])
     );
     let missing = 0;
     let skipped = 0;
     const { InvoicingService, getInvoiceProvider } =
       await import('../invoicing');
-    for (const [id, claimId] of due) {
+    for (const [id, row] of due) {
+      const { claimId } = row;
+      const forStaff = await this.invoiceForStaff(row);
+      if (forStaff) {
+        await InvoicingService.alertMissing(id, forStaff, true);
+        skipped++;
+        missing++;
+        continue;
+      }
       const late = (opts.timeLeftMs?.() ?? Infinity) < SWEEP_MIN_LEFT_MS;
       // Without a connection a retry would only leave an empty row behind.
       if (late || (await getInvoiceProvider()).name === 'none') {
@@ -1630,6 +1645,24 @@ export class PayoutFlowService {
         skipped,
       });
     return { found: due.size, missing, skipped };
+  }
+
+  /** Why the daily check must not create the invoice itself, or null. */
+  private static async invoiceForStaff(r: {
+    id: string;
+    claimId: string;
+    status: string;
+    payoutHoldAt: Date | null;
+  }): Promise<string | null> {
+    if (r.status === 'rejected' || r.status === 'completed')
+      return `Needs a decision: the claim is ${r.status === 'rejected' ? 'rejected or withdrawn' : 'completed'}, but a matched payout is still open.`;
+    if (await hasExistingWithdrawal(r.claimId))
+      return 'Needs a decision: the client withdrew from the contract, but a matched payout is still open.';
+    if (r.payoutHoldAt)
+      return 'Needs a decision: the payout is on hold. The invoice is created once the hold is lifted.';
+    const { InvoicingService } = await import('../invoicing');
+    const typed = await InvoicingService.handTypedNumber(r.id);
+    return typed ? InvoicingService.handTypedNote(typed) : null;
   }
 
   /**
@@ -1865,7 +1898,7 @@ export class PayoutFlowService {
     };
     const overridden =
       source === 'admin' &&
-      checkDecisionType(claim, evidence, actor).overridden;
+      (await checkDecisionType(claim, evidence, actor)).overridden;
     const documentId = await this.storeFile(
       claim,
       'bescheid',
@@ -2111,11 +2144,17 @@ export class PayoutFlowService {
       readinessGated(claim) &&
       (awardTouched ||
         (patch.refundAmountEur !== undefined && d.refundAmountEur !== null));
+    // The approval covered the amount it was given for.
+    const voidsApproval =
+      !!d.awardApprovedBy &&
+      set.refundAmountEur !== undefined &&
+      set.refundAmountEur !== d.refundAmountEur;
     const mayApprove =
-      changesAward &&
+      (changesAward || voidsApproval) &&
       (await StaffRolesService.staffCan(actor.id, 'money.approve_difference'));
     if (awardTouched)
       set.awardApprovedBy = mayApprove && set.awardBasis ? actor.id : null;
+    else if (voidsApproval && !mayApprove) set.awardApprovedBy = null;
     const explainsAward =
       changesAward &&
       !mayApprove &&
@@ -2294,7 +2333,7 @@ export class PayoutFlowService {
       confirmed: input.confirmRefundDecision,
       overrideReason: input.decisionTypeOverride,
     };
-    const { overridden } = checkDecisionType(claim, evidence, actor);
+    const { overridden } = await checkDecisionType(claim, evidence, actor);
     const set: Partial<typeof payoutDecisions.$inferInsert> = {
       publishedAt: new Date(),
       publishedBy: actor.id,

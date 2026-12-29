@@ -110,6 +110,8 @@ export interface EscrowRelease {
     } | null;
   } | null;
   invoiceNumber: string | null;
+  /** Entered by hand; no Lexware document of ours has it. */
+  typedInvoiceNumber?: string | null;
   /** false once earlier payouts used up the fee cap. */
   invoiceNeeded: boolean;
   /** Latest Lexware invoice for the release; null until one was attempted. */
@@ -175,6 +177,8 @@ export interface EscrowRelease {
       | null;
     /** Additional award: the newly payable amount. */
     decisionAmountEur: number | null;
+    /** The difference that was seen, also after a correction. */
+    heldReason?: string | null;
     /** Set while only a manager may match, with the reason. */
     managerNote?: string | null;
   };
@@ -585,8 +589,15 @@ export async function clearReleaseReview(
  * client is then invited once. A reason is required when the amounts
  * differ.
  */
-export async function matchRelease(releaseId: string, note: string | null) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, { note });
+export async function matchRelease(
+  releaseId: string,
+  note: string | null,
+  evidenceDocumentId: string | null = null
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, {
+    note,
+    evidenceDocumentId,
+  });
 }
 
 /** Managed conversion is available for the country and currency asked for. */

@@ -1192,6 +1192,10 @@ export class PayoutEscrowService {
       .where(
         and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
       );
+    const { InvoicingService } = await import('../invoicing');
+    const typedNumbers = new Map<string, string | null>();
+    for (const r of releases)
+      typedNumbers.set(r.id, await InvoicingService.handTypedNumber(r.id));
     const transferOf = (releaseId: string) =>
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
@@ -1374,6 +1378,7 @@ export class PayoutEscrowService {
             : null,
           clientAmountEur: Number(r.clientAmountEur),
           invoiceNumber: r.invoiceNumber ?? null,
+          typedInvoiceNumber: typedNumbers.get(r.id) ?? null,
           invoiceNeeded: needsInvoice(r),
           invoice: invoiceOf(r.id),
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
@@ -1406,6 +1411,8 @@ export class PayoutEscrowService {
                   : null,
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
+            // The difference that was seen, also after a correction.
+            heldReason: gated && isMatchHeld(r) ? r.matchHeldReason : null,
             // Set while only a manager may match (match-hold.ts).
             managerNote:
               gated &&

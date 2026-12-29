@@ -114,6 +114,7 @@ const UNCERTAIN = 'It is not certain whether';
 
 /** A create call for this row is running: its outcome is not written yet. */
 const inFlight = (row: InvoiceRow) =>
+  row.createOutcome === 'unknown' &&
   !row.lastError &&
   !!row.createAttemptedAt &&
   Date.now() - row.createAttemptedAt.getTime() < SETTLE_MS;
@@ -148,6 +149,11 @@ export class InvoicingService {
     const { claim, input } = await this.receiptInput(receipt);
     if (!(input.grossAmount > 0)) return null;
     if (await this.releaseProblem(db, claim, releaseId)) return null;
+    const typed = await this.handTypedNumber(releaseId);
+    if (typed) {
+      await this.alertMissing(releaseId, this.handTypedNote(typed), true);
+      return null;
+    }
     const [any] = await db
       .select({ id: invoices.id })
       .from(invoices)
@@ -194,6 +200,76 @@ export class InvoicingService {
       )
       .limit(1);
     return !!row;
+  }
+
+  /**
+   * An invoice number on the release or its case that no Lexware document of
+   * ours has: typed by hand before the platform created invoices. That
+   * invoice exists, so nothing may create another one or replace the number
+   * until staff looked in Lexware.
+   */
+  static async handTypedNumber(releaseId: string): Promise<string | null> {
+    const [r] = await db
+      .select({
+        claimId: payoutReleases.claimId,
+        own: payoutReleases.invoiceNumber,
+        onCase: claimPayoutColumns.invoiceNumber,
+      })
+      .from(payoutReleases)
+      .innerJoin(
+        claimPayoutColumns,
+        eq(claimPayoutColumns.id, payoutReleases.claimId)
+      )
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    const number = r?.own?.trim() || r?.onCase?.trim();
+    if (!number) return null;
+    const [ours] = await db
+      .select({ id: invoices.id })
+      .from(invoices)
+      .where(
+        and(
+          eq(invoices.claimId, r.claimId),
+          eq(invoices.invoiceNumber, number),
+          isNotNull(invoices.providerId)
+        )
+      )
+      .limit(1);
+    if (ours) return null;
+    if (!r.own?.trim()) {
+      // The number of an earlier payout of the case.
+      const [earlier] = await db
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(
+          and(
+            eq(payoutReleases.claimId, r.claimId),
+            eq(payoutReleases.invoiceNumber, number),
+            ne(payoutReleases.id, releaseId)
+          )
+        )
+        .limit(1);
+      if (earlier) return null;
+    }
+    return number;
+  }
+
+  static handTypedNote(number: string): string {
+    return `Needs a decision: invoice number entered by hand (${number}): check Lexware.`;
+  }
+
+  /** The way on for staff who looked: a manager confirms it is not there. */
+  private static async refuseHandTyped(
+    releaseId: string | null,
+    opts: RetryOptions
+  ): Promise<void> {
+    if (!releaseId || opts.confirmedAbsent) return;
+    const typed = await this.handTypedNumber(releaseId);
+    if (typed)
+      throw new InvoicingError(
+        `The invoice number ${typed} was entered by hand, so no invoice was created. Look it up in Lexware. If it is not there, a manager can confirm that and create it.`,
+        409
+      );
   }
 
   private static async liveInvoice(
@@ -447,7 +523,12 @@ export class InvoicingService {
    * The invoice step of a release failed, maybe before there was a row.
    * Never throws.
    */
-  static async alertMissing(releaseId: string, reason: string): Promise<void> {
+  static async alertMissing(
+    releaseId: string,
+    reason: string,
+    /** Nothing is created before staff decided. */
+    decision = false
+  ): Promise<void> {
     try {
       const [receipt] = await db
         .select()
@@ -460,7 +541,12 @@ export class InvoicingService {
       // be read (that may be the very reason).
       const row = await this.liveInvoice(db, receipt.id).catch(() => null);
       if (row && (row.status !== 'pending' || inFlight(row))) return;
-      await this.alertOps(await this.claimOf(receipt.claimId), row, reason);
+      await this.alertOps(
+        await this.claimOf(receipt.claimId),
+        row,
+        reason,
+        decision
+      );
     } catch (error) {
       logger.error('[Invoicing] ops notice failed', {
         releaseId,
@@ -491,12 +577,15 @@ export class InvoicingService {
   private static async alertOps(
     claim: ClaimRow,
     row: InvoiceRow | null,
-    reason: string | null
+    reason: string | null,
+    decision = false
   ): Promise<void> {
     const kind = row?.kind ?? 'invoice';
     const day = todayBerlin();
     try {
-      const next = await this.nextStep(claim, row);
+      const next = decision
+        ? 'Nothing is created automatically and the client is not invited. Look in Lexware, then open the case, Escrow payout, and decide there.'
+        : await this.nextStep(claim, row);
       const mine: string | null = await db.transaction(async (tx: any) => {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtextextended(${`invoice-alert:${claim.id}`}, 0))`
@@ -532,9 +621,11 @@ export class InvoicingService {
       const { adminCaseUrl } = await import('../client-updates');
       const sent = await sendOpsClaimAttentionEmail({
         brand: mailBrandForClaim(claim),
-        subject: row
-          ? `Lexware ${documentName(kind)} not confirmed: ${name}`
-          : `Invoice missing: ${name}`,
+        subject: decision
+          ? `Invoice needs a decision: ${name}`
+          : row
+            ? `Lexware ${documentName(kind)} not confirmed: ${name}`
+            : `Invoice missing: ${name}`,
         summary: row
           ? `The Lexware ${documentName(kind)} for ${name} could not be completed.`
           : `The funds of ${name} are booked, but the Lexware invoice was not created.`,
@@ -962,6 +1053,7 @@ export class InvoicingService {
         409
       );
     }
+    await this.refuseHandTyped(releaseId, opts);
     return latest
       ? this.retryPending(latest.id, actorId, opts)
       : this.issue(receipt.id, actorId);
@@ -991,6 +1083,12 @@ export class InvoicingService {
     ) {
       throw new Error('Invalid state: only pending invoices can be retried');
     }
+    // One with an id is only read: its document exists.
+    if (row.fundsReceiptId && !row.providerId)
+      await this.refuseHandTyped(
+        (await this.receiptById(row.fundsReceiptId)).payoutReleaseId,
+        opts
+      );
     const existing = await this.reconcile(row, actorId, opts);
     if (existing) return this.readBack(existing, actorId);
     if (row.kind === 'cancellation')

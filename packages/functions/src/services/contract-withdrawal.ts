@@ -214,7 +214,7 @@ function buildContractDetails(
   };
 }
 
-async function hasExistingWithdrawal(claimId: string): Promise<boolean> {
+export async function hasExistingWithdrawal(claimId: string): Promise<boolean> {
   const [existing] = await db
     .select({ id: contractWithdrawals.id })
     .from(contractWithdrawals)

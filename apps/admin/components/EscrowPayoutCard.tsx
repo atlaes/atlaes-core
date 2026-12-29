@@ -34,6 +34,7 @@ import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
 } from '@/components/DecisionOverride';
+import { getClaimDetail } from '@/lib/admin-api';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { DelayNote, TransferProgress } from './TransferProgress';
@@ -260,6 +261,11 @@ export function EscrowPayoutCard({
             key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
             claimId={claimId}
             decision={s.decision}
+            waiting={
+              (s.releases ?? []).find(
+                (r) => r.status === 'open' && !r.readiness.matchedAt
+              )?.readiness ?? null
+            }
             onDone={refresh}
           />
         )}
@@ -884,9 +890,9 @@ function ReleaseRow({
   });
   const inv = r.invoice;
   const issued = inv?.status === 'issued' || inv?.status === 'paid';
-  // A number on the release with no Lexware invoice behind it was typed in
-  // by hand before this was locked down.
-  const handTyped = !!r.invoiceNumber && !issued;
+  // A number with no Lexware invoice behind it was typed in by hand before
+  // this was locked down.
+  const handTyped = !issued && !!r.typedInvoiceNumber;
   const waitsForMatch =
     r.status === 'open' && r.readiness.gated && !r.readiness.matchedAt;
   return (
@@ -933,8 +939,9 @@ function ReleaseRow({
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           {handTyped && (
             <p>
-              The number {r.invoiceNumber} was entered by hand and does not
-              exist in Lexware.
+              The invoice number {r.typedInvoiceNumber} was entered by hand:
+              check Lexware. Only if there is no invoice there, a manager can
+              create one; it replaces this number.
             </p>
           )}
           {inv?.error && <p className="text-xs">Lexware: {inv.error}</p>}
@@ -944,19 +951,21 @@ function ReleaseRow({
                 The client can sign the payment instruction once Lexware has
                 created the invoice. Lexware assigns the number.
               </p>
-              <Button
-                disabled={act.isPending}
-                onClick={() =>
-                  act.mutate(() => createReleaseInvoice(r.releaseId))
-                }
-              >
-                {act.isPending
-                  ? 'Checking...'
-                  : inv?.unconfirmed
-                    ? 'Look it up in Lexware again'
-                    : 'Create invoice in Lexware'}
-              </Button>
-              {inv?.unconfirmed && (
+              {!handTyped && (
+                <Button
+                  disabled={act.isPending}
+                  onClick={() =>
+                    act.mutate(() => createReleaseInvoice(r.releaseId))
+                  }
+                >
+                  {act.isPending
+                    ? 'Checking...'
+                    : inv?.unconfirmed
+                      ? 'Look it up in Lexware again'
+                      : 'Create invoice in Lexware'}
+                </Button>
+              )}
+              {(inv?.unconfirmed || handTyped) && (
                 <Button
                   variant="danger"
                   disabled={act.isPending}
@@ -983,9 +992,12 @@ function ReleaseRow({
       )}
       {r.status === 'open' && r.readiness.gated && (
         <Readiness
+          claimId={claimId}
           r={r}
           busy={act.isPending}
-          onMatch={(note) => act.mutate(() => matchRelease(r.releaseId, note))}
+          onMatch={(note, evidence) =>
+            act.mutate(() => matchRelease(r.releaseId, note, evidence))
+          }
         />
       )}
       <PayoutMethodLine
@@ -1226,15 +1238,26 @@ const MATCHED_BY: Record<string, string> = {
  * task or screen) until the published decision is matched to these funds.
  */
 function Readiness({
+  claimId,
   r,
   busy,
   onMatch,
 }: {
+  claimId: string;
   r: EscrowRelease;
   busy: boolean;
-  onMatch: (note: string | null) => void;
+  onMatch: (note: string | null, evidenceDocumentId: string | null) => void;
 }) {
   const x = r.readiness;
+  const [note, setNote] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const needsReason = !x.matchedAt && !!(x.gap || x.heldReason);
+  const claim = useQuery({
+    queryKey: ['admin-claim', claimId],
+    queryFn: () => getClaimDetail(claimId),
+    enabled: needsReason,
+  });
+  const documents = (claim.data?.documents ?? []).filter((d) => d.document);
   if (x.matchedAt)
     return (
       <p className="text-xs text-gray-500">
@@ -1257,31 +1280,66 @@ function Readiness({
             : x.gap === 'amount_mismatch'
               ? `The decision ${r.additional ? 'newly awards' : 'says'} ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
               : 'Waiting for staff to match the decision to these funds.';
+  const canMatch = x.gap !== 'decision_missing' && x.gap !== 'award_unclear';
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">Not open to the client yet</p>
       <p className="text-xs">{text}</p>
       {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
-      {x.gap !== 'decision_missing' && x.gap !== 'award_unclear' && (
+      {canMatch && needsReason && (
+        <>
+          <Field
+            label={
+              x.gap === 'decision_paid'
+                ? 'Why does this credit belong to the decision that was already paid out?'
+                : x.gap
+                  ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                  : `${x.heldReason} Why do you approve this match?`
+            }
+            htmlFor={`match-note-${r.releaseId}`}
+          >
+            <textarea
+              id={`match-note-${r.releaseId}`}
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          {documents.length > 0 && (
+            <Field
+              label="Document that supports it (optional)"
+              htmlFor={`match-evidence-${r.releaseId}`}
+            >
+              <select
+                id={`match-evidence-${r.releaseId}`}
+                value={evidence}
+                onChange={(e) => setEvidence(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">None</option>
+                {documents.map((d) => (
+                  <option key={d.id} value={d.documentId}>
+                    {d.document?.fileName} ({formatDate(d.createdAt)})
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+        </>
+      )}
+      {canMatch && (
         <Button
           variant="primary"
-          disabled={busy}
+          disabled={busy || (needsReason && !note.trim())}
           onClick={() => {
-            if (x.gap || x.managerNote) {
-              const note = window.prompt(
-                x.gap === 'decision_paid'
-                  ? 'Why does this credit belong to the decision that was already paid out?'
-                  : !x.gap
-                    ? 'The amounts agree now, but not before. Why do you approve this match?'
-                    : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
-              );
-              if (note && note.trim()) onMatch(note.trim());
-            } else if (
+            if (needsReason) onMatch(note.trim(), evidence || null);
+            else if (
               window.confirm(
                 'Match the latest published decision to these funds? The client is invited once.'
               )
             )
-              onMatch(null);
+              onMatch(null, null);
           }}
         >
           Match decision to these funds

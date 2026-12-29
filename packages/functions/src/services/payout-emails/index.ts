@@ -88,6 +88,7 @@ import {
   type PayoutProduct,
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
+import { hasExistingWithdrawal } from '../contract-withdrawal';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -499,7 +500,12 @@ export class PayoutEmailService {
         pendingUpload,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
-        signingPaused: await OpsSettingsService.signingPaused(),
+        // GPR: nobody is asked to sign on a rejected or withdrawn claim.
+        signingPaused:
+          (await OpsSettingsService.signingPaused()) ||
+          (gated &&
+            (claim.status === 'rejected' ||
+              (await hasExistingWithdrawal(claimId)))),
         contactPaused,
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),

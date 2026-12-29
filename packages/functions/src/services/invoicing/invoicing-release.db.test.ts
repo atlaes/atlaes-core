@@ -235,14 +235,20 @@ describe('InvoicingService.issueForRelease', () => {
     expect(lexwareCalls).toBe(calls + 1);
   });
 
-  it('replaces a number typed in by hand on an open release', async () => {
+  it('replaces a number typed in by hand once staff looked in Lexware', async () => {
     const { releaseId } = await claimWithFunds(3);
     // How releases got numbers before the admin field was removed.
     await PayoutFlowService.setInvoiceNumber(releaseId, 'HAND-123');
     expect((await release(releaseId)).invoiceNumber).toBe('HAND-123');
 
     setInvoiceProviderForTests(lexware);
-    const inv = await InvoicingService.issueForRelease(releaseId, null);
+    await expect(
+      InvoicingService.issueForRelease(releaseId, null)
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await release(releaseId)).invoiceNumber).toBe('HAND-123');
+    const inv = await InvoicingService.issueForRelease(releaseId, null, {
+      confirmedAbsent: true,
+    });
     expect(inv.status).toBe('issued');
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
   });
