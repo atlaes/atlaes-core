@@ -13,8 +13,14 @@
  *   POST /:id/assign       { ownerId, reason?, expectedOwnerId? }
  *   POST /:id/due-date     { dueDate, reason }
  *   POST /:id/priority     { priority, reason? }
+ *   POST /:id/hard-deadline { hardDeadline | null, reason }
+ *   POST /:id/edit         { title, detail? }
  *   POST /:id/close        { note, outcome? }
  *   POST /:id/reopen       { reason }
+ *
+ *   POST /backfill         managers: { dryRun } → tasks for work that was
+ *                          open before there were tasks; dryRun (default
+ *                          true) only counts
  *
  * The caller role gets GET /, GET /:id, close and due-date, for the calls
  * assigned to them (middleware/caller-routes.ts and the service).
@@ -24,9 +30,17 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
-import { requireRole, staffRoleOf } from '../middleware/roles';
+import {
+  requireCapability,
+  requireRole,
+  staffRoleOf,
+} from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
-import { StaffTaskError, StaffTasksService } from '../services/staff-tasks';
+import {
+  StaffTaskError,
+  StaffTaskSources,
+  StaffTasksService,
+} from '../services/staff-tasks';
 import {
   STAFF_TASK_PRIORITIES,
   STAFF_TASK_STATUSES,
@@ -123,6 +137,15 @@ router.get('/:id', validateUuidParams('id'), (c) =>
   )
 );
 
+router.post('/backfill', requireCapability('tasks.manage'), async (c) =>
+  answer(
+    c,
+    z.object({ dryRun: z.boolean().default(true) }),
+    await body(c),
+    (data, viewer) => StaffTaskSources.backfill(data.dryRun, viewer.id)
+  )
+);
+
 const createSchema = z.object({
   claimId: z.string().uuid(),
   type,
@@ -175,6 +198,28 @@ const prioritySchema = z.object({
 router.post('/:id/priority', validateUuidParams('id'), async (c) =>
   answer(c, prioritySchema, await body(c), async (data, viewer) => ({
     task: await StaffTasksService.setPriority(id(c), data, viewer),
+  }))
+);
+
+const hardDeadlineSchema = z.object({
+  hardDeadline: isoDate.nullable(),
+  reason: note.default(''),
+});
+
+router.post('/:id/hard-deadline', validateUuidParams('id'), async (c) =>
+  answer(c, hardDeadlineSchema, await body(c), async (data, viewer) => ({
+    task: await StaffTasksService.setHardDeadline(id(c), data, viewer),
+  }))
+);
+
+const editSchema = z.object({
+  title: z.string().trim().min(1, 'Say what has to be done').max(200),
+  detail: z.string().trim().max(5000).nullable().optional(),
+});
+
+router.post('/:id/edit', validateUuidParams('id'), async (c) =>
+  answer(c, editSchema, await body(c), async (data, viewer) => ({
+    task: await StaffTasksService.edit(id(c), data, viewer),
   }))
 );
 

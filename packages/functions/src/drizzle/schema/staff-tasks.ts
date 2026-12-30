@@ -1,4 +1,5 @@
 import {
+  boolean,
   date,
   index,
   text,
@@ -41,7 +42,13 @@ export const staffTasks = shared.table(
     receivedAt: timestamp('received_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
+    // Payout alerts: escalation and urgency of the alert when last looked
+    // at, so that only a change for the worse raises the task again.
     escalatedAt: timestamp('escalated_at', { withTimezone: true }),
+    sourceUrgent: boolean('source_urgent').notNull().default(false),
+    // When a manager was alerted that this task is overdue (once per
+    // clock). Never written by a source; cleared when the task reopens.
+    overdueAlertedAt: timestamp('overdue_alerted_at', { withTimezone: true }),
     // What it is about: 'claim_review' | 'drv_letter' | 'lead' |
     // 'payout_task' and the id there. Null for tasks a person created.
     sourceType: varchar('source_type', { length: 30 }),

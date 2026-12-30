@@ -11,6 +11,7 @@ import {
   businessDayOnOrAfter,
   type Closures,
 } from '../services/working-days';
+import { berlinHolidays } from './berlin-holidays';
 import { can, type Capability, type StaffRole } from './staff-roles';
 
 interface TaskTypeDef {
@@ -95,6 +96,9 @@ export type StaffTaskAction =
   | 'unassigned'
   | 'due_date_changed'
   | 'priority_changed'
+  | 'hard_deadline_changed'
+  | 'title_changed'
+  | 'detail_changed'
   | 'claim_changed'
   | 'closed'
   | 'reopened';
@@ -120,7 +124,7 @@ export function maySee(
   return task.ownerId === viewer.id && mayOwn(viewer.role, task.type);
 }
 
-/** Close, reopen, reschedule, change the priority. */
+/** Close, reopen, reschedule, set the formal deadline. */
 export function mayChange(
   viewer: TaskViewer,
   task: { ownerId: string | null; createdBy: string | null; type: string }
@@ -134,6 +138,22 @@ export function mayChange(
   );
 }
 
+/** Lower the priority, edit the text: the owner or a manager. */
+export function mayEdit(
+  viewer: TaskViewer,
+  task: { ownerId: string | null; type: string }
+): boolean {
+  return (
+    can(viewer.role, 'cases.work') &&
+    (can(viewer.role, 'tasks.manage') || task.ownerId === viewer.id)
+  );
+}
+
+/** "Allow staff to raise priority": anyone who works on cases. */
+export function mayRaise(viewer: TaskViewer): boolean {
+  return can(viewer.role, 'cases.work');
+}
+
 /** Give it to someone (or take it): never the caller. */
 export function mayAssign(
   viewer: TaskViewer,
@@ -142,14 +162,24 @@ export function mayAssign(
   return can(viewer.role, 'cases.work') && mayChange(viewer, task);
 }
 
-/** The day after receipt is day 1; 0 = the day itself, if a working day. */
+/**
+ * The day after receipt is day 1; 0 = the day itself, if a working day.
+ * `closures`: what ops closed in Settings; Berlin's public holidays are
+ * always added, for every year.
+ */
 export function taskDueDate(
   type: StaffTaskType,
   receivedOn: IsoDate,
   closures: Closures
 ): IsoDate {
   const n = STAFF_TASK_TYPES[type].targetWorkingDays ?? 0;
+  const year = Number(receivedOn.slice(0, 4));
+  const closed = new Set([
+    ...closures,
+    ...berlinHolidays(year),
+    ...berlinHolidays(year + 1),
+  ]);
   return n > 0
-    ? businessDayN(receivedOn, n, closures)
-    : businessDayOnOrAfter(receivedOn, closures);
+    ? businessDayN(receivedOn, n, closed)
+    : businessDayOnOrAfter(receivedOn, closed);
 }

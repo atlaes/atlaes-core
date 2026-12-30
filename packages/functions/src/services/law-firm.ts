@@ -44,7 +44,6 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
-  contractWithdrawals,
   defaultHandlingRoute,
   isBavCashout,
   resolveCaseType,
@@ -56,6 +55,7 @@ import {
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import { endedState, type EndedState } from './claim-ended';
 import { claimCase } from './client-updates/case-columns';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
@@ -327,14 +327,6 @@ export function firmClaimScope(firmId: string) {
     eq(claimsTable.lawFirmId, firmId)
   );
 }
-
-type EndedState = 'withdrawn' | 'rejected' | 'completed';
-
-/**
- * Withdrawn, rejected or completed; null while the claim goes on. A
- * withdrawal recorded as not effective counts until its hold is resolved.
- */
-const endedState = sql`(case when exists (select 1 from ${contractWithdrawals} where ${contractWithdrawals.claimId} = ${claimsTable.id} and (${contractWithdrawals.notEffectiveAt} is null or ${claimsTable.submissionHold} = 'withdrawal_received')) then 'withdrawn' when ${claimsTable.status} in ('rejected', 'completed') then ${claimsTable.status} end)`;
 
 /** Fixed German wording of the firm portal (handover v1.2). */
 export const FIRM_BLOCK_TEXT =

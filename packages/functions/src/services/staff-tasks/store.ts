@@ -4,7 +4,7 @@
  * same transaction.
  */
 
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   staffTaskEvents,
@@ -81,6 +81,8 @@ export interface NewTask {
   title: string;
   detail?: string | null;
   priority?: StaffTaskPriority;
+  sourceUrgent?: boolean;
+  escalatedAt?: Date | null;
   ownerId: string | null;
   dueDate: IsoDate;
   hardDeadline?: IsoDate | null;
@@ -105,6 +107,8 @@ export async function insertTask(
       title: t.title.slice(0, 200),
       detail: t.detail ?? null,
       priority: t.priority ?? 'normal',
+      sourceUrgent: t.sourceUrgent ?? false,
+      escalatedAt: t.escalatedAt ?? null,
       ownerId: t.ownerId,
       dueDate: t.dueDate,
       hardDeadline: t.hardDeadline ?? null,
@@ -156,6 +160,51 @@ export async function setClosed(
   ]);
 }
 
+/** Assignment never adds rights: an owner who lost them lets go. */
+async function releaseOwner(
+  tx: Executor,
+  task: StaffTaskRow,
+  actorId: string | null
+): Promise<boolean> {
+  if (!task.ownerId || (await eligibleOwner(tx, task.type, task.ownerId)))
+    return false;
+  await tx
+    .update(staffTasks)
+    .set({ ownerId: null, updatedAt: new Date() })
+    .where(eq(staffTasks.id, task.id));
+  await addEvents(tx, task.id, actorId, [
+    {
+      action: 'unassigned',
+      from: task.ownerId,
+      reason: 'The role of the owner no longer covers this kind of task',
+    },
+  ]);
+  return true;
+}
+
+/** Open tasks of this person (default: of everyone) they may not own. */
+export async function releaseOwners(
+  tx: Executor,
+  actorId: string | null,
+  userId?: string
+): Promise<number> {
+  const rows: StaffTaskRow[] = await tx
+    .select()
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.status, 'open'),
+        userId ? eq(staffTasks.ownerId, userId) : isNotNull(staffTasks.ownerId)
+      )
+    )
+    .orderBy(staffTasks.id)
+    .for('update');
+  let released = 0;
+  for (const row of rows)
+    if (await releaseOwner(tx, row, actorId)) released += 1;
+  return released;
+}
+
 export async function setReopened(
   tx: Executor,
   task: StaffTaskRow,
@@ -171,6 +220,7 @@ export async function setReopened(
       closedAt: null,
       closedBy: null,
       closeReason: null,
+      overdueAlertedAt: null,
       updatedAt: new Date(),
       ...(fresh ?? {}),
     })
@@ -187,12 +237,13 @@ export async function setReopened(
         ]
       : []),
   ]);
+  await releaseOwner(tx, task, actorId);
 }
 
 /** The configured person when they can (still) do this work, else nobody. */
 export async function eligibleOwner(
   tx: Executor,
-  type: StaffTaskType,
+  type: string,
   userId: string | null | undefined
 ): Promise<string | null> {
   if (!userId) return null;
@@ -209,6 +260,8 @@ export interface SourceTask {
   title?: string;
   detail?: string | null;
   priority?: StaffTaskPriority;
+  sourceUrgent?: boolean;
+  escalatedAt?: Date | null;
   receivedAt: Date;
   rule: string;
   /** Staff member behind the event; null for a client, the firm, the system. */
@@ -241,6 +294,8 @@ export async function openForSource(
     title,
     detail: t.detail,
     priority: t.priority,
+    sourceUrgent: t.sourceUrgent,
+    escalatedAt: t.escalatedAt,
     ownerId,
     dueDate,
     receivedAt: t.receivedAt,
@@ -287,6 +342,8 @@ export async function updateFacts(
     detail?: string | null;
     priority?: StaffTaskPriority;
     escalatedAt?: Date | null;
+    sourceUrgent?: boolean;
+    hardDeadline?: IsoDate | null;
   },
   reason: string | null = null
 ): Promise<void> {
@@ -305,11 +362,23 @@ export async function updateFacts(
       to: facts.priority,
       reason,
     });
+  if (
+    facts.hardDeadline !== undefined &&
+    facts.hardDeadline !== task.hardDeadline
+  )
+    events.push({
+      action: 'hard_deadline_changed',
+      from: task.hardDeadline,
+      to: facts.hardDeadline,
+      reason,
+    });
   const textChanged =
     (facts.title !== undefined && facts.title !== task.title) ||
     (facts.detail !== undefined && facts.detail !== task.detail) ||
     (facts.escalatedAt !== undefined &&
-      facts.escalatedAt?.getTime() !== task.escalatedAt?.getTime());
+      facts.escalatedAt?.getTime() !== task.escalatedAt?.getTime()) ||
+    (facts.sourceUrgent !== undefined &&
+      facts.sourceUrgent !== task.sourceUrgent);
   if (!events.length && !textChanged) return;
   await tx
     .update(staffTasks)
@@ -322,7 +391,8 @@ export async function updateFacts(
 export async function closeForSource(
   tx: Executor,
   where: { dedupeKeys: string[] } | { claimId: string; types: StaffTaskType[] },
-  by: { actorId: string | null; reason: string }
+  by: { actorId: string | null; reason: string },
+  status: 'done' | 'cancelled' = 'done'
 ): Promise<number> {
   const rows: StaffTaskRow[] = await tx
     .select()
@@ -341,6 +411,6 @@ export async function closeForSource(
     .orderBy(staffTasks.id)
     .for('update');
   for (const row of rows)
-    await setClosed(tx, row, 'done', by.actorId, by.reason);
+    await setClosed(tx, row, status, by.actorId, by.reason);
   return rows.length;
 }

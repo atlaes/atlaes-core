@@ -8,6 +8,7 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs, users, profiles } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
+import { StaffTaskSources } from './staff-tasks/sources';
 import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
 
 // Immutable version of the withdrawal policy / terms in force when the record
@@ -435,6 +436,10 @@ export class ContractWithdrawalService {
             policyVersion: WITHDRAWAL_POLICY_VERSION,
           },
         });
+        await StaffTaskSources.reviewChanged(tx, resolved.claim.id, {
+          actorId: null,
+          reason: 'The client withdrew from the contract',
+        });
       });
     } catch (error) {
       // Unique-violation backstop in case of a race between the pre-check and
@@ -568,6 +573,10 @@ export class ContractWithdrawalService {
         resource: 'claim',
         resourceId: claimId,
         details: { reason: note, withdrawalId: marked[0].id },
+      });
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: actor.id,
+        reason: 'The withdrawal was not effective',
       });
       return row;
     });

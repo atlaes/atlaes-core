@@ -23,6 +23,7 @@ import {
   isNull,
   lt,
   lte,
+  not,
   sql,
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -45,7 +46,9 @@ import {
   isManualTaskType,
   mayAssign,
   mayChange,
+  mayEdit,
   mayOwn,
+  mayRaise,
   maySee,
   type StaffTaskAction,
   type StaffTaskPriority,
@@ -53,6 +56,7 @@ import {
   type StaffTaskType,
   type TaskViewer,
 } from '../../utils/staff-tasks';
+import { endedState } from '../claim-ended';
 import { claimCase } from '../client-updates/case-columns';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
@@ -118,10 +122,17 @@ export interface StaffTaskView {
   clientName: string | null;
   /** What the viewer may do; the server checks again. */
   allowed: {
+    /** Due date and formal deadline. */
     change: boolean;
     assign: boolean;
     close: boolean;
     reopen: boolean;
+    /** Set the priority to urgent. */
+    raise: boolean;
+    /** Set it back to normal. */
+    lower: boolean;
+    /** Title and details; an automatic task follows its record. */
+    edit: boolean;
   };
 }
 
@@ -196,13 +207,35 @@ const notYours = () =>
     'role_forbidden'
   );
 
+/**
+ * "Christian has no routine closed-file access": the caller gets no task
+ * of a claim that is completed, rejected or withdrawn. To be replaced by
+ * the shared closed-case rule once there is one.
+ */
+const closedForCaller = sql`exists (select 1 from ${claimsTable} where ${claimsTable.id} = ${staffTasks.claimId} and (${endedState} is not null or ${claimsTable.status} = 'withdrawn'))`;
+
+async function visibleTo(
+  executor: Pick<Executor, 'select'>,
+  task: StaffTaskRow,
+  viewer: TaskViewer
+): Promise<boolean> {
+  if (!maySee(viewer, task)) return false;
+  if (can(viewer.role, 'cases.work')) return true;
+  const [open] = await executor
+    .select({ id: staffTasks.id })
+    .from(staffTasks)
+    .where(and(eq(staffTasks.id, task.id), not(closedForCaller)))
+    .limit(1);
+  return !!open;
+}
+
 async function visible(
   tx: Executor,
   taskId: string,
   actor: TaskViewer
 ): Promise<StaffTaskRow> {
   const task = await lockTask(tx, taskId);
-  if (!task || !maySee(actor, task)) throw hidden();
+  if (!task || !(await visibleTo(tx, task, actor))) throw hidden();
   return task;
 }
 
@@ -247,6 +280,7 @@ export class StaffTasksService {
     const where = and(
       // The caller: the calls assigned to them, nothing else.
       own ? eq(staffTasks.ownerId, viewer.id) : undefined,
+      own ? not(closedForCaller) : undefined,
       own
         ? inArray(
             staffTasks.type,
@@ -316,7 +350,7 @@ export class StaffTasksService {
       .from(staffTasks)
       .where(eq(staffTasks.id, taskId))
       .limit(1);
-    if (!row || !maySee(viewer, row)) throw hidden();
+    if (!row || !(await visibleTo(db, row, viewer))) throw hidden();
     const [task] = await this.views([row], viewer, todayBerlin());
     const events: StaffTaskEventRow[] = await db
       .select()
@@ -394,11 +428,21 @@ export class StaffTasksService {
       : null;
     const id = await db.transaction(async (tx: any) => {
       const [claim] = await tx
-        .select({ id: claimsTable.id })
+        .select({
+          caseType: claimsTable.caseType,
+          pensionType: claimsTable.pensionType,
+          applicationId: claimsTable.applicationId,
+        })
         .from(claimsTable)
         .where(eq(claimsTable.id, input.claimId))
         .limit(1);
       if (!claim) throw new StaffTaskError('Claim not found', 404);
+      if (resolveCaseType(claim) !== 'drv_refund')
+        throw new StaffTaskError(
+          'Tasks are for GPR claims only',
+          400,
+          'not_gpr'
+        );
       if (input.ownerId) await checkOwner(tx, input.type, input.ownerId);
       const row = await insertTask(tx, {
         claimId: input.claimId,
@@ -499,14 +543,92 @@ export class StaffTasksService {
     return this.after(taskId, actor);
   }
 
+  /** An outside deadline: entered, corrected or (null) removed. */
+  static async setHardDeadline(
+    taskId: string,
+    input: { hardDeadline: IsoDate | null; reason: string },
+    actor: TaskViewer
+  ): Promise<StaffTaskView> {
+    if (input.hardDeadline !== null && !isIsoDate(input.hardDeadline))
+      throw invalid('Formal deadline: use YYYY-MM-DD');
+    const reason = text(input.reason);
+    if (!reason) throw invalid('Give the reason for the formal deadline');
+    await db.transaction(async (tx: any) => {
+      const task = await changeable(tx, taskId, actor);
+      mustBeOpen(task);
+      await updateFacts(
+        tx,
+        task,
+        actor.id,
+        { hardDeadline: input.hardDeadline },
+        reason
+      );
+    });
+    return this.after(taskId, actor);
+  }
+
+  /** Title and details of a task a person created. */
+  static async edit(
+    taskId: string,
+    input: { title: string; detail?: string | null },
+    actor: TaskViewer
+  ): Promise<StaffTaskView> {
+    const title = text(input.title);
+    if (!title) throw invalid('Say what has to be done');
+    await db.transaction(async (tx: any) => {
+      const task = await visible(tx, taskId, actor);
+      mustBeOpen(task);
+      if (!mayEdit(actor, task))
+        throw new StaffTaskError(
+          'Only the owner or a manager can edit this task.',
+          403,
+          'role_forbidden'
+        );
+      if (task.sourceType)
+        throw new StaffTaskError(
+          'The text of this task follows the work itself.',
+          409,
+          'follows_source'
+        );
+      const detail =
+        input.detail === undefined ? task.detail : text(input.detail);
+      await updateFacts(tx, task, actor.id, { title, detail });
+      await addEvents(tx, task.id, actor.id, [
+        ...(title !== task.title
+          ? [{ action: 'title_changed' as const, from: task.title, to: title }]
+          : []),
+        ...(detail !== task.detail
+          ? [
+              {
+                action: 'detail_changed' as const,
+                from: task.detail,
+                to: detail,
+              },
+            ]
+          : []),
+      ]);
+    });
+    return this.after(taskId, actor);
+  }
+
+  /** Any case staff may raise it; lowering is the owner's or a manager's. */
   static async setPriority(
     taskId: string,
     input: { priority: StaffTaskPriority; reason?: string | null },
     actor: TaskViewer
   ): Promise<StaffTaskView> {
     await db.transaction(async (tx: any) => {
-      const task = await changeable(tx, taskId, actor);
+      const task = await visible(tx, taskId, actor);
       mustBeOpen(task);
+      if (input.priority === task.priority) return;
+      if (
+        input.priority === 'urgent' ? !mayRaise(actor) : !mayEdit(actor, task)
+      )
+        throw new StaffTaskError(
+          'Only the owner or a manager can lower the priority.',
+          403,
+          'role_forbidden'
+        );
       await updateFacts(
         tx,
         task,
@@ -681,6 +803,9 @@ export class StaffTasksService {
           change: open && change,
           assign: open && mayAssign(viewer, r),
           close: open && change && !r.sourceType,
+          raise: open && r.priority === 'normal' && mayRaise(viewer),
+          lower: open && r.priority === 'urgent' && mayEdit(viewer, r),
+          edit: open && !r.sourceType && mayEdit(viewer, r),
           reopen:
             !open && change && !r.sourceType && can(viewer.role, 'cases.work'),
         },

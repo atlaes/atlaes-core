@@ -8,8 +8,8 @@
 // And the ATLAES check's daily part (services/claim-review.ts): approved
 // claims whose earliest filing date has come go to the firm, and clients
 // waiting for that date get the "has anything changed?" mail.
-// Last, automatic staff tasks whose work was settled unseen are closed
-// (services/staff-tasks); it creates none and sends nothing.
+// Last, the staff tasks are compared with the work behind them
+// (services/staff-tasks/sources.ts, daily); it sends nothing.
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
@@ -37,9 +37,11 @@ async function runReviewDaily(): Promise<{
   }
 }
 
-async function closeStaleTasks(): Promise<number | null> {
+async function runTasksDaily(): Promise<Awaited<
+  ReturnType<typeof StaffTaskSources.daily>
+> | null> {
   try {
-    return await StaffTaskSources.closeStale();
+    return await StaffTaskSources.daily();
   } catch (error) {
     logger.error('Staff task check failed', toErrorMeta(error));
     return null;
@@ -49,9 +51,9 @@ async function closeStaleTasks(): Promise<number | null> {
 export const handler = async (_event: unknown) => {
   const overdueWarningsSent = await runOverdueCheck();
   const review = await runReviewDaily();
-  const staleTasksClosed = await closeStaleTasks();
   try {
     const result = await ClientUpdatesService.runDaily();
+    const staffTasks = await runTasksDaily();
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -59,18 +61,19 @@ export const handler = async (_event: unknown) => {
         warnings: result.warnings.length,
         overdueWarningsSent,
         review,
-        staleTasksClosed,
+        staffTasks,
       }),
     };
   } catch (error) {
     logger.error('Client updates cron failed', toErrorMeta(error));
+    const staffTasks = await runTasksDaily();
     return {
       statusCode: 500,
       body: JSON.stringify({
         error: 'Client updates cron failed',
         overdueWarningsSent,
         review,
-        staleTasksClosed,
+        staffTasks,
       }),
     };
   }

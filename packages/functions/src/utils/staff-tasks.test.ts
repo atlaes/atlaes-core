@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_WORKING_CALENDAR } from '../services/ops-settings';
+import { berlinHolidays } from './berlin-holidays';
 import { can, type StaffRole } from './staff-roles';
 import {
   STAFF_TASK_TYPES,
   mayAssign,
   mayChange,
+  mayEdit,
   mayOwn,
+  mayRaise,
   maySee,
   taskDueDate,
 } from './staff-tasks';
@@ -44,6 +48,27 @@ describe('due dates of automatic tasks', () => {
     expect(taskDueDate('drv_letter', '2027-01-11', closed)).toBe('2027-01-13');
   });
 
+  it('knows the Berlin holidays without a list to extend', () => {
+    // 8 March (a Monday in 2027) is a holiday in Berlin.
+    expect(taskDueDate('drv_letter', '2027-03-05', none)).toBe('2027-03-09');
+    // Easter 2028 and 2035, New Year across the year end.
+    expect(taskDueDate('drv_letter', '2028-04-13', none)).toBe('2028-04-18');
+    expect(taskDueDate('drv_letter', '2035-03-22', none)).toBe('2035-03-27');
+    expect(taskDueDate('drv_letter', '2030-12-31', none)).toBe('2031-01-02');
+  });
+
+  it('agrees with the calendar in Settings but for 8 March', () => {
+    expect(berlinHolidays(2027).filter((d) => d !== '2027-03-08')).toEqual(
+      DEFAULT_WORKING_CALENDAR.closures
+        .map((c) => c.date)
+        .filter((d) => d.startsWith('2027'))
+    );
+    // Payouts count with that calendar: nothing regional in it.
+    expect(
+      DEFAULT_WORKING_CALENDAR.closures.some((c) => c.date.endsWith('-03-08'))
+    ).toBe(false);
+  });
+
   it('puts a payment alert on the day itself', () => {
     expect(taskDueDate('payout_alert', '2027-01-11', none)).toBe('2027-01-11');
   });
@@ -62,6 +87,18 @@ describe('who may do what', () => {
     ])
       expect(mayChange(v, t) && mayAssign(v, t)).toBe(true);
     expect(mayChange(viewer('me', 'manager'), task({}))).toBe(true);
+  });
+
+  it('any case staff raise the priority, the owner or a manager lower it', () => {
+    const v = viewer('me', 'case_manager');
+    expect(mayRaise(v)).toBe(true);
+    expect(mayRaise(viewer('me', 'caller'))).toBe(false);
+    expect(mayEdit(v, task({}))).toBe(false);
+    expect(mayEdit(v, task({ ownerId: null, createdBy: 'me' }))).toBe(false);
+    expect(mayEdit(v, task({ ownerId: 'me' }))).toBe(true);
+    expect(mayEdit(viewer('me', 'manager'), task({}))).toBe(true);
+    const call = task({ ownerId: 'me', type: 'pension_office_call' });
+    expect(mayEdit(viewer('me', 'caller'), call)).toBe(false);
   });
 
   it('a caller has the calls assigned to them and assigns nothing', () => {

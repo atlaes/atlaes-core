@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS "shared"."staff_tasks" (
 	"hard_deadline" date,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"escalated_at" timestamp with time zone,
+	"source_urgent" boolean DEFAULT false NOT NULL,
+	"overdue_alerted_at" timestamp with time zone,
 	"source_type" varchar(30),
 	"source_id" varchar(100),
 	"dedupe_key" varchar(200),

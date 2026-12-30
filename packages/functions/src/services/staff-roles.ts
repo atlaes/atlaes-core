@@ -191,6 +191,9 @@ export class StaffRolesService {
         ipAddress: actor.ipAddress ?? null,
         userAgent: actor.userAgent ?? null,
       });
+      // Loaded on use: the tasks read roles from here.
+      const { StaffTaskSources } = await import('./staff-tasks/sources');
+      await StaffTaskSources.ownerChanged(tx, userId, actor.id);
     });
     const member = (await this.list()).find((s) => s.id === userId);
     if (!member) throw new StaffRoleError('Staff member not found', 404);

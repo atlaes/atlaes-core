@@ -25,8 +25,10 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
 import { ClaimsApplicationService } from '../services/claims-application';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import {
   createEligibilityReview,
   setEligibilityLeadStatus,
@@ -37,6 +39,7 @@ import {
 } from '../services/law-firm-letters';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { PayoutEmailService } from '../services/payout-emails';
+import { StaffRolesService } from '../services/staff-roles';
 import { StaffTaskSources } from '../services/staff-tasks';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
@@ -200,7 +203,15 @@ describe('tasks people create', () => {
       clientName: 'Mei Tanaka',
       createdBy: { name: 'Task case_manager' },
       createdByRule: null,
-      allowed: { change: true, assign: true, close: true, reopen: false },
+      allowed: {
+        change: true,
+        assign: true,
+        close: true,
+        reopen: false,
+        raise: true,
+        lower: false,
+        edit: false,
+      },
     });
   });
 
@@ -394,7 +405,8 @@ describe('roles', () => {
     for (const [action, body] of [
       ['assign', { ownerId: ids.case_manager, reason: 'x' }],
       ['due-date', { dueDate: nextWeek, reason: 'x' }],
-      ['priority', { priority: 'urgent' }],
+      ['hard-deadline', { hardDeadline: nextWeek, reason: 'x' }],
+      ['edit', { title: 'y' }],
       ['close', { note: 'x' }],
       ['reopen', { reason: 'x' }],
     ] as const) {
@@ -408,6 +420,9 @@ describe('roles', () => {
       assign: false,
       close: false,
       reopen: false,
+      raise: true,
+      lower: false,
+      edit: false,
     });
     expect(await actionsOf(id)).toEqual(['created', 'assigned']);
   });
@@ -444,7 +459,13 @@ describe('roles', () => {
       ).toBe(404);
     }
     expect((await create('caller', { claimId, title: 'x' })).status).toBe(403);
-    for (const action of ['assign', 'priority', 'reopen'])
+    for (const action of [
+      'assign',
+      'priority',
+      'reopen',
+      'hard-deadline',
+      'edit',
+    ])
       expect(
         (await call('caller', 'POST', `/${mine}/${action}`, {})).status,
         action
@@ -732,29 +753,34 @@ describe('automatic: DRV letters', () => {
   });
 });
 
+async function askReview() {
+  const lead = await createEligibilityReview({
+    kind: 'review',
+    email: `lead-${tag}@example.com`,
+    firstName: 'Lee',
+    lastName: 'Park',
+    message: 'Can I apply?',
+    ruleSet: 'GPR-ELIG-2026-11-10',
+    result: 'NOT_NOW',
+    blockReason: 'residence-eu-uk',
+    answers: {
+      citizenship: 'IN',
+      secondCitizenship: null,
+      residence: 'ES',
+      lastContributionMonth: '2025-03',
+      localPension: 'no',
+      localPensionEndMonth: null,
+      effectiveLastMonth: '2025-03',
+      germanMonths: 'lt60',
+    },
+  } as any);
+  leadIds.push(lead.id);
+  return lead;
+}
+
 describe('automatic: free eligibility reviews', () => {
   it('is the same task when the enquiry is answered and reopened', async () => {
-    const lead = await createEligibilityReview({
-      kind: 'review',
-      email: `lead-${tag}@example.com`,
-      firstName: 'Lee',
-      lastName: 'Park',
-      message: 'Can I apply?',
-      ruleSet: 'GPR-ELIG-2026-11-10',
-      result: 'NOT_NOW',
-      blockReason: 'residence-eu-uk',
-      answers: {
-        citizenship: 'IN',
-        secondCitizenship: null,
-        residence: 'ES',
-        lastContributionMonth: '2025-03',
-        localPension: 'no',
-        localPensionEndMonth: null,
-        effectiveLastMonth: '2025-03',
-        germanMonths: 'lt60',
-      },
-    } as any);
-    leadIds.push(lead.id);
+    const lead = await askReview();
     const listed = async (status: string) =>
       (
         await call(
@@ -779,32 +805,32 @@ describe('automatic: free eligibility reviews', () => {
   });
 });
 
-describe('automatic: payout alerts', () => {
-  const open = async (claimId: string, caseType = 'drv_refund') => {
-    const key = `test:${randomUUID()}`;
-    await (PayoutEmailService as any).openTask(
-      {
-        claim: { id: claimId, caseType, firstName: 'Mei' },
-        managerEmail: null,
-      },
-      {
-        task: 'missing_funds',
-        key,
-        releaseId: null,
-        urgent: false,
-        detail: 'No payment yet',
-      }
-    );
-    const [alert] = await db
-      .select()
-      .from(payoutTasks)
-      .where(eq(payoutTasks.dedupeKey, key));
-    return alert;
-  };
+async function openAlert(claimId: string, caseType = 'drv_refund') {
+  const key = `test:${randomUUID()}`;
+  await (PayoutEmailService as any).openTask(
+    {
+      claim: { id: claimId, caseType, firstName: 'Mei' },
+      managerEmail: null,
+    },
+    {
+      task: 'missing_funds',
+      key,
+      releaseId: null,
+      urgent: false,
+      detail: 'No payment yet',
+    }
+  );
+  const [alert] = await db
+    .select()
+    .from(payoutTasks)
+    .where(eq(payoutTasks.dedupeKey, key));
+  return alert;
+}
 
+describe('automatic: payout alerts', () => {
   it('closes with the alert, and opens and escalates with it', async () => {
     const claimId = await makeClaim();
-    const alert = await open(claimId);
+    const alert = await openAlert(claimId);
     const [task] = await rowsOf(claimId);
     expect(task).toMatchObject({
       type: 'payout_alert',
@@ -844,7 +870,7 @@ describe('automatic: payout alerts', () => {
 
   it('is for GPR claims only', async () => {
     const claimId = await makeClaim({ caseType: 'bav_cashout' });
-    await open(claimId, 'bav_cashout');
+    await openAlert(claimId, 'bav_cashout');
     expect(await rowsOf(claimId)).toHaveLength(0);
   });
 });
@@ -890,5 +916,392 @@ describe('safety net and migration', () => {
     ))
       await db.execute(sql.raw(part));
     expect(await rowsOf(claimId)).toHaveLength(1);
+  });
+});
+
+const dropTasks = (where: any) => db.delete(staffTasks).where(where);
+const withdraw = (claimId: string) =>
+  ContractWithdrawalService.confirm({ claimId, actorUserId: ids.client });
+
+describe('clocks and owners', () => {
+  it('the overdue alert of the task survives a sync and ends with its clock', async () => {
+    const claimId = await makeClaim();
+    const alert = await openAlert(claimId);
+    const at = new Date();
+    await db
+      .update(staffTasks)
+      .set({ overdueAlertedAt: at })
+      .where(eq(staffTasks.claimId, claimId));
+    await db
+      .update(payoutTasks)
+      .set({ detail: 'Checked again' })
+      .where(eq(payoutTasks.id, alert.id));
+    await StaffTaskSources.payoutAlertsChanged(db, claimId);
+    expect((await rowsOf(claimId))[0]).toMatchObject({
+      detail: 'Checked again',
+      overdueAlertedAt: at,
+      escalatedAt: null,
+    });
+
+    const { id } = (await create('manager', { claimId, title: 'Clock' })).body
+      .task;
+    await db
+      .update(staffTasks)
+      .set({ overdueAlertedAt: at })
+      .where(eq(staffTasks.id, id));
+    await call('manager', 'POST', `/${id}/close`, { note: 'x' });
+    await call('manager', 'POST', `/${id}/reopen`, { reason: 'x' });
+    const row = (await rowsOf(claimId)).find((r) => r.id === id);
+    expect(row).toMatchObject({ status: 'open', overdueAlertedAt: null });
+  });
+
+  it('an owner without the right lets go, on a role change and on reopening', async () => {
+    await makeUser('changing' as Who, 'case_manager');
+    const person = ids['changing' as Who];
+    const claimId = await makeClaim();
+    const make = async (type: string): Promise<string> =>
+      (await create('manager', { claimId, type, title: type, ownerId: person }))
+        .body.task.id;
+    const general = await make('general');
+    const officeCall = await make('pension_office_call');
+    const closed = await make('customer_update');
+    await call('manager', 'POST', `/${closed}/close`, { note: 'x' });
+    const ownerOf = async (id: string) =>
+      (await rowsOf(claimId)).find((r) => r.id === id).ownerId;
+
+    await StaffRolesService.setRole(person, 'caller', { id: ids.manager });
+    expect(await ownerOf(general)).toBeNull();
+    expect(await ownerOf(officeCall)).toBe(person);
+    expect(await ownerOf(closed)).toBe(person);
+    const { body } = await call('manager', 'GET', `/${general}`);
+    expect(body.history.at(-1)).toMatchObject({
+      action: 'unassigned',
+      from: 'Task changing',
+      actor: { id: ids.manager },
+      reason: 'The role of the owner no longer covers this kind of task',
+    });
+
+    await call('manager', 'POST', `/${closed}/reopen`, { reason: 'Again' });
+    expect(await ownerOf(closed)).toBeNull();
+    expect((await actionsOf(closed)).sort()).toEqual(
+      ['created', 'assigned', 'closed', 'reopened', 'unassigned'].sort()
+    );
+
+    // No longer staff at all: no hook sees that, the daily check does.
+    await db.update(users).set({ role: 'user' }).where(eq(users.id, person));
+    expect((await StaffTaskSources.daily()).released).toBeGreaterThanOrEqual(1);
+    expect(await ownerOf(officeCall)).toBeNull();
+  });
+});
+
+describe('withdrawal', () => {
+  const notEffective = (claimId: string) =>
+    ContractWithdrawalService.markNotEffective(
+      claimId,
+      { id: ids.manager },
+      'Sent by mistake'
+    );
+  // The withdrawal of a submitted claim also sets this hold.
+  const clearHold = (claimId: string) =>
+    ClaimHoldService.clearHold(claimId, {
+      triggeredBy: 'admin',
+      userId: ids.manager,
+    });
+
+  it.each([
+    ['not effective, then the hold', [notEffective, clearHold]],
+    ['the hold, then not effective', [clearHold, notEffective]],
+  ])('cancels the check and brings it back: %s', async (_, steps) => {
+    const claimId = await makeClaim();
+    await startReview(claimId);
+    const [before] = await rowsOf(claimId);
+    await withdraw(claimId);
+    const cancelled = {
+      id: before.id,
+      status: 'cancelled',
+      closeReason: 'The client withdrew from the contract',
+    };
+    expect(await rowsOf(claimId)).toMatchObject([cancelled]);
+    await steps[0](claimId);
+    expect(await rowsOf(claimId)).toMatchObject([cancelled]);
+    await steps[1](claimId);
+    expect(await rowsOf(claimId)).toMatchObject([
+      { id: before.id, status: 'open', dueDate: before.dueDate },
+    ]);
+  });
+});
+
+describe('work from before the tasks', () => {
+  const old = new Date('2026-12-14T09:00:00Z');
+
+  it('gets its tasks once, with the time it was received', async () => {
+    const check = await makeClaim();
+    const correction = await makeClaim();
+    const customerTaskId = randomUUID();
+    for (const id of [check, correction]) await startReview(id);
+    const uploaded = JSON.stringify({
+      action: 'review_correction_received',
+      taskId: customerTaskId,
+    });
+    await db.execute(sql`insert into claims.claim_workflow_states
+      (claim_id, state, triggered_by, metadata, created_at) values
+      (${correction}, 'submitted', 'user', ${uploaded}::text::jsonb,
+       now() + interval '1 second')`);
+    await db
+      .update(claimsTable)
+      .set({ reviewStatusAt: old })
+      .where(inArray(claimsTable.id, [check, correction]));
+    const withdrawn = await makeClaim();
+    await startReview(withdrawn);
+    await withdraw(withdrawn);
+    const bav = await makeClaim({
+      caseType: 'bav_cashout',
+      reviewStatus: 'pending',
+    });
+
+    const unmatched = await uploadLetter();
+    const matched = await uploadLetter();
+    const handled = await uploadLetter();
+    const actor = { id: ids.manager, email: 'm@example.com' };
+    await LawFirmLettersService.assign(matched, check, actor, null);
+    await LawFirmLettersService.dismiss(handled, actor, 'General notice');
+    await db
+      .update(lawFirmLetters)
+      .set({ createdAt: old })
+      .where(inArray(lawFirmLetters.id, [unmatched, matched]));
+    const lead = await askReview();
+    const answered = await askReview();
+    await setEligibilityLeadStatus(answered.id, 'replied', ids.manager);
+    const alert = await openAlert(check);
+
+    const claims = [check, correction, withdrawn];
+    const sources = [unmatched, matched, handled, lead.id, answered.id];
+    await dropTasks(inArray(staffTasks.claimId, claims));
+    await dropTasks(inArray(staffTasks.sourceId, sources));
+    const mine = async () =>
+      (
+        await db
+          .select()
+          .from(staffTasks)
+          .where(
+            inArray(staffTasks.sourceId, [...claims, bav, ...sources, alert.id])
+          )
+      ).sort((a: any, b: any) => a.dedupeKey.localeCompare(b.dedupeKey));
+
+    const dry = await call('manager', 'POST', '/backfill', {});
+    expect(dry.status).toBe(200);
+    expect(dry.body.dryRun).toBe(true);
+    for (const [type, n] of [
+      ['application_review', 1],
+      ['correction_review', 1],
+      ['drv_letter', 2],
+      ['eligibility_review', 1],
+      ['payout_alert', 1],
+    ] as const)
+      expect(dry.body.missing[type], type).toBeGreaterThanOrEqual(n);
+    expect(await mine()).toEqual([]);
+
+    const run = await call('manager', 'POST', '/backfill', { dryRun: false });
+    expect(run.body.missing).toEqual(dry.body.missing);
+    expect(Object.values(run.body.stillMissing)).toEqual([0, 0, 0, 0, 0]);
+    const rows = await mine();
+    expect(rows.map((r: any) => r.dedupeKey)).toEqual(
+      [
+        `application_review:${check}`,
+        `correction_review:${customerTaskId}`,
+        `drv_letter:${unmatched}`,
+        `drv_letter:${matched}`,
+        `eligibility_review:${lead.id}`,
+        `payout_task:${alert.id}`,
+      ].sort((a, b) => a.localeCompare(b))
+    );
+    expect(
+      rows.find((r: any) => r.type === 'application_review')
+    ).toMatchObject({ receivedAt: old, dueDate: '2026-12-16' });
+    for (const r of rows.filter((r: any) => r.type === 'drv_letter'))
+      expect(r).toMatchObject({ receivedAt: old, dueDate: '2026-12-15' });
+
+    const again = await call('manager', 'POST', '/backfill', { dryRun: false });
+    expect(Object.values(again.body.missing)).toEqual([0, 0, 0, 0, 0]);
+    expect(await mine()).toEqual(rows);
+  });
+
+  it('is for managers', async () => {
+    for (const who of ['case_manager', 'caller', 'client'] as const)
+      expect((await call(who, 'POST', '/backfill', {})).status, who).toBe(403);
+  });
+
+  it('a letter without a task gets one when it is filed', async () => {
+    const id = await uploadLetter();
+    await dropTasks(eq(staffTasks.sourceId, id));
+    const claimId = await makeClaim();
+    await LawFirmLettersService.assign(
+      id,
+      claimId,
+      { id: ids.manager, email: 'm@example.com' },
+      null
+    );
+    expect(await letterTask(id)).toMatchObject({ status: 'open', claimId });
+  });
+
+  it('the daily check opens a missing enquiry or alert, but nothing older', async () => {
+    const claimId = await makeClaim();
+    await create('manager', { claimId, title: 'There are tasks' });
+    const lead = await askReview();
+    const older = await askReview();
+    const alert = await openAlert(claimId);
+    await db
+      .update(leads)
+      .set({ createdAt: old })
+      .where(eq(leads.id, older.id));
+    const three = inArray(staffTasks.sourceId, [lead.id, older.id, alert.id]);
+    await dropTasks(three);
+    expect((await StaffTaskSources.daily()).opened).toBeGreaterThanOrEqual(2);
+    const found = await db
+      .select({ id: staffTasks.sourceId })
+      .from(staffTasks)
+      .where(three);
+    expect(found.map((f: any) => f.id).sort()).toEqual(
+      [lead.id, alert.id].sort()
+    );
+  });
+});
+
+describe('limits', () => {
+  it('refuses a task on a claim of another service', async () => {
+    const claimId = await makeClaim({ caseType: 'bav_cashout' });
+    const res = await create('manager', { claimId, title: 'x' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('not_gpr');
+    expect(await rowsOf(claimId)).toHaveLength(0);
+  });
+
+  it('a caller gets no task of an ended claim', async () => {
+    for (const end of ['completed', 'rejected', 'withdrawal'] as const) {
+      const claimId = await makeClaim();
+      const { id } = (
+        await create('manager', {
+          claimId,
+          type: 'pension_office_call',
+          title: 'Call',
+          ownerId: ids.caller,
+        })
+      ).body.task;
+      const list = async (who: Who) =>
+        (await call(who, 'GET', `?claimId=${claimId}`)).body;
+      expect((await list('caller')).total, end).toBe(1);
+      if (end === 'withdrawal') await withdraw(claimId);
+      else
+        await db
+          .update(claimsTable)
+          .set({ status: end })
+          .where(eq(claimsTable.id, claimId));
+      expect(await list('caller'), end).toMatchObject({ tasks: [], total: 0 });
+      expect((await call('caller', 'GET', `/${id}`)).status, end).toBe(404);
+      expect(
+        (await call('caller', 'POST', `/${id}/close`, { note: 'x' })).status
+      ).toBe(404);
+      expect((await list('case_manager')).total, end).toBe(1);
+    }
+  });
+});
+
+describe('changes after creation', () => {
+  it('raising is for all case staff, lowering for the owner or a manager', async () => {
+    const claimId = await makeClaim();
+    const { id } = (
+      await create('manager', { claimId, title: 'x', ownerId: ids.manager })
+    ).body.task;
+    const set = (who: Who, priority: string) =>
+      call(who, 'POST', `/${id}/priority`, { priority });
+    expect((await set('case_manager', 'urgent')).status).toBe(200);
+    expect((await set('case_manager', 'normal')).status).toBe(403);
+    expect((await set('manager', 'normal')).status).toBe(200);
+  });
+
+  it('formal deadline: at creation, later with a reason, and removed', async () => {
+    const claimId = await makeClaim();
+    const { task } = (
+      await create('case_manager', {
+        claimId,
+        title: 'x',
+        hardDeadline: nextWeek,
+      })
+    ).body;
+    expect(task.hardDeadline).toBe(nextWeek);
+    const set = (body: object) =>
+      call('case_manager', 'POST', `/${task.id}/hard-deadline`, body);
+    expect((await set({ hardDeadline: tomorrow })).status).toBe(400);
+    expect(
+      (await set({ hardDeadline: '2027-02-31', reason: 'x' })).status
+    ).toBe(400);
+    const moved = await set({ hardDeadline: tomorrow, reason: 'New letter' });
+    expect(moved.body.task).toMatchObject({
+      hardDeadline: tomorrow,
+      dueDate: task.dueDate,
+    });
+    await set({ hardDeadline: null, reason: 'Withdrawn by the office' });
+    const { body } = await call('manager', 'GET', `/${task.id}`);
+    expect(body.task.hardDeadline).toBeNull();
+    expect(
+      body.history.slice(1).map((h: any) => [h.action, h.from, h.to, h.reason])
+    ).toEqual([
+      ['hard_deadline_changed', nextWeek, tomorrow, 'New letter'],
+      ['hard_deadline_changed', tomorrow, null, 'Withdrawn by the office'],
+    ]);
+  });
+
+  it('the owner or a manager edits the text of a task someone created', async () => {
+    const claimId = await makeClaim();
+    const { id } = (
+      await create('manager', {
+        claimId,
+        title: 'Old',
+        ownerId: ids.case_manager,
+      })
+    ).body.task;
+    const edit = (who: Who, body: object) =>
+      call(who, 'POST', `/${id}/edit`, body);
+    expect((await edit('second_case_manager', { title: 'No' })).status).toBe(
+      403
+    );
+    expect((await edit('case_manager', { title: ' ' })).status).toBe(400);
+    const res = await edit('case_manager', { title: 'New', detail: 'More' });
+    expect(res.body.task).toMatchObject({ title: 'New', detail: 'More' });
+    await edit('manager', { title: 'New' }); // details left out: kept
+    const { body } = await call('manager', 'GET', `/${id}`);
+    expect(body.task.detail).toBe('More');
+    expect(
+      body.history.slice(2).map((h: any) => [h.action, h.from, h.to])
+    ).toEqual([
+      ['title_changed', 'Old', 'New'],
+      ['detail_changed', null, 'More'],
+    ]);
+
+    await startReview(claimId);
+    const auto = (await rowsOf(claimId)).find((r) => r.sourceType);
+    expect(
+      (await call('manager', 'POST', `/${auto.id}/edit`, { title: 'x' })).status
+    ).toBe(409);
+  });
+
+  it('a lowered payout task stays normal until the alert gets worse', async () => {
+    const claimId = await makeClaim();
+    const alert = await openAlert(claimId);
+    const change = async (over: object) => {
+      await db
+        .update(payoutTasks)
+        .set(over)
+        .where(eq(payoutTasks.id, alert.id));
+      await StaffTaskSources.payoutAlertsChanged(db, claimId);
+      return (await rowsOf(claimId))[0].priority;
+    };
+    expect(await change({ urgent: true })).toBe('urgent');
+    const [task] = await rowsOf(claimId);
+    await call('manager', 'POST', `/${task.id}/priority`, {
+      priority: 'normal',
+    });
+    expect(await change({ detail: 'Still none' })).toBe('normal');
+    expect(await change({ escalatedAt: new Date() })).toBe('urgent');
   });
 });
