@@ -5,11 +5,20 @@ import {
   defaultMailBrand,
   mailBrandForClaim,
 } from './mail-brand';
+import { createHash } from 'crypto';
 import {
   generateContractWithdrawalEmailText,
+  generateMagicLinkEmailHtml,
+  generateMagicLinkEmailText,
   gprBrandedEmail,
   gprContractWithdrawalEmail,
+  gprMagicLinkEmail,
+  portalSignInEmail,
+  renderBrandedEmailHtml,
+  renderBrandedEmailText,
+  staffSignInEmail,
 } from './email';
+import { env } from '../utils/env';
 import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
@@ -180,5 +189,73 @@ describe('withdrawal declaration', () => {
         'services already provided and the withdrawal terms applicable to ' +
         'your contract.'
     );
+  });
+});
+
+describe('sign-in mails', () => {
+  const magicLinkUrl = 'https://a.example/auth?token=t';
+  const hash = (...parts: string[]) =>
+    createHash('sha256')
+      .update(parts.join('\n--\n'))
+      .digest('hex')
+      .slice(0, 16);
+
+  it('client and portal mails are unchanged to the byte', () => {
+    const gprClient = gprMagicLinkEmail(magicLinkUrl);
+    const portal = portalSignInEmail({ magicLinkUrl, brand: 'companypension' });
+    const portalGpr = gprBrandedEmail(
+      portalSignInEmail({ magicLinkUrl, brand: 'gpr' })
+    );
+    // The logo comes from the configured site.
+    const site = env.FRONTEND_URL.replace(/\/$/, '');
+    const html = (text: string) => text.replaceAll(site, 'SITE');
+    // Taken from the code before staff got their own wording.
+    expect({
+      companypension: hash(
+        html(generateMagicLinkEmailHtml(magicLinkUrl)),
+        generateMagicLinkEmailText(magicLinkUrl)
+      ),
+      gpr: hash(
+        gprClient.subject,
+        renderPayoutEmailHtml(gprClient),
+        renderPayoutEmailText(gprClient)
+      ),
+      portal: hash(
+        portal.subject,
+        html(renderBrandedEmailHtml(portal)),
+        renderBrandedEmailText(portal)
+      ),
+      portalGpr: hash(
+        portalGpr.subject,
+        renderPayoutEmailHtml(portalGpr),
+        renderPayoutEmailText(portalGpr)
+      ),
+    }).toEqual({
+      companypension: '111288ab5c0ed353',
+      gpr: '1b4e95e962614038',
+      portal: '3a9dce7387150ddd',
+      portalGpr: '1608374848bff5ed',
+    });
+  });
+
+  it('staff get the operations wording, in both layouts', () => {
+    const mail = staffSignInEmail({ magicLinkUrl });
+    expect(mail.subject).toBe(
+      'Your sign-in link for CompanyPension Operations'
+    );
+    const gpr = gprBrandedEmail(mail);
+    expect(gpr.subject).toBe(mail.subject);
+    for (const body of [
+      renderBrandedEmailHtml(mail),
+      renderBrandedEmailText(mail),
+      renderPayoutEmailHtml(gpr),
+      renderPayoutEmailText(gpr),
+    ]) {
+      expect(body).toContain('signs you in to the operations site');
+      expect(body).toContain('valid for 15 minutes');
+      expect(body).toContain('did not request');
+      expect(body).toContain(magicLinkUrl);
+      expect(body).not.toMatch(/secure claim|your .*claim/i);
+    }
   });
 });
