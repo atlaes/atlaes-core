@@ -23,8 +23,8 @@ export function documentLabel(d: { key?: string; label: string }): string {
   return (d.key && DOCUMENTS[d.key]) || d.label;
 }
 
-/** Before the first download the pack has no list of its own yet. */
-export const DRV_DOCUMENTS = [
+/** Packages without a list of their own. */
+const VBL_DOCUMENTS = [
   'Anschreiben mit Aktenzeichen',
   'V0901 – Antrag auf Beitragserstattung',
   'A1310 – Zahlungserklärung',
@@ -34,11 +34,21 @@ export const DRV_DOCUMENTS = [
   'Kopie der Gehaltsabrechnung',
   'Ausweiskopie',
 ];
-export const BAV_DOCUMENTS = [
-  'Anschreiben mit Aktenzeichen',
-  'Vollmacht',
-  'Anlagen',
-];
+const BAV_DOCUMENTS = ['Anschreiben mit Aktenzeichen', 'Vollmacht', 'Anlagen'];
+
+/**
+ * "Enthaltene Dokumente": the pack's own list from the API. A DRV pack
+ * whose contents are not known yet has none; nothing is guessed.
+ */
+export function packContentLabels(claim: {
+  caseType?: string;
+  pack?: { documents?: { key: string; label: string }[] | null };
+}): string[] {
+  const docs = claim.pack?.documents;
+  if (docs?.length) return docs.map(documentLabel);
+  if (claim.caseType === 'bav_cashout') return BAV_DOCUMENTS;
+  return claim.caseType === 'vbl_refund' ? VBL_DOCUMENTS : [];
+}
 
 const MISSING: [RegExp, string][] = [
   [/^first name/, 'Vorname'],

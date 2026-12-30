@@ -220,6 +220,55 @@ async function appendBytes(
   return out.getPageCount() - before;
 }
 
+/** What decides which documents a pack has. */
+export interface PackContents {
+  includeLebensbescheinigung?: boolean;
+  a1002Language: A1002Language;
+  replyType: ReplyType;
+  certifiedA1002: boolean;
+  abmeldung: boolean;
+  payslip: boolean;
+  idCopy: boolean;
+  extras?: string[];
+}
+
+/**
+ * The documents of a pack in print order. The builder takes its names from
+ * here, and the portal lists them before the pack is built.
+ */
+export function packDocumentsFor(
+  c: PackContents
+): Pick<PackDocument, 'key' | 'label'>[] {
+  const docs = [
+    { key: 'cover', label: 'Anschreiben' },
+    { key: 'v0901', label: 'V0901 Antrag auf Beitragserstattung' },
+    { key: 'a1310', label: 'A1310 Zahlungserklärung' },
+    { key: 'poa', label: 'Vollmacht' },
+  ];
+  if (c.includeLebensbescheinigung ?? true)
+    docs.push({
+      key: 'a1002',
+      label: `A1002 Lebensbescheinigung (${
+        c.certifiedA1002 ? 'beglaubigt' : c.a1002Language.toUpperCase()
+      })`,
+    });
+  if (c.replyType !== 'none')
+    docs.push({
+      key: 'reply',
+      label:
+        c.replyType === 'rueckantwort'
+          ? 'Rückantwort'
+          : 'Willenserklärung zur Beitragserstattung (60+ Monate)',
+    });
+  if (c.abmeldung) docs.push({ key: 'abmeldung', label: 'Abmeldebestätigung' });
+  if (c.payslip)
+    docs.push({ key: 'payslip', label: 'Kopie Gehaltsabrechnung' });
+  if (c.idCopy) docs.push({ key: 'id', label: 'Kopie des Reisepasses' });
+  for (const [i, label] of (c.extras ?? []).entries())
+    docs.push({ key: `extra-${i + 1}`, label });
+  return docs;
+}
+
 export async function buildSubmissionPack(
   input: PackInput
 ): Promise<SubmissionPack> {
@@ -256,8 +305,21 @@ export async function buildSubmissionPack(
 
   const out = await PDFDocument.create();
   const documents: PackDocument[] = [];
-  const add = async (key: string, label: string, pages: number) =>
-    documents.push({ key, label, pages });
+  const planned = packDocumentsFor({
+    includeLebensbescheinigung: includeLeben,
+    a1002Language,
+    replyType,
+    certifiedA1002: !!input.certifiedA1002Pdf,
+    abmeldung: !!input.abmeldebestaetigungPdf,
+    payslip: !!input.payslipPdf,
+    idCopy: !!input.idCopyPdf,
+    extras: input.extraDocuments?.map((d) => d.label),
+  });
+  const add = async (key: string, pages: number) => {
+    const doc = planned[documents.length];
+    if (doc?.key !== key) throw new Error(`Pack order: unexpected ${key}`);
+    documents.push({ ...doc, pages });
+  };
 
   // 1 Cover letter
   const cover: CoverLetterInput = {
@@ -270,7 +332,7 @@ export async function buildSubmissionPack(
     anlagen,
   };
   await renderCoverLetter(out, cover);
-  await add('cover', 'Anschreiben', 1);
+  await add('cover', 1);
 
   // 2 V0901
   if (
@@ -304,11 +366,7 @@ export async function buildSubmissionPack(
     date: input.date,
     defaults: v0901DefaultsFor(input),
   });
-  await add(
-    'v0901',
-    'V0901 Antrag auf Beitragserstattung',
-    await appendDoc(out, v0901)
-  );
+  await add('v0901', await appendDoc(out, v0901));
 
   const clientDate = c.signedAt ?? input.date;
 
@@ -323,7 +381,7 @@ export async function buildSubmissionPack(
     clientDate,
     clientSignaturePng: c.signaturePng,
   });
-  await add('a1310', 'A1310 Zahlungserklärung', await appendDoc(out, a1310));
+  await add('a1310', await appendDoc(out, a1310));
 
   // 4 PoA
   const before = out.getPageCount();
@@ -336,16 +394,12 @@ export async function buildSubmissionPack(
     date: clientDate,
     clientSignaturePng: c.signaturePng,
   });
-  await add('poa', 'Vollmacht', out.getPageCount() - before);
+  await add('poa', out.getPageCount() - before);
 
   // 5 A1002: the certified copy the client uploaded; the pre-filled
   // download only as a fallback, flagged, when none is on file.
   if (includeLeben && input.certifiedA1002Pdf) {
-    await add(
-      'a1002',
-      'A1002 Lebensbescheinigung (beglaubigt)',
-      await appendBytes(out, input.certifiedA1002Pdf)
-    );
+    await add('a1002', await appendBytes(out, input.certifiedA1002Pdf));
   } else if (includeLeben) {
     warnings.push(CERTIFIED_A1002_MISSING_WARNING);
     const a1002 = await buildA1002({
@@ -364,11 +418,7 @@ export async function buildSubmissionPack(
       warnings.push(
         `A1002 (${a1002Language.toUpperCase()}) was enclosed blank; fill Part A by hand.`
       );
-    await add(
-      'a1002',
-      `A1002 Lebensbescheinigung (${a1002Language.toUpperCase()})`,
-      await appendDoc(out, a1002.doc)
-    );
+    await add('a1002', await appendDoc(out, a1002.doc));
   }
 
   // 6 Reply
@@ -380,7 +430,7 @@ export async function buildSubmissionPack(
       date: clientDate,
       clientSignaturePng: c.signaturePng,
     });
-    await add('reply', 'Rückantwort', out.getPageCount() - b);
+    await add('reply', out.getPageCount() - b);
   } else if (replyType === 'willenserklaerung') {
     const b = out.getPageCount();
     await renderWillenserklaerung(out, {
@@ -389,34 +439,20 @@ export async function buildSubmissionPack(
       date: clientDate,
       clientSignaturePng: c.signaturePng,
     });
-    await add(
-      'reply',
-      'Willenserklärung zur Beitragserstattung (60+ Monate)',
-      out.getPageCount() - b
-    );
+    await add('reply', out.getPageCount() - b);
   }
 
   // 7 Abmeldebestätigung · 8 payslip · 9 ID · 10 extras
   if (input.abmeldebestaetigungPdf)
     await add(
       'abmeldung',
-      'Abmeldebestätigung',
       await appendBytes(out, input.abmeldebestaetigungPdf)
     );
   if (input.payslipPdf)
-    await add(
-      'payslip',
-      'Kopie Gehaltsabrechnung',
-      await appendBytes(out, input.payslipPdf)
-    );
-  if (input.idCopyPdf)
-    await add(
-      'id',
-      'Kopie des Reisepasses',
-      await appendBytes(out, input.idCopyPdf)
-    );
+    await add('payslip', await appendBytes(out, input.payslipPdf));
+  if (input.idCopyPdf) await add('id', await appendBytes(out, input.idCopyPdf));
   for (const [i, extra] of (input.extraDocuments ?? []).entries()) {
-    await add(`extra-${i + 1}`, extra.label, await appendBytes(out, extra.pdf));
+    await add(`extra-${i + 1}`, await appendBytes(out, extra.pdf));
   }
 
   out.setTitle(

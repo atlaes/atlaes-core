@@ -157,6 +157,13 @@ export interface CaseEventEntry {
   createdAt: string | null;
 }
 
+export interface PackDownload {
+  id: string;
+  createdAt: string | null;
+  by: string | null;
+  lawFirmRef: string | null;
+}
+
 export interface FirmCaseDetail {
   claim: {
     id: string;
@@ -206,6 +213,8 @@ export interface FirmCaseDetail {
       frozen: boolean;
       generatedAt: string | null;
       manifest: FirmPackManifest | null;
+      /** What the pack contains, or will when it is built; null: unknown. */
+      documents?: { key: string; label: string }[] | null;
       missingData: string[];
       /** ATLAES has been told about them. */
       missingDataReported?: boolean;
@@ -269,6 +278,8 @@ export interface FirmCaseDetail {
   };
   correspondence: CorrespondenceItem[];
   events: CaseEventEntry[];
+  /** Downloads of the pack, newest first. */
+  downloads?: PackDownload[];
 }
 
 export async function getFirmMe(): Promise<FirmMe> {

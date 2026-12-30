@@ -170,6 +170,15 @@ files.get('/:token', async (c) => {
       headersOnly: c.req.method === 'HEAD',
     });
     if (!file) return c.text(text.missing, 404);
+    // Only here a pack counts as downloaded: not when its link is handed
+    // out, and not when just the headers are asked for.
+    const a = link.audience;
+    if (file.stream && a.kind === 'firm' && a.area === 'pack' && a.claimId)
+      await LawFirmService.recordPackDownload(
+        { userId: a.userId, firmId: a.firmId, claimId: a.claimId },
+        link.key,
+        portalClientIp(c)
+      );
     const inline = INLINE.test(file.contentType) && !link.downloadName;
     const name = (link.downloadName ?? link.key.split('/').pop()!).replace(
       /[^\w. -]/g,
