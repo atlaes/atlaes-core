@@ -1952,11 +1952,11 @@ describe('staff list and role changes', () => {
 });
 
 describe('nobody is assigned a role by the code', () => {
-  it('the named staff are managers until a manager changes it', async () => {
+  it('listed staff are managers until a manager changes it', async () => {
     for (const email of [
-      'trixie@germanypensionrefund.com',
-      'anna@atlaes.de',
-      'johannes@atlaes.de',
+      'case.manager@example.com',
+      'director@example.com',
+      'lead@example.com',
     ])
       expect(
         await StaffRolesService.roleOf({ id: randomUUID(), email } as {
