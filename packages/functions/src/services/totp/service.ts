@@ -50,9 +50,10 @@ export class TwoFactorError extends Error {
       | 'already_enrolled'
       | 'invalid_code'
       | 'locked'
-      | 'forbidden',
+      | 'forbidden'
+      | 'unavailable',
     message: string,
-    public status: 400 | 401 | 403 | 409 | 423 = 400,
+    public status: 400 | 401 | 403 | 409 | 423 | 503 = 400,
     public extra: Record<string, unknown> = {}
   ) {
     super(message);
@@ -117,7 +118,9 @@ export function mfaTimestamp(payload: unknown): number | null {
 
 export function isMfaFresh(payload: unknown, now = Date.now() / 1000): boolean {
   const at = mfaTimestamp(payload);
-  return at !== null && at <= now + 60 && now - at <= PORTAL_MFA_MAX_AGE_SECONDS;
+  return (
+    at !== null && at <= now + 60 && now - at <= PORTAL_MFA_MAX_AGE_SECONDS
+  );
 }
 
 export function issuePortalTokens(subject: TwoFactorSubject): AuthTokens {
@@ -295,7 +298,9 @@ export class TotpService {
         recoveryCodes: stored,
         updatedAt: new Date(),
       })
-      .where(and(eq(userTotp.userId, subject.userId), eq(userTotp.enabled, false)))
+      .where(
+        and(eq(userTotp.userId, subject.userId), eq(userTotp.enabled, false))
+      )
       .returning({ userId: userTotp.userId });
     if (updated.length === 0) {
       throw new TwoFactorError(
@@ -329,7 +334,8 @@ export class TotpService {
       const match = unused.find((r) =>
         recoveryCodeMatches(input.recoveryCode!, r.hash)
       );
-      if (!match) return registerFailure(subject.userId, row.failedAttempts, ip);
+      if (!match)
+        return registerFailure(subject.userId, row.failedAttempts, ip);
       const usedAt = new Date().toISOString();
       const next = row.recoveryCodes.map((r) =>
         r.hash === match.hash ? { ...r, usedAt } : r
@@ -472,7 +478,9 @@ export class FirmIpAllowlistService {
       await tx
         .delete(lawFirmIpAllowlist)
         .where(eq(lawFirmIpAllowlist.lawFirmId, firmId));
-      const unique = [...new Map(entries.map((e) => [e.cidr.trim(), e])).values()];
+      const unique = [
+        ...new Map(entries.map((e) => [e.cidr.trim(), e])).values(),
+      ];
       if (unique.length > 0) {
         await tx.insert(lawFirmIpAllowlist).values(
           unique.map((e) => ({

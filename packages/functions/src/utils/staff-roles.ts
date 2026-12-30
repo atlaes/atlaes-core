@@ -35,6 +35,8 @@ export const CAPABILITIES = {
   'money.reassign': 'reassign money that was already booked',
   'money.approve_difference':
     'approve an amount difference or a further payment',
+  /** Full access to closed claims, and giving it to case managers per claim. */
+  'closed_cases.manage': 'open restricted files of a closed case or change it',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

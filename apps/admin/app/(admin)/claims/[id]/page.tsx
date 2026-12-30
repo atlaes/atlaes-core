@@ -52,6 +52,7 @@ import {
 } from '@/components/ui';
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
 import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/components/claim-hold';
+import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
 
@@ -273,6 +274,9 @@ export default function ClaimDetailPage() {
       if (meta.action === 'withdrawal_not_effective') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: 'Withdrawal recorded as not effective', body: meta.note ?? null, actor: 'ops' };
       }
+      if (meta.action === 'closed_case_access_restored' || meta.action === 'closed_case_access_ended') {
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: meta.action === 'closed_case_access_restored' ? 'Access to the closed case restored for case managers' : 'Restored access to the closed case ended', body: meta.note ?? null, actor: 'ops' };
+      }
       if (meta.action === 'bav_recipient_update') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Letter recipient set${meta.savedToProviderMatrix ? ' (saved to the provider matrix)' : ''}`, body: meta.recipient ? [meta.recipient.bavRecipientName, meta.recipient.bavRecipientStreet, [meta.recipient.bavRecipientPostalCode, meta.recipient.bavRecipientCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') : null, actor: 'ops' };
       }
@@ -326,7 +330,7 @@ export default function ClaimDetailPage() {
   if (detailQuery.isLoading) return <Spinner full />;
   if (detailQuery.error || !detailQuery.data) return <p className="text-sm text-gray-500">Claim not found.</p>;
 
-  const { claim, documents, userInfo, withdrawal } = detailQuery.data;
+  const { claim, documents, userInfo, withdrawal, closedCase } = detailQuery.data;
   const ended = ['rejected', 'completed'].includes(claim.status) || (!!withdrawal && (!withdrawal.notEffective || claim.submissionHold === 'withdrawal_received'));
   const name = claim.firstName && claim.lastName ? `${claim.firstName} ${claim.lastName}` : userInfo?.firstName && userInfo?.lastName ? `${userInfo.firstName} ${userInfo.lastName}` : 'Unnamed claimant';
   const nextStatuses = VALID_TRANSITIONS[claim.status] || [];
@@ -489,6 +493,7 @@ export default function ClaimDetailPage() {
         )}
         <SubmissionHoldBanner claim={claim} onEditRecipient={openRecipientEditor} onChanged={invalidate} />
         <WithdrawalBanner claim={claim} withdrawal={withdrawal} onChanged={invalidate} />
+        <ClosedCaseBanner claimId={claim.id} closedCase={closedCase} onChanged={invalidate} />
         {regenerateMutation.isError && <div className="mt-2"><ErrorText error={regenerateMutation.error} fallback="Could not regenerate" /></div>}
         {regenerateMutation.isSuccess && regenerateMutation.data.missingPlaceholders.length > 0 && (
           <p className="mt-2 text-xs text-amber-700">Package generated with empty placeholders: {regenerateMutation.data.missingPlaceholders.join(', ')}</p>
@@ -740,7 +745,9 @@ export default function ClaimDetailPage() {
                       <Td className="text-gray-600">{ROLE_LABELS[doc.documentRole] ?? doc.documentRole.replace(/_/g, ' ')}</Td>
                       <Td className="tabular-nums text-gray-600">{formatDate(doc.createdAt)}</Td>
                       <Td align="right">
-                        {doc.document && (
+                        {doc.restricted ? (
+                          <span className="text-xs text-gray-500">Restricted</span>
+                        ) : doc.document && (
                           <Button size="sm" variant="ghost" onClick={() => setViewer({ title: doc.document!.fileName, subtitle: ROLE_LABELS[doc.documentRole] ?? doc.documentRole, fileType: doc.document!.fileType, load: () => getDocumentDownloadUrl(id, doc.document!.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
                         )}
                       </Td>

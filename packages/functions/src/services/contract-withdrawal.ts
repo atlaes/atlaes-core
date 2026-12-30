@@ -580,6 +580,15 @@ export class ContractWithdrawalService {
       });
       return row;
     });
+    try {
+      const { ClosedCasesService } = await import('./closed-cases');
+      await ClosedCasesService.endIfActive(claimId, actor);
+    } catch (error) {
+      logger.error('Restored access to the closed case not ended', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
     // What waited for this alone goes on now: the release to the firm and
     // the payout. The daily runs repeat both, so a failure is only logged.
     try {

@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from 'axios';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import apiClient from '../lib/api';
+import { sessionIsOver } from '../lib/session';
 import { saveChallenge } from '../lib/two-factor-api';
 import type { StaffRole } from '../lib/staff-api';
 
@@ -104,6 +105,20 @@ function decodeJwtPayload(token: string): Record<string, any> | null {
 const ACCESS_DENIED =
   'Access denied — this sign-in is for ops and partner law firm accounts';
 
+const CHECK_FAILED =
+  'Your sign-in could not be checked right now. Please reload the page in a moment.';
+
+/** /auth/me; a short fault of the server is waited out. */
+async function getMe(tries = 4): Promise<{ data: { user: AdminUser } }> {
+  try {
+    return await apiClient.get('/auth/me');
+  } catch (error) {
+    if (tries <= 1 || sessionIsOver(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    return getMe(tries - 1);
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
@@ -131,11 +146,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
           return;
         }
 
-        const response = await apiClient.get('/auth/me');
+        const response = await getMe();
         setUser({ ...response.data.user, role: payload.role });
-      } catch {
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('refreshToken');
+      } catch (error) {
+        if (sessionIsOver(error)) {
+          localStorage.removeItem('accessToken');
+          localStorage.removeItem('refreshToken');
+        } else {
+          setError(CHECK_FAILED);
+        }
       } finally {
         setIsLoading(false);
       }

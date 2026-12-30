@@ -31,6 +31,7 @@ import {
   shownOfficeAction,
   updatesOff,
 } from './client-updates/case-columns';
+import { closedCases } from './closed-cases';
 import { reportedOffices } from './client-updates/office-reports';
 import { readinessGated } from './payout-flow/readiness';
 import {
@@ -313,10 +314,13 @@ const forCaller = (items: FollowUpItem[]) =>
   items.filter((i) => i.kind !== 'office_change');
 
 /**
- * Nothing on a rejected claim is for the caller, although an action staff
- * entered there stays on the list of the case managers.
+ * Nothing on a rejected or closed claim is for the caller, although an
+ * action staff entered there stays on the list of the case managers.
  */
-const callerCases = (cases: FollowUpCase[]) => cases.filter((c) => !c.rejected);
+async function callerCases(cases: FollowUpCase[]): Promise<FollowUpCase[]> {
+  const closed = await closedCases(cases.map((c) => c.id));
+  return cases.filter((c) => !c.rejected && !closed.has(c.id));
+}
 
 export class FollowUpsService {
   static async list(
@@ -327,14 +331,14 @@ export class FollowUpsService {
   ): Promise<{ today: IsoDate; items: FollowUpItem[] }> {
     const today = todayIso(now);
     const loaded = await loadCases();
-    const cases = opts.caller ? callerCases(loaded) : loaded;
+    const cases = opts.caller ? await callerCases(loaded) : loaded;
     const items = buildFollowUps(cases, list, range, today);
     return { today, items: opts.caller ? forCaller(items) : items };
   }
 
   /** The claim has an entry on the caller's list, due or planned. */
   static async onOfficeList(claimId: string): Promise<boolean> {
-    const cases = callerCases(await loadCases(claimId));
+    const cases = await callerCases(await loadCases(claimId));
     const items = buildFollowUps(cases, 'office', 'all', todayIso());
     return forCaller(items).length > 0;
   }
@@ -346,7 +350,7 @@ export class FollowUpsService {
   ): Promise<Record<FollowUpList, number>> {
     const today = todayIso(now);
     const loaded = await loadCases();
-    const cases = opts.caller ? callerCases(loaded) : loaded;
+    const cases = opts.caller ? await callerCases(loaded) : loaded;
     const office = buildFollowUps(cases, 'office', 'due', today);
     if (opts.caller) return { office: forCaller(office).length, client: 0 };
     return {

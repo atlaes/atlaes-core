@@ -451,6 +451,13 @@
       "breakpoints": true
     },
     {
+      "idx": 69,
+      "version": "7",
+      "when": 1799001100000,
+      "tag": "0069_closed_case_access",
+      "breakpoints": true
+    },
+    {
       "idx": 71,
       "version": "7",
       "when": 1799001300000,

@@ -1,0 +1,236 @@
+/**
+ * Closed cases on the admin API for staff without `closed_cases.manage`
+ * (rules: services/closed-cases.ts). Runs inside requireRole, so it covers
+ * every admin route, new ones included:
+ *  - changing a closed claim is refused, except the follow-up work below;
+ *  - the application documents are refused;
+ *  - whatever else is answered has the account data and the links to
+ *    restricted files taken out.
+ */
+
+import type { Context, Next } from 'hono';
+import { and, eq } from 'drizzle-orm';
+import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { db } from '../utils/db';
+import { claimCorrespondence } from '../drizzle/schema/claims';
+import {
+  clientContactLog,
+  clientUpdateTasks,
+} from '../drizzle/schema/client-updates';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
+import { payoutTasks } from '../drizzle/schema/payout-emails';
+import { invoices } from '../drizzle/schema/payout-queue';
+import { documents } from '../drizzle/schema/shared';
+import {
+  classifyFile,
+  redactClaims,
+  redactEntries,
+  restrictedClaims,
+  type JsonValue,
+} from '../services/closed-cases';
+import { isUuid } from './validate-uuid';
+
+type WithClaim = PgTable & { id: PgColumn; claimId: PgColumn };
+
+/** Admin routes that name something of a claim instead of the claim. */
+const BY_RECORD: [RegExp, WithClaim][] = [
+  [/^\/api\/admin\/payouts?\/releases\/([^/]+)/, payoutReleases],
+  [/^\/api\/admin\/payout\/customer-inputs\/([^/]+)/, payoutCustomerInputs],
+  [/^\/api\/admin\/payout\/tasks\/([^/]+)/, payoutTasks],
+  [/^\/api\/admin\/payouts\/invoices\/([^/]+)/, invoices],
+  [/^\/api\/admin\/client-updates\/tasks\/([^/]+)/, clientUpdateTasks],
+  [/^\/api\/admin\/client-updates\/contacts\/([^/]+)/, clientContactLog],
+  [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
+];
+
+/** Ids in lower case, as the database returns them. */
+export async function claimOfPath(path: string): Promise<string | null> {
+  const direct = /\/(?:claims|outstanding)\/([^/]+)/.exec(path)?.[1];
+  if (direct && isUuid(direct)) return direct.toLowerCase();
+  for (const [re, table] of BY_RECORD) {
+    const id = re.exec(path)?.[1];
+    if (!id || !isUuid(id)) continue;
+    const [row] = await db
+      .select({ claimId: table.claimId })
+      .from(table as PgTable)
+      .where(eq(table.id, id))
+      .limit(1);
+    return (row?.claimId as string | null | undefined) ?? null;
+  }
+  return null;
+}
+
+type Body = { [key: string]: unknown };
+
+/**
+ * The JSON body of a write. The routes parse JSON whatever the content type
+ * says, so only `multipart/…` counts as an upload here: it is left unread
+ * for its route, which then cannot read it as JSON either. Everything else
+ * is read as bytes, which Hono keeps for the route in any form.
+ */
+async function jsonBody(c: Context): Promise<Body> {
+  const { req } = c;
+  if (['GET', 'HEAD'].includes(req.method)) return {};
+  const [mediaType] = (req.header('content-type') ?? '').split(';');
+  if (/^\s*multipart\//i.test(mediaType)) {
+    const refuse = (): Promise<never> =>
+      Promise.reject(new SyntaxError('An upload is not JSON'));
+    req.json = refuse;
+    req.text = refuse;
+    return {};
+  }
+  try {
+    const body = JSON.parse(new TextDecoder().decode(await req.arrayBuffer()));
+    return body && typeof body === 'object' ? (body as Body) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Every claim a request is about: the one of the path (or of the record the
+ * path names, BY_RECORD) and a `claimId` in the body. A new route that names
+ * a claim another way belongs in one of the two. After the merge with the
+ * staff tasks: `/api/admin/staff-tasks/:id` needs its table in BY_RECORD,
+ * and what stays allowed on a closed claim a line in FOLLOW_UP.
+ */
+async function claimsOfRequest(c: Context, body: Body): Promise<string[]> {
+  const ids = [await claimOfPath(c.req.path)];
+  if (typeof body.claimId === 'string' && isUuid(body.claimId))
+    ids.push(body.claimId.toLowerCase());
+  return [...new Set(ids.filter((id): id is string => !!id))];
+}
+
+const ID = '[^/]+';
+const CLAIM = `/api/admin/claims/${ID}`;
+const UPDATES = '/api/admin/client-updates';
+const PAYOUT = '/api/admin/payout';
+
+/**
+ * Follow-up on a closed claim: notes, contact with the client or the
+ * office, and late reports about a payment (ch. 02 "separate follow-up or
+ * privacy enquiry", ch. 09 payment problems).
+ */
+const FOLLOW_UP: RegExp[] = [
+  `POST ${CLAIM}/notes`,
+  `POST ${UPDATES}/claims/${ID}/(contacts|messages|promise-settled)`,
+  `PUT ${UPDATES}/claims/${ID}/office-action`,
+  `PATCH ${UPDATES}/contacts/${ID}`,
+  `PATCH ${UPDATES}/tasks/${ID}`,
+  `POST ${UPDATES}/tasks/${ID}/(confirm-dates|send|complete)`,
+  `PUT ${PAYOUT}/claims/${ID}/contact-pause`,
+  `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
+  `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
+  `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
+  `POST /api/admin/letters/${ID}/(assign|dismiss|complete)`,
+].map((r) => new RegExp(`^${r}$`));
+
+/** Follow-up on a letter, but this one records a decision on the claim. */
+const recordsDecision = (path: string, body: Body) =>
+  /^\/api\/admin\/letters\/[^/]+\/complete$/.test(path) &&
+  body.action === 'record_decision';
+
+/**
+ * For managers whatever the case's state: the routes answer that
+ * themselves, as restored access would not help here.
+ */
+const MANAGERS_ONLY: RegExp[] = [
+  `(POST|DELETE) ${CLAIM}/closed-access`,
+  `POST ${CLAIM}/withdrawal/not-effective`,
+].map((r) => new RegExp(`^${r}$`));
+
+/** Reads that are nothing but an application document. */
+const APPLICATION_FILES: RegExp[] = [
+  `${CLAIM}/package`,
+  `/api/admin/review/claims/${ID}/preview-pack`,
+  `/api/admin/direct-submission/claims/${ID}/download`,
+].map((r) => new RegExp(`^${r}$`));
+
+/** The one file a download route is about, by its storage key. */
+async function requestedFile(path: string): Promise<string | null> {
+  const [, claimId, kind, id] =
+    /^\/api\/admin\/claims\/([^/]+)\/(documents|correspondence)\/([^/]+)\/download$/.exec(
+      path
+    ) ?? [];
+  if (!claimId || !isUuid(claimId) || !isUuid(id)) return null;
+  const [row] =
+    kind === 'documents'
+      ? await db
+          .select({ key: documents.s3Key })
+          .from(documents)
+          .where(eq(documents.id, id))
+      : await db
+          .select({ key: documents.s3Key })
+          .from(claimCorrespondence)
+          .innerJoin(
+            documents,
+            eq(documents.id, claimCorrespondence.documentId)
+          )
+          .where(
+            and(
+              eq(claimCorrespondence.id, id),
+              eq(claimCorrespondence.claimId, claimId)
+            )
+          );
+  return row?.key ?? null;
+}
+
+function refuse(c: Context, what: string) {
+  return c.json(
+    {
+      success: false,
+      error: `This case is closed, so ${what}. Please ask a manager to restore your access to this case.`,
+      code: 'closed_case_restricted',
+    },
+    403
+  );
+}
+
+export async function closedCaseGuard(
+  c: Context,
+  next: Next
+): Promise<Response | void> {
+  const { method, path } = c.req;
+  const request = await jsonBody(c);
+  const restricted = [
+    ...(await restrictedClaims(await claimsOfRequest(c, request))),
+  ];
+
+  if (restricted.length) {
+    const reads = method === 'GET' || method === 'HEAD';
+    if (
+      !reads &&
+      (recordsDecision(path, request) ||
+        ![...FOLLOW_UP, ...MANAGERS_ONLY].some((re) =>
+          re.test(`${method} ${path}`)
+        ))
+    )
+      return refuse(c, 'you can read it but not change it');
+    const file = reads ? await requestedFile(path) : null;
+    if (
+      reads &&
+      (APPLICATION_FILES.some((re) => re.test(path)) ||
+        (file && !(await classifyFile(file)).open))
+    )
+      return refuse(c, 'this file is restricted');
+  }
+
+  await next();
+
+  if (!c.res.headers.get('content-type')?.includes('application/json')) return;
+  const before = await c.res.clone().text();
+  if (!before) return;
+  const body = JSON.parse(before) as JsonValue;
+  const after = JSON.stringify(
+    restricted.length
+      ? await redactClaims(body, restricted)
+      : await redactEntries(body)
+  );
+  if (after === JSON.stringify(body)) return;
+  const headers = new Headers(c.res.headers);
+  headers.delete('content-length');
+  const { status } = c.res;
+  c.res = undefined;
+  c.res = new Response(after, { status, headers });
+}

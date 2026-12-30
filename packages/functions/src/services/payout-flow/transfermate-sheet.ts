@@ -16,6 +16,7 @@ import {
   type PayoutAccount,
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { maskNumber, restrictedClaims } from '../closed-cases';
 
 export const TRANSFERMATE_SHEET_HEADER = [
   'Amount',
@@ -189,11 +190,25 @@ export function transferMateSheetCsv(rows: string[][]): string {
     .join('\r\n')}\r\n`;
 }
 
+/** The account of a closed case: the ending only, so nobody can pay it. */
+const maskedAccount = (a: PayoutAccount): PayoutAccount => ({
+  ...a,
+  iban: a.iban ? maskNumber(a.iban) : null,
+  accountNumber: a.accountNumber ? maskNumber(a.accountNumber) : null,
+  bic: null,
+  routingValue: null,
+  taxId: null,
+  phone: null,
+});
+
 /**
  * Signed route-B payouts whose onward transfer is not recorded yet,
- * oldest first.
+ * oldest first. `maskClosed`: for staff without access to closed cases;
+ * the row stays, so that the payout is not forgotten.
  */
-export async function pendingTransferMateRows(): Promise<string[][]> {
+export async function pendingTransferMateRows(
+  opts: { maskClosed?: boolean } = {}
+): Promise<string[][]> {
   const rows = await db
     .select({ release: payoutReleases, claim: claimsTable })
     .from(payoutReleases)
@@ -217,12 +232,17 @@ export async function pendingTransferMateRows(): Promise<string[][]> {
       )
     )
     .orderBy(asc(payoutReleases.signedAt));
+  const masked = opts.maskClosed
+    ? await restrictedClaims(rows.map((r) => r.claim.id as string))
+    : new Set<string>();
   return rows
     .filter((r) => r.release.account)
     .map(({ release, claim }) =>
       transferMateSheetRow({
         amountEur: Number(release.clientAmountEur),
-        account: release.account as PayoutAccount,
+        account: masked.has(claim.id)
+          ? maskedAccount(release.account as PayoutAccount)
+          : (release.account as PayoutAccount),
         client: {
           firstName: claim.firstName,
           lastName: claim.lastName,

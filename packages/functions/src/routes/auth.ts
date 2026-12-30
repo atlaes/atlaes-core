@@ -14,7 +14,11 @@ import {
   REFRESH_TOKEN_TYPE,
 } from '../utils/auth';
 import { UserService } from '../services/user';
-import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth';
+import {
+  authMiddleware,
+  optionalAuthMiddleware,
+  SESSION_CHECK_FAILED,
+} from '../middleware/auth';
 import {
   RateLimit,
   rateLimiter,
@@ -179,10 +183,15 @@ auth.post(
   '/refresh',
   zValidator('json', z.object({ refreshToken: z.string() })),
   async (c) => {
+    const { refreshToken } = c.req.valid('json');
+    let payload: ReturnType<typeof AuthService.verifyToken>;
     try {
-      const { refreshToken } = c.req.valid('json');
-
-      const payload = AuthService.verifyToken(refreshToken);
+      payload = AuthService.verifyToken(refreshToken);
+    } catch (error) {
+      logger.error('Token refresh error:', error);
+      return c.json({ error: 'Token refresh failed' }, 401);
+    }
+    try {
       // Only refresh tokens refresh. Access tokens, 2FA challenges and
       // e-mail link tokens are refused, and so are refresh tokens from
       // before this change (no `type`): those users sign in once more.
@@ -235,8 +244,9 @@ auth.post(
         tokens,
       });
     } catch (error) {
+      // The token is good, the check failed: the app keeps it and retries.
       logger.error('Token refresh error:', error);
-      return c.json({ error: 'Token refresh failed' }, 401);
+      return c.json({ error: SESSION_CHECK_FAILED }, 503);
     }
   }
 );
