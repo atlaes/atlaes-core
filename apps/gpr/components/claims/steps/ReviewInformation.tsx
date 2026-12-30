@@ -9,6 +9,13 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
+import ErrorNotice from '../ErrorNotice';
+import {
+  abmeldungAnswer,
+  missingBeforeConfirmation,
+  reviewAddress,
+  reviewDate,
+} from '../form-state';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -95,7 +102,7 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
   const { editFromReview, goToNextStep } = useClaimsStore();
 
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
-    new Set(['personal', 'address', 'german', 'bank'])
+    new Set(['personal', 'passport', 'address', 'german', 'bank'])
   );
 
   const toggleSection = (section: string) => {
@@ -114,7 +121,15 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
     editFromReview(step);
   };
 
+  // Shown once the client tries to continue; shrinks as steps are finished.
+  const [showMissing, setShowMissing] = useState(false);
+  const missing = claim ? missingBeforeConfirmation(claim, documents) : [];
+
   const handleContinue = async () => {
+    if (missing.length) {
+      setShowMissing(true);
+      return;
+    }
     await completeMutation.mutateAsync({
       claimId,
       stepName: 'reviewInformation',
@@ -123,27 +138,6 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
   };
 
   const isSubmitting = completeMutation.isPending;
-
-  const formatAddress = (
-    address:
-      | {
-          addressLine1?: string;
-          city?: string;
-          postalCode?: string;
-          country?: string;
-        }
-      | null
-      | undefined
-  ) => {
-    if (!address) return 'Not provided';
-    const parts = [
-      address.addressLine1,
-      address.city,
-      address.postalCode,
-      address.country,
-    ].filter(Boolean);
-    return parts.join(', ') || 'Not provided';
-  };
 
   const formatGermanAddress = (
     address:
@@ -160,15 +154,6 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
     return parts.join(', ') || 'Not provided';
   };
 
-  const formatDate = (date: string | null | undefined) => {
-    if (!date) return 'Not provided';
-    return new Date(date).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
-  };
-
   const formatAuthority = (authority: string | null | undefined) => {
     if (!authority) return 'Not selected';
     const labels: Record<string, string> = {
@@ -180,16 +165,6 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
       justice_of_peace: 'Justice of the Peace',
     };
     return labels[authority] || authority;
-  };
-
-  const formatAbmeldungMethod = (method: string | null | undefined) => {
-    if (!method) return 'Not selected';
-    const labels: Record<string, string> = {
-      uploaded: 'Document uploaded',
-      manual: 'Will obtain manually',
-      service_requested: 'Service requested (+€50)',
-    };
-    return labels[method] || method;
   };
 
   const getDocument = (role: string) => {
@@ -249,10 +224,30 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                     : 'Not selected'}
               </span>
             </div>
+          </div>
+        </AccordionSection>
+
+        <AccordionSection
+          title={survivor ? 'Your passport' : 'Passport details'}
+          isExpanded={expandedSections.has('passport')}
+          onToggle={() => toggleSection('passport')}
+          onEdit={() => handleEdit('passportUpload')}
+          isComplete={
+            !!claim?.completedSteps.passportUpload && !!getDocument('passport')
+          }
+        >
+          <div className="claims-review-grid">
             {reviewItem(
-              survivor ? 'Your passport' : 'Passport',
-              fileValue('passport')
+              'Name',
+              [claim?.firstName, claim?.lastName].filter(Boolean).join(' ') ||
+                'Not provided'
             )}
+            {reviewItem('Date of birth', reviewDate(claim?.dateOfBirth))}
+            {reviewItem(
+              'Passport number',
+              claim?.passportNumber || 'Not provided'
+            )}
+            {reviewItem('Passport', fileValue('passport'))}
             {(claim?.birthName || claim?.formerNames) && (
               <div className="claims-review-item full-width">
                 <span className="claims-review-label">Previous surnames</span>
@@ -298,10 +293,10 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                   .filter(Boolean)
                   .join(' · ') || 'None'
               )}
-              {reviewItem('Date of birth', formatDate(ls?.dateOfBirth))}
+              {reviewItem('Date of birth', reviewDate(ls?.dateOfBirth))}
               {reviewItem('Place of birth', ls?.placeOfBirth || 'Not provided')}
               {reviewItem('Nationality', ls?.nationality || 'Not provided')}
-              {reviewItem('Date of death', formatDate(ls?.dateOfDeath))}
+              {reviewItem('Date of death', reviewDate(ls?.dateOfDeath))}
               {reviewItem(
                 'Cause of death',
                 ls?.causeUnknown
@@ -352,7 +347,7 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
               )}
               {reviewItem(
                 'Date of issue',
-                formatDate(claim?.marriageCertificateIssueDate)
+                reviewDate(claim?.marriageCertificateIssueDate)
               )}
             </div>
           </AccordionSection>
@@ -370,7 +365,7 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
             <div className="claims-review-item full-width">
               <span className="claims-review-label">Address</span>
               <span className="claims-review-value">
-                {formatAddress(claim?.currentAddress)}
+                {reviewAddress(claim?.currentAddress)}
               </span>
             </div>
           </div>
@@ -395,13 +390,13 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
               <div className="claims-review-item">
                 <span className="claims-review-label">Move-out Date</span>
                 <span className="claims-review-value">
-                  {formatDate(claim?.moveOutDate)}
+                  {reviewDate(claim?.moveOutDate)}
                 </span>
               </div>
               <div className="claims-review-item">
                 <span className="claims-review-label">Abmeldung</span>
                 <span className="claims-review-value">
-                  {formatAbmeldungMethod(claim?.abmeldungMethod)}
+                  {abmeldungAnswer(claim?.abmeldungMethod)}
                 </span>
               </div>
             </div>
@@ -606,6 +601,25 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
             </div>
           </div>
         </AccordionSection>
+
+        {showMissing && missing.length > 0 ? (
+          <ErrorNotice message="Before you can continue to the confirmation, please complete:">
+            <ul>
+              {missing.map((m) => (
+                <li key={m.step}>
+                  {m.text}{' '}
+                  <button
+                    type="button"
+                    className="claims-link"
+                    onClick={() => handleEdit(m.step)}
+                  >
+                    Go to this step
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </ErrorNotice>
+        ) : null}
       </div>
     </ClaimsStepContainer>
   );

@@ -488,6 +488,15 @@ describe('submitting a DRV refund', () => {
     const { user, claimId } = await drvClaim();
 
     const claim = await ClaimsApplicationService.submitClaim(claimId, user.id);
+    // The account lists the submission straight away (30 Dec 2026, 9.6).
+    expect(
+      (await ClientUpdatesService.getAccountCase(user.id))?.activity
+    ).toEqual([
+      expect.objectContaining({
+        kind: 'client_submitted',
+        text: 'You submitted your application.',
+      }),
+    ]);
 
     expect(claim.status).toBe('submitted');
     expect(claim.caseType).toBe('drv_refund');

@@ -13,6 +13,12 @@ export const HEADLINE_COPY = {
   stopped: 'Your application has been stopped',
   stoppedLead:
     "You asked us not to continue with this application, so we're not working on it and there is nothing for you to do. If you have any questions, please reply to any of our emails.",
+  closed: 'We could not continue with your application',
+  closedLead:
+    'This application is closed and we are no longer working on it. If you have any questions, or would like to know what you can do next, please contact us.',
+  // Not on file who ended it.
+  ended: 'This application is closed',
+  endedLead: 'If you have questions, contact us.',
   preparing: 'We are preparing your application',
   submitted: 'Your application has been submitted',
   decision: 'The pension office has decided on your refund',
@@ -53,15 +59,48 @@ export function isStopped(
   return !!data.stopped && payoutTodo(payout).length === 0;
 }
 
+/** Closed otherwise. As above, an open payout step comes first. */
+export function isClosed(
+  data: Pick<AccountCase, 'closed'>,
+  payout: Payout | undefined
+): boolean {
+  return !!data.closed && payoutTodo(payout).length === 0;
+}
+
+/**
+ * What `/account` may show for an application that ended: a payout step can
+ * still be open, so nothing is said before the payout request has answered.
+ * Null: not ended, or a payout step comes first.
+ */
+export function endedView(
+  data: Pick<AccountCase, 'stopped' | 'closed'>,
+  payout: { data: Payout | undefined; failed: boolean }
+): 'stopped' | 'closed' | 'loading' | 'error' | null {
+  if (!data.stopped && !data.closed) return null;
+  if (!payout.data) return payout.failed ? 'error' : 'loading';
+  if (isStopped(data, payout.data)) return 'stopped';
+  return isClosed(data, payout.data) ? 'closed' : null;
+}
+
 export function headline(
   data: Pick<
     AccountCase,
-    'stage' | 'stopped' | 'preparingNote' | 'submissionDate' | 'pensionOffice'
+    | 'stage'
+    | 'stopped'
+    | 'closed'
+    | 'closedByUs'
+    | 'preparingNote'
+    | 'submissionDate'
+    | 'pensionOffice'
   >,
   payout: Payout | undefined
 ): { title: string; lead?: string } {
   if (isStopped(data, payout))
     return { title: HEADLINE_COPY.stopped, lead: HEADLINE_COPY.stoppedLead };
+  if (isClosed(data, payout))
+    return data.closedByUs
+      ? { title: HEADLINE_COPY.closed, lead: HEADLINE_COPY.closedLead }
+      : { title: HEADLINE_COPY.ended, lead: HEADLINE_COPY.endedLead };
   const open = (kind: PayoutTask['kind']) =>
     payout?.tasks.some((t) => t.kind === kind);
   const title = open('review_decision')
