@@ -13,6 +13,7 @@ import { and, eq } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { claimCorrespondence } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
 import {
   clientContactLog,
   clientUpdateTasks,
@@ -22,6 +23,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { invoices } from '../drizzle/schema/payout-queue';
+import { privacyRequests } from '../drizzle/schema/privacy';
 import { documents } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import {
@@ -31,6 +33,7 @@ import {
   restrictedClaims,
   type JsonValue,
 } from '../services/closed-cases';
+import { whenTableExists } from '../utils/missing-table';
 import { isUuid } from './validate-uuid';
 
 type WithClaim = PgTable & { id: PgColumn; claimId: PgColumn };
@@ -46,6 +49,8 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
+  [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],
+  [/^\/api\/admin\/client-requests\/([^/]+)/, clientRequests],
 ];
 
 /** Ids in lower case, as the database returns them. */
@@ -55,11 +60,16 @@ export async function claimOfPath(path: string): Promise<string | null> {
   for (const [re, table] of BY_RECORD) {
     const id = re.exec(path)?.[1];
     if (!id || !isUuid(id)) continue;
-    const [row] = await db
-      .select({ claimId: table.claimId })
-      .from(table as PgTable)
-      .where(eq(table.id, id))
-      .limit(1);
+    // Between a deploy and its migration there is no such record yet.
+    const [row] = await whenTableExists<{ claimId: unknown }[]>(
+      () =>
+        db
+          .select({ claimId: table.claimId })
+          .from(table as PgTable)
+          .where(eq(table.id, id))
+          .limit(1),
+      []
+    );
     return (row?.claimId as string | null | undefined) ?? null;
   }
   return null;
@@ -120,19 +130,28 @@ const FOLLOW_UP: RegExp[] = [
   `PUT ${UPDATES}/claims/${ID}/office-action`,
   `PATCH ${UPDATES}/contacts/${ID}`,
   `PATCH ${UPDATES}/tasks/${ID}`,
-  `POST ${UPDATES}/tasks/${ID}/(confirm-dates|send|complete)`,
+  `POST ${UPDATES}/tasks/${ID}/(confirm-dates|send|complete|discard)`,
   `PUT ${PAYOUT}/claims/${ID}/contact-pause`,
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
-  `POST /api/admin/letters/${ID}/(assign|dismiss|complete)`,
+  `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|duplicate|outside)`,
+  `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
+  // A late letter of the pension office, and checking what came in.
+  `POST ${CLAIM}/drv-letters`,
+  `POST ${CLAIM}/client-files/${ID}/reviewed`,
   // Staff tasks are the follow-up work itself: a call, a client update or
   // a general task on a closed claim can be added and worked.
   `POST /api/admin/staff-tasks`,
   `POST /api/admin/staff-tasks/${ID}/(assign|due-date|priority|hard-deadline|edit|close|reopen)`,
+  // The result of such a call, and who to ask for at the office.
+  `POST /api/admin/office-calls/claims/${ID}/(calls|contacts)`,
   // Internal advice changes nothing on the claim.
   `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,
+  // A privacy request is recorded beside the claim, whatever its state.
+  `POST /api/admin/privacy/requests`,
+  `POST /api/admin/privacy/requests/${ID}/notes`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */
@@ -147,6 +166,7 @@ const recordsDecision = (path: string, body: Body) =>
 const MANAGERS_ONLY: RegExp[] = [
   `(POST|DELETE) ${CLAIM}/closed-access`,
   `POST ${CLAIM}/withdrawal/not-effective`,
+  `POST /api/admin/eligibility-decisions/claims/${ID}/(decisions|reopen)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** What the guard lets through to a closed claim; the rest is refused. */
@@ -166,6 +186,7 @@ const APPLICATION_FILES: RegExp[] = [
   `${CLAIM}/package`,
   `/api/admin/review/claims/${ID}/preview-pack`,
   `/api/admin/direct-submission/claims/${ID}/download`,
+  `/api/admin/pack-versions/claims/${ID}/${ID}/file`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** The one file a download route is about, by its storage key. */

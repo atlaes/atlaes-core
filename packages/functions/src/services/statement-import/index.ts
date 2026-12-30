@@ -52,6 +52,7 @@ import { forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import {
   auditReassignment,
+  OUTSIDE_CREDIT,
   bookedElsewhere,
   HAND_RECORD_DAYS,
   type BookedElsewhere,
@@ -228,6 +229,9 @@ async function assertMay(
 
 const MOVED_CREDIT =
   'A credit of this amount with the same reference or value date was booked before, on another case or on a release that was cancelled.';
+
+const movedText = (b: BookedElsewhere) =>
+  b.kind === 'outside' ? OUTSIDE_CREDIT : MOVED_CREDIT;
 
 /** Lines that stand for a credit of their own, not for one seen before. */
 const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
@@ -825,11 +829,14 @@ export class StatementImportService {
           const hand = await this.handRecorded(line, line.claimId, tx);
           if (hand.length) forStaff = unbookedNote(hand);
           // The same rule as for staff: an upload never moves booked money.
-          else if (await this.movedCredit(tx, line, line.claimId!))
-            forStaff = `${MOVED_CREDIT} A manager has to decide which case it belongs to.`;
           else {
-            const similar = await this.disputed(tx, line.id, line.claimId!);
-            if (similar.length) forStaff = similarNote(similar);
+            const moved = await this.movedCredit(tx, line, line.claimId!);
+            const similar = moved
+              ? []
+              : await this.disputed(tx, line.id, line.claimId!);
+            if (moved)
+              forStaff = `${movedText(moved)} A manager has to decide which case it belongs to.`;
+            else if (similar.length) forStaff = similarNote(similar);
           }
           if (forStaff) throw new PayoutFlowError(forStaff, 409);
         },
@@ -894,7 +901,7 @@ export class StatementImportService {
    * the same time: they may be the money of this line. With `caseId` also
    * other amounts on that case (a typing error).
    */
-  private static async handRecorded(
+  static async handRecorded(
     line: StatementLineRow,
     caseId: string | null = null,
     tx: any = db
@@ -969,6 +976,22 @@ export class StatementImportService {
       .limit(1);
     if (open) return [];
     return (await similarCredits([lineId], tx)).get(lineId) ?? [];
+  }
+
+  /** All cases it may belong to are CompanyPension: no duplicate rule. */
+  static async onlyForCompanyPension(
+    line: Pick<StatementLineRow, 'suggestedClaimIds'>,
+    tx: any = db
+  ): Promise<boolean> {
+    const ids = line.suggestedClaimIds ?? [];
+    return onlyCompanyPension(
+      ids.length
+        ? await tx
+            .select()
+            .from(claimsTable)
+            .where(inArray(claimsTable.id, ids))
+        : []
+    );
   }
 
   /** This credit is known from another case, or came back from one. */
@@ -1345,7 +1368,7 @@ export class StatementImportService {
       if (from.length) {
         const found = other.length
           ? `The same amount was recorded by hand on another case of this firm: ${listHand(other)}.`
-          : MOVED_CREDIT;
+          : movedText(moved!);
         if (!mayReassign) throw notAllowed('money.reassign', found);
         if (!input.confirmOtherCase)
           throw new PayoutFlowError(
@@ -1477,16 +1500,10 @@ export class StatementImportService {
       (await similarCredits([input.lineId])).get(input.lineId) ?? [];
     if (similar.length) {
       const [found] = await db
-        .select({ ids: statementLines.suggestedClaimIds })
+        .select()
         .from(statementLines)
         .where(eq(statementLines.id, input.lineId));
-      const cases = found?.ids?.length
-        ? await db
-            .select()
-            .from(claimsTable)
-            .where(inArray(claimsTable.id, found.ids))
-        : [];
-      if (!onlyCompanyPension(cases)) {
+      if (!found || !(await this.onlyForCompanyPension(found))) {
         await assertMay(input.adminId, 'money.approve_difference');
         if (!evidence)
           throw new PayoutFlowError(

@@ -608,6 +608,19 @@ describe('undoing an upload', () => {
     );
     expect(bookings).toHaveLength(2);
     const input = { reason: 'wrong file' };
+    // Signed before, and the client is giving a new account: blocked, and
+    // nothing of the others is undone either.
+    const version = (instructionVersion: number) =>
+      db
+        .update(payoutReleases)
+        .set({ instructionVersion })
+        .where(eq(payoutReleases.claimId, cases[1].id));
+    await version(2);
+    expect(
+      (await call('manager', 'POST', `/statements/${id}/undo`, input)).status
+    ).toBe(409);
+    expect(await receipts(cases.map((c) => c.id))).toBe(2);
+    await version(1);
     const done = await json(
       call('manager', 'POST', `/statements/${id}/undo`, input)
     );

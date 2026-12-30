@@ -52,7 +52,9 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { lawFirmIpAllowlist } from '../drizzle/schema/two-factor';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { serviceEvents } from '../drizzle/schema/service-events';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { submissionPackVersions } from '../drizzle/schema/submission-packs';
 
 /**
  * Deletes the data the staging e2e suite creates. Only ever touches rows
@@ -65,7 +67,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
  * shared.signatures / gpr+vbl applications was taken from the migrated
  * database (information_schema), not just the Drizzle schema, so the
  * transaction does not fail halfway. Order inside the transaction:
- *   0. return-channel letters a test user uploaded, with the
+ *   0. DRV letters a test user or staff uploaded for them, with the
  *      correspondence entries that point at their documents;
  *   1. null "actor" columns that point at a test user from rows that
  *      survive (e.g. a test user recorded as uploader) — defensive, these
@@ -199,6 +201,12 @@ export class E2eCleanupService {
           .where(inArray(claimsTable.userId, userIds))
       : [];
     const claimIds = claimRows.map((c) => c.id);
+    const packRows = claimIds.length
+      ? await db
+          .select({ s3Key: submissionPackVersions.s3Key })
+          .from(submissionPackVersions)
+          .where(inArray(submissionPackVersions.claimId, claimIds))
+      : [];
 
     const documentRows = userIds.length
       ? await db
@@ -255,11 +263,25 @@ export class E2eCleanupService {
         // in step 4, so the correspondence entries filing them go first).
         const letters = await tx
           .delete(lawFirmLetters)
-          .where(inArray(lawFirmLetters.uploadedBy, userIds))
+          .where(
+            or(
+              inArray(lawFirmLetters.uploadedBy, userIds),
+              // Uploaded by staff on a test claim.
+              claimIds.length
+                ? inArray(lawFirmLetters.knownClaimId, claimIds)
+                : undefined
+            )
+          )
           .returning({
             id: lawFirmLetters.id,
             documentId: lawFirmLetters.documentId,
+            channel: lawFirmLetters.channel,
+            s3Key: lawFirmLetters.s3Key,
           });
+        // The file staff uploaded belongs to the staff member.
+        for (const l of letters)
+          if (l.channel === 'staff_email' && l.documentId)
+            documentRows.push({ id: l.documentId, s3Key: l.s3Key });
         await deleteTasksOf(tx, 'drv_letter', letters);
         const letterDocIds = letters
           .map((l: { documentId: string | null }) => l.documentId)
@@ -423,6 +445,9 @@ export class E2eCleanupService {
         result.auditLogs = deletedAudits.length;
 
         await tx
+          .delete(serviceEvents)
+          .where(inArray(serviceEvents.userId, userIds));
+        await tx
           .delete(lawFirmMembers)
           .where(inArray(lawFirmMembers.userId, userIds));
         const deletedProfiles = await tx
@@ -484,6 +509,7 @@ export class E2eCleanupService {
         if (key) s3Keys.add(key);
       }
     }
+    for (const p of packRows) s3Keys.add(p.s3Key);
     for (const d of documentRows) if (d.s3Key) s3Keys.add(d.s3Key);
     for (const s of signatureRows) if (s.s3Key) s3Keys.add(s.s3Key);
     for (const key of s3Keys) {

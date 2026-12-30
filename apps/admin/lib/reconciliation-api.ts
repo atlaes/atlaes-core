@@ -1,4 +1,6 @@
 import apiClient from './api';
+import { FUNDS_KEY } from './funds-received-api';
+import type { OutsideHandoff } from './letters-api';
 
 // Client for /api/admin/payouts/reconciliation: escrow receipts from the
 // firms' account statements that no case could be matched to. ATLAES
@@ -48,6 +50,26 @@ export interface UnmatchedPayment {
   fileName: string;
   firm: { id: string; name: string } | null;
   suggestions: ReconciliationCase[];
+}
+
+/** A payment of a case that is not on the platform. */
+export interface OutsidePayment {
+  id: string;
+  lineNo: number;
+  valueDate: string | null;
+  amount: number | null;
+  reference: string;
+  payer: string;
+  fileName: string;
+  firm: string | null;
+  outside: OutsideHandoff;
+}
+
+export const OUTSIDE_PAYMENTS_KEY = [FUNDS_KEY, 'outside'];
+
+export async function getOutsidePayments(): Promise<OutsidePayment[]> {
+  const { data } = await apiClient.get('/admin/payouts/outside');
+  return data.payments;
 }
 
 const BASE = '/admin/payouts/reconciliation';

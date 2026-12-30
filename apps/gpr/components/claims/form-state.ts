@@ -10,7 +10,7 @@ import type {
   ClaimStepName,
   UpdateClaimRequest,
 } from '@/lib/claims-api';
-import { sectionsFor, stepsFor } from '@/lib/stores/claims-store';
+import { ORDER_FIRST, sectionsFor, stepsFor } from '@/lib/stores/claims-store';
 import { countryName } from '@/components/account/payout/bank-validation';
 
 // ------------------------------------------------- certifying authority
@@ -77,6 +77,55 @@ export function identitySubStepDone(
   return at(step) < at(current);
 }
 
+/** Order first: the certified form is asked for after the order. */
+export const isOrderFirst = (
+  claim: Pick<Claim, 'orderFlow'> | undefined
+): boolean => claim?.orderFlow === ORDER_FIRST;
+
+/** Handover v1.2 ch. 03, "Active identity step". */
+export const IDENTITY_AFTER_ORDER = {
+  title: 'Your online application is complete',
+  lead: 'Before your claim can be filed, your identity must be confirmed.',
+  download: 'Download my certificate',
+  upload: 'Upload my completed certificate',
+};
+
+/**
+ * The claim page shows the identity step: ordered, and the certified form
+ * is not on the claim, whoever was to add it. The server says so; answers
+ * without its view (right after the order) go by the step.
+ */
+export function identityStepOpen(
+  claim: Pick<Claim, 'orderFlow' | 'status'> &
+    Partial<Pick<Claim, 'completedSteps' | 'identityStep'>>
+): boolean {
+  if (
+    !isOrderFirst(claim) ||
+    (claim.status !== 'submitted' && claim.status !== 'processing')
+  )
+    return false;
+  return claim.identityStep ?? !claim.completedSteps?.identityConfirmationForm;
+}
+
+// ------------------------------------------------- employers
+
+/**
+ * The optional list of employers in the "work and address" step. It never
+ * holds up the claim. `rows` null: the server does not know the list, so nothing is sent.
+ */
+export const employersUpdate = (
+  rows: string[] | null
+): { employerNames?: string[] } =>
+  rows ? { employerNames: rows.map((r) => r.trim()).filter(Boolean) } : {};
+
+/** Review line; null while the server does not know the list. */
+export function employersAnswer(
+  claim: Pick<Claim, 'employerNames'> | undefined
+): string | null {
+  if (!claim?.employerNames) return null;
+  return claim.employerNames.join(', ') || 'Not provided (optional)';
+}
+
 // ------------------------------------------------- review
 
 export interface MissingStep {
@@ -90,11 +139,13 @@ export interface MissingStep {
  * would send the client back there without a word.
  */
 export function missingBeforeConfirmation(
-  claim: Pick<Claim, 'claimType' | 'completedSteps'>,
+  claim: Pick<Claim, 'claimType' | 'completedSteps' | 'orderFlow'>,
   documents: Pick<ClaimDocument, 'documentRole'>[] | undefined
 ): MissingStep[] {
-  const labels = sectionsFor(claim.claimType).flatMap((s) => s.steps);
-  const steps = stepsFor(claim.claimType);
+  const labels = sectionsFor(claim.claimType, claim.orderFlow).flatMap(
+    (s) => s.steps
+  );
+  const steps = stepsFor(claim.claimType, claim.orderFlow);
   const noForm =
     !!documents &&
     !documents.some((d) => d.documentRole === 'certified_id_form');

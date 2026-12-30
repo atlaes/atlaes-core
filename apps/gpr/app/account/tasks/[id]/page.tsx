@@ -5,9 +5,11 @@ import { useParams } from 'next/navigation';
 import { CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
+import { answerProblem } from '@/lib/account-requests';
 import { AccountStateView } from '@/components/account/AccountStates';
 import { Dropzone } from '@/components/account/Dropzone';
 import { formatLongDate } from '@/components/account/format';
+import { RequestQuestions } from '@/components/account/RequestQuestions';
 import {
   BackLink,
   Button,
@@ -18,34 +20,39 @@ import {
 } from '@/components/account/primitives';
 import {
   useAccountView,
-  useUploadTaskDocumentsMutation,
+  useAnswerTaskMutation,
 } from '@/components/account/useAccountView';
 
 const BUTTON_LABEL = 'Upload requested documents';
+const ANSWER_LABEL = 'Answer';
 
 export default function TaskUploadPage() {
   const params = useParams();
   const taskId = typeof params.id === 'string' ? params.id : '';
   const view = useAccountView('/account/tasks/' + taskId);
-  const upload = useUploadTaskDocumentsMutation(taskId);
+  const [answer, setAnswer] = useState('');
+  const upload = useAnswerTaskMutation(taskId, () => setAnswer(''));
   const [files, setFiles] = useState<File[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
 
   if (view.state !== 'ready') return <AccountStateView view={view} />;
 
-  const task = view.data.openCustomerTask;
-  const isOpen = !!task && task.id === taskId;
+  const task = view.data.openTasks.find((t) => t.id === taskId);
+  const textOnly = task?.accepts === 'text';
+  const title = textOnly ? ANSWER_LABEL : BUTTON_LABEL;
 
   if (upload.isSuccess) {
     return (
       <Column width={640}>
-        <PageTitle>{BUTTON_LABEL}</PageTitle>
+        <PageTitle>{title}</PageTitle>
         <Card>
           <div className="acc-success">
             <CheckCircle className="acc-success-icon" aria-hidden />
             <div className="acc-card-body">
               <p className="acc-tl-title">
-                Thank you — we have your documents.
+                {files.length
+                  ? 'Thank you — we have your documents.'
+                  : 'Thank you — we have your answer.'}
               </p>
               <p className="acc-card-muted">
                 We&apos;re checking them and will let you know if we need
@@ -61,14 +68,14 @@ export default function TaskUploadPage() {
     );
   }
 
-  if (!isOpen) {
+  if (!task) {
     return (
       <Column width={640}>
         <BackLink href="/account">← Back to your application</BackLink>
         <PageTitle>{BUTTON_LABEL}</PageTitle>
         <Card title="This task is no longer open">
           <p className="acc-card-muted">
-            There is nothing for you to upload here right now. Your application
+            There is nothing for you to do here right now. Your application
             overview shows anything that still needs your attention.
           </p>
           <div className="acc-actions">
@@ -84,16 +91,17 @@ export default function TaskUploadPage() {
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!files.length) {
-      setFormError('Please add at least one document.');
+    const problem = answerProblem(task.accepts, files.length, answer);
+    if (problem) {
+      setFormError(problem);
       return;
     }
-    upload.mutate(files);
+    upload.mutate({ files, answer });
   };
 
   return (
     <Column width={640}>
-      <PageTitle>{BUTTON_LABEL}</PageTitle>
+      <PageTitle>{title}</PageTitle>
 
       <form onSubmit={submit} noValidate className="acc-form">
         {task.receivedAt ? (
@@ -102,11 +110,15 @@ export default function TaskUploadPage() {
               <CheckCircle className="acc-success-icon" aria-hidden />
               <div className="acc-card-body">
                 <p className="acc-tl-title">
-                  We received your file on {formatLongDate(task.receivedAt)}.
+                  {task.files.length || !task.answers.length
+                    ? 'We received your file on '
+                    : 'We received your answer on '}
+                  {formatLongDate(task.receivedAt)}.
                 </p>
                 <p className="acc-card-muted">
                   We&apos;re checking it and will let you know if we need
-                  anything else. Only add a file here if something was missing.
+                  anything else. Only {textOnly ? 'write' : 'add a file'} here
+                  if something was missing.
                 </p>
               </div>
             </div>
@@ -118,17 +130,53 @@ export default function TaskUploadPage() {
               Due by {formatLongDate(task.dueDate)}
             </p>
           ) : null}
+          {task.title ? <p className="acc-banner-title">{task.title}</p> : null}
           <p>{task.text}</p>
+          {task.reopenReason ? (
+            <p>What is still missing: {task.reopenReason}</p>
+          ) : null}
+          {task.part ? <p>Only this is needed: {task.part}</p> : null}
+          {task.form?.url ? (
+            <p>
+              <a
+                href={task.form.url}
+                target="_blank"
+                rel="noreferrer"
+                className="acc-link"
+              >
+                Download the form ({task.form.fileName})
+              </a>
+            </p>
+          ) : null}
         </div>
 
-        <Dropzone
-          files={files}
-          onChange={setFiles}
-          multiple
-          disabled={busy}
-          label="Drag your documents here or choose files"
-          id="task-files"
-        />
+        {task.accepts !== 'files' ? (
+          <div className="acc-field">
+            <label htmlFor="task-answer" className="acc-label">
+              Your answer
+            </label>
+            <textarea
+              id="task-answer"
+              rows={6}
+              maxLength={5000}
+              className="acc-input"
+              value={answer}
+              disabled={busy}
+              onChange={(e) => setAnswer(e.target.value)}
+            />
+          </div>
+        ) : null}
+
+        {textOnly ? null : (
+          <Dropzone
+            files={files}
+            onChange={setFiles}
+            multiple
+            disabled={busy}
+            label="Drag your documents here or choose files"
+            id="task-files"
+          />
+        )}
 
         {formError || upload.isError ? (
           <p role="alert" className="acc-error">
@@ -146,13 +194,19 @@ export default function TaskUploadPage() {
           </Link>
           <Button type="submit" size="lg" disabled={busy}>
             {busy
-              ? 'Uploading…'
-              : task.receivedAt
-                ? 'Add this file'
-                : BUTTON_LABEL}
+              ? textOnly
+                ? 'Sending…'
+                : 'Uploading…'
+              : task.accepts !== 'files'
+                ? 'Send'
+                : task.receivedAt
+                  ? 'Add this file'
+                  : BUTTON_LABEL}
           </Button>
         </div>
       </form>
+
+      <RequestQuestions task={task} />
     </Column>
   );
 }

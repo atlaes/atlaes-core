@@ -11,6 +11,7 @@ import { AttentionTab } from '@/components/funds-received/AttentionTab';
 import { SmallRefundsTab } from '@/components/funds-received/SmallRefundsTab';
 import { StatementsTab } from '@/components/funds-received/StatementsTab';
 import { StatementWarning } from '@/components/funds-received/StatementWarning';
+import { OutsidePayments } from '@/components/OutsidePayments';
 import { PageHeader } from '@/components/ui';
 
 /**
@@ -50,7 +51,12 @@ export default function FundsReceivedPage() {
           </Link>
         ))}
       </nav>
-      {tab === 'attention' && <AttentionTab />}
+      {tab === 'attention' && (
+        <>
+          <AttentionTab />
+          <OutsidePayments />
+        </>
+      )}
       {tab === 'all' && <AllPaymentsTab />}
       {tab === 'statements' && (
         <StatementsTab key={statement} initial={statement} />

@@ -1,0 +1,161 @@
+/**
+ * The identity step after the order (services/orders.ts): the client may
+ * still say who certifies the A1002, download it and upload the certified
+ * form once. The upload completes the step and puts the claim up for the
+ * ATLAES check. A form already on file is replaced through a correction
+ * request or by staff, as before.
+ */
+
+import { and, eq, sql } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { logger, toErrorMeta } from '../utils/logger';
+import {
+  claimsTable,
+  claimWorkflowStates,
+  type ClaimDocumentRole,
+} from '../drizzle/schema/claims';
+import { auditLogs } from '../drizzle/schema/shared';
+import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import {
+  isOrderFirst,
+  missingPapersOf,
+  PAPERS_AFTER_ORDER,
+  STEPS_AFTER_ORDER,
+} from './orders';
+
+type ClaimLike = {
+  id: string;
+  status: string | null;
+  orderFlow?: string | null;
+};
+
+const ONGOING = ['submitted', 'processing'];
+
+/** Ordered, still going on, and the certified A1002 is not on file. */
+export async function identityStepOpen(claim: ClaimLike): Promise<boolean> {
+  if (!isOrderFirst(claim) || !ONGOING.includes(claim.status ?? ''))
+    return false;
+  if ((await missingPapersOf(claim)).length === 0) return false;
+  return !(await hasEffectiveWithdrawal(claim.id));
+}
+
+/** A save that holds the certifying authority and nothing else. */
+export function isIdentityStepUpdate(data: object): boolean {
+  const keys = Object.entries(data)
+    .filter(([, value]) => value !== undefined)
+    .map(([key]) => key);
+  return keys.length === 1 && keys[0] === 'identityCertifyingAuthority';
+}
+
+/**
+ * A paper that follows the order is on the claim: its step is done. Called
+ * by every route that attaches one (the client's identity step, a
+ * correction request, "Replace a document"). Nothing for other roles.
+ */
+export async function markOrderPaperStep(
+  tx: any,
+  claim: { id: string; orderFlow?: string | null },
+  role: string
+): Promise<void> {
+  if (!isOrderFirst(claim)) return;
+  if (!(PAPERS_AFTER_ORDER as readonly string[]).includes(role)) return;
+  const done = Object.fromEntries(STEPS_AFTER_ORDER.map((s) => [s, true]));
+  await tx
+    .update(claimsTable)
+    .set({
+      completedSteps: sql`coalesce(${claimsTable.completedSteps}, '{}'::jsonb) || ${JSON.stringify(done)}::jsonb`,
+      updatedAt: new Date(),
+    })
+    .where(eq(claimsTable.id, claim.id));
+}
+
+/** The certified form arrived after the order. The upload itself stands. */
+export async function onOrderPaperReceived(
+  claimId: string,
+  role: ClaimDocumentRole,
+  by: { userId: string; documentId: string; fileName: string }
+): Promise<void> {
+  const details = {
+    documentRole: role,
+    documentId: by.documentId,
+    fileName: by.fileName,
+  };
+  await db.transaction(async (tx: any) => {
+    const [row] = await tx
+      .select({
+        id: claimsTable.id,
+        orderFlow: claimsTable.orderFlow,
+        state: claimsTable.workflowState,
+        status: claimsTable.status,
+      })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (row) await markOrderPaperStep(tx, row, role);
+    const state = row?.state ?? row?.status ?? 'submitted';
+    await tx.insert(claimWorkflowStates).values({
+      claimId,
+      state,
+      previousState: state,
+      triggeredBy: 'user',
+      metadata: { action: 'order_paper_received', ...details },
+    });
+    await tx.insert(auditLogs).values({
+      userId: by.userId,
+      action: 'claim_order_paper_received',
+      resource: 'claim',
+      resourceId: claimId,
+      details,
+    });
+  });
+  await startCheckIfComplete(claimId, 'user', by.userId);
+}
+
+/**
+ * Puts an ordered claim up for the ATLAES check once its papers are
+ * complete. Never throws: the daily job (ClaimReviewService.runDaily)
+ * catches up on what failed here.
+ */
+export async function startCheckIfComplete(
+  claimId: string,
+  triggeredBy: 'user' | 'admin' | 'system',
+  userId: string | null
+): Promise<void> {
+  try {
+    const { ClaimReviewService } = await import('./claim-review');
+    await ClaimReviewService.startWhenComplete(claimId, {
+      triggeredBy,
+      userId,
+    });
+  } catch (error) {
+    logger.error('The ATLAES check was not started after the upload', {
+      claimId,
+      ...toErrorMeta(error),
+    });
+  }
+}
+
+/** The client downloaded the prefilled A1002. */
+export async function recordIdentityFormDownload(
+  claimId: string,
+  userId: string
+): Promise<'recorded' | 'not_found' | 'closed'> {
+  const [claim] = await db
+    .select({
+      id: claimsTable.id,
+      status: claimsTable.status,
+      orderFlow: claimsTable.orderFlow,
+    })
+    .from(claimsTable)
+    .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
+    .limit(1);
+  if (!claim) return 'not_found';
+  if (claim.status !== 'draft' && !(await identityStepOpen(claim)))
+    return 'closed';
+  const now = new Date();
+  await db
+    .update(claimsTable)
+    .set({ identityFormDownloadedAt: now, updatedAt: now })
+    .where(eq(claimsTable.id, claimId));
+  return 'recorded';
+}

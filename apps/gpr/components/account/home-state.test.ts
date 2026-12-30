@@ -3,6 +3,7 @@ import { normalizeAccountCase } from '@/lib/account-api';
 import type { PayoutTask } from '@/lib/payout-api';
 import {
   HEADLINE_COPY,
+  clientTodo,
   endedView,
   headline,
   isClosed,
@@ -137,5 +138,20 @@ describe('anything for you to do', () => {
     ]);
     expect(payoutTodo(payout(task('confirm_receipt')))).toHaveLength(1);
     expect(payoutTodo(payout())).toEqual([]);
+  });
+});
+
+describe('identity step after the order', () => {
+  it('is the first thing to do, with a link to the claim', () => {
+    expect(clientTodo({ caseId: 'c1', identityStep: true }, undefined)).toEqual(
+      [
+        {
+          text: 'Before your claim can be filed, your identity must be confirmed.',
+          href: '/claims/c1',
+          label: 'Confirm your identity',
+        },
+      ]
+    );
+    expect(clientTodo({ caseId: 'c1' }, undefined)).toEqual([]);
   });
 });

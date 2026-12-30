@@ -9,6 +9,7 @@ import {
 import { auditLogs, users, profiles } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { isOrderFirst } from './orders';
 import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
 
 // Immutable version of the withdrawal policy / terms in force when the record
@@ -103,7 +104,19 @@ function emailsMatch(a: string, b: string): boolean {
 function isApplicationSubmitted(claim: {
   status: string | null;
   submittedAt: Date | null;
+  orderFlow?: string | null;
+  handlingRoute?: string | null;
+  lawFirmReleasedAt?: Date | null;
 }): boolean {
+  // GPR order first (services/orders.ts): the order is not the filing.
+  // Until the case is with the law firm nothing was sent to the pension
+  // office, so the client must not read that it was.
+  if (
+    isOrderFirst(claim) &&
+    (claim.handlingRoute ?? 'law_firm') === 'law_firm' &&
+    !claim.lawFirmReleasedAt
+  )
+    return false;
   if (claim.submittedAt) return true;
   const s = (claim.status || 'draft') as ClaimStatus;
   return s === 'submitted' || s === 'processing' || s === 'completed';
@@ -112,6 +125,14 @@ function isApplicationSubmitted(claim: {
 // Builds the EXACT declaration wording shown to (and stored for) the user.
 // The frontend confirmation screen renders the same verbatim copy; this
 // server-side builder is the authoritative source persisted with the record.
+/** The order concludes the contract; without one, the claim's start. */
+const contractDateOf = (claim: {
+  orderFlow?: string | null;
+  submittedAt: Date | null;
+  createdAt: Date | null;
+}): Date | null =>
+  (isOrderFirst(claim) ? claim.submittedAt : null) ?? claim.createdAt;
+
 // The brand follows the claim (GPR for DRV refunds); the CompanyPension
 // wording is unchanged, word for word, from the VBL app's copy.
 export function buildWithdrawalDeclaration(params: {
@@ -204,7 +225,7 @@ function buildContractDetails(
     fullName,
     email: ownerEmail,
     pensionTypeOrInstitution: pensionTypeOrInstitution.trim(),
-    contractDate: claim.createdAt ? claim.createdAt.toISOString() : null,
+    contractDate: contractDateOf(claim)?.toISOString() ?? null,
     paymentDate: claim.paidAt ? claim.paidAt.toISOString() : null,
     applicationAlreadySubmitted,
     declarationText: buildWithdrawalDeclaration({
@@ -387,7 +408,7 @@ export class ContractWithdrawalService {
           fullName: details.fullName || null,
           email: details.email,
           pensionTypeOrInstitution: pensionLabel || null,
-          contractDate: resolved.claim.createdAt ?? null,
+          contractDate: contractDateOf(resolved.claim),
           paymentDate: resolved.claim.paidAt ?? null,
           policyVersion: WITHDRAWAL_POLICY_VERSION,
           declarationText: details.declarationText,
@@ -479,7 +500,7 @@ export class ContractWithdrawalService {
       brand,
       claimId: resolved.claim.id,
       name: details.fullName || null,
-      contractDate: resolved.claim.createdAt ?? null,
+      contractDate: contractDateOf(resolved.claim),
       paymentDate: resolved.claim.paidAt ?? null,
       applicationAlreadySubmitted,
       receivedAt: now,

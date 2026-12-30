@@ -37,7 +37,7 @@ function describe(a: ActivityItem): string {
   if (m.action === 'decision_type_overridden')
     return 'Document recorded as a refund decision after all';
   if (m.action === 'decision_upload_rejected')
-    return 'Client upload rejected: not the refund decision';
+    return `${m.byStaff ? 'Recorded file' : 'Client upload'} rejected: not the refund decision`;
   if (m.action === 'handling_route_update')
     return `Handling set to ${m.handlingRoute === 'law_firm' ? 'law firm' : 'direct'}`;
   if (a.previousState && a.previousState !== a.state) {

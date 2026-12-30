@@ -37,6 +37,13 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/review/claims/c1/documents/replace',
     'POST /api/admin/review/claims/c1/reset-pack',
   ],
+  clientRequests: [
+    'POST /api/admin/client-requests/claims/c1',
+    'POST /api/admin/client-requests/claims/c1/form',
+    ...['accept', 'close', 'reopen', 'dates', 'settle'].map(
+      (a) => `POST /api/admin/client-requests/r1/${a}`
+    ),
+  ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
@@ -102,6 +109,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/internal-reviews/r1/answer',
     'POST /api/admin/internal-reviews/r1/corrections',
   ],
+  privacyRequests: [
+    'POST /api/admin/privacy/requests',
+    'POST /api/admin/privacy/requests/r1/notes',
+  ],
   clientEmails: [
     `POST ${UPDATES}/claims/c1/messages`,
     `POST ${UPDATES}/claims/c1/promise-settled`,
@@ -109,11 +120,16 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     `POST ${UPDATES}/tasks/t1/confirm-dates`,
     `POST ${UPDATES}/tasks/t1/send`,
     `POST ${UPDATES}/tasks/t1/complete`,
+    `POST ${UPDATES}/tasks/t1/discard`,
   ],
   contactPause: [`PUT ${PAYOUT}/claims/c1/contact-pause`],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
   clientReports: [`POST ${PAYOUT}/customer-inputs/x1/resolve`],
+  clientFiles: [
+    'POST /api/admin/claims/c1/drv-letters',
+    'POST /api/admin/claims/c1/client-files/f1/reviewed',
+  ],
 };
 
 const controls = Object.keys(CLAIM_CONTROLS) as ClaimControl[];

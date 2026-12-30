@@ -30,7 +30,13 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
     /^Incl\. (€[\d.,]+) deregistration service$/,
     (m) => `Inkl. ${euroDe(m[1])} Abmeldeservice`,
   ],
-  // No internal route numbers (launch handover, ch. 11).
+  [/^SEPA in EUR$/, () => 'EUR-Konto'],
+  [/^SEPA in EUR \(([A-Z]{3}) account\)$/, (m) => `${m[1]}-Konto`],
+  [/^SummitFX managed conversion to ([A-Z]{3})$/, (m) => `Zielwährung ${m[1]}`],
+  [/^SWIFT in EUR$/, () => 'EUR-Konto (SWIFT)'],
+  [/^SWIFT in EUR \(([A-Z]{3}) account\)$/, (m) => `${m[1]}-Konto (SWIFT)`],
+  // Lines written before the launch. No internal route numbers (launch
+  // handover, ch. 11).
   [/^([A-Z]{3}) account — route 1$/, (m) => `${m[1]}-Konto`],
   [/^Route 2 — conversion to ([A-Z]{3})$/, (m) => `Zielwährung ${m[1]}`],
   [/^([A-Z]{3}) account — route 3 \(SWIFT\)$/, (m) => `${m[1]}-Konto (SWIFT)`],

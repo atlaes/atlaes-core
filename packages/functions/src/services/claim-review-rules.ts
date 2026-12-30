@@ -6,6 +6,8 @@
  * A claim on the law-firm route reaches the firm only when
  *   - it is past draft,
  *   - no submission hold is set,
+ *   - no paper that may follow the order is missing (services/orders.ts) and
+ *     no upload waits for a manual check (services/unchecked-uploads.ts),
  *   - ops approved it (review_status 'approved'),
  *   - the platform can build its pack (not yet for surviving-spouse claims),
  *     and
@@ -25,6 +27,8 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'papers_missing'
+  | 'unchecked_upload'
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
@@ -55,6 +59,28 @@ export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
   return null;
 }
 
+/**
+ * The block with the documents taken into account. What ends or stops the
+ * case is named first, then what is missing, then the approval.
+ */
+export function releaseBlockWithPapers(
+  input: ReleaseGateInput,
+  papers: { missing: number; unchecked: number }
+): ReleaseBlock | null {
+  const block = releaseBlock(input);
+  if (
+    block === 'draft' ||
+    block === 'ended' ||
+    block === 'not_law_firm' ||
+    block === 'hold' ||
+    block === 'review_changes_requested'
+  )
+    return block;
+  if (papers.missing > 0) return 'papers_missing';
+  if (papers.unchecked > 0) return 'unchecked_upload';
+  return block;
+}
+
 export function releaseBlockMessage(
   block: ReleaseBlock,
   input: Pick<ReleaseGateInput, 'submissionHold' | 'fileFrom'>
@@ -68,6 +94,10 @@ export function releaseBlockMessage(
       return 'Invalid release: the case is not routed to a law firm';
     case 'hold':
       return `Invalid release: the claim is on hold (${input.submissionHold}); resolve the hold first`;
+    case 'papers_missing':
+      return 'Invalid release: the certified A1002 has not been uploaded yet';
+    case 'unchecked_upload':
+      return 'Invalid release: an upload the automatic check could not confirm has not been verified yet';
     case 'review_pending':
       return 'Invalid release: the claim has not passed the ATLAES check yet';
     case 'review_changes_requested':

@@ -14,11 +14,18 @@ type Row = keyof StaffTaskOwnersSetting;
 const ROWS: [Row, string][] = [
   ['application_review', 'New application to check'],
   ['correction_review', 'Replacement document to check'],
+  ['upload_check', 'Uploaded document to verify'],
+  ['client_request', 'Client needs help or more time'],
   ['eligibility_review', 'Free eligibility review'],
-  ['drv_letter', 'DRV letter from the law firm'],
+  ['drv_letter', 'DRV letter'],
+  ['outside_payment', 'Payment handled outside: acknowledgement'],
   ['payout_alert', 'Payment check'],
   ['possible_duplicate', 'Possible duplicate payment: a manager'],
   ['internal_review', 'Internal review: preselected manager'],
+  ['privacy_request', 'Privacy request'],
+  ['retention_review', 'Retention trial run to check'],
+  ['pension_office_call', 'Call to a pension office'],
+  ['senior_review', 'Six-month review'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -34,9 +41,9 @@ export function StaffTaskOwnersCard() {
     queryKey: ['staff-task-assignees', 'internal_review'],
     queryFn: () => getTaskAssignees('internal_review'),
   });
-  const deciders = useQuery({
-    queryKey: ['staff-task-assignees', 'possible_duplicate'],
-    queryFn: () => getTaskAssignees('possible_duplicate'),
+  const callers = useQuery({
+    queryKey: ['staff-task-assignees', 'pension_office_call'],
+    queryFn: () => getTaskAssignees('pension_office_call'),
   });
   const value = settings.data?.find((s) => s.key === 'staff_task_owners')
     ?.value as StaffTaskOwnersSetting | undefined;
@@ -57,16 +64,13 @@ export function StaffTaskOwnersCard() {
       {settings.isLoading ||
       people.isLoading ||
       reviewers.isLoading ||
-      deciders.isLoading ? (
+      callers.isLoading ? (
         <Spinner />
-      ) : !value || !people.data || !reviewers.data || !deciders.data ? (
+      ) : !value || !people.data || !reviewers.data || !callers.data ? (
         <div className="mt-3">
           <ErrorText
             error={
-              settings.error ??
-              people.error ??
-              reviewers.error ??
-              deciders.error
+              settings.error ?? people.error ?? reviewers.error ?? callers.error
             }
             fallback="Could not load the settings"
           />
@@ -77,10 +81,16 @@ export function StaffTaskOwnersCard() {
             const current = value[key];
             // Asked by a person, answered by a manager only.
             const review = key === 'internal_review';
-            const choices = review
+            const managers =
+              review ||
+              key === 'senior_review' ||
+              key === 'possible_duplicate' ||
+              key === 'privacy_request' ||
+              key === 'retention_review';
+            const choices = managers
               ? reviewers.data
-              : key === 'possible_duplicate'
-                ? deciders.data
+              : key === 'pension_office_call'
+                ? callers.data
                 : people.data;
             const known = choices.some((p) => p.id === current);
             return (

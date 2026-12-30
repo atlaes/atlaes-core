@@ -16,6 +16,7 @@ import {
   staffRoleOf,
 } from '../middleware/roles';
 import {
+  callerActionInput,
   callerActionProblem,
   callerContactProblem,
 } from '../middleware/caller-routes';
@@ -23,6 +24,7 @@ import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import { PayoutFlowService } from '../services/payout-flow';
+import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
 import { readinessGated } from '../services/payout-flow/readiness';
 import {
   CLIENT_MESSAGE_LIMITS,
@@ -129,6 +131,8 @@ router.get('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
 
 const draftPatchSchema = z.object({
   templateKey: z.enum(CLIENT_UPDATE_TEMPLATES).optional(),
+  replaceEdits: z.boolean().optional(),
+  evidenceChecked: z.boolean().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
@@ -175,6 +179,7 @@ const sendSchema = z.object({
   promisedUpdateDate: isoDate.nullable().optional(),
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
+  expectedTo: z.string().max(255).nullable().optional(),
 });
 
 /**
@@ -204,15 +209,60 @@ router.post(
   }
 );
 
-const completeSchema = z.object({
-  complaintFiled: z.boolean(),
-  note: z.string().max(5000).nullable().optional(),
+/**
+ * POST /tasks/:taskId/discard { reason } — a draft nobody will send, or
+ * (whoever may finish it) a six-month review a decision has overtaken.
+ */
+router.post(
+  '/tasks/:taskId/discard',
+  validateUuidParams('taskId'),
+  requireCapability('customer.contact'),
+  async (c) => {
+    const parsed = await parseJson(
+      c,
+      z.object({ reason: z.string().trim().min(3).max(500) })
+    );
+    if (!parsed.ok) return parsed.res;
+    try {
+      const taskId = c.req.param('taskId') as string;
+      const task = await ClientUpdatesService.getTask(taskId);
+      if (
+        task?.kind === 'senior_review' &&
+        !can(await staffRoleOf(c), 'internal_reviews.answer')
+      )
+        return c.json(
+          { success: false, error: 'Only a manager can close the review' },
+          403
+        );
+      await ClientUpdatesService.discardDraft(
+        taskId,
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Client-update discard');
+    }
+  }
+);
+
+const reviewerSchema = z.object({
+  reviewerId: z.string().uuid(),
+  reviewerRole: z.enum(REVIEWER_ROLES),
+  reviewerName: z.string().trim().max(100).nullable().optional(),
 });
 
-/** POST /tasks/:taskId/complete — close a senior-review task (→ M6A / M6B). */
+const completeSchema = reviewerSchema.extend({
+  complaintFiled: z.boolean(),
+  reason: z.string().trim().min(3).max(5000),
+  clientText: z.string().max(5000).nullable().optional(),
+});
+
+/** POST /tasks/:taskId/complete — finish the six-month review (→ M6A / M6B). */
 router.post(
   '/tasks/:taskId/complete',
   validateUuidParams('taskId'),
+  requireCapability('internal_reviews.answer'),
   async (c) => {
     const parsed = await parseJson(c, completeSchema);
     if (!parsed.ok) return parsed.res;
@@ -282,25 +332,9 @@ const caseFieldsSchema = z.object({
   pensionOffice: z.string().max(255).nullable().optional(),
   communicationOwner: z.string().max(100).nullable().optional(),
   communicationOwnerEmail: z.string().email().max(255).nullable().optional(),
-  reviewerName: z.string().max(100).nullable().optional(),
-  reviewerRole: z
-    .enum(['head of customer service', 'managing director'])
-    .nullable()
-    .optional(),
+  reviewer: reviewerSchema.optional(),
   caseManagerSignature: z.string().max(2000).nullable().optional(),
   submissionDate: isoDate.nullable().optional(),
-  openCustomerTask: z
-    .object({
-      id: z.string().uuid(),
-      text: z.string().min(1).max(2000),
-      dueDate: isoDate.nullable(),
-      button: z.string().max(60),
-      contactLogId: z.string().uuid().nullable(),
-      createdAt: z.string(),
-      documentsReceivedAt: z.string().nullable().optional(),
-    })
-    .nullable()
-    .optional(),
 });
 
 /** PATCH /claims/:id — case fields (owner, office, reviewer, signature, posting date). */
@@ -448,12 +482,15 @@ router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
   );
   if (denied) return denied;
   try {
+    const caller = !can(await staffRoleOf(c), 'cases.work');
     const action = await ClientUpdatesService.setOfficeAction(
       c.req.param('id'),
       {
-        ...parsed.data,
+        ...(caller
+          ? await callerActionInput(c.req.param('id')!, parsed.data)
+          : parsed.data),
         // The caller never replaces a written reminder or a review.
-        besideOther: !can(await staffRoleOf(c), 'cases.work'),
+        besideOther: caller,
       },
       actorOf(c)
     );
@@ -536,6 +573,8 @@ const contactSchema = z.object({
   newOffice: z.string().max(255).nullable().optional(),
   details: stringMap.nullable().optional(),
   loggedByName: z.string().max(100).nullable().optional(),
+  // Documents forwarded: the returned files it was about.
+  forwardedFileIds: z.array(z.string().uuid()).max(100).optional(),
 });
 
 router.get('/claims/:id/contacts', validateUuidParams('id'), async (c) => {

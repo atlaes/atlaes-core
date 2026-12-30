@@ -71,6 +71,7 @@ function openedByAnother(c: Context, userId: string): boolean {
 async function firmMayOpen(
   c: Context,
   a: Firm,
+  key: string,
   role: string
 ): Promise<boolean> {
   const ctx = await LawFirmService.getFirmContext(a.userId);
@@ -87,7 +88,11 @@ async function firmMayOpen(
   )
     return false;
   if (a.area !== 'payouts')
-    return LawFirmService.fileStillOpen(a.firmId, a.claimId, a.area === 'pack');
+    return LawFirmService.fileStillOpen(
+      a.firmId,
+      a.claimId,
+      a.area === 'pack' ? key : null
+    );
   const [line] = await db
     .select({ id: payoutLines.id })
     .from(payoutLines)
@@ -131,7 +136,7 @@ async function mayOpen(c: Context, link: FileLink): Promise<boolean> {
   )
     return false;
   return a.kind === 'firm'
-    ? firmMayOpen(c, a, user.role)
+    ? firmMayOpen(c, a, link.key, user.role)
     : staffMayOpen(a, link.key, user);
 }
 

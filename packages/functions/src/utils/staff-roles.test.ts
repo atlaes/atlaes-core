@@ -20,11 +20,13 @@ describe('staff role capabilities', () => {
       'calls.work',
       'cases.work',
       'customer.contact',
+      'employers.edit',
+      'payout.bank_details',
     ]);
   });
 
   it('a caller only works on calls', () => {
-    expect(ROLE_CAPABILITIES.caller).toEqual(['calls.work']);
+    expect(ROLE_CAPABILITIES.caller).toEqual(['calls.work', 'offices.edit']);
   });
 
   it('defaults to manager', () => {

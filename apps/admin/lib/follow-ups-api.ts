@@ -26,18 +26,36 @@ export interface FollowUpItem {
   /** Days past the due date (0 = today, negative = still ahead). */
   overdueDays: number;
   owner: string | null;
+  ownerRef: FollowUpOwner;
+  /** Client list: everything due on the claim, each with its own date. */
+  reasons?: Pick<FollowUpItem, 'kind' | 'label' | 'dueDate' | 'overdueDays'>[];
+}
+
+export interface FollowUpOwner {
+  key: string;
+  label: string;
+}
+
+export interface FollowUpPage {
+  today: string;
+  items: FollowUpItem[];
+  /** Everyone with an entry on this list, whatever the range. */
+  owners: FollowUpOwner[];
+  /** Rows of both lists for the selected range and owner. */
+  counts: Record<FollowUpList, number>;
 }
 
 export const FOLLOW_UP_COUNTS_KEY = ['admin-follow-up-counts'];
 
 export async function getFollowUps(
   list: FollowUpList,
-  range: FollowUpRange
-): Promise<{ today: string; items: FollowUpItem[] }> {
+  range: FollowUpRange,
+  owner = ''
+): Promise<FollowUpPage> {
   const { data } = await apiClient.get('/admin/follow-ups', {
-    params: { list, range },
+    params: { list, range, owner: owner || undefined },
   });
-  return { today: data.today, items: data.items };
+  return data;
 }
 
 export async function getFollowUpCounts(): Promise<

@@ -88,14 +88,6 @@ export function missingDataText(missing: string[]): string {
   return Array.from(new Set(names)).join(', ');
 }
 
-/** Letter classes, shown until the Posteingang drops them (task 125). */
-export const LETTER_TYPES: Record<string, string> = {
-  refund_decision: 'Bescheid',
-  document_request: 'Anforderung von Unterlagen',
-  rejection: 'Ablehnung',
-  other: 'Sonstiges Schreiben',
-};
-
 /** "Rechnung", "Auszahlung", "Auszahlung · FX", "Teilzahlung 1 von 2 · …". */
 export function transferLabel(line: {
   kind: 'atlaes' | 'client';

@@ -15,7 +15,6 @@ const base: FollowUpCase = {
   communicationOwner: 'Trixie',
   nextOfficeAction: null,
   nextClientUpdateDue: null,
-  openCustomerTask: null,
   decisionReceivedAt: null,
   fundsReceivedAt: null,
   clientUpdateStoppedAt: null,
@@ -170,14 +169,14 @@ describe('buildFollowUps', () => {
       ...base,
       nextClientUpdateDue: '2026-12-10',
       draftReady: true,
-      openCustomerTask: {
-        id: 't1',
-        text: 'Upload the certified A1002',
-        dueDate: '2026-12-14',
-        button: 'Upload',
-        contactLogId: null,
-        createdAt: '2026-12-01',
-      },
+      clientRequests: [
+        {
+          text: 'Upload the certified A1002',
+          dueDate: '2026-12-14',
+          state: 'open',
+          expectedDate: null,
+        },
+      ],
     };
     const items = buildFollowUps([c], 'client', 'due', today);
     expect(items.map((i) => i.kind)).toEqual([
@@ -199,10 +198,7 @@ describe('buildFollowUps', () => {
           {
             ...c,
             nextClientUpdateDue: null,
-            openCustomerTask: {
-              ...c.openCustomerTask!,
-              documentsReceivedAt: '2026-12-13',
-            },
+            clientRequests: [{ ...c.clientRequests![0], state: 'received' }],
           },
         ],
         'client',
@@ -210,5 +206,23 @@ describe('buildFollowUps', () => {
         today
       )
     ).toEqual([]);
+  });
+
+  it('lists every open request, and waits for the date the client gave', () => {
+    const ask = { state: 'open' as const, dueDate: '2026-12-10' };
+    const c: FollowUpCase = {
+      ...base,
+      clientRequests: [
+        { ...ask, text: 'Passport', expectedDate: '2026-12-20' },
+        { ...ask, text: 'Payslip', expectedDate: null },
+      ],
+    };
+    const on = (day: string) =>
+      buildFollowUps([c], 'client', 'due', day).map((i) => i.label);
+    expect(on('2026-12-15')).toEqual(['Client task due: Payslip']);
+    expect(on('2026-12-20')).toEqual([
+      'Client task due: Payslip',
+      'Client task due: Passport',
+    ]);
   });
 });

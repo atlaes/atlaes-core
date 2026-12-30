@@ -8,6 +8,7 @@
  *    queue, small-refund settlement list, invoice corrections).
  */
 
+import { outsidePayments } from './drv-letters-admin';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Context, Next } from 'hono';
@@ -41,10 +42,7 @@ import {
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import { PayoutFlowError } from '../services/payout-flow';
 import { smallRefundsCsv } from '../services/small-refunds';
-import {
-  pendingTransferMateRows,
-  transferMateSheetCsv,
-} from '../services/payout-flow/transfermate-sheet';
+import { downloadTransferMateSheet } from '../services/payout-flow/transfermate-sheet';
 
 declare module 'hono' {
   interface ContextVariableMap {
@@ -404,6 +402,7 @@ export const adminPayouts = new Hono();
 
 adminPayouts.use('*', authMiddleware, requireRole('admin'));
 adminPayouts.use('/small-refunds.csv', requireCapability('finance.view'));
+adminPayouts.route('/', outsidePayments);
 
 /** "Priority payout requested" for one payout; reason null clears it. */
 adminPayouts.put(
@@ -567,16 +566,18 @@ adminPayouts.get('/small-refunds.csv', async (c) => {
 
 // Route-B payouts for the TransferMate "All" tab, columns A–Y.
 adminPayouts.get('/transfermate.csv', async (c) => {
+  const denied = await denyWithout(c, 'payout.bank_details');
+  if (denied) return denied;
   try {
-    const csv = transferMateSheetCsv(
-      await pendingTransferMateRows({
-        maskClosed: !can(await staffRoleOf(c), 'closed_cases.manage'),
-      })
+    const csv = await downloadTransferMateSheet(
+      { maskClosed: !can(await staffRoleOf(c), 'closed_cases.manage') },
+      c.get('user').id
     );
     const day = new Date().toISOString().slice(0, 10);
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',
+        'Cache-Control': 'no-store',
         'Content-Disposition': `attachment; filename="TransferMate_transfers_${day}.csv"`,
       },
     });

@@ -4,11 +4,18 @@
  * Mounted at /api/account. All routes need the client's JWT.
  */
 
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
+import { ClientRequestError, LIMITS } from '../services/client-requests';
+import {
+  answerRequest,
+  askForHelp,
+  askForMoreTime,
+} from '../services/client-requests/client';
 
 const account = new Hono();
 
@@ -109,8 +116,8 @@ account.post('/letters', async (c) => {
 
 /**
  * POST /api/account/tasks/:id/documents — multipart/form-data
- *   file (PDF/JPG/PNG ≤ 10MB). `:id` = the open customer task id from
- *   GET /case → anythingToDo.task.id.
+ *   file (PDF/JPG/PNG ≤ 10MB). `:id` = the id of an open request from
+ *   GET /case → anythingToDo.tasks.
  */
 account.post('/tasks/:id/documents', validateUuidParams('id'), async (c) => {
   try {
@@ -128,8 +135,11 @@ account.post('/tasks/:id/documents', validateUuidParams('id'), async (c) => {
     return c.json({ success: true, ...result });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Upload failed';
-    if (message === 'No application found' || message === 'Task not found') {
-      return c.json({ success: false, error: message }, 404);
+    if (error instanceof ClientRequestError) {
+      return c.json(
+        { success: false, error: message, code: error.code },
+        error.status
+      );
     }
     if (
       message.startsWith('File size') ||
@@ -141,5 +151,69 @@ account.post('/tasks/:id/documents', validateUuidParams('id'), async (c) => {
     return c.json({ success: false, error: 'Upload failed' }, 500);
   }
 });
+
+const answerBody = z.object({
+  text: z.string().trim().min(1, 'Please write your answer').max(LIMITS.answer),
+});
+const helpBody = z.object({
+  message: z.string().trim().max(LIMITS.help).nullish(),
+});
+const moreTimeBody = z.object({ expectedDate: z.string().max(10) });
+
+/** The three JSON routes of a request; the service checks whose it is. */
+const taskRoute =
+  <T extends z.ZodTypeAny>(
+    schema: T,
+    run: (userId: string, id: string, data: z.output<T>) => Promise<object>
+  ) =>
+  async (c: Context) => {
+    const parsed = schema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success)
+      return c.json(
+        {
+          success: false,
+          error: parsed.error.issues[0]?.message ?? 'Invalid input',
+        },
+        400
+      );
+    try {
+      const id = c.req.param('id') as string;
+      const result = await run(c.get('user').id, id, parsed.data);
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      if (error instanceof ClientRequestError)
+        return c.json(
+          { success: false, error: error.message, code: error.code },
+          error.status
+        );
+      logger.error('Account task error:', toErrorMeta(error));
+      return c.json({ success: false, error: 'Something went wrong' }, 500);
+    }
+  };
+
+/** POST /api/account/tasks/:id/answer { text } — an answer in writing. */
+account.post(
+  '/tasks/:id/answer',
+  validateUuidParams('id'),
+  taskRoute(answerBody, (userId, id, d) => answerRequest(userId, id, d.text))
+);
+
+/** POST /api/account/tasks/:id/help { message? } — "I need help". */
+account.post(
+  '/tasks/:id/help',
+  validateUuidParams('id'),
+  taskRoute(helpBody, (userId, id, d) =>
+    askForHelp(userId, id, d.message || null)
+  )
+);
+
+/** POST /api/account/tasks/:id/more-time { expectedDate: YYYY-MM-DD } */
+account.post(
+  '/tasks/:id/more-time',
+  validateUuidParams('id'),
+  taskRoute(moreTimeBody, (userId, id, d) =>
+    askForMoreTime(userId, id, d.expectedDate)
+  )
+);
 
 export default account;

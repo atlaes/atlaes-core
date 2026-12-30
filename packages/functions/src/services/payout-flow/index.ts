@@ -85,6 +85,16 @@ import {
   logDecisionEvent,
   typeAudit,
 } from './decision-type';
+import {
+  caseFile,
+  caseFileDay,
+  dayReceived,
+  findingsFor,
+  mustBeChecked,
+  refuseSecondWaiting,
+  reopenLetter,
+  requireFindingsSettled,
+} from './decision-check';
 import { hasRejectionWording } from '../law-firm-letters/extract';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
 import { extractDrvRefundDecisionDetails } from '../drv-refund-decision-extraction';
@@ -102,7 +112,7 @@ import {
   sendOpsClaimAttentionEmail,
   sendOpsLawFirmActivityEmail,
 } from '../email';
-import { mailBrandForClaim } from '../mail-brand';
+import { gprReplyTo, mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
@@ -134,6 +144,7 @@ import {
   type AwardFigures,
   type PriorFees,
   suggestedPriorAward,
+  wasInstructed,
 } from './additional-award';
 import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
@@ -162,6 +173,7 @@ import type { ReportDraftView, ReportView } from './decision-report';
 import { holderIsClient, reviewReasons } from './review-flags';
 import {
   autoMatchTarget,
+  isContactPaused,
   readinessGap,
   readinessGated,
   releaseOpenToClient,
@@ -572,7 +584,7 @@ async function currentAtlaesIban(): Promise<string | null> {
   return (await PayoutAccountsService.get('atlaes'))?.iban ?? null;
 }
 
-function releaseFigures(r: ReleaseRow): ReleaseFigures {
+export function releaseFigures(r: ReleaseRow): ReleaseFigures {
   return {
     amountReceived: Number(r.amountReceivedEur),
     fee: Number(r.feeEur),
@@ -602,7 +614,7 @@ export function splitReceivedFunds(
   const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
   const previous = prior
     ? releases
-        .filter((r) => r.status === 'signed')
+        .filter(wasInstructed)
         .sort(
           (a, b) => (b.signedAt?.getTime() ?? 0) - (a.signedAt?.getTime() ?? 0)
         )[0]
@@ -968,19 +980,40 @@ export class PayoutFlowService {
   static async pendingClientUpload(
     claimId: string
   ): Promise<DecisionRow | null> {
-    const [d] = await db
+    return (await this.openClientUploads(claimId))[0] ?? null;
+  }
+
+  private static async openClientUploads(
+    claimId: string
+  ): Promise<DecisionRow[]> {
+    return db
       .select()
       .from(payoutDecisions)
       .where(
         and(
           eq(payoutDecisions.claimId, claimId),
           eq(payoutDecisions.source, 'client_upload'),
-          isNull(payoutDecisions.publishedAt)
+          isNull(payoutDecisions.publishedAt),
+          // Closed in the letter queue as a copy of a published decision.
+          // As JSON: before migration 0079 the column does not exist.
+          sql`not exists (
+            select 1 from claims.law_firm_letters l
+            where l.claim_id = ${claimId}
+              and l.next_step_status = 'done'
+              and to_jsonb(l)->>'source_id' = ${payoutDecisions.id}::text
+          )`,
+          // bAV uploads have no letter in the queue: a later published
+          // decision settles them.
+          sql`not exists (
+            select 1 from claims.payout_decisions p
+            join claims.claims c on c.id = p.claim_id
+            where p.claim_id = ${claimId}
+              and c.case_type = 'bav_cashout'
+              and p.published_at > ${payoutDecisions.createdAt}
+          )`
         )
       )
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
-    return d ?? null;
+      .orderBy(desc(payoutDecisions.createdAt));
   }
 
   static async publishedDecision(claimId: string): Promise<DecisionRow | null> {
@@ -1420,7 +1453,7 @@ export class PayoutFlowService {
     // The annual settlement still covers an earlier small refund.
     const smallRefund =
       split.smallRefund ||
-      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
+      (!!prior && existing.some((r) => wasInstructed(r) && r.smallRefund));
     await tx
       .update(claimsTable)
       .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
@@ -1956,10 +1989,19 @@ export class PayoutFlowService {
       letterType?: string | null;
       /** A client's pages merged into one PDF may exceed the 10MB limit. */
       maxBytes?: number;
+      /** `file` is this document of the case: it is linked, not copied. */
+      documentId?: string | null;
+      /** GPR: stays internal until "Verify and publish" (decision-check). */
+      verifyFirst?: boolean;
     },
     actor: Actor
   ): Promise<DecisionView> {
     const claim = await this.getClaim(claimId);
+    const internal =
+      !!input.verifyFirst && input.source !== 'client_upload'
+        ? mustBeChecked(claim)
+        : false;
+    if (internal) await refuseSecondWaiting(claimId);
     checkUpload(input.file, input.maxBytes);
     const verified = verifiedDates(claim, input, actor);
     const bytes = Buffer.from(await input.file.arrayBuffer());
@@ -2020,13 +2062,17 @@ export class PayoutFlowService {
     const overridden =
       source === 'admin' &&
       (await checkDecisionType(claim, evidence, actor)).overridden;
-    const documentId = await this.storeFile(
-      claim,
-      'bescheid',
-      { name: input.file.name, type: input.file.type, bytes },
-      'drv_refund_decision',
-      'drv_refund_decision'
-    );
+    // The role puts a file among the case documents (client account, law
+    // firm); an internal one gets it when it is published.
+    const documentId =
+      input.documentId ??
+      (await this.storeFile(
+        claim,
+        'bescheid',
+        { name: input.file.name, type: input.file.type, bytes },
+        'drv_refund_decision',
+        internal ? null : 'drv_refund_decision'
+      ));
     const receivedAt =
       input.receivedAt && isIsoDate(input.receivedAt)
         ? input.receivedAt
@@ -2037,7 +2083,7 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Invalid review due date');
       dates.clientReviewBy = input.reviewBy;
     }
-    const publish = source === 'admin' && input.publish !== false;
+    const publish = source === 'admin' && input.publish !== false && !internal;
     const atlaesReceivedAt =
       input.atlaesReceivedAt && isIsoDate(input.atlaesReceivedAt)
         ? input.atlaesReceivedAt
@@ -2083,6 +2129,10 @@ export class PayoutFlowService {
     // The decision and its log stand or fall together. Only `tx` in here.
     const row: DecisionRow = await db
       .transaction(async (tx: any) => {
+        if (internal) {
+          await this.lockClaim(tx, claimId);
+          await refuseSecondWaiting(claimId, tx);
+        }
         await this.holdDifferences(claim, actor, tx);
         const [created] = await tx
           .insert(payoutDecisions)
@@ -2126,6 +2176,7 @@ export class PayoutFlowService {
       })
       .catch(async (error: unknown) => {
         // Not recorded: the file must not pass for the decision later.
+        if (input.documentId) throw error;
         try {
           await db
             .delete(claimDocuments)
@@ -2139,8 +2190,26 @@ export class PayoutFlowService {
         }
         throw error;
       });
+    if (internal) {
+      await PayoutEmailService.openTask(
+        { claim, managerEmail: null },
+        {
+          task: 'decision_upload',
+          key: `decision_upload:${row.id}`,
+          releaseId: null,
+          urgent: false,
+          detail:
+            'A refund decision was recorded and is internal so far. Check client, decision type, dates and amount against the file, then verify and publish it, or reject it.',
+          inAppOnly: true,
+        }
+      );
+      // The objection deadline does not wait for the check.
+      await PayoutEmailService.run(claimId);
+    }
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
+    // The client may have uploaded the same letter before.
+    await this.settleUploadTask(claimId, actor);
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,
@@ -2148,6 +2217,30 @@ export class PayoutFlowService {
       actor
     );
     return decisionView(row, claim);
+  }
+
+  /** The same, from a file that is already on the case. */
+  static async recordDecisionFromFile(
+    claimId: string,
+    documentId: string,
+    input: Omit<
+      Parameters<typeof PayoutFlowService.recordDecision>[1],
+      'file' | 'documentId' | 'source'
+    >,
+    actor: Actor
+  ): Promise<DecisionView> {
+    return this.recordDecision(
+      claimId,
+      {
+        ...input,
+        // On the case since then, whenever somebody records it.
+        atlaesReceivedAt:
+          input.atlaesReceivedAt ?? (await caseFileDay(claimId, documentId)),
+        file: await caseFile(claimId, documentId),
+        documentId,
+      },
+      actor
+    );
   }
 
   /** Admin corrections of the extracted values. */
@@ -2336,9 +2429,7 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Additional awards apply to GPR cases only');
       return;
     }
-    const signed = (await this.releases(claim.id)).filter(
-      (r) => r.status === 'signed'
-    );
+    const signed = (await this.releases(claim.id)).filter(wasInstructed);
     if (basisTouched && signed.some((r) => r.decisionId === d.id))
       throw new PayoutFlowError(
         'The client already signed the payout for this decision; this can no longer change',
@@ -2426,6 +2517,8 @@ export class PayoutFlowService {
       confirmRefundDecision?: boolean;
       /** "This is a refund decision after all": the written reason. */
       decisionTypeOverride?: string | null;
+      /** Why it is right although something does not fit the case. */
+      conflictReason?: string | null;
     },
     actor: Actor
   ): Promise<DecisionView> {
@@ -2488,9 +2581,14 @@ export class PayoutFlowService {
       set.clientReviewBy = input.reviewBy;
       set.reviewDueVerifiedAt = new Date();
     }
-    set.atlaesReceivedAt =
-      input.atlaesReceivedAt ?? d.atlaesReceivedAt ?? todayBerlin();
+    set.atlaesReceivedAt = input.atlaesReceivedAt ?? dayReceived(d);
     if (input.recipient !== undefined) set.recipient = input.recipient;
+    const findings = await findingsFor(
+      claim,
+      { ...d, ...set } as DecisionRow,
+      await this.releases(claimId)
+    );
+    await requireFindingsSettled(findings, input.conflictReason, actor);
     // The decision and its log stand or fall together. Only `tx` in here.
     const row: DecisionRow = await db.transaction(async (tx: any) => {
       await this.lockClaim(tx, claimId);
@@ -2511,6 +2609,25 @@ export class PayoutFlowService {
           'Someone else has just published or rejected this upload; reload the page',
           409
         );
+      if (published.documentId) {
+        const [linked] = await tx
+          .select({ id: claimDocuments.id })
+          .from(claimDocuments)
+          .where(
+            and(
+              eq(claimDocuments.claimId, claimId),
+              eq(claimDocuments.documentId, published.documentId),
+              eq(claimDocuments.documentRole, 'drv_refund_decision')
+            )
+          )
+          .limit(1);
+        if (!linked)
+          await tx.insert(claimDocuments).values({
+            claimId,
+            documentId: published.documentId,
+            documentRole: 'drv_refund_decision',
+          });
+      }
       await this.audit(
         actor,
         'payout_decision_published',
@@ -2523,6 +2640,8 @@ export class PayoutFlowService {
           objectionDeadline: published.objectionDeadline,
           deadlineVerified: !!published.deadlineVerifiedAt,
           ...typeAudit(evidence, overridden),
+          findings: findings.map((f) => f.code),
+          conflictReason: input.conflictReason?.trim() || null,
         },
         tx
       );
@@ -2537,7 +2656,7 @@ export class PayoutFlowService {
         );
       return published;
     });
-    // The verification settles the client's upload task.
+    // The verification settles the task of this file.
     await this.settleUploadTask(claimId, actor);
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
@@ -2569,7 +2688,9 @@ export class PayoutFlowService {
           and(
             eq(payoutDecisions.id, decisionId),
             eq(payoutDecisions.claimId, claimId),
-            eq(payoutDecisions.source, 'client_upload'),
+            mustBeChecked(claim)
+              ? ne(payoutDecisions.source, UPLOAD_REJECTED)
+              : eq(payoutDecisions.source, 'client_upload'),
             isNull(payoutDecisions.publishedAt)
           )
         )
@@ -2579,6 +2700,7 @@ export class PayoutFlowService {
           'There is no client upload waiting to be checked',
           409
         );
+      if (row.documentId) await reopenLetter(tx, row.documentId, actor);
       await logDecisionEvent(
         tx,
         claim,
@@ -2588,10 +2710,13 @@ export class PayoutFlowService {
         {
           decisionId,
           documentId: row.documentId,
+          byStaff: row.createdBy !== claim.userId,
         }
       );
     });
     await this.settleUploadTask(claimId, actor);
+    // A deadline alert of what is no decision ends with it.
+    await PayoutEmailService.run(claimId);
   }
 
   /** After the commit; a failure here must not stop the steps that follow. */
@@ -2600,11 +2725,34 @@ export class PayoutFlowService {
     actor: Actor
   ): Promise<void> {
     try {
+      const { decisionLettersSettled } = await import('../drv-letters/intake');
+      await decisionLettersSettled(claimId, actor.id);
+    } catch (error) {
+      logger.error('Payout: letters of the decision not closed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+    try {
+      // An upload that may be another decision keeps its alert, and so does
+      // one of staff that still waits for its own check.
+      const internal: { id: string }[] = await db
+        .select({ id: payoutDecisions.id })
+        .from(payoutDecisions)
+        .where(
+          and(
+            eq(payoutDecisions.claimId, claimId),
+            eq(payoutDecisions.source, 'admin'),
+            isNull(payoutDecisions.publishedAt)
+          )
+        );
+      const open = [...(await this.openClientUploads(claimId)), ...internal];
       const { PayoutEscrowService } = await import('./escrow');
       await PayoutEscrowService.resolveTasksByKind(
         claimId,
         ['decision_upload'],
-        actor.id
+        actor.id,
+        open.map((d) => `decision_upload:${d.id}`)
       );
     } catch (error) {
       logger.error('Payout: upload task not closed', {
@@ -2618,13 +2766,21 @@ export class PayoutFlowService {
   static async rejectedClientUpload(
     claimId: string
   ): Promise<DecisionRow | null> {
-    const [d] = await db
-      .select()
+    const rows: { d: DecisionRow; userId: string }[] = await db
+      .select({ d: payoutDecisions, userId: claimsTable.userId })
       .from(payoutDecisions)
+      .innerJoin(claimsTable, eq(claimsTable.id, payoutDecisions.claimId))
       .where(eq(payoutDecisions.claimId, claimId))
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
-    return d?.source === UPLOAD_REJECTED ? d : null;
+      .orderBy(desc(payoutDecisions.createdAt));
+    // A file staff recorded and rejected is nothing the client sent.
+    // Another decision waits for its check: no second copy is needed.
+    if (rows.some(({ d }) => d.source !== UPLOAD_REJECTED && !d.publishedAt))
+      return null;
+    const last = rows.find(
+      ({ d, userId }) =>
+        d.source !== UPLOAD_REJECTED || !d.createdBy || d.createdBy === userId
+    )?.d;
+    return last?.source === UPLOAD_REJECTED ? last : null;
   }
 
   static async getAdminState(claimId: string) {
@@ -2826,11 +2982,13 @@ export class PayoutFlowService {
   }
 
   /** "We'll let you know when you can continue" (spec v1.5, 3a). */
-  private static async notifyCanContinue(claimId: string): Promise<void> {
+  static async notifyCanContinue(claimId: string): Promise<void> {
     // The client could not sign; the payout reminders follow afterwards.
     if (await OpsSettingsService.signingPaused()) return;
     try {
       const claim = await this.getClaim(claimId);
+      // As the reminders: they go on once the pause is over.
+      if (isContactPaused(claim, todayBerlin())) return;
       const [u] = await db
         .select({ email: users.email })
         .from(users)
@@ -2855,6 +3013,7 @@ export class PayoutFlowService {
         ],
         button,
         fromName: names.senderName,
+        replyTo: gprReplyTo(mailBrandForClaim(claim)),
       });
     } catch (error) {
       logger.error('Payout: continue notice failed', {
@@ -2951,12 +3110,21 @@ export class PayoutFlowService {
           : 'The release is already cancelled',
         409
       );
+    if (r.instructionVersion > 1)
+      throw new PayoutFlowError(
+        'The client signed this payout before and is giving a new account; it cannot be cancelled here',
+        409
+      );
 
     const [updated] = await db
       .update(payoutReleases)
       .set({ status: 'cancelled', updatedAt: new Date() })
       .where(
-        and(eq(payoutReleases.id, releaseId), eq(payoutReleases.status, 'open'))
+        and(
+          eq(payoutReleases.id, releaseId),
+          eq(payoutReleases.status, 'open'),
+          eq(payoutReleases.instructionVersion, 1)
+        )
       )
       .returning({ id: payoutReleases.id });
     if (!updated)
@@ -3578,6 +3746,7 @@ export class PayoutFlowService {
           `Best regards,\n${names.teamName}`,
         ],
         fromName: names.senderName,
+        replyTo: gprReplyTo(mailBrandForClaim(claim)),
       });
     }
     await sendOpsLawFirmActivityEmail({

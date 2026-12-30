@@ -2,6 +2,8 @@
 
 import React, { useCallback, useState } from 'react';
 import { Upload, X, FileText, Image, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
+import { isNotRecognised, uploadErrorMessage } from '@/lib/upload-check';
+import ManualCheckNotice from './ManualCheckNotice';
 
 interface DocumentUploadProps {
   /** Accepted file types */
@@ -17,8 +19,10 @@ interface DocumentUploadProps {
     name: string;
     url?: string;
   } | null;
-  /** Upload handler - receives the File object */
-  onUpload: (file: File) => Promise<void>;
+  /** "your passport": offers the manual check when it is not recognised. */
+  document?: string;
+  /** Upload handler; `manualVerification` keeps an unrecognised file */
+  onUpload: (file: File, manualVerification: boolean) => Promise<void>;
   /** Remove handler */
   onRemove?: () => void;
   /** Loading state */
@@ -38,6 +42,7 @@ export default function DocumentUpload({
   label = 'Upload document',
   helperText,
   currentFile,
+  document,
   onUpload,
   onRemove,
   isUploading = false,
@@ -46,6 +51,7 @@ export default function DocumentUpload({
 }: DocumentUploadProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [refused, setRefused] = useState<File | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const displayError = error || localError;
@@ -80,7 +86,7 @@ export default function DocumentUpload({
     return null;
   }, [accept, maxSizeMB]);
 
-  const handleFile = useCallback(async (file: File) => {
+  const handleFile = useCallback(async (file: File, manualVerification = false) => {
     setLocalError(null);
 
     const validationError = validateFile(file);
@@ -90,11 +96,13 @@ export default function DocumentUpload({
     }
 
     try {
-      await onUpload(file);
+      await onUpload(file, manualVerification);
+      setRefused(null);
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Upload failed');
+      if (document && isNotRecognised(err)) setRefused(file);
+      else setLocalError(uploadErrorMessage(err));
     }
-  }, [validateFile, onUpload]);
+  }, [validateFile, onUpload, document]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -180,6 +188,19 @@ export default function DocumentUpload({
           </button>
         )}
       </div>
+    );
+  }
+
+  if (document && refused) {
+    return (
+      <ManualCheckNotice
+        document={document}
+        accept={accept}
+        busy={isUploading}
+        error={displayError}
+        onFile={(file) => void handleFile(file)}
+        onProceed={() => void handleFile(refused, true)}
+      />
     );
   }
 

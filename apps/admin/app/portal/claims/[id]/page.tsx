@@ -31,6 +31,7 @@ import {
   portalInputClass,
 } from '@/components/portal/ui';
 import {
+  DATA_CHECK,
   DO_NOT_SEND,
   caseState,
   referenceChanged,
@@ -121,7 +122,11 @@ export default function PortalCasePage() {
 
   const submitMutation = useMutation({
     mutationFn: (date: string) =>
-      recordFirmEvent(id, { event: 'submitted', date }),
+      recordFirmEvent(id, {
+        event: 'submitted',
+        date,
+        packVersion: caseQuery.data?.claim.pack?.version ?? null,
+      }),
     onSuccess: (_r, date) => {
       setSubmittedLocal({ date, savedAt: new Date() });
       setSubError(null);
@@ -213,9 +218,7 @@ export default function PortalCasePage() {
     !!availableUntil &&
     new Date(availableUntil).getTime() > Date.now();
   // While "Versand gesperrt" shows, the firm neither changes the number nor
-  // downloads the pack. The server refuses the number for both kinds of
-  // stop, the download only for an ended case: its rule for a case on hold
-  // comes with task 123.
+  // downloads the pack. The server refuses both for either kind of stop.
   const halted = !isSubmitted && (!!blocked || !!claim.onHold);
   const azLocked = stopped || halted;
   const showAzForm = !azLocked && (!azValid || azEditing);
@@ -429,7 +432,9 @@ export default function PortalCasePage() {
           <p className="text-[14px]">
             {blocked
               ? 'Falls Sie den Antrag bereits versandt haben, tragen Sie bitte unten das Versanddatum ein.'
-              : 'Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'}
+              : claim.dataCheck
+                ? DATA_CHECK
+                : 'Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'}
           </p>
         </div>
       )}
@@ -704,7 +709,7 @@ export default function PortalCasePage() {
           {isSubmitted ? (
             <>
               {downloadsCard}
-              {canUploadLetters && (
+              {canUploadLetters && claim.caseType !== 'drv_refund' && (
                 <ReturnChannelCard
                   claimId={id}
                   isBav={isBav}

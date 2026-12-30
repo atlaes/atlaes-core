@@ -19,7 +19,7 @@
  *     goes onto the claim and the release before the client can sign.
  */
 
-import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
@@ -37,6 +37,7 @@ import type { FeeSplit } from '../drv-pack/fee';
 import { payoutFeeConfig } from './config';
 import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
+import { lockCredit } from './booked-elsewhere';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
 import {
   PayoutFlowError,
@@ -160,10 +161,7 @@ export class FundsService {
       confirmSeparatePayment: input.confirmSeparatePayment ?? false,
       fromStatement: !!input.statementLineId,
       beforeBooking: async (tx) => {
-        const key = `funds:${claim.lawFirmId ?? ''}:${split.amountReceived.toFixed(2)}`;
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`
-        );
+        await lockCredit(tx, claim.lawFirmId, split.amountReceived);
         await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(

@@ -15,6 +15,7 @@ export const CLAIM_CONTROLS = {
   postingDate: false,
   hold: false,
   review: false,
+  clientRequests: false,
   clientDetails: false,
   packData: false,
   v0901: false,
@@ -29,11 +30,13 @@ export const CLAIM_CONTROLS = {
   notes: true,
   staffTasks: true,
   internalReviews: true,
+  privacyRequests: true,
   clientEmails: true,
   contactPause: true,
   paymentReceipt: true,
   payoutTasks: true,
   clientReports: true,
+  clientFiles: true,
 } as const;
 export type ClaimControl = keyof typeof CLAIM_CONTROLS;
 

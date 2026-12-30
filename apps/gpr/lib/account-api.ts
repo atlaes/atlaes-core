@@ -21,6 +21,9 @@
  *         stepper: [{ key, label, detail, state: 'done'|'current'|'next' }] }
  *   POST /api/account/letters            multipart { file, receivedOn, sender?, note? }
  *   POST /api/account/tasks/:id/documents multipart { files[] }
+ *   POST /api/account/tasks/:id/answer    { text }
+ *   POST /api/account/tasks/:id/help      { message? }
+ *   POST /api/account/tasks/:id/more-time { expectedDate }
  */
 import apiClient from './api';
 
@@ -37,7 +40,13 @@ export const ACCOUNT_STAGES: AccountStage[] = [
   'payout',
 ];
 
-export type AccountTaskButton = 'upload_documents' | 'upload_letter' | null;
+export type AccountTaskButton =
+  | 'upload_documents'
+  | 'upload_letter'
+  | 'answer'
+  | null;
+
+export type AccountTaskAccepts = 'files' | 'text' | 'both';
 
 export interface AccountNextOfficeAction {
   type: string;
@@ -55,10 +64,27 @@ export interface AccountOpenTask {
   /**
    * YYYY-MM-DD: the client has already uploaded for this task. It stays
    * open until ATLAES has checked the file (and either closes it or asks
-   * again with a new task), so the account shows "received" instead of
-   * asking again.
+   * again), so the account shows "received" instead of asking again.
    */
   receivedAt: string | null;
+  /** E.g. the document it is about. */
+  title: string | null;
+  /** Asked again: what is still missing. */
+  reopenReason: string | null;
+  /** Only this page or field of the document. */
+  part: string | null;
+  accepts: AccountTaskAccepts;
+  /** YYYY-MM-DD: the client asked for help on this day; not answered yet. */
+  helpAskedAt: string | null;
+  /** YYYY-MM-DD: the client asked for time until then. */
+  expectedDate: string | null;
+  /** YYYY-MM-DD: the last day the client can choose; null: none left. */
+  moreTimeUntil: string | null;
+  /** A form to download and fill in. */
+  form: { fileName: string; url: string | null } | null;
+  /** What the client sent for this request already. */
+  files: string[];
+  answers: string[];
 }
 
 export interface AccountLatestEntry {
@@ -120,12 +146,17 @@ export interface AccountCase {
    * a correction, waiting for the filing date, with the law firm).
    */
   preparingNote: string | null;
+  /** Ordered: the certified form is still to be uploaded (claim page). */
+  identityStep?: boolean;
   pensionOffice: string | null;
   /** YYYY-MM-DD */
   submissionDate: string | null;
   /** YYYY-MM-DD */
   nextClientUpdateDue: string | null;
   nextOfficeAction: AccountNextOfficeAction | null;
+  /** All open requests: what the client has to do first. */
+  openTasks: AccountOpenTask[];
+  /** The first of them. */
   openCustomerTask: AccountOpenTask | null;
   latest: AccountLatestEntry[];
   updates: AccountUpdate[];
@@ -213,7 +244,9 @@ function stageOf(v: unknown): AccountStage {
 
 function taskButtonOf(v: unknown): AccountTaskButton {
   if (typeof v !== 'string' || v === '') return null;
-  if (v === 'upload_documents' || v === 'upload_letter') return v;
+  if (v === 'upload_documents' || v === 'upload_letter' || v === 'answer')
+    return v;
+  if (/answer/i.test(v)) return 'answer';
   if (/letter/i.test(v)) return 'upload_letter';
   if (/document|upload/i.test(v)) return 'upload_documents';
   return null;
@@ -229,7 +262,36 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
     dueDate: isoDate(v.dueDate),
     button: taskButtonOf(v.button),
     receivedAt: isoDate(v.documentsReceivedAt),
+    title: str(v.title),
+    reopenReason: str(v.reopenReason),
+    part: str(v.part),
+    accepts: v.accepts === 'text' || v.accepts === 'both' ? v.accepts : 'files',
+    helpAskedAt: isoDate(v.helpAskedAt),
+    expectedDate: isoDate(v.expectedDate),
+    moreTimeUntil: isoDate(v.moreTimeUntil),
+    form:
+      isDict(v.form) && str(v.form.fileName)
+        ? { fileName: str(v.form.fileName)!, url: str(v.form.url) }
+        : null,
+    files: arr(v.files)
+      .map(str)
+      .filter((f): f is string => f !== null),
+    answers: arr(v.answers)
+      .map((a) => (isDict(a) ? str(a.text) : null))
+      .filter((a): a is string => a !== null),
   };
+}
+
+/** `tasks`; one `task` from a backend that knows only one. */
+function openTasksOf(r: Dict, anythingToDo: Dict | null): AccountOpenTask[] {
+  const many = arr(anythingToDo?.tasks)
+    .map(openTaskOf)
+    .filter((t): t is AccountOpenTask => t !== null);
+  if (many.length) return many;
+  const one =
+    openTaskOf(r.openCustomerTask) ||
+    (anythingToDo ? openTaskOf(anythingToDo.task) : null);
+  return one ? [one] : [];
 }
 
 function officeActionOf(v: unknown): AccountNextOfficeAction | null {
@@ -359,6 +421,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
 
   const nextUpdate = isDict(r.nextUpdate) ? r.nextUpdate : null;
   const anythingToDo = isDict(r.anythingToDo) ? r.anythingToDo : null;
+  const openTasks = openTasksOf(r, anythingToDo);
   const whatNext = isDict(r.whatWeAreDoingNext) ? r.whatWeAreDoingNext : null;
   const latestOne = isDict(r.latest) ? r.latest : null;
 
@@ -392,6 +455,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     closedByUs: r.closedByUs === true,
     updatesEnded: r.updatesEnded === true,
     preparingNote: str(r.preparingNote),
+    identityStep: r.identityStep === true,
     pensionOffice: str(r.pensionOffice),
     submissionDate: isoDate(r.submissionDate),
     nextClientUpdateDue:
@@ -400,9 +464,8 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     nextOfficeAction:
       officeActionOf(r.nextOfficeAction) ||
       (whatNext ? officeActionOf(whatNext.action) : null),
-    openCustomerTask:
-      openTaskOf(r.openCustomerTask) ||
-      (anythingToDo ? openTaskOf(anythingToDo.task) : null),
+    openTasks,
+    openCustomerTask: openTasks[0] ?? null,
     latest: latestSource
       .map(latestEntryOf)
       .filter((e): e is AccountLatestEntry => e !== null),
@@ -472,6 +535,31 @@ export const accountApi = {
       results.push(res.data as UploadResult);
     }
     return results;
+  },
+
+  /** An answer in writing to a request. */
+  async answerTask(taskId: string, text: string): Promise<void> {
+    await apiClient.post(
+      `/account/tasks/${encodeURIComponent(taskId)}/answer`,
+      {
+        text,
+      }
+    );
+  },
+
+  /** "I need help" with a request. */
+  async askForHelp(taskId: string, message: string): Promise<void> {
+    await apiClient.post(`/account/tasks/${encodeURIComponent(taskId)}/help`, {
+      message: message.trim() || null,
+    });
+  },
+
+  /** "I need more time": until when. */
+  async askForMoreTime(taskId: string, expectedDate: string): Promise<void> {
+    await apiClient.post(
+      `/account/tasks/${encodeURIComponent(taskId)}/more-time`,
+      { expectedDate }
+    );
   },
 };
 

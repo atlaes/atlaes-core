@@ -84,7 +84,9 @@ export function TransferProgress({
             ? 'Client confirmed receipt'
             : missing
               ? 'Payment missing or returned'
-              : 'Receipt not confirmed yet'}
+              : t.completionReason === 'no_issue_reported'
+                ? 'Completed: no issue reported'
+                : 'Receipt not confirmed yet'}
         </StatusDot>
       </div>
       {sent && (
@@ -546,8 +548,8 @@ function OnwardForm({
   return (
     <div className="space-y-2">
       <p className="text-xs text-gray-600">
-        Record the payment once TransferMate confirms it left for the client’s
-        bank. Saving it tells the client that the transfer is on its way.
+        Record the payment once SummitFX confirms it left for the client’s bank.
+        Saving it tells the client that the transfer is on its way.
       </p>
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Amount sent" htmlFor={`amt-${id}`}>
@@ -581,7 +583,7 @@ function OnwardForm({
         <Field
           label="Expected arrival"
           htmlFor={`ea-${id}`}
-          hint="Only if TransferMate states it"
+          hint="Only if SummitFX states it"
         >
           <input
             id={`ea-${id}`}
@@ -771,7 +773,7 @@ function Confirmation({
               />
               <span>
                 I checked the document: it comes from{' '}
-                {t.route === 'B' ? 'TransferMate' : 'the sending bank'}, and the
+                {t.route === 'B' ? 'SummitFX' : 'the sending bank'}, and the
                 account holder, the account ending
                 {t.accountEnding ? ` ${t.accountEnding}` : ''} and the dates are
                 right.

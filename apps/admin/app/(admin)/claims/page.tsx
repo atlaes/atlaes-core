@@ -364,7 +364,7 @@ function PeekPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
                 <div className="flex flex-wrap gap-2">
                   {c.status === 'submitted' && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('processing')}>Move to processing</Button>}
                   {c.status === 'processing' && <Button variant="primary" size="sm" disabled={move.isPending} onClick={() => move.mutate('completed')}>Mark completed</Button>}
-                  {c.status === 'processing' && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate('rejected')}>Reject</Button>}
+                  {c.status === 'processing' && c.caseType !== 'drv_refund' && <Button variant="danger" size="sm" disabled={move.isPending} onClick={() => move.mutate('rejected')}>Reject</Button>}
                 </div>
                 {move.isError && <div className="mt-2"><ErrorText error={move.error} fallback="Could not update" /></div>}
               </div>

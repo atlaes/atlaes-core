@@ -14,6 +14,7 @@ import type {
   PayoutLineKind,
   PayoutLineRow,
 } from '../../drizzle/schema/payout-queue';
+import { payoutMethodName } from '../payout-flow/method-names';
 import type { AtlaesAccount } from './config';
 
 export type RouteCode = 'A' | 'B' | 'C';
@@ -169,10 +170,10 @@ export function routeRemark(
   currency: string | null
 ): string | null {
   const cur = (currency || 'EUR').toUpperCase();
-  if (route === 'A') return `${cur} account — route 1`;
-  if (route === 'B') return `Route 2 — conversion to ${cur}`;
-  if (route === 'C') return `${cur} account — route 3 (SWIFT)`;
-  return null;
+  const name = payoutMethodName(route);
+  if (!name) return null;
+  if (route === 'B') return `${name} to ${cur}`;
+  return cur === 'EUR' ? name : `${name} (${cur} account)`;
 }
 
 export function buildPayoutLines(input: {

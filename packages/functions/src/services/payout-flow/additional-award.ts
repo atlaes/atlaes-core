@@ -13,13 +13,24 @@
  *    deregistration service are never charged a second time.
  *
  * Only signed releases count as paid: a signed instruction is an order to
- * the law firm, an open or cancelled release is not.
+ * the law firm, an open or cancelled release is not. A release the client
+ * signs again after a bank change keeps counting.
  */
 
 import { round2 } from '../drv-pack/fee';
 
 export const AWARD_BASES = ['additional', 'cumulative'] as const;
 export type AwardBasis = (typeof AWARD_BASES)[number];
+
+export interface InstructedRelease {
+  status: string;
+  instructionVersion?: number | null;
+}
+
+/** Signed, or signed before and waiting for a new account (bank change). */
+export const wasInstructed = (r: InstructedRelease): boolean =>
+  r.status === 'signed' ||
+  (r.status === 'open' && (r.instructionVersion ?? 1) > 1);
 
 /** Fees already charged on the signed releases of a case. */
 export interface PriorFees {
@@ -28,8 +39,7 @@ export interface PriorFees {
   deregistration: number;
 }
 
-export interface FeeRow {
-  status: string;
+export interface FeeRow extends InstructedRelease {
   feeEur: string | number;
   lawFirmFeeEur: string | number;
   deregistrationSurchargeEur: string | number | null;
@@ -37,7 +47,7 @@ export interface FeeRow {
 
 /** null: nothing was paid out before. */
 export function priorFeesOf(releases: FeeRow[]): PriorFees | null {
-  const signed = releases.filter((r) => r.status === 'signed');
+  const signed = releases.filter(wasInstructed);
   if (!signed.length) return null;
   const sum = (pick: (r: FeeRow) => number) =>
     round2(signed.reduce((s, r) => s + pick(r), 0));
@@ -58,8 +68,7 @@ export interface AwardDecision {
   priorAwardEur?: string | number | null;
 }
 
-export interface AwardRelease {
-  status: string;
+export interface AwardRelease extends InstructedRelease {
   decisionId: string | null;
   signedAt?: Date | null;
 }
@@ -116,7 +125,7 @@ export function awardState(
   d: AwardDecision,
   releases: AwardRelease[]
 ): AwardState {
-  const signed = releases.filter((r) => r.status === 'signed');
+  const signed = releases.filter(wasInstructed);
   if (!signed.length)
     return { kind: 'first', payableEur: num(d.refundAmountEur) };
   const paid = signed.some(
@@ -144,7 +153,7 @@ export function suggestedPriorAward(
   releases: (AwardRelease & { amountReceivedEur: string | number })[]
 ): number | null {
   const signed = releases
-    .filter((r) => r.status === 'signed')
+    .filter(wasInstructed)
     .sort(
       (a, b) => (a.signedAt?.getTime() ?? 0) - (b.signedAt?.getTime() ?? 0)
     );

@@ -91,9 +91,13 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'customer_updates',
     label: 'Customer updates',
-    types: ['customer_update'],
+    types: ['customer_update', 'client_request'],
   },
-  { key: 'documents', label: 'Documents', types: ['correction_review'] },
+  {
+    key: 'documents',
+    label: 'Documents',
+    types: ['correction_review', 'upload_check'],
+  },
   {
     key: 'applications',
     label: 'Applications',
@@ -103,12 +107,12 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'payments',
     label: 'Payments',
-    types: ['payout_alert', 'possible_duplicate'],
+    types: ['payout_alert', 'possible_duplicate', 'outside_payment'],
   },
   {
     key: 'internal_reviews',
     label: 'Internal reviews',
-    types: ['internal_review'],
+    types: ['internal_review', 'senior_review'],
     managersOnly: true,
   },
 ];

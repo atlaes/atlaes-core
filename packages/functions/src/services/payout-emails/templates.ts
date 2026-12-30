@@ -6,7 +6,7 @@
  *
  * GPR follows "Refund decision & payout release" v1.5 (18 Dec 2026): one
  * combined invitation E1R once the decision is matched to the funds, and
- * its reminder E2R. Neither mentions escrow status or processing time.
+ * its reminders E2G (gentle, day 3) and E2R. Neither mentions escrow status or processing time.
  * E1A/E1B/E1C/E2A/E2C/EM stay for CompanyPension.
  *
  * Pure: `payoutEmail()` returns subject, preheader and blocks; the layout
@@ -20,6 +20,7 @@ export const PAYOUT_TEMPLATE_VERSION = 'v1.5-2026-12-18';
 export const PAYOUT_TEMPLATES = [
   'E1R',
   'E2R',
+  'E2G',
   'E1A',
   'E1B',
   'E1C',
@@ -207,6 +208,30 @@ export function payoutEmail(
           btn('Review my refund', v.links.review),
           p(
             'You can also sign in to Germany Pension Refund as usual and open your case.'
+          ),
+        ],
+      };
+    case 'E2G':
+      // Launch handover v1.2 ch. 08 "Day 3 email", verbatim.
+      return {
+        template,
+        subject: 'Your pension refund is ready for the next step',
+        preheader:
+          'Just a quick reminder that your pension refund is ready for payout.',
+        blocks: [
+          hi,
+          p(
+            'Just a quick reminder that your pension refund is ready for payout.'
+          ),
+          p(
+            'Please log in to your account to review your refund decision and confirm how you’d like to receive your money.'
+          ),
+          btn(
+            'Continue to your refund',
+            v.reviewDone ? v.links.payout : v.links.review
+          ),
+          p(
+            'If you have any questions, simply reply to this email. We’re happy to help.'
           ),
         ],
       };

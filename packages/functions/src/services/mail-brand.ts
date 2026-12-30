@@ -39,20 +39,34 @@ export const MAIL_BRANDS: Record<MailBrand, MailBrandInfo> = {
 };
 
 /**
- * Reply-To of a mail to a client: the case owner set on the claim, else the
- * brand's mailbox (refund@germanypensionrefund.com for GPR). Never the
- * internal OPS_NOTIFICATION_EMAIL list: that is for notices to the team,
- * and replies sent there went to a personal inbox (Johannes, 18 Dec 2026).
+ * Reply-To of a mail to a client.
+ *
+ * - GPR: always refund@germanypensionrefund.com. An address stored on the
+ *   claim is ignored, so staff addresses stay private and drafts written
+ *   before this rule follow it too (handover v1.2, 04-19 and 08-12).
+ * - CompanyPension: the case owner set on the claim, else the mailbox.
+ *
+ * Never the internal OPS_NOTIFICATION_EMAIL list: that is for notices to
+ * the team (Johannes, 18 Dec 2026).
  */
 export function clientReplyTo(
   ownerEmail: string | null | undefined,
   brand: MailBrand
 ): string {
+  if (brand === 'gpr') return MAIL_BRANDS.gpr.supportEmail;
   const owner = ownerEmail
     ?.split(/[,;]/)
     .map((s) => s.trim())
     .find(Boolean);
   return owner || MAIL_BRANDS[brand].supportEmail;
+}
+
+/**
+ * Reply-To of an automated client mail that had none: GPR gets the refund
+ * mailbox, the other brands stay as they are.
+ */
+export function gprReplyTo(brand: MailBrand | undefined): string | undefined {
+  return brand === 'gpr' ? MAIL_BRANDS.gpr.supportEmail : undefined;
 }
 
 /** Brand of a mail with no claim behind it. */

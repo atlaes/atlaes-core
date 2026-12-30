@@ -50,7 +50,8 @@ export const staffTasks = shared.table(
     // clock). Never written by a source; cleared when the task reopens.
     overdueAlertedAt: timestamp('overdue_alerted_at', { withTimezone: true }),
     // What it is about: 'claim_review' | 'drv_letter' | 'lead' |
-    // 'payout_task' | 'possible_duplicate' and the id there. Null for tasks a person created.
+    // 'payout_task' | 'possible_duplicate' | 'internal_review' |
+    // 'office_action' and the id there. Null for tasks a person created.
     sourceType: varchar('source_type', { length: 30 }),
     sourceId: varchar('source_id', { length: 100 }),
     // One automatic task per cause, ever; null for manual tasks.

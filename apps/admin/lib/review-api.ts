@@ -11,6 +11,8 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'papers_missing'
+  | 'unchecked_upload'
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
@@ -28,26 +30,43 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: string | null;
-  correction: {
+  /** Asked in this check: with the client, or back and to be checked. */
+  corrections: {
     taskId: string;
     text: string;
     dueDate: string | null;
     documentRole: string | null;
     documentLabel: string | null;
+    part: string | null;
     receivedAt: string | null;
     channel: 'account' | 'email';
-  } | null;
+  }[];
+  /** GPR: several may be open at once. */
+  severalCorrections: boolean;
   release: {
     released: boolean;
     releasedAt: string | null;
     downloadedAt: string | null;
     firmSubmittedAt: string | null;
+    /** The firm sees “Versand gesperrt” since then. */
+    stoppedAt: string | null;
     block: ReleaseBlock | null;
     blockMessage: string | null;
   };
   canResetPack: boolean;
   /** Surviving-spouse claim: no automatic pack, never released by itself. */
   packByHand: boolean;
+  /** GPR: the order with obligation to pay; null = none on record. */
+  order: { placedAt: string; earlyStart: boolean | null } | null;
+  /** Papers the client may send after the order. */
+  papersMissing: { role: string; label: string }[];
+  /** Uploads the automatic check could not confirm. */
+  uncheckedUploads: {
+    documentId: string;
+    label: string;
+    fileName: string;
+    reason: string;
+  }[];
   replaceableRoles: { role: string; label: string }[];
 }
 
@@ -71,8 +90,11 @@ export async function approveReview(
 export async function requestCorrection(
   claimId: string,
   input: {
-    message: string;
-    documentRole: string | null;
+    items: {
+      message: string;
+      documentRole: string | null;
+      part: string | null;
+    }[];
     dueDate: string | null;
   }
 ): Promise<{
@@ -80,12 +102,25 @@ export async function requestCorrection(
   emailed: boolean;
   withdrawn: boolean;
   channel: 'account' | 'email';
+  /** The same was asked and e-mailed before. */
+  emailedBefore?: boolean;
 }> {
   const { data } = await apiClient.post(
     `${base(claimId)}/request-correction`,
     input
   );
   return data;
+}
+
+/** Staff looked at a file the automatic check could not confirm. */
+export async function verifyUpload(
+  claimId: string,
+  documentId: string
+): Promise<ReviewState> {
+  const { data } = await apiClient.post(
+    `${base(claimId)}/documents/${documentId}/verify`
+  );
+  return data.review;
 }
 
 export async function closeCorrection(claimId: string): Promise<ReviewState> {

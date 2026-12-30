@@ -38,6 +38,7 @@ import {
 } from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
+import { recordSignIn } from '../services/privacy/sign-ins';
 import {
   adminRoleUsable,
   isAdminAllowed,
@@ -112,6 +113,7 @@ auth.post('/register', zValidator('json', registrationSchema), async (c) => {
       emailVerified: user.emailVerified,
       role: user.role || 'user',
     });
+    await recordSignIn(user);
 
     logger.info(`User registered successfully: ${user.email}`);
 
@@ -163,6 +165,7 @@ auth.post('/login', zValidator('json', loginSchema), async (c) => {
       emailVerified: user.emailVerified,
       role: user.role || 'user',
     });
+    await recordSignIn(user);
 
     logger.info(`User logged in successfully: ${user.email}`);
 
@@ -242,6 +245,7 @@ auth.post(
         role: stored.role,
         emailVerified: stored.emailVerified,
       });
+      await recordSignIn({ id: payload.userId, role: stored.role }, 'session');
 
       return c.json({
         message: 'Tokens refreshed successfully',
@@ -800,6 +804,7 @@ auth.post(
         emailVerified: user.emailVerified,
         role: user.role || 'user',
       });
+      await recordSignIn(user);
 
       // Migrate any pending GPR session to application
       let gprApplication = null;
@@ -967,6 +972,7 @@ auth.post(
         emailVerified: user.emailVerified,
         role: user.role || 'user',
       });
+      await recordSignIn(user);
 
       logger.info(`User logged in via Google OAuth: ${user.email}`);
 
@@ -1051,6 +1057,7 @@ auth.post(
         emailVerified: user.emailVerified,
         role: user.role || 'user',
       });
+      await recordSignIn(user);
 
       logger.info(`User logged in via Google OAuth: ${user.email}`);
 
@@ -1173,6 +1180,7 @@ auth.post(
         emailVerified: user.emailVerified,
         role: user.role || 'user',
       });
+      await recordSignIn(user);
 
       logger.info(`User logged in via Apple Sign-In: ${user.email}`);
 

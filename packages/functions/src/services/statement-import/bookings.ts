@@ -98,6 +98,7 @@ export async function bookingsOf(
       overrideReason: statementImports.overrideReason,
       overrideAt: statementImports.overrideAt,
       overrideBy: users.email,
+      version: payoutReleases.instructionVersion,
     })
     .from(fundsReceipts)
     .innerJoin(
@@ -131,6 +132,7 @@ export async function bookingsOf(
       firstName,
       lastName,
       status,
+      version,
       overrideReason,
       overrideAt,
       overrideBy,
@@ -142,7 +144,7 @@ export async function bookingsOf(
       reference: r.reference ?? '',
       name: [firstName, lastName].filter(Boolean).join(' '),
       blocked:
-        status === 'signed'
+        status === 'signed' || (version ?? 1) > 1 // signed before, new account
           ? SIGNED
           : status !== 'open'
             ? 'There is no open payment instruction for it.'

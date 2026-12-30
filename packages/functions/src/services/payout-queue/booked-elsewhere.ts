@@ -15,6 +15,9 @@
  * separates two credits: the same amount at the same firm around the same
  * time is one, whatever was typed. Two lines of a statement stay two.
  *
+ * A credit someone outside the platform handles (outside-handoffs) counts as
+ * known too.
+ *
  * Called in the transaction that books, under the lock of firm and amount
  * (FundsService), so two people cannot book one credit on two cases.
  */
@@ -24,18 +27,36 @@ import { auditLogs } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { statementLines } from '../../drizzle/schema/payout-queue';
+import { outsidePayments } from '../outside-handoffs/view';
 
 /** How far apart the dates of a hand record and its statement line may be. */
 export const HAND_RECORD_DAYS = 60;
 
 export interface BookedElsewhere {
-  kind: 'returned_line' | 'other_case';
-  /** The case the money was booked to. */
-  claimId: string;
+  kind: 'returned_line' | 'other_case' | 'outside';
+  /** The case the money was booked to; null: handled outside. */
+  claimId: string | null;
   /** Its release: cancelled for a returned line. */
   releaseId: string | null;
   statementLineId: string | null;
 }
+
+/** For staff, when a credit is handled outside the platform. */
+export const OUTSIDE_CREDIT =
+  'A credit like this one is marked as handled outside the platform. If it is the same money, take it back under Payments first.';
+
+/**
+ * Bookings and "Handled outside platform" of one amount at one firm wait
+ * for each other. Taken before any statement line is locked.
+ */
+export const lockCredit = (
+  tx: any,
+  lawFirmId: string | null,
+  amountEur: number
+) =>
+  tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`funds:${lawFirmId ?? ''}:${amountEur.toFixed(2)}`}, 0))`
+  );
 
 export async function bookedElsewhere(
   tx: any,
@@ -136,12 +157,34 @@ export async function bookedElsewhere(
     )
     .orderBy(desc(payoutReleases.createdAt))
     .limit(1);
-  return release
+  if (release)
+    return {
+      kind: 'other_case',
+      claimId: release.claimId,
+      releaseId: release.id,
+      statementLineId: null,
+    };
+
+  const [outside] = await outsidePayments(
+    and(
+      eq(statementLines.amount, amount),
+      or(
+        sameCredit(
+          statementLines.valueDate,
+          statementLines.reference,
+          sql`false`
+        ),
+        near(statementLines.valueDate, statementLines.lawFirmId)
+      )
+    ),
+    tx
+  );
+  return outside
     ? {
-        kind: 'other_case',
-        claimId: release.claimId,
-        releaseId: release.id,
-        statementLineId: null,
+        kind: 'outside',
+        claimId: null,
+        releaseId: null,
+        statementLineId: outside.statementLineId,
       }
     : null;
 }
@@ -172,9 +215,11 @@ export async function auditReassignment(
     toClaimId,
     toReleaseId,
   };
-  const sides = [{ resourceId: toClaimId, otherClaimId: from.claimId }];
+  const sides: { resourceId: string; otherClaimId: string | null }[] = [
+    { resourceId: toClaimId, otherClaimId: from.claimId },
+  ];
   // A returned line can go back to its own case.
-  if (from.claimId !== toClaimId)
+  if (from.claimId && from.claimId !== toClaimId)
     sides.push({ resourceId: from.claimId, otherClaimId: toClaimId });
   await tx.insert(auditLogs).values(
     sides.map(({ resourceId, otherClaimId }) => ({

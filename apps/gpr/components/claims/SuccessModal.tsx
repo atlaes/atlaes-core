@@ -2,16 +2,20 @@
 
 import React, { useEffect } from 'react';
 import { X, Check } from 'lucide-react';
+import { IDENTITY_AFTER_ORDER } from './form-state';
 
 interface SuccessModalProps {
   onClose: () => void;
   /** Shown so the client can quote it. */
   claimNumber: string;
+  /** An order: closing leads to the identity step. */
+  ordered?: boolean;
 }
 
 export default function SuccessModal({
   onClose,
   claimNumber,
+  ordered = false,
 }: SuccessModalProps) {
   // Close on escape key
   useEffect(() => {
@@ -35,7 +39,10 @@ export default function SuccessModal({
 
   return (
     <div className="claims-modal-overlay" onClick={onClose}>
-      <div className="claims-success-modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="claims-success-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
         <button
           type="button"
           className="claims-modal-close"
@@ -50,15 +57,29 @@ export default function SuccessModal({
             <Check className="w-8 h-8" />
           </div>
 
-          <h2 className="claims-success-title">Claim submitted successfully!</h2>
+          <h2 className="claims-success-title">
+            {ordered
+              ? IDENTITY_AFTER_ORDER.title
+              : 'Claim submitted successfully!'}
+          </h2>
 
           <p className="claims-success-description">
-            Thank you for submitting your German pension refund claim. We will review your
-            documents and get back to you within 5 business days.
+            {ordered
+              ? IDENTITY_AFTER_ORDER.lead
+              : 'Thank you for submitting your German pension refund claim. We will review your documents and get back to you within 5 business days.'}
           </p>
           <p className="claims-success-number">
             Your claim number: <strong>{claimNumber}</strong>
           </p>
+          {ordered && (
+            <button
+              type="button"
+              className="claims-btn claims-btn-primary"
+              onClick={onClose}
+            >
+              Continue
+            </button>
+          )}
         </div>
       </div>
     </div>

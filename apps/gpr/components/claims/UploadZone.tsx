@@ -2,16 +2,10 @@
 
 import React, { useState } from 'react';
 import { Upload } from 'lucide-react';
+import { isNotRecognised, uploadErrorMessage } from '@/lib/upload-check';
+import ManualCheckNotice from './ManualCheckNotice';
 
 const VALID_TYPES = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
-
-/** The server's reason ("not a death certificate") instead of axios' text. */
-export function uploadErrorMessage(error: unknown): string {
-  const serverError = (error as { response?: { data?: { error?: unknown } } })
-    ?.response?.data?.error;
-  if (typeof serverError === 'string' && serverError) return serverError;
-  return error instanceof Error ? error.message : 'Upload failed';
-}
 
 /**
  * Drag-and-drop file box shared by the survivor upload screens (same look
@@ -19,18 +13,24 @@ export function uploadErrorMessage(error: unknown): string {
  * errors thrown by onFile are shown under the box.
  */
 export default function UploadZone({
+  document,
   buttonText,
   uploading,
   onFile,
 }: {
+  /** "your passport", for the text when the check does not recognise it. */
+  document: string;
   buttonText: string;
   uploading: boolean;
-  onFile: (file: File) => Promise<void>;
+  /** `manualVerification`: keep the file although it was not recognised. */
+  onFile: (file: File, manualVerification: boolean) => Promise<void>;
 }) {
   const [error, setError] = useState<string | null>(null);
+  // Not recognised: kept here so the client can send the same file again.
+  const [refused, setRefused] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const handle = async (file: File | undefined) => {
+  const handle = async (file: File | undefined, manualVerification = false) => {
     if (!file) return;
     if (!VALID_TYPES.includes(file.type)) {
       setError('Please upload a PDF, JPG, or PNG file');
@@ -42,11 +42,24 @@ export default function UploadZone({
     }
     setError(null);
     try {
-      await onFile(file);
+      await onFile(file, manualVerification);
+      setRefused(null);
     } catch (err) {
-      setError(uploadErrorMessage(err));
+      if (isNotRecognised(err)) setRefused(file);
+      else setError(uploadErrorMessage(err));
     }
   };
+
+  if (refused)
+    return (
+      <ManualCheckNotice
+        document={document}
+        busy={uploading}
+        error={error}
+        onFile={(file) => void handle(file)}
+        onProceed={() => void handle(refused, true)}
+      />
+    );
 
   return (
     <div

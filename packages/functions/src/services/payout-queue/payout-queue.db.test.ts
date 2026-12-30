@@ -25,6 +25,7 @@ import {
 } from '../invoicing';
 import { PayoutOnHoldError, PayoutQueueService } from '.';
 import { PayoutEscrowService } from '../payout-flow/escrow';
+import { TransferReportService } from '../payout-flow/transfer-reports';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 import { publishedDecision } from '../../test/payout';
 import { trustFiles } from '../statement-import/test-layout';
@@ -431,7 +432,12 @@ describe('statement → payout queue (DB)', () => {
       .where(eq(payoutLines.id, c.lines[0].id));
     expect(still.status).toBe('open');
 
-    // Cleared again: payable.
+    // The click is answered, then the hold is cleared: payable.
+    await TransferReportService.close(
+      [c.lines[0].id],
+      { outcome: 'not_sent', note: 'Asked the law firm' },
+      staffUserId
+    );
     await PayoutEscrowService.setPayoutHold(claimId, null, actor);
     const paid = await PayoutQueueService.markLinePaid({
       firmId: FIRM,

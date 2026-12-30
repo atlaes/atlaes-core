@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getOpsSettings,
   saveOpsSetting,
+  type ClientMoreTimeSetting,
   type StaffOverdueAlertSetting,
   type StaffTaskTargetsSetting,
 } from '@/lib/ops-settings-api';
@@ -17,11 +18,14 @@ const PREVIEW_KEY = ['staff-alert-preview'];
 const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['drv_letter', 'DRV letter: first review'],
   ['correction_review', 'Replacement document: check'],
+  ['upload_check', 'Uploaded document: verify'],
+  ['client_request', 'Client needs help: answer'],
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],
   ['payout_alert', 'Payment check'],
   ['possible_duplicate', 'Possible duplicate payment: decide'],
   ['internal_review', 'Internal review: answer'],
+  ['senior_review', 'Six-month review'],
 ];
 
 /**
@@ -34,6 +38,7 @@ export function StaffTargetsCard() {
   const find = (key: string) => settings.data?.find((s) => s.key === key);
   const targets = find('staff_task_targets');
   const alert = find('staff_overdue_alert');
+  const moreTime = find('client_more_time');
   return (
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">
@@ -64,6 +69,12 @@ export function StaffTargetsCard() {
             value={alert.value as StaffOverdueAlertSetting}
             managers={staff.data.filter((s) => s.role === 'manager')}
           />
+          {moreTime && (
+            <MoreTimeForm
+              key={`more-time-${moreTime.updatedAt}`}
+              value={moreTime.value as ClientMoreTimeSetting}
+            />
+          )}
         </div>
       )}
     </section>
@@ -73,10 +84,14 @@ export function StaffTargetsCard() {
 function DaysInput({
   id,
   value,
+  min = 0,
+  max = 30,
   onChange,
 }: {
   id: string;
   value: string;
+  min?: number;
+  max?: number;
   onChange: (value: string) => void;
 }) {
   return (
@@ -84,8 +99,8 @@ function DaysInput({
       id={id}
       type="number"
       required
-      min={0}
-      max={30}
+      min={min}
+      max={max}
       step={1}
       className={inputClass}
       value={value}
@@ -264,6 +279,40 @@ function AlertForm({
           {preview.data === 1 ? 'task' : 'tasks'} (with the saved settings).
         </p>
       )}
+      <SaveRow save={save} />
+    </form>
+  );
+}
+
+function MoreTimeForm({ value }: { value: ClientMoreTimeSetting }) {
+  const queryClient = useQueryClient();
+  const [days, setDays] = useState(String(value.maxDays));
+  const save = useMutation({
+    mutationFn: () =>
+      saveOpsSetting('client_more_time', { maxDays: Number(days) }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+  return (
+    <form
+      className="space-y-3 border-t border-gray-100 pt-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <Field
+        label="“I need more time”: days a client can add in all"
+        htmlFor="client-more-time"
+        hint="Calendar days per request, from the first time the client asks. Asking again does not start a new count; it starts anew when ATLAES asks again."
+      >
+        <DaysInput
+          id="client-more-time"
+          value={days}
+          min={1}
+          max={365}
+          onChange={setDays}
+        />
+      </Field>
       <SaveRow save={save} />
     </form>
   );

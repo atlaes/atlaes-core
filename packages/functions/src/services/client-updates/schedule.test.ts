@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addCalendarMonths,
   addDays,
+  clientDateOnOrBefore,
   computeWarnings,
   draftReadyDate,
   initialNextUpdateDue,
@@ -15,6 +16,7 @@ import {
   nextUpdateDueAfterSend,
   previousWorkingDay,
   stageFor,
+  todayIso,
   transferConfirmReceiptDue,
   updateIntervalDays,
 } from './schedule';
@@ -69,7 +71,7 @@ describe('update interval (≤ 28 days, ≤ 14 from + 6 months)', () => {
   it('pulls the next update forward when 28 days would cross six months', () => {
     // 2027-02-20 + 28 = 2027-03-20 ≥ 2027-03-16 → 14-day gap instead.
     expect(updateIntervalDays(submitted, '2027-02-20')).toBe(14);
-    expect(latestNextUpdate(submitted, '2027-02-20')).toBe('2027-03-06');
+    expect(latestNextUpdate(submitted, '2027-02-20')).toBe('2027-03-05');
     // 2027-02-10 + 28 = 2027-03-10 < 2027-03-16 → still 28.
     expect(updateIntervalDays(submitted, '2027-02-10')).toBe(28);
   });
@@ -353,5 +355,61 @@ describe('mentionsDate', () => {
     expect(mentionsDate(`Reply by ${text}, please.`, '1 December 2026')).toBe(
       false
     );
+  });
+});
+
+describe('client dates on Berlin working days', () => {
+  it('a Sunday moves back to the Friday, a holiday to the day before it', () => {
+    expect(clientDateOnOrBefore('2027-01-10')).toBe('2027-01-08');
+    // Christmas, then the weekend: back to Thursday, 24 December.
+    expect(clientDateOnOrBefore('2026-12-27')).toBe('2026-12-24');
+    // 8 March is a holiday in Berlin only.
+    expect(clientDateOnOrBefore('2027-03-08')).toBe('2027-03-05');
+    expect(clientDateOnOrBefore('2027-01-07')).toBe('2027-01-07');
+  });
+
+  it('posted on 31 August: the promises and milestones of the handover', () => {
+    const posted = '2026-08-31';
+    const first = initialNextUpdateDue(posted);
+    const second = latestNextUpdate(posted, first);
+    expect([first, second, latestNextUpdate(posted, second)]).toEqual([
+      '2026-09-28',
+      '2026-10-26',
+      '2026-11-23',
+    ]);
+    // Dates with the office stay where the calendar puts them (a Sunday).
+    expect(milestones(posted)).toMatchObject({
+      statusEnquiryDue: '2026-11-30',
+      writtenReminderReviewDue: '2027-01-31',
+      seniorReviewDue: '2027-02-28',
+    });
+  });
+
+  it('suggests an earlier date over the holidays', () => {
+    expect(initialNextUpdateDue('2026-11-27')).toBe('2026-12-24');
+    expect(latestNextUpdate('2026-09-01', '2026-11-27')).toBe('2026-12-24');
+  });
+
+  it('keeps a date the client was given, whatever day it is', () => {
+    const send = (promisedDate: string | null) =>
+      nextUpdateDueAfterSend({
+        submissionDate: '2026-09-01',
+        sentOn: '2026-11-27',
+        promisedDate,
+      });
+    expect(send('2026-12-20')).toBe('2026-12-20');
+    expect(send('2026-12-25')).toBe('2026-12-25');
+    expect(send('2026-12-28')).toBe('2026-12-24');
+    expect(send(null)).toBe('2026-12-24');
+  });
+
+  it('the draft is ready a Berlin working day before', () => {
+    // Easter Monday 2027 is 29 March, Good Friday 26 March.
+    expect(draftReadyDate('2027-03-30')).toBe('2027-03-25');
+  });
+
+  it('today is the date in Berlin', () => {
+    expect(todayIso(new Date('2026-12-29T23:30:00Z'))).toBe('2026-12-30');
+    expect(todayIso(new Date('2027-07-01T22:30:00Z'))).toBe('2027-07-02');
   });
 });

@@ -5,7 +5,7 @@ import { ArrowRight, ArrowLeft, CheckCircle, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import AuthoritySelector from '../AuthoritySelector';
 import ErrorNotice from '../ErrorNotice';
-import { signatureAuthorityUpdate } from '../form-state';
+import { isOrderFirst, signatureAuthorityUpdate } from '../form-state';
 import {
   SignaturePad,
   type SignaturePadHandle,
@@ -66,6 +66,10 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
   const { data: savedSignature } = useSignatureQuery(claim?.signatureId);
   const { goToNextStep, goToPreviousStep } = useClaimsStore();
 
+  // Order first: only the signature is drawn here. Where the identity form
+  // gets certified is asked after the order.
+  const signOnly = isOrderFirst(claim);
+
   const pad = useRef<SignaturePadHandle>(null);
   const [hasInk, setHasInk] = useState(false);
   // Draw a new signature although one is saved on the claim.
@@ -118,6 +122,11 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
     setError(null);
   };
 
+  const finishStep = async () => {
+    await completeMutation.mutateAsync({ claimId, stepName: 'signDocuments' });
+    goToNextStep();
+  };
+
   // Export the drawing as PNG, store it, attach it to the claim.
   const handleSaveSignature = async () => {
     const signatureData = pad.current?.toDataUrl();
@@ -130,7 +139,8 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
       await signMutation.mutateAsync({ claimId, signatureData });
       setRedraw(false);
       setHasInk(false);
-      goToSubStep('authority');
+      if (signOnly) await finishStep();
+      else goToSubStep('authority');
     } catch (err) {
       setError(
         apiErrorMessage(err, 'Could not save your signature. Please try again.')
@@ -141,6 +151,12 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
   const handleSignNext = () => {
     if (showPad) {
       void handleSaveSignature();
+    } else if (signOnly) {
+      finishStep().catch((err) =>
+        setError(
+          apiErrorMessage(err, 'Could not save this step. Please try again.')
+        )
+      );
     } else {
       handleSubStepNext();
     }
@@ -159,11 +175,7 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
         data: signatureAuthorityUpdate(claim, selectedAuthority, documents),
       });
 
-      await completeMutation.mutateAsync({
-        claimId,
-        stepName: 'signDocuments',
-      });
-      goToNextStep();
+      await finishStep();
     } catch (err) {
       setError(
         apiErrorMessage(err, 'Could not save this step. Please try again.')
@@ -171,7 +183,8 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
     }
   };
 
-  const isSaving = signMutation.isPending;
+  const isSaving =
+    signMutation.isPending || (signOnly && completeMutation.isPending);
   const isSubmitting = updateMutation.isPending || completeMutation.isPending;
 
   const renderSubStepContent = () => {
@@ -378,30 +391,40 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
       claimId={claimId}
       stepName="signDocuments"
       title="Sign Documents"
-      description="Draw your signature and tell us where you will have it certified."
+      description={
+        signOnly
+          ? 'Draw your signature.'
+          : 'Draw your signature and tell us where you will have it certified.'
+      }
       hideContinue
       hideBack
     >
       <div className="claims-sign-section">
         {/* Sub-step progress */}
-        <div className="claims-substep-progress">
-          {SUB_STEPS.map((step, index) => {
-            const isActive = step.id === currentSubStep;
-            const isComplete = index < currentSubStepIndex;
+        {!signOnly && (
+          <div className="claims-substep-progress">
+            {SUB_STEPS.map((step, index) => {
+              const isActive = step.id === currentSubStep;
+              const isComplete = index < currentSubStepIndex;
 
-            return (
-              <div
-                key={step.id}
-                className={`claims-substep-item ${isActive ? 'active' : ''} ${isComplete ? 'complete' : ''}`}
-              >
-                <div className="claims-substep-number">
-                  {isComplete ? <CheckCircle className="w-4 h-4" /> : index + 1}
+              return (
+                <div
+                  key={step.id}
+                  className={`claims-substep-item ${isActive ? 'active' : ''} ${isComplete ? 'complete' : ''}`}
+                >
+                  <div className="claims-substep-number">
+                    {isComplete ? (
+                      <CheckCircle className="w-4 h-4" />
+                    ) : (
+                      index + 1
+                    )}
+                  </div>
+                  <span className="claims-substep-title">{step.title}</span>
                 </div>
-                <span className="claims-substep-title">{step.title}</span>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Sub-step content */}
         {renderSubStepContent()}

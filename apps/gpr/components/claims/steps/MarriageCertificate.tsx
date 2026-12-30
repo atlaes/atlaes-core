@@ -44,11 +44,12 @@ export default function MarriageCertificate({ claimId }: { claimId: string }) {
     }
   }, [claim, loaded]);
 
-  const upload = async (file: File) => {
+  const upload = async (file: File, manualVerification: boolean) => {
     const result = await uploadMutation.mutateAsync({
       claimId,
       file,
       role: 'marriage_certificate',
+      manualVerification,
     });
     // A new file means a new date: what was read, or empty to type.
     const read = normalizeDateToISO(result.marriageCertificateOcr?.issueDate);
@@ -102,6 +103,7 @@ export default function MarriageCertificate({ claimId }: { claimId: string }) {
         onContinue={() => setReplacing(false)}
       >
         <UploadZone
+          document="your marriage certificate"
           buttonText="Upload marriage certificate"
           uploading={uploadMutation.isPending || updateMutation.isPending}
           onFile={upload}

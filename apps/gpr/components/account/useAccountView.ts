@@ -86,11 +86,37 @@ export function useUploadLetterMutation() {
   });
 }
 
-export function useUploadTaskDocumentsMutation(taskId: string) {
+/**
+ * Answers a request: the written answer first, then the files. `onAnswered`
+ * runs in between, so a retry after a failed upload does not send the
+ * answer twice.
+ */
+export function useAnswerTaskMutation(taskId: string, onAnswered: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (files: File[]) =>
-      accountApi.uploadTaskDocuments(taskId, files),
+    mutationFn: async (input: { files: File[]; answer: string }) => {
+      const answer = input.answer.trim();
+      if (answer) {
+        await accountApi.answerTask(taskId, answer);
+        onAnswered();
+      }
+      if (input.files.length)
+        await accountApi.uploadTaskDocuments(taskId, input.files);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: accountKeys.all });
+    },
+  });
+}
+
+/** "I need help" and "I need more time". */
+export function useTaskQuestionMutation(taskId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { message: string } | { expectedDate: string }) =>
+      'message' in input
+        ? accountApi.askForHelp(taskId, input.message)
+        : accountApi.askForMoreTime(taskId, input.expectedDate),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: accountKeys.all });
     },

@@ -35,6 +35,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 2,
   },
+  // A file the automatic check could not confirm (services/unchecked-uploads).
+  upload_check: {
+    label: 'Verify uploaded document',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   eligibility_review: {
     label: 'Answer free eligibility review',
     capability: 'cases.work',
@@ -42,6 +48,13 @@ export const STAFF_TASK_TYPES = {
   },
   drv_letter: {
     label: 'Review DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
+  // A payment of a case outside the platform; due on the agreed day, and
+  // without one on the next working day.
+  outside_payment: {
+    label: 'Payment handled outside: get the acknowledgement',
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
@@ -64,7 +77,33 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
-  // Created by a person
+  // "I need help" and "I need more time" beside a request to the client.
+  client_request: {
+    label: 'Client needs help or more time',
+    capability: 'customer.contact',
+    targetWorkingDays: 0,
+  },
+  // Six months without a decision (services/client-updates/senior-review.ts).
+  senior_review: {
+    label: 'Six-month review',
+    capability: 'internal_reviews.answer',
+    targetWorkingDays: 1,
+  },
+  // Due by the response date of the request (services/privacy/requests.ts),
+  // not by this number.
+  privacy_request: {
+    label: 'Privacy request',
+    capability: 'privacy.manage',
+    targetWorkingDays: 20,
+  },
+  // An automatic trial run to check (services/privacy/retention.ts).
+  retention_review: {
+    label: 'Check retention trial run',
+    capability: 'privacy.manage',
+    targetWorkingDays: 10,
+  },
+  // Created by a person; a call also by the office action on the claim
+  // (services/office-calls/link.ts), with the date of that action.
   pension_office_call: {
     label: 'Call the pension office',
     capability: 'calls.work',
@@ -102,11 +141,18 @@ export type StaffTaskPriority = (typeof STAFF_TASK_PRIORITIES)[number];
 
 export type StaffTaskSource =
   | 'claim_review'
+  | 'claim_upload'
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
   | 'possible_duplicate'
-  | 'internal_review';
+  | 'internal_review'
+  | 'client_request'
+  | 'senior_review'
+  | 'privacy_request'
+  | 'retention_batch'
+  | 'office_action'
+  | 'outside_handoff';
 
 export type StaffTaskAction =
   | 'created'
@@ -142,7 +188,11 @@ export function maySee(
   task: { ownerId: string | null; type: string }
 ): boolean {
   if (can(viewer.role, 'cases.work')) return true;
-  return task.ownerId === viewer.id && mayOwn(viewer.role, task.type);
+  // The caller: their own, and those nobody owns, so that none is invisible.
+  return (
+    (task.ownerId === null || task.ownerId === viewer.id) &&
+    mayOwn(viewer.role, task.type)
+  );
 }
 
 /** Close, reopen, reschedule, set the formal deadline. */
@@ -209,6 +259,20 @@ export function taskDueDate(
   return n > 0
     ? businessDayN(receivedOn, n, closed)
     : businessDayOnOrAfter(receivedOn, closed);
+}
+
+/** This day, or the last Berlin working day before it. */
+export function taskDayOnOrBefore(day: IsoDate, closures: Closures): IsoDate {
+  const at = (back: number) => {
+    const d = new Date(`${day}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - back);
+    return d.toISOString().slice(0, 10);
+  };
+  for (let back = 0; back < 14; back++) {
+    const d = at(back);
+    if (businessDayOnOrAfter(d, berlinClosures(d, closures)) === d) return d;
+  }
+  return day;
 }
 
 /**

@@ -12,6 +12,8 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import ErrorNotice from '../ErrorNotice';
 import {
   abmeldungAnswer,
+  employersAnswer,
+  isOrderFirst,
   missingBeforeConfirmation,
   reviewAddress,
   reviewDate,
@@ -399,6 +401,16 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                   {abmeldungAnswer(claim?.abmeldungMethod)}
                 </span>
               </div>
+              {employersAnswer(claim) !== null && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">
+                    Employers in Germany
+                  </span>
+                  <span className="claims-review-value">
+                    {employersAnswer(claim)}
+                  </span>
+                </div>
+              )}
             </div>
           </AccordionSection>
         )}
@@ -428,14 +440,6 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                 <span className="claims-review-value">
                   {claim?.germanSocialInsuranceNumber ||
                     'Not provided (optional)'}
-                </span>
-              </div>
-              <div className="claims-review-item">
-                <span className="claims-review-label">
-                  Last employer in Germany
-                </span>
-                <span className="claims-review-value">
-                  {claim?.employerName || 'Not provided (optional)'}
                 </span>
               </div>
               <div className="claims-review-item">
@@ -553,7 +557,10 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
           isExpanded={expandedSections.has('signature')}
           onToggle={() => toggleSection('signature')}
           onEdit={() => handleEdit('signDocuments')}
-          isComplete={!!claim?.signatureId && !!claim?.signatureAuthority}
+          isComplete={
+            !!claim?.signatureId &&
+            (isOrderFirst(claim) || !!claim?.signatureAuthority)
+          }
         >
           <div className="claims-review-grid">
             <div className="claims-review-item">
@@ -562,45 +569,53 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                 {claim?.signatureId ? 'Drawn and saved' : 'Not provided'}
               </span>
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Certifying Authority</span>
-              <span className="claims-review-value">
-                {formatAuthority(claim?.signatureAuthority)}
-              </span>
-            </div>
+            {!isOrderFirst(claim) && (
+              <div className="claims-review-item">
+                <span className="claims-review-label">
+                  Certifying Authority
+                </span>
+                <span className="claims-review-value">
+                  {formatAuthority(claim?.signatureAuthority)}
+                </span>
+              </div>
+            )}
           </div>
         </AccordionSection>
 
-        {/* Identity Verification */}
-        <AccordionSection
-          title="Identity Confirmation Form"
-          isExpanded={expandedSections.has('identity')}
-          onToggle={() => toggleSection('identity')}
-          onEdit={() => handleEdit('identityConfirmationForm')}
-          isComplete={!!getDocument('certified_id_form')}
-        >
-          <div className="claims-review-grid">
-            <div className="claims-review-item">
-              <span className="claims-review-label">Certifying Authority</span>
-              <span className="claims-review-value">
-                {formatAuthority(claim?.idVerificationAuthority)}
-              </span>
+        {/* Identity Verification: after the order on newer claims */}
+        {!isOrderFirst(claim) && (
+          <AccordionSection
+            title="Identity Confirmation Form"
+            isExpanded={expandedSections.has('identity')}
+            onToggle={() => toggleSection('identity')}
+            onEdit={() => handleEdit('identityConfirmationForm')}
+            isComplete={!!getDocument('certified_id_form')}
+          >
+            <div className="claims-review-grid">
+              <div className="claims-review-item">
+                <span className="claims-review-label">
+                  Certifying Authority
+                </span>
+                <span className="claims-review-value">
+                  {formatAuthority(claim?.idVerificationAuthority)}
+                </span>
+              </div>
+              <div className="claims-review-item">
+                <span className="claims-review-label">Certified Form</span>
+                <span className="claims-review-value">
+                  {getDocument('certified_id_form') ? (
+                    <span className="claims-review-file">
+                      <FileText className="w-4 h-4" />
+                      {getDocument('certified_id_form')?.fileName}
+                    </span>
+                  ) : (
+                    'Not uploaded'
+                  )}
+                </span>
+              </div>
             </div>
-            <div className="claims-review-item">
-              <span className="claims-review-label">Certified Form</span>
-              <span className="claims-review-value">
-                {getDocument('certified_id_form') ? (
-                  <span className="claims-review-file">
-                    <FileText className="w-4 h-4" />
-                    {getDocument('certified_id_form')?.fileName}
-                  </span>
-                ) : (
-                  'Not uploaded'
-                )}
-              </span>
-            </div>
-          </div>
-        </AccordionSection>
+          </AccordionSection>
+        )}
 
         {showMissing && missing.length > 0 ? (
           <ErrorNotice message="Before you can continue to the confirmation, please complete:">

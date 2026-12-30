@@ -21,10 +21,14 @@ import {
   CLAIM_PAYOUT_TARGETS,
   CLAIM_SUBMISSION_HOLDS,
 } from '../drizzle/schema/claims';
+import { claimLetters } from './drv-letters-admin';
 import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
+import { PayoutFlowService } from '../services/payout-flow';
+import { withMaskedClaimBank } from '../services/payout-flow/release-detail';
 import { AdminOverviewService } from '../services/admin-overview';
+import { directFilingRefusal } from '../services/direct-filing';
 import {
   FOLLOW_UP_LISTS,
   FOLLOW_UP_RANGES,
@@ -53,12 +57,14 @@ import {
   ClientDetailsService,
   clientDetailsSchema,
 } from '../services/client-details-admin';
+import { claimFileForStaff } from '../services/claim-document-versions';
 import { getLateSpouse, LateSpouseError } from '../services/late-spouse-admin';
 
 const admin = new Hono();
 
 // All routes require auth + admin
 admin.use('*', authMiddleware, adminMiddleware);
+admin.route('/', claimLetters);
 
 // ============================================================
 // Dashboard Stats
@@ -179,7 +185,7 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
 
     return c.json({
       success: true,
-      claim,
+      claim: withMaskedClaimBank(claim),
       documents,
       workflow,
       userInfo,
@@ -339,12 +345,26 @@ admin.get(
 
       // Scoped to the claim in the URL: a document id from another claim
       // is not served here.
-      const doc = await ClaimsApplicationService.getDocumentForDownload(
-        documentId,
-        c.req.param('id')
-      );
+      const doc =
+        (await ClaimsApplicationService.getDocumentForDownload(
+          documentId,
+          c.req.param('id')
+        )) ??
+        // An earlier version, or sent for a request.
+        (await claimFileForStaff(c.req.param('id'), documentId));
       if (!doc) {
         return c.json({ success: false, error: 'Document not found' }, 404);
+      }
+      // The signed payment instruction shows the client's full account.
+      if (doc.documentRole.startsWith('zahlungserklaerung')) {
+        const denied = await denyWithout(c, 'payout.bank_details');
+        if (denied) return denied;
+        await PayoutFlowService.audit(
+          { id: c.get('user').id },
+          'payout_instruction_opened',
+          c.req.param('id') as string,
+          { documentId }
+        );
       }
 
       const url = await getPresignedUrl(doc.s3Key);
@@ -404,6 +424,21 @@ admin.put(
       const claimId = c.req.param('id');
       const { status, note } = c.req.valid('json');
 
+      if (status === 'rejected') {
+        // GPR: closed with a reason, by whom may decide it.
+        const target = await ClaimsApplicationService.getClaimAsAdmin(claimId);
+        if (target?.caseType === 'drv_refund')
+          return c.json(
+            {
+              success: false,
+              error:
+                'A GPR claim is closed under “Eligibility” on the claim page. Please request an eligibility review there.',
+              code: 'use_eligibility_review',
+            },
+            409
+          );
+      }
+
       const claim = await ClaimsApplicationService.updateClaimStatus(
         claimId,
         status,
@@ -411,7 +446,7 @@ admin.put(
         note
       );
 
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       logger.error('Admin status update error:', error);
       const message =
@@ -716,7 +751,8 @@ admin.put('/claims/:id/v0901-answers', validateUuidParams('id'), async (c) => {
 // months, move-out date, last German address) until the pack is frozen.
 // Follow-up lists: dated actions pulled out of the cases. ?list=office
 // (pension office) | client (client updates and tasks); ?range=due
-// (overdue + today) | week | all.
+// (overdue + today) | week | all; ?owner=<key from `owners`>. `counts` are
+// the rows of both lists for that range and owner.
 admin.get('/follow-ups', async (c) => {
   const list = c.req.query('list') ?? 'office';
   const range = c.req.query('range') ?? 'due';
@@ -733,7 +769,11 @@ admin.get('/follow-ups', async (c) => {
         list as FollowUpList,
         range as FollowUpRange,
         new Date(),
-        { caller: !can(await staffRoleOf(c), 'cases.work') }
+        {
+          caller: !can(await staffRoleOf(c), 'cases.work'),
+          owner: c.req.query('owner') || undefined,
+          callerId: c.get('user').id,
+        }
       )),
     });
   } catch (error) {
@@ -746,6 +786,7 @@ admin.get('/follow-ups/counts', async (c) => {
   try {
     const due = await FollowUpsService.dueCounts(new Date(), {
       caller: !can(await staffRoleOf(c), 'cases.work'),
+      callerId: c.get('user').id,
     });
     return c.json({ success: true, due });
   } catch (error) {
@@ -924,7 +965,7 @@ admin.post(
         user.id,
         parsed.data.note
       );
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Failed to resolve hold';
@@ -1143,13 +1184,15 @@ admin.put(
       const claimId = c.req.param('id');
       const input = c.req.valid('json');
 
+      const refused = await directFilingRefusal(claimId, input.handlingRoute);
+      if (refused) return c.json({ success: false, error: refused }, 409);
       const claim = await ClaimsApplicationService.setHandlingRoute(
         claimId,
         user.id,
         input
       );
 
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       logger.error('Admin routing update error:', error);
       const message =

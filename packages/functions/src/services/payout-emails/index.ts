@@ -28,7 +28,7 @@ import { env } from '../../utils/env';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { documents, users } from '../../drizzle/schema/shared';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
   payoutReleases,
@@ -54,7 +54,7 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
-import { readinessGated } from '../payout-flow/readiness';
+import { isContactPaused, readinessGated } from '../payout-flow/readiness';
 import {
   caseReference,
   REFUND_TASK_KINDS,
@@ -69,6 +69,12 @@ import {
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
 import { PayoutSummaryService } from '../payout-flow/summary';
+import { PayoutCompletionService } from '../payout-flow/completion';
+import {
+  executionStage,
+  holdStep,
+  openHolds,
+} from '../payout-flow/release-holds';
 import { refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
@@ -149,13 +155,13 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   review_late_document: 'Review due soon: decision received late',
   review_overdue: 'Decision review overdue',
   review_issue: 'Client reported an issue with the decision',
-  no_signature: 'No payment instruction 30 days after the invitation',
+  no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
     'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
-  transfer_record_incomplete: 'Record the TransferMate onward payment',
+  transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
-  decision_upload: 'Client uploaded a decision: verify and publish',
+  decision_upload: 'Refund decision to check: verify and publish',
   deadline_unverified: 'Objection deadline not verified',
   deadline_short: 'Objection deadline is close',
   deadline_passed: 'Objection deadline appears to have passed',
@@ -168,7 +174,15 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   confirmation_pending: 'Publish the payment confirmation',
   summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
+  bank_change_hold: 'Bank change after signing: payout on hold',
+  transfer_reported: 'Law firm reports a stopped transfer as sent',
 };
+
+/** Shown in the platform only; no staff e-mail when they open. */
+const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'bank_change_hold',
+  'transfer_reported',
+];
 
 /** Open while the state of the case calls for them (retireStateTasks). */
 const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
@@ -178,6 +192,9 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'delay_update_due',
   'confirmation_pending',
   'summary_pending',
+  'bank_change_hold',
+  // GPR only, see retireStateTasks.
+  'no_signature',
   ...REFUND_TASK_KINDS,
 ];
 
@@ -201,6 +218,7 @@ export class PayoutEmailService {
     claimId: string,
     now: Date = new Date()
   ): Promise<PlannedAction[]> {
+    await PayoutCompletionService.sync(claimId, now);
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
@@ -215,7 +233,7 @@ export class PayoutEmailService {
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
-      await this.retireStateTasks(claimId, actions, !!snap.decision);
+      await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
@@ -357,6 +375,11 @@ export class PayoutEmailService {
     const pendingUpload = decisions.some(
       (d) => !d.publishedAt && d.source === 'client_upload'
     );
+    // Recorded by staff, internal until checked: its deadline runs anyway.
+    const internal =
+      resolveCaseType(claim) === 'drv_refund'
+        ? decisions.find((d) => !d.publishedAt && d.source === 'admin')
+        : undefined;
     const releases = await db
       .select()
       .from(payoutReleases)
@@ -445,12 +468,17 @@ export class PayoutEmailService {
           ).PayoutQueueService.forecastByRelease(claim.lawFirmId, today)
         : new Map<string, string>();
 
+    const holds = await openHolds(
+      releases.filter((r) => r.heldAt).map((r) => r.id)
+    );
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
+      const hold = holds.get(r.id);
       return {
         id: r.id,
         status: r.status as PlannerRelease['status'],
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
-        invitedOn: berlinDate(r.invitedAt),
+        // A reopened payout starts the reminders again.
+        invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
         signable:
           !!(claim.lawFirmRef && atlaesIban) &&
           (!!r.invoiceNumber || !needsInvoice(r)) &&
@@ -484,6 +512,22 @@ export class PayoutEmailService {
           .map((c) => c.id),
         forecastOn: forecast.get(r.id) ?? null,
         delayUpdateBy: activeDelay(r)?.updateBy ?? null,
+        version: r.instructionVersion,
+        completed: !!r.completedAt,
+        oldReminders: r.oldReminders,
+        hold: hold
+          ? {
+              step: holdStep(
+                r,
+                hold,
+                executionStage(
+                  r,
+                  lineRows.filter((l) => l.payoutReleaseId === r.id)
+                )
+              ),
+              since: todayBerlin(hold.placedAt),
+            }
+          : null,
       };
     });
 
@@ -492,9 +536,7 @@ export class PayoutEmailService {
     // a manager decided so.
     const ended = openRelease ? await endedCauses(claim, openRelease.id) : [];
 
-    const contactPaused =
-      !!claim.contactPausedAt &&
-      (!claim.nextContactDate || today < claim.nextContactDate);
+    const contactPaused = isContactPaused(claim, today);
 
     return {
       claim,
@@ -523,6 +565,9 @@ export class PayoutEmailService {
             }
           : null,
         pendingUpload,
+        unchecked: internal
+          ? { id: internal.id, formal: formalDeadline(internal, today) }
+          : null,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
         signingPaused:
@@ -553,8 +598,9 @@ export class PayoutEmailService {
   private static async retireStateTasks(
     claimId: string,
     actions: PlannedAction[],
-    decisionOnFile: boolean
+    snap: Snapshot
   ): Promise<void> {
+    const decisionOnFile = !!snap.decision;
     const current = new Set(
       actions.flatMap((a) =>
         a.kind === 'task' && STATE_TASK_KINDS.includes(a.task) ? [a.key] : []
@@ -572,6 +618,13 @@ export class PayoutEmailService {
       );
     for (const row of rows) {
       if (current.has(row.dedupeKey)) continue;
+      // CompanyPension keeps this one until staff close it.
+      // Closed by staff it stays closed: one follow-up per instruction.
+      if (
+        row.kind === 'no_signature' &&
+        (!snap.plan.gated || row.status !== 'open')
+      )
+        continue;
       // Opened by the client ("I have not received it"), not by the
       // planner: over when a decision is on file.
       if (!decisionOnFile && row.dedupeKey.startsWith('decision_not_received:'))
@@ -676,6 +729,8 @@ export class PayoutEmailService {
       urgent: boolean;
       detail: string;
       title?: string;
+      /** Shown in the platform only, without the notice to ops. */
+      inAppOnly?: boolean;
     }
   ): Promise<boolean> {
     const [row] = await db
@@ -697,7 +752,8 @@ export class PayoutEmailService {
       PAYOUT_TASK_LABELS[a.task]
     );
     // Ops get their own mail for these, every day (alertEndedPayout).
-    if (a.task === 'ended_claim_payout') return true;
+    if (a.task === 'ended_claim_payout' || a.inAppOnly) return true;
+    if (PLATFORM_ONLY_TASKS.includes(a.task)) return true;
     const name =
       [snap.claim.firstName, snap.claim.lastName].filter(Boolean).join(' ') ||
       snap.claim.id.slice(0, 8);
