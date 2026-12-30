@@ -405,7 +405,7 @@ export function computeWarnings(
     out.push({
       kind: 'customer_update_overdue',
       since: addDays(c.openPromise!, 1),
-      detail: `The case is closed, but the client was promised news by ${c.openPromise}. Write to them, or mark the promise as done.`,
+      detail: `The updates have ended, but the client was promised news by ${c.openPromise}. Write to them, or mark the promise as done.`,
     });
   }
   // The end of the schedule ends its own actions only; one staff entered

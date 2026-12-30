@@ -29,6 +29,7 @@ import { taskDueDate, type TaskViewer } from '../utils/staff-tasks';
 import { ClaimsApplicationService } from './claims-application';
 import { claimCase } from './client-updates/case-columns';
 import { claimEndings } from './client-updates/ended-by';
+import { unexplainedRejection } from './drv-rejections/lookup';
 import { ClosedCasesService } from './closed-cases';
 import { holdBackFromFirm } from './firm-stop';
 import { LawFirmService } from './law-firm';
@@ -366,6 +367,14 @@ export class EligibilityDecisionsService {
     } else {
       if (!input.confirmed)
         throw invalid('Confirm that the claim is closed', 'not_confirmed');
+      if (
+        input.outcome === 'closed_office_rejection' &&
+        (await unexplainedRejection(claimId))
+      )
+        throw conflict(
+          'Send the explanation of the rejection to the client first (“DRV rejection” on the claim).',
+          'rejection_not_explained'
+        );
       if (
         input.outcome === 'closed_office_rejection' &&
         filingState !== 'posted'

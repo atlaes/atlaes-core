@@ -23,6 +23,7 @@ import {
   type LetterSourceType,
 } from '../../drizzle/schema/law-firm-letters';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { syncRejectionOfLetter } from '../drv-rejections/tasks';
 import {
   classifyLetter,
   extractLetterFields,
@@ -293,6 +294,8 @@ export async function readLetter(
         actorId: opts.actorId ?? null,
         reason: claimId ? 'Matched to a claim' : 'Read, not matched',
       });
+    // The client's copy is worked under Payout; its wording still counts.
+    else await syncRejectionOfLetter(tx, letterId);
   });
 }
 

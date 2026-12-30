@@ -118,6 +118,13 @@ export function stoppedByClosing(
   );
 }
 
+/**
+ * Stop reason while a rejection by the pension office is worked on
+ * (services/drv-rejections): the claim is still open, nothing routine goes
+ * out, and what the client was promised stays due.
+ */
+export const OFFICE_REJECTION_STOP = 'office_rejection';
+
 /** The client stopped at the confirm step or withdrew before submission. */
 export function stoppedByClient(
   row: Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>
@@ -147,7 +154,11 @@ export function officeActionEnded(
   row: CaseKind & Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
   action: Pick<NextOfficeAction, 'type' | 'label'>
 ): boolean {
-  if (updatesOff(row) && isRoutineOfficeAction(action)) return true;
+  if (
+    (updatesOff(row) || row.clientUpdateStopReason === OFFICE_REJECTION_STOP) &&
+    isRoutineOfficeAction(action)
+  )
+    return true;
   return (
     ['client_stopped', 'withdrawal'].includes(
       row.clientUpdateStopReason ?? ''
@@ -171,7 +182,7 @@ export function shownOfficeAction(
 }
 
 /**
- * The date a closed GPR case still owes the client news by. Not when the
+ * The date a closed or rejected GPR case still owes the client news by. Not when the
  * updates had already ended for another reason (payout, client's own stop).
  */
 export function openPromiseOf(
@@ -184,7 +195,10 @@ export function openPromiseOf(
       | 'clientUpdateStopReason'
     >
 ): string | null {
-  if (!isClientUpdateCase(row) || !isClosedCase(row)) return null;
+  if (!isClientUpdateCase(row)) return null;
+  if (row.clientUpdateStopReason === OFFICE_REJECTION_STOP)
+    return row.nextClientUpdateDue;
+  if (!isClosedCase(row)) return null;
   // Only claims `onCaseClosed` closed. Older closed rows carry no reason, and
   // some of those clients withdrew.
   if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return null;

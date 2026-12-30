@@ -14,6 +14,8 @@
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
+ *   rejection_review,   a letter that may reject the claim, and the objection
+ *   objection_deadline  deadline → a manager decided (services/drv-rejections)
  *   outside_payment     payment handled outside the platform → acknowledged
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -79,6 +81,10 @@ import {
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
 import { alertOverdue } from './overdue';
+import {
+  refreshRejection,
+  syncRejectionOfLetter,
+} from '../drv-rejections/tasks';
 import {
   addEvents,
   closeForSource,
@@ -461,11 +467,12 @@ export class StaffTaskSources {
    * Uploaded, filed, moved, dismissed or handled. Opens the task of an open
    * letter that has none (uploaded before there were tasks).
    */
-  static letterChanged(
+  static async letterChanged(
     exec: Executor,
     letterId: string,
     by: By
   ): Promise<void> {
+    await syncRejectionOfLetter(exec, letterId, by);
     return guarded(exec, 'letter changed', { letterId }, async (tx) => {
       const task = await taskByKey(tx, letterKey(letterId));
       const [l] = await tx
@@ -954,6 +961,8 @@ export class StaffTaskSources {
       }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
+      case 'drv_rejection':
+        return refreshRejection(exec, sourceId);
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1098,6 +1107,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
+  drv_rejection:
+    'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

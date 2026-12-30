@@ -301,7 +301,7 @@ export class OfficeCallsService {
     const promised = updatesOff(row)
       ? openPromiseOf(row)
       : row.clientUpdateStoppedAt
-        ? null
+        ? openPromiseOf(row)
         : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
     const asked = isClosedCase(row)

@@ -26,6 +26,7 @@ export * from './law-firm-letters';
 export * from './submission-packs';
 export * from './eligibility-decisions';
 export * from './outside-handoffs';
+export * from './drv-rejections';
 export * from './blog';
 export * from './payout-emails';
 export * from './privacy';

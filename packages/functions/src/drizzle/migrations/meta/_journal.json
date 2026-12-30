@@ -624,6 +624,20 @@
       "when": 1799003800000,
       "tag": "0096_statement_overrides",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1799004900000,
+      "tag": "0107_drv_rejections",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1799005000000,
+      "tag": "0108_drv_rejection_messages",
+      "breakpoints": true
     }
   ]
 }

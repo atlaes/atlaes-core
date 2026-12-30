@@ -52,6 +52,9 @@ export const CAPABILITIES = {
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',
+  /** GPR: rejections, objection deadlines (services/drv-rejections). */
+  'rejections.decide':
+    'record a rejection by the pension office or decide on its objection deadline',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

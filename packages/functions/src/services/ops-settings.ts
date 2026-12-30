@@ -325,6 +325,9 @@ export const staffTaskOwnersSettingSchema = z.object({
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   outside_payment: taskOwner,
+  /** Senior person for rejections and objection deadlines; a manager. */
+  rejection_review: taskOwner,
+  objection_deadline: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
   possible_duplicate: taskOwner,
@@ -348,7 +351,11 @@ export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
 
 type TargetType = Exclude<
   keyof StaffTaskOwnersSetting,
-  'privacy_request' | 'retention_review' | 'pension_office_call'
+  | 'privacy_request'
+  | 'retention_review'
+  | 'pension_office_call'
+  | 'rejection_review'
+  | 'objection_deadline'
 >;
 const taskTarget = (type: TargetType) =>
   days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
