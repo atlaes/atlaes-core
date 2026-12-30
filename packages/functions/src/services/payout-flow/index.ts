@@ -701,6 +701,19 @@ function sepaReady(c: ClaimRow, r: ReleaseRow): boolean {
   );
 }
 
+/**
+ * The claim ended and no manager decided "Invite anyway": the client cannot
+ * take the payout further. Same condition as the `ended_claim` blocker.
+ */
+async function refuseEnded(c: ClaimRow, releaseId: string): Promise<void> {
+  if ((await endedCauses(c, releaseId)).length)
+    throw new PayoutFlowError(
+      'Your payout cannot be continued at the moment. If you have any questions, please contact us.',
+      409,
+      'ended_claim'
+    );
+}
+
 async function signingBlockers(
   c: ClaimRow,
   r: ReleaseRow,
@@ -3214,6 +3227,9 @@ export class PayoutFlowService {
     decisionId: string
   ): Promise<void> {
     const { claim } = await this.decisionForUser(userId, decisionId);
+    for (const r of await this.releases(claim.id))
+      if (r.status === 'open' && r.decisionId === decisionId)
+        await refuseEnded(claim, r.id);
     const [row] = await db
       .update(payoutDecisions)
       .set({
@@ -3352,6 +3368,7 @@ export class PayoutFlowService {
     input: Destination
   ): Promise<PayoutOptionsView> {
     const { claim, release } = await this.openRelease(userId, releaseId);
+    await refuseEnded(claim, release.id);
     const destination = {
       country: input.country.trim().toUpperCase(),
       currency: normaliseCurrency(input.currency),
@@ -3385,6 +3402,7 @@ export class PayoutFlowService {
   ): Promise<{ validation: ReleaseBankResult; release: ReleaseView }> {
     const atlaesIban = await currentAtlaesIban();
     const { claim, release } = await this.openRelease(userId, releaseId);
+    await refuseEnded(claim, release.id);
     const destination = destinationOf(claim, release);
     if (!destination)
       throw new PayoutFlowError(

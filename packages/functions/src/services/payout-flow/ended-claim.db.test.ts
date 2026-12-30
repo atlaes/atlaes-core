@@ -211,6 +211,54 @@ describe('ended claim with a matched payout (db)', () => {
     }
   );
 
+  it.each(ENDS)(
+    '%s: the client can neither confirm the decision nor change the account',
+    async (_name, end) => {
+      const c = await matched();
+      const row = async () =>
+        (
+          await db
+            .select()
+            .from(payoutReleases)
+            .where(eq(payoutReleases.id, c.releaseId))
+        )[0];
+      const outcome = async () =>
+        (await PayoutFlowService.getClientState(c.userId)).decision
+          ?.reviewOutcome;
+      const writes = {
+        confirm: () =>
+          PayoutFlowService.confirmDecision(c.userId, c.decisionId),
+        destination: () =>
+          PayoutFlowService.chooseDestination(c.userId, c.releaseId, {
+            country: 'DE',
+            currency: 'EUR',
+          }),
+        bank: () =>
+          PayoutFlowService.saveBankDetails(c.userId, c.releaseId, 'A', {
+            accountHolder: 'Joseph Example',
+            bank: 'DKB',
+            account: 'DE02120300000000202051',
+          }),
+      };
+      const saved = await row();
+      await end(c);
+      for (const [name, write] of Object.entries(writes))
+        await expect(write(), name).rejects.toMatchObject({
+          status: 409,
+          code: 'ended_claim',
+        });
+      expect(await row()).toEqual(saved);
+      // Still readable, and not reviewed.
+      expect(await outcome()).toBeNull();
+
+      await inviteAnyway(c);
+      await writes.destination();
+      expect((await writes.bank()).validation.ok).toBe(true);
+      await writes.confirm();
+      expect(await outcome()).toBe('confirmed');
+    }
+  );
+
   it('a withdrawal recorded as not effective opens the payout again', async () => {
     const c = await matched();
     await ENDS[1][1](c);
