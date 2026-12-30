@@ -46,5 +46,6 @@ export function closedCaseBlock(
   manager: boolean
 ): string | null {
   if (!closedCase || closedCase.access || manager) return null;
-  return CLAIM_CONTROLS[control] ? null : CLOSED_CASE_REASON;
+  // Only a known name marked true is allowed; any other name is blocked.
+  return CLAIM_CONTROLS[control] === true ? null : CLOSED_CASE_REASON;
 }

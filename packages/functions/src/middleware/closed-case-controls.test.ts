@@ -2,6 +2,8 @@
  * The claim page's rule for closed cases (apps/admin has no test runner),
  * held against the guard: what the page offers is what the server takes.
  */
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   CLAIM_CONTROLS,
@@ -123,6 +125,40 @@ describe('controls on a closed case', () => {
           closedCaseBlock(control, closed, false) === null,
         ]).toEqual([request, changeAllowedOnClosedCase(method, path)]);
       }
+  });
+
+  it('the admin site asks only for blocked controls the rule knows, and for each of them', () => {
+    const admin = join(__dirname, '../../../../apps/admin');
+    const source = ['app', 'components']
+      .flatMap((dir) =>
+        readdirSync(join(admin, dir), { recursive: true }).map((file) =>
+          join(admin, dir, String(file))
+        )
+      )
+      .filter((file) => file.endsWith('.tsx'))
+      .map((file) => readFileSync(file, 'utf8'))
+      .join('\n');
+    const locks = [...source.matchAll(/<ClosedCaseLock\b[^>]*/g)];
+    const calls = [...source.matchAll(/\bclosedCaseBlock\(\s*([^,)]+)/g)];
+    const names = [
+      // A name that is not written out would escape this test.
+      ...locks.map(([tag]) => /\bcontrol="(\w+)"/.exec(tag)?.[1] ?? tag),
+      ...calls
+        .map(([, arg]) => arg.trim())
+        // ClosedCaseLock passes its own prop on.
+        .filter((arg) => arg !== 'control')
+        .map((arg) => /^'(\w+)'$/.exec(arg)?.[1] ?? arg),
+    ];
+    expect([...new Set(names)].sort()).toEqual(
+      controls.filter((control) => !CLAIM_CONTROLS[control]).sort()
+    );
+  });
+
+  it('blocks a name the rule does not know', () => {
+    for (const name of ['payoutTransfers', 'toString', ''])
+      expect(closedCaseBlock(name as ClaimControl, closed, false)).toBe(
+        CLOSED_CASE_REASON
+      );
   });
 
   it('says why, and leaves notes and tasks open', () => {

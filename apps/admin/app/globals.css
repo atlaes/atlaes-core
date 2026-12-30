@@ -5,3 +5,24 @@
 html {
   scroll-behavior: smooth;
 }
+
+/*
+ * Controls a closed case refuses (components/ClosedCaseLock.tsx). The browser
+ * disables them; this makes all of them look it, also upload labels and
+ * buttons styled as links. Real links keep working, so they stay as they are.
+ */
+.closed-case-lock {
+  cursor: not-allowed;
+}
+.closed-case-lock button,
+.closed-case-lock
+  label:has(input[type='file'], input[type='checkbox'], input[type='radio']) {
+  opacity: 0.5;
+  /* The hover goes to the fieldset, which has the reason and the cursor. */
+  pointer-events: none;
+}
+.closed-case-lock input,
+.closed-case-lock select,
+.closed-case-lock textarea {
+  background-color: #f3f4f6;
+}

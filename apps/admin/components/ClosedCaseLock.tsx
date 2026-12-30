@@ -43,7 +43,11 @@ export function ClosedCaseLock({
   const reason = closedCaseBlock(control, closedCase, manager);
   if (!reason) return <>{children}</>;
   return (
-    <fieldset disabled title={reason} className={className}>
+    <fieldset
+      disabled
+      title={reason}
+      className={`closed-case-lock ${className}`}
+    >
       {note && <p className="mb-3 text-xs text-gray-500">{reason}</p>}
       {children}
     </fieldset>
