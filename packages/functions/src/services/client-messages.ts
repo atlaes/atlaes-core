@@ -7,7 +7,8 @@
  * owner (else the ops mailbox, else the brand's support address) as
  * Reply-To, and recorded on the claim timeline (claim_workflow_states,
  * type 'client_message') plus the audit log. It does not move the
- * client-update schedule: the promised update is still due.
+ * client-update schedule, unless its text promises the next update by a
+ * new date (GPR): then the client's account has to say the same.
  */
 
 import { eq } from 'drizzle-orm';
@@ -15,7 +16,9 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { auditLogs, users } from '../drizzle/schema/shared';
-import { claimCase } from './client-updates/case-columns';
+import { claimCase, updatesOff } from './client-updates/case-columns';
+import { promiseOfText } from './client-updates/promise';
+import { todayIso } from './client-updates/schedule';
 import {
   MAIL_BRANDS,
   clientReplyTo,
@@ -57,6 +60,10 @@ async function loadClaim(claimId: string) {
     .select({
       id: claimsTable.id,
       userId: claimsTable.userId,
+      status: claimsTable.status,
+      submissionDate: caseView.submissionDate,
+      nextClientUpdateDue: caseView.nextClientUpdateDue,
+      stoppedAt: caseView.clientUpdateStoppedAt,
       workflowState: claimsTable.workflowState,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
@@ -123,6 +130,18 @@ export class ClientMessagesService {
       );
     }
     if (!context.to) problems.push('The client has no e-mail address');
+    const promise =
+      updatesOff(claim) || claim.stoppedAt
+        ? null
+        : promiseOfText({
+            body,
+            current: claim.nextClientUpdateDue,
+            today: todayIso(),
+            submissionDate: claim.submissionDate,
+            active: !!claim.submissionDate,
+            acknowledgement: true,
+          });
+    if (promise?.problem) problems.push(promise.problem);
     if (problems.length) return { sent: false, problems };
 
     const ok = await sendClientMessageEmail(context.to!, {
@@ -145,6 +164,7 @@ export class ClientMessagesService {
       body,
       to: context.to,
       replyTo: context.replyTo,
+      ...(promise?.date ? { promisedUpdateDate: promise.date } : {}),
       adminUserId: actor.id,
       adminEmail: actor.email,
     };
@@ -164,6 +184,11 @@ export class ClientMessagesService {
         resourceId: claimId,
         details: { subject, to: context.to, replyTo: context.replyTo },
       });
+      if (promise?.date)
+        await tx
+          .update(claimCase)
+          .set({ nextClientUpdateDue: promise.date, updatedAt: recordedAt })
+          .where(eq(claimCase.id, claimId));
     });
     return {
       sent: true,

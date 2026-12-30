@@ -1,0 +1,593 @@
+/**
+ * What follows a pension office call (migration 0103, launch tasks 64, 65
+ * and 71): failed tries in a row, what the caller proposes for the client,
+ * and the one place the promised date is kept.
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'crypto';
+import { Hono } from 'hono';
+import { eq, inArray, sql } from 'drizzle-orm';
+
+const mails = vi.hoisted(() => ({ ok: true }));
+vi.mock('../services/client-updates/emails/send', async (original) => ({
+  ...(await original<object>()),
+  sendClientUpdateEmail: vi.fn(async () => mails.ok),
+  sendTaskNoticeEmail: vi.fn(async () => true),
+}));
+
+import { db } from '../utils/db';
+import { AuthService } from '../utils/auth';
+import {
+  auditLogs,
+  documents,
+  lawFirms,
+  profiles,
+  users,
+} from '../drizzle/schema/shared';
+import { claimsTable } from '../drizzle/schema/claims';
+import {
+  clientContactLog,
+  clientUpdateTasks,
+} from '../drizzle/schema/client-updates';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { officeCallLog, pensionOffices } from '../drizzle/schema/office-calls';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { staffAbsences } from '../drizzle/schema/staff-cover';
+import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClientUpdatesService } from '../services/client-updates';
+import { claimCase } from '../services/client-updates/case-columns';
+import { berlinClosures, taskDueDate } from '../utils/staff-tasks';
+import {
+  addDays,
+  formatLongDate,
+  latestNextUpdate,
+} from '../services/client-updates/schedule';
+import { sendClientUpdateEmail } from '../services/client-updates/emails/send';
+import { clearOpsSettingsCache } from '../services/ops-settings';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import type { StaffRole } from '../utils/staff-roles';
+import admin from './admin';
+import clientUpdatesAdmin from './client-updates-admin';
+import officeCallsAdmin, { pensionOfficesAdmin } from './office-calls-admin';
+import staffHomeAdmin from './staff-home-admin';
+import staffTasksAdmin from './staff-tasks-admin';
+
+const tag = Math.random().toString(36).slice(2, 8);
+const app = new Hono();
+app.route('/api/admin/client-updates', clientUpdatesAdmin);
+app.route('/api/admin/staff-tasks', staffTasksAdmin);
+app.route('/api/admin/office-calls', officeCallsAdmin);
+app.route('/api/admin/staff-home', staffHomeAdmin);
+app.route('/api/admin/pension-offices', pensionOfficesAdmin);
+app.route('/api/admin', admin);
+
+type Who = StaffRole | 'second_caller' | 'client';
+const ids = {} as Record<Who, string>;
+const tokens = {} as Record<Who, string>;
+const claimIds: string[] = [];
+let firmId = '';
+const today = todayBerlin();
+const day = (n: number) => addDaysIso(today, n);
+
+async function makeUser(who: Who, staffRole?: StaffRole) {
+  const role = who === 'client' ? 'user' : 'admin';
+  const [u] = await db
+    .insert(users)
+    .values({
+      email: `call-${who}-${tag}@example.com`,
+      emailVerified: true,
+      role,
+    })
+    .returning();
+  await db
+    .insert(profiles)
+    .values({ userId: u.id, firstName: 'Call', lastName: who });
+  if (staffRole)
+    await db.insert(staffRoles).values({ userId: u.id, role: staffRole });
+  ids[who] = u.id;
+  tokens[who] = AuthService.generateTokens({
+    userId: u.id,
+    email: u.email,
+    emailVerified: true,
+    role,
+  }).accessToken;
+}
+
+async function makeClaim(
+  over: Partial<typeof claimsTable.$inferInsert> = {}
+): Promise<string> {
+  const [row] = await db
+    .insert(claimsTable)
+    .values({
+      userId: ids.client,
+      caseType: 'drv_refund',
+      handlingRoute: 'law_firm',
+      status: 'submitted',
+      workflowState: 'submitted',
+      firstName: 'Mei',
+      lastName: 'Tanaka',
+      lawFirmId: firmId,
+      ...over,
+    })
+    .returning();
+  claimIds.push(row.id);
+  await db
+    .update(claimCase)
+    .set({ pensionOffice: 'DRV Nord' })
+    .where(eq(claimCase.id, row.id));
+  return row.id;
+}
+
+async function call(who: Who, method: string, path: string, body?: unknown) {
+  const res = await app.request(`/api/admin${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${tokens[who]}`,
+      'Content-Type': 'application/json',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+const actionOf = async (claimId: string) =>
+  (
+    await db
+      .select({ a: claimCase.nextOfficeAction })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId))
+  )[0].a as any;
+const plan = async (claimId: string, over: object = {}): Promise<string> => {
+  const res = await call(
+    'case_manager',
+    'PUT',
+    `/client-updates/claims/${claimId}/office-action`,
+    {
+      type: 'status_enquiry',
+      label: 'Ask for the status',
+      dueDate: today,
+      owner: 'Case team',
+      ...over,
+    }
+  );
+  expect(res.status).toBe(200);
+  return (await actionOf(claimId)).id;
+};
+const queue = async (who: Who, claimId: string): Promise<any[]> =>
+  (await call(who, 'GET', '/office-calls/queue')).body.items.filter(
+    (i: any) => i.claimId === claimId
+  );
+const log = (who: Who, claimId: string, over: object = {}) =>
+  call(who, 'POST', `/office-calls/claims/${claimId}/calls`, {
+    requestId: randomUUID(),
+    itemKey: null,
+    contactDate: today,
+    channel: 'phone',
+    reached: true,
+    outcome: 'Final processing',
+    ...over,
+  });
+const tasksOf = async (claimId: string): Promise<any[]> =>
+  db
+    .select()
+    .from(staffTasks)
+    .where(eq(staffTasks.claimId, claimId))
+    .orderBy(staffTasks.createdAt);
+const contactsOf = async (claimId: string): Promise<any[]> =>
+  db
+    .select()
+    .from(clientContactLog)
+    .where(eq(clientContactLog.claimId, claimId))
+    .orderBy(clientContactLog.createdAt);
+const callTask = async (claimId: string, over: object = {}) => {
+  const res = await call('case_manager', 'POST', '/staff-tasks', {
+    claimId,
+    type: 'pension_office_call',
+    title: 'Ask who handles it',
+    dueDate: day(1),
+    ...over,
+  });
+  expect(res.status).toBe(201);
+  return res.body.task;
+};
+
+/** Who gets a call nobody was chosen for; null: nobody, as after a deploy. */
+async function setCallOwner(id: string | null) {
+  const value = { pension_office_call: id };
+  await db
+    .insert(opsSettings)
+    .values({ key: 'staff_task_owners', value })
+    .onConflictDoUpdate({ target: opsSettings.key, set: { value } });
+  clearOpsSettingsCache();
+}
+
+beforeAll(async () => {
+  await makeUser('manager', 'manager');
+  await makeUser('case_manager', 'case_manager');
+  await makeUser('caller', 'caller');
+  await makeUser('second_caller', 'caller');
+  await makeUser('client');
+  const [firm] = await db
+    .insert(lawFirms)
+    .values({ name: `Call Test ${tag}` })
+    .returning();
+  firmId = firm.id;
+  await setCallOwner(ids.caller);
+});
+
+afterAll(async () => {
+  const all = Object.values(ids);
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'staff_task_owners'));
+  clearOpsSettingsCache();
+  await db.delete(staffAbsences).where(inArray(staffAbsences.userId, all));
+  await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
+  await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.update(pensionOffices).set({
+    hotline: null,
+    phoneHours: null,
+    notes: null,
+    verifiedAt: null,
+    verifiedBy: null,
+  });
+  await db
+    .delete(pensionOffices)
+    .where(sql`${pensionOffices.name} like ${`%${tag}%`}`);
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
+  await db.delete(documents).where(inArray(documents.userId, all));
+  await db.delete(profiles).where(inArray(profiles.userId, all));
+  await db.delete(users).where(inArray(users.id, all));
+  await db.delete(lawFirms).where(eq(lawFirms.id, firmId));
+});
+
+const businessDay = (from: string, n: number) =>
+  taskDueDate(
+    'general',
+    from,
+    berlinClosures(addDays(from, -1), addDays(from, 40)),
+    n
+  );
+const suggest = async (claimId: string, itemKey: string, reached = false) =>
+  (
+    await call(
+      'caller',
+      'GET',
+      `/office-calls/claims/${claimId}/suggestion?itemKey=${itemKey}&contactDate=${today}&reached=${reached}`
+    )
+  ).body;
+const failedCall = (itemKey: string, over: object = {}) => ({
+  itemKey,
+  reached: false,
+  outcome: 'No answer',
+  next: { dueDate: businessDay(today, 2), label: 'Try again', reason: 'None' },
+  ...over,
+});
+const openTasks = async (claimId: string, start: string) =>
+  (await tasksOf(claimId)).filter(
+    (t) => t.status === 'open' && t.dedupeKey?.startsWith(start)
+  );
+const letterTasks = (claimId: string) =>
+  openTasks(claimId, 'office_call_letter:');
+const drafts = async (claimId: string, status = 'open') =>
+  (
+    await db
+      .select()
+      .from(clientUpdateTasks)
+      .where(eq(clientUpdateTasks.claimId, claimId))
+  ).filter((t: any) => t.kind === 'client_update_draft' && t.status === status);
+const due = async (claimId: string) =>
+  (await ClientUpdatesService.getCase(claimId))!.nextClientUpdateDue;
+const setCase = (claimId: string, set: object) =>
+  db.update(claimCase).set(set).where(eq(claimCase.id, claimId));
+/** Filed 40 days ago, with a client of their own and a planned call. */
+async function running(nextDue = day(12)) {
+  const claimId = await makeClaim();
+  const [u] = await db
+    .insert(users)
+    .values({ email: `call-${randomUUID()}@example.com`, role: 'user' })
+    .returning();
+  ids[u.id as Who] = u.id;
+  await db
+    .update(claimsTable)
+    .set({ userId: u.id })
+    .where(eq(claimsTable.id, claimId));
+  await ClientUpdatesService.onSubmitted(claimId, day(-40));
+  await setCase(claimId, { nextClientUpdateDue: nextDue });
+  // M0 went out with that date.
+  await db
+    .update(clientUpdateTasks)
+    .set({
+      status: 'sent',
+      sentAt: new Date(Date.now() - 40 * 86_400_000),
+      sentSubject: 'Your application was submitted',
+      promisedUpdateDate: nextDue,
+    })
+    .where(eq(clientUpdateTasks.claimId, claimId));
+  const { id } = await actionOf(claimId);
+  return { claimId, userId: u.id as string, key: `action:${id}` };
+}
+
+describe('failed calls in a row', () => {
+  it('the third one asks the case manager about a letter, once', async () => {
+    const { claimId, key } = await running();
+    expect(await suggest(claimId, key)).toMatchObject({
+      suggestion: { kind: 'retry', dueDate: businessDay(today, 2) },
+    });
+    const first = { requestId: randomUUID(), ...failedCall(key) };
+    await log('caller', claimId, first);
+    // Saved twice: one try.
+    await log('caller', claimId, first);
+    await log('caller', claimId, failedCall(key));
+    expect(await letterTasks(claimId)).toEqual([]);
+    expect(await suggest(claimId, key)).toMatchObject({
+      suggestion: { kind: 'letter', dueDate: businessDay(today, 2) },
+    });
+    const before = await due(claimId);
+    const third = await log('caller', claimId, failedCall(key));
+    expect(third.status).toBe(201);
+    const [task, ...more] = await letterTasks(claimId);
+    expect(more).toEqual([]);
+    expect(task).toMatchObject({
+      type: 'general',
+      dueDate: businessDay(today, 1),
+    });
+    expect(third.body.call.letterTaskId).toBe(task.id);
+    await log('caller', claimId, failedCall(key));
+    expect(await letterTasks(claimId)).toHaveLength(1);
+    // Nothing for the client, and the promise stands.
+    expect(await drafts(claimId)).toEqual([]);
+    expect(await due(claimId)).toBe(before);
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+  });
+
+  it('reaching the office ends the run', async () => {
+    const { claimId, key } = await running();
+    for (let i = 0; i < 3; i++) await log('caller', claimId, failedCall(key));
+    expect(await letterTasks(claimId)).toHaveLength(1);
+    await log('caller', claimId, {
+      itemKey: key,
+      next: { dueDate: day(20), label: 'Ask again', reason: 'Agreed' },
+    });
+    expect(await letterTasks(claimId)).toEqual([]);
+    const rows = await db
+      .select()
+      .from(officeCallLog)
+      .where(eq(officeCallLog.claimId, claimId));
+    expect(rows.map((r: any) => r.failedInRow).sort()).toEqual([1, 2, 3, null]);
+  });
+
+  it('calls from before the deploy do not count', async () => {
+    const { claimId, key } = await running();
+    for (let i = 0; i < 2; i++) await log('caller', claimId, failedCall(key));
+    await db
+      .update(officeCallLog)
+      .set({ enquiryKey: null, failedInRow: null })
+      .where(eq(officeCallLog.claimId, claimId));
+    await log('caller', claimId, failedCall(key));
+    expect(await letterTasks(claimId)).toEqual([]);
+  });
+
+  it('the caller can leave the letter out, and a written enquiry settles it', async () => {
+    const { claimId, key } = await running();
+    for (let i = 0; i < 3; i++)
+      await log('caller', claimId, failedCall(key, { askForLetter: false }));
+    expect(await letterTasks(claimId)).toEqual([]);
+    await log('caller', claimId, failedCall(key));
+    expect(await letterTasks(claimId)).toHaveLength(1);
+    const res = await call(
+      'case_manager',
+      'POST',
+      `/client-updates/claims/${claimId}/contacts`,
+      {
+        contactDate: today,
+        channel: 'written',
+        type: 'status_enquiry',
+        outcome: 'Sent the enquiry',
+        updateWarranted: false,
+      }
+    );
+    expect(res.status).toBeLessThan(300);
+    expect(await letterTasks(claimId)).toEqual([]);
+  });
+});
+
+describe('what the caller proposes for the client', () => {
+  const answer = (itemKey: string, over: object = {}) => ({
+    itemKey,
+    outcome: 'INTERNAL the clerk was annoyed',
+    clientNote: 'The office expects to decide in March.',
+    next: { dueDate: day(20), label: 'Ask again', reason: 'Agreed' },
+    ...over,
+  });
+
+  it('"now": one task and one draft with the sentence, nothing sent', async () => {
+    const { claimId, userId, key } = await running();
+    const before = await due(claimId);
+    const save = {
+      requestId: randomUUID(),
+      ...answer(key, { clientUpdate: 'now' }),
+    };
+    const res = await log('caller', claimId, save);
+    expect(res.status).toBe(201);
+    await log('caller', claimId, save);
+    expect(await openTasks(claimId, 'office_call_update:')).toHaveLength(1);
+    const [draft, ...more] = await drafts(claimId);
+    expect(more).toEqual([]);
+    expect(draft.templateKey).toBe('M3A');
+    expect(draft.draftBody).toContain('The office expects to decide in March.');
+    expect(JSON.stringify(draft)).not.toContain('INTERNAL');
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+    // The client sees neither the draft nor the note, and the old date.
+    const shown = (await ClientUpdatesService.getAccountCase(userId))!;
+    expect(JSON.stringify(shown)).not.toMatch(/INTERNAL|March/);
+    expect(shown.nextUpdate.date).toBe(before);
+    // Beside the draft, for staff.
+    const admin = await ClientUpdatesService.getAdminCase(claimId);
+    expect(admin.latestCall).toMatchObject({
+      note: 'INTERNAL the clerk was annoyed',
+      sentence: 'The office expects to decide in March.',
+      clientUpdate: 'now',
+      told: false,
+    });
+
+    // Sent by the case manager: settled, and the sentence is used once.
+    const sent = await ClientUpdatesService.sendTask(draft.id, {
+      id: ids.case_manager,
+      email: 'x@example.com',
+    });
+    expect(sent).toMatchObject({ sent: true, problems: [] });
+    expect(await openTasks(claimId, 'office_call_update:')).toEqual([]);
+    expect(
+      (await ClientUpdatesService.getAdminCase(claimId)).latestCall
+    ).toMatchObject({ told: true });
+    vi.mocked(sendClientUpdateEmail).mockClear();
+  });
+
+  it('a caller cannot send, nor read the drafts', async () => {
+    const { claimId, key } = await running();
+    await log('caller', claimId, answer(key, { clientUpdate: 'now' }));
+    const [draft] = await drafts(claimId);
+    const res = await call(
+      'caller',
+      'POST',
+      `/client-updates/tasks/${draft.id}/send`,
+      {}
+    );
+    expect(res.status).toBe(403);
+    const view = await call(
+      'caller',
+      'GET',
+      `/client-updates/claims/${claimId}`
+    );
+    expect(JSON.stringify(view.body)).not.toContain('latestCall');
+  });
+
+  it('"next": waits for the scheduled update and goes into its draft', async () => {
+    const { claimId, key } = await running(day(1));
+    await log('caller', claimId, answer(key, { clientUpdate: 'next' }));
+    expect(await drafts(claimId)).toEqual([]);
+    expect(await openTasks(claimId, 'office_call_update:')).toEqual([]);
+    await setCase(claimId, { nextClientUpdateDue: today });
+    await ClientUpdatesService.runDaily();
+    const [draft] = await drafts(claimId);
+    expect(draft.trigger).toBe('scheduled');
+    expect(draft.draftBody).toContain('The office expects to decide in March.');
+    expect(draft.draftBody).not.toContain('INTERNAL');
+  });
+
+  it('a text staff changed is not replaced', async () => {
+    const { claimId, key } = await running(today);
+    await ClientUpdatesService.runDaily();
+    const [draft] = await drafts(claimId);
+    await ClientUpdatesService.updateTaskDraft(
+      draft.id,
+      { draftBody: 'Hi Mei,\n\nMy own words.' },
+      { id: ids.case_manager, email: 'x@example.com' }
+    );
+    await log('caller', claimId, answer(key, { clientUpdate: 'now' }));
+    const open = await drafts(claimId);
+    expect(open.map((d: any) => d.draftBody)).toEqual([
+      'Hi Mei,\n\nMy own words.',
+    ]);
+    expect(await openTasks(claimId, 'office_call_update:')).toHaveLength(1);
+  });
+
+  it('an uncertain answer and a failed try never write to the client', async () => {
+    const { claimId, key } = await running();
+    await log(
+      'caller',
+      claimId,
+      answer(key, { clientUpdate: 'now', uncertain: true })
+    );
+    expect(await openTasks(claimId, 'office_call_update:')).toHaveLength(1);
+    expect(await drafts(claimId)).toEqual([]);
+    const other = await running();
+    await log(
+      'caller',
+      other.claimId,
+      failedCall(other.key, { clientUpdate: 'now', clientNote: 'x' })
+    );
+    expect(await openTasks(other.claimId, 'office_call_update:')).toEqual([]);
+    expect(await drafts(other.claimId)).toEqual([]);
+  });
+
+  it('without a choice (a form still open at the deploy) nothing starts', async () => {
+    const { claimId, key } = await running();
+    await log('caller', claimId, answer(key));
+    expect(await drafts(claimId)).toEqual([]);
+    expect(await openTasks(claimId, 'office_call_update:')).toEqual([]);
+  });
+});
+
+describe('the promised date', () => {
+  const actor = () => ({ id: ids.case_manager, email: 'x@example.com' });
+
+  it('only a sent promise moves it, the same everywhere', async () => {
+    const { claimId, userId } = await running(day(8));
+    const office = (await actionOf(claimId)).dueDate;
+    const logged = await log('case_manager', claimId, {
+      itemKey: null,
+      clientUpdate: 'now',
+      clientNote: 'The office expects to decide in March.',
+    });
+    expect(logged.status).toBe(201);
+    const [draft] = await drafts(claimId);
+    const next = latestNextUpdate(day(-40), today);
+    const seen = async () => ({
+      stored: await due(claimId),
+      account: (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate
+        .date,
+    });
+    await ClientUpdatesService.updateTaskDraft(
+      draft.id,
+      {
+        draftBody: `Hi Mei,\n\nThe office expects to decide in March. I'll be in touch again by ${formatLongDate(next)}.`,
+      },
+      actor()
+    );
+    // A draft changes nothing, nor does a failed delivery.
+    expect(await seen()).toEqual({ stored: day(8), account: day(8) });
+    mails.ok = false;
+    expect((await ClientUpdatesService.sendTask(draft.id, actor())).sent).toBe(
+      false
+    );
+    mails.ok = true;
+    expect(await seen()).toEqual({ stored: day(8), account: day(8) });
+
+    // Another date beside the text is refused.
+    const other = await ClientUpdatesService.sendTask(draft.id, actor(), {
+      promisedUpdateDate: day(5),
+    });
+    expect(other.problems.join()).toContain('the date beside it');
+
+    const sent = await ClientUpdatesService.sendTask(draft.id, actor(), {
+      promisedUpdateDate: next,
+    });
+    expect(sent).toMatchObject({ sent: true, nextClientUpdateDue: next });
+    expect(await seen()).toEqual({ stored: next, account: next });
+    expect((await ClientUpdatesService.getTask(draft.id))!).toMatchObject({
+      promisedUpdateDate: next,
+    });
+    // The call to the office keeps its own date.
+    expect((await actionOf(claimId)).dueDate).toBe(office);
+    vi.mocked(sendClientUpdateEmail).mockClear();
+  });
+
+  it('a date sent before the posting stands until M0 is sent', async () => {
+    const claimId = await makeClaim();
+    await setCase(claimId, { nextClientUpdateDue: day(9) });
+    await db.insert(clientUpdateTasks).values({
+      claimId,
+      kind: 'client_update_draft',
+      trigger: 'handover',
+      templateKey: 'T1',
+      assignedTo: 'Team',
+      dueDate: today,
+      status: 'sent',
+      sentAt: new Date(),
+      promisedUpdateDate: day(9),
+    } as typeof clientUpdateTasks.$inferInsert);
+    await ClientUpdatesService.onSubmitted(claimId, today);
+    expect(await due(claimId)).toBe(day(9));
+  });
+});

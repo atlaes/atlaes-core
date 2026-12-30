@@ -59,6 +59,19 @@ export interface ClientUpdateTemplateInfo {
   variables: string[];
 }
 
+export interface LatestCall {
+  contactId: string;
+  date: string;
+  caller: string | null;
+  reached: boolean;
+  uncertain: boolean;
+  note: string;
+  sentence: string | null;
+  clientUpdate: 'now' | 'next' | 'none' | null;
+  told: boolean;
+  nextDue: string | null;
+}
+
 export interface ClientUpdateCase {
   case: {
     claimId: string;
@@ -88,6 +101,10 @@ export interface ClientUpdateCase {
   templates: ClientUpdateTemplateInfo[];
   /** Templates what is on file supports. */
   applicableTemplates: string[];
+  /** The last call to the office; its note is for the team only. */
+  latestCall?: LatestCall | null;
+  /** The date to propose when an update goes out today; null: no schedule. */
+  nextUpdate?: { suggested: string; latest: string; days: number } | null;
   /** Why some are not offered now; null: nothing is held back. */
   templatesHeldReason?: string | null;
 }

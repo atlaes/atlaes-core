@@ -416,9 +416,12 @@ describe('switching the template', () => {
 describe('sending', () => {
   it('writes one timeline entry linked to the sent text', async () => {
     const id = await claim(addDays(today, -60));
-    const t = await draft(id);
+    const promised = addDays(today, 20);
+    const t = await draft(id, 'M3_ONWARD', {
+      draftBody: `Hi Ana,\n\nNo news yet. You'll hear from me again by ${formatLongDate(promised)}.`,
+    });
     const res = await ClientUpdatesService.sendTask(t.id, manager);
-    expect(res.sent).toBe(true);
+    expect(res).toMatchObject({ sent: true, nextClientUpdateDue: promised });
     const entries = await timeline(id);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
@@ -428,7 +431,7 @@ describe('sending', () => {
         taskId: t.id,
         subject: 'Your update',
         adminEmail: manager.email,
-        promisedUpdateDate: res.nextClientUpdateDue,
+        promisedUpdateDate: promised,
       },
     });
     expect((await ClientUpdatesService.getTask(t.id))!.sentBody).toBe(
@@ -547,9 +550,20 @@ describe('after a decision, before the payout invitation', () => {
         { draftBody: TRUE_TEXT },
         manager
       );
+      // The date the client has is today: the text has to name the next one.
+      const dateless = await ClientUpdatesService.sendTask(t.id, manager);
+      expect(dateless.problems.join()).toContain('when the next one comes');
+      const next = addDays(today, 10);
+      await ClientUpdatesService.updateTaskDraft(
+        t.id,
+        {
+          draftBody: `${TRUE_TEXT} I'll update you again by ${formatLongDate(next)}.`,
+        },
+        manager
+      );
       const res = await ClientUpdatesService.sendTask(t.id, manager);
       expect(res).toMatchObject({ sent: true, problems: [] });
-      expect(res.nextClientUpdateDue! > today).toBe(true);
+      expect(res.nextClientUpdateDue).toBe(next);
     });
 
   it('a discarded update does not come back before the next round', async () => {
@@ -633,8 +647,10 @@ describe('after a decision, before the payout invitation', () => {
     const admin = await ClientUpdatesService.getAdminCase(id);
     expect(admin.case.nextClientUpdateDue).toBe(past);
     expect(admin.warnings.map((w) => w.detail).join()).toContain(past);
-    // The next real date is shown.
+    // A date nobody told the client is not shown; the sent one is.
     const next = addDays(today, 5);
+    expect((await due(next)).date).toBeNull();
+    await draft(id, 'M1', { status: 'sent', promisedUpdateDate: next });
     expect((await due(next)).date).toBe(next);
   });
 

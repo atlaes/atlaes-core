@@ -32,6 +32,8 @@ import {
   inputClass,
 } from '@/components/ui';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
+import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
+import { promisedDates } from '@/lib/promise-rules';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
@@ -153,7 +155,6 @@ function DraftTask({
 }) {
   const [subject, setSubject] = useState(task.draftSubject ?? '');
   const [body, setBody] = useState(task.draftBody ?? '');
-  const [promised, setPromised] = useState('');
   useEffect(() => {
     setSubject(task.draftSubject ?? '');
     setBody(task.draftBody ?? '');
@@ -173,7 +174,7 @@ function DraftTask({
   const send = useMutation({
     mutationFn: async () => {
       if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
-      return sendTask(task.id, { promisedUpdateDate: promised || null, expectedTo: to });
+      return sendTask(task.id, { promisedUpdateDate: promisedDates(body)[0] ?? null, expectedTo: to });
     },
     onSuccess: (outcome) => {
       if (outcome.sent || dirty) onChanged();
@@ -250,13 +251,7 @@ function DraftTask({
           {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
         </div>
       )}
-      <Field
-        label="Next update promised by (optional)"
-        htmlFor={`task-promised-${task.id}`}
-        hint="Only if the text promises a date; otherwise the schedule sets the next due date."
-      >
-        <input id={`task-promised-${task.id}`} type="date" value={promised} onChange={(e) => setPromised(e.target.value)} className={`${inputClass} max-w-[200px]`} />
-      </Field>
+      <PromisedDate id={`task-promised-${task.id}`} body={body} data={data} onBody={setBody} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -386,7 +381,8 @@ export function ClientEmailsCard({
           )}
 
           <div>
-            <h3 className="mb-2 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
+            <LatestCallNote data={data} />
+            <h3 className="mb-2 mt-3 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
             {open.length === 0 ? (
               <p className="text-sm text-gray-400">No drafted updates waiting.</p>
             ) : (

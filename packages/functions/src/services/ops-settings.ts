@@ -418,6 +418,8 @@ export const officeCallRulesSettingSchema = z.object({
   retryWorkingDays: z.number().int().min(1).max(20).default(2),
   /** A flexible call at least this long before the promised client update. */
   daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
+  /** So many failed tries in a row: suggest a letter to the office. */
+  failedCallsBeforeLetter: z.number().int().min(1).max(20).default(3),
 });
 export type OfficeCallRulesSetting = z.output<
   typeof officeCallRulesSettingSchema

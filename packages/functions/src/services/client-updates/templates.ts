@@ -174,6 +174,20 @@ export const PLACEHOLDER_LABELS: Record<string, string> = {
   processingTimesLink: 'See our processing times',
 };
 
+/**
+ * In a draft's variables: the sentence a caller proposed for the client
+ * (services/office-calls/client-proposal.ts). It takes the free slot of the
+ * text; M1 and M2 have none and get it as a paragraph of its own.
+ */
+export const CALL_SENTENCE = '__callSentence';
+const CALL_SENTENCE_SLOT: Partial<Record<ClientUpdateTemplate, string>> = {
+  M3A: 'explanation',
+  M3_ONWARD: 'lastContactParagraph',
+  M4: 'statusParagraph',
+  M6_ONWARD: 'latestDevelopment',
+};
+const CALL_SENTENCE_PARAGRAPH: ClientUpdateTemplate[] = ['M1', 'M2'];
+
 export type TemplateVariables = Record<string, string | null | undefined>;
 
 export interface RenderInput {
@@ -225,6 +239,9 @@ function substitute(
 /** Resolve the case-driven alternatives into plain variables. */
 export function resolveDerivedVariables(input: RenderInput): TemplateVariables {
   const v: TemplateVariables = { ...input.variables };
+
+  const slot = CALL_SENTENCE_SLOT[input.template];
+  if (slot && !v[slot] && v[CALL_SENTENCE]) v[slot] = v[CALL_SENTENCE];
 
   // Customer action sentence (M3A, M4, M6 onward).
   if (!v.customerActionSentence) {
@@ -297,6 +314,9 @@ export function renderTemplate(input: RenderInput): RenderedEmail {
     if (text.trim() === '') continue; // e.g. Block B left out
     paragraphs.push(text);
   }
+  const said = vars[CALL_SENTENCE];
+  if (said && CALL_SENTENCE_PARAGRAPH.includes(input.template))
+    paragraphs.splice(2, 0, said);
   paragraphs.push(sub(CLOSING));
 
   const subject = sub(template.subject);
