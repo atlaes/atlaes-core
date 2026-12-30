@@ -8,6 +8,7 @@ import { FUNDS_COUNT_KEY, getFundsCount } from '@/lib/funds-received-api';
 import { openTab, visibleTabs } from '@/lib/funds-received-rules';
 import { AllPaymentsTab } from '@/components/funds-received/AllPaymentsTab';
 import { AttentionTab } from '@/components/funds-received/AttentionTab';
+import { OldProcessTab } from '@/components/funds-received/OldProcessTab';
 import { SmallRefundsTab } from '@/components/funds-received/SmallRefundsTab';
 import { StatementsTab } from '@/components/funds-received/StatementsTab';
 import { StatementWarning } from '@/components/funds-received/StatementWarning';
@@ -62,6 +63,7 @@ export default function FundsReceivedPage() {
         <StatementsTab key={statement} initial={statement} />
       )}
       {tab === 'small-refunds' && <SmallRefundsTab />}
+      {tab === 'old-process' && <OldProcessTab />}
     </div>
   );
 }

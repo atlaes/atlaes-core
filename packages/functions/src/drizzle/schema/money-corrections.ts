@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigserial,
   date,
   decimal,
   index,
@@ -13,7 +14,7 @@ import {
 import { claims, claimsTable } from './claims';
 import { payoutReleases } from './payout';
 import { statementLines } from './payout-queue';
-import { lawFirms, users } from './shared';
+import { users } from './shared';
 
 /** An assignment as it was when it was taken back. */
 export interface AssignmentSnapshot {
@@ -76,8 +77,8 @@ export const assignmentCorrections = claims.table(
 );
 
 /**
- * `same`: the platform's credit is the money already paid; it is not paid
- * again. `separate`: another payment; the platform goes on.
+ * `same`: the refund of the platform is the money already paid; it is not
+ * paid again. `separate`: another payment; the platform goes on.
  */
 export type OldProcessDecision = 'same' | 'separate';
 
@@ -86,9 +87,6 @@ export const oldProcessPayments = claims.table(
   'old_process_payments',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    lawFirmId: uuid('law_firm_id')
-      .notNull()
-      .references(() => lawFirms.id, { onDelete: 'cascade' }),
     firstName: varchar('first_name', { length: 255 }).notNull(),
     lastName: varchar('last_name', { length: 255 }).notNull(),
     vsnr: varchar('vsnr', { length: 20 }),
@@ -109,12 +107,6 @@ export const oldProcessPayments = claims.table(
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
-    decision: varchar('decision', { length: 10 }).$type<OldProcessDecision>(),
-    decisionReason: text('decision_reason'),
-    decidedBy: uuid('decided_by').references(() => users.id, {
-      onDelete: 'set null',
-    }),
-    decidedAt: timestamp('decided_at', { withTimezone: true }),
     removedAt: timestamp('removed_at', { withTimezone: true }),
     removedBy: uuid('removed_by').references(() => users.id, {
       onDelete: 'set null',
@@ -123,8 +115,41 @@ export const oldProcessPayments = claims.table(
   },
   (t) => ({
     dedupeUq: uniqueIndex('old_process_payments_dedupe_uq')
-      .on(t.lawFirmId, t.dedupeHash)
+      .on(t.dedupeHash)
       .where(sql`${t.removedAt} is null`),
   })
 );
 export type OldProcessPayment = typeof oldProcessPayments.$inferSelect;
+
+/** What managers decided, per entry and case. The last row counts. */
+export const oldProcessDecisions = claims.table(
+  'old_process_decisions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    seq: bigserial('seq', { mode: 'number' }).notNull(),
+    entryId: uuid('entry_id')
+      .notNull()
+      .references(() => oldProcessPayments.id, { onDelete: 'cascade' }),
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    decision: varchar('decision', { length: 10 })
+      .$type<OldProcessDecision>()
+      .notNull(),
+    /** `same`: the payout that was taken back. Null: no credit came yet. */
+    releaseId: uuid('release_id').references(() => payoutReleases.id, {
+      onDelete: 'set null',
+    }),
+    reason: text('reason').notNull(),
+    decidedBy: uuid('decided_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    decidedAt: timestamp('decided_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    entryIdx: index('old_process_decisions_entry_idx').on(t.entryId, t.claimId),
+  })
+);
+export type OldProcessDecisionRow = typeof oldProcessDecisions.$inferSelect;

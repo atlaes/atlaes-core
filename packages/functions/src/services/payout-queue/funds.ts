@@ -39,6 +39,7 @@ import { InvoicingService } from '../invoicing';
 import { isAmountMismatch } from './lines';
 import { lockCredit } from './booked-elsewhere';
 import { notifyPayoutFlowFundsRecorded } from './hooks';
+import { oldProcessBlock } from '../old-process/blocks';
 import {
   PayoutFlowError,
   PayoutFlowService,
@@ -162,6 +163,10 @@ export class FundsService {
       fromStatement: !!input.statementLineId,
       beforeBooking: async (tx) => {
         await lockCredit(tx, claim.lawFirmId, split.amountReceived);
+        // Paid by the process before the platform? A manager decides first.
+        const listed =
+          readinessGated(claim) && (await oldProcessBlock(tx, claim.id));
+        if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
         await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(

@@ -10,6 +10,7 @@ import {
 } from '../../drizzle/schema/payout';
 import { closedCases } from '../closed-cases';
 import { isDirectDrvRefund } from '../drv-pack/route';
+import { hitsOf, waits, waitText } from '../old-process/blocks';
 import { awardState } from '../payout-flow/additional-award';
 import type { GprCandidate } from './gpr-match';
 
@@ -75,7 +76,11 @@ export async function matchCandidates(firmId: string): Promise<GprCandidate[]> {
           ) as Promise<Release[]>,
       ])
     : [new Map<string, unknown>(), [], []];
+  const listed = (
+    await hitsOf(rows.filter((c) => resolveCaseType(c) === 'drv_refund'))
+  ).filter(waits);
   return rows.map((c) => {
+    const old = listed.filter((h) => h.claim.id === c.id);
     const gpr = resolveCaseType(c) === 'drv_refund';
     const paid = releases.filter((r) => r.claimId === c.id);
     const blocked = !gpr
@@ -84,9 +89,11 @@ export async function matchCandidates(firmId: string): Promise<GprCandidate[]> {
         ? 'The case is closed.'
         : isDirectDrvRefund(c)
           ? 'The DRV pays this client directly; no money is expected here.'
-          : paid.length
-            ? `The case has a payment already (${paid.map(said).join('; ')}). Check whether this is a second payment, the same money or another case.`
-            : null;
+          : old.length
+            ? waitText(old)
+            : paid.length
+              ? `The case has a payment already (${paid.map(said).join('; ')}). Check whether this is a second payment, the same money or another case.`
+              : null;
     return {
       claimId: c.id,
       firstName: c.firstName,

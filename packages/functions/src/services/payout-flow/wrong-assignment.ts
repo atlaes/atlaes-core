@@ -46,6 +46,7 @@ import { claimCase } from '../client-updates/case-columns';
 import { initialNextUpdateDue } from '../client-updates/schedule';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
+import { oldProcessBlock } from '../old-process/blocks';
 import { PAYOUT_TASK_LABELS, PayoutEmailService } from '../payout-emails';
 import { lockSettlements } from '../small-refunds';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -382,7 +383,12 @@ export class WrongAssignmentService {
       return {
         stopped: release.assignmentStoppedAt && {
           at: release.assignmentStoppedAt.toISOString(),
-          kind: release.assignmentStopKind ?? 'wrong_case',
+          // Decided meanwhile: a manager lets it go on here.
+          kind:
+            release.assignmentStopKind === 'old_process' &&
+            (await oldProcessBlock(tx, claimId))
+              ? 'old_process'
+              : 'wrong_case',
           reason: release.assignmentStopReason,
           uncertain: release.assignmentStopUncertain,
         },
@@ -411,7 +417,8 @@ export class WrongAssignmentService {
       /** A transfer may be under way that is not recorded. */
       uncertain?: boolean;
     },
-    actor: Actor
+    /** Null: the daily check. */
+    actor: Actor | null
   ): Promise<{ stopped: boolean }> {
     const reason = required(input.reason, 'Enter why the payout is stopped');
     const task = await db.transaction((tx: any) =>
@@ -432,7 +439,7 @@ export class WrongAssignmentService {
     claimId: string,
     releaseId: string,
     input: { reason: string; kind?: AssignmentStopKind; uncertain?: boolean },
-    actor: Actor
+    actor: Actor | null
   ): Promise<typeof payoutTasks.$inferSelect | null> {
     const { release, lines } = await lockRelease(tx, claimId, releaseId);
     if (release.status === 'cancelled')
@@ -494,12 +501,9 @@ export class WrongAssignmentService {
     const reason = required(input.reason, 'Enter why the payout may go on');
     const resumed = await db.transaction(async (tx: any) => {
       const { release } = await lockRelease(tx, claimId, releaseId);
-      if (release.assignmentStopKind === 'old_process')
-        throw new PayoutFlowError(
-          'This payout waits for a decision about the old process. Make it under Funds received → Old process.',
-          409,
-          'old_process_open'
-        );
+      const listed =
+        release.assignmentStoppedAt && (await oldProcessBlock(tx, claimId));
+      if (listed) throw new PayoutFlowError(listed, 409, 'old_process_open');
       return this.resumeIn(tx, claimId, releaseId, reason, actor);
     });
     if (resumed) await this.afterResume(claimId, releaseId, actor);
@@ -602,9 +606,7 @@ export class WrongAssignmentService {
       /** Checked with the law firm (and SummitFX): no transfer is under way. */
       nothingSent?: boolean;
     },
-    actor: Actor,
-    /** With the credit, in the same transaction: what becomes of it. */
-    withLine?: (tx: any, lineId: string) => Promise<void>
+    actor: Actor
   ): Promise<{
     undone: boolean;
     clientTold: boolean;
@@ -700,7 +702,6 @@ export class WrongAssignmentService {
           })
           .where(eq(statementLines.id, statementLineId));
         reopened.push(statementLineId);
-        await withLine?.(tx, statementLineId);
       }
       await tx.insert(assignmentCorrections).values({
         claimId,

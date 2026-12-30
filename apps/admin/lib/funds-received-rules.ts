@@ -15,7 +15,12 @@ import type {
 } from './funds-received-api';
 import type { UnmatchedPayment } from './reconciliation-api';
 
-export type FundsTab = 'attention' | 'all' | 'statements' | 'small-refunds';
+export type FundsTab =
+  | 'attention'
+  | 'all'
+  | 'statements'
+  | 'small-refunds'
+  | 'old-process';
 export const FUNDS_TABS: {
   key: FundsTab;
   label: string;
@@ -30,6 +35,7 @@ export const FUNDS_TABS: {
     label: 'Small refunds',
     capability: 'finance.view',
   },
+  { key: 'old-process', label: 'Old process', capability: 'cases.work' },
 ];
 
 type Can = (capability: string) => boolean;

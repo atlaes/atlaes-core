@@ -25,6 +25,12 @@
  *   GET  /small-refunds           yearly settlement (managers), also .csv
  *   POST /small-refunds/settle    on an invoice of the firm
  *   POST /small-refunds/reopen    marked by mistake
+ *   GET  /old-process             refunds the old process paid, with cases
+ *   GET  /old-process/template.csv the columns of the file
+ *   POST /old-process             one entry
+ *   POST /old-process/import      { file } a CSV, all rows or none
+ *   POST /old-process/:id/decide  same money or not (managers)
+ *   POST /old-process/:id/remove  entered by mistake (managers)
  */
 
 import { Hono, type Context } from 'hono';
@@ -40,6 +46,11 @@ import {
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { auditLogs, lawFirms } from '../drizzle/schema/shared';
 import { statementImports } from '../drizzle/schema/payout-queue';
+import { OldProcessService } from '../services/old-process';
+import {
+  OLD_PROCESS_TEMPLATE,
+  parseOldProcessFile,
+} from '../services/old-process/match';
 import { PayoutFlowError } from '../services/payout-flow';
 import { isIsoDate } from '../services/payout-flow/deadlines';
 import {
@@ -596,6 +607,131 @@ router.post('/small-refunds/reopen', finance, async (c) => {
     return c.json({ success: true });
   } catch (error) {
     return fail(c, error, 'Could not reopen the case');
+  }
+});
+
+// ------------------------------------------------- the process before this one
+
+const optional = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .nullish()
+    .transform((v) => v || null);
+const why = z.string().trim().min(5).max(1000);
+
+/** Refusals here say what to do, with their own code. */
+const refuse = (c: Context, error: unknown, fallback: string) =>
+  error instanceof PayoutFlowError
+    ? c.json(
+        { success: false, error: error.message, code: error.code ?? null },
+        error.status
+      )
+    : fail(c, error, fallback);
+
+router.get('/old-process', work, async (c) => {
+  try {
+    return c.json({ success: true, entries: await OldProcessService.list() });
+  } catch (error) {
+    return fail(c, error, 'Could not load the list');
+  }
+});
+
+router.get('/old-process/template.csv', work, () =>
+  csv(OLD_PROCESS_TEMPLATE, 'old-process-template.csv')
+);
+
+router.post('/old-process', work, async (c) => {
+  try {
+    const row = await body(
+      c,
+      z.object({
+        firstName: z.string().trim().min(1).max(255),
+        lastName: z.string().trim().min(1).max(255),
+        vsnr: optional(20),
+        lawFirmRef: optional(100),
+        amount: z
+          .number()
+          .positive()
+          .lt(1e9)
+          .nullish()
+          .transform((v) => (v == null ? null : Math.round(v * 100) / 100)),
+        receivedOn: z
+          .string()
+          .refine(isIsoDate, 'is not a date')
+          .nullish()
+          .transform((v) => v ?? null),
+        reference: optional(500),
+        note: optional(1000),
+      })
+    );
+    const result = await OldProcessService.add([row], 'manual', {
+      id: c.get('user').id,
+    });
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return refuse(c, error, 'Could not save the entry');
+  }
+});
+
+router.post('/old-process/import', work, async (c) => {
+  try {
+    const { file } = await body(
+      c,
+      z.object({ file: z.string().min(1).max(5_000_000) })
+    );
+    const read = parseOldProcessFile(file);
+    if ('errors' in read)
+      return c.json(
+        {
+          success: false,
+          error: `Nothing was imported. ${read.errors.slice(0, 10).join(' ')}${read.errors.length > 10 ? ` And ${read.errors.length - 10} more.` : ''}`,
+        },
+        400
+      );
+    const result = await OldProcessService.add(read.rows, 'import', {
+      id: c.get('user').id,
+    });
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return refuse(c, error, 'Could not import the file');
+  }
+});
+
+router.post('/old-process/:id/decide', id, undo, async (c) => {
+  try {
+    const { claimId, ...input } = await body(
+      c,
+      z.object({
+        claimId: z.string().uuid(),
+        decision: z.enum(['same', 'separate']),
+        reason: why,
+        releaseId: z.string().uuid().nullish(),
+        nothingSent: z.boolean().optional(),
+      })
+    );
+    const result = await OldProcessService.decide(
+      c.req.param('id'),
+      claimId,
+      input,
+      { id: c.get('user').id }
+    );
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return refuse(c, error, 'Could not save the decision');
+  }
+});
+
+router.post('/old-process/:id/remove', id, undo, async (c) => {
+  try {
+    const { reason } = await body(c, z.object({ reason: why }));
+    await OldProcessService.remove(c.req.param('id'), reason, {
+      id: c.get('user').id,
+    });
+    return c.json({ success: true });
+  } catch (error) {
+    return refuse(c, error, 'Could not remove the entry');
   }
 });
 

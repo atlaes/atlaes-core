@@ -91,8 +91,11 @@ describe('tabs', () => {
       'All payments',
       'Bank statements',
       'Small refunds',
+      'Old process',
     ]);
-    expect(visibleTabs(caseManager)).toHaveLength(3);
+    expect(visibleTabs(caseManager).map((t) => t.key)).not.toContain(
+      'small-refunds'
+    );
     expect(openTab('small-refunds', caseManager)).toBe('attention');
     expect(openTab('small-refunds', manager)).toBe('small-refunds');
     expect(openTab('statements', caseManager)).toBe('statements');

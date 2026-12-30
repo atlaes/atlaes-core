@@ -90,7 +90,7 @@ const NOT_A_NAME = new Set(
 );
 
 /** A name in the spellings a bank uses: Müller, Mueller, Muller. */
-const spellings = (name: string): string[][] => {
+export const spellings = (name: string): string[][] => {
   const words = (s: string) => normalizeText(s).trim().split(' ');
   const plain = words(name.normalize('NFD').replace(/[̀-ͯ]/g, ''));
   return [words(name), plain].filter((w) => w[0]);
