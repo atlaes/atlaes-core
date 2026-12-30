@@ -12,8 +12,9 @@ import {
   StageChip,
   TextLink,
 } from './primitives';
+import { AccountError, AccountLoading } from './AccountStates';
 import { Stepper } from './Stepper';
-import { headline, isStopped, payoutTodo, type TodoItem } from './home-state';
+import { endedView, headline, payoutTodo, type TodoItem } from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -61,6 +62,8 @@ export const HOME_COPY = {
   buttons: {
     uploadDocuments: 'Upload requested documents',
     uploadLetter: 'Upload a letter',
+    contact: 'Contact us',
+    allClaims: 'See your claims',
   },
 } as const;
 
@@ -186,6 +189,17 @@ function TaskBanner({ task }: { task: AccountOpenTask }) {
   );
 }
 
+function LetterCard() {
+  return (
+    <Card title={HOME_COPY.receivedALetter.heading} as="h3" size="sm">
+      <p>{HOME_COPY.receivedALetter.text}</p>
+      <LinkButton href="/account/letters/new">
+        {HOME_COPY.receivedALetter.button}
+      </LinkButton>
+    </Card>
+  );
+}
+
 const LATEST_LIMIT = 3;
 
 export function HomePanel({ data }: { data: AccountCase }) {
@@ -195,10 +209,47 @@ export function HomePanel({ data }: { data: AccountCase }) {
   const latest = data.latest.slice(0, LATEST_LIMIT);
   const task = data.openCustomerTask;
 
-  if (isStopped(data, payout)) {
+  const ended = endedView(data, {
+    data: payout,
+    failed: query.isError,
+  });
+  if (ended === 'loading') return <AccountLoading />;
+  if (ended === 'error')
+    return (
+      <AccountError error={query.error} onRetry={() => void query.refetch()} />
+    );
+
+  if (ended === 'stopped') {
     return (
       <Column>
         <PageTitle lead={lead}>{title}</PageTitle>
+        <p>
+          <TextLink href="/account/updates" className="acc-link-sm">
+            {HOME_COPY.latest.all} →
+          </TextLink>
+        </p>
+      </Column>
+    );
+  }
+
+  if (ended === 'closed') {
+    return (
+      <Column>
+        <PageTitle lead={lead}>{title}</PageTitle>
+        <div className="acc-actions">
+          <LinkButton href="/contact-us">
+            {HOME_COPY.buttons.contact}
+          </LinkButton>
+          <LinkButton href="/claims" variant="secondary">
+            {HOME_COPY.buttons.allClaims}
+          </LinkButton>
+        </div>
+        {/* Only when staff still need something from the client. */}
+        {task ? (
+          <TaskCard task={task} payout={[]} uploadedAt={null} loaded />
+        ) : null}
+        {/* The office's letter may still go to the client. */}
+        <LetterCard />
         <p>
           <TextLink href="/account/updates" className="acc-link-sm">
             {HOME_COPY.latest.all} →
@@ -290,16 +341,17 @@ export function HomePanel({ data }: { data: AccountCase }) {
             <p>{HOME_COPY.howLong.approved}</p>
           </Card>
 
-          <Card title={HOME_COPY.howWeKeepYouUpdated.heading} as="h3" size="sm">
-            <p>{HOME_COPY.howWeKeepYouUpdated.text}</p>
-          </Card>
+          {data.updatesEnded ? null : (
+            <Card
+              title={HOME_COPY.howWeKeepYouUpdated.heading}
+              as="h3"
+              size="sm"
+            >
+              <p>{HOME_COPY.howWeKeepYouUpdated.text}</p>
+            </Card>
+          )}
 
-          <Card title={HOME_COPY.receivedALetter.heading} as="h3" size="sm">
-            <p>{HOME_COPY.receivedALetter.text}</p>
-            <LinkButton href="/account/letters/new">
-              {HOME_COPY.receivedALetter.button}
-            </LinkButton>
-          </Card>
+          <LetterCard />
 
           <Card title={HOME_COPY.questions.heading} as="h3" size="sm">
             <p>{HOME_COPY.questions.text}</p>

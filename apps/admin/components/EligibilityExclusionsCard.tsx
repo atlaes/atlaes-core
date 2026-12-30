@@ -109,7 +109,10 @@ export function EligibilityExclusionsCard() {
         {!draft && setting && (
           <Button
             size="sm"
-            onClick={() => setDraft(rules.map((r) => ({ ...r })))}
+            onClick={() => {
+              save.reset();
+              setDraft(rules.map((r) => ({ ...r })));
+            }}
           >
             Edit
           </Button>
@@ -182,7 +185,9 @@ export function EligibilityExclusionsCard() {
               Cancel
             </Button>
           </div>
-          <ErrorText error={save.error} fallback="Could not save" />
+          {save.isError && (
+            <ErrorText error={save.error} fallback="Could not save" />
+          )}
         </div>
       ) : rules.length === 0 ? (
         <p className="mt-3 text-sm text-gray-500">

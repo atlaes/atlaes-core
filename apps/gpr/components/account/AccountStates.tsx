@@ -7,7 +7,7 @@ import { useClaimsQuery } from '@/lib/queries/claims-queries';
 import type { AccountView } from './useAccountView';
 import { Button, Card, Column, LinkButton, PageTitle } from './primitives';
 
-function AccountLoading() {
+export function AccountLoading() {
   return (
     <div className="acc-loading" role="status">
       <Loader2 className="acc-spin" aria-hidden />
@@ -16,7 +16,7 @@ function AccountLoading() {
   );
 }
 
-function AccountError({
+export function AccountError({
   error,
   onRetry,
 }: {

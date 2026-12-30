@@ -31,7 +31,11 @@ import {
 } from '../services/leads/gpr-eligibility';
 import { sendGprWelcome } from '../services/leads';
 import { inheritPartnerFromLeads } from '../services/partners';
-import { sendMagicLinkEmail, sendPortalSignInEmail } from '../services/email';
+import {
+  sendMagicLinkEmail,
+  sendPortalSignInEmail,
+  sendStaffSignInEmail,
+} from '../services/email';
 import { isE2eRequest } from '../utils/e2e';
 import { originsForStage } from '../utils/allowed-origins';
 import {
@@ -637,12 +641,11 @@ auth.post(
       // On the admin site a law-firm member always lands on the (German)
       // portal pages, also from the staff login. The client sites have no
       // /portal: their links stay as asked for.
+      const onAdminSite = baseUrl === env.ADMIN_URL.replace(/\/$/, '');
       const firmMember =
         (await UserService.findByEmail(email))?.role === 'law_firm';
       const redirect =
-        firmMember &&
-        baseUrl === env.ADMIN_URL.replace(/\/$/, '') &&
-        !redirectUrl?.startsWith('/portal')
+        firmMember && onAdminSite && !redirectUrl?.startsWith('/portal')
           ? '/portal'
           : redirectUrl;
       const magicLinkUrl = redirect
@@ -654,10 +657,12 @@ auth.post(
       // only) sets MAIL_BRAND so admin and law-firm links are GPR too.
       // Partner portal sign-ins (asked for on the portal login page, or by
       // a law-firm member anywhere) get the portal mail, not the client
-      // "continue your claim" one.
+      // "continue your claim" one. The staff login has its own wording too.
       if (!isE2e) {
         if (firmMember || redirect?.startsWith('/portal')) {
           await sendPortalSignInEmail(email, { magicLinkUrl });
+        } else if (onAdminSite) {
+          await sendStaffSignInEmail(email, { magicLinkUrl });
         } else {
           await sendMagicLinkEmail(
             email,

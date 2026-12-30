@@ -78,6 +78,7 @@ import {
 } from './law-firm-rules';
 import {
   attachmentAsPdf,
+  attachmentUsable,
   caseCopyFields,
   drvPackClientFromClaim,
   submissionPackKey,
@@ -85,6 +86,9 @@ import {
 import {
   AKTENZEICHEN_CUT_WARNING,
   buildSubmissionPack,
+  packDocumentsFor,
+  replyTypeFor,
+  type PackDocument,
   type PackManifest,
 } from './drv-pack/pack';
 import {
@@ -94,6 +98,7 @@ import {
   type ReleaseBlock,
   type ReleaseGateInput,
 } from './claim-review-rules';
+import { a1002LanguageForResidence } from './drv-pack/a1002-form';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 import { isSurvivorClaim } from './survivor-claim';
@@ -106,6 +111,11 @@ export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
 
 /** Presigned download URLs handed to the firm expire after 15 minutes. */
 export const LAW_FIRM_DOWNLOAD_URL_TTL_SECONDS = 15 * 60;
+
+/** Audit rows of the pack links: handed out, and the file really fetched. */
+const LINK_ISSUED = 'law_firm_package_link_issued';
+const PACK_DOWNLOADED = 'law_firm_package_downloaded';
+const PACK_DOWNLOADS_SHOWN = 10;
 
 /** Case events about one letter or uploaded file. */
 const LETTER_EVENTS = new Set([
@@ -275,6 +285,15 @@ export interface CorrespondenceItem {
     fileType: string;
     fileSize: number;
   } | null;
+}
+
+/** One download of the submission pack, for the firm's case page. */
+export interface PackDownloadEntry {
+  id: string;
+  createdAt: Date | null;
+  /** The firm member's e-mail; "ATLAES" for anyone else. */
+  by: string | null;
+  lawFirmRef: string | null;
 }
 
 export interface CaseEventEntry {
@@ -1401,7 +1420,7 @@ export class LawFirmService {
           hidePayoutDocuments: !rights.payouts,
         })
       : [];
-    const [events, userInfo] = await Promise.all([
+    const [events, userInfo, downloads, packDocuments] = await Promise.all([
       this.listCaseEvents(
         claimId,
         rights.letters && rights.payouts
@@ -1409,6 +1428,8 @@ export class LawFirmService {
           : { lettersShown: correspondence.map((c) => c.id) }
       ),
       ClaimsApplicationService.getClaimUserInfo(claimId),
+      this.listPackDownloads(firmId, claimId),
+      this.packDocuments(claim),
     ]);
 
     return {
@@ -1460,6 +1481,7 @@ export class LawFirmService {
           generatedAt: claim.submissionPackGeneratedAt,
           manifest: (claim.submissionPackManifest ??
             null) as PackManifest | null,
+          documents: packDocuments,
           missingData,
           missingDataReported,
         },
@@ -1517,6 +1539,8 @@ export class LawFirmService {
       },
       correspondence,
       events,
+      downloads: downloads.entries,
+      downloadsTotal: downloads.total,
     };
   }
 
@@ -1571,10 +1595,11 @@ export class LawFirmService {
       LAW_FIRM_DOWNLOAD_URL_TTL_SECONDS
     );
 
-    // Every download is logged with user, time and IP (portal brief).
+    // Not a download yet: that is logged when the link is opened
+    // (recordPackDownload), with the Aktenzeichen noted here.
     await db.insert(auditLogs).values({
       userId,
-      action: 'law_firm_package_downloaded',
+      action: LINK_ISSUED,
       resource: 'claim',
       resourceId: claimId,
       details: { firmId, kind, s3Key: key, ip, lawFirmRef: claim.lawFirmRef },
@@ -1603,6 +1628,118 @@ export class LawFirmService {
     }
 
     return { downloadUrl, fileName };
+  }
+
+  /**
+   * The file behind a pack link was served: logged with user, time and IP
+   * (portal brief), each time. Links of anything else are left alone.
+   */
+  static async recordPackDownload(
+    by: { userId: string; firmId: string; claimId: string },
+    s3Key: string,
+    ip: string | null
+  ): Promise<void> {
+    const [issued] = await db
+      .select({ details: auditLogs.details })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, LINK_ISSUED),
+          eq(auditLogs.resourceId, by.claimId),
+          eq(auditLogs.userId, by.userId),
+          sql`${auditLogs.details}->>'s3Key' = ${s3Key}`
+        )
+      )
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(1);
+    if (!issued) return;
+    const [user] = await db
+      .select({ role: users.role })
+      .from(users)
+      .where(eq(users.id, by.userId))
+      .limit(1);
+    await db.insert(auditLogs).values({
+      userId: by.userId,
+      action: PACK_DOWNLOADED,
+      resource: 'claim',
+      resourceId: by.claimId,
+      details: { ...(issued.details as object), ip, role: user?.role },
+      ipAddress: ip?.slice(0, 45) ?? null,
+    });
+  }
+
+  /**
+   * The firm's latest downloads of the pack, newest first. Before
+   * LINK_ISSUED existed, the row was written when the link was handed out;
+   * those rows are the only record of that time and are listed as well.
+   *
+   * The firm sees no address of ATLAES staff. The role counts as it was at
+   * the download: removing a member takes the role away (removeMember), and
+   * their downloads must not turn into ones by ATLAES. Rows without it go by
+   * the role of today.
+   */
+  private static async listPackDownloads(
+    firmId: string,
+    claimId: string
+  ): Promise<{ entries: PackDownloadEntry[]; total: number }> {
+    const rows = await db
+      .select({
+        id: auditLogs.id,
+        createdAt: auditLogs.createdAt,
+        by: sql<string>`case when coalesce(${auditLogs.details}->>'role', ${users.role}) = 'law_firm' then ${users.email} else 'ATLAES' end`,
+        lawFirmRef: sql<string | null>`${auditLogs.details}->>'lawFirmRef'`,
+        total: sql<number>`(count(*) over ())::int`,
+      })
+      .from(auditLogs)
+      .leftJoin(users, eq(users.id, auditLogs.userId))
+      .where(
+        and(
+          eq(auditLogs.action, PACK_DOWNLOADED),
+          eq(auditLogs.resourceId, claimId),
+          sql`${auditLogs.details}->>'firmId' = ${firmId}`,
+          sql`${auditLogs.details}->>'kind' = 'package'`
+        )
+      )
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(PACK_DOWNLOADS_SHOWN);
+    return {
+      entries: rows.map(({ total: _total, ...entry }) => entry),
+      total: rows[0]?.total ?? 0,
+    };
+  }
+
+  /**
+   * What the pack contains: the built one's own list, else what the next
+   * download builds from the data and uploads of now. Null when that is not
+   * known: data missing, or a package without a list (bAV, VBL).
+   */
+  private static async packDocuments(
+    claim: ClaimRow
+  ): Promise<Pick<PackDocument, 'key' | 'label'>[] | null> {
+    if (claim.submissionPackS3Key) {
+      const manifest =
+        claim.submissionPackManifest as Partial<PackManifest> | null;
+      return manifest?.documents ?? null;
+    }
+    if (resolveCaseType(claim) !== 'drv_refund') return null;
+    const { client } = drvPackClientFromClaim(claim);
+    if (!client) return null;
+    const files = await this.latestAttachments(claim.id);
+    const has = (role: string) => {
+      const file = files.get(role);
+      return !!file && attachmentUsable(file.fileType);
+    };
+    return packDocumentsFor({
+      a1002Language: a1002LanguageForResidence(client.residenceIso),
+      replyType: replyTypeFor(
+        client.citizenshipIso,
+        client.germanContributionMonths
+      ),
+      certifiedA1002: has('certified_id_form'),
+      abmeldung: has('abmeldung'),
+      payslip: has('payslip'),
+      idCopy: has('passport'),
+    });
   }
 
   /**
@@ -1986,17 +2123,8 @@ export class LawFirmService {
     };
   }
 
-  /**
-   * Passport, payslip, Abmeldung and the client's certified A1002
-   * ('certified_id_form') uploads as PDF bytes (images wrapped); the latest
-   * upload per role.
-   */
-  static async loadClaimAttachments(claimId: string): Promise<{
-    passport: Uint8Array | null;
-    payslip: Uint8Array | null;
-    abmeldung: Uint8Array | null;
-    certifiedA1002: Uint8Array | null;
-  }> {
+  /** The latest upload of the claim per document role. */
+  private static async latestAttachments(claimId: string) {
     const rows = await db
       .select({
         role: claimDocuments.documentRole,
@@ -2008,6 +2136,23 @@ export class LawFirmService {
       .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
       .where(eq(claimDocuments.claimId, claimId))
       .orderBy(desc(claimDocuments.createdAt));
+    const latest = new Map<string | null, (typeof rows)[number]>();
+    for (const r of rows) if (!latest.has(r.role)) latest.set(r.role, r);
+    return latest;
+  }
+
+  /**
+   * Passport, payslip, Abmeldung and the client's certified A1002
+   * ('certified_id_form') uploads as PDF bytes (images wrapped); the latest
+   * upload per role.
+   */
+  static async loadClaimAttachments(claimId: string): Promise<{
+    passport: Uint8Array | null;
+    payslip: Uint8Array | null;
+    abmeldung: Uint8Array | null;
+    certifiedA1002: Uint8Array | null;
+  }> {
+    const files = await this.latestAttachments(claimId);
     const out = {
       passport: null as Uint8Array | null,
       payslip: null as Uint8Array | null,
@@ -2021,7 +2166,7 @@ export class LawFirmService {
       ['certified_id_form', 'certifiedA1002'],
     ] as const;
     for (const [role, field] of roles) {
-      const row = rows.find((r) => r.role === role);
+      const row = files.get(role);
       if (!row) continue;
       try {
         const raw = new Uint8Array(await downloadFile(row.s3Key));

@@ -1,5 +1,6 @@
 import apiClient from './api';
 import { getAttribution } from './attribution';
+import type { AccountStatus } from './claim-status';
 
 // Types matching backend schema
 export type ClaimType = 'own_refund' | 'surviving_spouse';
@@ -137,6 +138,8 @@ export interface Claim {
 
   // Status & Workflow
   status: ClaimStatus;
+  /** The state `/account` shows; absent on drafts (see claim-status.ts). */
+  accountStatus?: AccountStatus;
   workflowState: ClaimWorkflowState;
   completedSteps: Record<ClaimStepName, boolean>;
 

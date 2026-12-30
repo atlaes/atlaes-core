@@ -7,6 +7,7 @@ import {
   rememberPostLoginRedirect,
   safePostLoginPath,
 } from '@/lib/post-login-redirect';
+import { PRODUCT_NAME } from '@/lib/page-titles';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -39,7 +40,7 @@ function AuthPageContent() {
     >
       <LoginForm
         onSuccess={handleSuccess}
-        appName="GPR Refund"
+        appName={PRODUCT_NAME}
         initialMode="magic-link"
       />
     </div>

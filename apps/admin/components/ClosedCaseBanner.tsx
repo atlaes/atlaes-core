@@ -72,7 +72,7 @@ export function ClosedCaseBanner({
         <p className="mt-1 text-sm text-gray-700">
           {manager
             ? 'Case managers can read this case, with bank details masked and passport copies and application documents restricted.'
-            : 'Bank details are masked, and passport copies and application documents are restricted. You can add notes and contacts. A manager can restore your access to this case.'}
+            : 'Changes are switched off on this page: only a manager can make them. Notes, tasks and contacts with the client still work. Bank details are masked, and passport copies and application documents are restricted. A manager can restore your access to this case.'}
         </p>
       )}
       {manager && (

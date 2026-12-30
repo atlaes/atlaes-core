@@ -39,7 +39,11 @@ import {
   signatures,
   users,
 } from '../../drizzle/schema/shared';
-import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+} from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { readinessGated } from '../payout-flow/readiness';
@@ -59,17 +63,18 @@ import {
 } from '../../drizzle/schema/client-updates';
 import {
   claimCase,
+  CLIENT_SUBMISSION_MARK,
   DEFAULT_COMMUNICATION_OWNER,
   isClientUpdateCase,
   isClosedCase,
   shownOfficeAction,
   openPromiseOf,
   SEND_RESPONSE_LABEL,
-  stoppedByClient,
   stoppedByClosing,
   updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
+import { claimEndings, type ClaimEnding } from './ended-by';
 import { OpsSettingsService } from '../ops-settings';
 import {
   addDays,
@@ -326,11 +331,20 @@ export interface Actor {
   email: string;
 }
 
+/** Where a claim stands for the client: its stage, or how it ended. */
+export type AccountStatus = ReturnType<typeof stageFor> | ClaimEnding;
+
 export interface AccountPanel {
   claimId: string;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
+  /** Closed otherwise: nobody works on it. */
+  closed: boolean;
+  /** Closed, and on file that it was not the client who ended it. */
+  closedByUs: boolean;
+  /** Rejected or completed, also while its decision is shown. */
+  updatesEnded: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
   heading: string;
@@ -361,6 +375,7 @@ export interface AccountPanel {
   activity: Array<{
     date: IsoDate;
     kind:
+      | 'client_submitted'
       | 'submitted'
       | 'update_sent'
       | 'contact'
@@ -2580,22 +2595,28 @@ export class ClientUpdatesService {
 
   // ---------------- client account ----------------
 
-  /** The client's case: the latest non-draft claim of this user. */
+  /**
+   * The client's case, of their claims that are not drafts:
+   * 1. DRV refunds before other case types (as PayoutFlowService.claimForUser);
+   * 2. open claims before closed ones (`isClosedCase`);
+   * 3. of open claims, one with something for the client to do first, so a
+   *    task on an older claim (e.g. own + spouse) is not hidden. A task on a
+   *    closed claim is a leftover and does not count;
+   * 4. the newest.
+   */
   static async findCaseForUser(userId: string): Promise<ClaimCaseRow | null> {
-    const [row] = await db
+    const rows: ClaimCaseRow[] = await db
       .select()
       .from(claimCase)
       .where(
         and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
       )
-      // A claim with something for the client to do comes first, so a
-      // task on an older claim (e.g. own + spouse) is not hidden.
-      .orderBy(
-        sql`(${claimCase.openCustomerTask} is not null) desc`,
-        desc(claimCase.updatedAt)
-      )
-      .limit(1);
-    return row ?? null;
+      .orderBy(desc(claimCase.updatedAt));
+    const rank = (r: ClaimCaseRow) =>
+      (isClientUpdateCase(r) ? 0 : 3) +
+      (isClosedCase(r) ? 2 : r.openCustomerTask ? 0 : 1);
+    // The sort is stable: the newest stays first within a rank.
+    return rows.sort((a, b) => rank(a) - rank(b))[0] ?? null;
   }
 
   /**
@@ -2624,17 +2645,65 @@ export class ClientUpdatesService {
     return !!matched;
   }
 
-  static async getAccountCase(userId: string): Promise<AccountPanel | null> {
-    const row = await this.findCaseForUser(userId);
-    if (!row) return null;
-    const payoutVisible = await this.payoutVisible(row.id);
-    const stage = stageFor({
+  private static accountStage(row: ClaimCaseRow, payoutVisible: boolean) {
+    return stageFor({
       submissionDate: row.submissionDate,
       decisionReceivedAt: payoutVisible
         ? isoFromDate(row.decisionReceivedAt)
         : null,
       fundsReceivedAt: payoutVisible ? isoFromDate(row.fundsReceivedAt) : null,
     });
+  }
+
+  /**
+   * Stage, or how a rejected claim ended. A decision the client can see
+   * comes before the ending. One that is still internal is not hinted at,
+   * nor is the ending called ours: the pension office may have refused.
+   */
+  private static accountStatus(
+    row: ClaimCaseRow,
+    payoutVisible: boolean,
+    ending: ClaimEnding | undefined
+  ): AccountStatus {
+    const stage = this.accountStage(row, payoutVisible);
+    if (!ending || stage === 'decision' || stage === 'payout') return stage;
+    return ending === 'closed' && row.decisionReceivedAt ? 'ended' : ending;
+  }
+
+  /**
+   * The state `/account` shows, per claim, for the client's claim list and
+   * claim page. DRV refunds only; a claim not in the result has none.
+   */
+  static async accountStatuses(
+    claimIds: string[]
+  ): Promise<Map<string, AccountStatus>> {
+    const out = new Map<string, AccountStatus>();
+    if (!claimIds.length) return out;
+    const rows: ClaimCaseRow[] = await db
+      .select()
+      .from(claimCase)
+      .where(inArray(claimCase.id, claimIds));
+    const endings = await claimEndings(rows);
+    for (const row of rows) {
+      if (!isClientUpdateCase(row) || (row.status ?? 'draft') === 'draft')
+        continue;
+      out.set(
+        row.id,
+        this.accountStatus(
+          row,
+          await this.payoutVisible(row.id),
+          endings.get(row.id)
+        )
+      );
+    }
+    return out;
+  }
+
+  static async getAccountCase(userId: string): Promise<AccountPanel | null> {
+    const row = await this.findCaseForUser(userId);
+    if (!row) return null;
+    const payoutVisible = await this.payoutVisible(row.id);
+    const stage = this.accountStage(row, payoutVisible);
     const office = row.pensionOffice || row.drvOffice || 'the pension office';
     const fill = (s: string, v: Record<string, string>) =>
       s.replace(/\{\{(\w+)\}\}/g, (_m, k) => v[k] ?? '');
@@ -2690,7 +2759,28 @@ export class ClientUpdatesService {
       .innerJoin(signatures, eq(signatures.id, claimsTable.signatureId))
       .where(and(eq(claimsTable.id, row.id), eq(signatures.userId, userId)));
 
-    const task = customerTaskOf(row);
+    // Only submissions since this entry exists carry the mark.
+    const submissions = await db
+      .select({ at: claimWorkflowStates.createdAt })
+      .from(claimWorkflowStates)
+      .where(
+        and(
+          eq(claimWorkflowStates.claimId, row.id),
+          eq(claimWorkflowStates.state, 'submitted'),
+          sql`${claimWorkflowStates.metadata}->>'clientActivity' = ${CLIENT_SUBMISSION_MARK}`
+        )
+      );
+
+    const ending = (await claimEndings([row])).get(row.id);
+    const status = this.accountStatus(row, payoutVisible, ending);
+    const stopped = status === 'stopped';
+    const closed = status === 'closed' || status === 'ended';
+    const openTask = customerTaskOf(row);
+    // A correction asked in the check ends with a closed claim.
+    const task =
+      row.status === 'rejected' && openTask?.source === 'review'
+        ? null
+        : openTask;
     const action = visibleOfficeAction(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
 
@@ -2746,6 +2836,14 @@ export class ClientUpdatesService {
         kind: 'funds',
         text: 'Your refund reached the client escrow account.',
       });
+    // Last: the sort is stable, so on one day it stays below what followed.
+    for (const s of submissions)
+      if (s.at)
+        activity.push({
+          date: toIsoDate(s.at),
+          kind: 'client_submitted',
+          text: 'You submitted your application.',
+        });
     activity.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
     const withUrl = async (s3Key: string) =>
@@ -2808,14 +2906,16 @@ export class ClientUpdatesService {
       row.clientUpdateStoppedAt || updatesOff(row)
         ? null
         : row.nextClientUpdateDue;
-    const stopped = stoppedByClient(row);
     return {
       claimId: row.id,
       stage,
       stopped,
+      closed,
+      closedByUs: status === 'closed',
+      updatesEnded: isClosedCase(row),
       // Where a submitted application stands before the firm posts it.
       preparingNote:
-        stage === 'preparing' && !stopped
+        stage === 'preparing' && !stopped && !closed
           ? preparingNoteFor(row, formatLongDate)
           : null,
       heading: ACCOUNT_COPY.heading,

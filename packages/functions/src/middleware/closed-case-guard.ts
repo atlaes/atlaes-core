@@ -144,6 +144,18 @@ const MANAGERS_ONLY: RegExp[] = [
   `POST ${CLAIM}/withdrawal/not-effective`,
 ].map((r) => new RegExp(`^${r}$`));
 
+/** What the guard lets through to a closed claim; the rest is refused. */
+export function changeAllowedOnClosedCase(
+  method: string,
+  path: string,
+  body: Body = {}
+): boolean {
+  return (
+    !recordsDecision(path, body) &&
+    [...FOLLOW_UP, ...MANAGERS_ONLY].some((re) => re.test(`${method} ${path}`))
+  );
+}
+
 /** Reads that are nothing but an application document. */
 const APPLICATION_FILES: RegExp[] = [
   `${CLAIM}/package`,
@@ -203,13 +215,7 @@ export async function closedCaseGuard(
 
   if (restricted.length) {
     const reads = method === 'GET' || method === 'HEAD';
-    if (
-      !reads &&
-      (recordsDecision(path, request) ||
-        ![...FOLLOW_UP, ...MANAGERS_ONLY].some((re) =>
-          re.test(`${method} ${path}`)
-        ))
-    )
+    if (!reads && !changeAllowedOnClosedCase(method, path, request))
       return refuse(c, 'you can read it but not change it');
     const file = reads ? await requestedFile(path) : null;
     if (

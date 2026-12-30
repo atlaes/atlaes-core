@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeAccountCase } from '@/lib/account-api';
 import type { PayoutTask } from '@/lib/payout-api';
-import { HEADLINE_COPY, headline, isStopped, payoutTodo } from './home-state';
+import {
+  HEADLINE_COPY,
+  endedView,
+  headline,
+  isClosed,
+  isStopped,
+  payoutTodo,
+} from './home-state';
 
 const task = (kind: PayoutTask['kind']): PayoutTask => ({
   kind,
@@ -76,6 +83,46 @@ describe('overview headline', () => {
     expect(isStopped(data, payout())).toBe(true);
     expect(isStopped(data, invited)).toBe(false);
     expect(headline(data, invited).title).toBe(HEADLINE_COPY.releaseRefund);
+  });
+
+  it('a closed application is not with the pension office, whatever its stage', () => {
+    for (const stage of ['preparing', 'submitted', 'decision'] as const) {
+      const h = headline(
+        home({ stage, closed: true, closedByUs: true }),
+        payout()
+      );
+      expect(h.title).toBe('We could not continue with your application');
+      expect(h.lead).toMatch(/contact us/);
+      expect(h.lead).not.toMatch(/pension office|wait|keep you informed/i);
+    }
+    const data = home({ stage: 'payout', closed: true });
+    expect(isClosed(data, undefined)).toBe(true);
+    expect(isClosed(data, payout(task('confirm_receipt')))).toBe(false);
+  });
+
+  it('closed, not known by whom: nobody is named', () => {
+    const h = headline(home({ closed: true }), payout());
+    expect(`${h.title}. ${h.lead}`).toBe(
+      'This application is closed. If you have questions, contact us.'
+    );
+  });
+
+  it('nothing about an ended application before the payout has answered', () => {
+    const answer = (...tasks: PayoutTask[]) => ({
+      data: payout(...tasks),
+      failed: false,
+    });
+    for (const kind of ['closed', 'stopped'] as const) {
+      const data = home({ [kind]: true });
+      expect(endedView(data, { data: undefined, failed: false })).toBe(
+        'loading'
+      );
+      expect(endedView(data, { data: undefined, failed: true })).toBe('error');
+      expect(endedView(data, answer())).toBe(kind);
+      expect(endedView(data, answer(task('confirm_receipt')))).toBeNull();
+    }
+    // An open application does not wait for it.
+    expect(endedView(home({}), { data: undefined, failed: false })).toBeNull();
   });
 });
 

@@ -12,6 +12,7 @@ import {
   saveBavRecipient,
 } from '@/lib/admin-api';
 import { listBavProviders, providerLabel } from '@/lib/bav-api';
+import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import {
   Button,
@@ -86,7 +87,7 @@ export function SubmissionHoldBanner({
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <ClosedCaseLock control="hold" className="flex gap-2">
           {isProviderData ? (
             <Button variant="primary" onClick={onEditRecipient}>
               Enter recipient
@@ -100,50 +101,52 @@ export function SubmissionHoldBanner({
               </Button>
             )
           )}
-        </div>
+        </ClosedCaseLock>
       </div>
       {resolving && (
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          <div className="min-w-[240px] flex-1">
-            <Field
-              label="What was done (kept in the timeline)"
-              htmlFor="hold-note"
-            >
-              <input
-                id="hold-note"
-                value={note}
-                onChange={(e) => setNote(e.target.value)}
-                className={inputClass}
-                placeholder="e.g. Posted to VddB on 6 Oct 2026"
-                autoFocus
-              />
-            </Field>
-          </div>
-          <Button
-            variant="primary"
-            disabled={!note.trim() || resolveMutation.isPending}
-            onClick={() => resolveMutation.mutate()}
-          >
-            {resolveMutation.isPending ? 'Saving…' : 'Confirm'}
-          </Button>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setResolving(false);
-              setNote('');
-            }}
-          >
-            Cancel
-          </Button>
-          {resolveMutation.isError && (
-            <div className="w-full">
-              <ErrorText
-                error={resolveMutation.error}
-                fallback="Could not resolve the hold"
-              />
+        <ClosedCaseLock control="hold">
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <div className="min-w-[240px] flex-1">
+              <Field
+                label="What was done (kept in the timeline)"
+                htmlFor="hold-note"
+              >
+                <input
+                  id="hold-note"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  className={inputClass}
+                  placeholder="e.g. Posted to VddB on 6 Oct 2026"
+                  autoFocus
+                />
+              </Field>
             </div>
-          )}
-        </div>
+            <Button
+              variant="primary"
+              disabled={!note.trim() || resolveMutation.isPending}
+              onClick={() => resolveMutation.mutate()}
+            >
+              {resolveMutation.isPending ? 'Saving…' : 'Confirm'}
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setResolving(false);
+                setNote('');
+              }}
+            >
+              Cancel
+            </Button>
+            {resolveMutation.isError && (
+              <div className="w-full">
+                <ErrorText
+                  error={resolveMutation.error}
+                  fallback="Could not resolve the hold"
+                />
+              </div>
+            )}
+          </div>
+        </ClosedCaseLock>
       )}
     </div>
   );

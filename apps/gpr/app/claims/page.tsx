@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
+import { claimStatusLabel } from '@/lib/claim-status';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
 export default function ClaimsPage() {
@@ -57,27 +58,8 @@ export default function ClaimsPage() {
         return <Clock className="w-5 h-5 text-blue-500" />;
       case 'completed':
         return <CheckCircle className="w-5 h-5 text-green-600" />;
-      case 'rejected':
-        return <AlertCircle className="w-5 h-5 text-red-500" />;
       default:
         return <FileText className="w-5 h-5 text-gray-400" />;
-    }
-  };
-
-  const getStatusLabel = (status: Claim['status']) => {
-    switch (status) {
-      case 'draft':
-        return 'In Progress';
-      case 'submitted':
-        return 'Submitted';
-      case 'processing':
-        return 'Under Review';
-      case 'completed':
-        return 'Completed';
-      case 'rejected':
-        return 'Requires Attention';
-      default:
-        return status;
     }
   };
 
@@ -167,7 +149,7 @@ export default function ClaimsPage() {
                     <span
                       className={`claims-list-item-status status-${claim.status}`}
                     >
-                      {getStatusLabel(claim.status)}
+                      {claimStatusLabel(claim)}
                     </span>
                   </div>
                   <div className="claims-list-item-meta">
