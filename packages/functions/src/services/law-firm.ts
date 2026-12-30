@@ -291,6 +291,7 @@ export interface CorrespondenceItem {
 export interface PackDownloadEntry {
   id: string;
   createdAt: Date | null;
+  /** The firm member's e-mail; "ATLAES" for anyone else. */
   by: string | null;
   lawFirmRef: string | null;
 }
@@ -1538,7 +1539,8 @@ export class LawFirmService {
       },
       correspondence,
       events,
-      downloads,
+      downloads: downloads.entries,
+      downloadsTotal: downloads.total,
     };
   }
 
@@ -1651,12 +1653,17 @@ export class LawFirmService {
       .orderBy(desc(auditLogs.createdAt))
       .limit(1);
     if (!issued) return;
+    const [user] = await db
+      .select({ role: users.role })
+      .from(users)
+      .where(eq(users.id, by.userId))
+      .limit(1);
     await db.insert(auditLogs).values({
       userId: by.userId,
       action: PACK_DOWNLOADED,
       resource: 'claim',
       resourceId: by.claimId,
-      details: { ...(issued.details as object), ip },
+      details: { ...(issued.details as object), ip, role: user?.role },
       ipAddress: ip?.slice(0, 45) ?? null,
     });
   }
@@ -1665,17 +1672,23 @@ export class LawFirmService {
    * The firm's latest downloads of the pack, newest first. Before
    * LINK_ISSUED existed, the row was written when the link was handed out;
    * those rows are the only record of that time and are listed as well.
+   *
+   * The firm sees no address of ATLAES staff. The role counts as it was at
+   * the download: removing a member takes the role away (removeMember), and
+   * their downloads must not turn into ones by ATLAES. Rows without it go by
+   * the role of today.
    */
   private static async listPackDownloads(
     firmId: string,
     claimId: string
-  ): Promise<PackDownloadEntry[]> {
-    return db
+  ): Promise<{ entries: PackDownloadEntry[]; total: number }> {
+    const rows = await db
       .select({
         id: auditLogs.id,
         createdAt: auditLogs.createdAt,
-        by: users.email,
+        by: sql<string>`case when coalesce(${auditLogs.details}->>'role', ${users.role}) = 'law_firm' then ${users.email} else 'ATLAES' end`,
         lawFirmRef: sql<string | null>`${auditLogs.details}->>'lawFirmRef'`,
+        total: sql<number>`(count(*) over ())::int`,
       })
       .from(auditLogs)
       .leftJoin(users, eq(users.id, auditLogs.userId))
@@ -1689,6 +1702,10 @@ export class LawFirmService {
       )
       .orderBy(desc(auditLogs.createdAt))
       .limit(PACK_DOWNLOADS_SHOWN);
+    return {
+      entries: rows.map(({ total: _total, ...entry }) => entry),
+      total: rows[0]?.total ?? 0,
+    };
   }
 
   /**

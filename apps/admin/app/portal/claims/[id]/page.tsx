@@ -53,6 +53,7 @@ import {
   todayBerlin,
 } from '@/lib/portal/format';
 import {
+  earlierDownloads,
   identifierLabel,
   missingDataText,
   packContentLabels,
@@ -247,6 +248,10 @@ export default function PortalCasePage() {
   const azSavedAt = events.find((e) => e.event === 'reference_set')?.createdAt;
   const submittedEvent = events.find((e) => e.event === 'submitted');
   const downloads = caseQuery.data.downloads ?? [];
+  const moreDownloads = earlierDownloads(
+    downloads.length,
+    caseQuery.data.downloadsTotal
+  );
   const packLabels = packContentLabels(claim);
   const incoming = correspondence.filter((c) => c.direction === 'provider_in');
 
@@ -383,6 +388,11 @@ export default function PortalCasePage() {
             </li>
           ))}
         </ul>
+        {moreDownloads && (
+          <p className="text-[12px] leading-[1.5] text-[#8c8c8c]">
+            {moreDownloads}
+          </p>
+        )}
         {!isSubmitted && (
           <Note>
             Jeder Download wird protokolliert (Benutzer, Zeit, IP-Adresse).

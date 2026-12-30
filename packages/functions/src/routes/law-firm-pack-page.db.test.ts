@@ -28,7 +28,11 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
-import { packContentLabels } from '../../../../apps/admin/lib/portal/labels';
+import {
+  earlierDownloads,
+  packContentLabels,
+} from '../../../../apps/admin/lib/portal/labels';
+import { LawFirmService } from '../services/law-firm';
 import files from './files';
 import lawFirm from './law-firm';
 
@@ -44,6 +48,9 @@ let firmId = '';
 let clientId = '';
 let email = '';
 let token = '';
+let memberId = '';
+let staffToken = '';
+let staffId = '';
 let pdf: Buffer;
 
 async function makeUser(role: string) {
@@ -115,11 +122,11 @@ async function attach(claimId: string, role: string) {
     .values({ claimId, documentId: d.id, documentRole: role });
 }
 
-const call = async (path: string, init: RequestInit = {}) => {
+const call = async (path: string, init: RequestInit = {}, as = token) => {
   const res = await app.request(`/api/law-firm/claims/${path}`, {
     ...init,
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${as}`,
       'Content-Type': 'application/json',
     },
   });
@@ -127,8 +134,8 @@ const call = async (path: string, init: RequestInit = {}) => {
   expect(res.status, JSON.stringify(body)).toBe(200);
   return body;
 };
-const packLink = async (id: string) =>
-  new URL((await call(`${id}/package`)).downloadUrl).pathname;
+const packLink = async (id: string, as = token) =>
+  new URL((await call(`${id}/package`, {}, as)).downloadUrl).pathname;
 const keysOf = (docs: { key: string }[]) => docs.map((d) => d.key);
 
 beforeAll(async () => {
@@ -143,16 +150,26 @@ beforeAll(async () => {
   clientId = (await makeUser('user')).id;
   const member = await makeUser('law_firm');
   email = member.email;
-  await db
+  const staff = await makeUser('admin');
+  staffId = staff.id;
+  const [membership] = await db
     .insert(lawFirmMembers)
-    .values({ lawFirmId: firmId, userId: member.id });
-  token = AuthService.generateTokens({
-    userId: member.id,
-    email: member.email,
-    emailVerified: true,
-    role: 'law_firm',
-    mfa: Math.floor(Date.now() / 1000),
-  }).accessToken;
+    .values([
+      { lawFirmId: firmId, userId: member.id },
+      { lawFirmId: firmId, userId: staff.id },
+    ])
+    .returning();
+  memberId = membership.id;
+  const signIn = (u: typeof member) =>
+    AuthService.generateTokens({
+      userId: u.id,
+      email: u.email,
+      emailVerified: true,
+      role: u.role!,
+      mfa: Math.floor(Date.now() / 1000),
+    }).accessToken;
+  token = signIn(member);
+  staffToken = signIn(staff);
 });
 
 beforeEach(() => {
@@ -276,5 +293,39 @@ describe('Downloads', () => {
     vi.mocked(s3.openFile).mockResolvedValue(null);
     expect((await app.request(link)).status).toBe(404);
     expect((await call(id)).downloads).toHaveLength(2);
+  });
+
+  it('lists the last ten and counts the rest', async () => {
+    const id = await makeClaim(['passport']);
+    const link = await packLink(id);
+    expect((await call(id)).downloadsTotal).toBe(0);
+    for (let i = 0; i < 11; i++) await app.request(link);
+    const page = await call(id);
+    expect(page.downloads).toHaveLength(10);
+    expect(page.downloadsTotal).toBe(11);
+    expect(earlierDownloads(10, 10)).toBeNull();
+    expect(earlierDownloads(10, 11)).toBe('und 1 früherer Download');
+    expect(earlierDownloads(10, 13)).toBe('und 3 frühere Downloads');
+  });
+
+  // Last: it removes the member.
+  it('names ATLAES for staff, and the member also after a removal', async () => {
+    const id = await makeClaim(['passport']);
+    // A row from before the role was noted.
+    await db.insert(auditLogs).values({
+      userId: staffId,
+      action: 'law_firm_package_downloaded',
+      resource: 'claim',
+      resourceId: id,
+      details: { firmId, kind: 'package', lawFirmRef: `${tag}-0` },
+      createdAt: new Date(Date.now() - 60_000),
+    });
+    await app.request(await packLink(id));
+    await app.request(await packLink(id, staffToken));
+    const by = async (as: string) =>
+      (await call(id, {}, as)).downloads.map((d: any) => d.by);
+    expect(await by(token)).toEqual(['ATLAES', email, 'ATLAES']);
+    await LawFirmService.removeMember(firmId, memberId, staffId);
+    expect(await by(staffToken)).toEqual(['ATLAES', email, 'ATLAES']);
   });
 });

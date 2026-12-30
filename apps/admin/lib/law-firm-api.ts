@@ -278,8 +278,10 @@ export interface FirmCaseDetail {
   };
   correspondence: CorrespondenceItem[];
   events: CaseEventEntry[];
-  /** Downloads of the pack, newest first. */
+  /** The latest downloads of the pack, newest first. */
   downloads?: PackDownload[];
+  /** All downloads, the ones not listed included. */
+  downloadsTotal?: number;
 }
 
 export async function getFirmMe(): Promise<FirmMe> {

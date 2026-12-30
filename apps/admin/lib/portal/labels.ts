@@ -3,6 +3,8 @@
  * law-firm portal only. The staff admin keeps its own labels.
  */
 
+import { count } from './format';
+
 /** "Versicherungsnummer" or, for company pensions, "Vertragsnummer". */
 export function identifierLabel(label: string | undefined): string {
   return !label || label === 'VSNR' ? 'Versicherungsnummer' : 'Vertragsnummer';
@@ -48,6 +50,16 @@ export function packContentLabels(claim: {
   if (docs?.length) return docs.map(documentLabel);
   if (claim.caseType === 'bav_cashout') return BAV_DOCUMENTS;
   return claim.caseType === 'vbl_refund' ? VBL_DOCUMENTS : [];
+}
+
+/** The line under the listed downloads, null when all are listed. */
+export function earlierDownloads(
+  shown: number,
+  total: number | undefined
+): string | null {
+  const more = (total ?? shown) - shown;
+  if (more <= 0) return null;
+  return `und ${count(more, 'früherer Download', 'frühere Downloads')}`;
 }
 
 const MISSING: [RegExp, string][] = [
