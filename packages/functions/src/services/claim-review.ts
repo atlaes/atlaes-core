@@ -17,17 +17,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
@@ -315,35 +305,40 @@ export class ClaimReviewService {
     }).catch(() => false);
   }
 
-  /** Filing date from the client's latest eligibility sign-up, if later. */
+  /**
+   * The latest filing date still to come across the client's eligibility
+   * sign-ups: those linked to the account and those made with its current
+   * e-mail, also when they are linked to another account (the client may
+   * have two). A date too many only holds the claim, and ops can clear it;
+   * a missed one could send the claim to the firm too early.
+   */
   private static async fileFromLead(userId: string): Promise<string | null> {
     const [u] = await db
       .select({ email: users.email })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
-    if (!u?.email) return null;
-    const [lead] = await db
-      .select({ fileFrom: leads.fileFrom, result: leads.result })
+    if (!u) return null;
+    const email = u.email?.trim().toLowerCase();
+    const rows: { fileFrom: string | null }[] = await db
+      .select({ fileFrom: leads.fileFrom })
       .from(leads)
       .where(
         and(
           eq(leads.type, GPR_ELIG_SIGNUP_TYPE),
-          // The stored link survives a change of the account's e-mail; the
-          // address counts only for sign-ups without a link.
+          eq(leads.result, 'PROCEED_FROM_DATE'),
           or(
             eq(leads.userId, userId),
-            and(
-              isNull(leads.userId),
-              eq(leads.email, u.email.trim().toLowerCase())
-            )
+            email ? eq(leads.email, email) : undefined
           )
         )
-      )
-      .orderBy(desc(leads.createdAt))
-      .limit(1);
-    if (!lead || lead.result !== 'PROCEED_FROM_DATE') return null;
-    return futureFileFrom(lead.fileFrom, isoToday());
+      );
+    const today = isoToday();
+    const dates = rows
+      .map((r) => futureFileFrom(r.fileFrom, today))
+      .filter((d): d is string => d !== null)
+      .sort();
+    return dates.at(-1) ?? null;
   }
 
   /**

@@ -26,11 +26,31 @@ CREATE INDEX IF NOT EXISTS "claims_user_id_idx" ON "claims"."claims" USING btree
 -- when staff change the client's e-mail address.
 ALTER TABLE "gpr"."leads" ADD COLUMN IF NOT EXISTS "user_id" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL;--> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "leads_user_id_idx" ON "gpr"."leads" USING btree ("user_id");--> statement-breakpoint
--- Existing sign-ups: the account with the same address (both are stored in
--- lower case). A link that is already there stays.
+-- Existing sign-ups, first those whose client got another e-mail from staff
+-- since: the audit log has the old address. The first change after the
+-- sign-up names the account that had the address then; a sign-up made after
+-- the change is somebody else's. A link that is already there stays.
+UPDATE "gpr"."leads" l
+SET "user_id" = m."user_id"
+FROM (
+	SELECT DISTINCT ON (l2."id") l2."id" AS "lead_id", c."user_id"
+	FROM "gpr"."leads" l2
+	JOIN "shared"."audit_logs" a
+		ON a."action" = 'claim_client_details_updated'
+		AND lower(a."details"->'before'->>'email') = lower(l2."email")
+		AND a."created_at" >= l2."created_at"
+	JOIN "claims"."claims" c ON c."id" = a."resource_id"
+	JOIN "shared"."users" u ON u."id" = c."user_id"
+	WHERE l2."user_id" IS NULL
+		AND l2."type" = 'gpr-elig-signup'
+	ORDER BY l2."id", a."created_at", a."id"
+) m
+WHERE l."id" = m."lead_id"
+	AND l."user_id" IS NULL;--> statement-breakpoint
+-- Then the account that has the address now.
 UPDATE "gpr"."leads" l
 SET "user_id" = u."id"
 FROM "shared"."users" u
 WHERE l."user_id" IS NULL
 	AND l."type" = 'gpr-elig-signup'
-	AND u."email" = l."email";
+	AND lower(u."email") = lower(l."email");

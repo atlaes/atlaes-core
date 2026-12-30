@@ -572,27 +572,28 @@ describe('sign-ups', () => {
       });
     });
 
-    it('still takes the filing date of the sign-up for the review', async () => {
-      const fileFrom = new Date(Date.now() + 90 * DAY)
-        .toISOString()
-        .slice(0, 10);
-      const later = { result: 'PROCEED_FROM_DATE', fileFrom };
-      const fileFromOf = async (claimId: string) => {
-        await ClaimReviewService.startReview(claimId, {
-          triggeredBy: 'system',
-          userId: null,
-        });
-        const [c] = await db
-          .select({
-            fileFrom: claimsTable.fileFrom,
-            reviewStatus: claimsTable.reviewStatus,
-          })
-          .from(claimsTable)
-          .where(eq(claimsTable.id, claimId));
-        expect(c.reviewStatus).toBe('pending');
-        return c.fileFrom;
-      };
+    const dayIn = (days: number) =>
+      new Date(Date.now() + days * DAY).toISOString().slice(0, 10);
+    const fileFrom = dayIn(90);
+    const later = { result: 'PROCEED_FROM_DATE', fileFrom };
+    /** Starts the review and returns the filing date it took over. */
+    const fileFromOf = async (claimId: string) => {
+      await ClaimReviewService.startReview(claimId, {
+        triggeredBy: 'system',
+        userId: null,
+      });
+      const [c] = await db
+        .select({
+          fileFrom: claimsTable.fileFrom,
+          reviewStatus: claimsTable.reviewStatus,
+        })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId));
+      expect(c.reviewStatus).toBe('pending');
+      return c.fileFrom;
+    };
 
+    it('still takes the filing date of the sign-up for the review', async () => {
       const moved = await ordered('date');
       await db.update(leads).set(later).where(eq(leads.id, moved.lead.id));
       await inheritPartnerFromLeads(moved.userId, mail('date'));
@@ -604,13 +605,49 @@ describe('sign-ups', () => {
       await db.update(leads).set(later).where(eq(leads.id, unlinked.lead.id));
       expect(await fileFromOf(unlinked.claim.id)).toBe(fileFrom);
 
-      // The next person at the old address has no part in that sign-up.
+      // The client signs in with the old address again and gets a second
+      // account. The sign-up stays with the first one in the list, but its
+      // date holds this claim too: rather too late than too early.
       const next = await makeUser('date');
+      await inheritPartnerFromLeads(next, mail('date'));
       const [claim] = await db
         .insert(claimsTable)
         .values({ userId: next, caseType: 'drv_refund', status: 'submitted' })
         .returning();
-      expect(await fileFromOf(claim.id)).toBeNull();
+      expect(await fileFromOf(claim.id)).toBe(fileFrom);
+      expect(await linkedTo(moved.lead.id)).toBe(moved.userId);
+    });
+
+    it('takes the date of an older sign-up at the new address', async () => {
+      const old = await signup('older', new Date(Date.now() - 20 * DAY));
+      await db.update(leads).set(later).where(eq(leads.id, old.id));
+      const { userId, claim } = await ordered('undated');
+      await inheritPartnerFromLeads(userId, mail('undated'));
+      await changeEmail(claim.id, 'older');
+      expect(await fileFromOf(claim.id)).toBe(fileFrom);
+    });
+
+    it('takes the latest date to come, and none that has passed', async () => {
+      const { lead, userId, claim } = await ordered('many');
+      await db
+        .update(leads)
+        .set({ ...later, fileFrom: dayIn(-5) })
+        .where(eq(leads.id, lead.id));
+      const other = await ordered('past');
+      await db
+        .update(leads)
+        .set({ ...later, fileFrom: dayIn(-5) })
+        .where(eq(leads.id, other.lead.id));
+      for (const days of [90, 30]) {
+        const l = await signup('many');
+        await db
+          .update(leads)
+          .set({ ...later, fileFrom: dayIn(days) })
+          .where(eq(leads.id, l.id));
+      }
+      await inheritPartnerFromLeads(userId, mail('many'));
+      expect(await fileFromOf(claim.id)).toBe(fileFrom);
+      expect(await fileFromOf(other.claim.id)).toBeNull();
     });
 
     it('goes back to "no account" when the account is deleted', async () => {
@@ -881,6 +918,26 @@ describe('what counts as client activity on a claim', () => {
       type: 'gpr-elig-signup',
       userId: userIds[0],
     });
+    // Staff changed this client's e-mail before the migration: only the
+    // audit log knows the old address, in whatever case it was stored.
+    const early = await addLead('mig-old', { type: 'gpr-elig-signup' });
+    await db
+      .update(users)
+      .set({ email: `MIG-old-${tag}@Example.com` })
+      .where(eq(users.id, userId));
+    await ClientDetailsService.update(rows[2].id, userIds[0], {
+      email: mail('mig'),
+    });
+    await db
+      .update(leads)
+      .set({ userId: null })
+      .where(inArray(leads.id, [early.id, linked.id]));
+    // Signed up there after the change: somebody else, with an account.
+    const after = await addLead('mig-old', {
+      type: 'gpr-elig-signup',
+      createdAt: new Date(Date.now() + 60_000),
+    });
+    const nextUser = await makeUser('mig-old');
     const file = await readFile(
       fileURLToPath(
         new URL(
@@ -893,11 +950,20 @@ describe('what counts as client activity on a claim', () => {
     for (let run = 0; run < 2; run++)
       for (const statement of file.split('--> statement-breakpoint'))
         await db.execute(sql.raw(statement));
-    // Sign-ups get the account of their address; a link is never replaced.
+    // Sign-ups get the account that had their address then, else the one
+    // that has it now; a link is never replaced.
     const links = await db
       .select({ id: leads.id, userId: leads.userId })
       .from(leads)
-      .where(inArray(leads.id, [linked.id, stranger.id, owned.id]));
+      .where(
+        inArray(leads.id, [
+          linked.id,
+          stranger.id,
+          owned.id,
+          early.id,
+          after.id,
+        ])
+      );
     expect(
       Object.fromEntries(
         links.map((l: { id: string; userId: string | null }) => [
@@ -909,6 +975,8 @@ describe('what counts as client activity on a claim', () => {
       [linked.id]: userId,
       [stranger.id]: null,
       [owned.id]: userIds[0],
+      [early.id]: userId,
+      [after.id]: nextUser,
     });
     const dates = await Promise.all(
       rows.map((r: { id: string }) => activity(r.id))
