@@ -6,6 +6,7 @@ import {
   filtersOf,
   interventionReasons,
   isNewTo,
+  nextWorkingDay,
   queueFilters,
   queueGroup,
   type QueueFacts,
@@ -171,11 +172,13 @@ it('managers step in for urgent, escalated overdue and unassigned work', () => {
       {
         priority: 'normal',
         dueDate: '2027-01-11',
+        hardDeadline: null,
         ownerId: 'x',
         overdueAlertedAt: null,
         ...over,
       },
-      today
+      today,
+      '2027-01-14'
     );
   // Overdue alone is the owner's.
   expect(reasons({})).toEqual([]);
@@ -188,4 +191,20 @@ it('managers step in for urgent, escalated overdue and unassigned work', () => {
     'urgent',
     'unassigned',
   ]);
+  // Whatever the internal date says.
+  for (const hardDeadline of ['2027-01-12', today, '2027-01-14'])
+    expect(reasons({ hardDeadline, dueDate: '2027-01-18' })).toEqual([
+      'deadline',
+    ]);
+  expect(reasons({ hardDeadline: '2027-01-15' })).toEqual([]);
+});
+
+it('finds the next Berlin working day', () => {
+  expect(nextWorkingDay('2027-01-13', new Set())).toBe('2027-01-14');
+  // A Friday; a closure on the Monday after it.
+  expect(nextWorkingDay('2027-01-15', new Set(['2027-01-18']))).toBe(
+    '2027-01-19'
+  );
+  // New Year and the weekend after it.
+  expect(nextWorkingDay('2026-12-31', new Set())).toBe('2027-01-04');
 });

@@ -184,18 +184,15 @@ describe('who may open what', () => {
     expect(assign.status).toBe(403);
   });
 
-  it('shows a case manager the overview without GPR, a manager all of it', async () => {
-    const submitted = async (who: Who) => {
+  it('keeps the overview of all services for managers and case managers', async () => {
+    for (const who of ['manager', 'trixie'] as const) {
       const { status, body } = await call(who, 'GET', '/overview');
       expect(status).toBe(200);
-      return idsOf(body.attention.submitted);
-    };
-    const all = await submitted('manager');
-    expect(all).toContain(claimId);
-    expect(all).toContain(vblClaimId);
-    const rest = await submitted('trixie');
-    expect(rest).toContain(vblClaimId);
-    expect(rest).not.toContain(claimId);
+      const submitted = idsOf(body.attention.submitted);
+      expect(submitted).toContain(claimId);
+      expect(submitted).toContain(vblClaimId);
+    }
+    expect((await call('caller', 'GET', '/overview')).status).toBe(403);
   });
 });
 
@@ -380,6 +377,16 @@ describe('Team Overview', () => {
         [free.id, ['unassigned']],
       ]);
     }
+  });
+
+  it('lists a formal deadline in danger, whatever the due date', async () => {
+    const mine = { ownerId: ids.trixie, dueDate: day(5) };
+    const passed = await make({ ...mine, hardDeadline: day(-1) });
+    await make({ ...mine, hardDeadline: day(30) });
+    const { body } = await home('manager', 'GET', '/interventions');
+    expect(body.tasks.map((t: any) => [t.id, t.reasons])).toEqual([
+      [passed.id, ['deadline']],
+    ]);
   });
 });
 

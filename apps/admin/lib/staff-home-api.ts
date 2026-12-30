@@ -18,7 +18,7 @@ export type QueueTask = StaffTask & {
   overdueAlertedAt: string | null;
   filters: string[];
   /** Intervention list only. */
-  reasons?: ('urgent' | 'escalated' | 'unassigned')[];
+  reasons?: ('urgent' | 'deadline' | 'escalated' | 'unassigned')[];
   /** The viewer works on it for its usual owner. */
   cover?: { forUserId: string; forName: string } | null;
 };

@@ -25,8 +25,8 @@ export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
           Needs a manager{list.data ? ` (${list.data.tasks.length})` : ''}
         </h2>
         <p className="mb-3 text-sm text-gray-500">
-          Urgent tasks, overdue work that was escalated and tasks nobody has
-          yet.
+          Urgent tasks, formal deadlines that passed or end by the next working
+          day, overdue work that was escalated and tasks nobody has yet.
         </p>
         {list.isLoading ? (
           <Spinner />

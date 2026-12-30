@@ -17,6 +17,7 @@ import {
   filtersOf,
   interventionReasons,
   isNewTo,
+  nextWorkingDay,
   queueFilters,
   queueGroup,
   type ArrivalEvent,
@@ -24,6 +25,7 @@ import {
   type QueueCounts,
   type QueueGroup,
 } from '../../utils/staff-queue';
+import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService, type StaffMember } from '../staff-roles';
 import { StaffHomeStateService } from './home-state';
@@ -270,7 +272,7 @@ export class StaffQueueService {
       .filter(
         (t) =>
           t.workerId !== viewer.id &&
-          interventionReasons(t, today).includes('escalated')
+          interventionReasons(t, today, today).includes('escalated')
       )
       .map((t) => t.id);
     return queued(await loadIds(ids, viewer), viewer, null, today);
@@ -315,9 +317,10 @@ export class StaffQueueService {
   /** One list for all managers; a task is on it once, with its reasons. */
   static async interventions(viewer: TaskViewer) {
     const today = todayBerlin();
+    const nextDay = nextWorkingDay(today, await OpsSettingsService.closures());
     const reasons = new Map(
       (await openTasks())
-        .map((t) => [t.id, interventionReasons(t, today)] as const)
+        .map((t) => [t.id, interventionReasons(t, today, nextDay)] as const)
         .filter(([, r]) => r.length)
     );
     const tasks = await queued(

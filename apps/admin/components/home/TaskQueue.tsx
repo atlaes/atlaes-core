@@ -42,6 +42,7 @@ export const personName = (p: TaskPerson | null) =>
 
 const REASON_LABELS = {
   urgent: 'Urgent',
+  deadline: 'Formal deadline',
   escalated: 'Overdue, escalated',
   unassigned: 'Unassigned',
 } as const;
