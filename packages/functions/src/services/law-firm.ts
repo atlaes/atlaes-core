@@ -718,7 +718,12 @@ export class LawFirmService {
     };
   }
 
-  /** Deactivates a membership and drops the user's law_firm role. */
+  /**
+   * Deactivates a membership, drops the user's law_firm role and ends the
+   * sessions. Links sent or copied before stop too: sign-in links in
+   * utils/link-tokens, file links in routes/files. An admin who was a
+   * member keeps the admin session and only loses the portal.
+   */
   static async removeMember(
     firmId: string,
     memberId: string,
@@ -742,7 +747,11 @@ export class LawFirmService {
         .where(eq(lawFirmMembers.id, memberId));
       await tx
         .update(users)
-        .set({ role: 'user', updatedAt: new Date() })
+        .set({
+          role: 'user',
+          sessionsRevokedAt: new Date(),
+          updatedAt: new Date(),
+        })
         .where(and(eq(users.id, row.userId), eq(users.role, 'law_firm')));
       await tx.insert(auditLogs).values({
         userId: adminUserId,
@@ -1235,6 +1244,19 @@ export class LawFirmService {
     const until = claim.lawFirmRereleasedUntil;
     if (claim.lawFirmSubmittedAt && until && until > now) return null;
     return `${FIRM_BLOCK_TEXT} ${FIRM_BLOCK_REASONS[ended]}.`;
+  }
+
+  /** A file link opened again: is the case still open to the firm? */
+  static async fileStillOpen(
+    firmId: string,
+    claimId: string,
+    pack: boolean
+  ): Promise<boolean> {
+    const claim = await this.getClaimRowForFirm(firmId, claimId, {
+      visibleOnly: true,
+    });
+    if (!claim || claim.status === 'draft') return false;
+    return !pack || !this.downloadStop(claim, await this.endedStateOf(claimId));
   }
 
   /**

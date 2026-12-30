@@ -24,6 +24,40 @@ export async function unverifiedSessionStillValid(
   return !!row && !row.emailVerified;
 }
 
+export const SESSION_ENDED = 'Your session has ended. Please sign in again.';
+
+/**
+ * Staff and law firm sessions are checked against the database on every
+ * request (handover v1.2 ch. 11, "including an already open session"): the
+ * account is gone, its role is no longer the one in the token (member
+ * removed), or the sessions were ended after the token was issued. Clients
+ * keep the plain token check.
+ */
+export async function privilegedSessionEnded(token: {
+  userId: string;
+  role?: string | null;
+  iat?: number;
+}): Promise<boolean> {
+  if (token.role !== 'admin' && token.role !== 'law_firm') return false;
+  const [row] = await db
+    .select({
+      role: users.role,
+      deletedAt: users.deletedAt,
+      sessionsRevokedAt: users.sessionsRevokedAt,
+    })
+    .from(users)
+    .where(eq(users.id, token.userId))
+    .limit(1);
+  return (
+    !row ||
+    !!row.deletedAt ||
+    row.role !== token.role ||
+    // iat has whole seconds, as in the refresh (routes/auth.ts).
+    (!!row.sessionsRevokedAt &&
+      (token.iat ?? 0) <= Math.floor(row.sessionsRevokedAt.getTime() / 1000))
+  );
+}
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -74,10 +108,10 @@ export const authMiddleware = async (c: Context, next: Next) => {
       decoded.emailVerified !== true &&
       !(await unverifiedSessionStillValid(decoded.userId))
     ) {
-      return c.json(
-        { error: 'Your session has ended. Please sign in again.' },
-        401
-      );
+      return c.json({ error: SESSION_ENDED }, 401);
+    }
+    if (await privilegedSessionEnded(decoded)) {
+      return c.json({ error: SESSION_ENDED }, 401);
     }
 
     // Set user context
@@ -136,7 +170,8 @@ export const optionalAuthMiddleware = async (c: Context, next: Next) => {
           !decoded.type &&
           !isLegacyRefreshToken(decoded) &&
           (decoded.emailVerified === true ||
-            (await unverifiedSessionStillValid(decoded.userId)))
+            (await unverifiedSessionStillValid(decoded.userId))) &&
+          !(await privilegedSessionEnded(decoded))
         ) {
           c.set('user', {
             id: decoded.userId,

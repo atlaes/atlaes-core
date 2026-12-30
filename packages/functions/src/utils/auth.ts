@@ -321,6 +321,7 @@ export class AuthService {
     email: string;
     type: string;
     jti: string | null;
+    iat: number;
     exp: number;
   } {
     try {
@@ -334,6 +335,7 @@ export class AuthService {
         email: payload.email,
         type: payload.type,
         jti: typeof payload.jti === 'string' ? payload.jti : null,
+        iat: payload.iat,
         exp: payload.exp,
       };
     } catch (error) {
