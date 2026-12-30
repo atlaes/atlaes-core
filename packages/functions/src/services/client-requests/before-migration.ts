@@ -13,31 +13,40 @@ import { BUTTON_UPLOAD, isRealDate } from './rules';
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+/** Rows written before 28 Sep 2026 hold JSON inside a JSON string. */
+function decoded(task: unknown): Record<string, unknown> | null {
+  try {
+    const t = typeof task === 'string' ? JSON.parse(task) : task;
+    return t && typeof t === 'object' ? t : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 0 or 1 request per claim, from claims.open_customer_task. */
 export async function requestsBeforeMigration(
   where: { claimIds: string[] } | { requestId: string; userId: string },
   exec: Pick<typeof db, 'select'> = db
 ): Promise<ClientRequestRow[]> {
-  const task = sql<Record<string, unknown>>`open_customer_task`;
-  const rows: { claimId: string; task: Record<string, unknown> }[] = await exec
+  const task = sql<unknown>`open_customer_task`;
+  const rows: { claimId: string; task: unknown }[] = await exec
     .select({ claimId: claimsTable.id, task })
     .from(claimsTable)
     .where(
       'claimIds' in where
         ? and(inArray(claimsTable.id, where.claimIds), isNotNull(task))
-        : and(
-            eq(claimsTable.userId, where.userId),
-            sql`${task}->>'id' = ${where.requestId}`
-          )
+        : and(eq(claimsTable.userId, where.userId), isNotNull(task))
     );
   const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const time = (v: unknown) => {
     const d = new Date(text(v) ?? NaN);
     return Number.isNaN(d.getTime()) ? null : d;
   };
-  return rows.flatMap(({ claimId, task: t }) => {
+  return rows.flatMap(({ claimId, task: stored }) => {
+    const t = decoded(stored);
     const id = text(t?.id);
-    if (!id || !UUID.test(id) || !text(t.text)) return [];
+    if ('requestId' in where && id !== where.requestId) return [];
+    if (!t || !id || !UUID.test(id) || !text(t.text)) return [];
     const received = text(t.documentsReceivedAt);
     const due = text(t.dueDate);
     const createdAt = time(t.createdAt) ?? new Date();

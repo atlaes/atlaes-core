@@ -143,8 +143,21 @@ BEGIN
 		WHERE jsonb_typeof("open_customer_task") <> 'null'
 	LOOP
 		BEGIN
-			"j" := CASE WHEN jsonb_typeof("r"."task") = 'object' THEN "r"."task" ELSE '{}'::jsonb END;
-			"v_note" := CASE WHEN jsonb_typeof("r"."task") = 'object' THEN '' ELSE 'task ' || left("r"."task"::text, 500) || '; ' END;
+			"j" := "r"."task";
+			"v_note" := '';
+			-- Written before 28 Sep 2026: JSON inside a JSON string.
+			IF jsonb_typeof("j") = 'string' THEN
+				BEGIN
+					"j" := ("j" #>> '{}')::jsonb;
+				EXCEPTION WHEN OTHERS THEN
+					NULL;
+				END;
+				CONTINUE WHEN jsonb_typeof("j") = 'null';
+			END IF;
+			IF jsonb_typeof("j") <> 'object' THEN
+				"v_note" := 'task ' || ("r"."task" #>> '{}') || '; ';
+				"j" := '{}'::jsonb;
+			END IF;
 			"v_due" := NULL;
 			"v_received" := NULL;
 			-- The same stand-in on every run.
@@ -174,14 +187,14 @@ BEGIN
 					"v_due" := ("j"->>'dueDate')::date;
 				EXCEPTION WHEN OTHERS THEN
 					"v_due" := NULL;
-					"v_note" := "v_note" || 'due date ' || left("j"->>'dueDate', 100) || '; ';
+					"v_note" := "v_note" || 'due date ' || ("j"->>'dueDate') || '; ';
 				END;
 			END IF;
 			BEGIN
 				"v_created" := coalesce(nullif("j"->>'createdAt', '')::timestamptz, now());
 			EXCEPTION WHEN OTHERS THEN
 				"v_created" := now();
-				"v_note" := "v_note" || 'created ' || left("j"->>'createdAt', 100) || '; ';
+				"v_note" := "v_note" || 'created ' || ("j"->>'createdAt') || '; ';
 			END;
 			IF coalesce("j"->>'documentsReceivedAt', '') <> '' THEN
 				BEGIN
@@ -189,7 +202,7 @@ BEGIN
 				EXCEPTION WHEN OTHERS THEN
 					-- The client did answer; only the time is unknown.
 					"v_received" := now();
-					"v_note" := "v_note" || 'received ' || left("j"->>'documentsReceivedAt', 100) || '; ';
+					"v_note" := "v_note" || 'received ' || ("j"->>'documentsReceivedAt') || '; ';
 				END;
 			END IF;
 			INSERT INTO "claims"."client_requests" (
