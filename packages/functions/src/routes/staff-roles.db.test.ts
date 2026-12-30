@@ -245,6 +245,7 @@ const MANAGER_ONLY: [method: string, path: string, body?: unknown][] = [
   ['PUT', '/auth/2fa/admin/firms/nope/ip-allowlist', {}],
   ['GET', '/admin/payouts/small-refunds.csv'],
   ['POST', `/admin/payout/releases/${NIL}/cancel`, { reason: 'x' }],
+  ['POST', `/admin/payout/releases/${NIL}/invite-anyway`, { reason: 'x' }],
   ['PUT', '/admin/payout/claims/CLAIM/hold', { reason: null }],
   ['PUT', '/admin/payout/claims/CLAIM/hold', { reason: '  ' }],
 ];

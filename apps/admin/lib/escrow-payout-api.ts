@@ -181,6 +181,8 @@ export interface EscrowRelease {
     heldReason?: string | null;
     /** Set while only a manager may match, with the reason. */
     managerNote?: string | null;
+    /** Matched, but not invited: a manager has to decide. */
+    endedCauses?: ('rejected' | 'withdrawn')[];
   };
 }
 
@@ -621,6 +623,13 @@ export async function setReleasePriority(
 /** Splits a transfer that needs more than two days at the daily limit. */
 export async function setTransferPlan(releaseId: string) {
   await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
+}
+
+/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+export async function inviteAnyway(releaseId: string, reason: string) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/invite-anyway`, {
+    reason,
+  });
 }
 
 /**

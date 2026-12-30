@@ -477,6 +477,26 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   }
 });
 
+/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+router.post(
+  '/releases/:id/invite-anyway',
+  validateUuidParams('id'),
+  requireCapability('money.approve_difference'),
+  async (c) => {
+    try {
+      const body = (await json(c)) as { reason?: unknown } | null;
+      await PayoutFlowService.inviteAnyway(
+        pid(c, 'id'),
+        { reason: typeof body?.reason === 'string' ? body.reason : '' },
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout invite anyway');
+    }
+  }
+);
+
 router.post(
   '/releases/:id/cancel',
   validateUuidParams('id'),

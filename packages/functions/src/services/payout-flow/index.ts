@@ -43,7 +43,6 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
-import { hasExistingWithdrawal } from '../contract-withdrawal';
 import { StaffRolesService } from '../staff-roles';
 import { differingReleases, isMatchHeld, matchHeldNote } from './match-hold';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
@@ -70,7 +69,10 @@ import {
   invoices,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
-import { payoutTasks } from '../../drizzle/schema/payout-emails';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
 import {
   computeFeeSplit,
   deregistrationSurchargeFor,
@@ -93,6 +95,9 @@ import {
   type ZahlungserklaerungText,
 } from '../gpr-payout/zahlungserklaerung';
 import { PayoutEmailService } from '../payout-emails';
+import { endedCauses, inviteAnywayKey } from '../payout-emails/ended-claim';
+import { endedText } from '../payout-emails/planner';
+import { PAYOUT_TEMPLATE_VERSION } from '../payout-emails/templates';
 import {
   sendOpsClaimAttentionEmail,
   sendOpsLawFirmActivityEmail,
@@ -1536,8 +1541,9 @@ export class PayoutFlowService {
    * looks a doubtful one up first; ops hear of each that is still missing.
    * No new try starts once `timeLeftMs` is short: a Lexware that does not
    * answer can hold one release for about two minutes. Cases that staff
-   * have to look at first (closed, withdrawn, on hold, number typed by
-   * hand) are only listed for ops: no invoice, no invitation.
+   * have to look at first (closed, withdrawn, number typed by hand) are
+   * only listed for ops: no invoice, no invitation. A payout hold stops the
+   * invitation and the payout, not the invoice.
    */
   static async sweepMissingInvoices(
     opts: { now?: Date; timeLeftMs?: () => number } = {}
@@ -1548,8 +1554,6 @@ export class PayoutFlowService {
       .select({
         id: payoutReleases.id,
         claimId: payoutReleases.claimId,
-        status: claimsTable.status,
-        payoutHoldAt: claimsTable.payoutHoldAt,
         fee: fundsReceipts.fee,
         atlaesShare: fundsReceipts.atlaesShare,
         valueDate: fundsReceipts.valueDate,
@@ -1651,15 +1655,13 @@ export class PayoutFlowService {
   private static async invoiceForStaff(r: {
     id: string;
     claimId: string;
-    status: string | null;
-    payoutHoldAt: Date | null;
   }): Promise<string | null> {
-    if (r.status === 'rejected' || r.status === 'completed')
-      return `Needs a decision: the claim is ${r.status === 'rejected' ? 'rejected or withdrawn' : 'completed'}, but a matched payout is still open.`;
-    if (await hasExistingWithdrawal(r.claimId))
-      return 'Needs a decision: the client withdrew from the contract, but a matched payout is still open.';
-    if (r.payoutHoldAt)
-      return 'Needs a decision: the payout is on hold. The invoice is created once the hold is lifted.';
+    const claim = await this.getClaim(r.claimId);
+    if (claim.status === 'completed')
+      return 'Needs a decision: the claim is completed, but a matched payout is still open.';
+    const ended = await endedCauses(claim, r.id);
+    if (ended.length)
+      return `Needs a decision: ${endedText(ended)}, but a matched payout is still open.`;
     const { InvoicingService } = await import('../invoicing');
     const typed = await InvoicingService.handTypedNumber(r.id);
     return typed ? InvoicingService.handTypedNote(typed) : null;
@@ -1794,6 +1796,104 @@ export class PayoutFlowService {
     });
     await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(r.claimId);
+  }
+
+  /**
+   * ATLAES Admin (manager): the claim is rejected or withdrawn, and the
+   * client is to be invited to this matched payout all the same. From here
+   * on invitation, reminders and the unsigned follow-up run as usual.
+   */
+  static async inviteAnyway(
+    releaseId: string,
+    input: { reason: string },
+    actor: Actor
+  ): Promise<void> {
+    const reason = input.reason.trim();
+    if (!reason)
+      throw new PayoutFlowError(
+        'Give the reason for inviting the client',
+        400,
+        'reason_required'
+      );
+    const [found] = await db
+      .select({ claimId: payoutReleases.claimId })
+      .from(payoutReleases)
+      .where(eq(payoutReleases.id, releaseId))
+      .limit(1);
+    if (!found) throw new PayoutFlowError('Release not found', 404);
+    const { claimId } = found;
+    const causes = await endedCauses(await this.getClaim(claimId), releaseId);
+    if (!causes.length)
+      throw new PayoutFlowError(
+        'Nothing to decide: the claim is not rejected or withdrawn, or this was decided already',
+        409
+      );
+    const now = new Date();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      const [r] = await tx
+        .select({
+          status: payoutReleases.status,
+          matchedAt: payoutReleases.matchedAt,
+        })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId))
+        .for('update');
+      if (r?.status !== 'open')
+        throw new PayoutFlowError('This release is no longer open', 409);
+      if (!r.matchedAt)
+        throw new PayoutFlowError(
+          'Match the decision to these funds first',
+          409,
+          'not_matched'
+        );
+      const marked = await tx
+        .insert(payoutEmailLog)
+        .values(
+          causes.map((cause) => ({
+            claimId,
+            releaseId,
+            template: 'mark',
+            eventKey: inviteAnywayKey(releaseId, cause),
+            templateVersion: PAYOUT_TEMPLATE_VERSION,
+            recipient: '',
+            status: 'settled',
+            sentAt: now,
+          }))
+        )
+        .onConflictDoNothing({ target: payoutEmailLog.eventKey })
+        .returning({ id: payoutEmailLog.id });
+      if (!marked.length)
+        throw new PayoutFlowError('This was decided already', 409);
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'payout_invite_anyway',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { releaseId, causes, reason },
+      });
+      await tx
+        .update(payoutTasks)
+        .set({
+          status: 'done',
+          resolvedAt: now,
+          resolvedBy: actor.id,
+          resolutionNote: `Invite anyway: ${reason}`,
+        })
+        .where(
+          and(
+            eq(payoutTasks.releaseId, releaseId),
+            eq(payoutTasks.kind, 'ended_claim_payout'),
+            eq(payoutTasks.status, 'open')
+          )
+        );
+    });
+    await this.invoiceMatched(releaseId, actor);
+    await PayoutEmailService.run(claimId);
   }
 
   // ---------------- admin: decision (E2) ----------------

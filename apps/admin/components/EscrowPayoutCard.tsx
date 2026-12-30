@@ -7,6 +7,7 @@ import {
   clearReleaseDestination,
   clearReleaseReview,
   cancelRelease,
+  inviteAnyway,
   createReleaseInvoice,
   settleLexwareDocument,
   type OpenLexwareDocument,
@@ -998,6 +999,9 @@ function ReleaseRow({
           onMatch={(note, evidence) =>
             act.mutate(() => matchRelease(r.releaseId, note, evidence))
           }
+          onInvite={(reason) =>
+            act.mutate(() => inviteAnyway(r.releaseId, reason))
+          }
         />
       )}
       <PayoutMethodLine
@@ -1242,11 +1246,13 @@ function Readiness({
   r,
   busy,
   onMatch,
+  onInvite,
 }: {
   claimId: string;
   r: EscrowRelease;
   busy: boolean;
   onMatch: (note: string | null, evidenceDocumentId: string | null) => void;
+  onInvite: (reason: string) => void;
 }) {
   const x = r.readiness;
   const [note, setNote] = useState('');
@@ -1258,6 +1264,41 @@ function Readiness({
     enabled: needsReason,
   });
   const documents = (claim.data?.documents ?? []).filter((d) => d.document);
+  if (x.matchedAt && x.endedCauses?.length)
+    return (
+      <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+        <p className="font-medium">
+          {x.endedCauses.includes('rejected')
+            ? x.endedCauses.includes('withdrawn')
+              ? 'The claim is rejected and the client withdrew'
+              : 'The claim is rejected'
+            : 'The client withdrew from the contract'}
+        </p>
+        <p className="text-xs">
+          The payout is matched, but the client gets no invitation and no
+          reminders. A manager can invite the client anyway.
+        </p>
+        <Field
+          label="Why should the client be invited?"
+          htmlFor={`invite-note-${r.releaseId}`}
+        >
+          <textarea
+            id={`invite-note-${r.releaseId}`}
+            rows={2}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+        <Button
+          variant="primary"
+          disabled={busy || !note.trim()}
+          onClick={() => onInvite(note.trim())}
+        >
+          Invite anyway
+        </Button>
+      </div>
+    );
   if (x.matchedAt)
     return (
       <p className="text-xs text-gray-500">

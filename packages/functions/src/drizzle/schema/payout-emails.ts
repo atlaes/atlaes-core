@@ -56,6 +56,8 @@ export const PAYOUT_TASK_KINDS = [
   'review_overdue',
   'review_issue',
   'no_signature',
+  // Matched payout, but the claim is rejected or the client withdrew.
+  'ended_claim_payout',
   'transfer_record_incomplete',
   'payment_not_received',
   'email_fields_missing',

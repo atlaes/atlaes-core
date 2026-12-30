@@ -115,6 +115,19 @@ export interface PlannerRelease {
   delayUpdateBy?: IsoDate | null;
 }
 
+/** Why a matched payout has no client to invite (ended-claim.ts). */
+export type EndedCause = 'rejected' | 'withdrawn';
+
+export function endedText(causes: readonly EndedCause[]): string {
+  return causes
+    .map((c) =>
+      c === 'rejected'
+        ? 'the claim is rejected'
+        : 'the client withdrew from the contract'
+    )
+    .join(' and ');
+}
+
 export interface PlannerCase {
   claimId: string;
   product: PayoutProduct;
@@ -127,6 +140,11 @@ export interface PlannerCase {
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
   signingPaused?: boolean;
+  /**
+   * Gated: the claim is rejected or withdrawn and no manager has decided to
+   * invite the client anyway. Such a case is also `signingPaused`.
+   */
+  endedCauses?: EndedCause[];
   /** Contact pause in force (before the next-contact date). */
   contactPaused: boolean;
   /** The decision is known to have gone to the client directly. */
@@ -606,6 +624,20 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       `review_overdue:${d.id}`,
       `The client has not reviewed the decision; the review was due on ${d.reviewBy}. Silence is not acceptance.`,
       null,
+      true
+    );
+
+  // Not invited (or not reminded) because the case has ended: staff decide.
+  if (c.gated && open?.matched && c.endedCauses?.length)
+    task(
+      'ended_claim_payout',
+      `ended_claim_payout:${open.id}:${c.endedCauses.join('+')}`,
+      `The payout is matched, but ${endedText(c.endedCauses)}. ${
+        open.invitedOn
+          ? `The client was invited on ${open.invitedOn} and gets no reminders now.`
+          : 'The client is not invited.'
+      } Decide whether to invite the client. A manager can do that on the case under Escrow payout, with a reason. Close this task if the client is not to be invited.`,
+      open.id,
       true
     );
 

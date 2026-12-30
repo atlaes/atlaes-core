@@ -60,6 +60,8 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
+import { endedCauses } from '../payout-emails/ended-claim';
+import type { EndedCause } from '../payout-emails/planner';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated } from './readiness';
 import {
@@ -1196,6 +1198,11 @@ export class PayoutEscrowService {
     const typedNumbers = new Map<string, string | null>();
     for (const r of releases)
       typedNumbers.set(r.id, await InvoicingService.handTypedNumber(r.id));
+    // Matched, but the claim is rejected or withdrawn: a manager decides.
+    const ended = new Map<string, EndedCause[]>();
+    for (const r of releases)
+      if (r.status === 'open' && r.matchedAt)
+        ended.set(r.id, await endedCauses(claim, r.id));
     const transferOf = (releaseId: string) =>
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
@@ -1420,6 +1427,9 @@ export class PayoutEscrowService {
               readinessGap(published ?? null, r, releases) === null
                 ? matchHeldNote(r)
                 : null,
+            // Why the client is not invited although matched; [] = no such
+            // reason, or a manager decided to invite anyway.
+            endedCauses: ended.get(r.id) ?? [],
           },
         })),
       emails: emails.map((e) => ({

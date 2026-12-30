@@ -19,7 +19,12 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
-import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
+import {
+  payoutEmailLog,
+  payoutTasks,
+} from '../../drizzle/schema/payout-emails';
+import { clearPayoutAccountCache } from '../payout-accounts';
+import { PayoutEmailService } from '../payout-emails';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { fundsReceipts, invoices } from '../../drizzle/schema/payout-queue';
 import { publishedDecision } from '../../test/payout';
@@ -154,6 +159,9 @@ const later = (id: string) =>
     .where(eq(invoices.id, id));
 
 beforeAll(async () => {
+  // Without it nobody is invited, whatever else holds.
+  process.env.ATLAES_IBAN = 'DE02100100100006820101';
+  clearPayoutAccountCache();
   setInvoiceProviderForTests(provider);
   const [u, a] = await db
     .insert(users)
@@ -751,7 +759,7 @@ describe('a matched release without an invoice', () => {
   ][] = [
     [
       'a rejected claim',
-      /rejected or withdrawn/,
+      /the claim is rejected/,
       (id) => setClaim(id, { status: 'rejected' }),
     ],
     [
@@ -770,11 +778,6 @@ describe('a matched release without an invoice', () => {
           declarationText: 'test',
           receivedAt: new Date(),
         }),
-    ],
-    [
-      'a payout hold',
-      /on hold/,
-      (id) => setClaim(id, { payoutHoldAt: new Date() }),
     ],
     [
       'a number typed by hand',
@@ -815,6 +818,177 @@ describe('a matched release without an invoice', () => {
       .update(payoutReleases)
       .set({ status: 'cancelled' })
       .where(eq(payoutReleases.id, releaseId));
+  });
+
+  it('a payout hold stops the invitation, not the invoice', async () => {
+    const { id, releaseId } = await uninvoiced();
+    await setClaim(id, { payoutHoldAt: new Date() });
+    expect(await PayoutFlowService.sweepMissingInvoices()).toEqual({
+      found: 1,
+      missing: 0,
+      skipped: 0,
+    });
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect((await release(releaseId)).invoiceNumber).toMatch(/^NR-/);
+    expect(await invitations(id)).toBe(0);
+    expect(notices).toHaveLength(0);
+  });
+
+  const withdraw = (id: string) =>
+    db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId,
+      policyVersion: 'test',
+      declarationText: 'test',
+      receivedAt: new Date(),
+    });
+  const inDays = (n: number) => new Date(Date.now() + n * 86_400_000);
+  const taskOf = async (id: string, kind: string) =>
+    (
+      await db.select().from(payoutTasks).where(eq(payoutTasks.claimId, id))
+    ).filter((t) => t.kind === kind);
+  const asked = () =>
+    notices.filter((n) => n.subject.startsWith('Payout needs a decision'));
+  const keys = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(payoutEmailLog)
+        .where(eq(payoutEmailLog.claimId, id))
+    ).map((m) => m.eventKey);
+
+  it.each([
+    [
+      'rejected',
+      /the claim is rejected/,
+      (id: string) => setClaim(id, { status: 'rejected' }),
+    ],
+    ['withdrawn', /the client withdrew/, withdraw],
+  ] as const)(
+    'a payout matched on a %s claim waits for a manager',
+    async (cause, text, end) => {
+      const id = await newClaim();
+      await publishedDecision(id, 4000);
+      await end(id);
+      const { payoutReleaseId } = await fund(id);
+      // The invoice is not what staff are told about.
+      expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+      expect(await invitations(id)).toBe(0);
+      const [task] = await taskOf(id, 'ended_claim_payout');
+      expect(task).toMatchObject({
+        status: 'open',
+        urgent: true,
+        releaseId: payoutReleaseId,
+      });
+      expect(task.detail).toMatch(text);
+      // One mail a day, one task.
+      await PayoutEmailService.run(id);
+      expect(asked()).toHaveLength(1);
+      expect(asked()[0].detailLines.join(' ')).toMatch(text);
+      await PayoutEmailService.run(id, inDays(1));
+      expect(asked()).toHaveLength(2);
+      expect(await taskOf(id, 'ended_claim_payout')).toHaveLength(1);
+      const shown = async () =>
+        (await PayoutEscrowService.adminView(id)).releases[0].readiness
+          .endedCauses;
+      expect(await shown()).toEqual([cause]);
+
+      const invite = (reason: string) =>
+        PayoutFlowService.inviteAnyway(payoutReleaseId, { reason }, actor);
+      await expect(invite('  ')).rejects.toMatchObject({
+        code: 'reason_required',
+      });
+      expect(await invitations(id)).toBe(0);
+      await invite('The refund was granted after all');
+      expect(await invitations(id)).toBe(1);
+      expect(await shown()).toEqual([]);
+      expect(await taskOf(id, 'ended_claim_payout')).toMatchObject([
+        { status: 'done', resolvedBy: actor.id },
+      ]);
+      const audit = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.resourceId, id),
+            eq(auditLogs.action, 'payout_invite_anyway')
+          )
+        );
+      expect(audit).toMatchObject([
+        {
+          userId: actor.id,
+          details: {
+            releaseId: payoutReleaseId,
+            causes: [cause],
+            reason: 'The refund was granted after all',
+          },
+        },
+      ]);
+      await expect(invite('again')).rejects.toMatchObject({ status: 409 });
+
+      // From here on as usual.
+      await PayoutEmailService.run(id, inDays(8));
+      expect(
+        (await keys(id)).filter((k) => k.startsWith('E2:'))
+      ).not.toHaveLength(0);
+      await PayoutEmailService.run(id, inDays(31));
+      expect(await taskOf(id, 'no_signature')).toHaveLength(1);
+      expect(asked()).toHaveLength(2);
+      expect(await taskOf(id, 'ended_claim_payout')).toHaveLength(1);
+    }
+  );
+
+  it('invited first, then rejected: staff decide, also after 40 days', async () => {
+    const id = await newClaim();
+    await publishedDecision(id, 4000);
+    const { payoutReleaseId } = await fund(id);
+    expect(await invitations(id)).toBe(1);
+    await setClaim(id, { status: 'rejected' });
+    await PayoutEmailService.run(id, inDays(40));
+    expect((await keys(id)).filter((k) => k.startsWith('E2:'))).toEqual([]);
+    expect(await taskOf(id, 'no_signature')).toHaveLength(0);
+    const [task] = await taskOf(id, 'ended_claim_payout');
+    expect(task.detail).toMatch(/was invited on .* no reminders/);
+    expect(asked()).toHaveLength(1);
+
+    // Closed by staff: not to be invited, no more mails.
+    await PayoutEmailService.resolveTask(task.id, actor.id, 'Not to be paid');
+    await PayoutEmailService.run(id, inDays(41));
+    expect(asked()).toHaveLength(1);
+
+    // Decided for the rejection; a withdrawal afterwards asks again.
+    await PayoutFlowService.inviteAnyway(
+      payoutReleaseId,
+      { reason: 'Granted after all' },
+      actor
+    );
+    await PayoutEmailService.run(id, inDays(42));
+    expect(await taskOf(id, 'no_signature')).toHaveLength(1);
+    await withdraw(id);
+    await PayoutEmailService.run(id, inDays(43));
+    expect(
+      (await taskOf(id, 'ended_claim_payout')).filter(
+        (t) => t.status === 'open'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('the daily check creates the invoice after "Invite anyway"', async () => {
+    const { id, releaseId } = await uninvoiced();
+    await setClaim(id, { status: 'rejected' });
+    const step = vi
+      .spyOn(InvoicingService, 'createForRelease')
+      .mockResolvedValue(null);
+    await PayoutFlowService.inviteAnyway(
+      releaseId,
+      { reason: 'Granted after all' },
+      actor
+    );
+    step.mockRestore();
+    expect(await invitations(id)).toBe(0);
+    await PayoutFlowService.sweepMissingInvoices();
+    expect(await rows(id)).toMatchObject([{ status: 'issued' }]);
+    expect(await invitations(id)).toBe(1);
   });
 
   it('a number typed by hand stays until staff looked in Lexware', async () => {
