@@ -64,23 +64,26 @@ export async function claimOfPath(path: string): Promise<string | null> {
 type Body = { [key: string]: unknown };
 
 /**
- * The JSON body of a write. Hono keeps it, so the route reads it again. The
- * routes parse JSON whatever the content type says, so the type does not
- * decide here either: anything but declared JSON is looked at by its first
- * bytes, and an upload stays unread for its route.
+ * The JSON body of a write. The routes parse JSON whatever the content type
+ * says, so only `multipart/…` counts as an upload here: it is left unread
+ * for its route, which then cannot read it as JSON either. Everything else
+ * is read as bytes, which Hono keeps for the route in any form.
  */
 async function jsonBody(c: Context): Promise<Body> {
-  const { raw, method } = c.req;
-  if (['GET', 'HEAD'].includes(method)) return {};
-  if (!raw.bodyUsed && !/json/i.test(c.req.header('content-type') ?? '')) {
-    const reader = raw.clone().body?.getReader();
-    if (!reader) return {};
-    const { value } = await reader.read();
-    reader.cancel().catch(() => undefined);
-    if (!/^\s*(\{|$)/.test(new TextDecoder().decode(value))) return {};
+  const { req } = c;
+  if (['GET', 'HEAD'].includes(req.method)) return {};
+  const [mediaType] = (req.header('content-type') ?? '').split(';');
+  if (/^\s*multipart\//i.test(mediaType)) {
+    req.json = req.text = () =>
+      Promise.reject(new SyntaxError('An upload is not JSON'));
+    return {};
   }
-  const body = await c.req.json().catch(() => null);
-  return body && typeof body === 'object' ? (body as Body) : {};
+  try {
+    const body = JSON.parse(new TextDecoder().decode(await req.arrayBuffer()));
+    return body && typeof body === 'object' ? (body as Body) : {};
+  } catch {
+    return {};
+  }
 }
 
 /**

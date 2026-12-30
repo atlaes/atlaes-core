@@ -40,6 +40,7 @@ import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { FollowUpsService } from '../services/follow-ups';
+import { ClaimsApplicationService } from '../services/claims-application';
 import { ClosedCasesService } from '../services/closed-cases';
 import { LawFirmService } from '../services/law-firm';
 import { LawFirmLettersService } from '../services/law-firm-letters';
@@ -514,23 +515,80 @@ describe('a closed case for the case manager', () => {
       expect(res.status).toBe(403);
       expect((await json(res)).code).toBe('closed_case_restricted');
     }
-    // The routes read JSON under any content type.
-    const disguised = await app.request(`/api/admin${path}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${tokens.case_manager}`,
-        'Content-Type': 'multipart/form-data; boundary=x',
-      },
-      body: JSON.stringify({ claimId: closed }),
-    });
-    expect(disguised.status).toBe(403);
+    // The routes read JSON under any content type, in any chunks.
+    const send = (type: string, claimId: string) => {
+      const bytes = new TextEncoder().encode(
+        `\uFEFF${JSON.stringify({ claimId })}`
+      );
+      return app.request(`/api/admin${path}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens.case_manager}`,
+          'Content-Type': type,
+        },
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes.slice(0, 1));
+            controller.enqueue(bytes.slice(1));
+            controller.close();
+          },
+        }),
+        duplex: 'half',
+      } as RequestInit);
+    };
+    for (const type of [
+      'text/plain',
+      'application/octet-stream',
+      'application/x-www-form-urlencoded',
+      'text/plain; x=multipart/form-data',
+    ])
+      expect((await send(type, closed)).status, type).toBe(403);
+    // An upload has no JSON for any route.
+    const upload = await send('multipart/form-data; boundary=x', closed);
+    expect(upload.status).toBeGreaterThanOrEqual(400);
     expect(assign).not.toHaveBeenCalled();
+    expect((await send('text/plain', active)).status).toBe(200);
+    assign.mockClear();
     // The route still gets its body after the guard has read it.
     const ok = await call('case_manager', 'POST', path, { claimId: active });
     expect(ok.status).toBe(200);
     expect(assign.mock.calls[0][0]).toMatchObject({ claimId: active });
     const own = await call('manager', 'POST', path, { claimId: closed });
     expect(own.status).toBe(200);
+  });
+
+  it('takes an upload on an open claim, whatever its boundary', async () => {
+    const open = await makeClaim('processing');
+    const closed = await makeClaim('completed');
+    const bytes: number[][] = [];
+    vi.spyOn(
+      ClaimsApplicationService,
+      'attachExtraDocument'
+    ).mockImplementation(async (_claim, _user, file) => {
+      bytes.push([...new Uint8Array(await (file as File).arrayBuffer())]);
+      return { id: 'doc' } as never;
+    });
+    const upload = (who: Who, id: string, boundary: string) =>
+      app.request(`/api/admin/claims/${id}/documents`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokens[who]}`,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        },
+        body: Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n`
+          ),
+          Buffer.from([0x25, 0xff, 0x00, 0xfe]),
+          Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]),
+      });
+    for (const who of ['case_manager', 'manager'] as const)
+      for (const boundary of ['x1', 'aJsOnb'])
+        expect((await upload(who, open, boundary)).status).toBe(201);
+    expect(bytes).toEqual(Array(4).fill([0x25, 0xff, 0x00, 0xfe]));
+    expect((await upload('case_manager', closed, 'aJsOnb')).status).toBe(403);
+    expect(bytes).toHaveLength(4);
   });
 
   it('files letters, but records no decision from one', async () => {
