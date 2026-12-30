@@ -1,0 +1,280 @@
+/**
+ * What Home shows and where its links go, apart from React. Tested in
+ * packages/functions/src/utils/staff-home-rules.test.ts (this app has no
+ * test runner), so import types only.
+ */
+import type { AssignResult, QueueGroup, QueueTask } from './staff-home-api';
+import type { TaskPerson } from './staff-tasks-api';
+
+export type HomeTab = 'my_work' | 'team' | 'management';
+export const HOME_TABS: { key: HomeTab; label: string }[] = [
+  { key: 'my_work', label: 'My Work' },
+  { key: 'team', label: 'Team Overview' },
+  { key: 'management', label: 'Management' },
+];
+
+export const GROUP_LABELS: Record<QueueGroup, string> = {
+  urgent: 'Urgent',
+  overdue: 'Overdue',
+  today: 'Due today',
+  upcoming: 'Upcoming',
+};
+export const GROUPS = Object.keys(GROUP_LABELS) as QueueGroup[];
+
+// ---------------------------------------------------------------- greeting
+
+/** `count`: urgent, overdue and due today together; null: not known yet. */
+export function greeting(
+  hour: number,
+  firstName: string | null | undefined,
+  count: number | null
+): string {
+  const part =
+    hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const hello = firstName?.trim()
+    ? `${part}, ${firstName.trim()}.`
+    : `${part}.`;
+  if (count === null) return hello;
+  return `${hello} You have ${count} ${count === 1 ? 'task' : 'tasks'} requiring attention today.`;
+}
+
+// ----------------------------------------------------------------- context
+
+/** Which list, with which filters. Lives in the address of Home. */
+export interface QueueContext {
+  tab: HomeTab;
+  /** My Work: the tasks nobody has yet. */
+  scope?: 'unassigned';
+  /** My Work: one of the filters the server offers. */
+  filter?: string;
+  /** Team Overview: a staff id, 'unassigned', 'former' or 'all'. */
+  owner?: string;
+  /** Team Overview: the count that was selected. */
+  group?: QueueGroup | 'current';
+  /** My Work: Upcoming is unfolded. */
+  upcoming?: boolean;
+}
+
+export function contextQuery(ctx: QueueContext): string {
+  const q = new URLSearchParams({ tab: ctx.tab });
+  if (ctx.scope) q.set('scope', ctx.scope);
+  if (ctx.filter && ctx.filter !== 'all') q.set('filter', ctx.filter);
+  if (ctx.owner) q.set('owner', ctx.owner);
+  if (ctx.owner && ctx.group) q.set('group', ctx.group);
+  if (ctx.upcoming) q.set('upcoming', '1');
+  return q.toString();
+}
+
+/** `fallback`: the tab when the address names none. */
+export function parseContext(
+  query: { get(name: string): string | null },
+  fallback: HomeTab = 'my_work'
+): QueueContext {
+  const tab = query.get('tab');
+  const group = query.get('group');
+  const owner = query.get('owner') || undefined;
+  const scope = query.get('scope');
+  return {
+    tab: HOME_TABS.find((t) => t.key === tab)?.key ?? fallback,
+    scope: scope === 'unassigned' ? scope : undefined,
+    filter: query.get('filter') || undefined,
+    owner,
+    group:
+      owner && (group === 'current' || GROUPS.some((g) => g === group))
+        ? (group as QueueContext['group'])
+        : undefined,
+    upcoming: query.get('upcoming') === '1' || undefined,
+  };
+}
+
+export const homeHref = (ctx: QueueContext, taskId?: string | null) =>
+  `/home?${contextQuery(ctx)}${taskId ? `#task-${taskId}` : ''}`;
+
+// -------------------------------------------------------------------- list
+
+/** Work that arrived and can be done now, whatever its date. */
+const REVIEW_TYPES = [
+  'application_review',
+  'correction_review',
+  'eligibility_review',
+  'drv_letter',
+  'internal_review',
+];
+export const isReview = (t: Pick<QueueTask, 'type'>) =>
+  REVIEW_TYPES.includes(t.type);
+
+/** The tasks of this filter or count, in the order of the list. */
+export function filterQueue<T extends Pick<QueueTask, 'filters' | 'group'>>(
+  tasks: T[],
+  ctx: QueueContext
+): T[] {
+  return tasks.filter(
+    (t) =>
+      (!ctx.filter || ctx.filter === 'all' || t.filters.includes(ctx.filter)) &&
+      (!ctx.group ||
+        (ctx.group === 'current'
+          ? t.group !== 'upcoming'
+          : t.group === ctx.group))
+  );
+}
+
+/**
+ * What is on the screen: on My Work a folded Upcoming still shows the
+ * reviews that can be done now.
+ */
+export function visibleQueue<
+  T extends Pick<QueueTask, 'filters' | 'group' | 'type'>,
+>(tasks: T[], ctx: QueueContext): T[] {
+  return filterQueue(tasks, ctx).filter(
+    (t) =>
+      ctx.tab !== 'my_work' ||
+      ctx.upcoming ||
+      t.group !== 'upcoming' ||
+      isReview(t)
+  );
+}
+
+// ------------------------------------------------------------------- links
+
+type TaskFacts = Pick<QueueTask, 'type' | 'source' | 'claim' | 'createdByRule'>;
+
+/** The section where the work of this task is done. */
+export function taskTarget(
+  t: TaskFacts,
+  /** False for the caller, who has no claim pages. */
+  caseStaff: boolean
+): { path: string; hash: string; label: string } | null {
+  if (!caseStaff) return { path: '/follow-ups', hash: '', label: 'Open calls' };
+  if (t.source?.type === 'drv_letter')
+    return {
+      path: `/letters?letter=${t.source.id}`,
+      hash: '',
+      label: 'Open letter',
+    };
+  if (t.source?.type === 'lead')
+    return {
+      path: `/eligibility-leads?lead=${t.source.id}`,
+      hash: '',
+      label: 'Open enquiry',
+    };
+  if (!t.claim) return null;
+  const path = `/claims/${t.claim.id}`;
+  if (t.source?.type === 'claim_review')
+    return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'payout_task')
+    return { path, hash: 'payout', label: 'Open payout' };
+  // The question itself, and "read the answer" for who asked it.
+  if (
+    t.type === 'internal_review' ||
+    t.createdByRule === 'internal_review_answered'
+  )
+    return { path, hash: 'internal-reviews', label: 'Open internal review' };
+  if (t.type === 'customer_update')
+    return { path, hash: 'client-emails', label: 'Open client e-mails' };
+  return { path, hash: 'tasks', label: 'Open task' };
+}
+
+/** The link carries the list along, for "Save and next" and the way back. */
+export function taskHref(
+  t: TaskFacts & { id: string },
+  ctx: QueueContext,
+  caseStaff: boolean
+): string | null {
+  const target = taskTarget(t, caseStaff);
+  if (!target) return null;
+  const query = new URLSearchParams({ task: t.id, from: contextQuery(ctx) });
+  return `${target.path}${target.path.includes('?') ? '&' : '?'}${query}${target.hash ? `#${target.hash}` : ''}`;
+}
+
+/** A new query for the same page that stays with its task from Home. */
+export function keepTask(
+  current: { get(name: string): string | null },
+  query: Record<string, string>
+): string {
+  const next = new URLSearchParams(query);
+  for (const key of ['task', 'from']) {
+    const value = current.get(key);
+    if (value !== null) next.set(key, value);
+  }
+  return next.toString();
+}
+
+/** Time to read the result, or to stay, before the next task opens. */
+export const NEXT_AFTER_SECONDS = 5;
+
+/**
+ * The seconds until the next task opens; null: it opens on a click only.
+ * It never opens by itself over unsaved text, nor once the person uses a
+ * field of the page or chose to stay.
+ */
+export function countdown(
+  event: 'done' | 'tick' | 'field_used' | 'stay',
+  seconds: number | null,
+  unsaved: boolean
+): number | null {
+  if (unsaved || event === 'field_used' || event === 'stay') return null;
+  if (event === 'done') return NEXT_AFTER_SECONDS;
+  return seconds === null ? null : Math.max(0, seconds - 1);
+}
+
+/** Of the fields typed in: is one still on the page with text in it? */
+export const holdsText = (
+  fields: Iterable<{ isConnected: boolean; text: string }>
+) => Array.from(fields).some((f) => f.isConnected && !!f.text.trim());
+
+/**
+ * The task after this one. `order`: the list as it was when this task was
+ * opened; `now`: what is still on it. After the last one it goes on with
+ * the first that is left; null: nothing is left.
+ */
+export function nextTask<T extends { id: string }>(
+  order: string[],
+  currentId: string,
+  now: T[]
+): T | null {
+  const left = new Map(
+    now.filter((t) => t.id !== currentId).map((t) => [t.id, t])
+  );
+  const at = order.indexOf(currentId);
+  const after = at < 0 ? [] : order.slice(at + 1);
+  const id = after.find((x) => left.has(x));
+  return (id && left.get(id)) || now.find((t) => t.id !== currentId) || null;
+}
+
+// -------------------------------------------------------------- assignment
+
+/** People who may own every one of the selected tasks. */
+export function commonAssignees(lists: TaskPerson[][]): TaskPerson[] {
+  const [first = [], ...rest] = lists;
+  return first.filter((p) => rest.every((l) => l.some((q) => q.id === p.id)));
+}
+
+/** Taking a task from somebody needs a reason. */
+export const reasonNeeded = (
+  tasks: Pick<QueueTask, 'owner'>[],
+  ownerId: string
+) => tasks.some((t) => t.owner && t.owner.id !== ownerId);
+
+/** The outcome in words: a summary, and one line per refused task. */
+export function assignSummary(
+  result: AssignResult,
+  titleOf: (id: string) => string
+): { text: string; problems: string[] } {
+  const n = result.assigned;
+  const same = result.results.filter((r) => r.result === 'unchanged').length;
+  return {
+    text: [
+      `${n} ${n === 1 ? 'task' : 'tasks'} assigned.`,
+      same ? `${same} already belonged to this person.` : '',
+      result.refused ? `${result.refused} not changed:` : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    problems: result.results
+      .filter((r) => r.result === 'refused')
+      .map((r) => `${titleOf(r.id)}: ${r.error ?? 'Not saved'}`),
+  };
+}
+
+export const ageLabel = (days: number) =>
+  days === 0 ? 'today' : days === 1 ? '1 day' : `${days} days`;

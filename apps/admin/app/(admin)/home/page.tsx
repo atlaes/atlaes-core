@@ -1,192 +1,135 @@
 'use client';
 
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowRight } from 'lucide-react';
-import { getOverview, AttentionItem, ActivityItem, CASE_TYPE_LABELS } from '@/lib/admin-api';
-import { useAuth } from '@/contexts/AuthContext';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth, useCan } from '@/contexts/AuthContext';
+import { getMyWork, setLandingTab, visitHome } from '@/lib/staff-home-api';
 import {
-  CLAIM_STATUS_LABEL,
-  PageHeader,
-  Pill,
-  Spinner,
-  StatTile,
-  formatDate,
-} from '@/components/ui';
+  HOME_TABS,
+  contextQuery,
+  greeting,
+  homeHref,
+  parseContext,
+  type QueueContext,
+} from '@/lib/staff-home-rules';
+import { ManagementPanel } from '@/components/home/Management';
+import { MyWorkPanel } from '@/components/home/MyWork';
+import { TeamOverviewPanel } from '@/components/home/TeamOverview';
+import { useScrollToHash } from '@/components/home/useScrollToHash';
+import { Button, ErrorText, PageHeader, Spinner } from '@/components/ui';
 
-const FIRM_EVENT_LABELS: Record<string, string> = {
-  downloaded: 'downloaded the package',
-  submitted: 'sent the letter to the provider',
-  response_received: 'recorded a provider response',
-  closed: 'closed the case',
-  reference_set: 'set the file number',
-  correspondence_uploaded: 'uploaded correspondence',
-  drv_letter_received: 'filed a DRV letter (return channel)',
-};
+const HOME_STATE = ['staff-home-state'];
 
-function describe(a: ActivityItem): string {
-  const m = (a.metadata ?? {}) as Record<string, any>;
-  if (m.type === 'admin_note') return `Ops left a note${m.note ? `: “${String(m.note).slice(0, 80)}”` : ''}`;
-  if (m.type === 'law_firm_event') return `Law firm ${FIRM_EVENT_LABELS[String(m.event)] ?? String(m.event)}`;
-  if (m.action === 'decision_type_overridden') return 'Document recorded as a refund decision after all';
-  if (m.action === 'decision_upload_rejected') return 'Client upload rejected: not the refund decision';
-  if (m.action === 'handling_route_update') return `Handling set to ${m.handlingRoute === 'law_firm' ? 'law firm' : 'direct'}`;
-  if (a.previousState && a.previousState !== a.state) {
-    return `Status ${CLAIM_STATUS_LABEL[a.previousState] ?? a.previousState} → ${CLAIM_STATUS_LABEL[a.state] ?? a.state}`;
-  }
-  return `Status ${CLAIM_STATUS_LABEL[a.state] ?? a.state}`;
-}
-
-function greeting() {
-  const h = new Date().getHours();
-  return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-}
-
-function AttentionGroup({
-  title,
-  hint,
-  items,
-  href,
-  ageLabel,
-  empty,
-}: {
-  title: string;
-  hint: string;
-  items: AttentionItem[];
-  href: string;
-  ageLabel: (i: AttentionItem) => string;
-  empty: string;
-}) {
-  return (
-    <section className="rounded-lg border border-gray-200 bg-white">
-      <header className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
-        <div>
-          <h2 className="text-sm font-semibold text-gray-900">
-            {title}
-            {items.length > 0 && (
-              <span className="ml-2 rounded-full bg-gray-100 px-1.5 text-xs tabular-nums text-gray-600">
-                {items.length}
-              </span>
-            )}
-          </h2>
-          <p className="text-xs text-gray-500">{hint}</p>
-        </div>
-        <Link href={href} className="flex items-center gap-1 text-xs text-brand-dark hover:underline">
-          View all <ArrowRight className="h-3 w-3" />
-        </Link>
-      </header>
-      {items.length === 0 ? (
-        <p className="px-4 py-4 text-sm text-gray-400">{empty}</p>
-      ) : (
-        <ul className="divide-y divide-gray-100">
-          {items.map((i) => (
-            <li key={i.id}>
-              <Link href={`/claims/${i.id}`} className="flex items-center justify-between gap-3 px-4 py-2 hover:bg-gray-50">
-                <span className="min-w-0">
-                  <span className="block truncate text-sm text-gray-900">{i.claimantName ?? i.email ?? i.id.slice(0, 8)}</span>
-                  <span className="block truncate text-xs text-gray-500">
-                    {CASE_TYPE_LABELS[i.caseType] ?? 'No product'}
-                    {i.handlingRoute === 'law_firm' ? ' · law firm' : ''}
-                    {i.lawFirmRef ? ` · ${i.lawFirmRef}` : ''}
-                  </span>
-                </span>
-                <span className={`flex-none text-xs tabular-nums ${i.ageDays >= 7 ? 'text-red-700' : i.ageDays >= 3 ? 'text-amber-700' : 'text-gray-500'}`}>
-                  {ageLabel(i)}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
+/**
+ * Home: My Work for everyone, Team Overview and Management for managers.
+ * The tab, the filter and the selected person are in the address, so the
+ * way back from a claim leads to the same list.
+ */
 export default function HomePage() {
   const { user } = useAuth();
-  const overview = useQuery({ queryKey: ['admin-overview'], queryFn: getOverview, refetchInterval: 60_000 });
+  const manager = useCan()('team.view');
+  const router = useRouter();
+  const params = useSearchParams();
+  const queryClient = useQueryClient();
 
-  if (overview.isLoading) return <Spinner full />;
-  const data = overview.data;
-  if (!data) return <PageHeader title="Could not load the overview" />;
+  // Opening Home and coming back to its window count as a look; the
+  // refresh of the lists every minute does not.
+  const state = useQuery({
+    queryKey: HOME_STATE,
+    queryFn: visitHome,
+    staleTime: 0,
+    refetchOnWindowFocus: 'always',
+  });
+  const mine = useQuery({
+    queryKey: ['staff-home', 'my-work', state.data?.newSince ?? null],
+    queryFn: () => getMyWork('mine'),
+    enabled: !state.isLoading,
+    refetchInterval: 60_000,
+  });
+  const remember = useMutation({
+    mutationFn: setLandingTab,
+    onSuccess: (next) => queryClient.setQueryData(HOME_STATE, next),
+  });
+  useScrollToHash(!!mine.data);
 
-  const age = (i: AttentionItem) => (i.ageDays === 0 ? 'today' : i.ageDays === 1 ? '1 day' : `${i.ageDays} days`);
+  if (state.isLoading) return <Spinner full />;
+
+  const landing = state.data?.landingTab ?? 'my_work';
+  const wanted = parseContext(params, landing);
+  // Someone else's link to a manager tab opens My Work.
+  const ctx: QueueContext =
+    manager || wanted.tab === 'my_work' ? wanted : { tab: 'my_work' };
+  const setCtx = (next: QueueContext) =>
+    router.replace(`/home?${contextQuery(next)}`, { scroll: false });
+  const counts = mine.data?.counts;
 
   return (
     <div>
       <PageHeader
-        title={`${greeting()}${user?.profile?.firstName ? `, ${user.profile.firstName}` : ''}`}
-        subtitle="What needs ops today, and what changed last."
+        title={greeting(
+          new Date().getHours(),
+          user?.profile?.firstName,
+          counts?.current ?? null
+        )}
+        actions={
+          ctx.tab !== 'my_work' && !!counts?.urgent ? (
+            <Link
+              href={homeHref({ tab: 'my_work' })}
+              className="rounded-md bg-red-50 px-3 py-1.5 text-sm font-medium text-red-800 hover:underline"
+            >
+              Your urgent tasks: {counts.urgent}
+            </Link>
+          ) : null
+        }
       />
-
-      <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Waiting for ops" value={data.counts.submitted} hint="submitted, not yet processed" />
-        <StatTile label="In processing" value={data.counts.processing} hint="with provider or lettershop" />
-        <StatTile label="With the law firm" value={data.counts.lawFirm} hint="handled by Vividius" />
-        <StatTile label="Completed this week" value={data.counts.completedThisWeek} />
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <div className="space-y-4">
-          <AttentionGroup
-            title="Submitted, waiting for ops"
-            hint="Oldest first. Move them to processing once the package has gone out."
-            items={data.attention.submitted}
-            href="/claims?view=needs-ops"
-            ageLabel={(i) => `waiting ${age(i)}`}
-            empty="Nothing waiting. Every submitted claim has been picked up."
-          />
-          <AttentionGroup
-            title="Provider responses from the law firm"
-            hint="Vividius uploaded a reply and recorded it. Read it and move the claim on."
-            items={data.attention.responses}
-            href="/claims?view=law-firm"
-            ageLabel={(i) => `received ${age(i)} ago`}
-            empty="No responses waiting."
-          />
-          <AttentionGroup
-            title="bAV claims without a package"
-            hint="Submitted but no letter package stored. Open and regenerate."
-            items={data.attention.missingPackage}
-            href="/claims?view=bav"
-            ageLabel={(i) => `submitted ${age(i)} ago`}
-            empty="Every submitted bAV claim has its package."
-          />
-          <AttentionGroup
-            title="Payment not through"
-            hint="Past draft with payment pending or failed."
-            items={data.attention.paymentIssues}
-            href="/claims?view=all"
-            ageLabel={(i) => i.paymentStatus ?? 'pending'}
-            empty="All payments are in."
-          />
+      {manager && (
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-2 border-b border-gray-200">
+          <nav className="flex gap-1" aria-label="Home">
+            {HOME_TABS.map((t) => (
+              <Link
+                key={t.key}
+                href={homeHref({ tab: t.key })}
+                aria-current={ctx.tab === t.key ? 'page' : undefined}
+                className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
+                  ctx.tab === t.key
+                    ? 'border-brand-dark font-medium text-brand-dark'
+                    : 'border-transparent text-gray-500 hover:text-gray-800'
+                }`}
+              >
+                {t.label}
+                {t.key === 'my_work' && counts ? ` (${counts.current})` : ''}
+              </Link>
+            ))}
+          </nav>
+          {state.data &&
+            (ctx.tab === landing ? (
+              <span className="pb-2 text-xs text-gray-500">
+                Home opens on this tab
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="mb-1"
+                disabled={remember.isPending}
+                onClick={() => remember.mutate(ctx.tab)}
+              >
+                Always open Home on this tab
+              </Button>
+            ))}
         </div>
-
-        <aside>
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">Recent activity</h2>
-          {data.activity.length === 0 ? (
-            <p className="text-sm text-gray-400">Nothing yet.</p>
-          ) : (
-            <ol className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white">
-              {data.activity.map((a) => (
-                <li key={a.id} className="px-3 py-2">
-                  <Link href={`/claims/${a.claimId}`} className="block hover:underline">
-                    <span className="block text-sm text-gray-900">{a.claimantName ?? a.claimId.slice(0, 8)}</span>
-                  </Link>
-                  <p className="text-xs text-gray-600">{describe(a)}</p>
-                  <p className="text-xs text-gray-400">
-                    {formatDate(a.createdAt, true)}
-                    {a.triggeredBy ? ` · ${a.triggeredBy === 'law_firm' ? 'law firm' : a.triggeredBy}` : ''}
-                  </p>
-                </li>
-              ))}
-            </ol>
-          )}
-          <p className="mt-3 text-xs text-gray-400">
-            <Pill>Refreshes every minute</Pill>
-          </p>
-        </aside>
-      </div>
+      )}
+      {remember.isError && (
+        <ErrorText error={remember.error} fallback="Could not save the tab" />
+      )}
+      {ctx.tab === 'team' ? (
+        <TeamOverviewPanel ctx={ctx} setCtx={setCtx} />
+      ) : ctx.tab === 'management' ? (
+        <ManagementPanel ctx={ctx} />
+      ) : (
+        <MyWorkPanel mine={mine} ctx={ctx} setCtx={setCtx} />
+      )}
     </div>
   );
 }

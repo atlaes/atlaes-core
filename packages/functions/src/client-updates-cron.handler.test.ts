@@ -6,7 +6,12 @@ const h = vi.hoisted(() => {
     order.push(name);
     return value;
   };
-  const tasks = { closed: 1, released: 0, opened: 2 };
+  const tasks = {
+    closed: 1,
+    released: 0,
+    opened: 2,
+    alerted: 0 as number | null,
+  };
   return { order, step, tasks, runDaily: vi.fn() };
 });
 vi.mock('./services/law-firm', () => ({
@@ -25,7 +30,20 @@ vi.mock('./services/staff-tasks/sources', () => ({
   },
 }));
 
+import { desc, eq } from 'drizzle-orm';
+import { db } from './utils/db';
+import { scheduledRuns } from './drizzle/schema/scheduled-runs';
 import { handler } from './client-updates-cron.handler';
+
+const lastRun = async () =>
+  (
+    await db
+      .select()
+      .from(scheduledRuns)
+      .where(eq(scheduledRuns.job, 'client_updates'))
+      .orderBy(desc(scheduledRuns.startedAt))
+      .limit(1)
+  )[0];
 
 describe('client updates cron', () => {
   beforeEach(() => {
@@ -38,6 +56,23 @@ describe('client updates cron', () => {
     expect(h.order).toEqual(['overdue', 'review', 'updates', 'tasks']);
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).staffTasks).toEqual(h.tasks);
+    expect(await lastRun()).toMatchObject({
+      status: 'ok',
+      error: null,
+      result: { warnings: 0, staffTasks: h.tasks },
+    });
+  });
+
+  it('a part that failed marks the recorded run as failed', async () => {
+    h.runDaily.mockImplementation(h.step('updates', { warnings: [] }));
+    h.tasks.alerted = null;
+    const res = await handler({});
+    h.tasks.alerted = 0;
+    expect(res.statusCode).toBe(200);
+    expect(await lastRun()).toMatchObject({
+      status: 'failed',
+      error: 'Alerts for overdue staff tasks: see the log',
+    });
   });
 
   it('checks them also when the client updates fail', async () => {

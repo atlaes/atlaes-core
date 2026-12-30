@@ -11,7 +11,9 @@ export type OpsSettingKey =
   | 'payout_signing'
   | 'payout_signer'
   | 'summitfx_stall'
-  | 'staff_task_owners';
+  | 'staff_task_owners'
+  | 'staff_task_targets'
+  | 'staff_overdue_alert';
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -32,6 +34,23 @@ export interface StaffTaskOwnersSetting {
   eligibility_review: string | null;
   drv_letter: string | null;
   payout_alert: string | null;
+  /** A manager; preselected when someone asks for an internal review. */
+  internal_review: string | null;
+}
+
+/** Berlin working days until a new automatic task is due. */
+export type StaffTaskTargetsSetting = Record<
+  keyof StaffTaskOwnersSetting,
+  number
+>;
+
+/** When an overdue staff task is shown to a manager, and to which. */
+export interface StaffOverdueAlertSetting {
+  afterWorkingDays: number;
+  /** Null: every manager sees the alerts. */
+  managerId: string | null;
+  /** For tasks the first manager has. */
+  otherManagerId: string | null;
 }
 
 /** Paused: no client can sign a payment instruction. */
@@ -164,6 +183,14 @@ export async function saveOpsSetting(
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'staff_task_targets',
+  value: StaffTaskTargetsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'staff_overdue_alert',
+  value: StaffOverdueAlertSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -177,6 +204,8 @@ export async function saveOpsSetting(
     | PayoutSignerSetting
     | SummitFxStallSetting
     | StaffTaskOwnersSetting
+    | StaffTaskTargetsSetting
+    | StaffOverdueAlertSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

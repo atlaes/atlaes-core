@@ -54,6 +54,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
+import { alertOverdue } from './overdue';
 import {
   closeForSource,
   lockTask,
@@ -95,7 +96,7 @@ export interface By {
   reason: string;
 }
 
-async function guarded(
+export async function guarded(
   exec: Executor,
   what: string,
   meta: Record<string, unknown>,
@@ -764,28 +765,49 @@ export class StaffTaskSources {
    * The daily check: closes stale tasks, releases owners who lost the right
    * to a task, and opens a missing task of the two sources that write it
    * after their own record. Only for work newer than the first task there
-   * is: older work is the manager's decision (`backfill`).
+   * is: older work is the manager's decision (`backfill`). Last, tasks
+   * overdue too long are shown to a manager; `alerted` is null when only
+   * that failed. Every step runs, whatever became of the ones before; then
+   * the first error is thrown.
    */
   static async daily(): Promise<{
     closed: number;
     released: number;
     opened: number;
+    alerted: number | null;
   }> {
-    const closed = await this.closeStale();
-    let released = 0;
-    await guarded(db, 'owners', {}, async (tx) => {
-      released = await releaseOwners(tx, null);
+    const errors: unknown[] = [];
+    const step = async (what: string, run: () => Promise<number>) => {
+      try {
+        return await run();
+      } catch (error) {
+        logger.error(`Staff task check: ${what} failed`, toErrorMeta(error));
+        errors.push(error);
+        return 0;
+      }
+    };
+    const closed = await step('stale tasks', () => this.closeStale());
+    const released = await step('owners', () =>
+      db.transaction((tx: any) => releaseOwners(tx, null))
+    );
+    const opened = await step('missing tasks', async () => {
+      const [first] = await db
+        .select({ at: staffTasks.createdAt })
+        .from(staffTasks)
+        .orderBy(staffTasks.createdAt)
+        .limit(1);
+      const missing = first
+        ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
+        : [];
+      for (const m of missing) await m.open();
+      return missing.length;
     });
-    const [first] = await db
-      .select({ at: staffTasks.createdAt })
-      .from(staffTasks)
-      .orderBy(staffTasks.createdAt)
-      .limit(1);
-    const missing = first
-      ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
-      : [];
-    for (const m of missing) await m.open();
-    return { closed, released, opened: missing.length };
+    const alerted = await alertOverdue().catch((error: unknown) => {
+      logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
+      return null;
+    });
+    if (errors.length) throw errors[0];
+    return { closed, released, opened, alerted };
   }
 }
 
@@ -796,6 +818,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
+  internal_review:
+    'It closes when a manager answers the question under “Internal reviews” on the claim.',
 };
 
 export const taskTypeLabel = (type: string) =>

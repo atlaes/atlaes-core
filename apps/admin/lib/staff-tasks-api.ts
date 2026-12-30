@@ -16,6 +16,8 @@ export interface TaskPerson {
   id: string;
   name: string | null;
   email: string;
+  /** On lists of people: away today, and who covers. */
+  absent?: { until: string; substituteId: string | null } | null;
 }
 
 export interface StaffTask {
@@ -27,15 +29,23 @@ export interface StaffTask {
   status: StaffTaskStatus;
   priority: StaffTaskPriority;
   owner: TaskPerson | null;
+  /** Set: the viewer covers for its owner today. */
+  cover?: { forUserId: string; forName: string } | null;
+  /** The owner is away and nobody who may do it covers. */
+  uncovered?: boolean;
   /** YYYY-MM-DD */
   dueDate: string;
   hardDeadline: string | null;
   overdue: boolean;
   escalatedAt: string | null;
+  /** When it was shown to a manager as overdue. */
+  overdueAlertedAt?: string | null;
   createdAt: string;
   createdBy: TaskPerson | null;
   /** Set: created by the platform, closes with the work itself. */
   source: { type: string; id: string } | null;
+  /** The rule that created it; null when a person did. */
+  createdByRule: string | null;
   closedAt: string | null;
   closedBy: TaskPerson | null;
   closeReason: string | null;
@@ -65,6 +75,8 @@ export interface StaffTaskHistoryEntry {
     | 'title_changed'
     | 'detail_changed'
     | 'claim_changed'
+    | 'overdue_alerted'
+    | 'answer_corrected'
     | 'closed'
     | 'reopened';
   actor: TaskPerson | null;

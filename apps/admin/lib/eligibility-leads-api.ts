@@ -78,6 +78,8 @@ export interface EligibilityLeadListItem extends EligibilityLead {
 
 export interface EligibilityLeadQuery {
   type: EligibilityLeadKind;
+  /** One record: the link from a staff task. */
+  id?: string;
   search: string;
   /** YYYY-MM-DD, Berlin days, inclusive. */
   from: string;

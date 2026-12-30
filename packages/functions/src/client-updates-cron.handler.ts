@@ -9,23 +9,27 @@
 // claims whose earliest filing date has come go to the firm, and clients
 // waiting for that date get the "has anything changed?" mail.
 // Last, the staff tasks are compared with the work behind them
-// (services/staff-tasks/sources.ts, daily); it sends nothing.
+// (services/staff-tasks/sources.ts, daily), and overdue ones are shown to a
+// manager; it sends nothing. Each run is recorded for the managers
+// (services/scheduled-runs.ts); a part that failed marks it as failed.
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
+import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
 
-async function runOverdueCheck(): Promise<number | null> {
+async function runOverdueCheck(problem: NoteProblem): Promise<number | null> {
   try {
     return await LawFirmService.warnOverdueSubmissions();
   } catch (error) {
     logger.error('Law-firm overdue check failed', toErrorMeta(error));
+    problem('Law-firm overdue check', error);
     return null;
   }
 }
 
-async function runReviewDaily(): Promise<{
+async function runReviewDaily(problem: NoteProblem): Promise<{
   released: number;
   confirmationsSent: number;
 } | null> {
@@ -33,27 +37,32 @@ async function runReviewDaily(): Promise<{
     return await ClaimReviewService.runDaily();
   } catch (error) {
     logger.error('Claim review daily run failed', toErrorMeta(error));
+    problem('Claim review', error);
     return null;
   }
 }
 
-async function runTasksDaily(): Promise<Awaited<
-  ReturnType<typeof StaffTaskSources.daily>
-> | null> {
+async function runTasksDaily(
+  problem: NoteProblem
+): Promise<Awaited<ReturnType<typeof StaffTaskSources.daily>> | null> {
   try {
-    return await StaffTaskSources.daily();
+    const result = await StaffTaskSources.daily();
+    if (result.alerted === null)
+      problem('Alerts for overdue staff tasks', 'see the log');
+    return result;
   } catch (error) {
     logger.error('Staff task check failed', toErrorMeta(error));
+    problem('Staff task check', error);
     return null;
   }
 }
 
-export const handler = async (_event: unknown) => {
-  const overdueWarningsSent = await runOverdueCheck();
-  const review = await runReviewDaily();
+async function run(problem: NoteProblem) {
+  const overdueWarningsSent = await runOverdueCheck(problem);
+  const review = await runReviewDaily(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
-    const staffTasks = await runTasksDaily();
+    const staffTasks = await runTasksDaily(problem);
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -66,7 +75,8 @@ export const handler = async (_event: unknown) => {
     };
   } catch (error) {
     logger.error('Client updates cron failed', toErrorMeta(error));
-    const staffTasks = await runTasksDaily();
+    problem('Client updates', error);
+    const staffTasks = await runTasksDaily(problem);
     return {
       statusCode: 500,
       body: JSON.stringify({
@@ -77,4 +87,6 @@ export const handler = async (_event: unknown) => {
       }),
     };
   }
-};
+}
+
+export const handler = (_event: unknown) => recordRun('client_updates', run);

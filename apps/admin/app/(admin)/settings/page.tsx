@@ -31,6 +31,9 @@ import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
+import { StaffTargetsCard } from '@/components/StaffTargetsCard';
+import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
+import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -68,6 +71,9 @@ function SettingsContent() {
         <LexwareCard />
         <StaffRolesCard />
         <StaffTaskOwnersCard />
+        <StaffTargetsCard />
+        <AbsenceCoverCard />
+        <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
           <h2 className="text-base font-semibold text-gray-900">
             Eligibility rules

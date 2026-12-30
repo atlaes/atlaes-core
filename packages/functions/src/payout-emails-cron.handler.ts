@@ -6,20 +6,24 @@
 // invoice is missing. A Lexware that hangs must not hold up the e-mails.
 import { PayoutEmailService } from './services/payout-emails';
 import { PayoutFlowService } from './services/payout-flow';
+import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { logger, toErrorMeta } from './utils/logger';
 
-export const handler = async (
-  _event: unknown,
-  context?: { getRemainingTimeInMillis?: () => number }
-) => {
+interface LambdaContext {
+  getRemainingTimeInMillis?: () => number;
+}
+
+async function run(problem: NoteProblem, context?: LambdaContext) {
   const emails = await PayoutEmailService.runDaily().catch((error: unknown) => {
     logger.error('Payout e-mails cron failed', toErrorMeta(error));
+    problem('Payout e-mails', error);
     return null;
   });
   const invoices = await PayoutFlowService.sweepMissingInvoices({
     timeLeftMs: () => context?.getRemainingTimeInMillis?.() ?? Infinity,
   }).catch((error: unknown) => {
     logger.error('Missing invoice check failed', toErrorMeta(error));
+    problem('Missing invoice check', error);
     return null;
   });
   if (!emails)
@@ -28,4 +32,7 @@ export const handler = async (
       body: JSON.stringify({ error: 'Payout e-mails cron failed', invoices }),
     };
   return { statusCode: 200, body: JSON.stringify({ ...emails, invoices }) };
-};
+}
+
+export const handler = (_event: unknown, context?: LambdaContext) =>
+  recordRun('payout_emails', (problem) => run(problem, context));
