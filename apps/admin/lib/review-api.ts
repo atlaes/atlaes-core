@@ -55,6 +55,7 @@ export interface ReviewState {
   checks: ReviewCheck[] | null;
   a1002: {
     certifiedOn: string | null;
+    receivedOn: string | null;
     version: string;
     months: number;
     /** Counted from the date on the form or from the upload; null: unknown. */
@@ -147,18 +148,40 @@ export async function saveA1002Date(
   return data.review;
 }
 
-/** GPR: the release a person selects; says what is in the way. */
-export async function releaseToFirmByPerson(claimId: string): Promise<{
+export interface PersonReleaseResult {
   released: boolean;
   alreadyReleased: boolean;
   block: ReleaseBlock | null;
   message: string | null;
-  asked: { emailed: boolean } | null;
-}> {
-  const { data } = await apiClient.post(
-    `/admin/claims/${claimId}/law-firm/release`
-  );
-  return data;
+  asked: {
+    emailed: boolean;
+    before: { at: string; by: string | null } | null;
+  } | null;
+}
+
+/**
+ * GPR: the release a person selects. `askClient`: not the release, but the
+ * request to the client for a new A1002.
+ */
+export async function releaseToFirmByPerson(
+  claimId: string,
+  askClient: boolean
+): Promise<PersonReleaseResult> {
+  try {
+    const { data } = await apiClient.post(
+      `/admin/claims/${claimId}/law-firm/release`,
+      { askClient }
+    );
+    return data;
+  } catch (error) {
+    // 409 = something is in the way; the answer says what.
+    const { response } = error as {
+      response?: { status: number; data?: PersonReleaseResult };
+    };
+    if (response?.status === 409 && response.data && 'asked' in response.data)
+      return response.data;
+    throw error;
+  }
 }
 
 export async function requestCorrection(

@@ -1,4 +1,8 @@
-import type { ReviewCheck, ReviewState } from './review-api';
+import type {
+  PersonReleaseResult,
+  ReviewCheck,
+  ReviewState,
+} from './review-api';
 
 /**
  * Texts and rules of the GPR checklist and the release button, without
@@ -67,10 +71,12 @@ export interface ReleaseButton {
   stop: string | null;
   /** What pressing it does, when that is not the release. */
   warning: string | null;
+  /** It asks the client for a new A1002 and releases nothing. */
+  askClient: boolean;
 }
 
 const plain = (message: string | null) =>
-  (message ?? 'Not possible now').replace(/^Invalid release: /, '');
+  (message ?? 'Not possible now').replace(/^Invalid (release|request): /, '');
 
 /** The release of an approved GPR claim; null = no button. */
 export function releaseButton(
@@ -90,6 +96,7 @@ export function releaseButton(
       label: 'Ask the client for a new A1002',
       stop: null,
       warning: `Cannot be released: ${plain(release.blockMessage)}. The button sends the client a request for a new form; the case goes back to “changes requested”.`,
+      askClient: true,
     };
   // The server sends it back to the check when the button is pressed.
   if (release.block === 'files_changed')
@@ -97,6 +104,7 @@ export function releaseButton(
       label: 'Send back to the check',
       stop: null,
       warning: `Cannot be released: ${plain(release.blockMessage)}.`,
+      askClient: false,
     };
   return {
     label: release.stoppedAt
@@ -104,20 +112,24 @@ export function releaseButton(
       : 'Release to the law firm',
     stop: release.block ? plain(release.blockMessage) : null,
     warning: null,
+    askClient: false,
   };
 }
 
+/** Said while the firm shows “Versand gesperrt”. */
+export const stoppedText = (releasedByPerson: boolean): string =>
+  `${releasedByPerson ? 'Release it again' : 'Approve'} only when the firm has confirmed that it did not post the pack.`;
+
 /** After pressing it. */
-export function releaseResultText(r: {
-  released: boolean;
-  alreadyReleased: boolean;
-  block: string | null;
-  message: string | null;
-  asked: { emailed: boolean } | null;
-}): string {
+export function releaseResultText(
+  r: PersonReleaseResult,
+  day: (iso: string) => string
+): string {
   if (r.alreadyReleased)
     return 'The firm already had this case. Nothing was changed.';
   if (r.released) return 'Released to the law firm.';
+  if (r.asked?.before)
+    return `The client was already asked for a new A1002 on ${day(r.asked.before.at)}${r.asked.before.by ? ` by ${r.asked.before.by}` : ''}. Nothing was sent now.`;
   if (r.asked)
     return r.asked.emailed
       ? 'Not released: the A1002 is too old. The client was asked for a new one.'

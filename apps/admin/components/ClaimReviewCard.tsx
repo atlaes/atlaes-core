@@ -30,6 +30,7 @@ import {
   checksOpen,
   releaseButton,
   releaseResultText,
+  stoppedText,
 } from '@/lib/review-check-rules';
 import { ReviewChecks } from '@/components/ReviewChecks';
 import type { ViewerDoc } from '@/components/DocumentViewer';
@@ -140,11 +141,15 @@ export function ClaimReviewCard({
     onSuccess: (data) => done(data, 'Certification date saved.'),
   });
   const release = useMutation({
-    mutationFn: async () => {
-      const result = await releaseToFirmByPerson(claimId);
+    mutationFn: async (askClient: boolean) => {
+      const result = await releaseToFirmByPerson(claimId, askClient);
       return { result, review: await getReview(claimId) };
     },
-    onSuccess: (r) => done(r.review, releaseResultText(r.result)),
+    onSuccess: (r) =>
+      done(
+        r.review,
+        releaseResultText(r.result, (d) => formatDate(d, true))
+      ),
   });
   const ask = useMutation({
     mutationFn: (input: NonNullable<typeof correction>) =>
@@ -272,7 +277,7 @@ export function ClaimReviewCard({
         )}
         <span className="text-xs text-gray-500">
           {s.release.released
-            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. Approve only when the firm has confirmed that it did not post the pack.` : ''}`
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. ${stoppedText(s.releasedByPerson)}` : ''}`
             : s.release.block && s.releasedByPerson && GPR_HINT[s.release.block]
               ? GPR_HINT[s.release.block]
               : s.releasedByPerson && s.status === 'approved'
@@ -429,7 +434,7 @@ export function ClaimReviewCard({
           <Button
             variant="primary"
             disabled={busy || !!firm.stop}
-            onClick={() => release.mutate()}
+            onClick={() => release.mutate(firm.askClient)}
           >
             {release.isPending ? 'Working…' : firm.label}
           </Button>

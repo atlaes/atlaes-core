@@ -164,6 +164,7 @@ function CertifiedOn({
           <input
             id="review-certified-on"
             type="date"
+            max={a.receivedOn ?? undefined}
             className={inputClass}
             value={value}
             disabled={off}
