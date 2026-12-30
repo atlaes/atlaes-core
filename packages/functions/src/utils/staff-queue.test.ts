@@ -4,9 +4,9 @@ import {
   compareQueue,
   countQueue,
   filtersOf,
+  interventionDays,
   interventionReasons,
   isNewTo,
-  nextWorkingDay,
   queueFilters,
   queueGroup,
   type QueueFacts,
@@ -152,6 +152,8 @@ describe('new since the last visit', () => {
     expect(isNew(event('reopened'))).toBe(true);
     expect(isNew(event('reassigned', { toValue: 'me' }))).toBe(true);
     expect(isNew(event('unassigned'), null)).toBe(true);
+    // Given to the person I cover for.
+    expect(isNew(event('assigned', { toValue: 'away' }), 'away')).toBe(true);
   });
 
   it('is not my own doing, a change of facts, or older', () => {
@@ -166,7 +168,12 @@ describe('new since the last visit', () => {
   });
 });
 
-it('managers step in for urgent, escalated overdue and unassigned work', () => {
+it('managers step in for urgent, endangered, escalated and nobody’s work', () => {
+  const days = interventionDays(today, new Set(), 1);
+  expect(days).toEqual({
+    nextWorkingDay: '2027-01-14',
+    lastAlertedDueDate: '2027-01-11',
+  });
   const reasons = (over: object) =>
     interventionReasons(
       {
@@ -174,24 +181,25 @@ it('managers step in for urgent, escalated overdue and unassigned work', () => {
         dueDate: '2027-01-11',
         hardDeadline: null,
         ownerId: 'x',
+        workerId: 'x',
         overdueAlertedAt: null,
         ...over,
       },
-      today,
-      '2027-01-14'
+      days
     );
   // Overdue alone is the owner's.
   expect(reasons({})).toEqual([]);
   expect(reasons({ overdueAlertedAt: new Date() })).toEqual(['escalated']);
-  // Alerted before, but moved to a later date.
+  // Alerted before, but moved to a later date; not overdue as long again.
+  for (const dueDate of ['2027-01-15', '2027-01-12'])
+    expect(reasons({ overdueAlertedAt: new Date(), dueDate })).toEqual([]);
   expect(
-    reasons({ overdueAlertedAt: new Date(), dueDate: '2027-01-15' })
-  ).toEqual([]);
-  expect(reasons({ priority: 'urgent', ownerId: null })).toEqual([
-    'urgent',
-    'unassigned',
-  ]);
-  // Whatever the internal date says.
+    reasons({ priority: 'urgent', ownerId: null, workerId: null })
+  ).toEqual(['urgent', 'unassigned']);
+  // The owner is away: covered, or not.
+  expect(reasons({ workerId: 'substitute' })).toEqual([]);
+  expect(reasons({ workerId: null })).toEqual(['uncovered']);
+  // A formal deadline counts whatever the internal date says.
   for (const hardDeadline of ['2027-01-12', today, '2027-01-14'])
     expect(reasons({ hardDeadline, dueDate: '2027-01-18' })).toEqual([
       'deadline',
@@ -199,12 +207,12 @@ it('managers step in for urgent, escalated overdue and unassigned work', () => {
   expect(reasons({ hardDeadline: '2027-01-15' })).toEqual([]);
 });
 
-it('finds the next Berlin working day', () => {
-  expect(nextWorkingDay('2027-01-13', new Set())).toBe('2027-01-14');
+it('counts a formal deadline to the next Berlin working day', () => {
+  const next = (day: string, closed: string[] = []) =>
+    interventionDays(day, new Set(closed), 1).nextWorkingDay;
   // A Friday; a closure on the Monday after it.
-  expect(nextWorkingDay('2027-01-15', new Set(['2027-01-18']))).toBe(
-    '2027-01-19'
-  );
+  expect(next('2027-01-15')).toBe('2027-01-18');
+  expect(next('2027-01-15', ['2027-01-18'])).toBe('2027-01-19');
   // New Year and the weekend after it.
-  expect(nextWorkingDay('2026-12-31', new Set())).toBe('2027-01-04');
+  expect(next('2026-12-31')).toBe('2027-01-04');
 });

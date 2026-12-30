@@ -45,6 +45,7 @@ const REASON_LABELS = {
   deadline: 'Formal deadline',
   escalated: 'Overdue, escalated',
   unassigned: 'Unassigned',
+  uncovered: 'Owner away, nobody covers',
 } as const;
 
 const COLUMNS = 8;
@@ -263,7 +264,11 @@ function Row({
         <span className="flex flex-wrap items-center gap-1.5">
           {t.title}
           {t.isNew && <Pill tone="info">New</Pill>}
-          {t.cover && <Pill tone="brand">Cover for {t.cover.forName}</Pill>}
+          {t.cover && <Pill tone="brand">You cover for {t.cover.forName}</Pill>}
+          {t.coveredBy && <Pill tone="brand">{t.coveredBy} covers</Pill>}
+          {t.uncovered && !t.reasons && (
+            <Pill tone="wait">{REASON_LABELS.uncovered}</Pill>
+          )}
           {t.reasons?.map((r) => (
             <Pill key={r} tone={r === 'unassigned' ? 'wait' : 'bad'}>
               {REASON_LABELS[r]}
@@ -380,6 +385,7 @@ function AssignPanel({
             {people.map((p) => (
               <option key={p.id} value={p.id}>
                 {personName(p)}
+                {p.absent ? ` (away until ${formatDate(p.absent.until)})` : ''}
               </option>
             ))}
           </select>

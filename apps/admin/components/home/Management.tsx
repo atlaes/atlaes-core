@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { getInterventions } from '@/lib/staff-home-api';
 import type { QueueContext } from '@/lib/staff-home-rules';
 import { ErrorText, Spinner } from '@/components/ui';
+import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 import { OverviewPanel } from './OverviewPanel';
 import { TaskQueue } from './TaskQueue';
 
@@ -26,7 +27,7 @@ export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
         </h2>
         <p className="mb-3 text-sm text-gray-500">
           Urgent tasks, formal deadlines that passed or end by the next working
-          day, overdue work that was escalated and tasks nobody has yet.
+          day, overdue work that was escalated, and tasks nobody has or covers.
         </p>
         {list.isLoading ? (
           <Spinner />
@@ -46,6 +47,7 @@ export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
         </h2>
         <OverviewPanel />
       </section>
+      <ScheduledRunsCard />
     </div>
   );
 }

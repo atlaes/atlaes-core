@@ -27,6 +27,7 @@ const task = (id: string, over: object = {}) =>
     group: 'today',
     filters: [],
     source: null,
+    createdByRule: null,
     claim,
     owner: null,
     ...over,
@@ -51,7 +52,6 @@ describe('the list in the address', () => {
     const all: QueueContext[] = [
       mine,
       { tab: 'my_work', scope: 'unassigned', filter: 'documents' },
-      { tab: 'my_work', scope: 'alerts' },
       { tab: 'my_work', filter: 'new', upcoming: true },
       { tab: 'team', owner: 'u1', group: 'overdue' },
       { tab: 'management' },
@@ -116,7 +116,14 @@ describe('links', () => {
     expect(open({ type: 'customer_update' })).toBe(
       `/claims/c1?${back}#client-emails`
     );
-    expect(open({ type: 'internal_review' })).toBe(`/claims/c1?${back}#tasks`);
+    expect(
+      open({ ...source('internal_review'), type: 'internal_review' })
+    ).toBe(`/claims/c1?${back}#internal-reviews`);
+    // "Read the answer", for the person who asked.
+    expect(open({ createdByRule: 'internal_review_answered' })).toBe(
+      `/claims/c1?${back}#internal-reviews`
+    );
+    expect(open({})).toBe(`/claims/c1?${back}#tasks`);
     expect(open({ claim: null })).toBeNull();
   });
 

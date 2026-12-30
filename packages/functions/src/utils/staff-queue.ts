@@ -5,10 +5,14 @@
 
 import { todayBerlin, type IsoDate } from '../services/payout-flow/deadlines';
 import { nextBusinessDay, type Closures } from '../services/working-days';
-import { berlinHolidays } from './berlin-holidays';
 import type { StaffRole } from './staff-roles';
 import { can } from './staff-roles';
-import { STAFF_TASK_TYPE_KEYS, mayOwn } from './staff-tasks';
+import {
+  STAFF_TASK_TYPE_KEYS,
+  berlinClosures,
+  lastAlertedDueDate,
+  mayOwn,
+} from './staff-tasks';
 
 export const QUEUE_GROUPS = ['urgent', 'overdue', 'today', 'upcoming'] as const;
 export type QueueGroup = (typeof QUEUE_GROUPS)[number];
@@ -161,8 +165,8 @@ export interface ArrivalEvent {
 }
 
 /**
- * New to a person: it was created, reopened, given to them or put back
- * among the unassigned after `since`, by someone else than themselves.
+ * New to a person: it was created, reopened, given to them (or to the owner
+ * they cover for) or put back among the unassigned after `since`, by someone else than themselves.
  * Changes of date, priority or text do not count.
  */
 export function isNewTo(
@@ -179,7 +183,8 @@ export function isNewTo(
       (['created', 'reopened'].includes(e.action) ||
         (e.action === 'unassigned' && !ownerId) ||
         (['assigned', 'reassigned'].includes(e.action) &&
-          e.toValue === viewerId))
+          !!ownerId &&
+          e.toValue === ownerId))
   );
 }
 
@@ -189,35 +194,45 @@ export type InterventionReason =
   | 'urgent'
   | 'deadline'
   | 'escalated'
-  | 'unassigned';
+  | 'unassigned'
+  | 'uncovered';
 
-/** The next Berlin working day; `closures`: what ops closed in Settings. */
-export function nextWorkingDay(today: IsoDate, closures: Closures): IsoDate {
-  const year = Number(today.slice(0, 4));
-  return nextBusinessDay(
-    today,
-    new Set([...closures, ...berlinHolidays(year), ...berlinHolidays(year + 1)])
-  );
+/** Dates of today that decide what managers have to look at. */
+export interface InterventionDays {
+  /** The next Berlin working day: a formal deadline up to it is in danger. */
+  nextWorkingDay: IsoDate;
+  /** The latest due date that counts as overdue too long. */
+  lastAlertedDueDate: IsoDate;
+}
+
+/** `closures` and `fullDays`: Settings, as for the alert (./staff-tasks). */
+export function interventionDays(
+  today: IsoDate,
+  closures: Closures,
+  fullDays: number
+): InterventionDays {
+  return {
+    nextWorkingDay: nextBusinessDay(today, berlinClosures(today, closures)),
+    lastAlertedDueDate: lastAlertedDueDate(today, fullDays, closures),
+  };
 }
 
 /** Why managers see a task on Management; empty: they do not. */
 export function interventionReasons(
   t: Pick<QueueFacts, 'priority' | 'dueDate' | 'hardDeadline'> & {
     ownerId: string | null;
+    /** Who does it today: the owner or whoever covers; null: nobody. */
+    workerId: string | null;
     overdueAlertedAt: Date | string | null;
   },
-  today: IsoDate,
-  /** A formal deadline up to this day is in danger. */
-  nextDay: IsoDate
+  days: InterventionDays
 ): InterventionReason[] {
-  return [
-    ...(t.priority === 'urgent' ? (['urgent'] as const) : []),
-    ...(t.hardDeadline && t.hardDeadline <= nextDay
-      ? (['deadline'] as const)
-      : []),
-    ...(t.overdueAlertedAt && t.dueDate < today
-      ? (['escalated'] as const)
-      : []),
-    ...(!t.ownerId ? (['unassigned'] as const) : []),
+  const reasons: [InterventionReason, boolean][] = [
+    ['urgent', t.priority === 'urgent'],
+    ['deadline', !!t.hardDeadline && t.hardDeadline <= days.nextWorkingDay],
+    ['escalated', !!t.overdueAlertedAt && t.dueDate <= days.lastAlertedDueDate],
+    ['unassigned', !t.ownerId],
+    ['uncovered', !!t.ownerId && !t.workerId],
   ];
+  return reasons.filter(([, on]) => on).map(([reason]) => reason);
 }

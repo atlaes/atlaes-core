@@ -44,6 +44,8 @@ export interface StaffTask {
   createdBy: TaskPerson | null;
   /** Set: created by the platform, closes with the work itself. */
   source: { type: string; id: string } | null;
+  /** The rule that created it; null when a person did. */
+  createdByRule: string | null;
   closedAt: string | null;
   closedBy: TaskPerson | null;
   closeReason: string | null;

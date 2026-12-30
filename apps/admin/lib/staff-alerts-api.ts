@@ -21,13 +21,3 @@ export async function getAlertPreview(): Promise<number> {
   const { data } = await apiClient.get('/admin/staff-alerts/preview');
   return data.wouldAlert;
 }
-
-/** Where the work of a task is done. */
-export function taskHref(
-  task: Pick<TeamAlert, 'claim' | 'source'>
-): string | null {
-  if (task.claim) return `/claims/${task.claim.id}`;
-  if (task.source?.type === 'drv_letter') return '/letters';
-  if (task.source?.type === 'lead') return '/eligibility-leads';
-  return null;
-}

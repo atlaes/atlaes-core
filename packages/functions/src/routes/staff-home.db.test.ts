@@ -14,6 +14,7 @@ import { auditLogs, lawFirms, profiles, users } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { leads } from '../drizzle/schema/leads';
+import { staffAbsences } from '../drizzle/schema/staff-cover';
 import { staffHomeState } from '../drizzle/schema/staff-home';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
@@ -78,6 +79,15 @@ const make = async (over: Partial<NewTask> = {}) => {
   created.push(row.id);
   return row;
 };
+const away = (who: Who, substitute: Who | null) =>
+  db.insert(staffAbsences).values({
+    userId: ids[who],
+    substituteId: substitute && ids[substitute],
+    scope: 'all',
+    startsOn: day(-1),
+    endsOn: day(1),
+    createdBy: ids.manager,
+  });
 const rowOf = async (id: string) =>
   (await db.select().from(staffTasks).where(eq(staffTasks.id, id)))[0];
 const eventsOf = async (id: string): Promise<any[]> =>
@@ -135,10 +145,12 @@ beforeAll(async () => {
 beforeEach(async () => {
   await db.delete(staffTasks);
   await db.delete(staffHomeState);
+  await db.delete(staffAbsences);
 });
 
 afterAll(async () => {
   await db.delete(staffTasks);
+  await db.delete(staffAbsences);
   await db
     .delete(claimsTable)
     .where(inArray(claimsTable.id, [claimId, vblClaimId]));
@@ -237,7 +249,6 @@ describe('My Work', () => {
     });
     expect(body.tasks[1].ageDays).toBe(4);
     expect(body.unassigned).toBe(1);
-    expect(body.teamAlerts).toEqual([]);
     const other = await home('trixie', 'GET', '/my-work?scope=unassigned');
     expect(idsOf(other.body.tasks)).toEqual([free.id]);
   });
@@ -258,20 +269,29 @@ describe('My Work', () => {
     expect(team.body.tasks).toHaveLength(205);
   });
 
-  it('shows managers escalated work of others, not their own', async () => {
-    const theirs = await make({ ownerId: ids.trixie, dueDate: day(-3) });
-    const own = await make({ ownerId: ids.anna, dueDate: day(-3) });
-    await make({ ownerId: ids.trixie, dueDate: day(-3) });
-    await db
-      .update(staffTasks)
-      .set({ overdueAlertedAt: new Date() })
-      .where(inArray(staffTasks.id, [theirs.id, own.id]));
-    const { body } = await home('anna', 'GET', '/my-work');
-    expect(idsOf(body.teamAlerts)).toEqual([theirs.id]);
-    expect(idsOf(body.tasks)).toEqual([own.id]);
-    expect((await home('trixie', 'GET', '/my-work')).body.teamAlerts).toEqual(
-      []
+  it('includes what they cover today, marked and counted', async () => {
+    await away('trixie', 'second');
+    const covered = await make({ ownerId: ids.trixie });
+    const own = await make({ ownerId: ids.second, dueDate: day(3) });
+    const { body } = await home('second', 'GET', '/my-work');
+    expect(idsOf(body.tasks)).toEqual([covered.id, own.id]);
+    expect(body.counts).toMatchObject({ today: 1, current: 1, upcoming: 1 });
+    expect(body.tasks[0]).toMatchObject({
+      owner: { id: ids.trixie },
+      cover: { forUserId: ids.trixie, forName: 'Home trixie' },
+      filters: ['cover'],
+    });
+    expect(body.tasks[1].cover).toBeNull();
+    expect((await rowOf(covered.id)).ownerId).toBe(ids.trixie);
+  });
+
+  it('offers managers the cover and internal review filters', async () => {
+    const keys = async (who: Who) =>
+      (await home(who, 'GET', '/my-work')).body.filters.map((f: any) => f.key);
+    expect(await keys('manager')).toEqual(
+      expect.arrayContaining(['internal_reviews', 'cover'])
     );
+    expect(await keys('trixie')).not.toContain('internal_reviews');
   });
 
   it('finds rejections by the type of the letter', async () => {
@@ -353,6 +373,61 @@ describe('Team Overview', () => {
     ]);
     const none = await home('manager', 'GET', '/team/tasks?owner=unassigned');
     expect(idsOf(none.body.tasks)).toEqual([free.id]);
+  });
+
+  it('follows cover, and puts work nobody covers under Unassigned', async () => {
+    await away('trixie', 'second');
+    await away('anna', null);
+    const covered = await make({ ownerId: ids.trixie });
+    const usual = await make({ ownerId: ids.second });
+    const uncovered = await make({ ownerId: ids.anna, dueDate: day(4) });
+
+    const { body } = await home('manager', 'GET', '/team');
+    const of = (who: Who) =>
+      body.rows.find((r: any) => r.person.id === ids[who]);
+    expect(of('second')).toMatchObject({
+      counts: { current: 2 },
+      cover: 1,
+      absent: null,
+    });
+    expect(of('trixie')).toMatchObject({
+      counts: { current: 0, upcoming: 0 },
+      absent: { until: day(1), substituteId: ids.second },
+    });
+    expect(of('anna').absent).toEqual({ until: day(1), substituteId: null });
+    expect(body.unassigned).toMatchObject({ current: 0, upcoming: 1 });
+    expect(body.total).toMatchObject({ current: 2, upcoming: 1 });
+
+    const list = async (owner: string) =>
+      (await home('manager', 'GET', `/team/tasks?owner=${owner}`)).body.tasks;
+    const byId = Object.fromEntries(
+      (await list(ids.second)).map((t: any) => [t.id, t.coveredBy])
+    );
+    expect(byId).toEqual({ [covered.id]: 'Home second', [usual.id]: null });
+    expect(await list(ids.trixie)).toEqual([]);
+    expect(await list('unassigned')).toMatchObject([
+      { id: uncovered.id, uncovered: true, owner: { id: ids.anna } },
+    ]);
+    const { body: needs } = await home('manager', 'GET', '/interventions');
+    expect(needs.tasks.map((t: any) => [t.id, t.reasons])).toEqual([
+      [uncovered.id, ['uncovered']],
+    ]);
+  });
+
+  it('shows every manager all escalated work', async () => {
+    const longAgo = day(-20);
+    const theirs = await make({ ownerId: ids.trixie, dueDate: longAgo });
+    const own = await make({ ownerId: ids.anna, dueDate: longAgo });
+    await make({ ownerId: ids.trixie, dueDate: longAgo });
+    await db
+      .update(staffTasks)
+      .set({ overdueAlertedAt: new Date() })
+      .where(inArray(staffTasks.id, [theirs.id, own.id]));
+    for (const who of ['manager', 'anna'] as const) {
+      const { body } = await home(who, 'GET', '/interventions');
+      expect(idsOf(body.tasks).sort()).toEqual([theirs.id, own.id].sort());
+      expect(body.tasks[0].reasons).toEqual(['escalated']);
+    }
   });
 
   it('changes nothing by looking', async () => {
@@ -518,6 +593,24 @@ describe('assigning several', () => {
       toValue: ids.second,
       reason: 'Holiday',
     });
+  });
+
+  it('gives a task to someone who is away, with one more history entry', async () => {
+    await away('second', 'trixie');
+    const task = await make({ ownerId: ids.anna });
+    const { body } = await home('manager', 'POST', '/assign', {
+      ownerId: ids.second,
+      reason: 'Back tomorrow',
+      tasks: [expected(task)],
+    });
+    expect(body).toMatchObject({ assigned: 1, refused: 0 });
+    expect((await eventsOf(task.id)).map((e) => e.action)).toEqual([
+      'created',
+      'assigned',
+      'reassigned',
+    ]);
+    const mine = await home('trixie', 'GET', '/my-work');
+    expect(idsOf(mine.body.tasks)).toEqual([task.id]);
   });
 
   it('needs a reason to take one from its owner; else nothing is saved', async () => {

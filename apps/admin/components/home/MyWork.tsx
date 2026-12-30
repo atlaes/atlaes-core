@@ -9,22 +9,20 @@ import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
 import { getMyWork, type MyWork } from '@/lib/staff-home-api';
 import { filterQueue, type QueueContext } from '@/lib/staff-home-rules';
 import { Button, ErrorText, Spinner, formatDate } from '@/components/ui';
+import { TeamAlerts } from '@/components/TeamAlerts';
 import { OverviewPanel } from './OverviewPanel';
 import { TaskQueue } from './TaskQueue';
 
 /** The signed-in person's open tasks, or the ones nobody has yet. */
 export function MyWorkPanel({
   mine,
-  ctx: address,
+  ctx,
   setCtx,
 }: {
   mine: UseQueryResult<MyWork>;
   ctx: QueueContext;
   setCtx: (next: QueueContext) => void;
 }) {
-  // The way back from a team alert: the alerts are above the own tasks.
-  const ctx: QueueContext =
-    address.scope === 'alerts' ? { ...address, scope: undefined } : address;
   const can = useCan();
   const caseStaff = can('cases.work');
   const free = useQuery({
@@ -42,23 +40,11 @@ export function MyWorkPanel({
     ? followUps.data.office + (followUps.data.client ?? 0)
     : 0;
   const shown = ctx.scope === 'unassigned' ? free : mine;
-  const alerts = mine.data?.teamAlerts ?? [];
   const filter = ctx.filter ?? 'all';
 
   return (
     <div className="space-y-6">
-      {alerts.length > 0 && (
-        <section>
-          <h2 className="mb-2 text-base font-semibold text-red-800">
-            Team alerts ({alerts.length})
-          </h2>
-          <TaskQueue
-            tasks={alerts}
-            ctx={{ tab: 'my_work', scope: 'alerts' }}
-            empty="No alerts."
-          />
-        </section>
-      )}
+      <TeamAlerts limit={5} hideWhenEmpty={false} />
 
       <section>
         {caseStaff && (

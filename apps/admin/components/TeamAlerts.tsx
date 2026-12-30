@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
-import { getTeamAlerts, taskHref } from '@/lib/staff-alerts-api';
+import { getTeamAlerts } from '@/lib/staff-alerts-api';
+import { taskHref } from '@/lib/staff-home-rules';
 import {
   Button,
   ErrorText,
@@ -37,6 +38,7 @@ export function TeamAlerts({
     queryKey: ['staff-tasks', 'team-alerts', shown],
     queryFn: () => getTeamAlerts(shown),
     enabled: manager,
+    refetchInterval: 60_000,
   });
   if (!manager) return null;
   const { tasks = [], total = 0 } = alerts.data ?? {};
@@ -64,7 +66,8 @@ export function TeamAlerts({
       ) : (
         <ul className="mt-2 divide-y divide-gray-100">
           {tasks.map((t) => {
-            const href = taskHref(t);
+            // To the section of the work; then on with one's own tasks.
+            const href = taskHref(t, { tab: 'my_work' }, true);
             const title = [t.title, t.clientName, t.claim?.reference]
               .filter(Boolean)
               .join(' · ');

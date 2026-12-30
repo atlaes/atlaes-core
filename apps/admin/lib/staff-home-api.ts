@@ -15,12 +15,17 @@ export type QueueTask = StaffTask & {
   group: QueueGroup;
   ageDays: number;
   isNew: boolean;
-  overdueAlertedAt: string | null;
   filters: string[];
   /** Intervention list only. */
-  reasons?: ('urgent' | 'deadline' | 'escalated' | 'unassigned')[];
-  /** The viewer works on it for its usual owner. */
-  cover?: { forUserId: string; forName: string } | null;
+  reasons?: (
+    | 'urgent'
+    | 'deadline'
+    | 'escalated'
+    | 'unassigned'
+    | 'uncovered'
+  )[];
+  /** Team lists: who does it today for its owner, who is away. */
+  coveredBy?: string | null;
 };
 
 export interface HomeState {
@@ -35,8 +40,6 @@ export interface MyWork {
   counts: QueueCounts;
   filters: { key: string; label: string }[];
   unassigned: number;
-  /** Managers: escalated overdue work of other people. */
-  teamAlerts: QueueTask[];
 }
 
 export interface TeamRow {
@@ -99,10 +102,6 @@ export async function getInterventions(): Promise<TaskList> {
 export async function getQueue(ctx: QueueContext): Promise<TaskList> {
   if (ctx.tab === 'team') return getTeamTasks(ctx.owner ?? 'all');
   if (ctx.tab === 'management') return getInterventions();
-  if (ctx.scope === 'alerts') {
-    const { today, teamAlerts } = await getMyWork('mine');
-    return { today, tasks: teamAlerts };
-  }
   return getMyWork(ctx.scope ?? 'mine');
 }
 

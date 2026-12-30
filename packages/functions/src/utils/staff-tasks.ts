@@ -174,7 +174,7 @@ export function mayAssign(
 }
 
 /** `closures` and Berlin's public holidays of that year and the next. */
-function berlinClosures(from: IsoDate, closures: Closures): Closures {
+export function berlinClosures(from: IsoDate, closures: Closures): Closures {
   const year = Number(from.slice(0, 4));
   return new Set([
     ...closures,

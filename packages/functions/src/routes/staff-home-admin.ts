@@ -4,7 +4,7 @@
  *   POST /visit         the person looks at Home → { landingTab, newSince }
  *   PUT  /landing       { tab } the tab Home opens on
  *   GET  /my-work       ?scope=mine | unassigned → own open tasks, counts,
- *                       filters; managers also get teamAlerts
+ *                       filters
  *   POST /assign        { ownerId | 'me', reason?, tasks: [{ id,
  *                       expectedOwnerId }] } → a result per task
  *

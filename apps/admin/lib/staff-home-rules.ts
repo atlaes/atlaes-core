@@ -43,8 +43,8 @@ export function greeting(
 /** Which list, with which filters. Lives in the address of Home. */
 export interface QueueContext {
   tab: HomeTab;
-  /** My Work: the tasks nobody has yet, or the managers' team alerts. */
-  scope?: 'unassigned' | 'alerts';
+  /** My Work: the tasks nobody has yet. */
+  scope?: 'unassigned';
   /** My Work: one of the filters the server offers. */
   filter?: string;
   /** Team Overview: a staff id, 'unassigned', 'former' or 'all'. */
@@ -76,7 +76,7 @@ export function parseContext(
   const scope = query.get('scope');
   return {
     tab: HOME_TABS.find((t) => t.key === tab)?.key ?? fallback,
-    scope: scope === 'unassigned' || scope === 'alerts' ? scope : undefined,
+    scope: scope === 'unassigned' ? scope : undefined,
     filter: query.get('filter') || undefined,
     owner,
     group:
@@ -136,9 +136,11 @@ export function visibleQueue<
 
 // ------------------------------------------------------------------- links
 
+type TaskFacts = Pick<QueueTask, 'type' | 'source' | 'claim' | 'createdByRule'>;
+
 /** The section where the work of this task is done. */
 export function taskTarget(
-  t: Pick<QueueTask, 'type' | 'source' | 'claim'>,
+  t: TaskFacts,
   /** False for the caller, who has no claim pages. */
   caseStaff: boolean
 ): { path: string; hash: string; label: string } | null {
@@ -161,6 +163,12 @@ export function taskTarget(
     return { path, hash: 'review', label: 'Open check' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
+  // The question itself, and "read the answer" for who asked it.
+  if (
+    t.type === 'internal_review' ||
+    t.createdByRule === 'internal_review_answered'
+  )
+    return { path, hash: 'internal-reviews', label: 'Open internal review' };
   if (t.type === 'customer_update')
     return { path, hash: 'client-emails', label: 'Open client e-mails' };
   return { path, hash: 'tasks', label: 'Open task' };
@@ -168,7 +176,7 @@ export function taskTarget(
 
 /** The link carries the list along, for "Save and next" and the way back. */
 export function taskHref(
-  t: Pick<QueueTask, 'id' | 'type' | 'source' | 'claim'>,
+  t: TaskFacts & { id: string },
   ctx: QueueContext,
   caseStaff: boolean
 ): string | null {

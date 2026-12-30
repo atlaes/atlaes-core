@@ -8,6 +8,12 @@ import { and, eq, gt, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { staffTaskEvents, staffTasks } from '../../drizzle/schema/staff-tasks';
+import {
+  absentOf,
+  effectiveOwnerOf,
+  type Absent,
+  type CoverRules,
+} from '../../utils/staff-cover';
 import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import {
@@ -15,9 +21,9 @@ import {
   compareQueue,
   countQueue,
   filtersOf,
+  interventionDays,
   interventionReasons,
   isNewTo,
-  nextWorkingDay,
   queueFilters,
   queueGroup,
   type ArrivalEvent,
@@ -28,14 +34,9 @@ import {
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService, type StaffMember } from '../staff-roles';
+import { loadCover } from './cover';
 import { StaffHomeStateService } from './home-state';
 import { StaffTasksService, type StaffTaskView } from './index';
-
-/** Whom the viewer covers for; set by the absence cover, when present. */
-export interface TaskCover {
-  forUserId: string;
-  forName: string;
-}
 
 export type QueueTask = StaffTaskView & {
   group: QueueGroup;
@@ -43,12 +44,12 @@ export type QueueTask = StaffTaskView & {
   ageDays: number;
   /** Since the viewer's last visit. */
   isNew: boolean;
-  overdueAlertedAt: string | null;
   /** Filters it is found under (utils/staff-queue.ts). */
   filters: string[];
   /** Intervention list only. */
   reasons?: InterventionReason[];
-  cover?: TaskCover | null;
+  /** Team lists: who does it today for its owner, who is away. */
+  coveredBy?: string | null;
 };
 
 const PAGE = 200;
@@ -92,11 +93,7 @@ async function queued(
     t.source?.type === 'drv_letter' ? [t.source.id] : []
   );
   const newSince = since ? new Date(since) : null;
-  const [alerted, events, rejections] = await Promise.all([
-    db
-      .select({ id: staffTasks.id, at: staffTasks.overdueAlertedAt })
-      .from(staffTasks)
-      .where(inArray(staffTasks.id, ids)),
+  const [events, rejections] = await Promise.all([
     newSince
       ? db
           .select()
@@ -120,16 +117,12 @@ async function queued(
           )
       : [],
   ]);
-  const alertedAt = new Map<string, Date | null>(
-    alerted.map((r: { id: string; at: Date | null }) => [r.id, r.at])
-  );
   const arrivals = new Map<string, ArrivalEvent[]>();
   for (const e of events as (ArrivalEvent & { taskId: string })[])
     arrivals.set(e.taskId, [...(arrivals.get(e.taskId) ?? []), e]);
   const rejected = new Set(rejections.map((r: { id: string }) => r.id));
   return tasks
     .map((t): QueueTask => {
-      const cover = (t as { cover?: TaskCover | null }).cover ?? null;
       const isNew = isNewTo(
         viewer.id,
         t.owner?.id ?? null,
@@ -138,15 +131,13 @@ async function queued(
       );
       return {
         ...t,
-        cover,
         group: queueGroup(t, today),
         ageDays: ageDays(t.receivedAt, today),
         isNew,
-        overdueAlertedAt: alertedAt.get(t.id)?.toISOString() ?? null,
         filters: filtersOf({
           type: t.type,
           isNew,
-          covered: !!cover,
+          covered: !!t.cover,
           rejection:
             t.source?.type === 'drv_letter' && rejected.has(t.source.id),
         }),
@@ -159,6 +150,7 @@ async function queued(
 
 interface OpenTask {
   id: string;
+  type: string;
   ownerId: string | null;
   priority: string;
   dueDate: IsoDate;
@@ -167,29 +159,20 @@ interface OpenTask {
 }
 
 interface Assignment {
-  /** Whose queue the task is in now; null: nobody's. */
+  /** Who does it today; null: nobody owns it, or nobody covers. */
   workerId: string | null;
   /** It is there because this person covers for the usual owner. */
   cover: boolean;
 }
 
-/**
- * Who works on each task now. Without absence cover that is the owner. The
- * one place where Team Overview learns about cover: when it exists, return
- * the substitute as `workerId` with `cover: true`. `owner_id` stays.
- */
-async function assignmentsOf(
-  tasks: OpenTask[]
-): Promise<Map<string, Assignment>> {
-  return new Map(
-    tasks.map((t) => [t.id, { workerId: t.ownerId, cover: false }])
-  );
-}
-
-async function openTasks(): Promise<(OpenTask & Assignment)[]> {
+/** All open tasks with who does each today; `owner_id` is never changed. */
+async function openTasks(
+  rules: CoverRules
+): Promise<(OpenTask & Assignment)[]> {
   const rows: OpenTask[] = await db
     .select({
       id: staffTasks.id,
+      type: staffTasks.type,
       ownerId: staffTasks.ownerId,
       priority: staffTasks.priority,
       dueDate: staffTasks.dueDate,
@@ -198,8 +181,10 @@ async function openTasks(): Promise<(OpenTask & Assignment)[]> {
     })
     .from(staffTasks)
     .where(eq(staffTasks.status, 'open'));
-  const assigned = await assignmentsOf(rows);
-  return rows.map((r) => ({ ...r, ...assigned.get(r.id)! }));
+  return rows.map((r) => {
+    const workerId = effectiveOwnerOf(rules, r.ownerId, r.type);
+    return { ...r, workerId, cover: !!workerId && workerId !== r.ownerId };
+  });
 }
 
 export interface TeamRow {
@@ -207,7 +192,7 @@ export interface TeamRow {
   counts: QueueCounts;
   /** Of all their open tasks, those they cover for someone else. */
   cover: number;
-  absent: { until: string; substituteId: string | null } | null;
+  absent: Absent | null;
 }
 
 export interface TeamOverview {
@@ -236,21 +221,37 @@ function selected(
   return tasks.filter((t) => t.workerId === who);
 }
 
+/** Tasks of the team, with who covers each. */
+async function teamList(
+  shown: (OpenTask & Assignment)[],
+  staff: StaffMember[],
+  viewer: TaskViewer,
+  today: IsoDate
+): Promise<QueueTask[]> {
+  const names = new Map(staff.map((s) => [s.id, s.name ?? s.email]));
+  const coveredBy = new Map(
+    shown.map((t) => [t.id, t.cover ? (names.get(t.workerId!) ?? null) : null])
+  );
+  const tasks = await loadIds([...coveredBy.keys()], viewer);
+  return (await queued(tasks, viewer, null, today)).map((t) => ({
+    ...t,
+    coveredBy: coveredBy.get(t.id) ?? null,
+  }));
+}
+
 export class StaffQueueService {
   /** The viewer's own open tasks (and what they cover), or the unassigned. */
   static async myWork(viewer: TaskViewer, scope: 'mine' | 'unassigned') {
     const today = todayBerlin();
     const { newSince } = await StaffHomeStateService.get(viewer);
     const caseStaff = can(viewer.role, 'cases.work');
-    const manager = can(viewer.role, 'team.view');
     // The caller has no unassigned work: always their own.
     const unassigned = scope === 'unassigned' && caseStaff;
-    const [tasks, free, alerts] = await Promise.all([
-      loadAll({ owner: unassigned ? 'unassigned' : viewer.id }, viewer),
+    const [tasks, free] = await Promise.all([
+      loadAll({ owner: unassigned ? 'unassigned' : 'me' }, viewer),
       caseStaff
         ? StaffTasksService.list({ owner: 'unassigned', limit: 1 }, viewer)
         : null,
-      manager ? this.teamAlerts(viewer, today) : [],
     ]);
     return {
       today,
@@ -259,29 +260,14 @@ export class StaffQueueService {
       counts: countQueue(tasks, today),
       filters: queueFilters(viewer.role),
       unassigned: free?.total ?? 0,
-      teamAlerts: alerts,
     };
-  }
-
-  /** Escalated overdue work of other people, above a manager's queue. */
-  private static async teamAlerts(
-    viewer: TaskViewer,
-    today: IsoDate
-  ): Promise<QueueTask[]> {
-    const ids = (await openTasks())
-      .filter(
-        (t) =>
-          t.workerId !== viewer.id &&
-          interventionReasons(t, today, today).includes('escalated')
-      )
-      .map((t) => t.id);
-    return queued(await loadIds(ids, viewer), viewer, null, today);
   }
 
   static async team(): Promise<TeamOverview> {
     const today = todayBerlin();
+    const rules = await loadCover(today);
     const [tasks, staff] = await Promise.all([
-      openTasks(),
+      openTasks(rules),
       StaffRolesService.list(),
     ]);
     const countsOf = (who: TeamSelection) =>
@@ -292,7 +278,7 @@ export class StaffQueueService {
         person: { id: s.id, name: s.name, email: s.email, role: s.role },
         counts: countsOf(s.id),
         cover: selected(tasks, s.id, staff).filter((t) => t.cover).length,
-        absent: (s as { absent?: TeamRow['absent'] }).absent ?? null,
+        absent: absentOf(rules, s.id),
       })),
       unassigned: countsOf('unassigned'),
       former: countsOf('former'),
@@ -303,32 +289,34 @@ export class StaffQueueService {
   /** The tasks behind a row of the overview, future ones included. */
   static async teamTasks(who: TeamSelection, viewer: TaskViewer) {
     const today = todayBerlin();
+    const rules = await loadCover(today);
     const [open, staff] = await Promise.all([
-      openTasks(),
+      openTasks(rules),
       StaffRolesService.list(),
     ]);
-    const ids = selected(open, who, staff).map((t) => t.id);
-    return {
-      today,
-      tasks: await queued(await loadIds(ids, viewer), viewer, null, today),
-    };
+    const shown = selected(open, who, staff);
+    return { today, tasks: await teamList(shown, staff, viewer, today) };
   }
 
   /** One list for all managers; a task is on it once, with its reasons. */
   static async interventions(viewer: TaskViewer) {
     const today = todayBerlin();
-    const nextDay = nextWorkingDay(today, await OpsSettingsService.closures());
+    const rules = await loadCover(today);
+    const [open, staff, settings] = await Promise.all([
+      openTasks(rules),
+      StaffRolesService.list(),
+      OpsSettingsService.forStaffTasks(db),
+    ]);
+    const days = interventionDays(
+      today,
+      settings.closures,
+      settings.overdueAlert.afterWorkingDays
+    );
     const reasons = new Map(
-      (await openTasks())
-        .map((t) => [t.id, interventionReasons(t, today, nextDay)] as const)
-        .filter(([, r]) => r.length)
+      open.map((t) => [t.id, interventionReasons(t, days)] as const)
     );
-    const tasks = await queued(
-      await loadIds([...reasons.keys()], viewer),
-      viewer,
-      null,
-      today
-    );
+    const shown = open.filter((t) => reasons.get(t.id)!.length);
+    const tasks = await teamList(shown, staff, viewer, today);
     return {
       today,
       tasks: tasks.map((t) => ({ ...t, reasons: reasons.get(t.id) })),
