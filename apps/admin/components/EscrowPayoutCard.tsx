@@ -984,7 +984,12 @@ function ReleaseRow({
               created here replaces it.
             </p>
           )}
-          {inv?.error && <p className="text-xs">Lexware: {inv.error}</p>}
+          {inv?.error && (
+            <p className="text-xs">
+              {inv.error.startsWith('Lexware') ? '' : 'Lexware: '}
+              {inv.error}
+            </p>
+          )}
           {r.status === 'open' ? (
             <>
               <p className="text-xs">
