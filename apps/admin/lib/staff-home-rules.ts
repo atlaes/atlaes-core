@@ -96,6 +96,7 @@ export const homeHref = (ctx: QueueContext, taskId?: string | null) =>
 const REVIEW_TYPES = [
   'application_review',
   'correction_review',
+  'upload_check',
   'eligibility_review',
   'drv_letter',
   'internal_review',
@@ -161,6 +162,8 @@ export function taskTarget(
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'claim_upload')
+    return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.

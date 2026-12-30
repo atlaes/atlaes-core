@@ -31,6 +31,7 @@ export interface SummitFxStallSetting {
 export interface StaffTaskOwnersSetting {
   application_review: string | null;
   correction_review: string | null;
+  upload_check: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
   payout_alert: string | null;

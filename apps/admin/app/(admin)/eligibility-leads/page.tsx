@@ -48,6 +48,7 @@ import {
   inputClass,
   type Tone,
 } from '@/components/ui';
+import { followUpText } from '@/lib/order-rules';
 import { useCan } from '@/contexts/AuthContext';
 
 /**
@@ -363,7 +364,11 @@ function LeadCard({
   if (kind === 'reminder') {
     sub = l.reminderSentAt
       ? `Reminder sent ${formatDate(l.reminderSentAt)}`
-      : `Reminder due ${formatDate(l.reminderDueOn)}`;
+      : l.reminderStoppedAt
+        ? `Reminder stopped ${formatDate(l.reminderStoppedAt)}: ordered`
+        : `Reminder due ${formatDate(l.reminderDueOn)}`;
+  } else if (kind === 'review') {
+    sub = followUpText(l, (d) => formatDate(d)).join(' · ');
   } else if (kind === 'signup') {
     sub = `Eligibility answers confirmed ${formatDate(l.attestedAt, true)}`;
   }
@@ -476,8 +481,6 @@ function LeadDetail({
               {l.message}
             </p>
           )}
-          {/* GAP, to-do 39: the task of this enquiry (owner, due date, who
-              replied) comes from the shared task list. */}
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={`mailto:${l.email}`}
@@ -533,7 +536,9 @@ function LeadDetail({
               value={
                 l.reminderSentAt
                   ? formatDate(l.reminderSentAt, true)
-                  : 'Not yet'
+                  : l.reminderStoppedAt
+                    ? 'Stopped: the person has ordered'
+                    : 'Not yet'
               }
             />
           </>
@@ -548,7 +553,18 @@ function LeadDetail({
           <>
             <Fact
               label="Replied"
-              value={l.repliedAt ? formatDate(l.repliedAt, true) : null}
+              value={
+                l.repliedAt
+                  ? `${formatDate(l.repliedAt, true)}${l.followUp?.repliedBy ? ` by ${l.followUp.repliedBy}` : ''}`
+                  : null
+              }
+            />
+            <Fact label="Task owner" value={l.followUp?.task?.owner} />
+            <Fact
+              label="Task due"
+              value={
+                l.followUp?.task ? formatDate(l.followUp.task.dueDate) : null
+              }
             />
             <Fact
               label="Team notice"

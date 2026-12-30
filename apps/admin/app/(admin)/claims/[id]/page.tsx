@@ -30,6 +30,7 @@ import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
@@ -537,6 +538,7 @@ export default function ClaimDetailPage() {
             />
           )}
 
+          <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
           <ClaimReviewCard
             claimId={claim.id}
             claimName={name}

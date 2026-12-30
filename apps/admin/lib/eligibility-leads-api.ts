@@ -34,6 +34,8 @@ export interface EligibilityLead {
   fileFrom: string | null;
   reminderDueOn: string | null;
   reminderSentAt: string | null;
+  /** The person ordered first; the reminder is not sent. */
+  reminderStoppedAt: string | null;
   attestedAt: string | null;
   status: string | null;
   repliedAt: string | null;
@@ -73,6 +75,16 @@ export interface EligibilityLeadListItem extends EligibilityLead {
     claimName: string | null;
     /** The account's address today, when it differs from the sign-up's. */
     accountEmail: string | null;
+  } | null;
+  /** Free reviews only: the staff task and who replied. */
+  followUp: {
+    task: {
+      id: string;
+      status: string;
+      dueDate: string;
+      owner: string | null;
+    } | null;
+    repliedBy: string | null;
   } | null;
 }
 
@@ -128,6 +140,7 @@ export const LEAD_STATUS_OPTIONS: Record<
   reminder: [
     { value: 'waiting', label: 'Not sent yet' },
     { value: 'sent', label: 'Sent' },
+    { value: 'stopped', label: 'Stopped: ordered' },
   ],
   signup: (
     ['registered', 'in_progress', 'dormant', 'order_placed'] as const
