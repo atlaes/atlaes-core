@@ -297,6 +297,7 @@ describe('what confirming would do', () => {
   const row = {
     line: 1,
     valueDate: '2026-12-01',
+    written: '5,00',
     amount: 5,
     reference: 'A',
     payer: '',
