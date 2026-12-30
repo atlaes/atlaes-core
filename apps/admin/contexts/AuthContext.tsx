@@ -195,8 +195,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       setUser({ ...me, role: payload.role });
       return {};
     } catch (error: any) {
-      throw new Error(
-        error.response?.data?.error || 'Magic link verification failed'
+      // The status tells a refused link from a failed connection.
+      throw Object.assign(
+        new Error(
+          error.response?.data?.error || 'Magic link verification failed'
+        ),
+        { status: error.response?.status as number | undefined }
       );
     }
   };

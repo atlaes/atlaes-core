@@ -28,9 +28,22 @@ export const DOCUMENT_UNAVAILABLE =
   'Das Dokument ist derzeit nicht verfügbar. Bitte versuchen Sie es erneut.';
 export const PACK_FAILED =
   'Die Unterlagen konnten nicht erstellt werden. Bitte versuchen Sie es erneut.';
-const PACK_INCOMPLETE =
-  'Es fehlen noch Angaben für die Antragsunterlagen. ATLAES wurde informiert.';
 const WAIT_FOR_ATLAES = 'Bitte wenden Sie sich an ATLAES.';
+const PACK_INCOMPLETE = 'Es fehlen noch Angaben für die Antragsunterlagen.';
+const ORDER_CHANGED =
+  'Die Zahlungsanweisung wurde geändert. Bitte prüfen Sie die aktuellen Angaben.';
+export const LINK_UNCHECKED =
+  'Der Anmeldelink konnte nicht geprüft werden. Bitte versuchen Sie es erneut.';
+export const AZ_DUPLICATE =
+  'Dieses Aktenzeichen ist bereits bei einem anderen Mandat eingetragen.';
+
+/** "ATLAES wurde informiert" only when the server says that it did. */
+export const missingDataAction = (reported: boolean | undefined) =>
+  reported ? 'ATLAES wurde informiert.' : WAIT_FOR_ATLAES;
+
+/** The message asks the reader to load the view again. */
+export const needsReload = (message: string | null): boolean =>
+  message === CHANGED || message === SAVE_UNKNOWN || message === ORDER_CHANGED;
 
 /** Server answer → German. First match wins. */
 const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
@@ -39,17 +52,34 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
     /application was already posted, so the Aktenzeichen/,
     `Der Antrag wurde bereits versandt. Das Aktenzeichen kann nicht mehr geändert werden. ${WAIT_FOR_ATLAES}`,
   ],
+  [
+    /on hold, so the Aktenzeichen cannot/,
+    `Der Versand ist zurzeit gesperrt. Das Aktenzeichen kann nicht geändert werden. ${WAIT_FOR_ATLAES}`,
+  ],
+  [
+    /has ended, so the Aktenzeichen cannot/,
+    `Dieses Mandat ist beendet. Das Aktenzeichen kann nicht geändert werden. ${WAIT_FOR_ATLAES}`,
+  ],
   [/Aktenzeichen changed at the same moment/, CHANGED],
   [
-    /Enter an Aktenzeichen|enter an Aktenzeichen/,
-    'Bitte geben Sie ein Aktenzeichen ein.',
+    /Aktenzeichen holds invisible characters/,
+    'Das Aktenzeichen enthält Zeichen, die nicht gedruckt werden können. Bitte geben Sie es von Hand ein.',
   ],
+  [
+    /Aktenzeichen is longer than (\d+)/,
+    (m) => `Das Aktenzeichen darf höchstens ${m[1]} Zeichen lang sein.`,
+  ],
+  [/enter an Aktenzeichen/, 'Bitte geben Sie ein Aktenzeichen ein.'],
   // Pack
   [
     /Enter and save the Aktenzeichen first/,
     'Bitte speichern Sie zuerst das Aktenzeichen.',
   ],
-  [/case data incomplete/, PACK_INCOMPLETE],
+  [
+    /case data incomplete/,
+    (m) =>
+      `${PACK_INCOMPLETE} ${missingDataAction(/ATLAES has been informed/.test(m.input ?? ''))}`,
+  ],
   [/Versand gesperrt/, 'Bitte versenden Sie diesen Antrag nicht.'],
   [
     /not released to|not routed via/,
@@ -104,10 +134,8 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
     /case is on hold at ATLAES/,
     'Überweisung gesperrt. Bitte nicht überweisen. Falls die Überweisung bereits ausgeführt wurde, wenden Sie sich bitte an ATLAES.',
   ],
-  [
-    /transfer has changed since|already been sent/,
-    'Die Zahlungsanweisung wurde geändert. Bitte prüfen Sie die aktuellen Angaben.',
-  ],
+  [/^This transfer has changed since you opened the page\./, ORDER_CHANGED],
+  [/^Part of this payout has already been sent\./, CHANGED],
   [
     /before the client signed/,
     'Das Ausführungsdatum darf nicht vor dem Datum der Zahlungsanweisung liegen.',
@@ -192,6 +220,21 @@ export function transferSaveError(error: unknown): string {
   return status === undefined || status >= 500
     ? SAVE_UNKNOWN
     : portalError(error, SAVE_FAILED);
+}
+
+/**
+ * The magic-link page. Only the server can say that a link is used up or
+ * too old; without its answer the same link may still work.
+ */
+export function signInLinkError(status: number | undefined): {
+  text: string;
+  retry: boolean;
+} {
+  if (status === undefined || status >= 500)
+    return { text: LINK_UNCHECKED, retry: true };
+  if (status === 429) return { text: TOO_MANY, retry: true };
+  if (status === 403) return { text: NO_ACCESS, retry: false };
+  return { text: LINK_EXPIRED, retry: false };
 }
 
 export const CODE_INVALID = 'Der Code ist ungültig oder abgelaufen.';

@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { DateInput } from '@/components/portal/ui';
 import { SAVE_FAILED, portalError } from '@/lib/portal/errors';
+import { ReloadButton } from '@/components/portal/reload-button';
 import { amountDe, euro } from '@/lib/portal/format';
 import {
   splitLine,
@@ -107,6 +108,15 @@ export function SplitTransfer({
         <p role="alert" className="text-[12px] text-[#b42318]">
           {problem ?? portalError(m.error, SAVE_FAILED)}
         </p>
+      )}
+      {!problem && m.isError && (
+        <ReloadButton
+          message={portalError(m.error, SAVE_FAILED)}
+          onReload={() => {
+            onClose();
+            qc.invalidateQueries({ queryKey: ['payout-queue'] });
+          }}
+        />
       )}
       <div className="flex items-center gap-4">
         <button

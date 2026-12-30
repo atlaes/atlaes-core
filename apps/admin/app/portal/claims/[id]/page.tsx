@@ -35,11 +35,14 @@ import {
   caseState,
   referenceChanged,
 } from '@/lib/portal/case-state';
+import { ReloadButton } from '@/components/portal/reload-button';
 import {
+  AZ_DUPLICATE,
   DOCUMENT_UNAVAILABLE,
   LOAD_FAILED,
   PACK_FAILED,
   SAVE_FAILED,
+  missingDataAction,
   portalError,
 } from '@/lib/portal/errors';
 import {
@@ -184,7 +187,6 @@ export default function PortalCasePage() {
   const isBav = claim.caseType === 'bav_cashout';
   const az = claim.lawFirmRef;
   const azValid = claim.aktenzeichenValid ?? !!az?.trim();
-  const showAzForm = !azValid || azEditing;
   const submittedDate = submittedLocal?.date ?? claim.firmSubmittedAt ?? null;
   const isSubmitted = !!submittedDate;
   const rereleased = claim.visibility === 'rereleased';
@@ -207,17 +209,28 @@ export default function PortalCasePage() {
     !stopped &&
     !!availableUntil &&
     new Date(availableUntil).getTime() > Date.now();
+  // While "Versand gesperrt" shows, the firm neither changes the number nor
+  // downloads the pack. The server refuses the number for both kinds of
+  // stop, the download only for an ended case: its rule for a case on hold
+  // comes with task 123.
+  const halted = !isSubmitted && (!!blocked || !!claim.onHold);
+  const azLocked = stopped || halted;
+  const showAzForm = !azLocked && (!azValid || azEditing);
+  const canPost = azValid && !showAzForm;
   const downloadAllowed =
+    !halted &&
     (claim.download ? claim.download.allowed : azValid && claim.packageReady) &&
     !showAzForm &&
     (!isSubmitted || rereleased || inRedownloadWindow);
   const downloadReason = stopped
     ? 'Die Antragsunterlagen stehen für dieses Mandat nicht mehr zur Verfügung.'
-    : !azValid || showAzForm
-      ? 'Bitte speichern Sie zuerst das Aktenzeichen.'
-      : claim.download && !claim.download.allowed
-        ? 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.'
-        : null;
+    : halted
+      ? 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.'
+      : !azValid || showAzForm
+        ? 'Bitte speichern Sie zuerst das Aktenzeichen.'
+        : claim.download && !claim.download.allowed
+          ? 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.'
+          : null;
   const stateInput = {
     lawFirmRef: az,
     blocked,
@@ -233,6 +246,14 @@ export default function PortalCasePage() {
   const submittedEvent = events.find((e) => e.event === 'submitted');
   const downloads = events.filter((e) => e.event === 'downloaded');
   const incoming = correspondence.filter((c) => c.direction === 'provider_in');
+
+  const reload = () => {
+    setAzError(null);
+    setSubError(null);
+    setDownloadError(null);
+    caseQuery.refetch();
+    refreshLists();
+  };
 
   const saveAz = (e: React.FormEvent) => {
     e.preventDefault();
@@ -438,6 +459,7 @@ export default function PortalCasePage() {
                   </PillButton>
                 </div>
                 {downloadError && <Note tone="error">{downloadError}</Note>}
+                <ReloadButton message={downloadError} onReload={reload} />
                 {inRedownloadWindow && (
                   <Note>Verfügbar bis {fmtDateTime(availableUntil)}</Note>
                 )}
@@ -523,7 +545,12 @@ export default function PortalCasePage() {
                         )}
                       </div>
                     </div>
+                    <ReloadButton message={azError} onReload={reload} />
                   </form>
+                ) : !azValid ? (
+                  <Note>
+                    Das Aktenzeichen kann zurzeit nicht eingetragen werden.
+                  </Note>
                 ) : (
                   <div className="flex w-full flex-wrap items-center gap-3">
                     <span className="inline-flex min-w-0 items-center gap-2 rounded-[20px] bg-[#dcecdf] py-2 pl-3.5 pr-4 font-bold leading-[1.4] text-[#1f5f31]">
@@ -537,7 +564,7 @@ export default function PortalCasePage() {
                         {fmtDateTime(azSavedAt)}
                       </span>
                     )}
-                    {!stopped && (
+                    {!azLocked && (
                       <button
                         type="button"
                         onClick={() => {
@@ -548,6 +575,14 @@ export default function PortalCasePage() {
                       >
                         Bearbeiten
                       </button>
+                    )}
+                    {claim.aktenzeichenDuplicate && (
+                      <p
+                        role="status"
+                        className="w-full rounded-[12px] bg-[#fbefc7] px-5 py-3.5 text-[14px] font-semibold leading-[1.5] text-[#6b4d00]"
+                      >
+                        {AZ_DUPLICATE}
+                      </p>
                     )}
                   </div>
                 )}
@@ -588,12 +623,13 @@ export default function PortalCasePage() {
                     </button>
                   )}
                   {downloadError && <Note tone="error">{downloadError}</Note>}
+                  <ReloadButton message={downloadError} onReload={reload} />
                   {!claim.pack?.frozen &&
                     (claim.pack?.missingData.length ?? 0) > 0 && (
                       <Note tone="error">
                         Für die Antragsunterlagen fehlen noch Angaben:{' '}
-                        {missingDataText(claim.pack!.missingData)}. ATLAES wurde
-                        informiert.
+                        {missingDataText(claim.pack!.missingData)}.{' '}
+                        {missingDataAction(claim.pack!.missingDataReported)}
                       </Note>
                     )}
                 </div>
@@ -604,12 +640,12 @@ export default function PortalCasePage() {
                   noValidate
                 >
                   <div
-                    className={`flex w-full flex-col gap-3 ${azValid && !showAzForm ? 'sm:flex-row sm:items-end' : ''}`}
+                    className={`flex w-full flex-col gap-3 ${canPost ? 'sm:flex-row sm:items-end' : ''}`}
                   >
                     <PortalField
                       label="Versanddatum"
                       htmlFor="submission-date"
-                      disabled={!azValid || showAzForm}
+                      disabled={!canPost}
                       hint={
                         subError ? (
                           <span className="text-[#b42318]">{subError}</span>
@@ -627,23 +663,22 @@ export default function PortalCasePage() {
                           setSubDate(iso);
                           setSubError(null);
                         }}
-                        disabled={!azValid || showAzForm}
+                        disabled={!canPost}
                         aria-invalid={!!subError}
-                        className={`${portalInputClass} ${!azValid || showAzForm ? 'bg-[#f1f1f1]' : ''}`}
+                        className={`${portalInputClass} ${!canPost ? 'bg-[#f1f1f1]' : ''}`}
                       />
                     </PortalField>
                     <PillButton
                       type="submit"
-                      className={`self-start ${azValid && !showAzForm ? 'sm:self-end' : ''}`}
-                      disabled={
-                        !azValid || showAzForm || submitMutation.isPending
-                      }
+                      className={`self-start ${canPost ? 'sm:self-end' : ''}`}
+                      disabled={!canPost || submitMutation.isPending}
                     >
                       {submitMutation.isPending
                         ? 'Wird gespeichert …'
                         : 'Versanddatum speichern'}
                     </PillButton>
                   </div>
+                  <ReloadButton message={subError} onReload={reload} />
                 </form>
               </PortalCard>
             </>

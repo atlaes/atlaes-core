@@ -4,6 +4,7 @@ import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PortalColumn } from '@/components/portal/ui';
 import { LOAD_FAILED, portalError } from '@/lib/portal/errors';
+import { RetryButton } from '@/components/portal/reload-button';
 import { count, fmtDate, fmtDateTime } from '@/lib/portal/format';
 import { LETTER_TYPES } from '@/lib/portal/labels';
 import { PageHead, SmallChip } from '@/components/portal-payouts/bits';
@@ -349,9 +350,12 @@ export function LetterUpload() {
           <p className="text-[13px] text-[#8c8c8c]">Wird geladen …</p>
         )}
         {recent.isError && (
-          <p className="text-[13px] text-[#b42318]">
-            {portalError(recent.error, LOAD_FAILED)}
-          </p>
+          <div className="flex flex-col gap-2">
+            <p role="alert" className="text-[13px] text-[#b42318]">
+              {portalError(recent.error, LOAD_FAILED)}
+            </p>
+            <RetryButton onRetry={() => recent.refetch()} />
+          </div>
         )}
         {recent.data && recent.data.length === 0 && (
           <p className="text-[13px] text-[#8c8c8c]">

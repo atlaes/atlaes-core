@@ -99,3 +99,9 @@ export function fmtBytes(n: number): string {
   });
   return `${mb} MB`;
 }
+
+/** Countdown to the authenticator app's next code (at most 30 seconds). */
+export function newCodeIn(ms: number): string {
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  return `Neuer Code in ${s} ${s === 1 ? 'Sekunde' : 'Sekunden'}`;
+}

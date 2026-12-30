@@ -9,7 +9,11 @@ import {
   type CaseStateInput,
 } from '../../../../apps/admin/lib/portal/case-state';
 import {
+  CHANGED,
+  missingDataAction,
+  needsReload,
   portalError,
+  signInLinkError,
   transferSaveError,
   twoFactorError,
 } from '../../../../apps/admin/lib/portal/errors';
@@ -21,6 +25,7 @@ import {
   fmtDate,
   fmtDateAtTime,
   fmtDateTime,
+  newCodeIn,
   parseDotted,
   todayBerlin,
 } from '../../../../apps/admin/lib/portal/format';
@@ -30,6 +35,10 @@ import {
   transferHelp,
   transferLabel,
 } from '../../../../apps/admin/lib/portal/labels';
+import {
+  AKTENZEICHEN_PROBLEM_TEXT,
+  type AktenzeichenProblem,
+} from './law-firm-rules';
 import { PayoutOnHoldError } from './payout-queue';
 
 describe('portal formats', () => {
@@ -74,6 +83,11 @@ describe('portal formats', () => {
       '',
     ])
       expect(parseDotted(bad)).toBeNull();
+  });
+
+  it('counts down to the next code in seconds', () => {
+    expect(newCodeIn(30_000)).toBe('Neuer Code in 30 Sekunden');
+    expect(newCodeIn(400)).toBe('Neuer Code in 1 Sekunde');
   });
 
   it('writes amounts the German way and copies them without dots', () => {
@@ -195,15 +209,74 @@ describe('portal errors', () => {
         'This would bring 2026-12-03 to EUR 51000.00, over the daily limit. Check the date.'
       )
     ).toContain('Das Tageslimit für den 03.12.2026 reicht nicht aus.');
-    expect(
-      portalError(
+    const az = (p: AktenzeichenProblem) =>
+      say(`Invalid reference: ${AKTENZEICHEN_PROBLEM_TEXT[p]}`);
+    expect(az('blank')).toBe('Bitte geben Sie ein Aktenzeichen ein.');
+    expect(az('too_long')).toBe(
+      'Das Aktenzeichen darf höchstens 100 Zeichen lang sein.'
+    );
+    expect(az('characters')).toMatch(/nicht gedruckt werden können/);
+  });
+
+  it('names the number, not the posting date, on a stopped case', () => {
+    for (const why of [
+      'ATLAES has put this case on hold',
+      'this case has ended',
+    ]) {
+      const text = portalError(
         api(400, {
-          error: 'Validation failed',
-          issues: [{ message: 'Enter an Aktenzeichen (up to 100 characters)' }],
+          error: `Invalid reference: ${why}, so the Aktenzeichen cannot be changed; please contact ATLAES`,
         }),
         FALLBACK
-      )
-    ).toBe('Bitte geben Sie ein Aktenzeichen ein.');
+      );
+      expect(text).toContain('Das Aktenzeichen kann nicht geändert werden.');
+      expect(text).not.toContain('Versanddatum');
+    }
+  });
+
+  it('says that ATLAES knows only when the server says so', () => {
+    const say = (tail: string) =>
+      portalError(
+        api(400, {
+          error: `Invalid download: case data incomplete for the DRV pack (sex)${tail}`,
+        }),
+        FALLBACK
+      );
+    expect(say('; ATLAES has been informed')).toMatch(
+      /ATLAES wurde informiert\.$/
+    );
+    expect(say('')).toMatch(/Bitte wenden Sie sich an ATLAES\.$/);
+    expect(missingDataAction(undefined)).toBe(
+      'Bitte wenden Sie sich an ATLAES.'
+    );
+  });
+
+  it('keeps the two transfer conflicts apart; both offer "Neu laden"', () => {
+    const say = (error: string) => portalError(api(409, { error }), FALLBACK);
+    const changed = say(
+      'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.'
+    );
+    const partSent = say(
+      'Part of this payout has already been sent. Refresh the page.'
+    );
+    expect(changed).toMatch(/^Die Zahlungsanweisung wurde geändert/);
+    expect(partSent).toBe(CHANGED);
+    for (const t of [changed, partSent, transferSaveError(new Error('x'))])
+      expect(needsReload(t)).toBe(true);
+    expect(needsReload(FALLBACK)).toBe(false);
+    expect(needsReload(null)).toBe(false);
+  });
+
+  it('a failed connection is not an expired link', () => {
+    for (const status of [undefined, 500, 503])
+      expect(signInLinkError(status)).toEqual({
+        text: 'Der Anmeldelink konnte nicht geprüft werden. Bitte versuchen Sie es erneut.',
+        retry: true,
+      });
+    expect(signInLinkError(429).retry).toBe(true);
+    for (const status of [400, 401])
+      expect(signInLinkError(status)).toMatchObject({ retry: false });
+    expect(signInLinkError(401).text).toContain('abgelaufen');
   });
 
   it('warns against sending twice when the outcome is unknown', () => {

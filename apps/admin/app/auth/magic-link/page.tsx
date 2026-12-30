@@ -4,7 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 import { useGermanDocument } from '@/components/portal/use-german-document';
-import { LINK_EXPIRED, NO_ACCESS } from '@/lib/portal/errors';
+import { LINK_EXPIRED, NO_ACCESS, signInLinkError } from '@/lib/portal/errors';
+import { PORTAL_DESCRIPTION } from '@/lib/portal/metadata';
 
 /**
  * Where a portal link continues: the `redirect` the portal login put on the
@@ -30,7 +31,8 @@ const TEXT = {
     failedTitle: 'Anmeldung nicht möglich',
     back: 'Neuen Link anfordern',
     title: 'Im Kanzleiportal anmelden',
-    intro: 'Dieser Anmeldelink ist einmalig und 15 Minuten lang gültig.',
+    intro:
+      'Dieser Anmeldelink ist 15 Minuten gültig und kann nur einmal verwendet werden.',
     signIn: 'Anmelden',
   },
 };
@@ -44,9 +46,17 @@ export default function MagicLinkPage() {
   const t = TEXT[portalNext ? 'de' : 'en'];
   useGermanDocument(!!portalNext);
   useEffect(() => {
-    if (portalNext) document.title = 'Anmelden · Kanzleiportal';
+    if (!portalNext) return;
+    document.title = 'Anmelden · Kanzleiportal';
+    document
+      .querySelector('meta[name="description"]')
+      ?.setAttribute('content', PORTAL_DESCRIPTION);
   }, [portalNext]);
   const [error, setError] = useState<string | null>(null);
+  const [portalFailure, setPortalFailure] = useState({
+    text: LINK_EXPIRED,
+    retry: false,
+  });
   const [verifying, setVerifying] = useState(false);
   // A link works once. Mail scanners open links, some running the page's
   // scripts, so the page signs in only on the visitor's click: a scanner
@@ -54,6 +64,8 @@ export default function MagicLinkPage() {
   const [confirmed, setConfirmed] = useState(false);
   // One attempt per token: a second call would be refused as used.
   const tried = useRef<string | null>(null);
+  // Counts up on "Erneut versuchen", which runs the check again.
+  const [attempt, setAttempt] = useState(0);
   const token = searchParams.get('token');
 
   useEffect(() => {
@@ -79,6 +91,7 @@ export default function MagicLinkPage() {
         }
         // If authError is set after verify, it means role check failed
       } catch (err: any) {
+        setPortalFailure(signInLinkError(err.status));
         setError(err.message);
       } finally {
         setVerifying(false);
@@ -86,7 +99,7 @@ export default function MagicLinkPage() {
     };
 
     verify();
-  }, [token, confirmed, verifyMagicLink, router, portalNext]);
+  }, [token, confirmed, attempt, verifyMagicLink, router, portalNext]);
 
   useEffect(() => {
     if (confirmed && !verifying && isAuthenticated) {
@@ -129,9 +142,22 @@ export default function MagicLinkPage() {
             {!portalNext
               ? error || authError
               : error
-                ? LINK_EXPIRED
+                ? portalFailure.text
                 : NO_ACCESS}
           </p>
+          {portalNext && error && portalFailure.retry && (
+            <button
+              type="button"
+              onClick={() => {
+                tried.current = null;
+                setError(null);
+                setAttempt((n) => n + 1);
+              }}
+              className="mr-3 mt-4 rounded-lg border border-brand-dark px-4 py-2 text-sm font-medium text-brand-dark hover:bg-gray-50"
+            >
+              Erneut versuchen
+            </button>
+          )}
           <button
             onClick={() =>
               router.push(

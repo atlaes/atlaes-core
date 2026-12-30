@@ -28,6 +28,7 @@ import {
 } from '@/lib/two-factor-api';
 import { useGermanDocument } from '@/components/portal/use-german-document';
 import { SESSION_EXPIRED, twoFactorError } from '@/lib/portal/errors';
+import { newCodeIn } from '@/lib/portal/format';
 
 /**
  * Law-firm portal sign-in with two-factor authentication
@@ -132,7 +133,9 @@ export default function PortalSignInPage() {
       if (result.magicLink) {
         const token = new URL(result.magicLink).searchParams.get('token');
         if (token) {
-          router.push(`/auth/magic-link?token=${token}`);
+          router.push(
+            `/auth/magic-link?token=${token}&redirect=${encodeURIComponent(next)}`
+          );
           return;
         }
       }
@@ -216,7 +219,7 @@ export default function PortalSignInPage() {
       </LinkButton>
     </>
   ) : (
-    <>Neuer Code in {remaining(msLeft)} Minuten</>
+    <>{newCodeIn(msLeft)}</>
   );
 
   return (

@@ -1,7 +1,7 @@
-import type { Metadata } from 'next';
 import { PayoutQueue } from '@/components/portal-payouts/PayoutQueue';
+import { portalMetadata } from '@/lib/portal/metadata';
 
-export const metadata: Metadata = { title: 'Überweisungen · Kanzleiportal' };
+export const metadata = portalMetadata('Überweisungen');
 
 export default function PortalPayoutsPage() {
   return <PayoutQueue />;

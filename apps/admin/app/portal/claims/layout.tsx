@@ -1,7 +1,7 @@
-import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { portalMetadata } from '@/lib/portal/metadata';
 
-export const metadata: Metadata = { title: 'Mandat · Kanzleiportal' };
+export const metadata = portalMetadata('Mandat');
 
 export default function PortalClaimsLayout({
   children,

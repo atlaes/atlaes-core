@@ -199,12 +199,16 @@ export interface FirmCaseDetail {
     blocked?: FirmBlock | null;
     /** The claim ended: no pack any more. */
     packStopped?: boolean;
+    /** Another open case of the firm carries the same Aktenzeichen. */
+    aktenzeichenDuplicate?: boolean;
     download?: { allowed: true } | { allowed: false; reason: string };
     pack?: {
       frozen: boolean;
       generatedAt: string | null;
       manifest: FirmPackManifest | null;
       missingData: string[];
+      /** ATLAES has been told about them. */
+      missingDataReported?: boolean;
     };
     /** Copy fields in the agreed order (see caseCopyFields, backend). */
     copyFields?: {
@@ -309,7 +313,7 @@ export async function getFirmDownload(
 export async function setFirmReference(
   id: string,
   lawFirmRef: string
-): Promise<{ lawFirmRef: string; regenerated: boolean }> {
+): Promise<{ lawFirmRef: string; regenerated: boolean; duplicate: boolean }> {
   const { data } = await apiClient.put(`/law-firm/claims/${id}/reference`, {
     lawFirmRef,
   });

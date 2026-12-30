@@ -8,6 +8,7 @@ import { caseState } from '@/lib/portal/case-state';
 import { LOAD_FAILED, portalError } from '@/lib/portal/errors';
 import { count, fmtDate } from '@/lib/portal/format';
 import { identifierLabel } from '@/lib/portal/labels';
+import { RetryButton } from '@/components/portal/reload-button';
 import { Spinner } from '@/components/ui';
 import {
   Chip,
@@ -53,7 +54,12 @@ export function CaseList() {
       {claimsQuery.isLoading ? (
         <Spinner full />
       ) : claimsQuery.isError ? (
-        <Note tone="error">{portalError(claimsQuery.error, LOAD_FAILED)}</Note>
+        <div className="flex flex-col gap-2">
+          <Note tone="error">
+            {portalError(claimsQuery.error, LOAD_FAILED)}
+          </Note>
+          <RetryButton onRetry={() => claimsQuery.refetch()} />
+        </div>
       ) : data && data.claims.length > 0 ? (
         <>
           <ul className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">

@@ -1,7 +1,7 @@
-import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { portalMetadata } from '@/lib/portal/metadata';
 
-export const metadata: Metadata = { title: 'Anmelden · Kanzleiportal' };
+export const metadata = portalMetadata('Anmelden');
 
 export default function PortalSignInLayout({
   children,

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DateInput } from '@/components/portal/ui';
+import { ReloadButton, RetryButton } from '@/components/portal/reload-button';
 import {
   DOCUMENT_UNAVAILABLE,
   LOAD_FAILED,
@@ -227,6 +228,15 @@ function MarkPaid({
                 {dateProblem ?? transferSaveError(m.error)}
               </p>
             )}
+            {!dateProblem && m.isError && (
+              <ReloadButton
+                message={transferSaveError(m.error)}
+                onReload={() => {
+                  setOpen(false);
+                  qc.invalidateQueries({ queryKey: ['payout-queue'] });
+                }}
+              />
+            )}
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
@@ -403,7 +413,7 @@ function LineRow({
             {transferLabel(line)}
           </p>
         </div>
-        <CopyCell label="Eingangsdatum" value={valueDate} copy={valueDate} />
+        <CopyCell label="Eingang am" value={valueDate} copy={valueDate} />
         <CopyCell
           label="Eingang"
           value={euro(c.totalReceived)}
@@ -415,7 +425,7 @@ function LineRow({
           copy={amountCopy(c.lawFirmFee)}
         />
         <CopyCell
-          label="ATLAES-Anteil"
+          label="ATLAES"
           value={euro(c.atlaesShare)}
           copy={amountCopy(c.atlaesShare)}
         />
@@ -598,9 +608,12 @@ export function PayoutQueue() {
               </p>
             )}
             {q.isError && (
-              <p className="border-t border-[#c6c6c6] px-4 py-10 text-[13px] text-[#b42318]">
-                {portalError(q.error, LOAD_FAILED)}
-              </p>
+              <div className="flex flex-col gap-2 border-t border-[#c6c6c6] px-4 py-10">
+                <p role="alert" className="text-[13px] text-[#b42318]">
+                  {portalError(q.error, LOAD_FAILED)}
+                </p>
+                <RetryButton onRetry={() => q.refetch()} />
+              </div>
             )}
             {q.data && q.data.cases.length === 0 && (
               <p className="border-t border-[#c6c6c6] px-4 py-10 text-[13px] text-[#8c8c8c]">
