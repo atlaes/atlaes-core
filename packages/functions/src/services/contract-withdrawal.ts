@@ -430,6 +430,13 @@ export class ContractWithdrawalService {
     logger.info(
       `Contract withdrawal confirmed for claim ${resolved.claim.id} (path: ${path}, submitted: ${applicationAlreadySubmitted})`
     );
+    const { LawFirmService } = await import('./law-firm');
+    await LawFirmService.withdrawEnded(
+      resolved.claim.id,
+      resolved.claim.userId,
+      'client withdrew from the contract'
+    );
+
     const brand = mailBrandForClaim(resolved.claim);
     await notifyOpsOfWithdrawal({
       brand,

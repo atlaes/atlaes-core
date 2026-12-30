@@ -44,6 +44,7 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
+  contractWithdrawals,
   defaultHandlingRoute,
   isBavCashout,
   resolveCaseType,
@@ -54,6 +55,7 @@ import {
 } from '../drizzle/schema/claims';
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
+import { hasExistingWithdrawal } from './contract-withdrawal';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
 import {
@@ -317,14 +319,19 @@ export function firmClaimScope(firmId: string) {
   );
 }
 
+/** Rejected, completed or withdrawn, and the firm has not sent it. */
+const endedUnfiled = sql`(${claimsTable.lawFirmSubmittedAt} is null and (${claimsTable.status} in ('rejected', 'completed') or exists (select 1 from ${contractWithdrawals} where ${contractWithdrawals.claimId} = ${claimsTable.id})))`;
+
 /**
  * What the firm can see: released, and either not yet submitted, inside
  * the 24-hour re-download window after the submission date was saved, or
  * inside an ops re-release window (see `caseVisibility` in law-firm-rules).
+ * A claim that ended before the firm filed it is not offered for filing.
  */
 export function firmVisibleScope(firmId: string) {
   return and(
     firmClaimScope(firmId),
+    sql`not (${endedUnfiled})`,
     sql`${claimsTable.lawFirmReleasedAt} is not null`,
     sql`(${claimsTable.lawFirmSubmittedAt} is null or ${claimsTable.lawFirmRereleasedUntil} > now() or ${claimsTable.lawFirmSubmissionSavedAt} > now() - make_interval(hours => ${REDOWNLOAD_HOURS}))`
   );
@@ -368,6 +375,16 @@ export function gateInputOf(
     fileFrom: claim.fileFrom ?? null,
     today: isoToday(now),
   };
+}
+
+/** The release gate, with the client's withdrawal from the contract. */
+export async function releaseBlockOf(
+  claim: Parameters<typeof gateInputOf>[0] & { id: string },
+  now = new Date()
+): Promise<ReleaseBlock | null> {
+  const block = releaseBlock(gateInputOf(claim, now));
+  if (block) return block;
+  return (await hasExistingWithdrawal(claim.id)) ? 'ended' : null;
 }
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
@@ -877,7 +894,7 @@ export class LawFirmService {
   ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
     const row = await this.getClaimRow(claimId);
     if (!row) throw new Error('Claim not found');
-    const block = releaseBlock(gateInputOf(row, asOf));
+    const block = await releaseBlockOf(row, asOf);
     if (block) return { released: false, block };
     if (!row.lawFirmId) {
       // Assignment releases (or reports why not) itself.
@@ -1680,7 +1697,7 @@ export class LawFirmService {
     }
     // Hold, ATLAES check and earliest filing date (claim-review-rules).
     const gate = gateInputOf(claim, asOf);
-    const block = releaseBlock(gate);
+    const block = await releaseBlockOf(claim, asOf);
     if (block) throw new Error(releaseBlockMessage(block, gate));
     const now = new Date();
     const released = await db.transaction(async (tx: any) => {
@@ -1805,6 +1822,28 @@ export class LawFirmService {
       await this.notifyOpsOfCaseUpdate(claim, 'paused');
     }
     return { withdrawn: true };
+  }
+
+  /**
+   * The claim ended before the firm sent it: out of the firm's portal, with
+   * the internal notice that an admin tells the firm if it already has the
+   * pack. The portal hides such a claim anyway, so a failure is only logged.
+   */
+  static async withdrawEnded(
+    claimId: string,
+    actorId: string | null,
+    reason: string
+  ): Promise<void> {
+    try {
+      const claim = await this.getClaimRow(claimId);
+      if (claim?.lawFirmReleasedAt && !claim.lawFirmSubmittedAt)
+        await this.withdrawRelease(claimId, actorId, reason);
+    } catch (error) {
+      logger.error('Could not take an ended claim back from the firm', {
+        claimId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -2060,6 +2099,14 @@ export class LawFirmService {
         'Invalid event: the case is not released to you, so the submission cannot be recorded; please contact ATLAES'
       );
     }
+    if (
+      input.event === 'submitted' &&
+      (await releaseBlockOf(claim)) === 'ended'
+    ) {
+      throw new Error(
+        'Invalid event: this case has ended, so the submission cannot be recorded; please contact ATLAES'
+      );
+    }
     // The pack is built and frozen at the firm's first download; a
     // submission recorded before that has no pack on file matching what
     // went to the provider.
@@ -2100,7 +2147,8 @@ export class LawFirmService {
                 isNull(claimsTable.lawFirmSubmittedAt),
                 isNull(claimsTable.submissionHold),
                 isNotNull(claimsTable.lawFirmReleasedAt),
-                isNotNull(claimsTable.submissionPackS3Key)
+                isNotNull(claimsTable.submissionPackS3Key),
+                sql`not (${endedUnfiled})`
               )
             : eq(claimsTable.id, claimId)
         )

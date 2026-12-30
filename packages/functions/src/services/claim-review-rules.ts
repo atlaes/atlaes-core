@@ -22,6 +22,7 @@ export type IsoDate = string; // YYYY-MM-DD
 
 export type ReleaseBlock =
   | 'draft'
+  | 'ended'
   | 'not_law_firm'
   | 'hold'
   | 'review_pending'
@@ -43,6 +44,7 @@ export interface ReleaseGateInput {
 /** Why the claim cannot go to the firm now, or null when it can. */
 export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
   if (input.status === 'draft') return 'draft';
+  if (['rejected', 'completed'].includes(input.status)) return 'ended';
   if (input.route !== 'law_firm') return 'not_law_firm';
   if (input.submissionHold) return 'hold';
   if (input.reviewStatus === 'changes_requested')
@@ -60,6 +62,8 @@ export function releaseBlockMessage(
   switch (block) {
     case 'draft':
       return 'Invalid release: the claim has not been submitted';
+    case 'ended':
+      return 'Invalid release: the claim is rejected, completed or withdrawn, so there is nothing to file';
     case 'not_law_firm':
       return 'Invalid release: the case is not routed to a law firm';
     case 'hold':

@@ -2458,6 +2458,15 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
+      if (newStatus === 'rejected') {
+        const { LawFirmService } = await import('./law-firm');
+        await LawFirmService.withdrawEnded(
+          claimId,
+          adminUserId,
+          'claim rejected'
+        );
+      }
+
       // Client-update engine: no routine "still waiting" mail on a closed
       // claim, and a reopened one starts again. Non-fatal; the engine also
       // checks the status itself.

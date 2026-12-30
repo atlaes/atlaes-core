@@ -15,7 +15,10 @@ import lawFirm from './law-firm';
 import admin from './admin';
 import clientUpdatesAdmin from './client-updates-admin';
 import { AuthService } from '../utils/auth';
+import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientUpdatesService } from '../services/client-updates';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
+import { LawFirmService } from '../services/law-firm';
 import * as clientMail from '../services/client-updates/emails/send';
 import { OpsSettingsService } from '../services/ops-settings';
 
@@ -536,6 +539,124 @@ describe('Law firm portal routes', () => {
         old.getTime()
       );
       expect(await events()).toBe(1);
+    });
+
+    describe('a claim that ended before the firm filed it', () => {
+      const released = (overrides = {}) =>
+        makeClaim(claimant.user.id, {
+          status: 'processing',
+          caseType: 'drv_refund',
+          handlingRoute: 'law_firm',
+          lawFirmId: firmA.id,
+          lawFirmCaseState: 'downloaded',
+          lawFirmRef: '12345-26',
+          lawFirmAssignedAt: new Date(),
+          lawFirmReleasedAt: new Date(),
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
+          ...overrides,
+        });
+      const load = async (id: string) =>
+        (
+          await testDb.select().from(claimsTable).where(eq(claimsTable.id, id))
+        )[0];
+      /** What the firm gets: in the list, opened, and saved as filed. */
+      const firmSees = async (id: string) => {
+        const list = await request(
+          'GET',
+          '/api/law-firm/claims?limit=100',
+          memberA.token
+        );
+        const open = await request(
+          'GET',
+          `/api/law-firm/claims/${id}`,
+          memberA.token
+        );
+        const pack = await request(
+          'GET',
+          `/api/law-firm/claims/${id}/package`,
+          memberA.token
+        );
+        const filed = await request(
+          'POST',
+          `/api/law-firm/claims/${id}/events`,
+          memberA.token,
+          { event: 'submitted', date: '2026-09-10' }
+        );
+        return {
+          listed: JSON.stringify(await list.json()).includes(id),
+          open: open.status,
+          pack: pack.status,
+          filed: filed.status,
+        };
+      };
+      const nothing = { listed: false, open: 404, pack: 404, filed: 400 };
+
+      it('rejected by staff: taken back from the firm, not released again', async () => {
+        const claim = await released();
+        await ClaimsApplicationService.updateClaimStatus(
+          claim.id,
+          'rejected',
+          adminUser.user.id
+        );
+        const row = await load(claim.id);
+        expect(row.lawFirmReleasedAt).toBeNull();
+        expect(row.submissionPackS3Key).toBeNull();
+        expect(await firmSees(claim.id)).toEqual(nothing);
+        await testDb
+          .update(claimsTable)
+          .set({ reviewStatus: 'approved' })
+          .where(eq(claimsTable.id, claim.id));
+        expect(await LawFirmService.releaseIfReady(claim.id, null)).toEqual({
+          released: false,
+          block: 'ended',
+        });
+      });
+
+      it.each(['rejected', 'completed'])(
+        '%s with the release still set: not offered either',
+        async (status) => {
+          const claim = await released({ status });
+          expect(await firmSees(claim.id)).toEqual(nothing);
+          expect((await load(claim.id)).lawFirmSubmittedAt).toBeNull();
+        }
+      );
+
+      it('withdrawn by the client: taken back, not released again', async () => {
+        const claim = await released();
+        await ContractWithdrawalService.confirm({
+          claimId: claim.id,
+          actorUserId: claimant.user.id,
+        });
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
+        expect(await firmSees(claim.id)).toEqual(nothing);
+        await testDb
+          .update(claimsTable)
+          .set({ reviewStatus: 'approved', submissionHold: null })
+          .where(eq(claimsTable.id, claim.id));
+        expect(await LawFirmService.releaseIfReady(claim.id, null)).toEqual({
+          released: false,
+          block: 'ended',
+        });
+      });
+
+      it('filed first: the case stays as it is', async () => {
+        const now = new Date();
+        const claim = await released({
+          lawFirmCaseState: 'submitted',
+          lawFirmSubmittedAt: now,
+          lawFirmSubmissionSavedAt: now,
+        });
+        await ClaimsApplicationService.updateClaimStatus(
+          claim.id,
+          'rejected',
+          adminUser.user.id
+        );
+        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        expect(await firmSees(claim.id)).toMatchObject({
+          listed: true,
+          open: 200,
+        });
+      });
     });
 
     describe('around the posting', () => {

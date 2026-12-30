@@ -59,7 +59,6 @@ import {
   futureFileFrom,
   isoToday,
   isReplaceableRole,
-  releaseBlock,
   releaseBlockMessage,
   replaceableRolesFor,
   reviewChecklistFor,
@@ -207,8 +206,9 @@ export class ClaimReviewService {
     const row = await this.row(claimId);
     const caseType = resolveCaseType(row);
     const survivor = isSurvivorClaim(row);
-    const gate = (await import('./law-firm')).gateInputOf(row);
-    const block = releaseBlock(gate);
+    const { gateInputOf, releaseBlockOf } = await import('./law-firm');
+    const gate = gateInputOf(row);
+    const block = await releaseBlockOf(row);
     const task = reviewTask(await openTaskOf(claimId));
     let approvedBy: string | null = null;
     if (row.reviewApprovedBy) {

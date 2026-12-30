@@ -36,6 +36,11 @@ describe('releaseBlock', () => {
     );
   });
 
+  it('keeps an ended claim from the firm', () => {
+    for (const status of ['rejected', 'completed'])
+      expect(releaseBlock({ ...open, status })).toBe('ended');
+  });
+
   it('releases an approved, unheld law-firm claim', () => {
     expect(releaseBlock(open)).toBeNull();
   });
