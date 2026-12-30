@@ -46,7 +46,6 @@ export const CAPABILITIES = {
   /** Creates the invoice although Lexware may already hold one. */
   'invoices.confirm_absent': 'confirm that a document is not in Lexware',
   'finance.view': 'see financial totals and settlement exports',
-  /** No route yet: original bank statement files are not served to staff. */
   'statements.download': 'download original bank statements',
 } as const;
 export type Capability = keyof typeof CAPABILITIES;

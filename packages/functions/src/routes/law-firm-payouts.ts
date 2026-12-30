@@ -40,6 +40,7 @@ import {
 } from '../services/payout-queue';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import { PayoutFlowError } from '../services/payout-flow';
+import { smallRefundsCsv } from '../services/small-refunds';
 import {
   pendingTransferMateRows,
   transferMateSheetCsv,
@@ -551,7 +552,7 @@ adminPayouts.post(
 
 adminPayouts.get('/small-refunds.csv', async (c) => {
   try {
-    const csv = await PayoutQueueService.smallRefundSettlementCsv();
+    const csv = await smallRefundsCsv({});
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',

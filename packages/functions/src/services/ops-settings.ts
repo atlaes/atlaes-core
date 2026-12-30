@@ -34,6 +34,8 @@
  *   type. Counts for tasks opened from then on.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
+ * - "statement_warning": calendar days without a bank statement from the law
+ *   firm until Funds received warns about it (same handover, ch. 07).
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -321,6 +323,15 @@ export type StaffOverdueAlertSetting = z.output<
 export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
   staffOverdueAlertSettingSchema.parse({});
 
+export const statementWarningSettingSchema = z.object({
+  days: z.number().int().min(1).max(90).default(7),
+});
+export type StatementWarningSetting = z.output<
+  typeof statementWarningSettingSchema
+>;
+export const DEFAULT_STATEMENT_WARNING: StatementWarningSetting =
+  statementWarningSettingSchema.parse({});
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -438,6 +449,11 @@ const SETTINGS = {
     label: 'Alert for overdue staff tasks',
     schema: staffOverdueAlertSettingSchema,
     fallback: DEFAULT_STAFF_OVERDUE_ALERT as unknown,
+  },
+  statement_warning: {
+    label: 'Warning when no bank statement arrives',
+    schema: statementWarningSettingSchema,
+    fallback: DEFAULT_STATEMENT_WARNING as unknown,
   },
 } as const;
 
@@ -624,6 +640,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_SUMMITFX_STALL;
+    }
+  }
+
+  static async statementWarning(): Promise<StatementWarningSetting> {
+    try {
+      return view('statement_warning', await load())
+        .value as StatementWarningSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_STATEMENT_WARNING;
     }
   }
 
