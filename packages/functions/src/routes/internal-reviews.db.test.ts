@@ -890,10 +890,6 @@ describe('from a DRV letter', () => {
     expect(await type(gpr)).toBe('drv_refund');
     expect(await type(bav)).toBe('bav_cashout');
     expect(await type(open)).toBeNull();
-    const [seen] = await LawFirmLettersService.listForFirm(firmId, {
-      ids: [gpr],
-    });
-    expect(seen).not.toHaveProperty('caseType');
   });
 
   it('follows a letter that was filed to the wrong claim', async () => {

@@ -86,7 +86,7 @@ export function ClaimReviewCard({
     onSuccess: (data) =>
       done(
         data,
-        data.release.released
+        data.release.released && !data.release.stoppedAt
           ? 'Approved and released to the law firm.'
           : data.release.block === 'file_from'
             ? `Approved. It goes to the firm on ${formatDate(data.fileFrom)}.`
@@ -204,7 +204,7 @@ export function ClaimReviewCard({
         )}
         <span className="text-xs text-gray-500">
           {s.release.released
-            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}`
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. Approve only when the firm has confirmed that it did not post the pack.` : ''}`
             : s.release.block && BLOCK_HINT[s.release.block]
               ? BLOCK_HINT[s.release.block]
               : 'Not visible to the law firm until approved.'}
@@ -385,7 +385,7 @@ export function ClaimReviewCard({
               />
             </Field>
           </div>
-          {s.release.released && (
+          {s.release.released && !s.release.stoppedAt && (
             <p className="text-xs text-amber-700">
               The case is with the firm: it is taken back and the firm is told
               not to send it.
@@ -415,14 +415,14 @@ export function ClaimReviewCard({
                 type="date"
                 className={inputClass}
                 value={fileFromInput}
-                disabled={s.release.released}
+                disabled={s.release.released && !s.release.stoppedAt}
                 onChange={(e) => setFileFromInput(e.target.value)}
               />
               <Button
                 size="sm"
                 disabled={
                   busy ||
-                  s.release.released ||
+                  (s.release.released && !s.release.stoppedAt) ||
                   fileFromInput === (s.fileFrom ?? '')
                 }
                 onClick={() => fileFrom.mutate(fileFromInput || null)}

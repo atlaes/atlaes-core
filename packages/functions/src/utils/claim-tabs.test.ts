@@ -30,6 +30,8 @@ describe('tabs of the claim page', () => {
     expect(claimTabOf('internal-reviews', null)).toBe('overview');
     expect(claimTabOf('privacy', null)).toBe('client');
     expect(claimTabOf('review', null)).toBe('documents');
+    expect(claimTabOf('eligibility', null)).toBe('documents');
+    expect(claimTabOf('pack-versions', null)).toBe('documents');
     expect(claimTabOf('client-emails', null)).toBe('communication');
     expect(claimTabOf('payout', null)).toBe('payout');
     // Also when the address still names the tab of before.

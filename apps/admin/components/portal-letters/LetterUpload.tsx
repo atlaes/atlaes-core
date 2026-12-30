@@ -1,104 +1,32 @@
 'use client';
 
-import { useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState, type DragEvent } from 'react';
 import { PortalColumn } from '@/components/portal/ui';
-import { LOAD_FAILED, portalError } from '@/lib/portal/errors';
-import { RetryButton } from '@/components/portal/reload-button';
-import { count, fmtDate, fmtDateTime } from '@/lib/portal/format';
-import { LETTER_TYPES } from '@/lib/portal/labels';
-import { PageHead, SmallChip } from '@/components/portal-payouts/bits';
+import { PageHead } from '@/components/portal-payouts/bits';
 import {
-  getLetters,
-  LETTER_ACCEPT,
-  LETTER_MAX_BYTES,
-  uploadLetter,
-  type FirmLetter,
-} from './api';
+  batchLine,
+  failedState,
+  fileLine,
+  receivedState,
+  refusedFile,
+  type UploadState,
+} from '@/lib/portal/letter-receipt';
+import { LETTER_ACCEPT, uploadLetter } from './api';
 
 /**
- * Return channel — bulk letter upload (owner answer 6; styled after Figma
- * 07 "Statement upload", 1036:5253, and the 05 "Return channel" card).
- * The firm drops any number of scanned DRV letters, not tied to a case;
- * each file is read and matched server-side, two at a time. Letters that
- * cannot be matched safely go to ATLAES.
+ * Posteingang (launch handover ch. 11): the firm drops scanned DRV letters
+ * and gets a receipt. Reading, matching and history stay with ATLAES. Only
+ * the files of the current attempt are named, and only when the firm has
+ * something to do or to know.
  */
 
 const PARALLEL = 2;
-const ALLOWED = new Set(LETTER_ACCEPT.split(','));
-
-type ItemState =
-  | { kind: 'waiting' }
-  | { kind: 'uploading' }
-  | { kind: 'processing' }
-  | { kind: 'done'; letter: FirmLetter; duplicate: boolean }
-  | { kind: 'failed'; error: string };
 
 interface Item {
   key: string;
   file: File;
-  state: ItemState;
-}
-
-const caseLine = (l: FirmLetter) =>
-  l.case
-    ? [l.case.name, l.case.lawFirmRef ? `AZ ${l.case.lawFirmRef}` : l.case.vsnr]
-        .filter(Boolean)
-        .join(' · ')
-    : null;
-
-function resultChip(l: FirmLetter) {
-  if (l.status === 'matched')
-    return <SmallChip tone="green">Zugeordnet</SmallChip>;
-  if (l.status === 'resolved')
-    return <SmallChip tone="green">Von ATLAES zugeordnet</SmallChip>;
-  if (l.status === 'dismissed')
-    return <SmallChip tone="gray">Nicht zugeordnet</SmallChip>;
-  return <SmallChip tone="warn">Prüfung durch ATLAES</SmallChip>;
-}
-
-function resultText(l: FirmLetter): string {
-  const c = caseLine(l);
-  if (c) return `Mandat ${c}`;
-  if (l.status === 'dismissed') return 'Gehört laut ATLAES zu keinem Mandat';
-  // Refund decision already on a case, for someone without the payout right.
-  if (l.status !== 'needs_review') return 'Dem Mandat zugeordnet';
-  return 'Keine eindeutige Zuordnung';
-}
-
-function itemStatus(it: Item) {
-  switch (it.state.kind) {
-    case 'waiting':
-      return { chip: <SmallChip tone="gray">Wartet</SmallChip>, text: '' };
-    case 'uploading':
-      return {
-        chip: <SmallChip tone="blue">Wird hochgeladen …</SmallChip>,
-        text: '',
-      };
-    case 'processing':
-      return {
-        chip: <SmallChip tone="blue">Wird verarbeitet …</SmallChip>,
-        text: '',
-      };
-    case 'failed':
-      return {
-        chip: <SmallChip tone="warn">Nicht hochgeladen</SmallChip>,
-        text: it.state.error,
-      };
-    case 'done': {
-      const l = it.state.letter;
-      if (it.state.duplicate) {
-        return {
-          chip: <SmallChip tone="gray">Bereits hochgeladen</SmallChip>,
-          text: `Diese Datei wurde bereits am ${fmtDate(l.createdAt)} hochgeladen. · ${resultText(l)}`,
-        };
-      }
-      return {
-        chip: resultChip(l),
-        text: `${LETTER_TYPES[l.letterType] ?? LETTER_TYPES.other} · ${resultText(l)}`,
-      };
-    }
-  }
+  state: UploadState;
+  retried: boolean;
 }
 
 function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
@@ -174,48 +102,12 @@ function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
   );
 }
 
-function Row({
-  title,
-  meta,
-  chip,
-  detail,
-  first,
-}: {
-  title: string;
-  meta?: string;
-  chip: ReactNode;
-  detail: string;
-  first: boolean;
-}) {
-  return (
-    <li
-      className={`flex flex-col gap-1.5 py-3 sm:flex-row sm:items-center sm:gap-4 ${
-        first ? '' : 'border-t border-[#f1f1f1]'
-      }`}
-    >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="break-words text-[14px] font-semibold leading-[1.4] text-[#181818]">
-          {title}
-        </p>
-        {(meta || detail) && (
-          <p className="break-words text-[13px] leading-[1.5] text-[#4b4f58]">
-            {[meta, detail].filter(Boolean).join(' · ')}
-          </p>
-        )}
-      </div>
-      <span className="self-start sm:self-center">{chip}</span>
-    </li>
-  );
-}
-
 export function LetterUpload() {
-  const qc = useQueryClient();
-  const recent = useQuery({ queryKey: ['firm-letters'], queryFn: getLetters });
   const [items, setItems] = useState<Item[]>([]);
   const queue = useRef<Item[]>([]);
   const running = useRef(0);
 
-  const patch = (key: string, state: ItemState) =>
+  const patch = (key: string, state: UploadState) =>
     setItems((list) => list.map((i) => (i.key === key ? { ...i, state } : i)));
 
   const pump = () => {
@@ -223,73 +115,46 @@ export function LetterUpload() {
       const it = queue.current.shift()!;
       running.current += 1;
       patch(it.key, { kind: 'uploading' });
-      uploadLetter(it.file, () => patch(it.key, { kind: 'processing' }))
-        .then((r) =>
-          patch(it.key, {
-            kind: 'done',
-            letter: r.letter,
-            duplicate: r.duplicate,
-          })
-        )
-        .catch((e) =>
-          patch(it.key, {
-            kind: 'failed',
-            error: portalError(
-              e,
-              `${it.file.name} konnte nicht hochgeladen werden. Bitte versuchen Sie es erneut.`
-            ),
-          })
-        )
+      uploadLetter(it.file)
+        .then((r) => patch(it.key, receivedState(r, it.retried)))
+        .catch((e) => patch(it.key, failedState(it.file.name, e)))
         .finally(() => {
           running.current -= 1;
-          if (!queue.current.length && running.current === 0) {
-            qc.invalidateQueries({ queryKey: ['firm-letters'] });
-          }
           pump();
         });
     }
   };
 
   const addFiles = (files: File[]) => {
-    const added: Item[] = files.map((file, i) => {
-      const key = `${Date.now()}-${i}-${file.name}`;
-      if (!ALLOWED.has(file.type)) {
-        return {
-          key,
-          file,
-          state: {
-            kind: 'failed',
-            error: 'Bitte wählen Sie eine PDF-, JPG- oder PNG-Datei aus.',
-          },
-        };
-      }
-      if (file.size > LETTER_MAX_BYTES) {
-        return {
-          key,
-          file,
-          state: {
-            kind: 'failed',
-            error: 'Die Datei ist zu groß. Maximal 10 MB pro Datei.',
-          },
-        };
-      }
-      return { key, file, state: { kind: 'waiting' } };
-    });
-    setItems((list) => [...added, ...list]);
+    const added = files.map(
+      (file, i): Item => ({
+        key: `${Date.now()}-${i}-${file.name}`,
+        file,
+        state: refusedFile(file) ?? { kind: 'waiting' },
+        retried: false,
+      })
+    );
+    // A new attempt replaces a finished one; a running one goes on.
+    setItems((list) =>
+      list.some(
+        (i) => i.state.kind === 'waiting' || i.state.kind === 'uploading'
+      )
+        ? [...list, ...added]
+        : added
+    );
     queue.current.push(...added.filter((i) => i.state.kind === 'waiting'));
     pump();
   };
 
-  const done = items.filter(
-    (i) => i.state.kind === 'done' && !i.state.duplicate
-  );
-  const matched = done.filter(
-    (i) => i.state.kind === 'done' && i.state.letter.status === 'matched'
-  ).length;
-  const review = done.length - matched;
-  const busy = items.some(
-    (i) => i.state.kind === 'uploading' || i.state.kind === 'processing'
-  );
+  const retry = (it: Item) => {
+    const again: Item = { ...it, state: { kind: 'waiting' }, retried: true };
+    setItems((list) => list.map((i) => (i.key === it.key ? again : i)));
+    queue.current.push(again);
+    pump();
+  };
+
+  const batch = batchLine(items.map((i) => i.state));
+  const named = items.filter((i) => fileLine(i.state));
 
   return (
     <PortalColumn>
@@ -301,96 +166,62 @@ export function LetterUpload() {
 
       <DropZone onFiles={addFiles} />
 
-      {items.length > 0 && (
-        <section className="flex w-full flex-col gap-4 rounded-[20px] border border-[#c6c6c6] bg-white p-5 sm:p-7">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-              Dieser Upload
-            </h2>
-            {busy && (
-              <span className="text-[13px] text-[#8c8c8c]">
-                Dateien werden hochgeladen … Bitte lassen Sie diese Seite
-                geöffnet.
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <SmallChip tone="green" size={12}>
-              {matched} zugeordnet
-            </SmallChip>
-            <SmallChip tone="warn" size={12}>
-              {review} in Prüfung bei ATLAES
-            </SmallChip>
-            <SmallChip tone="gray" size={12}>
-              {count(items.length, 'Datei', 'Dateien')}
-            </SmallChip>
-          </div>
-          <ul className="flex w-full flex-col">
-            {items.map((it, i) => {
-              const s = itemStatus(it);
-              return (
-                <Row
-                  key={it.key}
-                  first={i === 0}
-                  title={it.file.name}
-                  chip={s.chip}
-                  detail={s.text}
-                />
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      <section className="flex w-full flex-col gap-4 rounded-[20px] border border-[#c6c6c6] bg-white p-5 sm:p-7">
-        <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-          Letzte Uploads
-        </h2>
-        {recent.isLoading && (
-          <p className="text-[13px] text-[#8c8c8c]">Wird geladen …</p>
-        )}
-        {recent.isError && (
-          <div className="flex flex-col gap-2">
-            <p role="alert" className="text-[13px] text-[#b42318]">
-              {portalError(recent.error, LOAD_FAILED)}
-            </p>
-            <RetryButton onRetry={() => recent.refetch()} />
-          </div>
-        )}
-        {recent.data && recent.data.length === 0 && (
-          <p className="text-[13px] text-[#8c8c8c]">
-            Noch keine Schreiben hochgeladen.
+      <div role="status" aria-live="polite" className="w-full empty:hidden">
+        {batch && (
+          <p
+            className={`rounded-[20px] p-5 text-[14px] font-semibold leading-[1.5] sm:px-7 ${
+              batch.tone === 'ok'
+                ? 'bg-[#dcecdf] text-[#1f5f31]'
+                : batch.tone === 'partial'
+                  ? 'bg-[#fbefc7] text-[#6b4d00]'
+                  : 'bg-[#f1f1f1] text-[#4b4f58]'
+            }`}
+          >
+            {batch.text}
           </p>
         )}
-        {recent.data && recent.data.length > 0 && (
-          <ul className="flex w-full flex-col">
-            {recent.data.map((l, i) => (
-              <Row
-                key={l.id}
-                first={i === 0}
-                title={l.fileName}
-                meta={`${fmtDateTime(l.createdAt)}${
-                  l.uploadedBy ? ` · ${l.uploadedBy}` : ''
-                }`}
-                chip={resultChip(l)}
-                detail={`${LETTER_TYPES[l.letterType] ?? LETTER_TYPES.other} · ${resultText(l)}`}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
+      </div>
 
-      <section className="flex w-full flex-col gap-2 rounded-[20px] bg-[#fbefc7] p-5 sm:p-7">
-        <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-          So werden Schreiben zugeordnet
-        </h2>
-        <p className="text-[13px] leading-[1.5] text-[#6b4d00]">
-          Ein Schreiben wird nur zugeordnet, wenn Versicherungsnummer und Name
-          oder Ihr Aktenzeichen eindeutig zu einem Mandat passen. Ein Name
-          allein reicht nicht aus. Alle übrigen Schreiben prüft und bearbeitet
-          ATLAES.
-        </p>
-      </section>
+      {named.length > 0 && (
+        <ul className="flex w-full flex-col rounded-[20px] border border-[#c6c6c6] bg-white px-5 py-2 sm:px-7">
+          {named.map((it, i) => (
+            <li
+              key={it.key}
+              className={`flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${
+                i > 0 ? 'border-t border-[#f1f1f1]' : ''
+              }`}
+            >
+              <div className="min-w-0 text-[14px] leading-[1.5]">
+                {it.state.kind === 'repeat' && (
+                  <p className="break-words font-semibold text-[#181818]">
+                    {it.file.name}
+                  </p>
+                )}
+                <p
+                  role={it.state.kind === 'failed' ? 'alert' : undefined}
+                  className={`break-words ${
+                    it.state.kind === 'failed'
+                      ? 'text-[#b42318]'
+                      : 'text-[#4b4f58]'
+                  }`}
+                >
+                  {fileLine(it.state)}
+                </p>
+              </div>
+              {it.state.kind === 'failed' && it.state.retry && (
+                <button
+                  type="button"
+                  onClick={() => retry(it)}
+                  aria-label={`${it.file.name}: Erneut hochladen`}
+                  className="inline-flex h-10 shrink-0 items-center self-start rounded-full border border-[#002691] bg-white px-5 text-[14px] font-bold text-[#002691] hover:bg-[#f3f6fc] sm:self-center"
+                >
+                  Erneut hochladen
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </PortalColumn>
   );
 }

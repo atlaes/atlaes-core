@@ -267,7 +267,7 @@ describe('uploads of the law firm', () => {
     expect(await count('letters')).toBe(1);
   });
 
-  it('letters: an upload on the page of a GPR case counts too', async () => {
+  it('letters: an earlier upload on the page of a GPR case counts too', async () => {
     vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
     vi.spyOn(email, 'sendOpsLawFirmActivityEmail').mockResolvedValue(true);
     await claims(1, at('2026-12-02'), {
@@ -294,7 +294,15 @@ describe('uploads of the law firm', () => {
     await upload(bav, 'provider.pdf', at('2026-12-21', '07:00'));
     expect((await overview()).letters.lastOn).toBe('2026-12-14');
 
-    const id = await upload(gpr, 'bescheid.pdf', at('2026-12-19'));
+    // The case page takes no DRV letters any more; the old ones are kept.
+    await expect(
+      upload(gpr, 'bescheid.pdf', at('2026-12-19'))
+    ).rejects.toThrow('Posteingang');
+    const id = await upload(bav, 'bescheid.pdf', at('2026-12-19'));
+    await db
+      .update(claimCorrespondence)
+      .set({ claimId: gpr })
+      .where(eq(claimCorrespondence.id, id));
     expect((await overview()).letters).toEqual({
       lastOn: '2026-12-19',
       days: 2,
@@ -318,6 +326,24 @@ describe('uploads of the law firm', () => {
     expect(await count('letters')).toBe(1);
     await set({ source: 'portal_upload', uploadedBy: ids.manager });
     expect(await count('letters')).toBe(1);
+  });
+
+  it('a case stopped after the download is shown as on hold until it is posted', async () => {
+    await claims(1, at('2026-12-18'), {
+      lawFirmDownloadedAt: at('2026-12-18', '10:00'),
+      lawFirmStoppedAt: at('2026-12-19'),
+    });
+    const id = claimIds.at(-1)!;
+    const shown = async (list: MonitorList) =>
+      (await LawFirmMonitorService.records(list, now)).cases.find(
+        (c) => c.claimId === id
+      );
+    expect((await shown('awaiting'))?.onHold).toBe(true);
+    await db
+      .update(claimsTable)
+      .set({ lawFirmSubmittedAt: at('2026-12-20') })
+      .where(eq(claimsTable.id, id));
+    expect((await shown('released'))?.onHold).toBe(false);
   });
 
   it('statements: a repeated file does not count, an old one moves no coverage', async () => {

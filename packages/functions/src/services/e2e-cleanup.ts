@@ -53,6 +53,7 @@ import { lawFirmIpAllowlist } from '../drizzle/schema/two-factor';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { serviceEvents } from '../drizzle/schema/service-events';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { submissionPackVersions } from '../drizzle/schema/submission-packs';
 
 /**
  * Deletes the data the staging e2e suite creates. Only ever touches rows
@@ -199,6 +200,12 @@ export class E2eCleanupService {
           .where(inArray(claimsTable.userId, userIds))
       : [];
     const claimIds = claimRows.map((c) => c.id);
+    const packRows = claimIds.length
+      ? await db
+          .select({ s3Key: submissionPackVersions.s3Key })
+          .from(submissionPackVersions)
+          .where(inArray(submissionPackVersions.claimId, claimIds))
+      : [];
 
     const documentRows = userIds.length
       ? await db
@@ -482,6 +489,7 @@ export class E2eCleanupService {
         if (key) s3Keys.add(key);
       }
     }
+    for (const p of packRows) s3Keys.add(p.s3Key);
     for (const d of documentRows) if (d.s3Key) s3Keys.add(d.s3Key);
     for (const s of signatureRows) if (s.s3Key) s3Keys.add(s.s3Key);
     for (const key of s3Keys) {

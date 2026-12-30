@@ -676,6 +676,14 @@ export class DirectSubmissionService {
   ): Promise<DirectSubmissionState> {
     const claim = await this.claim(claimId);
     this.requireApplicable(claim);
+    const { EligibilityDecisionsService } =
+      await import('./eligibility-decisions');
+    const waiting = await EligibilityDecisionsService.waitingUntilDate(claim);
+    if (waiting)
+      throw new DirectSubmissionError(
+        `This claim waits for eligibility until ${waiting}.`,
+        409
+      );
     const blockers = directReleaseBlockers(claim, caseMissing(claim));
     if (blockers.length)
       throw new DirectSubmissionError(

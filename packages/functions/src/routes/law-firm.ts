@@ -243,6 +243,7 @@ const eventSchema = z.object({
     .optional(),
   channel: z.enum(LAW_FIRM_SUBMISSION_CHANNELS).nullable().optional(),
   note: z.string().max(1000).nullable().optional(),
+  packVersion: z.number().int().positive().nullable().optional(),
 });
 
 lawFirm.post(

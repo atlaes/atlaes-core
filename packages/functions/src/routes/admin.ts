@@ -405,6 +405,21 @@ admin.put(
       const claimId = c.req.param('id');
       const { status, note } = c.req.valid('json');
 
+      if (status === 'rejected') {
+        // GPR: closed with a reason, by whom may decide it.
+        const target = await ClaimsApplicationService.getClaimAsAdmin(claimId);
+        if (target?.caseType === 'drv_refund')
+          return c.json(
+            {
+              success: false,
+              error:
+                'A GPR claim is closed under “Eligibility” on the claim page. Please request an eligibility review there.',
+              code: 'use_eligibility_review',
+            },
+            409
+          );
+      }
+
       const claim = await ClaimsApplicationService.updateClaimStatus(
         claimId,
         status,

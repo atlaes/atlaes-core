@@ -20,7 +20,12 @@ import { createHash, randomUUID } from 'crypto';
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
-import { downloadFile, getPresignedUrl, uploadFile } from '../../utils/s3';
+import {
+  deleteFile,
+  downloadFile,
+  getPresignedUrl,
+  uploadFile,
+} from '../../utils/s3';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { payoutDecisions } from '../../drizzle/schema/payout';
 import {
@@ -88,7 +93,18 @@ export interface CaseRef {
   lawFirmRef: string | null;
 }
 
-export interface FirmLetterView {
+/**
+ * All the firm learns about an upload (launch handover ch. 11): the file is
+ * here. Never what it was read as or whose case it is.
+ */
+export interface LetterReceipt {
+  /** The same file was here before; nothing was stored or started again. */
+  duplicate: boolean;
+  /** When this file first arrived. */
+  receivedAt: string;
+}
+
+interface LetterView {
   id: string;
   fileName: string;
   createdAt: string;
@@ -99,12 +115,7 @@ export interface FirmLetterView {
   case: CaseRef | null;
 }
 
-export interface UploadResult {
-  duplicate: boolean;
-  letter: FirmLetterView;
-}
-
-export interface AdminLetterView extends FirmLetterView {
+export interface AdminLetterView extends LetterView {
   /** The service of the claim it is filed to; null when it is not filed. */
   caseType: ClaimCaseType | null;
   firm: { id: string; name: string };
@@ -245,21 +256,6 @@ async function caseTypesById(
   );
 }
 
-/**
- * Letters that are not a refund decision, by the same marks as
- * LawFirmService.isPayoutDocument.
- */
-const notPayoutDocument = () =>
-  and(
-    ne(lawFirmLetters.letterType, 'refund_decision'),
-    or(
-      isNull(lawFirmLetters.nextStepAction),
-      ne(lawFirmLetters.nextStepAction, 'record_decision')
-    ),
-    sql`not exists (select 1 from ${payoutDecisions} where ${payoutDecisions.documentId} = ${lawFirmLetters.documentId})`,
-    sql`not exists (select 1 from ${claimDocuments} where ${claimDocuments.documentId} = ${lawFirmLetters.documentId} and ${claimDocuments.documentRole} = 'drv_refund_decision')`
-  );
-
 async function loadLetter(letterId: string): Promise<LetterRow> {
   const [row] = await db
     .select()
@@ -338,9 +334,7 @@ export class LawFirmLettersService {
     userId: string;
     file: File;
     ip?: string | null;
-    /** The uploader has no payout right (answer for a duplicate). */
-    hidePayoutDocuments?: boolean;
-  }): Promise<UploadResult> {
+  }): Promise<LetterReceipt> {
     const { firmId, userId, file } = input;
     if (file.size === 0)
       throw new LetterError('Invalid file: the file is empty');
@@ -354,40 +348,9 @@ export class LawFirmLettersService {
     const sha = createHash('sha256').update(buf).digest('hex');
     const fileName = (file.name || 'letter').slice(0, 255);
 
-    const [existing] = await db
-      .select({ id: lawFirmLetters.id })
-      .from(lawFirmLetters)
-      .where(
-        and(
-          eq(lawFirmLetters.lawFirmId, firmId),
-          eq(lawFirmLetters.fileSha256, sha),
-          ne(lawFirmLetters.status, 'dismissed')
-        )
-      )
-      .limit(1);
-    if (existing) {
-      await db.insert(auditLogs).values({
-        userId,
-        action: 'law_firm_letter_duplicate',
-        resource: 'law_firm_letter',
-        resourceId: existing.id,
-        details: { firmId, fileName },
-        ipAddress: input.ip ?? null,
-      });
-      const [view] = await this.listForFirm(firmId, { ids: [existing.id] });
-      const [open] = input.hidePayoutDocuments
-        ? await this.listForFirm(firmId, {
-            ids: [existing.id],
-            hidePayoutDocuments: true,
-          })
-        : [view];
-      // A refund decision someone sent before: say that it is here, not
-      // whose case it is or who sent it.
-      return {
-        duplicate: true,
-        letter: open ?? { ...view, fileName, uploadedBy: null, case: null },
-      };
-    }
+    const audit = { userId, fileName, ip: input.ip ?? null };
+    const known = await this.sameFile(db, firmId, sha);
+    if (known) return this.repeated(db, firmId, known, audit);
 
     const ext = fileName.split('.').pop()?.toLowerCase() || 'bin';
     const s3Key = `law-firm-letters/${firmId}/${randomUUID()}.${ext}`;
@@ -402,15 +365,36 @@ export class LawFirmLettersService {
       logger.warn('Return channel: OCR failed', { firmId, ocrError });
     }
 
-    const extracted = text ? extractLetterFields(text) : null;
-    const letterType: LetterType = text ? classifyLetter(text) : 'other';
-    const match =
-      text && extracted
-        ? matchLetter(text, extracted, await firmCandidates(firmId))
-        : null;
-    const claim = match?.claimId ? await firmCase(firmId, match.claimId) : null;
+    // The file is stored: whatever fails from here on is ATLAES's to sort
+    // out, never a reason for the firm to send it again.
+    let extracted: LetterExtraction | null = null;
+    let letterType: LetterType = 'other';
+    let match: ReturnType<typeof matchLetter> | null = null;
+    let claim: Awaited<ReturnType<typeof firmCase>> | null = null;
+    if (text) {
+      try {
+        extracted = extractLetterFields(text);
+        letterType = classifyLetter(text);
+        match = matchLetter(text, extracted, await firmCandidates(firmId));
+        claim = match.claimId ? await firmCase(firmId, match.claimId) : null;
+      } catch (error) {
+        match = null;
+        claim = null;
+        logger.error('Return channel: matching failed', {
+          firmId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
-    const letterId = await db.transaction(async (tx: any) => {
+    const receipt = await db.transaction(async (tx: any) => {
+      // The same file sent twice at the same moment (a retry while the first
+      // is still being read) is one letter.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`law-firm-letter:${firmId}:${sha}`}, 0))`
+      );
+      const twin = await this.sameFile(tx, firmId, sha);
+      if (twin) return this.repeated(tx, firmId, twin, audit);
       const [doc] = await tx
         .insert(documents)
         .values({
@@ -477,51 +461,56 @@ export class LawFirmLettersService {
         ipAddress: input.ip ?? null,
       });
       await StaffTaskSources.letterReceived(tx, row.id);
-      return row.id as string;
+      return {
+        duplicate: false,
+        receivedAt: row.createdAt.toISOString(),
+      };
     });
-
-    const [view] = await this.listForFirm(firmId, { ids: [letterId] });
-    return { duplicate: false, letter: view };
+    if (receipt.duplicate)
+      await deleteFile(s3Key).catch((error) =>
+        logger.warn('Return channel: second copy not removed', {
+          s3Key,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    return receipt;
   }
 
-  /** The firm's own uploads, newest first. */
-  static async listForFirm(
+  /** The letter with exactly this file; dismissed ones may come again. */
+  private static async sameFile(
+    exec: any,
     firmId: string,
-    opts: {
-      ids?: string[];
-      limit?: number;
-      /** Leave out refund decisions (reader without the payout right). */
-      hidePayoutDocuments?: boolean;
-    } = {}
-  ): Promise<FirmLetterView[]> {
-    const rows = await db
-      .select({ letter: lawFirmLetters, uploadedBy: users.email })
+    sha: string
+  ): Promise<{ id: string; createdAt: Date } | null> {
+    const [row] = await exec
+      .select({ id: lawFirmLetters.id, createdAt: lawFirmLetters.createdAt })
       .from(lawFirmLetters)
-      .leftJoin(users, eq(users.id, lawFirmLetters.uploadedBy))
       .where(
         and(
           eq(lawFirmLetters.lawFirmId, firmId),
-          opts.ids ? inArray(lawFirmLetters.id, opts.ids) : undefined,
-          opts.hidePayoutDocuments ? notPayoutDocument() : undefined
+          eq(lawFirmLetters.fileSha256, sha),
+          ne(lawFirmLetters.status, 'dismissed')
         )
       )
-      .orderBy(desc(lawFirmLetters.createdAt))
-      .limit(opts.limit ?? 50);
-    const cases = await casesById(
-      rows
-        .map((r: { letter: LetterRow }) => r.letter.claimId)
-        .filter((id: string | null): id is string => !!id)
-    );
-    return rows.map((r: { letter: LetterRow; uploadedBy: string | null }) => ({
-      id: r.letter.id,
-      fileName: r.letter.fileName,
-      createdAt: r.letter.createdAt.toISOString(),
-      uploadedBy: r.uploadedBy,
-      status: r.letter.status,
-      letterType: r.letter.letterType,
-      matchReason: r.letter.matchReason,
-      case: r.letter.claimId ? (cases.get(r.letter.claimId) ?? null) : null,
-    }));
+      .limit(1);
+    return row ?? null;
+  }
+
+  private static async repeated(
+    exec: any,
+    firmId: string,
+    known: { id: string; createdAt: Date },
+    by: { userId: string; fileName: string; ip: string | null }
+  ): Promise<LetterReceipt> {
+    await exec.insert(auditLogs).values({
+      userId: by.userId,
+      action: 'law_firm_letter_duplicate',
+      resource: 'law_firm_letter',
+      resourceId: known.id,
+      details: { firmId, fileName: by.fileName },
+      ipAddress: by.ip,
+    });
+    return { duplicate: true, receivedAt: known.createdAt.toISOString() };
   }
 
   // -------------------------------------------------------------------------

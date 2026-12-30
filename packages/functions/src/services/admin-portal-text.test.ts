@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  DATA_CHECK,
   caseState,
   referenceChanged,
   type CaseStateInput,
@@ -165,6 +166,12 @@ describe('case card state', () => {
     expect(
       caseState(c({ onHold: true, firmSubmittedAt: '2026-12-03' })).kind
     ).toBe('posted');
+  });
+
+  it('a stop after the download uses the handover text (chapter 11)', () => {
+    expect(DATA_CHECK).toBe(
+      'Bitte versenden Sie den Antrag vorerst nicht. Wir prüfen die Mandantendaten. Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'
+    );
   });
 });
 

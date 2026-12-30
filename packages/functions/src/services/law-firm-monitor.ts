@@ -175,6 +175,7 @@ export class LawFirmMonitorService {
         downloadedAt: claimsTable.lawFirmDownloadedAt,
         postedAt: claimsTable.lawFirmSubmittedAt,
         hold: claimsTable.submissionHold,
+        stoppedAt: claimsTable.lawFirmStoppedAt,
         ended: sql<EndedState | null>`${endedState}`,
       })
       .from(claimsTable)
@@ -201,7 +202,8 @@ export class LawFirmMonitorService {
           downloadedOn: dayOf(r.downloadedAt),
           postedOn: dayOf(r.postedAt),
           days,
-          onHold: !!r.hold,
+          // Also stopped after the download (firm-stop.ts).
+          onHold: !!r.hold || (!!r.stoppedAt && !r.postedAt),
           ended: r.ended ?? null,
           overdue: !r.postedAt && !r.ended && days >= postingDays,
         };

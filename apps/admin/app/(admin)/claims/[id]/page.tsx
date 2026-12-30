@@ -38,6 +38,8 @@ import { useClaimTab } from '@/components/claim/useClaimTab';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
+import { PackVersionsCard } from '@/components/PackVersionsCard';
+import { EligibilityCard } from '@/components/EligibilityCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -397,7 +399,9 @@ export default function ClaimDetailPage() {
           ? claim.lawFirmDownloadedAt
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'no, the claim ended before it was filed'
-          : 'visible to the firm';
+          : claim.lawFirmStoppedAt
+            ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+            : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
   const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
@@ -432,7 +436,7 @@ export default function ClaimDetailPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {nextStatuses.map((s) => (
+            {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
               <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
               </Button>
@@ -649,6 +653,14 @@ export default function ClaimDetailPage() {
 
           <ClaimTabPanel tab="documents" open={tab}>
             {/* The check, files, document requests, pack data and previews */}
+            {isDrv && claim.status !== 'draft' && (
+              <EligibilityCard
+                claimId={claim.id}
+                onChanged={invalidate}
+                wrap={(body, action) => <Section id="eligibility" title="Eligibility" action={action}>{body}</Section>}
+              />
+            )}
+
             <ClaimReviewCard
               claimId={claim.id}
               claimName={name}
@@ -656,6 +668,13 @@ export default function ClaimDetailPage() {
               onPreview={setViewer}
               onChanged={invalidate}
             />
+
+            {isLawFirmClaim && (
+              <PackVersionsCard
+                claimId={claim.id}
+                wrap={(body) => <Section id="pack-versions" title="Submission packs">{body}</Section>}
+              />
+            )}
 
             <Section id="claim-documents" title="Documents">
               {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (

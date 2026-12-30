@@ -88,14 +88,6 @@ export function missingDataText(missing: string[]): string {
   return Array.from(new Set(names)).join(', ');
 }
 
-/** Letter classes, shown until the Posteingang drops them (task 125). */
-export const LETTER_TYPES: Record<string, string> = {
-  refund_decision: 'Bescheid',
-  document_request: 'Anforderung von Unterlagen',
-  rejection: 'Ablehnung',
-  other: 'Sonstiges Schreiben',
-};
-
 /** Why a credit was or was not matched to a Mandat. */
 export const MATCH_REASONS: Record<string, string> = {
   'az+name': 'Aktenzeichen und Name im Verwendungszweck',
