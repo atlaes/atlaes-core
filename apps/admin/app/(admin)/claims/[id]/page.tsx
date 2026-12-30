@@ -509,7 +509,8 @@ export default function ClaimDetailPage() {
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label={isDrv ? 'Submission route' : 'Handling'} htmlFor="route-select">
                 <select id="route-select" value={routeForm.handlingRoute} onChange={(e) => setRouteForm({ ...routeForm, handlingRoute: e.target.value as ClaimHandlingRoute })} className={inputClass}>
-                  <option value="direct">{routeLabel('direct')}</option>
+                  {/* Not offered for GPR; the server refuses it too. */}
+                  {(!isDrv || currentRoute === 'direct') && <option value="direct">{routeLabel('direct')}</option>}
                   <option value="law_firm">{routeLabel('law_firm')}</option>
                 </select>
               </Field>

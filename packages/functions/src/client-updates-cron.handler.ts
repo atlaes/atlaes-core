@@ -3,7 +3,8 @@
 // working day before it is due, opens the senior review at + 6 months,
 // keeps the office action current and mails ops the warnings.
 // It also runs the law-firm overdue check (pack downloaded, no submission
-// date after 7 days → one ops e-mail per case); this function already has
+// date after 7 days → one ops e-mail per case, CompanyPension only: GPR has
+// figures for managers instead); this function already has
 // the ops address and the admin URL that check needs.
 // And the ATLAES check's daily part (services/claim-review.ts): approved
 // claims whose earliest filing date has come go to the firm, and clients

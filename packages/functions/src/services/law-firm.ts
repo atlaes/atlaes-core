@@ -2534,7 +2534,8 @@ export class LawFirmService {
   /**
    * Warns ops once per case when the firm downloaded the pack but saved no
    * submission date within 7 days. Meant for a daily scheduler; returns the
-   * number of warnings sent.
+   * number of warnings sent. Not for DRV refunds: managers see those under
+   * Home → Management (services/law-firm-monitor.ts).
    */
   static async warnOverdueSubmissions(now = new Date()): Promise<number> {
     const candidates = await db
@@ -2551,6 +2552,7 @@ export class LawFirmService {
     let sent = 0;
     for (const claim of candidates) {
       if (
+        resolveCaseType(claim) === 'drv_refund' ||
         !isSubmissionOverdue({
           downloadedAt: claim.lawFirmDownloadedAt,
           firmSubmittedAt: claim.lawFirmSubmittedAt,

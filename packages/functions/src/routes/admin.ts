@@ -25,6 +25,7 @@ import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
+import { directFilingRefusal } from '../services/direct-filing';
 import {
   FOLLOW_UP_LISTS,
   FOLLOW_UP_RANGES,
@@ -1147,6 +1148,8 @@ admin.put(
       const claimId = c.req.param('id');
       const input = c.req.valid('json');
 
+      const refused = await directFilingRefusal(claimId, input.handlingRoute);
+      if (refused) return c.json({ success: false, error: refused }, 409);
       const claim = await ClaimsApplicationService.setHandlingRoute(
         claimId,
         user.id,
