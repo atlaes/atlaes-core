@@ -205,7 +205,8 @@ export async function smallRefundsCsv(opts: {
   ]);
 }
 
-const lock = (tx: any) =>
+/** Held while a settlement is made, reopened or its payout taken back. */
+export const lockSettlements = (tx: any) =>
   tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended('small-refund-settlement', 0))`
   );
@@ -221,7 +222,7 @@ export async function settleSmallRefunds(input: {
   actorId: string;
 }): Promise<{ settled: number; already: number; total: number }> {
   return db.transaction(async (tx: any) => {
-    await lock(tx);
+    await lockSettlements(tx);
     const list = await smallRefunds(tx);
     const rows = [...new Set(input.claimIds)].map((id) => {
       const r = list.find((x) => x.claimId === id);
@@ -275,7 +276,7 @@ export async function reopenSmallRefund(input: {
   actorId: string;
 }): Promise<void> {
   await db.transaction(async (tx: any) => {
-    await lock(tx);
+    await lockSettlements(tx);
     const [gone] = await tx
       .delete(smallRefundSettlements)
       .where(eq(smallRefundSettlements.claimId, input.claimId))

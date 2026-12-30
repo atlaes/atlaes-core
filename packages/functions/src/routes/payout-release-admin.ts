@@ -19,6 +19,10 @@
  *                                    a replaced transfer's record back
  *   POST  …/bank-change/lift       { note, seen: { holdId,
  *                                    instructionVersion } } — managers
+ *   GET   …/assignment             what the payment has set off on this case
+ *   POST  …/assignment/stop        { reason, uncertain? } — wrong case?
+ *   POST  …/assignment/undo        { reason, evidence, nothingSent? } — managers
+ *   POST  …/assignment/resume      { reason } — managers
  */
 
 import { Hono, type Context } from 'hono';
@@ -28,6 +32,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import { BankChangeService } from '../services/payout-flow/bank-change';
 import { PayoutReleaseDetailService } from '../services/payout-flow/release-detail';
 import { TransferReportService } from '../services/payout-flow/transfer-reports';
+import { WrongAssignmentService } from '../services/payout-flow/wrong-assignment';
 import { payoutFail, pid } from './payout';
 
 const router = new Hono();
@@ -260,6 +265,96 @@ router.post(
       return c.json({ success: true, ...result });
     } catch (error) {
       return payoutFail(c, error, 'Admin bank change lift');
+    }
+  }
+);
+
+router.get(`${RELEASE}/assignment`, ids, async (c) => {
+  try {
+    return c.json({
+      success: true,
+      assignment: await WrongAssignmentService.view(
+        pid(c, 'id'),
+        pid(c, 'releaseId')
+      ),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin assignment');
+  }
+});
+
+router.post(`${RELEASE}/assignment/stop`, ids, async (c) => {
+  const parsed = z
+    .object({ reason: note, uncertain: z.boolean().optional() })
+    .safeParse(await body(c));
+  if (!parsed.success) return bad(c, parsed.error.flatten());
+  try {
+    const result = await WrongAssignmentService.stop(
+      pid(c, 'id'),
+      pid(c, 'releaseId'),
+      parsed.data,
+      actorOf(c)
+    );
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin assignment stop');
+  }
+});
+
+router.post(
+  `${RELEASE}/assignment/undo`,
+  ids,
+  requireCapability('money.reassign'),
+  async (c) => {
+    const parsed = z
+      .object({
+        reason: note,
+        evidence: note,
+        nothingSent: z.boolean().optional(),
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    const [claimId, releaseId] = [pid(c, 'id'), pid(c, 'releaseId')];
+    try {
+      // First of all nothing goes on, also when it cannot be undone now.
+      const view = await WrongAssignmentService.view(claimId, releaseId);
+      if (view.problem?.code !== 'already_undone')
+        await WrongAssignmentService.stop(
+          claimId,
+          releaseId,
+          parsed.data,
+          actorOf(c)
+        );
+      const result = await WrongAssignmentService.undo(
+        claimId,
+        releaseId,
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin assignment undo');
+    }
+  }
+);
+
+router.post(
+  `${RELEASE}/assignment/resume`,
+  ids,
+  requireCapability('money.reassign'),
+  async (c) => {
+    const parsed = z.object({ reason: note }).safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await WrongAssignmentService.resume(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin assignment resume');
     }
   }
 );

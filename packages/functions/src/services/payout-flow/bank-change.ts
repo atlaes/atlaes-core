@@ -191,7 +191,8 @@ const requireNote = (note: string, message: string): string => {
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-async function lock(
+/** The release, its claim and its lines, locked in this order. */
+export async function lockRelease(
   tx: any,
   claimId: string,
   releaseId: string
@@ -262,7 +263,11 @@ export class BankChangeService {
   ): Promise<{ holdId: string; created: boolean }> {
     const reason = requireNote(input.reason, 'Enter why the payout is stopped');
     const result = await db.transaction(async (tx: any) => {
-      const { release, lines, holds } = await lock(tx, claimId, releaseId);
+      const { release, lines, holds } = await lockRelease(
+        tx,
+        claimId,
+        releaseId
+      );
       const current = openHold(holds);
       if (current) return { holdId: current.id, created: false };
       const problem = requestProblem(
@@ -334,7 +339,7 @@ export class BankChangeService {
   ): Promise<void> {
     const note = requireNote(input.note, 'Enter what the check showed');
     const before = await db.transaction(async (tx: any) => {
-      const state = await lock(tx, claimId, releaseId);
+      const state = await lockRelease(tx, claimId, releaseId);
       const hold = openHold(state.holds);
       if (!hold)
         throw new PayoutFlowError('There is no hold on this release.', 409);
@@ -372,7 +377,7 @@ export class BankChangeService {
       );
     }
     await db.transaction(async (tx: any) => {
-      const { holds } = await lock(tx, claimId, releaseId);
+      const { holds } = await lockRelease(tx, claimId, releaseId);
       const hold = openHold(holds);
       if (hold?.id !== before.hold.id)
         throw new PayoutFlowError('The hold changed meanwhile; reload', 409);
@@ -471,7 +476,7 @@ export class BankChangeService {
       'Enter how you verified the request with the client'
     );
     const reopened = await db.transaction(async (tx: any) => {
-      const { release, claim, lines, holds, risk } = await lock(
+      const { release, claim, lines, holds, risk } = await lockRelease(
         tx,
         claimId,
         releaseId
@@ -652,7 +657,7 @@ export class BankChangeService {
   ): Promise<{ lifted: boolean; remaining: RemainingBlock[] }> {
     const note = requireNote(input.note, 'Enter what you checked');
     const result = await db.transaction(async (tx: any) => {
-      const { release, claim, holds, risk } = await lock(
+      const { release, claim, holds, risk } = await lockRelease(
         tx,
         claimId,
         releaseId
@@ -685,7 +690,11 @@ export class BankChangeService {
       if (!others)
         await tx
           .update(payoutReleases)
-          .set({ heldAt: null, updatedAt: now })
+          .set({
+            // Also stopped as a wrong assignment: that ends by itself.
+            heldAt: release.assignmentStoppedAt ? release.heldAt : null,
+            updatedAt: now,
+          })
           .where(eq(payoutReleases.id, releaseId));
       await PayoutFlowService.audit(
         actor,

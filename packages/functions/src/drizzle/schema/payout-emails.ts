@@ -86,6 +86,10 @@ export const PAYOUT_TASK_KINDS = [
   'bank_change_hold',
   // The law firm marked a stopped or replaced transfer as paid.
   'transfer_reported',
+  // Launch handover ch. 07 (payout-flow/wrong-assignment.ts): a manager
+  // decides, and the client who was told wrongly hears from us.
+  'assignment_stopped',
+  'wrong_payment_told',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

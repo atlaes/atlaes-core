@@ -12,6 +12,7 @@ import {
 } from '@/lib/payout-detail-api';
 import { payoutAnchor, payoutDone } from '@/lib/payout-detail-rules';
 import { PAYOUT_OVERVIEW_KEY } from '@/lib/payouts-overview-api';
+import { AssignmentPanel } from '@/components/AssignmentPanel';
 import { BankChangePanel } from '@/components/BankChangePanel';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from '@/components/ManagerOnly';
@@ -156,6 +157,11 @@ function Body({
         </p>
       )}
       <ClosedCaseLock control="payoutRelease">
+        <AssignmentPanel
+          claimId={d.claimId}
+          releaseId={d.releaseId}
+          onDone={onDone}
+        />
         <BankChangePanel detail={d} today={today} onDone={onDone} />
       </ClosedCaseLock>
       <History title="Investigation">

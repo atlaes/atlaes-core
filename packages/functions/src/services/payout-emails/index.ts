@@ -18,6 +18,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notInArray,
   notLike,
   or,
@@ -176,6 +177,8 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
+  assignment_stopped: 'Payment may belong to another case: payout stopped',
+  wrong_payment_told: 'Tell the client: the payment was not theirs',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
@@ -212,6 +215,24 @@ interface Snapshot {
   figureProblems: Map<string, string[]>;
 }
 
+const isStopped = (r: Pick<ReleaseRow, 'status' | 'assignmentStoppedAt'>) =>
+  r.status !== 'cancelled' && !!r.assignmentStoppedAt;
+
+async function stoppedNow(claimId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: payoutReleases.id })
+    .from(payoutReleases)
+    .where(
+      and(
+        eq(payoutReleases.claimId, claimId),
+        ne(payoutReleases.status, 'cancelled'),
+        isNotNull(payoutReleases.assignmentStoppedAt)
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
 export class PayoutEmailService {
   /** Plan and execute for one case. Never throws. */
   static async run(
@@ -222,9 +243,14 @@ export class PayoutEmailService {
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
+      // The payment may belong to somebody else: the client hears nothing
+      // and only the deadlines of the decision go on.
+      const stopped =
+        snap.plan.gated && snap.releases.some((r) => isStopped(r));
       // About to be invited (GPR): give the client a current review date.
       if (
         snap.plan.gated &&
+        !stopped &&
         snap.decision &&
         snap.plan.releases.some(
           (r) => r.status === 'open' && r.matched && !r.invitedOn
@@ -236,6 +262,14 @@ export class PayoutEmailService {
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
       for (const a of actions) {
+        if (
+          stopped &&
+          !(
+            a.kind === 'task' &&
+            (DEADLINE_TASK_KINDS as readonly string[]).includes(a.task)
+          )
+        )
+          continue;
         try {
           if (a.kind === 'task') {
             // Deadline alerts are internal: the task notice goes to the
@@ -820,6 +854,9 @@ export class PayoutEmailService {
       });
       return false;
     }
+
+    // Stopped since this run read the case.
+    if (snap.plan.gated && (await stoppedNow(claim.id))) return false;
 
     // Claim the event key before sending: a parallel run or a repeated
     // event finds it taken.

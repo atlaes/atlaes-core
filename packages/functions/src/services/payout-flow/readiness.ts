@@ -37,6 +37,8 @@ export interface ReadinessRelease {
   decisionId: string | null;
   matchedAt: Date | null;
   signedAt?: Date | null;
+  /** Stopped: the credit may belong elsewhere (wrong-assignment.ts). */
+  assignmentStoppedAt?: Date | null;
 }
 
 /**
@@ -95,9 +97,13 @@ export function autoMatchTarget<R extends ReadinessRelease>(
 /** The client may see and act on this release. */
 export function releaseOpenToClient(
   gated: boolean,
-  release: Pick<ReadinessRelease, 'status' | 'matchedAt'>
+  release: Pick<
+    ReadinessRelease,
+    'status' | 'matchedAt' | 'assignmentStoppedAt'
+  >
 ): boolean {
   if (release.status === 'cancelled') return false;
+  if (gated && release.assignmentStoppedAt) return false;
   return !gated || release.status === 'signed' || !!release.matchedAt;
 }
 

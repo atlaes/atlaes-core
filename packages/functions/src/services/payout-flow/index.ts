@@ -741,6 +741,7 @@ async function signingBlockers(
   // Spec v1.5: a GPR release waits until the decision is matched to it.
   if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
+  if (r.assignmentStoppedAt) out.push('assignment_stopped');
   // Rejected or withdrawn, and no manager decided "Invite anyway".
   if ((await endedCauses(c, r.id)).length) out.push('ended_claim');
   if (await OpsSettingsService.signingPaused()) out.push('signing_paused');
@@ -1562,7 +1563,8 @@ export class PayoutFlowService {
           eq(payoutReleases.status, 'open'),
           isNull(payoutReleases.matchedAt),
           // Held by another request meanwhile.
-          isNull(payoutReleases.matchHeldAt)
+          isNull(payoutReleases.matchHeldAt),
+          isNull(payoutReleases.assignmentStoppedAt)
         )
       )
       .returning();
@@ -1645,6 +1647,7 @@ export class PayoutFlowService {
           eq(payoutReleases.status, 'open'),
           // Under match hold = not matched: never in here.
           lt(payoutReleases.matchedAt, before),
+          isNull(payoutReleases.assignmentStoppedAt),
           notExists(
             db
               .select({ id: invoices.id })
@@ -1788,6 +1791,12 @@ export class PayoutFlowService {
       throw new PayoutFlowError('This release is no longer open', 409);
     if (r.matchedAt)
       throw new PayoutFlowError('This release is already matched', 409);
+    if (r.assignmentStoppedAt)
+      throw new PayoutFlowError(
+        'This payout is stopped until a manager has decided whether the payment belongs to this case',
+        409,
+        'assignment_stopped'
+      );
     const decision = await this.latestDecision(r.claimId, true);
     if (!decision)
       throw new PayoutFlowError(
@@ -3140,6 +3149,18 @@ export class PayoutFlowService {
         'The client signed this payout before and is giving a new account; it cannot be cancelled here',
         409
       );
+    if (readinessGated(await this.getClaim(r.claimId))) {
+      const { WrongAssignmentService } = await import('./wrong-assignment');
+      const { undone } = await WrongAssignmentService.undo(
+        r.claimId,
+        releaseId,
+        { reason },
+        actor
+      );
+      if (!undone)
+        throw new PayoutFlowError('The release changed meanwhile; reload', 409);
+      return;
+    }
 
     const [updated] = await db
       .update(payoutReleases)
