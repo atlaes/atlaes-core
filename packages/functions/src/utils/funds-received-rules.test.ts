@@ -13,6 +13,7 @@ import {
   openTab,
   outcomeText,
   overdueText,
+  allRowsShown,
   effectGroups,
   balanceText,
   effectPeriod,
@@ -301,6 +302,7 @@ describe('what confirming would do', () => {
     amount: 5,
     reference: 'A',
     payer: '',
+    other: '',
     reason: null,
   };
   const effect = (outgoing: number) => ({
@@ -337,13 +339,29 @@ describe('what confirming would do', () => {
       why: [],
       balance: { status, text },
     });
-    expect(balanceText(summary('matches', null))).toBe(
+    expect(balanceText(summary('matches', null), effect(0))).toBe(
       'Balance check: matches.'
     );
-    expect(balanceText(summary('differs', 'x'))).toContain('does not match. x');
-    expect(balanceText(summary('not_checked', 'no balance.'))).toBe(
-      'Balance check: not checked, no balance.'
+    expect(balanceText(summary('differs', 'x'), effect(0))).toContain(
+      'does not match. x'
     );
+    expect(balanceText(summary('not_checked', 'no balance.'), effect(0))).toBe(
+      'Warning: the balance was not checked, no balance. Compare the incoming total of €1,234.50 and every incoming row with the bank statement.'
+    );
+  });
+
+  it('is confirmed only with every row on the screen', () => {
+    const all = {
+      ...effect(0),
+      incoming: { count: 1, total: 5, rows: [row] },
+      unclear: { count: 0, rows: [], reasons: [] },
+    };
+    expect(allRowsShown(all)).toBe(true);
+    for (const key of ['incoming', 'outgoing', 'unclear'] as const)
+      expect(
+        allRowsShown({ ...all, [key]: { ...all[key], count: 2 } }),
+        key
+      ).toBe(false);
   });
 
   it('says why a refused file was booked', () => {

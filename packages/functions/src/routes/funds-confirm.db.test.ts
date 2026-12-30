@@ -183,7 +183,10 @@ describe('confirming a bank statement', () => {
         status: 'not_checked',
         text: expect.stringContaining('oldest row'),
       },
-      why: [expect.stringContaining('first file')],
+      why: [
+        expect.stringContaining('first file'),
+        expect.stringContaining('balance could not be checked'),
+      ],
     });
 
     const hash = p.summary.hash;
@@ -249,8 +252,28 @@ describe('confirming a bank statement', () => {
     ).toBe(true);
     expect(await receipts(a.id)).toBe(1);
 
-    // The next one waits as well; a case manager may confirm it.
-    const two = await upload(firm, 'second.csv', ...good(b.text, 2));
+    // The next one waits as well. Its balance is not checked: a manager.
+    const open = await upload(firm, 'open.csv', ...good(b.text, 2));
+    const unchecked = (await see(open.id)).summary;
+    expect(unchecked).toMatchObject({
+      confirmBy: 'manager',
+      why: ['The balance could not be checked.'],
+    });
+    expect(
+      (
+        await confirm('case_manager', open.id, {
+          columnMap: MAP,
+          confirm: unchecked.hash,
+        })
+      ).status
+    ).toBe(403);
+    // With an opening balance it matches, and a case manager may confirm it.
+    const two = await upload(
+      firm,
+      'second.csv',
+      'Anfangssaldo: 5.000,00 EUR',
+      ...good(b.text, 2)
+    );
     expect(two.state).toBe('needs_columns');
     expect(await receipts(b.id)).toBe(0);
     const next = await see(two.id);
@@ -275,6 +298,69 @@ describe('confirming a bank statement', () => {
     expect((await confirm('case_manager', three.id, late)).status).toBe(403);
     expect((await confirm('manager', three.id, late)).status).toBe(409);
     expect(await receipts(c.id)).toBe(0);
+  });
+
+  it('lists every row, also an outgoing one in row 8', async () => {
+    const firm = await newFirm();
+    const rows = Array.from(
+      { length: 7 },
+      (_, i) => `0${i + 1}.12.26;In ${i} ${tag};Payer ${i};1.00${i},00;E`
+    );
+    const file = (...more: string[]) => [
+      'Valuta;Zweck;Zahler;Betrag;Code',
+      ...rows,
+      ...more,
+      `09.12.26;Fee ${tag};Bank;-3,50;A`,
+      ...Array.from({ length: 6 }, () => ';Summe;;1,00;'),
+    ];
+    const out = `08.12.26;To client ${tag};Client;3.100,00;A`;
+    const map = { ...MAP, payer: 'Zahler', meanings: { Code: 'none' } };
+    const { id } = await upload(firm, 'eight.csv', ...file(out));
+    const { effect, summary } = await see(id, map);
+    expect(effect.incoming).toMatchObject({ count: 8, total: 10121 });
+    expect(effect.incoming.rows.map((r: any) => r.line)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8,
+    ]);
+    expect(effect.incoming.rows[7]).toEqual({
+      line: 8,
+      valueDate: '2026-12-08',
+      amount: 3100,
+      written: '3.100,00',
+      reference: `To client ${tag}`,
+      payer: 'Client',
+      other: 'Code: A',
+      reason: null,
+    });
+    expect(effect.outgoing.rows).toHaveLength(1);
+    expect(effect.unclear.rows).toHaveLength(6);
+
+    // Any listed value that changes makes another summary.
+    const stored = files.get(id)!;
+    const hashes = new Set([summary.hash]);
+    const changes: [string, string][] = [
+      ['08.12.26', '07.12.26'],
+      ['3.100,00', '3.100,01'],
+      ['To client', 'To customer'],
+      [';Client;', ';Clienta;'],
+      ['3.100,00;A', '3.100,00;B'],
+      ['-3,50', '-3,51'],
+      ['Fee', 'Fees'],
+      [';Summe;;1,00;', ';Summen;;1,00;'],
+    ];
+    for (const [from, to] of changes) {
+      expect(stored.toString()).toContain(from);
+      files.set(id, Buffer.from(stored.toString().replace(from, to)));
+      hashes.add((await see(id, map)).summary.hash);
+      const old = { columnMap: map, confirm: summary.hash };
+      expect((await confirm('manager', id, old)).status, to).toBe(409);
+    }
+    expect(hashes.size).toBe(changes.length + 1);
+    files.set(id, stored);
+    expect((await see(id, map)).summary.hash).toBe(summary.hash);
+
+    // The same rows at another firm are another summary.
+    const twin = await upload(await newFirm(), 'eight.csv', ...file(out));
+    expect((await see(twin.id, map)).summary.hash).not.toBe(summary.hash);
   });
 
   it('a file that lost something, or is refused, is one for a manager', async () => {
@@ -423,7 +509,10 @@ describe('confirming a bank statement', () => {
     expect(third.state).toBe('needs_columns');
     expect((await see(third.id)).summary).toMatchObject({
       confirmBy: 'manager',
-      why: [expect.stringContaining('No manager')],
+      why: [
+        expect.stringContaining('No manager'),
+        expect.stringContaining('balance could not be checked'),
+      ],
     });
     expect(await receipts(c.id)).toBe(0);
   });

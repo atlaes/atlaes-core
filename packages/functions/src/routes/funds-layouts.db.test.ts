@@ -367,7 +367,7 @@ describe('before staff confirm', () => {
     });
     const { effect } = await preview(id, SIGNED);
     expect(effect.incoming).toMatchObject({ count: 7, total: 94.5 });
-    expect(effect.incoming.rows).toHaveLength(5);
+    expect(effect.incoming.rows).toHaveLength(7);
     expect(effect.incoming.rows[0]).toMatchObject({
       line: 1,
       valueDate: '2026-12-01',
