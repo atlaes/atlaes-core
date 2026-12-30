@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
-import { EmployerInput } from '../EmployerInput';
+import { EmployersField } from '../EmployersField';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -15,6 +15,7 @@ import {
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { apiErrorMessage } from '@/lib/api';
+import { employerRows, filledRows } from '@/lib/employer-list';
 
 interface GermanSocialInsuranceProps {
   claimId: string;
@@ -33,7 +34,7 @@ export default function GermanSocialInsurance({
 
   const [svNumber, setSvNumber] = useState('');
   // Optional; helps the team place the record, never decides entitlement.
-  const [employer, setEmployer] = useState('');
+  const [employers, setEmployers] = useState(() => employerRows());
   // Time paid into the German pension insurance. The DRV pack needs it
   // (from 60 months a Willenserklärung is added for non-agreement states);
   // an estimate is fine, the DRV checks it against its own record.
@@ -41,6 +42,9 @@ export default function GermanSocialInsurance({
   const [months, setMonths] = useState('');
   const [showPayslipUpload, setShowPayslipUpload] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // As one text, so that loading the same claim again resets nothing.
+  const storedEmployers = employerRows(claim ?? undefined).join('\n');
 
   // Initialize from claim data
   useEffect(() => {
@@ -50,8 +54,8 @@ export default function GermanSocialInsurance({
   }, [claim?.germanSocialInsuranceNumber]);
 
   useEffect(() => {
-    if (claim?.employerName) setEmployer(claim.employerName);
-  }, [claim?.employerName]);
+    if (storedEmployers) setEmployers(storedEmployers.split('\n'));
+  }, [storedEmployers]);
 
   useEffect(() => {
     const total = claim?.germanContributionMonths;
@@ -108,7 +112,7 @@ export default function GermanSocialInsurance({
       data: {
         // Sent even when empty so a cleared number is cleared on the claim.
         germanSocialInsuranceNumber: svNumber.trim(),
-        employerName: employer.trim(),
+        employerNames: filledRows(employers),
         germanContributionMonths: contributionMonths,
       },
     });
@@ -205,24 +209,11 @@ export default function GermanSocialInsurance({
           </span>
         </div>
 
-        <div className="claims-form-group">
-          <label htmlFor="employerName" className="claims-label">
-            Last employer in Germany (optional)
-          </label>
-          <EmployerInput
-            id="employerName"
-            value={employer}
-            onChange={setEmployer}
-            placeholder="Start typing the company name"
-            className="claims-input"
-            disabled={isSubmitting}
-            describedBy="employerNameHelp"
-          />
-          <span className="claims-help-text" id="employerNameHelp">
-            Choose a suggestion or type the name yourself. You can also leave
-            this empty.
-          </span>
-        </div>
+        <EmployersField
+          value={employers}
+          onChange={setEmployers}
+          disabled={isSubmitting}
+        />
 
         <button
           type="button"

@@ -176,6 +176,8 @@ export interface Claim {
   // German Social Insurance
   svNummer?: string;
   employerName?: string | null;
+  /** All employers, the last one first. */
+  employerNames?: string[];
   /** Total months of German pension contributions (DRV pack). */
   germanContributionMonths?: number | null;
 
@@ -369,6 +371,7 @@ export interface UpdateClaimRequestFlat {
   currentCountry?: string;
   svNummer?: string;
   employerName?: string;
+  employerNames?: string[];
   germanContributionMonths?: number;
   germanStreet?: string;
   germanPostalCode?: string;
