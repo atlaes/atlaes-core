@@ -34,6 +34,8 @@ export interface StaffTaskOwnersSetting {
   eligibility_review: string | null;
   drv_letter: string | null;
   payout_alert: string | null;
+  /** A manager; preselected when someone asks for an internal review. */
+  internal_review: string | null;
 }
 
 /** Berlin working days until a new automatic task is due. */

@@ -135,6 +135,9 @@ describe('history', () => {
     expect(line('hard_deadline_changed', 'a', null)).toBe(
       'Formal deadline <a> removed'
     );
+    expect(line('answer_corrected', null, null)).toBe(
+      'The answer was corrected'
+    );
     expect(line('title_changed', 'A', 'B')).toBe(
       'Title changed from "A" to "B"'
     );

@@ -51,6 +51,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 0,
   },
+  // A question to a manager (services/staff-tasks/internal-reviews.ts).
+  // The handover gives no target: one day, as for the letter it may hold up.
+  internal_review: {
+    label: 'Internal review',
+    capability: 'internal_reviews.answer',
+    targetWorkingDays: 1,
+  },
   // Created by a person
   pension_office_call: {
     label: 'Call the pension office',
@@ -88,7 +95,8 @@ export type StaffTaskSource =
   | 'claim_review'
   | 'drv_letter'
   | 'lead'
-  | 'payout_task';
+  | 'payout_task'
+  | 'internal_review';
 
 export type StaffTaskAction =
   | 'created'
@@ -102,6 +110,7 @@ export type StaffTaskAction =
   | 'detail_changed'
   | 'claim_changed'
   | 'overdue_alerted'
+  | 'answer_corrected'
   | 'closed'
   | 'reopened';
 

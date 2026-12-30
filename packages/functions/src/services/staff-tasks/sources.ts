@@ -96,7 +96,7 @@ export interface By {
   reason: string;
 }
 
-async function guarded(
+export async function guarded(
   exec: Executor,
   what: string,
   meta: Record<string, unknown>,
@@ -818,6 +818,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
+  internal_review:
+    'It closes when a manager answers the question under “Internal reviews” on the claim.',
 };
 
 export const taskTypeLabel = (type: string) =>

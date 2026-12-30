@@ -74,6 +74,7 @@ export interface StaffTaskHistoryEntry {
     | 'detail_changed'
     | 'claim_changed'
     | 'overdue_alerted'
+    | 'answer_corrected'
     | 'closed'
     | 'reopened';
   actor: TaskPerson | null;

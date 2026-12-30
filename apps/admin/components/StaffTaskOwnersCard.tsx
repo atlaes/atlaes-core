@@ -17,6 +17,7 @@ const ROWS: [Row, string][] = [
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter from the law firm'],
   ['payout_alert', 'Payment check'],
+  ['internal_review', 'Internal review: preselected manager'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -27,6 +28,10 @@ export function StaffTaskOwnersCard() {
   const people = useQuery({
     queryKey: ['staff-task-assignees', 'application_review'],
     queryFn: () => getTaskAssignees('application_review'),
+  });
+  const reviewers = useQuery({
+    queryKey: ['staff-task-assignees', 'internal_review'],
+    queryFn: () => getTaskAssignees('internal_review'),
   });
   const value = settings.data?.find((s) => s.key === 'staff_task_owners')
     ?.value as StaffTaskOwnersSetting | undefined;
@@ -44,12 +49,12 @@ export function StaffTaskOwnersCard() {
         The platform creates these tasks on its own. A change applies to new
         tasks; open ones keep their owner.
       </p>
-      {settings.isLoading || people.isLoading ? (
+      {settings.isLoading || people.isLoading || reviewers.isLoading ? (
         <Spinner />
-      ) : !value || !people.data ? (
+      ) : !value || !people.data || !reviewers.data ? (
         <div className="mt-3">
           <ErrorText
-            error={settings.error ?? people.error}
+            error={settings.error ?? people.error ?? reviewers.error}
             fallback="Could not load the settings"
           />
         </div>
@@ -57,7 +62,10 @@ export function StaffTaskOwnersCard() {
         <div className="mt-3 max-w-md space-y-3">
           {ROWS.map(([key, label]) => {
             const current = value[key];
-            const known = people.data.some((p) => p.id === current);
+            // Asked by a person, answered by a manager only.
+            const review = key === 'internal_review';
+            const choices = review ? reviewers.data : people.data;
+            const known = choices.some((p) => p.id === current);
             return (
               <Field key={key} label={label} htmlFor={`task-owner-${key}`}>
                 <select
@@ -69,13 +77,19 @@ export function StaffTaskOwnersCard() {
                     save.mutate({ key, id: e.target.value || null })
                   }
                 >
-                  <option value="">Nobody (unassigned)</option>
+                  <option value="">
+                    {review
+                      ? 'Nobody (the person asking chooses)'
+                      : 'Nobody (unassigned)'}
+                  </option>
                   {current && !known && (
                     <option value={current}>
-                      No longer available (new tasks are unassigned)
+                      {review
+                        ? 'No longer available (the person asking chooses)'
+                        : 'No longer available (new tasks are unassigned)'}
                     </option>
                   )}
-                  {people.data.map((p) => (
+                  {choices.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name ?? p.email}
                     </option>
