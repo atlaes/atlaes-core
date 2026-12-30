@@ -226,11 +226,22 @@ export class PayoutEscrowService {
         });
       }
     }
+    // Settled by a copy published since (the firm's): nothing to check.
+    const published = pending
+      ? await PayoutFlowService.publishedDecision(claim.id)
+      : null;
+    const checking =
+      pending &&
+      !(
+        published?.publishedAt &&
+        pending.createdAt &&
+        published.publishedAt > pending.createdAt
+      );
     return {
       tasks,
       decisionRequest: {
         open,
-        uploadedAt: pending ? iso(pending.createdAt) : null,
+        uploadedAt: checking ? iso(pending.createdAt) : null,
         rejectedAt: rejected ? iso(rejected.updatedAt) : null,
         notReceivedAt: iso(claim.decisionNotReceivedAt),
       },

@@ -715,6 +715,8 @@ async function signingBlockers(
   // Spec v1.5: a GPR release waits until the decision is matched to it.
   if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
+  // Rejected or withdrawn, and no manager decided "Invite anyway".
+  if ((await endedCauses(c, r.id)).length) out.push('ended_claim');
   if (await OpsSettingsService.signingPaused()) out.push('signing_paused');
   const account = r.account as PayoutAccount | null;
   // A SWIFT transfer needs the bank's address (releases before v1.5 lack it).
@@ -965,6 +967,10 @@ export class PayoutFlowService {
       .orderBy(desc(payoutDecisions.createdAt))
       .limit(1);
     return d ?? null;
+  }
+
+  static async publishedDecision(claimId: string): Promise<DecisionRow | null> {
+    return this.latestDecision(claimId, true);
   }
 
   static async releases(claimId: string): Promise<ReleaseRow[]> {
@@ -3075,9 +3081,15 @@ export class PayoutFlowService {
         ? await DecisionReportService.draft(decision.id)
         : null;
 
+    // The claim ended and no manager decided to go on: nothing to review or
+    // to authorise, also for a client who was invited before.
+    const ended =
+      release?.status === 'open' &&
+      (await endedCauses(claim, release.id)).length > 0;
+
     const tasks: ClientPayoutTask[] = [];
     const additional = gated && !!release?.previousReleaseId;
-    if (decision && !decision.reviewOutcome) {
+    if (decision && !decision.reviewOutcome && !ended) {
       tasks.push({
         kind: 'review_decision',
         id: decision.id,
@@ -3098,6 +3110,7 @@ export class PayoutFlowService {
       release.status === 'open' &&
       decision &&
       (!gated || decision.reviewOutcome) &&
+      !ended &&
       !claim.payoutHoldAt &&
       !(await OpsSettingsService.signingPaused())
     ) {
@@ -3159,7 +3172,12 @@ export class PayoutFlowService {
             signed || !(await releaseFigureProblems(r)).length
               ? Number(r.clientAmountEur)
               : null,
-          open: signed ? null : d && !d.reviewOutcome ? 'review' : 'release',
+          open:
+            signed || (await endedCauses(claim, r.id)).length
+              ? null
+              : d && !d.reviewOutcome
+                ? 'review'
+                : 'release',
           transfer: signed
             ? await clientTransferView(
                 claim,

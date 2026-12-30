@@ -5,7 +5,6 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { crc32, deflateSync } from 'zlib';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -18,44 +17,13 @@ import { PayoutFlowService } from '.';
 import { DecisionReportService } from './decision-report';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { OpsSettingsService, clearOpsSettingsCache } from '../ops-settings';
+import { signaturePng as png } from '../../test/payout';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
 
 const tag = Math.random().toString(36).slice(2, 8);
 let userId = '';
 let adminId = '';
 let claimId = '';
-
-/** Minimal RGBA PNG with a diagonal stroke. */
-function png(w = 120, h = 40): string {
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length);
-    const td = Buffer.concat([Buffer.from(type), data]);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(td) >>> 0);
-    return Buffer.concat([len, td, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0);
-  ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const raw = Buffer.alloc((w * 4 + 1) * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      // pseudo-random ink so the PNG is not trivially compressible
-      if ((x * 7919 + y * 104729) % 13 < 3)
-        raw[y * (w * 4 + 1) + 1 + x * 4 + 3] = 255;
-    }
-  }
-  const buf = Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
-  return 'data:image/png;base64,' + buf.toString('base64');
-}
 
 beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02 1001 0010 0006 8201 01';

@@ -523,6 +523,23 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     });
     expect(tasks(late)).toContain('ended_claim_payout');
     expect(tasks(late)).not.toContain('no_signature');
+    // The review is not asked for either: no reminder, no overdue task.
+    expect(tasks(late)).not.toContain('review_overdue');
+    const reviewDue = (over: Partial<PlannerCase>) =>
+      emails(
+        planPayoutActions(
+          gpr({
+            today: '2026-11-22',
+            releases: [release({ invitedOn: '2026-11-21' })],
+            sent: new Set(['E1:r1', 'RI:d1']),
+            ...over,
+          })
+        )
+      );
+    expect(reviewDue({ signingPaused: true })).toEqual(['E2B']);
+    expect(
+      reviewDue({ signingPaused: true, endedCauses: ['rejected'] })
+    ).toEqual([]);
     for (const quiet of [
       { releases: [release({ matched: false })] },
       { releases: [release()], endedCauses: [] },

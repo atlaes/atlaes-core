@@ -431,6 +431,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       (r) => r.matched && (!d || !r.decisionId || r.decisionId === d.id)
     );
 
+  // Ended and not decided on: the client is asked for nothing, not even a
+  // review. (A signing pause alone leaves the review open.)
+  const ended = !!c.endedCauses?.length;
+
   // 0. Formal objection deadline (spec v1.5): alert staff at once,
   //    whether or not funds have arrived and despite any hold or contact
   //    pause. Internal only: it never opens the payout or causes an e-mail
@@ -612,13 +616,14 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !invitationNow &&
     reviewInvited &&
     reviewable &&
+    !ended &&
     !c.contactPaused &&
     diffDays(c.today, d.reviewBy) <= t.reviewReminderDaysBefore
   )
     email('E2B', `E2B:${d.id}`, null);
 
   // 6. Review due date passed: urgent admin task; silence is no acceptance.
-  if (d && reviewOpen && reviewPassed && reviewable)
+  if (d && reviewOpen && reviewPassed && reviewable && !ended)
     task(
       'review_overdue',
       `review_overdue:${d.id}`,
@@ -628,11 +633,11 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     );
 
   // Not invited (or not reminded) because the case has ended: staff decide.
-  if (c.gated && open?.matched && c.endedCauses?.length)
+  if (c.gated && open?.matched && ended)
     task(
       'ended_claim_payout',
-      `ended_claim_payout:${open.id}:${c.endedCauses.join('+')}`,
-      `The payout is matched, but ${endedText(c.endedCauses)}. ${
+      `ended_claim_payout:${open.id}:${c.endedCauses!.join('+')}`,
+      `The payout is matched, but ${endedText(c.endedCauses!)}. ${
         open.invitedOn
           ? `The client was invited on ${open.invitedOn} and gets no reminders now.`
           : 'The client is not invited.'
