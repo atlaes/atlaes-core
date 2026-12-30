@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from './logger';
@@ -53,7 +54,8 @@ export async function uploadFile(
 const STAFF_LINK_SECONDS = 10 * 60;
 
 export interface OpenedFile {
-  stream: ReadableStream;
+  /** Null when only the headers were asked for. */
+  stream: ReadableStream | null;
   size: number | null;
   contentType: string;
 }
@@ -132,13 +134,24 @@ export async function downloadFile(key: string): Promise<Buffer> {
 /**
  * The file as a stream with its stored content type, or null when it is
  * gone. Not read into memory: packs are large and the container is small.
+ * With `headersOnly` the object itself is not opened.
  */
-export async function openFile(key: string): Promise<OpenedFile | null> {
+export async function openFile(
+  key: string,
+  opts: { headersOnly?: boolean } = {}
+): Promise<OpenedFile | null> {
   if (!isS3Available) return null;
+  const target = { Bucket: BUCKET_NAME, Key: key };
   try {
-    const response = await s3Client.send(
-      new GetObjectCommand({ Bucket: BUCKET_NAME, Key: key })
-    );
+    if (opts.headersOnly) {
+      const head = await s3Client.send(new HeadObjectCommand(target));
+      return {
+        stream: null,
+        size: head.ContentLength ?? null,
+        contentType: head.ContentType ?? 'application/octet-stream',
+      };
+    }
+    const response = await s3Client.send(new GetObjectCommand(target));
     if (!response.Body) return null;
     return {
       stream: response.Body.transformToWebStream(),
@@ -146,7 +159,9 @@ export async function openFile(key: string): Promise<OpenedFile | null> {
       contentType: response.ContentType ?? 'application/octet-stream',
     };
   } catch (error) {
-    if ((error as { name?: string }).name === 'NoSuchKey') return null;
+    // GetObject says NoSuchKey, HeadObject NotFound.
+    const { name } = error as { name?: string };
+    if (name === 'NoSuchKey' || name === 'NotFound') return null;
     throw error;
   }
 }

@@ -489,6 +489,33 @@ describe('file links', () => {
     );
   });
 
+  it('answer HEAD without opening the file', async () => {
+    const { member, tokens } = await makeMember();
+    const link = await fileLink(tokens.accessToken);
+    let opened = 0;
+    vi.mocked(s3.openFile).mockImplementation(async (_key, opts) => {
+      if (!opts?.headersOnly) opened += 1;
+      return {
+        stream: opts?.headersOnly ? null : (new ReadableStream() as never),
+        size: 4,
+        contentType: 'application/pdf',
+      };
+    });
+    const head = () => app.request(link, { method: 'HEAD' });
+    const res = await head();
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-length')).toBe('4');
+    expect(res.headers.get('content-type')).toBe('application/pdf');
+    expect(res.headers.get('content-disposition')).toMatch(/filename=/);
+    expect(res.body).toBeNull();
+    expect(opened).toBe(0);
+    // The checks come first, as for GET.
+    await remove(member.id);
+    vi.mocked(s3.openFile).mockClear();
+    expect((await head()).status).toBe(403);
+    expect(s3.openFile).not.toHaveBeenCalled();
+  });
+
   it('are refused to another signed-in person', async () => {
     const one = await makeMember();
     const two = await makeMember();

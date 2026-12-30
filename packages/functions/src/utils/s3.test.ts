@@ -71,4 +71,25 @@ describe('getPresignedUrl', () => {
     expect(bytes.byteLength).toBe(100);
     send.mockRestore();
   });
+
+  it('reads only the headers when asked to', async () => {
+    const { s3 } = await load();
+    const { S3Client, HeadObjectCommand } = await import('@aws-sdk/client-s3');
+    const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({
+      ContentLength: 100,
+      ContentType: 'application/pdf',
+    } as never);
+    expect(await s3.openFile('a.pdf', { headersOnly: true })).toEqual({
+      stream: null,
+      size: 100,
+      contentType: 'application/pdf',
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0]).toBeInstanceOf(HeadObjectCommand);
+    send.mockRejectedValue(
+      Object.assign(new Error(), { name: 'NotFound' }) as never
+    );
+    expect(await s3.openFile('b.pdf', { headersOnly: true })).toBeNull();
+    send.mockRestore();
+  });
 });

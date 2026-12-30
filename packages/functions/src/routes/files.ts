@@ -166,7 +166,9 @@ files.get('/:token', async (c) => {
         .catch(() => undefined);
       return c.text(text.refused, 403);
     }
-    const file = await openFile(link.key);
+    const file = await openFile(link.key, {
+      headersOnly: c.req.method === 'HEAD',
+    });
     if (!file) return c.text(text.missing, 404);
     const inline = INLINE.test(file.contentType) && !link.downloadName;
     const name = (link.downloadName ?? link.key.split('/').pop()!).replace(
