@@ -9,7 +9,7 @@
  * general timing range never counts). Read-only; staff act on the payout.
  */
 
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
@@ -24,6 +24,9 @@ import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import { OpsSettingsService } from '../ops-settings';
 import { businessDaysElapsed, type Closures } from '../working-days';
+import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
+import { COMPLETION_LABELS } from './completion';
+import { payoutMethodName } from './method-names';
 import { readinessGated } from './readiness';
 import { todayBerlin, type IsoDate } from './deadlines';
 import { PayoutSummaryService, countryName, maskedAccount } from './summary';
@@ -31,22 +34,40 @@ import { PayoutMissingService, type Investigation } from './missing-payment';
 
 export type OverviewStatus =
   | 'on_hold'
+  | 'unsigned'
   | 'preparing'
   | 'part_sent'
   | 'funding'
   | 'in_transit'
   | 'not_received'
-  | 'received';
+  | 'received'
+  | 'completed';
 
 export const OVERVIEW_STATUS_LABELS: Record<OverviewStatus, string> = {
   on_hold: 'On hold',
-  preparing: 'Preparing',
+  // Reopened after a bank change; the earlier instruction no longer counts.
+  unsigned: 'Awaiting new payment instruction',
+  preparing: 'Awaiting Vividius transfer',
+  // SummitFX: "Partially funded" (overviewStatusLabel).
   part_sent: 'First transfer sent',
-  funding: 'Funding sent to SummitFX',
-  in_transit: 'In transit',
-  not_received: 'Not received',
+  funding: 'Awaiting SummitFX dispatch',
+  in_transit: 'Transfer sent',
+  not_received: 'Under investigation',
   received: 'Received',
+  completed: COMPLETION_LABELS.no_issue_reported,
 };
+
+export const overviewStatusLabel = (
+  status: OverviewStatus,
+  method: OverviewRow['method']
+) =>
+  status === 'part_sent' && method === 'FX'
+    ? 'Partially funded'
+    : OVERVIEW_STATUS_LABELS[status];
+
+/** Nothing left to do: listed under History. */
+export const isDone = (r: { status: OverviewStatus }) =>
+  r.status === 'received' || r.status === 'completed';
 
 export interface OverviewRow {
   claimId: string;
@@ -56,7 +77,10 @@ export interface OverviewRow {
   clientName: string;
   netEur: number;
   signedAt: string | null;
-  method: 'SEPA' | 'SWIFT' | 'FX';
+  /** Null while a reopened payout is not signed again. */
+  method: 'SEPA' | 'SWIFT' | 'FX' | null;
+  /** Name for staff (method-names.ts). */
+  methodName: string | null;
   currency: string | null;
   destination: string;
   sentOn: IsoDate | null;
@@ -66,6 +90,12 @@ export interface OverviewRow {
   parts: { sent: number; total: number };
   status: OverviewStatus;
   statusLabel: string;
+  /** On hold: how far funding and dispatch had come. */
+  progress: string | null;
+  /** Not yet transferred by the law firm, in EUR. */
+  outstandingEur: number;
+  /** Why it is on hold or under investigation. */
+  reason: string | null;
   nextAction: string;
   owner: string | null;
   nextFollowUpOn: IsoDate | null;
@@ -79,7 +109,7 @@ export interface Overview {
   rows: OverviewRow[];
 }
 
-const methodOf = (route: string | null): OverviewRow['method'] =>
+const methodOf = (route: string | null): 'SEPA' | 'SWIFT' | 'FX' =>
   route === 'B' ? 'FX' : route === 'C' ? 'SWIFT' : 'SEPA';
 
 const berlin = (d: Date | null | undefined) => (d ? todayBerlin(d) : null);
@@ -91,6 +121,8 @@ export function nextActionFor(
   switch (r.status) {
     case 'on_hold':
       return 'Payout on hold: clear the hold before the transfer';
+    case 'unsigned':
+      return 'Waiting for the client to sign the new payment instruction';
     case 'preparing':
       return r.method === 'FX'
         ? 'Waiting for the law firm to fund SummitFX'
@@ -108,6 +140,7 @@ export function nextActionFor(
         ? 'Follow-up due: check the trace and update the client'
         : 'Investigation open';
     case 'received':
+    case 'completed':
       return 'Done';
   }
 }
@@ -131,14 +164,26 @@ export function stallAlert(
 }
 
 export class PayoutOverviewService {
-  static async list(today: IsoDate = todayBerlin()): Promise<Overview> {
+  /** All payouts, or those of one claim. */
+  static async list(
+    today: IsoDate = todayBerlin(),
+    claimId?: string
+  ): Promise<Overview> {
     const pairs = await db
       .select({ r: payoutReleases, c: claimsTable })
       .from(payoutReleases)
       .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
       .where(
         and(
-          eq(payoutReleases.status, 'signed'),
+          or(
+            eq(payoutReleases.status, 'signed'),
+            // Reopened after a bank change: it stays on the list.
+            and(
+              eq(payoutReleases.status, 'open'),
+              gt(payoutReleases.instructionVersion, 1)
+            )
+          ),
+          claimId ? eq(claimsTable.id, claimId) : undefined,
           ne(claimsTable.status, 'deleted')
         )
       );
@@ -152,7 +197,7 @@ export class PayoutOverviewService {
         rows: [],
       };
 
-    const [lines, tasks, owners, summaries] = await Promise.all([
+    const [lines, tasks, owners, summaries, holds] = await Promise.all([
       db
         .select()
         .from(payoutLines)
@@ -171,6 +216,15 @@ export class PayoutOverviewService {
         .from(claimCase)
         .where(inArray(claimCase.id, claimIds)),
       PayoutSummaryService.live(ids),
+      db
+        .select()
+        .from(payoutReleaseHolds)
+        .where(
+          and(
+            inArray(payoutReleaseHolds.releaseId, ids),
+            isNull(payoutReleaseHolds.liftedAt)
+          )
+        ),
     ]);
     const [{ workingDays: stallDays }, closures] = await Promise.all([
       OpsSettingsService.summitFxStall(),
@@ -188,8 +242,13 @@ export class PayoutOverviewService {
 
     const rows: OverviewRow[] = gated.map(({ r, c }) => {
       const t = clientTransfer(lines.filter((l) => l.payoutReleaseId === r.id));
-      const method = methodOf(r.route);
-      const account = (r.account as PayoutAccount | null) ?? null;
+      const signed = r.status === 'signed';
+      const method = signed ? methodOf(r.route) : null;
+      // Before the new signature the account is only a draft.
+      const account = signed
+        ? ((r.account as PayoutAccount | null) ?? null)
+        : null;
+      const hold = holds.find((h) => h.releaseId === r.id) ?? null;
       const { label, ending } = maskedAccount(account);
       const fundedOn = method === 'FX' ? (t?.completedOn ?? null) : null;
       const sentOn =
@@ -201,20 +260,25 @@ export class PayoutOverviewService {
       const summaryRow = summaries.find((s) => s.releaseId === r.id);
       const summary =
         (summaryRow?.status as OverviewRow['summary'] | undefined) ?? null;
+      const stage: OverviewStatus = !signed
+        ? 'unsigned'
+        : sentOn
+          ? 'in_transit'
+          : method === 'FX' && fundedOn
+            ? 'funding'
+            : partsSent > 0
+              ? 'part_sent'
+              : 'preparing';
       const status: OverviewStatus =
         r.receiptStatus === 'confirmed'
           ? 'received'
           : r.receiptStatus === 'not_received'
             ? 'not_received'
-            : sentOn
-              ? 'in_transit'
-              : c.payoutHoldAt
+            : r.completedAt
+              ? 'completed'
+              : !sentOn && (hold || c.payoutHoldAt)
                 ? 'on_hold'
-                : method === 'FX' && fundedOn
-                  ? 'funding'
-                  : partsSent > 0
-                    ? 'part_sent'
-                    : 'preparing';
+                : stage;
       const mineTasks = tasks.filter(
         (k) => k.releaseId === r.id || (!k.releaseId && k.claimId === c.id)
       );
@@ -230,6 +294,7 @@ export class PayoutOverviewService {
             .filter((k) => k.urgent)
             .map((k) => PAYOUT_TASK_LABELS[k.kind as PayoutTaskKind] ?? k.kind),
           ...(c.payoutHoldAt ? ['Payout hold'] : []),
+          ...(hold ? ['Bank change'] : []),
           ...(stalled ? [stalled] : []),
           ...(summary === 'failed' ? ['Payment summary failed'] : []),
           ...(status === 'not_received' &&
@@ -247,10 +312,11 @@ export class PayoutOverviewService {
         netEur: Number(r.clientAmountEur),
         signedAt: r.signedAt ? r.signedAt.toISOString() : null,
         method,
+        methodName: signed ? payoutMethodName(r.route) : null,
         currency:
           method === 'FX'
             ? (r.onwardCurrency ?? account?.currency ?? null)
-            : 'EUR',
+            : method && 'EUR',
         destination: account
           ? `${countryName(account.country)} · ${label} ${ending}`
           : '—',
@@ -261,7 +327,22 @@ export class PayoutOverviewService {
           r.receiptStatus === 'confirmed' ? berlin(r.receiptStatusAt) : null,
         parts: { sent: partsSent, total: t?.parts.length ?? 1 },
         status,
-        statusLabel: OVERVIEW_STATUS_LABELS[status],
+        statusLabel: overviewStatusLabel(status, method),
+        progress:
+          status === 'on_hold' ? overviewStatusLabel(stage, method) : null,
+        // In cents: two parts never leave a rest of a fraction.
+        outstandingEur:
+          (Math.round(Number(r.clientAmountEur) * 100) -
+            Math.round((t?.sent ?? 0) * 100)) /
+          100,
+        reason:
+          status === 'on_hold'
+            ? [hold?.reason, c.payoutHoldAt ? c.payoutHoldReason : null]
+                .filter(Boolean)
+                .join(' · ') || null
+            : status === 'not_received'
+              ? (inv?.entries.find((e) => e.action)?.action ?? null)
+              : null,
         nextAction: '',
         owner: inv?.owner ?? owners.find((o) => o.id === c.id)?.owner ?? null,
         nextFollowUpOn:
@@ -281,7 +362,7 @@ export class PayoutOverviewService {
 
 /** The three counters, always from the rows themselves. */
 export function countsOf(rows: OverviewRow[], today: IsoDate) {
-  const open = rows.filter((r) => r.status !== 'received');
+  const open = rows.filter((r) => !isDone(r));
   return {
     open: open.length,
     attention: open.filter(

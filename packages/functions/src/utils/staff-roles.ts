@@ -35,6 +35,8 @@ export const CAPABILITIES = {
   'payout_accounts.edit': 'open or change the payout accounts',
   'integrations.edit': 'open or change the integrations',
   'partners.manage': 'manage partners and introductions',
+  /** "Show bank details" of a signed payout; every look is logged. */
+  'payout.bank_details': 'see the full bank details of a payout',
   'payout_hold.release': 'lift a payout hold',
   'money.reassign': 'reassign money that was already booked',
   'money.approve_difference':
@@ -55,6 +57,7 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'payout.bank_details',
 ];
 
 export const ROLE_CAPABILITIES: Record<StaffRole, readonly Capability[]> = {

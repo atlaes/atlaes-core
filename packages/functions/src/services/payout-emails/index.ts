@@ -158,7 +158,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
     'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
-  transfer_record_incomplete: 'Record the TransferMate onward payment',
+  transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
   decision_upload: 'Client uploaded a decision: verify and publish',

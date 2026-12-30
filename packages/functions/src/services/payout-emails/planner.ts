@@ -331,7 +331,7 @@ function planSignedPayout(
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,
-        `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the payment to the client as soon as TransferMate confirms it. The funding alone does not tell the client that the money is on its way.`,
+        `The law firm funded SummitFX on ${r.clientLinePaidOn}. Record the payment to the client as soon as SummitFX confirms it. The funding alone does not tell the client that the money is on its way.`,
         r.id
       );
 
@@ -734,7 +734,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         task(
           'transfer_record_incomplete',
           `onward:${r.id}`,
-          `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the onward payment: final amount and currency, transfer date, expected arrival and the client's transfer receipt (E4B waits for all of them).`,
+          `The law firm funded SummitFX on ${r.clientLinePaidOn}. Record the onward payment: final amount and currency, transfer date, expected arrival and the client's transfer receipt (E4B waits for all of them).`,
           r.id
         );
     } else if (r.clientLinePaidOn) {

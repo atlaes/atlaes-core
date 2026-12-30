@@ -87,6 +87,8 @@ import {
 } from '../drizzle/schema/payout';
 import type { PayoutTaskKind } from '../drizzle/schema/payout-emails';
 import { payoutFail, pid } from './payout';
+import { readinessGated } from '../services/payout-flow/readiness';
+import { withMaskedAccounts } from '../services/payout-flow/release-detail';
 import releaseRoutes from './payout-release-admin';
 
 const router = new Hono();
@@ -119,9 +121,13 @@ const bad = (c: Context, details: unknown) =>
 
 router.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
+    const id = pid(c, 'id');
+    const state = await PayoutFlowService.getAdminState(id);
+    // GPR: full bank data only through "Show bank details", which is logged.
+    const gpr = readinessGated(await PayoutFlowService.getClaim(id));
     return c.json({
       success: true,
-      ...(await PayoutFlowService.getAdminState(pid(c, 'id'))),
+      ...(gpr ? withMaskedAccounts(state) : state),
     });
   } catch (error) {
     return payoutFail(c, error, 'Admin payout state');

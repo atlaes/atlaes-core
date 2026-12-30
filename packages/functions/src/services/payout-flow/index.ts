@@ -573,7 +573,7 @@ async function currentAtlaesIban(): Promise<string | null> {
   return (await PayoutAccountsService.get('atlaes'))?.iban ?? null;
 }
 
-function releaseFigures(r: ReleaseRow): ReleaseFigures {
+export function releaseFigures(r: ReleaseRow): ReleaseFigures {
   return {
     amountReceived: Number(r.amountReceivedEur),
     fee: Number(r.feeEur),

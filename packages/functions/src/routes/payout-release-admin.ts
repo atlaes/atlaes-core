@@ -3,6 +3,9 @@
  * ch. 08). Mounted by routes/payout-admin.ts, which checks the sign-in and
  * the staff role; the closed-case rule covers `/claims/:id`.
  *
+ *   GET   /claims/:id/releases/:releaseId     the payout detail, bank data masked
+ *   POST  /claims/:id/releases/:releaseId/bank-details { version } — the
+ *                          signed beneficiary in full; logged
  *   GET   /claims/:id/bank-changes            holds and instructions per release
  *   POST  /claims/:id/releases/:releaseId/bank-change
  *                          { reason, execution, firmReason? } — hold at once
@@ -18,6 +21,7 @@ import { z } from 'zod';
 import { requireCapability } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { BankChangeService } from '../services/payout-flow/bank-change';
+import { PayoutReleaseDetailService } from '../services/payout-flow/release-detail';
 import { payoutFail, pid } from './payout';
 
 const router = new Hono();
@@ -40,6 +44,46 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const note = z.string().trim().min(5).max(1000);
 const RELEASE = '/claims/:id/releases/:releaseId';
 const ids = validateUuidParams('id', 'releaseId');
+
+router.get(RELEASE, ids, async (c) => {
+  try {
+    return c.json({
+      success: true,
+      detail: await PayoutReleaseDetailService.get(
+        pid(c, 'id'),
+        pid(c, 'releaseId')
+      ),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout detail');
+  }
+});
+
+// A POST: looking is logged, and a closed case refuses it to everyone who
+// may not work on it (middleware/closed-case-guard.ts).
+router.post(
+  `${RELEASE}/bank-details`,
+  ids,
+  requireCapability('payout.bank_details'),
+  async (c) => {
+    const parsed = z
+      .object({ version: z.number().int().positive() })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const details = await PayoutReleaseDetailService.bankDetails(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data.version,
+        actorOf(c)
+      );
+      c.header('Cache-Control', 'no-store');
+      return c.json({ success: true, details });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout bank details');
+    }
+  }
+);
 
 router.get('/claims/:id/bank-changes', validateUuidParams('id'), async (c) => {
   try {
