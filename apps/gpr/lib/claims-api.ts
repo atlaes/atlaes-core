@@ -131,6 +131,25 @@ export type AbmeldungMethod = 'uploaded' | 'manual' | 'service_requested';
  */
 export const claimNumber = (id: string): string => id.slice(0, 8).toUpperCase();
 
+/** Waiting for the filing date, questions first, checked by us, open. */
+export type IdentityPhase = 'waiting' | 'questions' | 'review' | 'open';
+
+export interface IdentityWaiting {
+  /** YYYY-MM-DD */
+  fileFrom: string;
+  /** YYYY-MM-DD: when the identity step opens. */
+  contactOn: string;
+  /** "March 2027" */
+  waitingEnds: string;
+}
+
+export interface IdentityChangesInput {
+  residence: boolean;
+  citizenship: boolean;
+  work: boolean;
+  note?: string;
+}
+
 export interface Claim {
   id: string;
   userId: string;
@@ -149,6 +168,9 @@ export interface Claim {
   orderFlow?: string | null;
   /** Ordered, and the certified form is still to come (the server's view). */
   identityStep?: boolean;
+  /** Where that step stands; null: no such step. */
+  identityPhase?: IdentityPhase | null;
+  identityWaiting?: IdentityWaiting | null;
   completedSteps: Record<ClaimStepName, boolean>;
 
   // Claim Type
@@ -717,6 +739,22 @@ export const claimsApi = {
   // Record identity form download (the backend answers with a message only)
   async recordIdentityFormDownload(claimId: string): Promise<void> {
     await apiClient.post(`/claims/${claimId}/identity-form-downloaded`);
+  },
+
+  // "Has anything changed?" before the certificate of an order that waited
+  async answerIdentityQuestions(
+    claimId: string,
+    answers: IdentityChangesInput
+  ): Promise<void> {
+    await apiClient.post(`/claims/${claimId}/identity/changes`, answers);
+  },
+
+  // E-mails the client the link to the identity step again
+  async resendIdentityLink(claimId: string): Promise<string> {
+    const { data } = await apiClient.post(
+      `/claims/${claimId}/identity/resend-link`
+    );
+    return data.sentTo;
   },
 
   // Transition workflow state

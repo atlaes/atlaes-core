@@ -70,6 +70,7 @@ import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import { hasIdentityWindow, windowForNewDate } from './identity-window/state';
 import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
 import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
 import {
@@ -404,7 +405,7 @@ export class ClaimReviewService {
    * have two). A date too many only holds the claim, and ops can clear it;
    * a missed one could send the claim to the firm too early.
    */
-  private static async fileFromLead(userId: string): Promise<string | null> {
+  static async fileFromLead(userId: string): Promise<string | null> {
     const [u] = await db
       .select({ email: users.email })
       .from(users)
@@ -965,6 +966,8 @@ export class ClaimReviewService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claimId));
+      if (fileFrom && fileFrom !== row.fileFrom)
+        await windowForNewDate(row, tx);
       await this.record(
         tx,
         row,
@@ -1208,6 +1211,8 @@ export class ClaimReviewService {
         })
       )
         continue;
+      // Orders get the one invitation instead (services/identity-window).
+      if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
       const sent = await sendFileFromConfirmEmail(ctx.to, {

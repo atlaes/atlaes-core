@@ -624,6 +624,13 @@
       "when": 1799003800000,
       "tag": "0096_statement_overrides",
       "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1799003900000,
+      "tag": "0097_identity_windows",
+      "breakpoints": true
     }
   ]
 }

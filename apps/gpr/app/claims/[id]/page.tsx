@@ -19,6 +19,7 @@ import GermanSocialInsurance from '@/components/claims/steps/GermanSocialInsuran
 import LastAddressInGermany from '@/components/claims/steps/LastAddressInGermany';
 import BankDetails from '@/components/claims/steps/BankDetails';
 import SignDocuments from '@/components/claims/steps/SignDocuments';
+import IdentityWindow from '@/components/claims/steps/IdentityWindow';
 import IdentityVerification from '@/components/claims/steps/IdentityVerification';
 import ReviewInformation from '@/components/claims/steps/ReviewInformation';
 import FinalConfirmation from '@/components/claims/steps/FinalConfirmation';
@@ -132,6 +133,22 @@ export default function ClaimWizardPage() {
             Back to Claims
           </button>
         </div>
+      </ClaimsFrame>
+    );
+  }
+
+  // Ordered, and the certificate has to wait: for the filing date, for the
+  // client's answers, or for our check of what changed.
+  if (
+    claim.identityPhase === 'waiting' ||
+    claim.identityPhase === 'questions' ||
+    claim.identityPhase === 'review'
+  ) {
+    return (
+      <ClaimsFrame title="Your claim · Identity">
+        <main className="claims-wizard-main">
+          <IdentityWindow claim={claim} />
+        </main>
       </ClaimsFrame>
     );
   }

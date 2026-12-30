@@ -19,6 +19,7 @@ const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['drv_letter', 'DRV letter: first review'],
   ['correction_review', 'Replacement document: check'],
   ['upload_check', 'Uploaded document: verify'],
+  ['identity_change_review', 'Change before the certificate: check'],
   ['client_request', 'Client needs help: answer'],
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],

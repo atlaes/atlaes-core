@@ -3346,3 +3346,42 @@ button.claims-exit {
   color: #002691;
   flex-shrink: 0;
 }
+
+/* Identity step of an order that waits (IdentityWindow, ResendIdentityLink) */
+.claims-identity-window {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.claims-identity-window p {
+  line-height: 1.6;
+}
+
+.claims-identity-date {
+  padding: 1rem;
+  border-radius: 16px;
+  background: #d7e4f6;
+}
+
+.claims-yes-no {
+  display: flex;
+  gap: 1.5rem;
+  margin-top: 0.5rem;
+}
+
+.claims-yes-no label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.claims-resend {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}

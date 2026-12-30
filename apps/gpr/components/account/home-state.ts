@@ -131,6 +131,15 @@ export function headline(
   };
 }
 
+/**
+ * The line of "Anything for you to do" while nothing is asked for: an order
+ * that waits for its filing date, or a change we are checking.
+ */
+export const nothingToDo = (
+  data: Pick<AccountCase, 'identityNote'>,
+  standard: string
+): string => data.identityNote || standard;
+
 export interface TodoItem {
   text: string;
   href: string;

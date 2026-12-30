@@ -97,6 +97,7 @@ const REVIEW_TYPES = [
   'application_review',
   'correction_review',
   'upload_check',
+  'identity_change_review',
   'eligibility_review',
   'drv_letter',
   'internal_review',
@@ -193,6 +194,8 @@ export function taskTarget(
     return { path, hash: 'review', label: 'Open check' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };
+  if (t.source?.type === 'claim_identity')
+    return { path, hash: 'identity', label: 'Open identity step' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')

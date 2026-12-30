@@ -32,6 +32,8 @@ import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { SentUpdateLink } from '@/components/ClientUpdateTools';
@@ -312,6 +314,8 @@ export default function ClaimDetailPage() {
       if (meta.type === 'posting_date_corrected') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Posting date corrected from ${formatDate(meta.previousDate)} to ${formatDate(meta.correctedDate)}`, body: meta.reason ?? null, actor: meta.adminEmail ?? 'ops' };
       }
+      const identityTitle = identityHistoryTitle(meta);
+      if (identityTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: identityTitle, body: meta.note ?? null, actor: entry.triggeredBy };
       if (meta.action === 'submission_hold_set') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `On hold: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.reason ?? null, actor: entry.triggeredBy };
       }
@@ -679,6 +683,7 @@ export default function ClaimDetailPage() {
 
             {isDrv && <ClientRequestsCard claimId={claim.id} wrap={(body, action) => <div id="client-requests" className="scroll-mt-6"><Section title="Requests to the client" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
+            {isDrv && claim.status !== 'draft' && <IdentityStepCard claimId={claim.id} wrap={(body) => <Section id="identity" title="Identity step">{body}</Section>} onChanged={invalidate} />}
             <ClaimReviewCard
               claimId={claim.id}
               claimName={name}

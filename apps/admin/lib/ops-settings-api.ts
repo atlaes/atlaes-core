@@ -12,6 +12,7 @@ export type OpsSettingKey =
   | 'payout_signer'
   | 'summitfx_stall'
   | 'payout_completion'
+  | 'identity_window'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -57,11 +58,21 @@ export interface PayoutCompletionSetting {
   startsOn: string | null;
 }
 
+/** GPR: identity step of orders that wait for their filing date. */
+export interface IdentityWindowSetting {
+  /** Days before the filing date. */
+  windowDays: number;
+  /** Null: no invitation e-mail. */
+  invitationStartsOn: string | null;
+}
+
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
 export interface StaffTaskOwnersSetting {
   application_review: string | null;
   correction_review: string | null;
   upload_check: string | null;
+  /** The client reported a change before their certificate. */
+  identity_change_review: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
   outside_payment: string | null;
@@ -240,6 +251,10 @@ export async function saveOpsSetting(
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'identity_window',
+  value: IdentityWindowSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'staff_task_owners',
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
@@ -280,6 +295,7 @@ export async function saveOpsSetting(
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
     | PayoutCompletionSetting
+    | IdentityWindowSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting

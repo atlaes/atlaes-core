@@ -14,6 +14,7 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import AuthoritySelector from '../AuthoritySelector';
 import DocumentUpload from '../DocumentUpload';
 import ErrorNotice from '../ErrorNotice';
+import ResendIdentityLink from '../ResendIdentityLink';
 import {
   CERTIFIED_FORM_MISSING,
   IDENTITY_AFTER_ORDER,
@@ -493,6 +494,8 @@ export default function IdentityVerification({
 
         {/* Sub-step content */}
         {renderSubStepContent()}
+
+        {afterOrder && <ResendIdentityLink claimId={claimId} />}
       </div>
     </ClaimsStepContainer>
   );

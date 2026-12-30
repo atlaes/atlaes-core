@@ -208,6 +208,24 @@ export function formatMonth(ym: YearMonth): string {
   return MONTH_NAMES[ym.month - 1] + ' ' + ym.year;
 }
 
+/** Days before the filing date on which the identity step opens. */
+export const IDENTITY_CONTACT_DAYS = 45;
+
+/**
+ * "15 February 2027" for a claim that can be filed from April 2027. Null
+ * when that day has come: the identity step then follows the order at once.
+ */
+export function identityContactDate(
+  fileFrom: YearMonth,
+  now: Date = new Date()
+): string | null {
+  const day = new Date(
+    Date.UTC(fileFrom.year, fileFrom.month - 1, 1 - IDENTITY_CONTACT_DAYS)
+  );
+  if (day.getTime() <= now.getTime()) return null;
+  return `${day.getUTCDate()} ${MONTH_NAMES[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+}
+
 /** "2027-04" */
 export function toMonthString(ym: YearMonth): string {
   return ym.year + '-' + (ym.month < 10 ? '0' : '') + ym.month;
@@ -416,8 +434,12 @@ export const RESULT_COPY = {
       `A refund application can be filed 24 full calendar months after your last mandatory contribution — in your case from ${m}.`,
     laterContributions: (r: string) =>
       `Your later contributions in ${r} count for this date.`,
-    outro:
-      'You can create your account now — we prepare everything, file on the first possible date, and about two months before, we confirm with you that nothing has changed. Or let us remind you when the date is near.',
+    // Handover v1.2 ch. 03: the contact date of the identity step. `contact`
+    // is null when that day is not ahead.
+    outro: (contact: string | null) =>
+      contact
+        ? `You can create your account now — we prepare everything, contact you on ${contact} to confirm your identity, and file on the first possible date. Or let us remind you when the date is near.`
+        : 'You can create your account now — we prepare everything and file on the first possible date. Or let us remind you when the date is near.',
     primary: 'Create my account now',
     secondary: 'Remind me, no account yet',
     optIn: (m: string) => `Email me about two months before ${m}`,

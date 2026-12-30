@@ -31,6 +31,10 @@ import { claimCase } from './client-updates/case-columns';
 import { claimEndings } from './client-updates/ended-by';
 import { ClosedCasesService } from './closed-cases';
 import { holdBackFromFirm } from './firm-stop';
+import {
+  identityWaitingUntil,
+  windowForNewDate,
+} from './identity-window/state';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import {
@@ -232,7 +236,8 @@ export class EligibilityDecisionsService {
     const waiting =
       open &&
       filingStateOf(claim) !== 'posted' &&
-      !!(await this.waitingUntilDate(claim));
+      (!!(await this.waitingUntilDate(claim)) ||
+        !!(await identityWaitingUntil(claim)));
     const byClient =
       ended === 'withdrawn' ||
       (claim.status === 'rejected' && (await stoppedByClient(claim)));
@@ -449,6 +454,7 @@ export class EligibilityDecisionsService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claim.id));
+      await windowForNewDate(claim, tx);
       await tx.insert(claimWorkflowStates).values({
         claimId: claim.id,
         state: claim.workflowState ?? claim.status ?? 'submitted',

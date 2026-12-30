@@ -1,0 +1,34 @@
+import apiClient from './api';
+import type { IdentityChanges, IdentityPhase } from './identity-window-rules';
+
+/** Backend routes/identity-window-admin.ts. */
+export interface IdentityState {
+  phase: IdentityPhase | null;
+  /** YYYY-MM-DD */
+  fileFrom: string | null;
+  /** YYYY-MM-DD; null for an order that never waited. */
+  opensOn: string | null;
+  invitedAt: string | null;
+  answeredAt: string | null;
+  changes: IdentityChanges | null;
+  checkedAt: string | null;
+  checkedBy: string | null;
+  checkNote: string | null;
+}
+
+const url = (claimId: string) => `/admin/identity-window/claims/${claimId}`;
+
+export async function getIdentityState(
+  claimId: string
+): Promise<IdentityState> {
+  const { data } = await apiClient.get(url(claimId));
+  return data.identity;
+}
+
+export async function checkIdentityChange(
+  claimId: string,
+  body: { note: string; notify: boolean }
+): Promise<{ notified: boolean; identity: IdentityState }> {
+  const { data } = await apiClient.post(`${url(claimId)}/check`, body);
+  return data;
+}

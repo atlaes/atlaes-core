@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  identityPhase,
+  invitationDue,
+  opensOn,
+  waitingEnds,
+  type IdentityFacts,
+  type WindowFacts,
+} from './identity-window-rules';
+
+const NONE: WindowFacts = {
+  invitedAt: null,
+  invitedFileFrom: null,
+  answeredAt: null,
+  answeredFileFrom: null,
+  changes: null,
+  checkedAt: null,
+};
+const facts = (
+  today: string,
+  over: Partial<IdentityFacts> = {},
+  window: Partial<WindowFacts> = {}
+): IdentityFacts => ({
+  today,
+  windowDays: 45,
+  fileFrom: '2027-04-01',
+  orderedOn: '2027-01-10',
+  window: { ...NONE, ...window },
+  ...over,
+});
+const at = (day: string) => new Date(`${day}T10:00:00Z`);
+const CHANGED = { residence: true, citizenship: false, work: false };
+
+describe('identity step of an order that waits', () => {
+  it('has the dates of the handover', () => {
+    expect(opensOn('2027-04-01', 45)).toBe('2027-02-15');
+    expect(waitingEnds('2027-04-01')).toBe('March 2027');
+    expect(waitingEnds('2027-01-01')).toBe('December 2026');
+  });
+
+  it('waits up to the day before, then asks first', () => {
+    expect(identityPhase(facts('2027-02-14'))).toBe('waiting');
+    expect(identityPhase(facts('2027-02-15'))).toBe('questions');
+  });
+
+  it('is open at once for an order inside the window', () => {
+    for (const orderedOn of ['2027-02-15', '2027-03-20', '2027-04-02'])
+      expect(identityPhase(facts(orderedOn, { orderedOn }))).toBe('open');
+    // 46 days before: early.
+    expect(
+      identityPhase(facts('2027-02-14', { orderedOn: '2027-02-14' }))
+    ).toBe('waiting');
+  });
+
+  it('is open without a date, and for orders from before this step', () => {
+    expect(identityPhase(facts('2027-01-10', { fileFrom: null }))).toBe('open');
+    expect(identityPhase(facts('2027-01-10', { window: null }))).toBe('open');
+  });
+
+  it('opens after "nothing changed", and waits for staff after a change', () => {
+    const answered = {
+      answeredAt: at('2027-02-16'),
+      answeredFileFrom: '2027-04-01',
+    };
+    expect(identityPhase(facts('2027-02-16', {}, answered))).toBe('open');
+    const changed = { ...answered, changes: CHANGED };
+    expect(identityPhase(facts('2027-02-16', {}, changed))).toBe('review');
+    expect(
+      identityPhase(
+        facts('2027-02-18', {}, { ...changed, checkedAt: at('2027-02-18') })
+      )
+    ).toBe('open');
+  });
+
+  it('a later filing date starts the waiting and the questions again', () => {
+    const before = {
+      invitedAt: at('2027-02-15'),
+      invitedFileFrom: '2027-04-01',
+      answeredAt: at('2027-02-16'),
+      answeredFileFrom: '2027-04-01',
+    };
+    const later = { fileFrom: '2027-10-01' };
+    expect(identityPhase(facts('2027-02-20', later, before))).toBe('waiting');
+    expect(identityPhase(facts('2027-08-17', later, before))).toBe('questions');
+    expect(
+      invitationDue(facts('2027-08-17', later, before), '2027-01-01')
+    ).toBe(true);
+  });
+
+  it('an earlier filing date asks and invites nobody twice', () => {
+    const before = {
+      invitedAt: at('2027-02-15'),
+      invitedFileFrom: '2027-04-01',
+    };
+    const earlier = { fileFrom: '2027-03-01' };
+    expect(
+      invitationDue(facts('2027-02-20', earlier, before), '2027-01-01')
+    ).toBe(false);
+  });
+
+  it('a changed number of days closes no step that was opened', () => {
+    const invited = {
+      invitedAt: at('2027-02-15'),
+      invitedFileFrom: '2027-04-01',
+    };
+    expect(
+      identityPhase(facts('2027-02-20', { windowDays: 30 }, invited))
+    ).toBe('questions');
+  });
+
+  it('invites once, from the opening day to the filing date', () => {
+    const due = (today: string, startsOn: string | null, w = {}) =>
+      invitationDue(facts(today, {}, w), startsOn);
+    expect(due('2027-02-14', '2027-01-01')).toBe(false);
+    expect(due('2027-02-15', '2027-01-01')).toBe(true);
+    expect(due('2027-02-15', null)).toBe(false);
+    // The day passed before the setting began.
+    expect(due('2027-02-20', '2027-02-16')).toBe(false);
+    expect(due('2027-04-02', '2027-01-01')).toBe(false);
+    expect(
+      due('2027-02-16', '2027-01-01', {
+        invitedAt: at('2027-02-15'),
+        invitedFileFrom: '2027-04-01',
+      })
+    ).toBe(false);
+    expect(
+      invitationDue(
+        facts('2027-02-20', { orderedOn: '2027-02-20' }),
+        '2027-01-01'
+      )
+    ).toBe(false);
+  });
+});

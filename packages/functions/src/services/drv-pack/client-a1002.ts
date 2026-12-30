@@ -12,6 +12,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { identityStepRefusal } from '../order-papers';
 import { countryIso, countryNameDe } from '../law-firm-pack';
 import { COUNTRY_NAME_DE } from './register';
 import {
@@ -108,6 +109,9 @@ export async function buildClientA1002(
 ): Promise<{ bytes: Uint8Array; language: A1002Language; fileName: string }> {
   const [row] = await db
     .select({
+      id: claimsTable.id,
+      status: claimsTable.status,
+      orderFlow: claimsTable.orderFlow,
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
       applicationId: claimsTable.applicationId,
@@ -136,6 +140,10 @@ export async function buildClientA1002(
       'Form A1002 is only used for German pension refund claims',
       409
     );
+
+  // Ordered early: not before the identity step opens, by any link.
+  const refusal = await identityStepRefusal(row);
+  if (refusal) throw new ClientA1002Error(refusal, 409);
 
   const { data, missing } = clientA1002Data(row);
   if (!data)

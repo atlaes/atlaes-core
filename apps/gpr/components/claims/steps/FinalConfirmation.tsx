@@ -313,6 +313,7 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
           onClose={handleSuccessClose}
           claimNumber={claimNumber(claimId)}
           ordered={ordering}
+          waiting={submitted.identityPhase === 'waiting'}
         />
       )}
     </>

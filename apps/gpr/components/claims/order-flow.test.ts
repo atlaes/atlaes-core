@@ -19,6 +19,8 @@ import {
   identityStepOpen,
   missingBeforeConfirmation,
 } from './form-state';
+import { identityContactDate } from '@/lib/eligibility-rules';
+import { changesInput, waitingSteps } from './identity-window-copy';
 import {
   canOrder,
   ORDER_COPY,
@@ -209,6 +211,59 @@ describe('identity step after the order', () => {
         identityStep: true,
       })
     ).toBe(true);
+  });
+});
+
+describe('an order that waits for its filing date', () => {
+  it('shows the dates of the handover', () => {
+    expect(
+      waitingSteps({
+        fileFrom: '2027-04-01',
+        contactOn: '2027-02-15',
+        waitingEnds: 'March 2027',
+      }).map((s) => s.title)
+    ).toEqual([
+      '15 February 2027 — Identity confirmation',
+      '1 April 2027 — Earliest filing date',
+    ]);
+    expect(
+      identityContactDate({ year: 2027, month: 4 }, new Date('2026-12-31'))
+    ).toBe('15 February 2027');
+    expect(
+      identityContactDate({ year: 2027, month: 4 }, new Date('2027-02-16'))
+    ).toBeNull();
+  });
+
+  it('is not asked for the certificate, and says that it waits', () => {
+    const waiting = {
+      orderFlow: 'order_first',
+      status: 'submitted' as const,
+      completedSteps: done(['finalConfirmation']),
+      identityStep: false,
+      identityPhase: 'waiting' as const,
+    };
+    expect(identityStepOpen(waiting)).toBe(false);
+    expect(claimStatusLabel(waiting)).toBe('Waiting for eligibility');
+    const asked = {
+      ...waiting,
+      identityStep: true,
+      identityPhase: 'questions' as const,
+    };
+    expect(claimStatusLabel(asked)).toBe('Confirm your identity');
+  });
+
+  it('needs all three answers; the note only goes with a change', () => {
+    expect(changesInput({ residence: false, work: false }, '')).toBeNull();
+    const no = { residence: false, citizenship: false, work: false };
+    expect(changesInput(no, 'typed, then switched to No')).toEqual({
+      ...no,
+      note: '',
+    });
+    expect(changesInput({ ...no, work: true }, ' Austria ')).toEqual({
+      ...no,
+      work: true,
+      note: 'Austria',
+    });
   });
 });
 
