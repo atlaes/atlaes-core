@@ -85,3 +85,40 @@ describe('employer suggestions', () => {
     expect(Object.keys(hits[0]).sort()).toEqual(['city', 'id', 'name']);
   });
 });
+
+describe('typing errors', () => {
+  it.each([
+    ['postdam', 'Amazon Logistik Potsdam GmbH'], // two letters swapped
+    ['potsdamm', 'Amazon Logistik Potsdam GmbH'], // one too many
+    ['asklepiosklink', 'Asklepiosklinik Lich GmbH'], // one missing
+    ['amazom potsdam', 'Amazon Logistik Potsdam GmbH'], // one wrong
+    ['charitee', 'Charité – Universitätsmedizin Berlin'],
+    ['technishe univercität', 'Technische Universität München'],
+  ])('suggests the employer in spite of them: %s', (q, name) =>
+    expect(find(q)).toEqual([name])
+  );
+
+  it('does not take short or other words for one', () => {
+    expect(find('sab')).toEqual([]);
+    expect(find('winsen')).toEqual([]);
+    expect(find('amazon winsen')).toEqual([]);
+  });
+
+  it('keeps similar employers apart and puts the exact one first', () => {
+    const two = indexEmployers([entry('Meier GmbH'), entry('Meyer GmbH')]);
+    const names = (q: string) => searchEmployers(two, q).map((e) => e.name);
+    expect(names('meyer')).toEqual(['Meyer GmbH', 'Meier GmbH']);
+    expect(names('meier')).toEqual(['Meier GmbH', 'Meyer GmbH']);
+  });
+
+  it('leaves out close names when the text is already found', () => {
+    const many = indexEmployers(
+      ['Meier A', 'Meier B', 'Meier C', 'Meyer'].map((n) => entry(n))
+    );
+    expect(searchEmployers(many, 'meier').map((e) => e.name)).toEqual([
+      'Meier A',
+      'Meier B',
+      'Meier C',
+    ]);
+  });
+});

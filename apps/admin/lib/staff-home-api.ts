@@ -1,6 +1,7 @@
 import apiClient from './api';
 import type { StaffRole } from './staff-api';
 import type { HomeTab, QueueContext } from './staff-home-rules';
+import type { FirmExceptions } from './law-firm-monitor-api';
 import type { StaffTask, TaskPerson } from './staff-tasks-api';
 
 /** Home (backend routes/staff-home-admin.ts). */
@@ -95,7 +96,9 @@ export async function getTeamTasks(owner: string): Promise<TaskList> {
   return data;
 }
 
-export async function getInterventions(): Promise<TaskList> {
+export async function getInterventions(): Promise<
+  TaskList & { firm?: FirmExceptions }
+> {
   const { data } = await apiClient.get(`${BASE}/interventions`);
   return data;
 }

@@ -13,7 +13,7 @@ import {
 import { claimsTable } from '../drizzle/schema/claims';
 import lawFirmLetters, { adminLetters } from './law-firm-letters';
 import { AuthService } from '../utils/auth';
-import { deps } from '../services/law-firm-letters';
+import { deps, LawFirmLettersService } from '../services/law-firm-letters';
 import { ClientUpdatesService } from '../services/client-updates';
 import {
   SPECIMEN_LETTERS,
@@ -145,6 +145,14 @@ const upload = async (
     await letterForm(key, fileName)
   );
 
+/** What ATLAES has of an uploaded file; the firm only gets a receipt. */
+async function letterNamed(fileName: string) {
+  const rows =
+    await testClient`SELECT l.id FROM claims.law_firm_letters l JOIN shared.law_firms f ON f.id = l.law_firm_id WHERE l.file_name = ${fileName} AND f.name LIKE ${`%${stamp}`}`;
+  expect(rows).toHaveLength(1);
+  return LawFirmLettersService.getAdmin(rows[0].id);
+}
+
 describe('Return channel', () => {
   let firmA: typeof lawFirms.$inferSelect;
   let firmB: typeof lawFirms.$inferSelect;
@@ -255,8 +263,7 @@ describe('Return channel', () => {
       await testDb
         .insert(lawFirmMembers)
         .values({ lawFirmId: firmA.id, userId: stale.user.id, role: 'member' });
-      const res = await request('GET', '/api/law-firm/letters', stale.token);
-      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect((await upload(stale.token, 'other')).status).toBe(403);
     });
 
     it('rejects other file types', async () => {
@@ -277,14 +284,19 @@ describe('Return channel', () => {
     it('VSNR + name of one case → filed to the case', async () => {
       const res = await upload(memberA.token, 'refundDecision');
       expect(res.status).toBe(201);
-      const body = await res.json();
-      expect(body.duplicate).toBe(false);
-      expect(body.letter).toMatchObject({
+      // A receipt, and nothing of what the letter was read as.
+      expect(await res.json()).toEqual({
+        success: true,
+        duplicate: false,
+        receivedAt: expect.any(String),
+      });
+      const seen = await letterNamed(SPECIMEN_LETTERS.refundDecision.fileName);
+      expect(seen).toMatchObject({
         status: 'matched',
         letterType: 'refund_decision',
         case: { claimId: sharma.id, name: 'Anita Sharma' },
       });
-      matchedId = body.letter.id;
+      matchedId = seen.id;
 
       const [letter] =
         await testClient`SELECT * FROM claims.law_firm_letters WHERE id = ${matchedId}::uuid`;
@@ -313,20 +325,24 @@ describe('Return channel', () => {
 
     it('the same file twice is not stored again', async () => {
       const res = await upload(memberA.token, 'refundDecision');
-      const body = await res.json();
-      expect(body.duplicate).toBe(true);
-      expect(body.letter.id).toBe(matchedId);
+      expect(res.status).toBe(200);
+      const first = await LawFirmLettersService.getAdmin(matchedId);
+      expect(await res.json()).toEqual({
+        success: true,
+        duplicate: true,
+        receivedAt: first.createdAt,
+      });
     });
 
     it('a name alone goes to the queue, never to the case', async () => {
-      const res = await upload(memberA.token, 'nameOnly');
-      const body = await res.json();
-      expect(body.letter).toMatchObject({
+      await upload(memberA.token, 'nameOnly');
+      const seen = await letterNamed(SPECIMEN_LETTERS.nameOnly.fileName);
+      expect(seen).toMatchObject({
         status: 'needs_review',
         matchReason: 'name_only',
         case: null,
       });
-      nameOnlyId = body.letter.id;
+      nameOnlyId = seen.id;
       const [row] =
         await testClient`SELECT candidate_claim_ids, correspondence_id FROM claims.law_firm_letters WHERE id = ${nameOnlyId}::uuid`;
       // Firm B's Sharma is not a candidate for firm A's letter.
@@ -336,74 +352,74 @@ describe('Return channel', () => {
 
     it('OCR failure keeps the file and asks for review', async () => {
       const res = await upload(memberA.token, null, 'unreadable-scan.pdf');
-      const body = await res.json();
-      expect(body.letter).toMatchObject({
+      expect(res.status).toBe(201);
+      const seen = await letterNamed('unreadable-scan.pdf');
+      expect(seen).toMatchObject({
         status: 'needs_review',
         matchReason: 'ocr_failed',
       });
-      unreadableId = body.letter.id;
+      unreadableId = seen.id;
     });
 
-    it('lists only the own firm’s uploads', async () => {
+    it('a failure while matching is ATLAES’s, the firm still gets its receipt', async () => {
+      // Text that breaks the reading after the file is stored.
+      const read = deps.ocr;
+      deps.ocr = async () =>
+        ({
+          slice: () => 'text',
+          toString: () => {
+            throw new Error('cannot be read');
+          },
+        }) as unknown as string;
+      try {
+        const res = await upload(memberA.token, null, 'breaks-reading.pdf');
+        expect(res.status).toBe(201);
+      } finally {
+        deps.ocr = read;
+      }
+      expect(await letterNamed('breaks-reading.pdf')).toMatchObject({
+        status: 'needs_review',
+        case: null,
+      });
+    });
+
+    it('has no list of uploads', async () => {
       await upload(memberB.token, 'documentRequest', 'firm-b-letter.pdf');
-      const a = await (
-        await request('GET', '/api/law-firm/letters', memberA.token)
-      ).json();
-      // The refund decision (matchedId) needs the payout right.
-      expect(a.letters.map((l: { id: string }) => l.id).sort()).toEqual(
-        [nameOnlyId, unreadableId].sort()
-      );
-      const b = await (
-        await request('GET', '/api/law-firm/letters', memberB.token)
-      ).json();
-      expect(b.letters).toHaveLength(1);
+      const res = await request('GET', '/api/law-firm/letters', memberA.token);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toMatch(/Sharma|06152|nameOnly/);
       // Firm B's letter names Okafor, who is not firm B's client.
-      expect(b.letters[0].status).toBe('needs_review');
+      expect((await letterNamed('firm-b-letter.pdf')).status).toBe(
+        'needs_review'
+      );
     });
 
-    it('shows a colleague’s refund decision only with the payout right', async () => {
-      const colleague = await makeUser(
-        'law_firm',
-        `test-letters-colleague-${stamp}@example.com`
-      );
-      await testDb.insert(lawFirmMembers).values({
-        lawFirmId: firmA.id,
-        userId: colleague.user.id,
-        role: 'member',
-      });
-      const list = async () =>
-        (await request('GET', '/api/law-firm/letters', colleague.token)).text();
-      expect(await list()).not.toContain(matchedId);
-
-      // Uploading the same file still answers "already uploaded", without
-      // the case or the colleague.
-      const again = async () =>
-        (await upload(colleague.token, 'refundDecision')).json();
-      const receipt = await again();
-      expect(receipt).toMatchObject({
-        duplicate: true,
-        letter: {
-          id: matchedId,
-          status: 'matched',
-          uploadedBy: null,
-          case: null,
-        },
-      });
-      expect(JSON.stringify(receipt)).not.toMatch(/Sharma|140388|06152/);
-
-      // Read as something else, but recorded as the decision by ATLAES.
-      const setLetter = (type: string, action: string | null) =>
-        testClient`UPDATE claims.law_firm_letters SET letter_type = ${type}, next_step_action = ${action} WHERE id = ${matchedId}::uuid`;
-      await setLetter('other', 'record_decision');
-      expect(await list()).not.toContain(matchedId);
-      await setLetter('refund_decision', null);
-
-      await testDb
-        .update(lawFirmMembers)
-        .set({ rightPayouts: true })
-        .where(eq(lawFirmMembers.userId, colleague.user.id));
-      expect(await list()).toContain(matchedId);
-      expect((await again()).letter.case.name).toBe('Anita Sharma');
+    it('twelve letters, one sent again: all are in the queue once', async () => {
+      const names = Array.from({ length: 12 }, (_, i) => `batch-${i + 1}.pdf`);
+      const forms = await Promise.all(names.map((n) => letterForm(null, n)));
+      const send = (form: FormData) =>
+        request('POST', '/api/law-firm/letters', memberA.token, form);
+      const copy = (form: FormData) => {
+        const again = new FormData();
+        again.append('file', form.get('file') as Blob);
+        return again;
+      };
+      // The last one is sent twice at the same moment: the first try looked
+      // failed while the server was still reading it.
+      const all = await Promise.all([
+        ...forms.map((f) => send(copy(f))),
+        send(copy(forms[11])),
+      ]);
+      expect(all.map((r) => r.status).sort()).toEqual([
+        200,
+        ...Array(12).fill(201),
+      ]);
+      const rows =
+        await testClient`SELECT file_name FROM claims.law_firm_letters WHERE law_firm_id = ${firmA.id}::uuid AND file_name LIKE 'batch-%'`;
+      expect(rows.map((r) => r.file_name).sort()).toEqual([...names].sort());
+      const docs =
+        await testClient`SELECT id FROM shared.documents WHERE user_id = ${memberA.user.id}::uuid AND file_name = 'batch-12.pdf'`;
+      expect(docs).toHaveLength(1);
     });
   });
 
@@ -576,6 +592,14 @@ describe('Return channel', () => {
         await testClient`SELECT received_at, claim_id FROM claims.payout_decisions WHERE id = ${body.result.decisionId}::uuid`;
       expect(decision.claim_id).toBe(sharma.id);
       expect(String(decision.received_at)).toContain('2026-10-05');
+      // Internal until checked, and the letter itself, not a copy of it.
+      const [stored] = await testClient`
+        SELECT d.published_at, d.document_id, l.document_id AS letter_document
+        FROM claims.payout_decisions d, claims.law_firm_letters l
+        WHERE d.id = ${body.result.decisionId}::uuid
+          AND l.id = ${matchedId}::uuid`;
+      expect(stored.published_at).toBeNull();
+      expect(stored.document_id).toBe(stored.letter_document);
     });
 
     it('leaves the queue once handled', async () => {
@@ -609,13 +633,8 @@ describe('Return channel', () => {
           type: 'application/pdf',
         }) as unknown as Blob
       );
-      const res = await request(
-        'POST',
-        '/api/law-firm/letters',
-        memberA.token,
-        form
-      );
-      return (await res.json()).letter;
+      await request('POST', '/api/law-firm/letters', memberA.token, form);
+      return letterNamed(name);
     };
     const complete = (id: string, body: object) =>
       request(
@@ -814,15 +833,11 @@ describe('Return channel', () => {
         userId: e2eMember.user.id,
         role: 'member',
       });
-      const res = await upload(
-        e2eMember.token,
-        'documentRequest',
-        'e2e-okafor.pdf'
-      );
+      await upload(e2eMember.token, 'documentRequest', 'e2e-okafor.pdf');
       // Okafor's VSNR + name → filed to a (non-test) case.
-      const body = await res.json();
-      expect(body.letter.status).toBe('matched');
-      const letterId = body.letter.id;
+      const filed = await letterNamed('e2e-okafor.pdf');
+      expect(filed.status).toBe('matched');
+      const letterId = filed.id;
 
       const result = await E2eCleanupService.cleanup({ emails: [e2eEmail] });
       expect(result.lawFirmLetters).toBe(1);

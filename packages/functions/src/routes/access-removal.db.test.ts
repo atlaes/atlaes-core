@@ -137,7 +137,8 @@ beforeAll(async () => {
     .insert(claimsTable)
     .values({
       userId: client.id,
-      caseType: 'drv_refund',
+      // The portal shows letters on the case for the other services only.
+      caseType: 'bav_cashout',
       status: 'processing',
       firstName: 'Mei',
       lastName: 'Tanaka',

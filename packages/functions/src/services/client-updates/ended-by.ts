@@ -3,7 +3,7 @@
  * stop reason alone does not say: claims closed before it was recorded have
  * none, so the withdrawal on file and the workflow states count as well.
  */
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   claimWorkflowStates,
@@ -74,7 +74,9 @@ export async function claimEndings(
       .where(
         and(
           inArray(claimWorkflowStates.claimId, ids),
-          eq(claimWorkflowStates.state, 'rejected')
+          eq(claimWorkflowStates.state, 'rejected'),
+          // An update sent after the end says nothing about who ended it.
+          sql`${claimWorkflowStates.metadata}->>'type' is distinct from 'client_update'`
         )
       )
       .orderBy(desc(claimWorkflowStates.createdAt)),

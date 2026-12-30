@@ -16,6 +16,7 @@ import DocumentUpload from '../DocumentUpload';
 import ErrorNotice from '../ErrorNotice';
 import {
   CERTIFIED_FORM_MISSING,
+  IDENTITY_AFTER_ORDER,
   IDENTITY_SUB_STEPS,
   identityAuthority,
   identitySubStepDone,
@@ -34,6 +35,7 @@ import {
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import claimsApi, { CertifyingAuthority } from '@/lib/claims-api';
 import { apiErrorMessage } from '@/lib/api';
+import { uploadErrorMessage } from '@/lib/upload-check';
 
 // The identity confirmation form is the DRV's A1002 (certificate of life
 // and nationality): GET /claims/:id/forms/a1002 returns it with Part A
@@ -43,10 +45,17 @@ const SUB_STEPS = IDENTITY_SUB_STEPS;
 
 interface IdentityVerificationProps {
   claimId: string;
+  /**
+   * Order first: the claim is ordered and this is its one open step. The
+   * server marks the step and starts the check with the upload, which can
+   * be done once.
+   */
+  afterOrder?: boolean;
 }
 
 export default function IdentityVerification({
   claimId,
+  afterOrder = false,
 }: IdentityVerificationProps) {
   const { data: claim } = useClaimQuery(claimId);
   const { data: documents } = useClaimDocumentsQuery(claimId);
@@ -157,8 +166,15 @@ export default function IdentityVerification({
         role: 'certified_id_form',
       });
       setStepError(null);
+      if (afterOrder) {
+        // The claim page shows what happens next once this is loaded.
+        void queryClient.invalidateQueries({
+          queryKey: claimsKeys.detail(claimId),
+        });
+        void queryClient.invalidateQueries({ queryKey: claimsKeys.lists() });
+      }
     } catch (error) {
-      setUploadError(apiErrorMessage(error, 'Upload failed'));
+      setUploadError(uploadErrorMessage(error));
       throw error;
     }
   };
@@ -229,7 +245,13 @@ export default function IdentityVerification({
                 disabled={isDownloading}
               >
                 <Download className="w-4 h-4" />
-                <span>{isDownloading ? 'Preparing...' : 'Download Form'}</span>
+                <span>
+                  {isDownloading
+                    ? 'Preparing...'
+                    : afterOrder
+                      ? IDENTITY_AFTER_ORDER.download
+                      : 'Download Form'}
+                </span>
               </button>
             </div>
 
@@ -246,14 +268,18 @@ export default function IdentityVerification({
             <ErrorNotice message={downloadError} />
 
             <div className="claims-substep-nav">
-              <button
-                type="button"
-                onClick={handleSubStepBack}
-                className="claims-btn claims-btn-secondary"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Back</span>
-              </button>
+              {afterOrder ? (
+                <span />
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSubStepBack}
+                  className="claims-btn claims-btn-secondary"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Back</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSubStepNext}
@@ -274,8 +300,9 @@ export default function IdentityVerification({
               <div>
                 <h4>Important: Section A3</h4>
                 <p>
-                  Sign in section A3 of the form. The certifying authority must
-                  also stamp and sign the document.
+                  Leave section A3 unsigned until you are in front of the
+                  official. The certifying authority must also date, sign and
+                  stamp Part B.
                 </p>
               </div>
             </div>
@@ -374,7 +401,11 @@ export default function IdentityVerification({
             </p>
 
             <DocumentUpload
-              label="Upload certified form"
+              label={
+                afterOrder
+                  ? IDENTITY_AFTER_ORDER.upload
+                  : 'Upload certified form'
+              }
               helperText="Ensure the official's stamp and signature are visible"
               accept=".pdf,.jpg,.jpeg,.png"
               maxSizeMB={10}
@@ -387,7 +418,7 @@ export default function IdentityVerification({
                   : null
               }
               onUpload={handleUpload}
-              onRemove={handleRemove}
+              onRemove={afterOrder ? undefined : handleRemove}
               isUploading={uploadMutation.isPending}
               disabled={removeMutation.isPending}
               error={uploadError || undefined}
@@ -405,15 +436,17 @@ export default function IdentityVerification({
                 <ArrowLeft className="w-4 h-4" />
                 <span>Back</span>
               </button>
-              <button
-                type="button"
-                onClick={handleContinue}
-                className="claims-btn claims-btn-primary"
-                disabled={!selectedAuthority || isSubmitting}
-              >
-                <span>{isSubmitting ? 'Saving...' : 'Continue'}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              {!afterOrder && (
+                <button
+                  type="button"
+                  onClick={handleContinue}
+                  className="claims-btn claims-btn-primary"
+                  disabled={!selectedAuthority || isSubmitting}
+                >
+                  <span>{isSubmitting ? 'Saving...' : 'Continue'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         );
@@ -424,8 +457,12 @@ export default function IdentityVerification({
     <ClaimsStepContainer
       claimId={claimId}
       stepName="identityConfirmationForm"
-      title="Identity Verification"
-      description="Have your identity confirmation form certified and upload it. You can only submit your claim once the certified form is uploaded. If you do not have it yet, choose “Save & exit” and come back when you do: the steps you finished are saved."
+      title={afterOrder ? IDENTITY_AFTER_ORDER.title : 'Identity Verification'}
+      description={
+        afterOrder
+          ? IDENTITY_AFTER_ORDER.lead
+          : 'Have your identity confirmation form certified and upload it. You can only submit your claim once the certified form is uploaded. If you do not have it yet, choose “Save & exit” and come back when you do: the steps you finished are saved.'
+      }
       hideContinue
       hideBack
     >

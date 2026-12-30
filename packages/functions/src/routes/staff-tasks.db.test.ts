@@ -19,6 +19,7 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { leads } from '../drizzle/schema/leads';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -27,6 +28,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
+import { uploadForRequest } from '../services/client-requests/client';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import {
@@ -427,7 +429,7 @@ describe('roles', () => {
     expect(await actionsOf(id)).toEqual(['created', 'assigned']);
   });
 
-  it('a caller sees and works the calls assigned to them only', async () => {
+  it('a caller sees and works their own calls and those nobody owns', async () => {
     const claimId = await makeClaim();
     const make = async (over: object): Promise<string> =>
       (
@@ -439,18 +441,24 @@ describe('roles', () => {
         })
       ).body.task.id;
     const mine = await make({ ownerId: ids.caller });
+    // Nobody owns it: open to every caller, so that it is not lost.
+    const free = await make({});
     const others = [
-      await make({}),
       await make({ ownerId: ids.case_manager }),
       await make({ type: 'general', ownerId: ids.case_manager }),
     ];
-    for (const q of ['', `&owner=${ids.case_manager}`, '&owner=unassigned']) {
+    for (const [q, found] of [
+      ['', [mine, free]],
+      ['&owner=me', [mine]],
+      ['&owner=unassigned', [free]],
+      [`&owner=${ids.case_manager}`, []],
+    ] as const) {
       const list = await call('caller', 'GET', `?claimId=${claimId}${q}`);
       expect(list.status).toBe(200);
-      expect(list.body.tasks.map((t: { id: string }) => t.id)).toEqual(
-        q ? [] : [mine]
+      expect(list.body.tasks.map((t: { id: string }) => t.id).sort()).toEqual(
+        [...found].sort()
       );
-      expect(list.body.total).toBe(q ? 0 : 1);
+      expect(list.body.total).toBe(found.length);
     }
     for (const id of others) {
       expect((await call('caller', 'GET', `/${id}`)).status).toBe(404);
@@ -479,8 +487,12 @@ describe('roles', () => {
     });
     expect(later.status).toBe(200);
     expect(
-      (await call('caller', 'POST', `/${mine}/close`, { note: 'Reached' }))
-        .status
+      (
+        await call('caller', 'POST', `/${mine}/close`, {
+          note: 'Letter arrived',
+          outcome: 'cancelled',
+        })
+      ).status
     ).toBe(200);
   });
 
@@ -502,14 +514,17 @@ describe('roles', () => {
 
 let letterNo = 0;
 async function uploadLetter(): Promise<string> {
-  const file = new File([`letter ${tag} ${letterNo++}`], 'letter.pdf', {
-    type: 'application/pdf',
-  });
-  const { letter } = await LawFirmLettersService.upload({
+  const name = `letter-${tag}-${letterNo++}.pdf`;
+  const file = new File([name], name, { type: 'application/pdf' });
+  await LawFirmLettersService.upload({
     firmId,
     userId: ids.client,
     file,
   });
+  const [letter] = await db
+    .select({ id: lawFirmLetters.id })
+    .from(lawFirmLetters)
+    .where(eq(lawFirmLetters.fileName, name));
   return letter.id;
 }
 async function letterTask(letterId: string) {
@@ -562,33 +577,11 @@ describe('automatic: the ATLAES check', () => {
       closeReason: 'Correction requested from the client',
     });
 
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: ids.client,
-        fileName: 'scan.pdf',
-        fileType: 'application/pdf',
-        fileSize: 10,
-        s3Key: `test/${tag}.pdf`,
-        documentType: 'task_document',
-        status: 'completed',
-      })
-      .returning();
     const uploaded = () =>
-      ClaimReviewService.onCorrectionUploaded(
-        claimId,
-        {
-          id: taskId,
-          text: 'Please upload a better scan',
-          dueDate: null,
-          button: 'Upload',
-          contactLogId: null,
-          createdAt: new Date().toISOString(),
-          source: 'review',
-        } as any,
-        doc.id,
+      uploadForRequest(
         ids.client,
-        'scan.pdf'
+        taskId,
+        new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
       );
     await uploaded();
     await uploaded(); // a second file for the same request
@@ -1039,14 +1032,15 @@ describe('work from before the tasks', () => {
     const correction = await makeClaim();
     const customerTaskId = randomUUID();
     for (const id of [check, correction]) await startReview(id);
-    const uploaded = JSON.stringify({
-      action: 'review_correction_received',
-      taskId: customerTaskId,
+    await db.insert(clientRequests).values({
+      id: customerTaskId,
+      claimId: correction,
+      kind: 'correction',
+      text: 'A better scan',
+      button: 'Upload',
+      state: 'received',
+      receivedAt: old,
     });
-    await db.execute(sql`insert into claims.claim_workflow_states
-      (claim_id, state, triggered_by, metadata, created_at) values
-      (${correction}, 'submitted', 'user', ${uploaded}::text::jsonb,
-       now() + interval '1 second')`);
     await db
       .update(claimsTable)
       .set({ reviewStatusAt: old })
@@ -1084,7 +1078,13 @@ describe('work from before the tasks', () => {
           .select()
           .from(staffTasks)
           .where(
-            inArray(staffTasks.sourceId, [...claims, bav, ...sources, alert.id])
+            inArray(staffTasks.sourceId, [
+              ...claims,
+              customerTaskId,
+              bav,
+              ...sources,
+              alert.id,
+            ])
           )
       ).sort((a: any, b: any) => a.dedupeKey.localeCompare(b.dedupeKey));
 
@@ -1103,7 +1103,7 @@ describe('work from before the tasks', () => {
 
     const run = await call('manager', 'POST', '/backfill', { dryRun: false });
     expect(run.body.missing).toEqual(dry.body.missing);
-    expect(Object.values(run.body.stillMissing)).toEqual([0, 0, 0, 0, 0]);
+    expect(Object.values(run.body.stillMissing)).toEqual([0, 0, 0, 0, 0, 0, 0]);
     const rows = await mine();
     expect(rows.map((r: any) => r.dedupeKey)).toEqual(
       [
@@ -1122,7 +1122,7 @@ describe('work from before the tasks', () => {
       expect(r).toMatchObject({ receivedAt: old, dueDate: '2026-12-15' });
 
     const again = await call('manager', 'POST', '/backfill', { dryRun: false });
-    expect(Object.values(again.body.missing)).toEqual([0, 0, 0, 0, 0]);
+    expect(Object.values(again.body.missing)).toEqual([0, 0, 0, 0, 0, 0, 0]);
     expect(await mine()).toEqual(rows);
   });
 

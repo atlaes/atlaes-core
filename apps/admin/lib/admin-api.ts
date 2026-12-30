@@ -145,6 +145,8 @@ export interface ClaimDetail {
   taxId: string | null;
   healthInsuranceEndDate: string | null;
   employerName: string | null;
+  /** GPR: every employer the client named, the last one first. */
+  employerNames?: string[];
   employmentEndDate: string | null;
   employerPersonnelNumber: string | null;
   bavProviderName: string | null;
@@ -190,6 +192,8 @@ export interface ClaimDetail {
   // Release to the firm (visible from release until 24 h after the firm
   // saves its submission date; ops can re-release for 24 h).
   lawFirmReleasedAt: string | null;
+  /** Stopped after the download: the firm sees “Versand gesperrt”. */
+  lawFirmStoppedAt: string | null;
   lawFirmRereleasedUntil: string | null;
   copyPdfS3Key: string | null;
   // Submission hold (nothing goes out until ops resolve it)

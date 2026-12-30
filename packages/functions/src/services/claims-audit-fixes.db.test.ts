@@ -39,7 +39,8 @@ import { BavLetterPackageService } from './bav-letters';
 import { ClaimPdfService } from './claim-pdf';
 import { LettershopService } from './lettershop';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
-import { claimCase } from './client-updates/case-columns';
+import { clientRequests } from '../drizzle/schema/client-requests';
+import { activeRequests } from './client-requests';
 import { ClientUpdatesService, preparingNoteFor } from './client-updates';
 import { ClaimReviewService } from './claim-review';
 import { drvPackClientFromClaim } from './law-firm-pack';
@@ -65,11 +66,25 @@ async function newUser(role: 'user' | 'admin' = 'user') {
   return { id: u.id, email, token };
 }
 
+/** Every field of a made-up passport was read: nothing to flag. */
+const OCR_READ = {
+  firstName: 'Juan',
+  lastName: 'Specimen',
+  dateOfBirth: '1985-11-03',
+  gender: 'male',
+  placeOfBirth: 'Sample City',
+  nationality: 'PHL',
+  passportNumber: 'P0000000A',
+  passportIssueDate: '2020-01-01',
+  passportExpiryDate: '2030-01-01',
+};
+
 async function attachDoc(
   userId: string,
   claimId: string,
   role: string,
-  ocrData: Record<string, string> | null = null
+  // Read by the automatic check, as an upload normally is.
+  ocrData: Record<string, string> | null = OCR_READ
 ) {
   const [doc] = await db
     .insert(documents)
@@ -139,6 +154,12 @@ async function drvClaim(
     undefined,
     'drv_refund'
   );
+  // A draft from before "order first, then identity" (services/orders.ts);
+  // the new order is tested in orders.db.test.ts.
+  await db
+    .update(claimsTable)
+    .set({ orderFlow: null })
+    .where(eq(claimsTable.id, claim.id));
   await ClaimsApplicationService.updateClaim(claim.id, user.id, {
     ...PERSON,
     germanStreet: 'Musterstraße 1',
@@ -708,11 +729,9 @@ describe('ATLAES check before the law firm', () => {
     });
     expect(state.release.block).toBe('review_changes_requested');
     // The client sees the task in their account.
-    const [task] = await db
-      .select({ task: claimCase.openCustomerTask })
-      .from(claimCase)
-      .where(eq(claimCase.id, claimId));
-    expect(task.task).toMatchObject({ id: taskId, source: 'review' });
+    expect(
+      (await ClientUpdatesService.getAccountCase(user.id))?.anythingToDo.task
+    ).toMatchObject({ id: taskId, source: 'review' });
 
     // A second, more recently updated claim of the same client (e.g. a
     // spouse claim) must not hide the task or take the upload.
@@ -933,11 +952,7 @@ describe('ATLAES check before the law firm', () => {
     } as any);
     let r = await row(claimId);
     expect(r.reviewStatus).toBeNull();
-    const [t] = await db
-      .select({ task: claimCase.openCustomerTask })
-      .from(claimCase)
-      .where(eq(claimCase.id, claimId));
-    expect(t.task).toBeNull();
+    expect(await activeRequests(claimId)).toEqual([]);
     expect(await inList()).toBe(false);
 
     await ClaimsApplicationService.setHandlingRoute(claimId, admin.id, {
@@ -994,24 +1009,21 @@ describe('ATLAES check before the law firm', () => {
     ).toMatch(/partner law firm/);
   });
 
-  it('a correction is refused while another client task is open', async () => {
+  it('a correction is asked beside another open request', async () => {
     const { claimId, admin } = await submittedDrv();
-    await db
-      .update(claimCase)
-      .set({
-        openCustomerTask: {
-          id: '00000000-0000-4000-8000-000000000001',
-          text: 'Office asks for a payslip',
-          dueDate: null,
-          button: 'Upload requested documents',
-          contactLogId: null,
-          createdAt: new Date().toISOString(),
-        },
-      })
-      .where(eq(claimCase.id, claimId));
-    await expect(
-      ClaimReviewService.requestCorrection(claimId, admin.id, { message: 'x' })
-    ).rejects.toThrow(/another client task is open/);
+    await db.insert(clientRequests).values({
+      claimId,
+      kind: 'drv_request',
+      text: 'Office asks for a payslip',
+      button: 'Upload requested documents',
+    });
+    await ClaimReviewService.requestCorrection(claimId, admin.id, {
+      message: 'x',
+    });
+    expect((await activeRequests(claimId)).map((r) => r.text)).toEqual([
+      'Office asks for a payslip',
+      'x',
+    ]);
   });
 });
 

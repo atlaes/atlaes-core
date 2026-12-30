@@ -24,6 +24,7 @@ import {
   lt,
   lte,
   not,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -43,6 +44,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { can } from '../../utils/staff-roles';
 import {
+  MANAGER_POOL_TYPES,
   STAFF_TASK_TYPE_KEYS,
   isManualTaskType,
   mayAssign,
@@ -65,6 +67,9 @@ import {
   type CoverRules,
 } from '../../utils/staff-cover';
 import { endedState } from '../claim-ended';
+import { lockClaim, moveLinkedCall } from '../office-calls/link';
+import { dropCallPlan } from '../office-calls/plans';
+import { OpsSettingsService } from '../ops-settings';
 import { claimCase } from '../client-updates/case-columns';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
@@ -78,6 +83,7 @@ import {
 import { SOURCE_HINTS, StaffTaskSources, taskTypeLabel } from './sources';
 import {
   addEvents,
+  eligibleOwner,
   insertTask,
   lockTask,
   setClosed,
@@ -311,8 +317,14 @@ export class StaffTasksService {
     const cover = await loadCover(today);
     const where = and(
       filters.where,
-      // The caller: the calls assigned to them or covered, nothing else.
-      own ? await workOf(viewer.id, cover) : undefined,
+      // The caller: the calls assigned to them or covered, and the open ones
+      // nobody owns. Nothing else.
+      own
+        ? or(
+            await workOf(viewer.id, cover),
+            and(isNull(staffTasks.ownerId), eq(staffTasks.status, 'open'))
+          )
+        : undefined,
       own ? not(closedForCaller) : undefined,
       own
         ? inArray(
@@ -327,7 +339,15 @@ export class StaffTasksService {
           ? await needsManager(cover)
           : isNull(staffTasks.ownerId)
         : filters.owner === 'me'
-          ? await workOf(viewer.id, cover)
+          ? or(
+              await workOf(viewer.id, cover),
+              can(viewer.role, 'tasks.manage')
+                ? and(
+                    isNull(staffTasks.ownerId),
+                    inArray(staffTasks.type, MANAGER_POOL_TYPES)
+                  )
+                : undefined
+            )
           : filters.owner
             ? eq(staffTasks.ownerId, filters.owner)
             : undefined,
@@ -493,13 +513,23 @@ export class StaffTasksService {
           'not_gpr'
         );
       if (input.ownerId) await checkOwner(tx, input.type, input.ownerId);
+      // A call nobody was chosen for goes to the person in Settings.
+      const ownerId =
+        input.type === 'pension_office_call' && !input.ownerId
+          ? await eligibleOwner(
+              tx,
+              input.type,
+              (await OpsSettingsService.forStaffTasks(tx)).owners
+                .pension_office_call
+            )
+          : (input.ownerId ?? null);
       const row = await insertTask(tx, {
         claimId: input.claimId,
         type: input.type,
         title,
         detail: text(input.detail),
         priority: input.priority,
-        ownerId: input.ownerId ?? null,
+        ownerId,
         dueDate,
         hardDeadline: input.hardDeadline ?? null,
         dedupeKey,
@@ -585,10 +615,22 @@ export class StaffTasksService {
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for the new date');
     const cover = await loadCover();
+    const [known]: StaffTaskRow[] = await db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.id, taskId))
+      .limit(1);
     await db.transaction(async (tx: any) => {
+      // The claim is locked before the task wherever a call changes.
+      const call =
+        known?.sourceType === 'office_action' && known.claimId
+          ? await lockClaim(tx, known.claimId)
+          : null;
       const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (task.dueDate === dueDate) return;
+      if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
+      else await dropCallPlan(tx, task.id);
       await tx
         .update(staffTasks)
         .set({ dueDate, updatedAt: new Date() })
@@ -702,7 +744,11 @@ export class StaffTasksService {
     return this.after(taskId, actor);
   }
 
-  /** Only for tasks a person created; the others close with their record. */
+  /**
+   * Only for tasks a person created; the others close with their record.
+   * A call is done when its result is logged (services/office-calls), which
+   * closes the task: here it can only be given up, with the reason.
+   */
   static async close(
     taskId: string,
     input: { note: string; outcome?: 'done' | 'cancelled' },
@@ -731,7 +777,14 @@ export class StaffTasksService {
           409,
           'closes_with_source'
         );
-      await setClosed(tx, task, input.outcome ?? 'done', actor.id, note);
+      const outcome = input.outcome ?? 'done';
+      if (task.type === 'pension_office_call' && outcome === 'done')
+        throw new StaffTaskError(
+          'Log the result under “DRV calls”: that closes this call. If it is not needed any more, close it as “not needed” with the reason.',
+          409,
+          'log_the_call'
+        );
+      await setClosed(tx, task, outcome, actor.id, note);
     });
     return this.after(taskId, actor);
   }

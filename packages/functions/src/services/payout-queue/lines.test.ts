@@ -106,7 +106,7 @@ describe('payout lines (brief §5)', () => {
       bank: 'Commerzbank',
       transferMethod: 'SEPA',
       reference: 'Beitragserstattung Joseph Okafor',
-      remarks: 'EUR account — route 1',
+      remarks: 'SEPA in EUR',
     });
   });
 
@@ -141,7 +141,7 @@ describe('payout lines (brief §5)', () => {
       account: 'IE29 AIBK 9311 5212 3456 78',
       transferMethod: 'SEPA',
       reference: 'SFX-123',
-      remarks: 'Route 2 — conversion to INR',
+      remarks: 'SummitFX managed conversion to INR',
     });
   });
 
@@ -199,7 +199,7 @@ describe('payout lines (brief §5)', () => {
       bic: 'CHASUS33',
       transferMethod: 'SWIFT',
       remarks:
-        'USD account — route 3 (SWIFT) · Bank address: 383 Madison Ave, 10017 New York, NY, US',
+        'SWIFT in EUR (USD account) · Bank address: 383 Madison Ave, 10017 New York, NY, US',
     });
   });
 

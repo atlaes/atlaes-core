@@ -25,6 +25,7 @@ import {
   LetterError,
 } from '../services/law-firm-letters';
 import { PayoutFlowError } from '../services/payout-flow';
+import { letterQueue } from './drv-letters-admin';
 
 declare module 'hono' {
   interface ContextVariableMap {
@@ -117,22 +118,12 @@ lawFirmLetters.use(
   requireFirmRight('letters')
 );
 
-lawFirmLetters.get('/', async (c) => {
-  try {
-    const { firm, membership } = c.get('firm');
-    const letters = await LawFirmLettersService.listForFirm(firm.id, {
-      hidePayoutDocuments: !membership.rights.payouts,
-    });
-    return c.json({ success: true, letters });
-  } catch (error) {
-    return fail(c, error, 'Failed to load letters');
-  }
-});
-
-// One file per request; the page sends a batch two at a time.
+// One file per request; the page sends a batch two at a time. The answer is
+// a receipt only, and there is no list: reading, matching and history stay
+// with ATLAES (launch handover ch. 11).
 lawFirmLetters.post('/', async (c) => {
   try {
-    const { firm, membership } = c.get('firm');
+    const { firm } = c.get('firm');
     const form = await c.req.formData();
     const file = form.get('file');
     if (!file || !(file instanceof File)) {
@@ -141,14 +132,13 @@ lawFirmLetters.post('/', async (c) => {
         400
       );
     }
-    const result = await LawFirmLettersService.upload({
+    const receipt = await LawFirmLettersService.upload({
       firmId: firm.id,
       userId: c.get('user').id,
       file,
       ip: portalClientIp(c),
-      hidePayoutDocuments: !membership.rights.payouts,
     });
-    return c.json({ success: true, ...result }, result.duplicate ? 200 : 201);
+    return c.json({ success: true, ...receipt }, receipt.duplicate ? 200 : 201);
   } catch (error) {
     return fail(c, error, 'Failed to upload letter');
   }
@@ -273,5 +263,8 @@ adminLetters.post('/:id/complete', validateUuidParams('id'), async (c) => {
     return fail(c, error, 'Failed to release the next step');
   }
 });
+
+// Last, so that its GET /:id does not take /count.
+adminLetters.route('/', letterQueue);
 
 export default lawFirmLetters;

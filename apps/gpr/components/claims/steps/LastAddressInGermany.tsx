@@ -4,6 +4,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Upload, FileText, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
+import { EmployersField } from '../EmployersField';
+import { employersUpdate } from '../form-state';
+import { isNotRecognised, uploadErrorMessage } from '@/lib/upload-check';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -63,6 +66,16 @@ export default function LastAddressInGermany({
     postalCode: '',
     moveOutDate: '',
   });
+
+  // Optional employers. Null while the server does not know the list: then
+  // nothing is sent. As one text, so that loading the same claim again does
+  // not reset what was typed.
+  const [employers, setEmployers] = useState<string[] | null>(null);
+  const storedEmployers = claim?.employerNames?.join('\n');
+  useEffect(() => {
+    if (storedEmployers !== undefined)
+      setEmployers(storedEmployers.split('\n'));
+  }, [storedEmployers]);
 
   const [errors, setErrors] = useState<Partial<FormData>>({});
   const [touched, setTouched] = useState<
@@ -125,7 +138,10 @@ export default function LastAddressInGermany({
 
   // F2 O06b: the certificate fills the address and move-out date, which the
   // client then checks. A field OCR could not read keeps what was there.
-  const handleUploadAbmeldung = async (file: File) => {
+  const handleUploadAbmeldung = async (
+    file: File,
+    manualVerification = false
+  ) => {
     setUploadError(null);
     setOcrNotice(null);
     try {
@@ -133,6 +149,7 @@ export default function LastAddressInGermany({
         claimId,
         file,
         role: 'abmeldung',
+        manualVerification,
       });
       const ocr = result.abmeldungOcr;
       if (ocr) {
@@ -160,7 +177,7 @@ export default function LastAddressInGermany({
         );
       }
     } catch (error) {
-      setUploadError(apiErrorMessage(error, 'Upload failed'));
+      if (!isNotRecognised(error)) setUploadError(uploadErrorMessage(error));
       throw error;
     }
   };
@@ -235,6 +252,7 @@ export default function LastAddressInGermany({
         },
         moveOutDate: formData.moveOutDate,
         abmeldungMethod,
+        ...employersUpdate(employers),
       },
     });
 
@@ -400,6 +418,7 @@ export default function LastAddressInGermany({
             ('Abmeldung') to verify that you permanently left Germany.
           </p>
           <DocumentUpload
+            document="your deregistration certificate"
             label="Upload Abmeldung certificate"
             helperText="PDF, JPG, PNG"
             accept=".pdf,.jpg,.jpeg,.png"
@@ -442,6 +461,14 @@ export default function LastAddressInGermany({
             office later asks for proof, we’ll let you know.
           </p>
         </div>
+      )}
+
+      {methodChoice && (
+        <EmployersField
+          value={employers ?? ['']}
+          onChange={setEmployers}
+          disabled={isSubmitting}
+        />
       )}
     </ClaimsStepContainer>
   );

@@ -28,12 +28,24 @@
  *   signature of personal updates. Never the case manager's own name.
  * - "summitfx_stall": working days after which a funded SummitFX payout
  *   without a dispatch shows under Needs attention (same message).
+ * - "payout_completion": from which transfer date on a payout completes by
+ *   itself as "No issue reported" (handover v1.2 ch. 09). Off until a manager
+ *   sets the date, so that no old case completes at a deploy.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
  *   type. Counts for tasks opened from then on.
+ * - "retention_trial_runs": whether the daily job prepares the retention
+ *   trial runs (services/privacy/retention.ts). Off by default.
+ * - "client_more_time": how many days a client can add to a request.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
+ * - "statement_warning": calendar days without a bank statement from the law
+ *   firm until Funds received warns about it (same handover, ch. 07).
+ *
+ * - "law_firm_monitor": after how many calendar days without a posting, a
+ *   DRV letter or an account statement of the law firm the overview for
+ *   managers warns (ch. 12). It sends nothing.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -46,6 +58,7 @@ import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
+import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 
 const line = (max: number) =>
   z
@@ -97,8 +110,14 @@ export const payoutTimersSchema = z.object({
 });
 export type PayoutTimers = z.output<typeof payoutTimersSchema>;
 
+/** GPR: signing reminders of the launch handover v1.2, ch. 08. */
+export const gprPayoutTimersSchema = payoutTimersSchema.extend({
+  reminderDays: z.array(days(90)).max(5).default([3, 7, 14]),
+  followUpDays: days(180).default(21),
+});
+
 export const payoutTimersSettingSchema = z.object({
-  gpr: payoutTimersSchema.default({}),
+  gpr: gprPayoutTimersSchema.default({}),
   bav: payoutTimersSchema.default({}),
 });
 export type PayoutTimersSetting = z.output<typeof payoutTimersSettingSchema>;
@@ -270,15 +289,53 @@ export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
 
+export const payoutCompletionSettingSchema = z.object({
+  /** Final transfers from this day on; null = off. */
+  startsOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+    .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+    .nullable()
+    .default(null),
+});
+export type PayoutCompletionSetting = z.output<
+  typeof payoutCompletionSettingSchema
+>;
+export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
+  payoutCompletionSettingSchema.parse({});
+
+export const clientMoreTimeSettingSchema = z.object({
+  /** In all per round of a request, from the first time the client asks. */
+  maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
+});
+export type ClientMoreTimeSetting = z.output<
+  typeof clientMoreTimeSettingSchema
+>;
+export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
+  clientMoreTimeSettingSchema.parse({});
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
   correction_review: taskOwner,
+  upload_check: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  outside_payment: taskOwner,
   payout_alert: taskOwner,
+  /** Only a manager may decide. */
+  possible_duplicate: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
+  /** Reviewer of a case six months without a decision; a manager. */
+  senior_review: taskOwner,
+  /** Managers, both. */
+  privacy_request: taskOwner,
+  retention_review: taskOwner,
+  /** Calls to the pension office: a caller, or anyone who works on cases. */
+  pension_office_call: taskOwner,
+  /** "I need help" and "I need more time". */
+  client_request: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -286,15 +343,23 @@ export type StaffTaskOwnersSetting = z.output<
 export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
   staffTaskOwnersSettingSchema.parse({});
 
-const taskTarget = (type: keyof StaffTaskOwnersSetting) =>
+type TargetType = Exclude<
+  keyof StaffTaskOwnersSetting,
+  'privacy_request' | 'retention_review' | 'pension_office_call'
+>;
+const taskTarget = (type: TargetType) =>
   days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
 export const staffTaskTargetsSettingSchema = z.object({
   application_review: taskTarget('application_review'),
   correction_review: taskTarget('correction_review'),
+  upload_check: taskTarget('upload_check'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),
+  possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
+  senior_review: taskTarget('senior_review'),
+  client_request: taskTarget('client_request'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
@@ -320,6 +385,51 @@ export type StaffOverdueAlertSetting = z.output<
 >;
 export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
   staffOverdueAlertSettingSchema.parse({});
+
+const monitorDays = z.coerce.number().int().min(1).max(90).default(7);
+/** Three separate warnings; calendar days, from that day on. */
+export const lawFirmMonitorSettingSchema = z.object({
+  /** Released to the firm, not posted. */
+  postingDays: monitorDays,
+  /** No DRV letter uploaded by the firm. */
+  lettersDays: monitorDays,
+  /** No account statement uploaded by the firm. */
+  statementsDays: monitorDays,
+});
+export type LawFirmMonitorSetting = z.output<
+  typeof lawFirmMonitorSettingSchema
+>;
+export const DEFAULT_LAW_FIRM_MONITOR: LawFirmMonitorSetting =
+  lawFirmMonitorSettingSchema.parse({});
+
+/** Off: a manager prepares every retention trial run by hand. */
+export const retentionTrialRunsSettingSchema = z.object({
+  automatic: z.boolean().default(false),
+});
+export type RetentionTrialRunsSetting = z.output<
+  typeof retentionTrialRunsSettingSchema
+>;
+
+export const officeCallRulesSettingSchema = z.object({
+  /** Nobody answered: suggest the next attempt this many working days later. */
+  retryWorkingDays: z.number().int().min(1).max(20).default(2),
+  /** A flexible call at least this long before the promised client update. */
+  daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
+});
+export type OfficeCallRulesSetting = z.output<
+  typeof officeCallRulesSettingSchema
+>;
+export const DEFAULT_OFFICE_CALL_RULES: OfficeCallRulesSetting =
+  officeCallRulesSettingSchema.parse({});
+
+export const statementWarningSettingSchema = z.object({
+  days: z.number().int().min(1).max(90).default(7),
+});
+export type StatementWarningSetting = z.output<
+  typeof statementWarningSettingSchema
+>;
+export const DEFAULT_STATEMENT_WARNING: StatementWarningSetting =
+  statementWarningSettingSchema.parse({});
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -424,6 +534,11 @@ const SETTINGS = {
     schema: summitFxStallSettingSchema,
     fallback: DEFAULT_SUMMITFX_STALL as unknown,
   },
+  payout_completion: {
+    label: 'Automatic completion of payouts (GPR)',
+    schema: payoutCompletionSettingSchema,
+    fallback: DEFAULT_PAYOUT_COMPLETION as unknown,
+  },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
     schema: staffTaskOwnersSettingSchema,
@@ -434,10 +549,35 @@ const SETTINGS = {
     schema: staffTaskTargetsSettingSchema,
     fallback: DEFAULT_STAFF_TASK_TARGETS as unknown,
   },
+  client_more_time: {
+    label: '“I need more time”: how long (GPR)',
+    schema: clientMoreTimeSettingSchema,
+    fallback: DEFAULT_CLIENT_MORE_TIME as unknown,
+  },
   staff_overdue_alert: {
     label: 'Alert for overdue staff tasks',
     schema: staffOverdueAlertSettingSchema,
     fallback: DEFAULT_STAFF_OVERDUE_ALERT as unknown,
+  },
+  law_firm_monitor: {
+    label: 'Law firm: when the overview warns',
+    schema: lawFirmMonitorSettingSchema,
+    fallback: DEFAULT_LAW_FIRM_MONITOR as unknown,
+  },
+  retention_trial_runs: {
+    label: 'Automatic retention trial runs',
+    schema: retentionTrialRunsSettingSchema,
+    fallback: { automatic: false } as unknown,
+  },
+  office_call_rules: {
+    label: 'Pension office calls: suggested dates',
+    schema: officeCallRulesSettingSchema,
+    fallback: DEFAULT_OFFICE_CALL_RULES as unknown,
+  },
+  statement_warning: {
+    label: 'Warning when no bank statement arrives',
+    schema: statementWarningSettingSchema,
+    fallback: DEFAULT_STATEMENT_WARNING as unknown,
   },
 } as const;
 
@@ -544,6 +684,16 @@ export class OpsSettingsService {
     }
   }
 
+  static async officeCallRules(): Promise<OfficeCallRulesSetting> {
+    try {
+      return view('office_call_rules', await load())
+        .value as OfficeCallRulesSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_OFFICE_CALL_RULES;
+    }
+  }
+
   static async dispatchOperator(): Promise<DispatchOperator | null> {
     try {
       return view('direct_dispatch_operator', await load())
@@ -579,6 +729,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_ELIGIBILITY_EXCLUSIONS;
+    }
+  }
+
+  static async lawFirmMonitor(): Promise<LawFirmMonitorSetting> {
+    try {
+      return view('law_firm_monitor', await load())
+        .value as LawFirmMonitorSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_LAW_FIRM_MONITOR;
     }
   }
 
@@ -618,12 +778,49 @@ export class OpsSettingsService {
     }
   }
 
+  /** Fails to "off": nothing completes on a setting that was not read. */
+  static async payoutCompletion(): Promise<PayoutCompletionSetting> {
+    try {
+      return view('payout_completion', await load())
+        .value as PayoutCompletionSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_PAYOUT_COMPLETION;
+    }
+  }
+
   static async summitFxStall(): Promise<SummitFxStallSetting> {
     try {
       return view('summitfx_stall', await load()).value as SummitFxStallSetting;
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_SUMMITFX_STALL;
+    }
+  }
+
+  /** Fails when the setting cannot be read: the job then reports it. */
+  static async retentionTrialRuns(): Promise<RetentionTrialRunsSetting> {
+    return view('retention_trial_runs', await load())
+      .value as RetentionTrialRunsSetting;
+  }
+
+  static async clientMoreTime(): Promise<ClientMoreTimeSetting> {
+    try {
+      return view('client_more_time', await load())
+        .value as ClientMoreTimeSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_CLIENT_MORE_TIME;
+    }
+  }
+
+  static async statementWarning(): Promise<StatementWarningSetting> {
+    try {
+      return view('statement_warning', await load())
+        .value as StatementWarningSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_STATEMENT_WARNING;
     }
   }
 

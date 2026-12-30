@@ -201,6 +201,8 @@ export interface FirmCaseDetail {
     /** End of the firm's access: re-download window or re-release. */
     availableUntil?: string | null;
     onHold?: boolean;
+    /** On hold after a download; a posting can still be recorded. */
+    dataCheck?: boolean;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
     blocked?: FirmBlock | null;
@@ -211,6 +213,8 @@ export interface FirmCaseDetail {
     download?: { allowed: true } | { allowed: false; reason: string };
     pack?: {
       frozen: boolean;
+      /** Number of the current pack; null before it is built. */
+      version?: number | null;
       generatedAt: string | null;
       manifest: FirmPackManifest | null;
       /** What the pack contains, or will when it is built; null: unknown. */
@@ -340,6 +344,8 @@ export async function recordFirmEvent(
     date?: string | null;
     channel?: LawFirmSubmissionChannel | null;
     note?: string | null;
+    /** The pack this page showed; the server refuses a replaced one. */
+    packVersion?: number | null;
   }
 ): Promise<{ caseState: LawFirmCaseState }> {
   const { data } = await apiClient.post(`/law-firm/claims/${id}/events`, input);

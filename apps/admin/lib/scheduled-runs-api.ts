@@ -11,6 +11,7 @@ export interface ScheduledJob {
     | 'problems'
     | 'running'
     | 'waiting'
+    | 'off'
     | 'failed'
     | 'unfinished'
     | 'missing';

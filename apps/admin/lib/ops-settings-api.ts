@@ -11,9 +11,27 @@ export type OpsSettingKey =
   | 'payout_signing'
   | 'payout_signer'
   | 'summitfx_stall'
+  | 'payout_completion'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'law_firm_monitor'
+  | 'retention_trial_runs'
+  | 'office_call_rules'
+  | 'client_more_time'
+  | 'statement_warning';
+
+/** Calendar days until the law firm overview warns, each on its own. */
+export interface LawFirmMonitorSetting {
+  postingDays: number;
+  lettersDays: number;
+  statementsDays: number;
+}
+
+/** Calendar days without a bank statement until staff see a warning. */
+export interface StatementWarningSetting {
+  days: number;
+}
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -27,20 +45,48 @@ export interface SummitFxStallSetting {
   workingDays: number;
 }
 
+/** GPR: payouts complete after ten working days, from this dispatch day. */
+export interface PayoutCompletionSetting {
+  /** Null: off. */
+  startsOn: string | null;
+}
+
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
 export interface StaffTaskOwnersSetting {
   application_review: string | null;
   correction_review: string | null;
+  upload_check: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  outside_payment: string | null;
   payout_alert: string | null;
+  /** A manager. */
+  possible_duplicate: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** Managers. */
+  privacy_request: string | null;
+  retention_review: string | null;
+  /** A manager; reviews cases six months without a decision. */
+  senior_review: string | null;
+  /** Calls to a pension office. */
+  pension_office_call: string | null;
+  /** "I need help" and "I need more time" in the client's account. */
+  client_request: string | null;
+}
+
+/** Dates the call screen suggests (Berlin working days). */
+export interface OfficeCallRulesSetting {
+  retryWorkingDays: number;
+  daysBeforeClientUpdate: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
 export type StaffTaskTargetsSetting = Record<
-  keyof StaffTaskOwnersSetting,
+  Exclude<
+    keyof StaffTaskOwnersSetting,
+    'privacy_request' | 'retention_review' | 'pension_office_call'
+  >,
   number
 >;
 
@@ -51,6 +97,11 @@ export interface StaffOverdueAlertSetting {
   managerId: string | null;
   /** For tasks the first manager has. */
   otherManagerId: string | null;
+}
+
+/** "I need more time": days in all per request the client can add. */
+export interface ClientMoreTimeSetting {
+  maxDays: number;
 }
 
 /** Paused: no client can sign a payment instruction. */
@@ -179,6 +230,10 @@ export async function saveOpsSetting(
   value: SummitFxStallSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'payout_completion',
+  value: PayoutCompletionSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'staff_task_owners',
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
@@ -191,6 +246,22 @@ export async function saveOpsSetting(
   value: StaffOverdueAlertSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'law_firm_monitor',
+  value: LawFirmMonitorSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'office_call_rules',
+  value: OfficeCallRulesSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'client_more_time',
+  value: ClientMoreTimeSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'statement_warning',
+  value: StatementWarningSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -198,6 +269,7 @@ export async function saveOpsSetting(
     | PayoutTimersSetting
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
+    | PayoutCompletionSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting
@@ -206,6 +278,10 @@ export async function saveOpsSetting(
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
+    | LawFirmMonitorSetting
+    | OfficeCallRulesSetting
+    | ClientMoreTimeSetting
+    | StatementWarningSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

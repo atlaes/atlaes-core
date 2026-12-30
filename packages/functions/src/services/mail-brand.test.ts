@@ -26,9 +26,15 @@ import {
 import { buildWithdrawalDeclaration } from './contract-withdrawal';
 
 describe('clientReplyTo', () => {
-  it('uses the case owner when one is set (first address of a list)', () => {
-    expect(clientReplyTo('anna@atlaes.de', 'gpr')).toBe('anna@atlaes.de');
-    expect(clientReplyTo(' a@x.de ; b@x.de', 'gpr')).toBe('a@x.de');
+  it('GPR: always the refund mailbox, whatever is stored on the claim', () => {
+    for (const owner of ['anna@example.com', ' a@example.com; b@example.com'])
+      expect(clientReplyTo(owner, 'gpr')).toBe(
+        'refund@germanypensionrefund.com'
+      );
+  });
+
+  it('CompanyPension: the case owner when one is set (first of a list)', () => {
+    expect(clientReplyTo(' a@x.de ; b@x.de', 'companypension')).toBe('a@x.de');
   });
 
   it("otherwise the brand's mailbox", () => {

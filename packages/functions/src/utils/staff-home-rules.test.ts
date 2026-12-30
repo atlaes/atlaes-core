@@ -109,6 +109,9 @@ describe('links', () => {
   it('lead to the section of the work', () => {
     const source = (type: string) => ({ source: { type, id: 's1' } });
     expect(open(source('claim_review'))).toBe(`/claims/c1?${back}#review`);
+    expect(open(source('client_request'))).toBe(
+      `/claims/c1?${back}#client-requests`
+    );
     expect(open(source('payout_task'))).toBe(`/claims/c1?${back}#payout`);
     expect(open(source('drv_letter'))).toBe(`/letters?letter=s1&${back}`);
     expect(open({ ...source('lead'), claim: null })).toBe(
@@ -130,13 +133,13 @@ describe('links', () => {
 
   it('never send the caller to a claim', () => {
     expect(open({ type: 'pension_office_call' }, false)).toBe(
-      `/follow-ups?${back}`
+      `/calls?claim=c1&${back}`
     );
   });
 });
 
 it('keeps the task when a page rewrites its own address', () => {
-  // What Follow-ups does as soon as it opens (the caller's only page).
+  // What Follow-ups does as soon as it opens (where a caller also works).
   const href = taskHref(task('t1'), { ...mine, filter: 'new' }, false)!;
   const query = keepTask(new URLSearchParams(href.split('?')[1]), {
     list: 'office',
@@ -255,4 +258,18 @@ describe('when the cards on the page load again', () => {
     expect(cardsAreStale(at('a', null), at('a', false))).toBe(false);
     expect(cardsAreStale(at('a', true), at('a', true))).toBe(false);
   });
+});
+
+it('opens the place where letters, documents and outside payments are worked', () => {
+  const href = (over: object) => taskHref(task('t1', over), mine, true);
+  expect(
+    href({ type: 'drv_letter', source: { type: 'drv_letter', id: 'l1' } })
+  ).toContain('/letters?letter=l1');
+  expect(
+    href({
+      type: 'outside_payment',
+      claim: null,
+      source: { type: 'outside_handoff', id: 'x' },
+    })
+  ).toMatch(/^\/payments\?.*#outside$/);
 });

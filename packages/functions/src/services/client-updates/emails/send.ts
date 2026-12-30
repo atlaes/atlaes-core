@@ -2,7 +2,7 @@
  * SES delivery for client updates and owner task notices. Same guard as
  * `services/email.ts`: without the SES resource (local dev) the mail is
  * logged, not sent. Client e-mails come from the named client account
- * manager (display name), replies go to that person's mailbox.
+ * manager (display name), replies go to the refund mailbox.
  */
 
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';

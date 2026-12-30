@@ -21,6 +21,7 @@
  * links to its release row.
  */
 
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   date,
@@ -45,11 +46,53 @@ export const STATEMENT_LINE_STATUSES = [
   'unmatched',
   'assigned', // unmatched credit later assigned by ATLAES, funds booked
   'dismissed', // ATLAES decided it is not a refund receipt
+  // Belongs to a case outside the platform (claims.outside_handoffs):
+  // never matched or booked, but still known when it is uploaded again.
+  'outside',
   'debit', // outgoing / zero line, ignored
   'duplicate', // already imported from an earlier statement
   'invalid', // no parsable amount or date
 ] as const;
 export type StatementLineStatus = (typeof STATEMENT_LINE_STATUSES)[number];
+
+/** What became of an uploaded file (migration 0084). */
+export const STATEMENT_IMPORT_STATES = [
+  'not_stored', // storing it failed; the uploader was asked to try again
+  'received', // stored, not processed yet (or the processing was cut off)
+  'needs_columns', // staff have to say which column is which
+  'failed', // could not be read or booked, see `error`
+  'done', // every row is a statement line
+] as const;
+export type StatementImportState = (typeof STATEMENT_IMPORT_STATES)[number];
+
+/**
+ * What staff confirmed about the columns of a file, per firm and heading row
+ * (migration 0095). At most one per layout is not withdrawn (unique index in
+ * the migration).
+ */
+export const statementLayouts = claims.table('statement_layouts', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  lawFirmId: uuid('law_firm_id')
+    .notNull()
+    .references(() => lawFirms.id),
+  /** The headings as JSON; `layoutHash` is the md5 of it. */
+  layout: text('layout').notNull(),
+  layoutHash: varchar('layout_hash', { length: 32 }).notNull(),
+  columnMap: jsonb('column_map').notNull(),
+  confirmedBy: uuid('confirmed_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  withdrawnBy: uuid('withdrawn_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+  withdrawReason: text('withdraw_reason'),
+  /** The right answer by the manager who withdrew it; only a suggestion. */
+  correction: jsonb('correction'),
+});
 
 export const statementImports = claims.table(
   'statement_imports',
@@ -64,16 +107,46 @@ export const statementImports = claims.table(
     // The original file; null when storing it failed (or before Dec 2026).
     s3Key: varchar('s3_key', { length: 500 }),
     columnMap: jsonb('column_map').notNull(),
+    // The saved answer it was read with (migration 0095).
+    layoutId: uuid('layout_id').references(() => statementLayouts.id, {
+      onDelete: 'set null',
+    }),
     lineCount: integer('line_count').notNull().default(0),
     matchedCount: integer('matched_count').notNull().default(0),
     unmatchedCount: integer('unmatched_count').notNull().default(0),
     matchedTotal: decimal('matched_total', { precision: 12, scale: 2 })
       .notNull()
       .default('0'),
+    // Migration 0084. sha256 of the file: the same file is one import.
+    fileHash: varchar('file_hash', { length: 64 }),
+    state: varchar('state', { length: 20 })
+      .$type<StatementImportState>()
+      .notNull()
+      .default('done'),
+    /** Why it was not processed; for staff. */
+    error: text('error'),
+    uploadedVia: varchar('uploaded_via', { length: 10 })
+      .$type<'firm' | 'staff'>()
+      .notNull()
+      .default('firm'),
+    processedAt: timestamp('processed_at', { withTimezone: true }),
+    // Counted in the file itself; null for imports from before 0084.
+    fileRows: integer('file_rows'),
+    fileTotal: decimal('file_total', { precision: 14, scale: 2 }),
+    // The period covered: from the rows, the head of the file, or staff.
+    periodFrom: date('period_from'),
+    periodTo: date('period_to'),
+    periodSource: varchar('period_source', { length: 10 }).$type<
+      'rows' | 'file' | 'staff'
+    >(),
+    periodNote: text('period_note'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   },
   (t) => ({
     firmIdx: index('statement_imports_firm_idx').on(t.lawFirmId, t.createdAt),
+    fileIdx: uniqueIndex('statement_imports_firm_file_uq')
+      .on(t.lawFirmId, t.fileHash)
+      .where(sql`${t.fileHash} is not null`),
   })
 );
 
@@ -335,7 +408,37 @@ export const lawFirmDebits = claims.table(
   })
 );
 
+/**
+ * Small refunds the firm's yearly invoice has settled (migration 0085).
+ * One row per claim, ever; what is still owed is read from the receipts
+ * (services/small-refunds.ts).
+ */
+export const smallRefundSettlements = claims.table(
+  'small_refund_settlements',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    claimId: uuid('claim_id').references(() => claimsTable.id, {
+      onDelete: 'set null',
+    }),
+    /** The year it was owed for, not the year it was settled in. */
+    year: integer('year').notNull(),
+    amount: decimal('amount', { precision: 12, scale: 2 }).notNull(),
+    /** The law firm's invoice. */
+    reference: varchar('reference', { length: 100 }).notNull(),
+    settledBy: uuid('settled_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    settledAt: timestamp('settled_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => ({
+    claimIdx: uniqueIndex('small_refund_settlements_claim_uq').on(t.claimId),
+  })
+);
+
 export type StatementImportRow = typeof statementImports.$inferSelect;
+export type StatementLayoutRow = typeof statementLayouts.$inferSelect;
 export type StatementLineRow = typeof statementLines.$inferSelect;
 export type FundsReceiptRow = typeof fundsReceipts.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;

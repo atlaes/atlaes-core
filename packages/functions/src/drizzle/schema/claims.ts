@@ -545,6 +545,12 @@ export const claimsTable = claims.table(
 
     // Employment with the German employer that granted the bAV
     employerName: varchar('employer_name', { length: 255 }), // → employer_name
+    // GPR: every employer the client named, the last one first; the first is
+    // also in employer_name. Empty on older claims (migration 0091).
+    employerNames: text('employer_names')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     employmentEndDate: date('employment_end_date'), // → employment_end_date
     employerPersonnelNumber: varchar('employer_personnel_number', {
       length: 50,
@@ -671,6 +677,10 @@ export const claimsTable = claims.table(
       withTimezone: true,
     }),
 
+    // GPR step order (migration 0082): 'order_first' = ordered before the
+    // certified A1002 is uploaded; NULL = the old order (services/orders).
+    orderFlow: varchar('order_flow', { length: 20 }),
+
     // Submission
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     pdfS3Key: varchar('pdf_s3_key', { length: 500 }),
@@ -733,6 +743,9 @@ export const claimsTable = claims.table(
     lawFirmOverdueWarnedAt: timestamp('law_firm_overdue_warned_at', {
       withTimezone: true,
     }),
+    // Stopped by ATLAES after the firm downloaded the pack (migration 0089,
+    // services/firm-stop.ts); empty again once released.
+    lawFirmStoppedAt: timestamp('law_firm_stopped_at', { withTimezone: true }),
 
     // DRV refund pack data (V0901/A1310/A1002) not covered by the intake
     // fields above; collected in the account flow before release.

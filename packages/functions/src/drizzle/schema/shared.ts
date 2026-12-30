@@ -77,6 +77,13 @@ export const documents = shared.table('documents', {
     'permanent'
   ), // 'permanent', 'temporary'
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  // The automatic check could not confirm the file and the client went on
+  // (migration 0083, services/unchecked-uploads); cleared by checkedAt.
+  uncheckedReason: varchar('unchecked_reason', { length: 40 }),
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  checkedBy: uuid('checked_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 
@@ -266,6 +273,14 @@ export const employers = shared.table(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** Type (utils/employers.ts); null = not recorded. */
+    kind: varchar('kind', { length: 30 }),
+    /** Id in the client's file, for a repeat import (migration 0091). */
+    seedId: varchar('seed_id', { length: 100 }),
+    /** Name in that file, kept when staff rename the entry. */
+    seedName: varchar('seed_name', { length: 255 }),
+    /** Set when staff add or change the entry: imports then leave it. */
+    staffEditedAt: timestamp('staff_edited_at', { withTimezone: true }),
     /** False hides it from the suggestions. */
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -273,5 +288,6 @@ export const employers = shared.table(
   },
   (t) => ({
     nameIdx: uniqueIndex('employers_name_idx').on(sql`lower(${t.name})`),
+    seedIdIdx: uniqueIndex('employers_seed_id_uq').on(t.seedId),
   })
 );

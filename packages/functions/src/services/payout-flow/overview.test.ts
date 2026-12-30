@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   countsOf,
   nextActionFor,
+  overviewStatusLabel,
   stallAlert,
   type OverviewRow,
 } from './overview';
@@ -14,6 +15,7 @@ const row = (o: Partial<OverviewRow>): OverviewRow => ({
   netEur: 6768.32,
   signedAt: '2026-12-18T08:00:00Z',
   method: 'SEPA',
+  methodName: 'SEPA in EUR',
   currency: 'EUR',
   destination: 'Germany · IBAN ending 3000',
   sentOn: null,
@@ -22,7 +24,10 @@ const row = (o: Partial<OverviewRow>): OverviewRow => ({
   receivedOn: null,
   parts: { sent: 0, total: 1 },
   status: 'preparing',
-  statusLabel: 'Preparing',
+  statusLabel: 'Awaiting Vividius transfer',
+  progress: null,
+  outstandingEur: 6768.32,
+  reason: null,
   nextAction: '',
   owner: null,
   nextFollowUpOn: null,
@@ -42,12 +47,38 @@ describe('payouts overview counters (v1.6 H01)', () => {
       row({ status: 'not_received' }),
       row({ status: 'on_hold', alerts: ['Payout hold'] }),
       row({ status: 'received', expectedArrival: today }),
+      // Completed without an answer: not open any more.
+      row({ status: 'completed' }),
     ];
     expect(countsOf(rows, today)).toEqual({
       open: 5,
       attention: 2,
       expectedToday: 1,
     });
+  });
+
+  it('names the stage as the handover does', () => {
+    expect(
+      (
+        [
+          ['preparing', 'SEPA'],
+          ['part_sent', 'FX'],
+          ['funding', 'FX'],
+          ['in_transit', 'SWIFT'],
+          ['on_hold', 'SEPA'],
+          ['not_received', 'SEPA'],
+          ['completed', 'SEPA'],
+        ] as const
+      ).map(([s, m]) => overviewStatusLabel(s, m))
+    ).toEqual([
+      'Awaiting Vividius transfer',
+      'Partially funded',
+      'Awaiting SummitFX dispatch',
+      'Transfer sent',
+      'On hold',
+      'Under investigation',
+      'No issue reported',
+    ]);
   });
 
   it('says what to do next', () => {

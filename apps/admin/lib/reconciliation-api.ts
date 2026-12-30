@@ -1,5 +1,6 @@
 import apiClient from './api';
-import type { MatchReason } from '@/components/portal-payouts/api';
+import { FUNDS_KEY } from './funds-received-api';
+import type { OutsideHandoff } from './letters-api';
 
 // Client for /api/admin/payouts/reconciliation: escrow receipts from the
 // firms' account statements that no case could be matched to. ATLAES
@@ -12,35 +13,66 @@ export interface ReconciliationCase {
   lawFirmRef: string | null;
 }
 
-export interface UnmatchedPayment {
-  id: string;
+/** Another credit with the same amount or reference within 14 days. */
+export interface SimilarCredit {
+  lineId: string;
+  fileName: string;
   lineNo: number;
   valueDate: string | null;
   amount: number | null;
   reference: string;
   payer: string;
-  matchReason: MatchReason | null;
+  sameAmount: boolean;
+  sameReference: boolean;
+  case: { claimId: string; name: string } | null;
+}
+
+export interface UnmatchedPayment {
+  id: string;
+  /** invalid: the row could not be read; it can only be dismissed. */
+  status: 'unmatched' | 'invalid';
+  bookingDate: string | null;
+  lineNo: number;
+  valueDate: string | null;
+  amount: number | null;
+  reference: string;
+  payer: string;
   matchReasonText: string | null;
   firmSuggestion: string | null;
   /** Why it waits: possible duplicate, booking failed or interrupted. */
   resolutionNote: string | null;
   /** Booked once and back after a cancelled release: managers only. */
   bookedBefore?: boolean;
+  similar: SimilarCredit[];
+  /** It may be the payment in `similar`: managers only, with evidence. */
+  disputed: boolean;
   importId: string;
   fileName: string;
   firm: { id: string; name: string } | null;
   suggestions: ReconciliationCase[];
 }
 
-const BASE = '/admin/payouts/reconciliation';
-
-/** Shared by the page and the nav count. */
-export const UNMATCHED_PAYMENTS_KEY = ['admin-unmatched-payments'];
-
-export async function getUnmatchedPayments(): Promise<UnmatchedPayment[]> {
-  const { data } = await apiClient.get(BASE);
-  return data.lines;
+/** A payment of a case that is not on the platform. */
+export interface OutsidePayment {
+  id: string;
+  lineNo: number;
+  valueDate: string | null;
+  amount: number | null;
+  reference: string;
+  payer: string;
+  fileName: string;
+  firm: string | null;
+  outside: OutsideHandoff;
 }
+
+export const OUTSIDE_PAYMENTS_KEY = [FUNDS_KEY, 'outside'];
+
+export async function getOutsidePayments(): Promise<OutsidePayment[]> {
+  const { data } = await apiClient.get('/admin/payouts/outside');
+  return data.payments;
+}
+
+const BASE = '/admin/payouts/reconciliation';
 
 export async function searchPaymentCases(
   lineId: string,
@@ -59,15 +91,18 @@ export interface AssignConfirmation {
   reassignmentReason?: string;
   /** Why this is a second, separate payment for the same case. */
   separateReason?: string;
+  /** With `separateReason`: what shows that they are two payments. */
+  duplicateEvidence?: string;
 }
 
 /**
- * Refusals with a next step: the first two take an AssignConfirmation, the
- * third is a second payment that has to wait for the client's signature.
+ * Refusals with a next step: the first three take an AssignConfirmation, the
+ * last is a second payment that has to wait for the client's signature.
  */
 export type AssignQuestion =
   | 'recorded_on_other_case'
   | 'funds_already_recorded'
+  | 'possible_duplicate'
   | 'second_payment_waits';
 
 export function assignQuestion(error: unknown): AssignQuestion | null {
@@ -75,6 +110,7 @@ export function assignQuestion(error: unknown): AssignQuestion | null {
     ?.response?.data?.code;
   return code === 'recorded_on_other_case' ||
     code === 'funds_already_recorded' ||
+    code === 'possible_duplicate' ||
     code === 'second_payment_waits'
     ? code
     : null;
@@ -95,7 +131,11 @@ export async function assignPayment(
 
 export async function dismissPayment(
   lineId: string,
-  note: string
+  note: string,
+  duplicateEvidence?: string
 ): Promise<void> {
-  await apiClient.post(`${BASE}/${lineId}/dismiss`, { note });
+  await apiClient.post(`${BASE}/${lineId}/dismiss`, {
+    note,
+    duplicateEvidence,
+  });
 }

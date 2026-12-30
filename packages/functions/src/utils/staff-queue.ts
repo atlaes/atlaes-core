@@ -91,20 +91,28 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'customer_updates',
     label: 'Customer updates',
-    types: ['customer_update'],
+    types: ['customer_update', 'client_request'],
   },
-  { key: 'documents', label: 'Documents', types: ['correction_review'] },
+  {
+    key: 'documents',
+    label: 'Documents',
+    types: ['correction_review', 'upload_check'],
+  },
   {
     key: 'applications',
     label: 'Applications',
     types: ['application_review', 'eligibility_review'],
   },
   { key: 'drv_letters', label: 'DRV letters', types: ['drv_letter'] },
-  { key: 'payments', label: 'Payments', types: ['payout_alert'] },
+  {
+    key: 'payments',
+    label: 'Payments',
+    types: ['payout_alert', 'possible_duplicate', 'outside_payment'],
+  },
   {
     key: 'internal_reviews',
     label: 'Internal reviews',
-    types: ['internal_review'],
+    types: ['internal_review', 'senior_review'],
     managersOnly: true,
   },
 ];

@@ -22,17 +22,23 @@ import {
 } from '@/components/ui';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
+import { DirectoriesCard } from '@/components/DirectoriesCard';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
+import { PayoutCompletionCard } from '@/components/PayoutCompletionCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
+import { TeamAccessCard } from '@/components/TeamAccessCard';
 import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
+import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
+import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -63,15 +69,20 @@ function SettingsContent() {
       <div className="max-w-2xl space-y-6">
         <PayoutSigningCard />
         <PayoutServiceCard />
+        <PayoutCompletionCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />
         <WorkingCalendarCard />
         <RefundDocumentsCard />
         <LexwareCard />
+        <TeamAccessCard />
         <StaffRolesCard />
         <StaffTaskOwnersCard />
         <StaffTargetsCard />
+        <StatementWarningCard />
+        <LawFirmMonitorSettingsCard />
+        <OfficeCallSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
@@ -80,6 +91,7 @@ function SettingsContent() {
           </h2>
           <EligibilityExclusionsCard />
         </div>
+        <DirectoriesCard />
       </div>
     </div>
   );

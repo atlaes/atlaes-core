@@ -148,12 +148,18 @@ describe('who may do what', () => {
     expect(mayEdit(viewer('me', 'caller'), call)).toBe(false);
   });
 
-  it('a caller has the calls assigned to them and assigns nothing', () => {
+  it('a caller has their own calls and those nobody owns, and assigns nothing', () => {
     const v = viewer('me', 'caller');
     const call = task({ ownerId: 'me', type: 'pension_office_call' });
     expect(maySee(v, call) && mayChange(v, call)).toBe(true);
     expect(mayAssign(v, call)).toBe(false);
-    expect(maySee(v, { ...call, ownerId: null, createdBy: 'me' })).toBe(false);
+    const free = { ...call, ownerId: null };
+    expect(maySee(v, free) && mayChange(v, free)).toBe(true);
+    expect(mayAssign(v, free)).toBe(false);
+    expect(maySee(v, { ...call, ownerId: 'other', createdBy: 'me' })).toBe(
+      false
+    );
+    expect(maySee(v, task({ ownerId: null }))).toBe(false);
     expect(maySee(v, task({ ownerId: 'me' }))).toBe(false);
   });
 

@@ -67,6 +67,20 @@ describe('forms', () => {
     expect(reasonField(owned, 'edit')).toBeNull();
   });
 
+  it('gives a call up by hand with a reason, never as done', () => {
+    const phone = task({
+      type: 'pension_office_call',
+      allowed: { ...none, close: true },
+    });
+    expect(taskButtons(phone).map((b) => b.label)).toEqual(['Not needed']);
+    expect(reasonField(phone, 'close')).toEqual({
+      label: 'Reason',
+      required: true,
+    });
+    expect(changeFormState(phone).outcome).toBe('cancelled');
+    expect(changeFormState(task()).outcome).toBe('done');
+  });
+
   it('sends what was entered', () => {
     const t = task({ owner: { id: 'a' }, priority: 'urgent' });
     const form = { ...changeFormState(t), text: ' why ' };

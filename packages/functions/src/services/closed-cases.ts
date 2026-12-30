@@ -21,7 +21,11 @@ import {
   resolveCaseType,
   type ClaimDocumentRole,
 } from '../drizzle/schema/claims';
-import { clientLetters } from '../drizzle/schema/client-updates';
+import { claimDocumentVersions } from '../drizzle/schema/client-requests';
+import {
+  clientLetters,
+  clientTaskDocuments,
+} from '../drizzle/schema/client-updates';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
@@ -33,6 +37,7 @@ import {
 import { invoices } from '../drizzle/schema/payout-queue';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { isUuid } from '../middleware/validate-uuid';
+import { isMissingTable, whenTableExists } from '../utils/missing-table';
 import { isValidIban } from './payout-flow/bank-validation';
 
 export type ClosedReason = 'completed' | 'rejected' | 'withdrawn';
@@ -70,11 +75,6 @@ const OPEN_ROLES: ReadonlySet<string> = new Set<ClaimDocumentRole>([
 ]);
 
 /** Deployed before migration 0069 was applied: no access was given yet. */
-function isMissingTable(error: unknown): boolean {
-  const e = error as { code?: string; cause?: { code?: string } } | null;
-  return e?.code === '42P01' || e?.cause?.code === '42P01';
-}
-
 async function activeAccess(
   claimIds: string[]
 ): Promise<Map<string, NonNullable<ClosedCase['access']>>> {
@@ -169,50 +169,78 @@ export async function classifyFile(
     .select({ id: documents.id })
     .from(documents)
     .where(eq(documents.s3Key, key));
-  const [roles, letters, decisions, summaries, uploads, firmLetters, bills] =
-    await Promise.all([
-      db
-        .select({
-          claimId: claimDocuments.claimId,
-          role: claimDocuments.documentRole,
-        })
-        .from(claimDocuments)
-        .where(inArray(claimDocuments.documentId, docs)),
-      db
-        .select({
-          claimId: claimCorrespondence.claimId,
-          direction: claimCorrespondence.direction,
-        })
-        .from(claimCorrespondence)
-        .where(inArray(claimCorrespondence.documentId, docs)),
-      db
-        .select({ claimId: payoutDecisions.claimId })
-        .from(payoutDecisions)
-        .where(inArray(payoutDecisions.documentId, docs)),
-      // SummitFX summaries show the account masked.
-      db
-        .select({ claimId: payoutReleases.claimId })
-        .from(payoutSummaries)
-        .innerJoin(
-          payoutReleases,
-          eq(payoutReleases.id, payoutSummaries.releaseId)
-        )
-        .where(inArray(payoutSummaries.documentId, docs)),
-      db
-        .select({ claimId: clientLetters.claimId })
-        .from(clientLetters)
-        .where(inArray(clientLetters.documentId, docs)),
-      db
-        .select({ claimId: lawFirmLetters.claimId })
-        .from(lawFirmLetters)
-        .where(eq(lawFirmLetters.s3Key, key)),
-      db
-        .select({ claimId: invoices.claimId })
-        .from(invoices)
-        .where(eq(invoices.pdfS3Key, key)),
-    ]);
+  // For a request (passport copy, certificates): application documents.
+  const requested = await db
+    .select({ claimId: clientTaskDocuments.claimId })
+    .from(clientTaskDocuments)
+    .where(inArray(clientTaskDocuments.documentId, docs));
+  const [
+    roles,
+    earlier,
+    letters,
+    decisions,
+    summaries,
+    uploads,
+    firmLetters,
+    bills,
+  ] = await Promise.all([
+    db
+      .select({
+        claimId: claimDocuments.claimId,
+        role: claimDocuments.documentRole,
+      })
+      .from(claimDocuments)
+      .where(inArray(claimDocuments.documentId, docs)),
+    // Replaced files: the same rule as for the current one.
+    whenTableExists(
+      () =>
+        db
+          .select({
+            claimId: claimDocumentVersions.claimId,
+            role: claimDocumentVersions.documentRole,
+          })
+          .from(claimDocumentVersions)
+          .where(inArray(claimDocumentVersions.documentId, docs)),
+      []
+    ),
+    db
+      .select({
+        claimId: claimCorrespondence.claimId,
+        direction: claimCorrespondence.direction,
+      })
+      .from(claimCorrespondence)
+      .where(inArray(claimCorrespondence.documentId, docs)),
+    db
+      .select({ claimId: payoutDecisions.claimId })
+      .from(payoutDecisions)
+      .where(inArray(payoutDecisions.documentId, docs)),
+    // SummitFX summaries show the account masked.
+    db
+      .select({ claimId: payoutReleases.claimId })
+      .from(payoutSummaries)
+      .innerJoin(
+        payoutReleases,
+        eq(payoutReleases.id, payoutSummaries.releaseId)
+      )
+      .where(inArray(payoutSummaries.documentId, docs)),
+    db
+      .select({ claimId: clientLetters.claimId })
+      .from(clientLetters)
+      .where(inArray(clientLetters.documentId, docs)),
+    db
+      .select({ claimId: lawFirmLetters.claimId })
+      .from(lawFirmLetters)
+      .where(eq(lawFirmLetters.s3Key, key)),
+    db
+      .select({ claimId: invoices.claimId })
+      .from(invoices)
+      .where(eq(invoices.pdfS3Key, key)),
+  ]);
   const uses = [
-    ...roles.map((r) => ({ claimId: r.claimId, open: OPEN_ROLES.has(r.role) })),
+    ...[...roles, ...earlier].map((r) => ({
+      claimId: r.claimId,
+      open: OPEN_ROLES.has(r.role),
+    })),
     // The generated application packs are filed as correspondence too.
     ...letters.map((r) => ({
       claimId: r.claimId,
@@ -221,6 +249,7 @@ export async function classifyFile(
     ...[...decisions, ...summaries, ...uploads, ...firmLetters, ...bills].map(
       (r) => ({ claimId: r.claimId, open: true })
     ),
+    ...requested.map((r) => ({ claimId: r.claimId, open: false })),
   ];
   return {
     claimIds: [

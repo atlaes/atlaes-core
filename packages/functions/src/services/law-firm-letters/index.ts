@@ -13,26 +13,27 @@
  *    the client (client-update contact → E2A/E2B draft), or mark handled.
  *    Nothing downstream starts automatically.
  *
- * OCR and storage reads go through `deps` so tests can replace them.
+ * The queue holds the letters of the other routes too (migration 0079):
+ * services/drv-letters takes those in; working on a letter is here for all.
  */
 
+import { publishedOn } from '../drv-letters/decision-copies';
 import { createHash, randomUUID } from 'crypto';
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
-import { downloadFile, getPresignedUrl, uploadFile } from '../../utils/s3';
+import { deleteFile, getPresignedUrl, uploadFile } from '../../utils/s3';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { payoutDecisions } from '../../drizzle/schema/payout';
 import {
-  claimCorrespondence,
   claimDocuments,
   claimsTable,
-  claimWorkflowStates,
   resolveCaseType,
   type ClaimCaseType,
 } from '../../drizzle/schema/claims';
 import {
   lawFirmLetters,
+  type LetterChannel,
   type LetterExtraction,
   type LetterMatchMethod,
   type LetterMatchReason,
@@ -40,7 +41,19 @@ import {
   type LetterStatus,
   type LetterType,
 } from '../../drizzle/schema/law-firm-letters';
-import { ocrDocumentText } from '../drv-refund-decision-extraction';
+import {
+  CASE_COLUMNS,
+  dayOf,
+  deps,
+  fileToCase,
+  fromFirm,
+  gprClaims,
+  letterCandidates,
+  OCR_TEXT_MAX,
+  receivedOn,
+  takeOffCase,
+  type LetterRow,
+} from '../drv-letters/filing';
 import {
   CORRESPONDENCE_ALLOWED_TYPES,
   CORRESPONDENCE_MAX_BYTES,
@@ -48,33 +61,22 @@ import {
 } from '../law-firm';
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
-import { isSurvivorClaim } from '../survivor-claim';
+import { clientLetters } from '../../drizzle/schema/client-updates';
 import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { handoffsOf, type OutsideView } from '../outside-handoffs/view';
 import {
   classifyLetter,
   extractLetterFields,
   hasRejectionWording,
   LETTER_TYPE_LABELS,
   matchLetter,
-  type LetterCandidate,
 } from './extract';
 
+export { deps };
 export { LETTER_TYPE_LABELS, MATCH_REASON_LABELS } from './extract';
 
-/** Stored OCR text is for the admin view only; the letter itself is the PDF. */
-const OCR_TEXT_MAX = 20_000;
 const FILE_URL_TTL_SECONDS = 300;
-
-export const deps = {
-  ocr: (file: { buf: Buffer; name: string; type: string }) =>
-    ocrDocumentText({
-      fileBuffer: file.buf,
-      fileName: file.name,
-      mimeType: file.type,
-    }),
-  download: (key: string) => downloadFile(key),
-};
 
 export interface Actor {
   id: string;
@@ -88,7 +90,18 @@ export interface CaseRef {
   lawFirmRef: string | null;
 }
 
-export interface FirmLetterView {
+/**
+ * All the firm learns about an upload (launch handover ch. 11): the file is
+ * here. Never what it was read as or whose case it is.
+ */
+export interface LetterReceipt {
+  /** The same file was here before; nothing was stored or started again. */
+  duplicate: boolean;
+  /** When this file first arrived. */
+  receivedAt: string;
+}
+
+interface LetterView {
   id: string;
   fileName: string;
   createdAt: string;
@@ -99,15 +112,27 @@ export interface FirmLetterView {
   case: CaseRef | null;
 }
 
-export interface UploadResult {
-  duplicate: boolean;
-  letter: FirmLetterView;
-}
-
-export interface AdminLetterView extends FirmLetterView {
+export interface AdminLetterView extends LetterView {
   /** The service of the claim it is filed to; null when it is not filed. */
   caseType: ClaimCaseType | null;
-  firm: { id: string; name: string };
+  /** Null: not from a law firm. */
+  firm: { id: string; name: string } | null;
+  channel: LetterChannel;
+  /** The date given with it: by the client, the firm or staff. */
+  receivedDate: string | null;
+  /** Handed in for this case; still to confirm while `case` is null. */
+  knownCase: CaseRef | null;
+  emailFrom: string | null;
+  intakeNote: string | null;
+  /** The same file came in more than once; other letters of the queue. */
+  sameFile: { id: string; channel: LetterChannel; createdAt: string }[];
+  /** Someone outside the platform handles it. */
+  outside: OutsideView | null;
+  /**
+   * An open client's copy of a decision, and one was published on the
+   * claim: when. Staff check whether it is the same letter.
+   */
+  decisionPublishedAt: string | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;
@@ -135,8 +160,6 @@ export class LetterError extends Error {
   }
 }
 
-type LetterRow = typeof lawFirmLetters.$inferSelect;
-
 /** How the staff task of the letter says it was closed. */
 const HANDLED_AS: Record<LetterNextStep, string> = {
   record_decision: 'Decision recorded',
@@ -144,16 +167,18 @@ const HANDLED_AS: Record<LetterNextStep, string> = {
   mark_handled: 'Marked as handled',
 };
 
-const CASE_COLUMNS = {
-  claimId: claimsTable.id,
-  firstName: claimsTable.firstName,
-  lastName: claimsTable.lastName,
-  birthName: claimsTable.birthName,
-  vsnr: claimsTable.vsnr,
-  svNummer: claimsTable.svNummer,
-  lawFirmRef: claimsTable.lawFirmRef,
-  status: claimsTable.status,
-};
+/** The client's own record of the letter follows the queue. */
+export async function clientLetterReviewed(
+  tx: any,
+  letter: LetterRow,
+  actorId: string
+): Promise<void> {
+  if (letter.sourceType === 'client_letter' && letter.sourceId)
+    await tx
+      .update(clientLetters)
+      .set({ reviewedAt: new Date(), reviewedBy: actorId })
+      .where(eq(clientLetters.id, letter.sourceId));
+}
 
 function caseRef(c: {
   claimId: string;
@@ -173,46 +198,21 @@ function caseRef(c: {
 }
 
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
-const dayOf = (d: Date) => d.toISOString().slice(0, 10);
 
-/**
- * The firm's GPR cases the letter may belong to: never another firm's, and
- * never another service's (ATLAES can still file to those by hand).
- */
-async function firmCandidates(firmId: string): Promise<LetterCandidate[]> {
-  const rows = await db
-    .select({
-      ...CASE_COLUMNS,
-      formerNames: claimsTable.formerNames,
-      claimType: claimsTable.claimType,
-      lateSpouse: claimsTable.lateSpouse,
-      caseType: claimsTable.caseType,
-      pensionType: claimsTable.pensionType,
-      applicationId: claimsTable.applicationId,
-    })
-    .from(claimsTable)
-    .where(and(firmClaimScope(firmId), ne(claimsTable.status, 'draft')));
-  return rows
-    .filter((r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund')
-    .map((r: (typeof rows)[number]) => ({
-      ...r,
-      // Letters on a survivor claim may name the insured person instead.
-      insured: isSurvivorClaim(r) ? (r.lateSpouse ?? null) : null,
-    }));
-}
-
-async function firmCase(firmId: string, claimId: string) {
+/** A firm's letter goes to that firm's cases, any other to a GPR case. */
+async function caseFor(firmId: string | null, claimId: string) {
   const [row] = await db
     .select(CASE_COLUMNS)
     .from(claimsTable)
     .where(
       and(
-        firmClaimScope(firmId),
+        firmId ? firmClaimScope(firmId) : undefined,
         ne(claimsTable.status, 'draft'),
         eq(claimsTable.id, claimId)
       )
     )
     .limit(1);
+  if (row && !firmId && !(await gprClaims([claimId])).size) return null;
   return row ?? null;
 }
 
@@ -245,22 +245,63 @@ async function caseTypesById(
   );
 }
 
-/**
- * Letters that are not a refund decision, by the same marks as
- * LawFirmService.isPayoutDocument.
- */
-const notPayoutDocument = () =>
-  and(
-    ne(lawFirmLetters.letterType, 'refund_decision'),
-    or(
-      isNull(lawFirmLetters.nextStepAction),
-      ne(lawFirmLetters.nextStepAction, 'record_decision')
-    ),
-    sql`not exists (select 1 from ${payoutDecisions} where ${payoutDecisions.documentId} = ${lawFirmLetters.documentId})`,
-    sql`not exists (select 1 from ${claimDocuments} where ${claimDocuments.documentId} = ${lawFirmLetters.documentId} and ${claimDocuments.documentRole} = 'drv_refund_decision')`
-  );
+const isOpenDecision = (l: LetterRow) =>
+  l.channel === 'client_decision' && l.nextStepStatus === 'pending';
 
-async function loadLetter(letterId: string): Promise<LetterRow> {
+async function sameFiles(
+  shas: string[]
+): Promise<
+  { id: string; sha: string; channel: LetterChannel; createdAt: Date }[]
+> {
+  if (!shas.length) return [];
+  return db
+    .select({
+      id: lawFirmLetters.id,
+      sha: lawFirmLetters.fileSha256,
+      channel: lawFirmLetters.channel,
+      createdAt: lawFirmLetters.createdAt,
+    })
+    .from(lawFirmLetters)
+    .where(inArray(lawFirmLetters.fileSha256, shas))
+    .orderBy(lawFirmLetters.createdAt);
+}
+
+/** Refuses what the state of the letter does not allow. */
+function assertWorkable(letter: LetterRow): void {
+  if (letter.status === 'outside')
+    throw new LetterError(
+      'Invalid: this letter is handled outside the platform. Take that back first.',
+      409,
+      'handled_outside'
+    );
+  if (letter.channel === 'client_decision')
+    throw new LetterError(
+      'Invalid: this is the client’s copy of the refund decision. Verify and publish it, or reject the upload, under Payout on the claim.',
+      409,
+      'verify_on_claim'
+    );
+}
+
+/** Locks the letter and refuses when someone else worked on it meanwhile. */
+export async function lockUnchanged(tx: any, letter: LetterRow): Promise<void> {
+  const [now] = await tx
+    .select()
+    .from(lawFirmLetters)
+    .where(eq(lawFirmLetters.id, letter.id))
+    .for('update');
+  if (
+    !now ||
+    now.status !== letter.status ||
+    now.claimId !== letter.claimId ||
+    now.nextStepStatus !== letter.nextStepStatus
+  )
+    throw new LetterError(
+      'Invalid: the letter was changed meanwhile. Please reload.',
+      409
+    );
+}
+
+export async function loadLetter(letterId: string): Promise<LetterRow> {
   const [row] = await db
     .select()
     .from(lawFirmLetters)
@@ -268,63 +309,6 @@ async function loadLetter(letterId: string): Promise<LetterRow> {
     .limit(1);
   if (!row) throw new LetterError('Letter not found', 404);
   return row;
-}
-
-/**
- * Correspondence entry + case event + audit row for a letter filed to a
- * case. Runs inside the caller's transaction.
- */
-async function fileToCase(
-  tx: any,
-  letter: LetterRow,
-  claim: { claimId: string; status: string | null },
-  by: { userId: string | null; role: 'law_firm' | 'admin' },
-  method: LetterMatchMethod
-): Promise<string> {
-  const [corr] = await tx
-    .insert(claimCorrespondence)
-    .values({
-      claimId: claim.claimId,
-      documentId: letter.documentId,
-      direction: 'provider_in',
-      source: 'return_channel',
-      lawFirmId: letter.lawFirmId,
-      uploadedBy: letter.uploadedBy,
-      receivedDate: dayOf(letter.createdAt),
-      note: `${LETTER_TYPE_LABELS[letter.letterType]} · return channel`,
-    })
-    .returning({ id: claimCorrespondence.id });
-  await tx.insert(claimWorkflowStates).values({
-    claimId: claim.claimId,
-    state: claim.status ?? 'submitted',
-    previousState: claim.status,
-    triggeredBy: by.role,
-    metadata: {
-      type: 'law_firm_event',
-      event: 'drv_letter_received',
-      letterId: letter.id,
-      letterType: letter.letterType,
-      letterDate: letter.extracted?.letterDate ?? null,
-      fileName: letter.fileName,
-      correspondenceId: corr.id,
-      matchMethod: method,
-      firmId: letter.lawFirmId,
-      userId: by.userId,
-    },
-  });
-  await tx.insert(auditLogs).values({
-    userId: by.userId,
-    action: 'drv_letter_filed',
-    resource: 'claim',
-    resourceId: claim.claimId,
-    details: {
-      letterId: letter.id,
-      correspondenceId: corr.id,
-      matchMethod: method,
-      letterType: letter.letterType,
-    },
-  });
-  return corr.id;
 }
 
 export class LawFirmLettersService {
@@ -338,9 +322,7 @@ export class LawFirmLettersService {
     userId: string;
     file: File;
     ip?: string | null;
-    /** The uploader has no payout right (answer for a duplicate). */
-    hidePayoutDocuments?: boolean;
-  }): Promise<UploadResult> {
+  }): Promise<LetterReceipt> {
     const { firmId, userId, file } = input;
     if (file.size === 0)
       throw new LetterError('Invalid file: the file is empty');
@@ -354,40 +336,9 @@ export class LawFirmLettersService {
     const sha = createHash('sha256').update(buf).digest('hex');
     const fileName = (file.name || 'letter').slice(0, 255);
 
-    const [existing] = await db
-      .select({ id: lawFirmLetters.id })
-      .from(lawFirmLetters)
-      .where(
-        and(
-          eq(lawFirmLetters.lawFirmId, firmId),
-          eq(lawFirmLetters.fileSha256, sha),
-          ne(lawFirmLetters.status, 'dismissed')
-        )
-      )
-      .limit(1);
-    if (existing) {
-      await db.insert(auditLogs).values({
-        userId,
-        action: 'law_firm_letter_duplicate',
-        resource: 'law_firm_letter',
-        resourceId: existing.id,
-        details: { firmId, fileName },
-        ipAddress: input.ip ?? null,
-      });
-      const [view] = await this.listForFirm(firmId, { ids: [existing.id] });
-      const [open] = input.hidePayoutDocuments
-        ? await this.listForFirm(firmId, {
-            ids: [existing.id],
-            hidePayoutDocuments: true,
-          })
-        : [view];
-      // A refund decision someone sent before: say that it is here, not
-      // whose case it is or who sent it.
-      return {
-        duplicate: true,
-        letter: open ?? { ...view, fileName, uploadedBy: null, case: null },
-      };
-    }
+    const audit = { userId, fileName, ip: input.ip ?? null };
+    const known = await this.sameFile(db, firmId, sha);
+    if (known) return this.repeated(db, firmId, known, audit);
 
     const ext = fileName.split('.').pop()?.toLowerCase() || 'bin';
     const s3Key = `law-firm-letters/${firmId}/${randomUUID()}.${ext}`;
@@ -402,15 +353,36 @@ export class LawFirmLettersService {
       logger.warn('Return channel: OCR failed', { firmId, ocrError });
     }
 
-    const extracted = text ? extractLetterFields(text) : null;
-    const letterType: LetterType = text ? classifyLetter(text) : 'other';
-    const match =
-      text && extracted
-        ? matchLetter(text, extracted, await firmCandidates(firmId))
-        : null;
-    const claim = match?.claimId ? await firmCase(firmId, match.claimId) : null;
+    // The file is stored: whatever fails from here on is ATLAES's to sort
+    // out, never a reason for the firm to send it again.
+    let extracted: LetterExtraction | null = null;
+    let letterType: LetterType = 'other';
+    let match: ReturnType<typeof matchLetter> | null = null;
+    let claim: Awaited<ReturnType<typeof caseFor>> | null = null;
+    if (text) {
+      try {
+        extracted = extractLetterFields(text);
+        letterType = classifyLetter(text);
+        match = matchLetter(text, extracted, await letterCandidates(firmId));
+        claim = match.claimId ? await caseFor(firmId, match.claimId) : null;
+      } catch (error) {
+        match = null;
+        claim = null;
+        logger.error('Return channel: matching failed', {
+          firmId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
-    const letterId = await db.transaction(async (tx: any) => {
+    const receipt = await db.transaction(async (tx: any) => {
+      // The same file sent twice at the same moment (a retry while the first
+      // is still being read) is one letter.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`law-firm-letter:${firmId}:${sha}`}, 0))`
+      );
+      const twin = await this.sameFile(tx, firmId, sha);
+      if (twin) return this.repeated(tx, firmId, twin, audit);
       const [doc] = await tx
         .insert(documents)
         .values({
@@ -477,51 +449,57 @@ export class LawFirmLettersService {
         ipAddress: input.ip ?? null,
       });
       await StaffTaskSources.letterReceived(tx, row.id);
-      return row.id as string;
+      return {
+        duplicate: false,
+        receivedAt: row.createdAt.toISOString(),
+      };
     });
-
-    const [view] = await this.listForFirm(firmId, { ids: [letterId] });
-    return { duplicate: false, letter: view };
+    if (receipt.duplicate)
+      await deleteFile(s3Key).catch((error) =>
+        logger.warn('Return channel: second copy not removed', {
+          s3Key,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    return receipt;
   }
 
-  /** The firm's own uploads, newest first. */
-  static async listForFirm(
+  /** The letter with exactly this file; dismissed ones may come again. */
+  private static async sameFile(
+    exec: any,
     firmId: string,
-    opts: {
-      ids?: string[];
-      limit?: number;
-      /** Leave out refund decisions (reader without the payout right). */
-      hidePayoutDocuments?: boolean;
-    } = {}
-  ): Promise<FirmLetterView[]> {
-    const rows = await db
-      .select({ letter: lawFirmLetters, uploadedBy: users.email })
+    sha: string
+  ): Promise<{ id: string; createdAt: Date } | null> {
+    const [row] = await exec
+      .select({ id: lawFirmLetters.id, createdAt: lawFirmLetters.createdAt })
       .from(lawFirmLetters)
-      .leftJoin(users, eq(users.id, lawFirmLetters.uploadedBy))
       .where(
         and(
           eq(lawFirmLetters.lawFirmId, firmId),
-          opts.ids ? inArray(lawFirmLetters.id, opts.ids) : undefined,
-          opts.hidePayoutDocuments ? notPayoutDocument() : undefined
+          eq(lawFirmLetters.channel, 'firm_bulk'),
+          eq(lawFirmLetters.fileSha256, sha),
+          ne(lawFirmLetters.status, 'dismissed')
         )
       )
-      .orderBy(desc(lawFirmLetters.createdAt))
-      .limit(opts.limit ?? 50);
-    const cases = await casesById(
-      rows
-        .map((r: { letter: LetterRow }) => r.letter.claimId)
-        .filter((id: string | null): id is string => !!id)
-    );
-    return rows.map((r: { letter: LetterRow; uploadedBy: string | null }) => ({
-      id: r.letter.id,
-      fileName: r.letter.fileName,
-      createdAt: r.letter.createdAt.toISOString(),
-      uploadedBy: r.uploadedBy,
-      status: r.letter.status,
-      letterType: r.letter.letterType,
-      matchReason: r.letter.matchReason,
-      case: r.letter.claimId ? (cases.get(r.letter.claimId) ?? null) : null,
-    }));
+      .limit(1);
+    return row ?? null;
+  }
+
+  private static async repeated(
+    exec: any,
+    firmId: string,
+    known: { id: string; createdAt: Date },
+    by: { userId: string; fileName: string; ip: string | null }
+  ): Promise<LetterReceipt> {
+    await exec.insert(auditLogs).values({
+      userId: by.userId,
+      action: 'law_firm_letter_duplicate',
+      resource: 'law_firm_letter',
+      resourceId: known.id,
+      details: { firmId, fileName: by.fileName },
+      ipAddress: by.ip,
+    });
+    return { duplicate: true, receivedAt: known.createdAt.toISOString() };
   }
 
   // -------------------------------------------------------------------------
@@ -583,11 +561,20 @@ export class LawFirmLettersService {
     const caseIds = new Set<string>();
     for (const r of rows as Row[]) {
       if (r.letter.claimId) caseIds.add(r.letter.claimId);
+      if (r.letter.knownClaimId) caseIds.add(r.letter.knownClaimId);
       for (const id of r.letter.candidateClaimIds ?? []) caseIds.add(id);
     }
-    const [cases, caseTypes] = await Promise.all([
+    const letterIds = (rows as Row[]).map((r) => r.letter.id);
+    const [cases, caseTypes, outside, copies, published] = await Promise.all([
       casesById([...caseIds]),
       caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
+      handoffsOf('letter', letterIds),
+      sameFiles((rows as Row[]).map((r) => r.letter.fileSha256)),
+      publishedOn(
+        (rows as Row[]).flatMap((r) =>
+          isOpenDecision(r.letter) ? (r.letter.claimId ?? []) : []
+        )
+      ),
     ]);
     return (rows as Row[]).map((r) => ({
       id: r.letter.id,
@@ -601,7 +588,27 @@ export class LawFirmLettersService {
       caseType: r.letter.claimId
         ? (caseTypes.get(r.letter.claimId) ?? null)
         : null,
-      firm: { id: r.letter.lawFirmId, name: r.firmName },
+      firm: r.letter.lawFirmId
+        ? { id: r.letter.lawFirmId, name: r.firmName }
+        : null,
+      channel: r.letter.channel,
+      receivedDate: r.letter.receivedDate,
+      knownCase: r.letter.knownClaimId
+        ? (cases.get(r.letter.knownClaimId) ?? null)
+        : null,
+      emailFrom: r.letter.emailFrom,
+      intakeNote: r.letter.intakeNote,
+      sameFile: copies
+        .filter((x) => x.sha === r.letter.fileSha256 && x.id !== r.letter.id)
+        .map(({ id, channel, createdAt }) => ({
+          id,
+          channel,
+          createdAt: createdAt.toISOString(),
+        })),
+      outside: outside.get(r.letter.id) ?? null,
+      decisionPublishedAt: isOpenDecision(r.letter)
+        ? (published.get(r.letter.claimId!) ?? null)
+        : null,
       fileType: r.letter.fileType,
       fileSize: r.letter.fileSize,
       ocrStatus: r.letter.ocrStatus,
@@ -620,6 +627,11 @@ export class LawFirmLettersService {
       handledAt: iso(r.letter.handledAt),
       handledNote: r.letter.handledNote,
     }));
+  }
+
+  /** A letter can be handed in for a GPR claim that is not a draft. */
+  static async mayReceive(claimId: string): Promise<boolean> {
+    return !!(await caseFor(null, claimId));
   }
 
   static async getAdmin(letterId: string): Promise<AdminLetterView> {
@@ -644,7 +656,7 @@ export class LawFirmLettersService {
     return { url, fileName: letter.fileName, fileType: letter.fileType };
   }
 
-  /** The letter's firm's cases matching a name, VSNR or AZ. */
+  /** Cases matching a name, VSNR or AZ: the firm's, or all GPR cases. */
   static async searchCases(letterId: string, q: string): Promise<CaseRef[]> {
     const letter = await loadLetter(letterId);
     const term = q.trim();
@@ -656,7 +668,7 @@ export class LawFirmLettersService {
       .from(claimsTable)
       .where(
         and(
-          firmClaimScope(letter.lawFirmId),
+          letter.lawFirmId ? firmClaimScope(letter.lawFirmId) : undefined,
           ne(claimsTable.status, 'draft'),
           or(
             sql`(coalesce(${claimsTable.firstName}, '') || ' ' || coalesce(${claimsTable.lastName}, '')) ilike ${like}`,
@@ -668,8 +680,14 @@ export class LawFirmLettersService {
         )
       )
       .orderBy(desc(claimsTable.updatedAt))
-      .limit(20);
-    return rows.map(caseRef);
+      .limit(letter.lawFirmId ? 20 : 60);
+    const gpr = letter.lawFirmId
+      ? null
+      : await gprClaims(rows.map((r: { claimId: string }) => r.claimId));
+    return rows
+      .filter((r: { claimId: string }) => !gpr || gpr.has(r.claimId))
+      .slice(0, 20)
+      .map(caseRef);
   }
 
   /**
@@ -683,6 +701,7 @@ export class LawFirmLettersService {
     note: string | null
   ): Promise<AdminLetterView> {
     const letter = await loadLetter(letterId);
+    assertWorkable(letter);
     if (letter.status === 'dismissed') {
       throw new LetterError('Invalid: the letter was dismissed', 409);
     }
@@ -695,39 +714,20 @@ export class LawFirmLettersService {
     if (letter.claimId === claimId) {
       throw new LetterError('Invalid: the letter is already on this case');
     }
-    const claim = await firmCase(letter.lawFirmId, claimId);
+    const claim = await caseFor(letter.lawFirmId, claimId);
     if (!claim) throw new LetterError('Claim not found', 404);
 
     await db.transaction(async (tx: any) => {
-      if (letter.correspondenceId && letter.claimId) {
-        // Moved: the wrong case loses the correspondence entry and gets a
-        // note; the first event stays as history.
-        await tx
-          .delete(claimCorrespondence)
-          .where(eq(claimCorrespondence.id, letter.correspondenceId));
-        const [prev] = await tx
-          .select({ status: claimsTable.status })
-          .from(claimsTable)
-          .where(eq(claimsTable.id, letter.claimId))
-          .limit(1);
-        if (prev) {
-          await tx.insert(claimWorkflowStates).values({
-            claimId: letter.claimId,
-            state: prev.status,
-            previousState: prev.status,
-            triggeredBy: 'admin',
-            metadata: {
-              type: 'admin_note',
-              note: `DRV letter ${letter.fileName} moved to another case by ATLAES (wrong match).`,
-              letterId: letter.id,
-              adminId: actor.id,
-            },
-          });
-        }
-      }
+      await lockUnchanged(tx, letter);
+      // Filed there, or uploaded there by the firm and not confirmed yet.
+      const before =
+        letter.claimId ??
+        (letter.correspondenceId ? letter.knownClaimId : null);
+      const moved = !!before && before !== claimId;
+      if (moved) await takeOffCase(tx, letter, before, actor.id);
       const correspondenceId = await fileToCase(
         tx,
-        letter,
+        moved ? { ...letter, correspondenceId: null } : letter,
         claim,
         { userId: actor.id, role: 'admin' },
         'admin'
@@ -773,6 +773,7 @@ export class LawFirmLettersService {
     note: string
   ): Promise<AdminLetterView> {
     const letter = await loadLetter(letterId);
+    assertWorkable(letter);
     if (letter.claimId) {
       throw new LetterError(
         'Invalid: the letter is filed to a case; mark it handled instead',
@@ -783,6 +784,7 @@ export class LawFirmLettersService {
       throw new LetterError('Invalid: the letter was already dismissed', 409);
     }
     await db.transaction(async (tx: any) => {
+      await lockUnchanged(tx, letter);
       await tx
         .update(lawFirmLetters)
         .set({
@@ -805,6 +807,7 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: `Dismissed: ${note}`,
       });
+      await clientLetterReviewed(tx, letter, actor.id);
     });
     return this.getAdmin(letterId);
   }
@@ -838,6 +841,7 @@ export class LawFirmLettersService {
     actor: Actor
   ): Promise<{ letter: AdminLetterView; result: Record<string, unknown> }> {
     const letter = await loadLetter(letterId);
+    assertWorkable(letter);
     if (!letter.claimId) {
       throw new LetterError('Invalid: file the letter to a case first', 409);
     }
@@ -877,12 +881,16 @@ export class LawFirmLettersService {
           file,
           // The upload day is the closest we know unless ATLAES enters it.
           // The objection deadline never follows from it.
-          receivedAt: input.receivedAt || dayOf(letter.createdAt),
+          receivedAt: input.receivedAt || receivedOn(letter),
+          atlaesReceivedAt: receivedOn(letter),
           notificationDate: input.notificationDate,
           objectionDeadline: input.objectionDeadline,
           confirmRefundDecision: input.confirmRefundDecision,
           decisionTypeOverride: override,
           letterType: letter.letterType,
+          // The letter itself becomes the decision file, once checked.
+          documentId: letter.documentId,
+          verifyFirst: true,
         },
         actor
       );
@@ -894,7 +902,13 @@ export class LawFirmLettersService {
           contactDate: letter.extracted?.letterDate ?? dayOf(new Date()),
           channel: 'written',
           type: 'info_request',
-          outcome: `DRV letter received via the law firm (${letter.fileName}).`,
+          outcome: `DRV letter received ${
+            fromFirm(letter)
+              ? 'via the law firm'
+              : letter.channel === 'staff_email'
+                ? 'by e-mail'
+                : 'from the client'
+          } (${letter.fileName}).`,
           summaryEn: input.note ?? null,
           updateWarranted: true,
           infoRequestSource: input.infoRequestSource,
@@ -931,6 +945,7 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: [HANDLED_AS[input.action], note].filter(Boolean).join(': '),
       });
+      await clientLetterReviewed(tx, letter, actor.id);
     });
     return { letter: await this.getAdmin(letterId), result };
   }

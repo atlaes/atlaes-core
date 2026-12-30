@@ -4,7 +4,6 @@ import React, { useState, useEffect } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
-import { EmployerInput } from '../EmployerInput';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -32,8 +31,6 @@ export default function GermanSocialInsurance({
   const { goToNextStep } = useClaimsStore();
 
   const [svNumber, setSvNumber] = useState('');
-  // Optional; helps the team place the record, never decides entitlement.
-  const [employer, setEmployer] = useState('');
   // Time paid into the German pension insurance. The DRV pack needs it
   // (from 60 months a Willenserklärung is added for non-agreement states);
   // an estimate is fine, the DRV checks it against its own record.
@@ -48,10 +45,6 @@ export default function GermanSocialInsurance({
       setSvNumber(claim.germanSocialInsuranceNumber);
     }
   }, [claim?.germanSocialInsuranceNumber]);
-
-  useEffect(() => {
-    if (claim?.employerName) setEmployer(claim.employerName);
-  }, [claim?.employerName]);
 
   useEffect(() => {
     const total = claim?.germanContributionMonths;
@@ -108,7 +101,6 @@ export default function GermanSocialInsurance({
       data: {
         // Sent even when empty so a cleared number is cleared on the claim.
         germanSocialInsuranceNumber: svNumber.trim(),
-        employerName: employer.trim(),
         germanContributionMonths: contributionMonths,
       },
     });
@@ -202,25 +194,6 @@ export default function GermanSocialInsurance({
           <span className="claims-help-text">
             If unavailable, the Pension Office may need more time to locate your
             pension record.
-          </span>
-        </div>
-
-        <div className="claims-form-group">
-          <label htmlFor="employerName" className="claims-label">
-            Last employer in Germany (optional)
-          </label>
-          <EmployerInput
-            id="employerName"
-            value={employer}
-            onChange={setEmployer}
-            placeholder="Start typing the company name"
-            className="claims-input"
-            disabled={isSubmitting}
-            describedBy="employerNameHelp"
-          />
-          <span className="claims-help-text" id="employerNameHelp">
-            Choose a suggestion or type the name yourself. You can also leave
-            this empty.
           </span>
         </div>
 

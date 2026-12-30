@@ -29,12 +29,16 @@ import {
   type EscrowDecision,
   type EscrowRelease,
   type EscrowTransfer,
+  type WaitingDecision,
 } from '@/lib/escrow-payout-api';
+import { DecisionFromFile } from '@/components/DecisionFromFile';
+import { findingsMissing } from '@/lib/decision-check-rules';
 import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
 } from '@/components/DecisionOverride';
+import { METHOD_NAMES } from '@/lib/payout-detail-rules';
 import { getClaimDetail } from '@/lib/admin-api';
 import {
   ENDED_CLIENT_TEXT,
@@ -43,8 +47,11 @@ import {
 } from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
+import { PayoutReleaseDetail } from './PayoutReleaseDetail';
+import { useCan } from '@/contexts/AuthContext';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -58,6 +65,7 @@ import {
 
 const TEMPLATE_LABELS: Record<string, string> = {
   E1R: 'E1R payout invitation (decision matched)',
+  E2G: 'E2G first payout reminder',
   E2R: 'E2R payout reminder',
   E1A: 'E1A review + release invitation',
   E1B: 'E1B review only (late decision)',
@@ -72,15 +80,11 @@ const TEMPLATE_LABELS: Record<string, string> = {
   E4D: 'E4D transfer on its way',
   E4R: 'E4R payment confirmation available',
   E4A: 'E4A payment sent',
-  E4B: 'E4B TransferMate payment sent',
+  E4B: 'E4B SummitFX payment sent',
   E5: 'E5 arrival check',
 };
 
-const ROUTE_LABEL: Record<string, string> = {
-  A: 'SEPA (EUR)',
-  B: 'TransferMate',
-  C: 'SWIFT (EUR)',
-};
+const ROUTE_LABEL = METHOD_NAMES;
 
 /**
  * Claim page: escrow payout controls. Payout hold and contact pause,
@@ -90,9 +94,12 @@ const ROUTE_LABEL: Record<string, string> = {
  */
 export function EscrowPayoutCard({
   claimId,
+  openRelease = null,
   wrap,
 }: {
   claimId: string;
+  /** The payout a link asked for: marked, or said that it is not here. */
+  openRelease?: string | null;
   wrap: (body: React.ReactNode) => React.ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -101,6 +108,9 @@ export function EscrowPayoutCard({
   const refresh = () => {
     // A payout alert is also a staff task on this page.
     queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+    queryClient.invalidateQueries({
+      queryKey: ['admin-payout-detail', claimId],
+    });
     return queryClient.invalidateQueries({ queryKey: key });
   };
   const act = useMutation({
@@ -123,6 +133,12 @@ export function EscrowPayoutCard({
 
   return wrap(
     <div className="space-y-5 text-sm">
+      {openRelease &&
+        !(s.releases ?? []).some((r) => r.releaseId === openRelease) && (
+          <p className="text-sm text-amber-700">
+            The payout of this link is not on this claim any more.
+          </p>
+        )}
       {/* Hold */}
       <div className="space-y-2">
         <StatusDot tone={s.hold ? 'bad' : 'good'}>
@@ -267,12 +283,21 @@ export function EscrowPayoutCard({
               that the decision has not arrived.
             </p>
           )}
-          {s.pendingUpload && (
+          {s.pendingUploads.map((u) => (
             <PublishUpload
+              key={u.decisionId}
               claimId={claimId}
               today={s.today}
-              upload={s.pendingUpload}
+              upload={u}
               withDeadline={s.readinessGated}
+              onDone={refresh}
+            />
+          ))}
+          {s.pendingUploads.length === 0 && s.decisionFiles.length > 0 && (
+            <DecisionFromFile
+              claimId={claimId}
+              today={s.today}
+              files={s.decisionFiles}
               onDone={refresh}
             />
           )}
@@ -317,6 +342,22 @@ export function EscrowPayoutCard({
         </ClosedCaseLock>
       )}
 
+      {s.readinessGated && (s.releases ?? []).length > 0 && (
+        <div className="space-y-3">
+          {(s.releases ?? []).map((r) => (
+            <PayoutReleaseDetail
+              key={r.releaseId}
+              claimId={claimId}
+              releaseId={r.releaseId}
+              title={`Payout ${r.releaseId.slice(0, 8)} · ${euro(r.clientAmountEur)} to the client`}
+              today={s.today}
+              templateLabels={TEMPLATE_LABELS}
+              onChanged={refresh}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (
         <div className="space-y-3">
@@ -324,16 +365,26 @@ export function EscrowPayoutCard({
             Releases
           </h3>
           {(s.releases ?? []).map((r) => (
-            <ClosedCaseLock key={r.releaseId} control="payoutRelease">
-              <ReleaseRow
-                claimId={claimId}
-                today={s.today}
-                r={r}
-                onHold={!!s.hold}
-                transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
-                onDone={refresh}
-              />
-            </ClosedCaseLock>
+            <div
+              key={r.releaseId}
+              id={releaseAnchor(r.releaseId)}
+              className={`scroll-mt-24 rounded-md ${
+                r.releaseId === openRelease ? 'ring-2 ring-blue-500' : ''
+              }`}
+            >
+              <ClosedCaseLock control="payoutRelease">
+                <ReleaseRow
+                  claimId={claimId}
+                  today={s.today}
+                  r={r}
+                  onHold={!!s.hold}
+                  transfer={s.transfers.find(
+                    (t) => t.releaseId === r.releaseId
+                  )}
+                  onDone={refresh}
+                />
+              </ClosedCaseLock>
+            </div>
           ))}
         </div>
       )}
@@ -359,7 +410,9 @@ export function EscrowPayoutCard({
                 today={s.today}
                 t={t}
                 release={s.releases.find((x) => x.releaseId === t.releaseId)}
-                routeLabel={t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+                routeLabel={
+                  t.route ? ROUTE_LABEL[t.route] : 'Method not chosen'
+                }
                 onDone={refresh}
               />
             ) : (
@@ -626,20 +679,23 @@ function PublishUpload({
   today: string;
   /** DRV decisions carry a formal objection deadline; bAV does not. */
   withDeadline: boolean;
-  upload: {
-    decisionId: string;
-    uploadedAt: string | null;
-    documentUrl: string | null;
-    rejectionWording: boolean;
-  };
+  upload: WaitingDecision;
   onDone: () => void;
 }) {
-  const [receivedAt, setReceivedAt] = useState('');
-  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(today);
+  const [receivedAt, setReceivedAt] = useState(upload.receivedAt ?? '');
+  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(
+    upload.atlaesReceivedAt
+  );
   const [reviewBy, setReviewBy] = useState('');
-  const [recipient, setRecipient] = useState<DecisionRecipient>('client');
-  const [notificationDate, setNotificationDate] = useState('');
-  const [deadline, setDeadline] = useState('');
+  const [recipient, setRecipient] = useState<DecisionRecipient>(
+    upload.recipient ?? 'client'
+  );
+  const [notificationDate, setNotificationDate] = useState(
+    upload.notificationDate ?? ''
+  );
+  const [deadline, setDeadline] = useState(upload.objectionDeadline ?? '');
+  const [conflictReason, setConflictReason] = useState('');
+  const mayOverride = useCan()('decision.override_type');
   const [confirmed, setConfirmed] = useState(false);
   const [override, setOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
@@ -655,6 +711,7 @@ function PublishUpload({
         objectionDeadline: deadline || null,
         confirmRefundDecision: confirmed,
         decisionTypeOverride: override ? overrideReason.trim() : null,
+        conflictReason: conflictReason.trim() || null,
       }),
     onSuccess: onDone,
   });
@@ -663,6 +720,7 @@ function PublishUpload({
       rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
     onSuccess: onDone,
   });
+  const held = findingsMissing(upload.findings, conflictReason, mayOverride);
   const mustConfirm = needsDecisionConfirmation(publish.error);
   const blocked = isNotADecision(publish.error);
   const overridden =
@@ -670,10 +728,10 @@ function PublishUpload({
   return (
     <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
       <p>
-        The client uploaded a copy of the decision
-        {upload.uploadedAt
-          ? ` on ${formatDate(upload.uploadedAt, true)}`
-          : ''}.{' '}
+        {upload.byClient
+          ? 'The client uploaded a copy of the decision'
+          : 'A decision was recorded and is internal until it is checked'}
+        {upload.uploadedAt ? ` on ${formatDate(upload.uploadedAt, true)}` : ''}.{' '}
         {upload.documentUrl && (
           <a
             href={upload.documentUrl}
@@ -681,7 +739,7 @@ function PublishUpload({
             rel="noopener noreferrer"
             className="underline"
           >
-            Open the upload
+            Open the file
           </a>
         )}
       </p>
@@ -692,6 +750,40 @@ function PublishUpload({
           ? 'Enter the objection deadline once Vividius verified it; without it the case gets an urgent alert. The client sees the decision when the refund is matched.'
           : 'Publishing shows it to the client and starts the review.'}
       </p>
+      <p>
+        Decision of{' '}
+        {upload.decisionDate ? formatDate(upload.decisionDate) : '–'}
+        {' · '}
+        {upload.office ?? 'office not recorded'}
+        {' · '}
+        {upload.refundAmountEur === null
+          ? 'no amount'
+          : `€${upload.refundAmountEur.toFixed(2)}`}
+      </p>
+      {upload.findings.length > 0 && (
+        <ul className="list-disc space-y-1 pl-5">
+          {upload.findings.map((f) => (
+            <li key={f.code} className={f.blocking ? 'text-red-700' : ''}>
+              {f.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      {upload.findings.some((f) => f.blocking) && (
+        <Field
+          label="Why is the file right for this case?"
+          htmlFor={`conflict-${upload.decisionId}`}
+          hint={held ?? 'For our records only.'}
+        >
+          <input
+            id={`conflict-${upload.decisionId}`}
+            value={conflictReason}
+            maxLength={1000}
+            onChange={(e) => setConflictReason(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      )}
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Received by" htmlFor="pub-recipient">
           <select
@@ -779,7 +871,7 @@ function PublishUpload({
                 refused before you confirm.
               </strong>
             )}
-            I opened the upload and confirm that the pension office grants the
+            I opened the file and confirm that the pension office grants the
             refund.
           </span>
         </label>
@@ -788,6 +880,7 @@ function PublishUpload({
         variant="primary"
         disabled={
           publish.isPending ||
+          !!held ||
           (mustConfirm && !confirmed) ||
           ((blocked || override) && !overridden) ||
           !receivedAt ||
@@ -798,13 +891,17 @@ function PublishUpload({
         Verify and publish
       </Button>{' '}
       {rejectReason === null ? (
-        <Button onClick={() => setRejectReason('')}>Reject this upload</Button>
+        <Button onClick={() => setRejectReason('')}>Reject this file</Button>
       ) : (
         <div className="space-y-2 border-t border-amber-200 pt-2">
           <Field
             label="Why is this not the refund decision? (required)"
             htmlFor="reject-upload"
-            hint="For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out."
+            hint={
+              upload.byClient
+                ? 'For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out.'
+                : 'For our records only. The client sees nothing. If it came from a DRV letter, that letter is open again.'
+            }
           >
             <textarea
               id="reject-upload"
@@ -819,7 +916,7 @@ function PublishUpload({
             disabled={reject.isPending || rejectReason.trim().length < 5}
             onClick={() => reject.mutate()}
           >
-            Reject this upload
+            Reject this file
           </Button>{' '}
           <Button onClick={() => setRejectReason(null)}>Cancel</Button>
           {reject.isError && (
@@ -1546,7 +1643,7 @@ function TransferRow({
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-medium">
-          {t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+          {t.route ? ROUTE_LABEL[t.route] : 'Method not chosen'}
         </span>
         <span className="text-xs text-gray-500">
           signed {formatDate(t.signedAt, true)}

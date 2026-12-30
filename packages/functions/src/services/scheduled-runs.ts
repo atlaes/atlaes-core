@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
+import { OpsSettingsService } from './ops-settings';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
@@ -25,6 +26,8 @@ import {
   type ScheduledJob,
 } from '../utils/scheduled-jobs';
 
+// A job added later has its own row, '_recording_began:<job>', written by its
+// migration: no alarm before the first planned time after its deploy.
 const RECORDING_BEGAN = '_recording_began';
 const RECORD_TIMEOUT_MS = 5_000;
 
@@ -154,6 +157,11 @@ export interface JobView {
   lastSuccessAt: string | null;
 }
 
+/** Jobs with a switch in the settings; the others are always on. */
+const switchedOff = async (job: ScheduledJob): Promise<boolean> =>
+  job === 'retention' &&
+  !(await OpsSettingsService.retentionTrialRuns()).automatic;
+
 export async function scheduledJobs(
   now: Date = new Date()
 ): Promise<JobView[]> {
@@ -178,14 +186,18 @@ export async function scheduledJobs(
   const since = (await latest(RECORDING_BEGAN))?.startedAt ?? null;
   return Promise.all(
     SCHEDULED_JOB_KEYS.map(async (job) => {
-      const [last, success] = await Promise.all([
+      const [last, success, own, off] = await Promise.all([
         latest(job),
         latest(job, true),
+        latest(`${RECORDING_BEGAN}:${job}`),
+        switchedOff(job),
       ]);
       return {
         job,
         ...SCHEDULED_JOBS[job],
-        ...jobState(job, last, since, now),
+        ...(off
+          ? { state: 'off' as const, warning: null }
+          : jobState(job, last, own?.startedAt ?? since, now)),
         lastRun: last && {
           startedAt: last.startedAt.toISOString(),
           finishedAt: last.finishedAt?.toISOString() ?? null,

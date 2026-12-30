@@ -107,8 +107,12 @@ const alertsOf = async (id: string) =>
         eq(staffTaskEvents.action, 'overdue_alerted')
       )
     );
+// Without duplicates nobody owns: every manager has those, also the ones that
+// other test files leave in this database.
 const idsOf = (res: { body: any }): string[] =>
-  res.body.tasks.map((t: any) => t.id);
+  res.body.tasks
+    .filter((t: any) => t.type !== 'possible_duplicate' || t.ownerId)
+    .map((t: any) => t.id);
 const mine = (who: Who) => call(who, 'GET', '/staff-tasks?owner=me&limit=200');
 const away = (who: Who, substitute: Who | null, over: object = {}) =>
   call('manager', 'POST', '/staff-cover/absences', {
@@ -213,10 +217,14 @@ describe('targets', () => {
     expect(saved.body.setting.value).toEqual({
       application_review: 2,
       correction_review: 2,
+      upload_check: 2,
       eligibility_review: 1,
       drv_letter: 3,
       payout_alert: 0,
+      possible_duplicate: 1,
       internal_review: 1,
+      senior_review: 1,
+      client_request: 0,
     });
     expect((await letter()).dueDate).toBe('2027-01-14');
     expect((await rowOf(before.id)).dueDate).toBe('2027-01-12');
@@ -484,7 +492,11 @@ describe('absence and cover', () => {
     const finished = await task('case_manager');
     const phone = await task('caller', { type: 'pension_office_call' });
     const close = (who: Who, id: string) =>
-      call(who, 'POST', `/staff-tasks/${id}/close`, { note: 'Done' });
+      call(who, 'POST', `/staff-tasks/${id}/close`, {
+        note: 'Done',
+        // A call is done by logging it.
+        outcome: id === phone ? 'cancelled' : 'done',
+      });
     const reopen = (who: Who, id: string) =>
       call(who, 'POST', `/staff-tasks/${id}/reopen`, { reason: 'Again' });
     expect((await close('case_manager', finished)).status).toBe(200);
@@ -587,7 +599,10 @@ describe('absence and cover', () => {
       call('second_caller', 'POST', `/staff-tasks/${id}/${action}`, body);
     const take = { ownerId: ids.second_caller, reason: 'x' };
     expect((await act('assign', take)).status).toBe(403);
-    const closed = await act('close', { note: 'Reached them' });
+    const closed = await act('close', {
+      note: 'Letter arrived',
+      outcome: 'cancelled',
+    });
     expect(closed.status).toBe(200);
     expect(closed.body.task.closedBy.id).toBe(ids.second_caller);
   });

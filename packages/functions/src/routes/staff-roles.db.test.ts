@@ -16,7 +16,7 @@ import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import {
@@ -346,6 +346,7 @@ describe('case manager', () => {
       '/admin/follow-ups?list=client',
       '/admin/payouts/reconciliation',
       '/admin/payout/overview',
+      '/admin/payout/overview/counts',
       `/admin/partners/claims/${claimId}/attribution`,
     ])
       expect((await call('case_manager', 'GET', path)).status, path).toBe(200);
@@ -459,7 +460,16 @@ describe('case manager', () => {
       body: form,
     });
     expect(res.status).toBe(201);
-    expect((await json(res)).note).toMatch(/manager has to match/);
+    // Internal until checked; publishing it settles nothing either.
+    const { decision } = await json(res);
+    const published = await call(
+      'case_manager',
+      'POST',
+      `/admin/payout/claims/${c}/decision/${decision.id}/publish`,
+      { confirmRefundDecision: true }
+    );
+    expect(published.status).toBe(200);
+    expect((await json(published)).note).toMatch(/manager has to match/);
     const [row] = await db
       .select()
       .from(payoutReleases)
@@ -1008,6 +1018,26 @@ describe('a known difference stays with a manager', () => {
     }
   };
 
+  /** GPR decisions are internal until somebody publishes them. */
+  const published = async (who: Who, w: Waiting, res: Response) => {
+    if (res.status >= 300) return res;
+    const [waits] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(
+          eq(payoutDecisions.claimId, w.claim),
+          isNull(payoutDecisions.publishedAt)
+        )
+      );
+    return call(
+      who,
+      'POST',
+      `/admin/payout/claims/${w.claim}/decision/${waits.id}/publish`,
+      { confirmRefundDecision: true }
+    );
+  };
+
   async function runMigration() {
     const file = await readFile(
       fileURLToPath(
@@ -1030,9 +1060,15 @@ describe('a known difference stays with a manager', () => {
           { refundAmountEur: 5000 }
         ),
     ],
-    ['uploading another decision', (who, w) => upload(who, w.claim, true)],
+    [
+      'uploading another decision',
+      async (who, w) => published(who, w, await upload(who, w.claim, true)),
+    ],
     ['publishing a draft', publishDraft],
-    ['recording a decision from a DRV letter', recordLetter],
+    [
+      'recording a decision from a DRV letter',
+      async (who, w) => published(who, w, await recordLetter(who, w)),
+    ],
   ];
 
   it.each(ROUTES)('%s', async (_name, run) => {
@@ -1490,6 +1526,7 @@ describe('caller', () => {
       ['GET', '/admin/follow-ups?list=client'],
       ['GET', '/admin/payouts/reconciliation'],
       ['GET', '/admin/payout/overview'],
+      ['GET', '/admin/payout/overview/counts'],
       ['PUT', `/admin/payout/claims/${claimId}/hold`, { reason: 'x' }],
       ['GET', '/admin/client-updates/tasks'],
       ['POST', `/admin/client-updates/tasks/${NIL}/send`, {}],
@@ -1636,7 +1673,7 @@ describe('caller', () => {
     const state = async () =>
       Array.from(
         (await db.execute(
-          sql`select next_office_action, open_customer_task from claims.claims where id = ${c}`
+          sql`select c.next_office_action, r.text, r.state from claims.claims c left join claims.client_requests r on r.claim_id = c.id where c.id = ${c} order by r.created_at`
         )) as any
       );
     const before = await state();
@@ -1790,7 +1827,11 @@ describe('caller', () => {
     expect(await action()).toMatchObject({
       ...reminder,
       status: 'open',
-      plannedCall: { label: 'Call again', status: 'open' },
+      // A caller's own words are for the team, not for the client.
+      plannedCall: {
+        label: 'Follow up with the pension office',
+        status: 'open',
+      },
     });
     const { items } = await json(
       await call('caller', 'GET', '/admin/follow-ups?range=all')
@@ -1800,7 +1841,10 @@ describe('caller', () => {
         .filter((i: { claimId: string }) => i.claimId === c)
         .map((i: { label: string }) => i.label)
         .sort()
-    ).toEqual(['Call again', 'Check the written reminder']);
+    ).toEqual([
+      'Check the written reminder',
+      'Follow up with the pension office',
+    ]);
 
     // Not the reminder itself.
     for (const body of [
@@ -1823,7 +1867,10 @@ describe('caller', () => {
     await call('manager', 'PUT', plan, { ...reminder, status: 'done' });
     expect(await action()).toMatchObject({
       status: 'done',
-      plannedCall: { label: 'Call again', status: 'open' },
+      plannedCall: {
+        label: 'Follow up with the pension office',
+        status: 'open',
+      },
     });
     expect((await call('caller', 'GET', claim)).status).toBe(200);
   });
@@ -1850,7 +1897,7 @@ describe('caller', () => {
     expect((await view()).warnings).toContainEqual({
       kind: 'office_action_overdue',
       since: '2026-12-02',
-      detail: 'Call again was due on 2026-12-01.',
+      detail: 'Follow up with the pension office was due on 2026-12-01.',
     });
 
     const put = async (body: object) =>
@@ -2018,7 +2065,13 @@ describe('/auth/me', () => {
     expect(await me('case_manager')).toMatchObject({
       role: 'admin',
       staffRole: 'case_manager',
-      capabilities: ['cases.work', 'calls.work', 'customer.contact'],
+      capabilities: [
+        'cases.work',
+        'calls.work',
+        'customer.contact',
+        'employers.edit',
+        'payout.bank_details',
+      ],
     });
     const unassigned = await me('unassigned');
     expect(unassigned.staffRole).toBe('manager');

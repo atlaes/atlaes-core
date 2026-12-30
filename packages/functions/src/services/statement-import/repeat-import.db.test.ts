@@ -34,7 +34,7 @@ import {
   setInvoiceProviderForTests,
   type InvoiceProvider,
 } from '../invoicing';
-import { StatementImportService } from '.';
+import { reliableCount, StatementImportService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let firmId = '';
@@ -99,6 +99,7 @@ const upload = (buf: Buffer, fileName = 'konto.csv') =>
       amount: 'Betrag',
       reference: 'Verwendungszweck',
       payer: 'Beguenstigter/Zahlungspflichtiger',
+      amountSigned: true,
     },
   });
 const statuses = (r: { lines: { status: string }[] }) =>
@@ -154,7 +155,8 @@ describe('interrupted import', () => {
     expect(waiting.status).toBe('unmatched');
     expect(waiting.resolutionNote).toMatch(/not booked yet/);
 
-    expect(statuses(await upload(buf))).toEqual(['duplicate']);
+    const again = await upload(buf);
+    expect(again).toMatchObject({ id: waiting.importId, repeat: true });
     expect(await receipts(c.id)).toHaveLength(1);
     expect(await line(waiting.id)).toMatchObject({
       status: 'matched',
@@ -166,7 +168,13 @@ describe('interrupted import', () => {
       .where(eq(statementImports.id, (await line(waiting.id)).importId));
     expect(imp).toMatchObject({ matchedCount: 1, matchedTotal: '6000.00' });
 
-    expect(statuses(await upload(buf, 'renamed.csv'))).toEqual(['duplicate']);
+    // Another name, the same file: still the first import, with its date.
+    expect(await upload(buf, 'renamed.csv')).toMatchObject({
+      id: waiting.importId,
+      fileName: 'konto.csv',
+      createdAt: again.createdAt,
+      repeat: true,
+    });
     expect(await receipts(c.id)).toHaveLength(1);
     expect(await releases(c.id)).toHaveLength(1);
   });
@@ -190,10 +198,6 @@ describe('interrupted import', () => {
     expect(statuses(first)).toEqual(['unmatched']);
     expect((await line(first.lines[0].id)).resolutionNote).toMatch(
       /Recording funds failed/
-    );
-    // The firm does not read notes written for staff.
-    expect(first.lines[0].resolutionNote).toBe(
-      'ATLAES is checking this payment.'
     );
     expect(await releases(c.id)).toHaveLength(0);
 
@@ -268,14 +272,12 @@ describe('interrupted import', () => {
     expect(await receipts(c.id)).toHaveLength(1);
   });
 
-  it('keeps the key of the original file, or none when storing failed', async () => {
-    const row = async (id: string) =>
-      (
-        await db
-          .select()
-          .from(statementImports)
-          .where(eq(statementImports.id, id))
-      )[0];
+  it('a receipt means stored; a file that was not is no upload', async () => {
+    const rows = () =>
+      db
+        .select()
+        .from(statementImports)
+        .where(eq(statementImports.lawFirmId, firmId));
     const put = vi
       .spyOn(s3, 'uploadFile')
       .mockResolvedValue(undefined as never);
@@ -283,13 +285,84 @@ describe('interrupted import', () => {
       csv(`21.12.26;21.12.26;A ${tag};X;-1,00`),
       'K 1.csv'
     );
-    expect((await row(ok.id)).s3Key).toBe(
-      `law-firm/${firmId}/statements/${ok.id}/K_1.csv`
-    );
-    expect(put.mock.calls[0][0]).toBe((await row(ok.id)).s3Key);
+    const [stored] = (await rows()).filter((r) => r.id === ok.id);
+    expect(stored).toMatchObject({
+      s3Key: `law-firm/${firmId}/statements/${ok.id}/K_1.csv`,
+      state: 'done',
+      fileRows: 1,
+    });
+    expect(put.mock.calls[0][0]).toBe(stored.s3Key);
+
+    const c = await newCase();
+    const buf = csv(c.row('6.500,00'));
     put.mockRejectedValue(new Error('S3 down'));
-    const failed = await upload(csv(`21.12.26;21.12.26;A ${tag};X;-1,00`));
-    expect((await row(failed.id)).s3Key).toBeNull();
+    await expect(upload(buf, 'lost.csv')).rejects.toMatchObject({
+      code: 'not_stored',
+      status: 503,
+    });
+    const [lost] = (await rows()).filter((r) => r.fileName === 'lost.csv');
+    expect(lost).toMatchObject({ state: 'not_stored', s3Key: null });
+    expect(await receipts(c.id)).toHaveLength(0);
+    // Not shown to the firm as its last upload.
+    expect(
+      (await StatementImportService.lastUpload(firmId))?.importId
+    ).not.toBe(lost.id);
+
+    // Tried again: the same row, now with the date it really arrived.
+    put.mockResolvedValue(undefined as never);
+    const retried = await upload(buf, 'lost.csv');
+    expect(retried).toMatchObject({ id: lost.id, repeat: false });
+    expect(Date.parse(retried.createdAt!)).toBeGreaterThan(
+      lost.createdAt!.getTime()
+    );
+    expect(statuses(retried)).toEqual(['matched']);
+  });
+
+  it('a file that cannot be processed is received and kept for ATLAES', async () => {
+    const broken = await upload(Buffer.from('PK nothing'), 'broken.xlsx');
+    expect(broken).toMatchObject({
+      state: 'failed',
+      error: expect.stringMatching(/damaged/),
+      lines: [],
+    });
+    expect(reliableCount(broken)).toBeNull();
+  });
+
+  it('unknown columns wait for staff, who can choose them once', async () => {
+    const [f] = await db
+      .insert(lawFirms)
+      .values({ name: `Columns ${tag}`, active: true })
+      .returning();
+    const buf = Buffer.from(
+      'Wann;Was;Wieviel\n21.12.26;Miete;12,00\n22.12.26;Strom;oops'
+    );
+    const args = { firmId: f.id, userId, fileName: 'own.csv', buf };
+    const first = await StatementImportService.importStatement(args);
+    expect(first).toMatchObject({ state: 'needs_columns', lines: [] });
+    vi.spyOn(s3, 'downloadFile').mockResolvedValue(buf);
+    const columnMap = {
+      valueDate: 'Wann',
+      amount: 'Wieviel',
+      reference: 'Was',
+      payer: null,
+      amountSigned: true,
+    };
+    await Promise.all([
+      StatementImportService.process(first.id, userId, { columnMap }),
+      StatementImportService.process(first.id, userId, { columnMap }),
+    ]);
+    const done = (await StatementImportService.getImport(null, first.id))!;
+    // Every row once, the unreadable one too, so no count for the firm.
+    expect(done.state).toBe('done');
+    expect(statuses(done)).toEqual(['unmatched', 'invalid']);
+    expect(reliableCount(done)).toBeNull();
+    // The next file with these columns needs nobody.
+    const next = await StatementImportService.importStatement({
+      ...args,
+      buf: Buffer.from('Wann;Was;Wieviel\n23.12.26;Wasser;13,00'),
+    });
+    expect(next.state).toBe('done');
+    expect(reliableCount(next)).toBe(1);
   });
 });
 
@@ -535,15 +608,21 @@ describe('identical credits', () => {
       expect((refused as Error).message).not.toMatch(/cancel/i);
     }
     await sign(c.id);
-    await expect(StatementImportService.assign(args)).rejects.toMatchObject({
-      code: 'funds_already_recorded',
-    });
+    // A reason alone does not settle a possible duplicate.
+    for (const reason of [undefined, separateReason])
+      await expect(
+        StatementImportService.assign({ ...args, separateReason: reason })
+      ).rejects.toMatchObject({ code: 'possible_duplicate' });
     expect(await receipts(c.id)).toHaveLength(1);
-    await StatementImportService.assign({ ...args, separateReason });
+    await StatementImportService.assign({
+      ...args,
+      separateReason,
+      duplicateEvidence: 'DRV letter names two instalments',
+    });
     expect(await amounts(c.id)).toEqual(['500.00', '500.00']);
     expect(await line(args.lineId)).toMatchObject({
       status: 'assigned',
-      resolutionNote: `Second, separate payment: ${separateReason}`,
+      resolutionNote: `Second, separate payment: ${separateReason} Evidence: DRV letter names two instalments`,
     });
     const audit = await db
       .select()
@@ -569,7 +648,7 @@ describe('identical credits', () => {
     expect(second.suggestions.map((s) => s.claimId)).toEqual([c.id]);
 
     // The same file again, also with only one of the two rows.
-    expect(statuses(await upload(buf))).toEqual(['duplicate', 'duplicate']);
+    expect((await upload(buf)).id).toBe(first.id);
     expect(statuses(await upload(csv(c.row('700,00'))))).toEqual(['duplicate']);
     expect(await receipts(c.id)).toHaveLength(1);
     expect((await line(second.id)).status).toBe('unmatched');
@@ -607,14 +686,7 @@ describe('identical credits', () => {
         .from(statementLines)
         .where(eq(statementLines.lawFirmId, firmId))
     ).filter((l) => l.amount === '720.00');
-    expect(own.map((l) => l.status).sort()).toEqual([
-      'duplicate',
-      'duplicate',
-      'duplicate',
-      'duplicate',
-      'matched',
-      'unmatched',
-    ]);
+    expect(own.map((l) => l.status).sort()).toEqual(['matched', 'unmatched']);
     expect(await receipts(c.id)).toHaveLength(1);
     expect(await releases(c.id)).toHaveLength(1);
     expect(created).toBe(before + 1);

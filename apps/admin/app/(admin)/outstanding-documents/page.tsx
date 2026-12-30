@@ -81,7 +81,7 @@ function help(i: OutstandingRefund): string {
       ? `Nothing to do before ${formatDate(i.alertOn)}.`
       : i.kind === 'decision'
         ? 'Check the unmatched documents first, then ask Vividius or your usual contact for a copy.'
-        : 'Check the unmatched payments before asking anyone.';
+        : 'Check Funds received before asking anyone.';
   return i.unverifiedUpload
     ? `A decision was uploaded and is not verified yet. Check it on the case. ${wait}`
     : wait;

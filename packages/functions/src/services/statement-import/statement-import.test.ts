@@ -166,6 +166,7 @@ describe('column mapping', () => {
       amount: 'Betrag',
       reference: 'Verwendungszweck',
       payer: 'Beguenstigter/Zahlungspflichtiger',
+      amountSigned: true,
     });
     expect(parsed.rows.map((r) => [r.line, r.valueDate, r.amount])).toEqual([
       [1, '2026-09-18', 3038.49],
@@ -189,6 +190,8 @@ describe('column mapping', () => {
     expect(parseAmount('29.601,90 EUR')).toBe(29601.9);
     expect(parseAmount('-12,00')).toBe(-12);
     expect(parseAmount('12,00-')).toBe(-12);
+    for (const twice of ['(-12,00)', '-12,00-', '(12,00-)', '-12,00 S'])
+      expect(parseAmount(twice), twice).toBe(-12);
     expect(parseAmount('1.234,00 S')).toBe(-1234);
     expect(parseAmount('1.234,00 H')).toBe(1234);
     expect(parseAmount('3,038.49')).toBe(3038.49);

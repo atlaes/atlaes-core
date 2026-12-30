@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
-import {
-  CLIENT_SUBMISSION_MARK,
-  claimCase,
-} from './client-updates/case-columns';
+import { CLIENT_SUBMISSION_MARK } from './client-updates/case-columns';
 import { db } from '../utils/db';
 import {
   claimsTable,
@@ -43,6 +40,14 @@ import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { PackVersionsService } from './pack-versions';
+import {
+  claimStartRoute,
+  recordClaimEvent,
+  type ClaimEntry,
+} from './service-events';
+import { employerPatch, employersOf } from '../utils/employers';
+import { closeRequests } from './client-requests/store';
 import {
   buildBavPayoutRecord,
   summarizeSettlementList,
@@ -76,6 +81,20 @@ import {
 } from './survivor-claim';
 import { intakePlan } from './payout-flow/intake-profiles';
 import { countryCode } from './payout-flow/bank-validation';
+import {
+  getOrder,
+  isOrderFirst,
+  orderFlowForNewClaim,
+  PAPERS_AFTER_ORDER,
+  placeOrder,
+  STEPS_AFTER_ORDER,
+} from './orders';
+import {
+  identityStepOpen,
+  isIdentityStepUpdate,
+  onOrderPaperReceived,
+} from './order-papers';
+import { syncUploadTask, uncheckedReasonOnAttach } from './unchecked-uploads';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -177,6 +196,8 @@ export interface ClaimBavDetails {
   taxId?: string;
   healthInsuranceEndDate?: string;
   employerName?: string;
+  /** GPR: all employers, the last one first (utils/employers.ts). */
+  employerNames?: string[];
   employmentEndDate?: string;
   employerPersonnelNumber?: string;
   bavProviderName?: string;
@@ -324,6 +345,7 @@ export interface Claim {
   taxId: string | null;
   healthInsuranceEndDate: string | null;
   employerName: string | null;
+  employerNames: string[];
   employmentEndDate: string | null;
   employerPersonnelNumber: string | null;
   bavProviderName: string | null;
@@ -392,6 +414,8 @@ export interface Claim {
 
   // Submission
   submittedAt: Date | null;
+  /** GPR step order: 'order_first', or null for the old one (orders.ts). */
+  orderFlow: string | null;
 
   // Combined claim PDF
   pdfS3Key: string | null;
@@ -415,6 +439,7 @@ export interface Claim {
   lawFirmClosedAt: Date | null;
   // Release to the firm (visible from release; re-release window)
   lawFirmReleasedAt: Date | null;
+  lawFirmStoppedAt: Date | null;
   lawFirmRereleasedUntil: Date | null;
 
   // bAV payout on the Anderkonto (see recordBavPayout)
@@ -455,6 +480,8 @@ export interface ClaimDocument {
     fileType: string;
     s3Key: string;
     status: string | null;
+    /** Staff still have to look at the file (unchecked-uploads.ts). */
+    needsCheck?: boolean;
   };
 }
 
@@ -557,6 +584,7 @@ function mapRowToClaim(row: any): Claim {
     taxId: row.taxId ?? null,
     healthInsuranceEndDate: row.healthInsuranceEndDate ?? null,
     employerName: row.employerName ?? null,
+    employerNames: employersOf(row),
     employmentEndDate: row.employmentEndDate ?? null,
     employerPersonnelNumber: row.employerPersonnelNumber ?? null,
     bavProviderName: row.bavProviderName ?? null,
@@ -611,6 +639,7 @@ function mapRowToClaim(row: any): Claim {
     paidAt: row.paidAt,
     serviceFee: row.serviceFee,
     submittedAt: row.submittedAt,
+    orderFlow: row.orderFlow ?? null,
     pdfS3Key: row.pdfS3Key,
     lettershopSubmissionId: row.lettershopSubmissionId ?? null,
     handlingRoute: row.handlingRoute ?? defaultHandlingRoute(caseType),
@@ -627,6 +656,7 @@ function mapRowToClaim(row: any): Claim {
     lawFirmResponseAt: row.lawFirmResponseAt ?? null,
     lawFirmClosedAt: row.lawFirmClosedAt ?? null,
     lawFirmReleasedAt: row.lawFirmReleasedAt ?? null,
+    lawFirmStoppedAt: row.lawFirmStoppedAt ?? null,
     lawFirmRereleasedUntil: row.lawFirmRereleasedUntil ?? null,
     bavPayoutAmount: row.bavPayoutAmount ?? null,
     bavPayoutValueDate: row.bavPayoutValueDate ?? null,
@@ -750,6 +780,9 @@ function hasNewAnswer(existing: Claim, data: Partial<ClaimData>): boolean {
   );
 }
 
+const ROUTE_AFTER_POSTING =
+  'Invalid routing change: the claim was already submitted to the pension office; use the correction workflow';
+
 export class ClaimsApplicationService {
   /**
    * Create a new claim for a user. `caseType` defaults from the
@@ -762,7 +795,9 @@ export class ClaimsApplicationService {
     caseType?: ClaimCaseType,
     attribution?: Record<string, unknown> | null,
     initial: Pick<ClaimData, 'identityCertifyingAuthority'> = {},
-    termsAcceptance: TermsAcceptance | null = null
+    termsAcceptance: TermsAcceptance | null = null,
+    /** Where the client app was opened from, for the service events. */
+    entry: ClaimEntry | null = null
   ): Promise<Claim> {
     try {
       const terms = termsAcceptance
@@ -802,6 +837,7 @@ export class ClaimsApplicationService {
             userId,
             applicationId: applicationId || null,
             caseType: resolvedCaseType,
+            orderFlow: orderFlowForNewClaim(resolvedCaseType),
             attribution: storedAttribution,
             partner,
             placement,
@@ -844,6 +880,15 @@ export class ClaimsApplicationService {
           },
           ipAddress: termsAcceptance?.ip ?? null,
         });
+        await recordClaimEvent(
+          'service_requested',
+          { id: newClaim.id, userId, caseType: resolvedCaseType },
+          {
+            route: claimStartRoute(entry, attribution),
+            source: 'claim_start',
+          },
+          tx
+        );
 
         return newClaim;
       });
@@ -914,6 +959,10 @@ export class ClaimsApplicationService {
         return null;
       }
 
+      // After the order only the identity step is still open.
+      if (isIdentityStepUpdate(data) && (await identityStepOpen(existing)))
+        return this.saveIdentityAuthority(existing, data);
+
       // Don't allow updates to submitted claims
       if (
         existing.status === 'submitted' ||
@@ -949,6 +998,7 @@ export class ClaimsApplicationService {
           ...deferralPatch,
           ...caseTypePatch,
           ...(existing.caseType === 'drv_refund' ? drvPackPatch(data) : {}),
+          ...employerPatch(existing, data),
           updatedAt: new Date(),
           ...(hasNewAnswer(existing, data)
             ? { lastCustomerActivityAt: new Date() }
@@ -967,6 +1017,25 @@ export class ClaimsApplicationService {
       logger.error('Error updating claim:', error);
       throw error;
     }
+  }
+
+  /** Who certifies the A1002: the one answer that may follow the order. */
+  private static async saveIdentityAuthority(
+    existing: Claim,
+    data: Partial<ClaimData>
+  ): Promise<Claim | null> {
+    const [row] = await db
+      .update(claimsTable)
+      .set({
+        identityCertifyingAuthority: data.identityCertifyingAuthority ?? null,
+        ...(hasNewAnswer(existing, data)
+          ? { lastCustomerActivityAt: new Date() }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(claimsTable.id, existing.id))
+      .returning();
+    return row ? mapRowToClaim(row) : null;
   }
 
   /**
@@ -1125,7 +1194,10 @@ export class ClaimsApplicationService {
       if (!existing) {
         throw new Error('Claim not found');
       }
-      assertDraft(existing);
+      // The certified A1002 follows the order (orders.ts).
+      const afterOrder =
+        PAPERS_AFTER_ORDER.includes(role) && (await identityStepOpen(existing));
+      if (!afterOrder) assertDraft(existing);
 
       // Verify the document belongs to the user
       const [doc] = await db
@@ -1141,6 +1213,19 @@ export class ClaimsApplicationService {
       // Extras are attached by ops (attachExtraDocument), never here.
       if (MULTI_DOCUMENT_ROLES.has(role)) {
         throw new Error(`Document role ${role} is reserved for ops`);
+      }
+
+      // GPR: a file the automatic check could not confirm is flagged for
+      // staff; the client goes on (unchecked-uploads.ts).
+      const uncheckedReason =
+        existing.caseType === 'drv_refund'
+          ? uncheckedReasonOnAttach(role, doc)
+          : doc.uncheckedReason;
+      if (uncheckedReason !== doc.uncheckedReason) {
+        await db
+          .update(documents)
+          .set({ uncheckedReason })
+          .where(eq(documents.id, documentId));
       }
 
       // Remove any existing document with the same role (replace pattern)
@@ -1170,6 +1255,13 @@ export class ClaimsApplicationService {
 
       if (role === 'abmeldung') {
         await this.fillFromAbmeldung(existing, doc.ocrData);
+      }
+      if (afterOrder) {
+        await onOrderPaperReceived(claimId, role, {
+          userId,
+          documentId,
+          fileName: doc.fileName,
+        });
       }
 
       logger.info(`Document added to claim: ${claimId}, role: ${role}`);
@@ -1278,6 +1370,8 @@ export class ClaimsApplicationService {
             fileType: documents.fileType,
             s3Key: documents.s3Key,
             status: documents.status,
+            uncheckedReason: documents.uncheckedReason,
+            checkedAt: documents.checkedAt,
           },
         })
         .from(claimDocuments)
@@ -1297,6 +1391,8 @@ export class ClaimsApplicationService {
               fileType: row.document.fileType,
               s3Key: row.document.s3Key,
               status: row.document.status,
+              needsCheck:
+                !!row.document.uncheckedReason && !row.document.checkedAt,
             }
           : undefined,
       }));
@@ -1600,10 +1696,13 @@ export class ClaimsApplicationService {
         if (!claim.confirmationAuthorizationAccepted)
           errors.push('Authorization confirmation is required');
 
+        // Order first, then identity: the A1002 may follow (orders.ts).
+        const orderFirst = isOrderFirst(claim);
         const hasCertifiedId = docs.some(
           (d) => d.documentRole === 'certified_id_form'
         );
-        if (!hasCertifiedId) errors.push('Certified identity form is required');
+        if (!hasCertifiedId && !orderFirst)
+          errors.push('Certified identity form is required');
 
         // Check required steps for GPR
         const requiredSteps: ClaimStepName[] = [
@@ -1621,6 +1720,7 @@ export class ClaimsApplicationService {
         ];
 
         for (const step of requiredSteps) {
+          if (orderFirst && STEPS_AFTER_ORDER.includes(step)) continue;
           if (!claim.completedSteps[step]) {
             missingSteps.push(step);
           }
@@ -1643,11 +1743,20 @@ export class ClaimsApplicationService {
    * once the deposit is paid (DRV refunds are fee-on-success). The status
    * flip is conditional on status = 'draft', so a double click or a retried
    * request cannot submit — and dispatch — the same claim twice.
+   *
+   * For a GPR claim this is the order ("Order refund service with
+   * obligation to pay"): the order row is written with the status. On an
+   * order-first claim a retry gives back the order already placed.
    */
   static async submitClaim(
     claimId: string,
     userId: string,
-    termsAcceptance: TermsAcceptance | null = null
+    termsAcceptance: TermsAcceptance | null = null,
+    choices: {
+      earlyStart?: boolean;
+      termsTextVersion?: string;
+      consequencesTextVersion?: string;
+    } = {}
   ): Promise<Claim> {
     try {
       const current = await this.getClaim(claimId, userId);
@@ -1655,7 +1764,13 @@ export class ClaimsApplicationService {
         throw new Error('Claim not found');
       }
       if (current.status !== 'draft') {
+        if (isOrderFirst(current) && (await getOrder(claimId))) return current;
         throw new Error('Claim has already been submitted');
+      }
+      if (isOrderFirst(current) && !termsAcceptance) {
+        throw new Error(
+          'Claim validation failed: the Service Terms have to be accepted'
+        );
       }
 
       // bAV: fill the letter address from the provider matrix when the
@@ -1716,7 +1831,21 @@ export class ClaimsApplicationService {
           )
           .returning();
         if (!updatedClaim) {
+          // A double click: the other request placed the order.
+          if (isOrderFirst(current)) return null;
           throw new Error('Claim has already been submitted');
+        }
+
+        if (current.caseType === 'drv_refund') {
+          await placeOrder(tx, {
+            claimId,
+            userId,
+            placedAt: submittedAt,
+            terms: termsAcceptance,
+            earlyStart: choices.earlyStart ?? null,
+            termsTextVersion: choices.termsTextVersion ?? null,
+            consequencesTextVersion: choices.consequencesTextVersion ?? null,
+          });
         }
 
         // Record workflow transition
@@ -1740,15 +1869,46 @@ export class ClaimsApplicationService {
           resourceId: claimId,
           details: {
             submittedAt: submittedAt.toISOString(),
+            ...(choices.earlyStart === undefined
+              ? {}
+              : { earlyStart: choices.earlyStart }),
+            ...(choices.termsTextVersion
+              ? { termsTextVersion: choices.termsTextVersion }
+              : {}),
+            ...(choices.consequencesTextVersion
+              ? { consequencesTextVersion: choices.consequencesTextVersion }
+              : {}),
             ...(terms?.details ?? {}),
           },
           ipAddress: termsAcceptance?.ip ?? null,
         });
+        await recordClaimEvent(
+          'service_agreed',
+          { id: claimId, userId, caseType: current.caseType },
+          {
+            source: 'claim_submission',
+            occurredAt: submittedAt,
+          },
+          tx
+        );
+
+        if (current.caseType === 'drv_refund') {
+          await syncUploadTask(tx, claimId, {
+            actorId: null,
+            reason: 'Ordered with a file the automatic check did not confirm',
+          });
+        }
 
         return updatedClaim;
       });
+      if (!result) return (await this.getClaim(claimId, userId))!;
 
       logger.info(`Claim submitted: ${claimId}`);
+      if (current.caseType === 'drv_refund') {
+        const { stopRemindersAfterOrder } =
+          await import('./leads/gpr-eligibility');
+        await stopRemindersAfterOrder(userId);
+      }
 
       // Law-firm claims wait for the ATLAES check before the firm sees
       // them (claim-review.ts); set before dispatch hands them over.
@@ -2432,7 +2592,15 @@ export class ClaimsApplicationService {
     claimId: string,
     newStatus: string,
     adminUserId: string,
-    note?: string
+    note?: string,
+    /** Closing and reopening of GPR claims (eligibility-decisions.ts). */
+    decision?: {
+      /** Statuses it starts from, instead of the ordinary transitions. */
+      from: string[];
+      metadata: Record<string, unknown>;
+      /** First in the transaction; locks and checks the claim. */
+      before: (tx: any) => Promise<void>;
+    }
   ): Promise<Claim> {
     try {
       const claim = await this.getClaimAsAdmin(claimId);
@@ -2443,13 +2611,18 @@ export class ClaimsApplicationService {
       const currentStatus = claim.status;
       const allowedTransitions = this.VALID_TRANSITIONS[currentStatus] || [];
 
-      if (!allowedTransitions.includes(newStatus)) {
+      if (
+        decision
+          ? !decision.from.includes(currentStatus)
+          : !allowedTransitions.includes(newStatus)
+      ) {
         throw new Error(
           `Invalid transition: cannot move from '${currentStatus}' to '${newStatus}'. Allowed: ${allowedTransitions.join(', ') || 'none'}`
         );
       }
 
       const result = await db.transaction(async (tx: any) => {
+        await decision?.before(tx);
         // Update claim status and workflow state
         const [updatedClaim] = await tx
           .update(claimsTable)
@@ -2478,7 +2651,12 @@ export class ClaimsApplicationService {
           state: newStatus,
           previousState: currentStatus,
           triggeredBy: 'admin',
-          metadata: { adminUserId, note, action: 'status_update' },
+          metadata: {
+            adminUserId,
+            note,
+            action: 'status_update',
+            ...decision?.metadata,
+          },
         });
 
         // Audit log
@@ -2497,6 +2675,13 @@ export class ClaimsApplicationService {
           actorId: adminUserId,
           reason: `Claim ${newStatus}`,
         });
+        if (newStatus === 'completed')
+          await recordClaimEvent(
+            'service_completed',
+            { id: claimId, userId: claim.userId, caseType: claim.caseType },
+            { source: 'claim_status', actorId: adminUserId },
+            tx
+          );
 
         return updatedClaim;
       });
@@ -2563,15 +2748,12 @@ export class ClaimsApplicationService {
         .select({
           lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
           submissionDispatchedAt: claimsTable.submissionDispatchedAt,
-          submissionPackS3Key: claimsTable.submissionPackS3Key,
         })
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
         .limit(1);
       if (routeChanged && submission && submittedToDrv(submission)) {
-        throw new Error(
-          'Invalid routing change: the claim was already submitted to the pension office; use the correction workflow'
-        );
+        throw new Error(ROUTE_AFTER_POSTING);
       }
       if (
         claim.lettershopSubmissionId &&
@@ -2593,8 +2775,35 @@ export class ClaimsApplicationService {
           ? input.lawFirmRef?.trim() || claim.lawFirmRef || null
           : null;
       const now = new Date();
+      // Another Aktenzeichen before the posting: the pack with the old one
+      // is replaced, as when the firm changes it (setFirmReference).
+      let newReference = false;
+      let clearedPack: string | null = null;
 
       const result = await db.transaction(async (tx: any) => {
+        // Decided under the lock: the firm may post or download meanwhile.
+        const [locked] = await tx
+          .select()
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId))
+          .for('update');
+        if (routeChanged && submittedToDrv(locked))
+          throw new Error(ROUTE_AFTER_POSTING);
+        newReference =
+          !routeChanged &&
+          !!locked.submissionPackS3Key &&
+          !locked.lawFirmSubmittedAt &&
+          input.handlingRoute === 'law_firm' &&
+          (locked.lawFirmRef ?? null) !== lawFirmRef;
+        if (routeChanged || newReference) {
+          clearedPack = locked.submissionPackS3Key;
+          await PackVersionsService.lockCurrent(tx, claimId);
+          await PackVersionsService.supersede(tx, claimId, {
+            reason: routeChanged ? 'route_changed' : 'reference_changed',
+            note: input.note,
+            actorId: adminUserId,
+          });
+        }
         const [updatedClaim] = await tx
           .update(claimsTable)
           .set({
@@ -2617,7 +2826,15 @@ export class ClaimsApplicationService {
                   lawFirmReleasedAt: null,
                   lawFirmReleasedBy: null,
                   lawFirmRereleasedUntil: null,
+                  lawFirmStoppedAt: null,
                   lawFirmDownloadedAt: null,
+                }
+              : {}),
+            ...(newReference
+              ? {
+                  submissionPackS3Key: null,
+                  submissionPackGeneratedAt: null,
+                  submissionPackManifest: null,
                 }
               : {}),
             // Off the law-firm route the ATLAES check no longer applies;
@@ -2636,12 +2853,12 @@ export class ClaimsApplicationService {
           .returning();
         if (leavesLawFirm) {
           // A correction asked in the check is no longer the client's task.
-          await tx
-            .update(claimCase)
-            .set({
-              openCustomerTask: sql`case when ${claimCase.openCustomerTask}->>'source' = 'review' then null else ${claimCase.openCustomerTask} end`,
-            })
-            .where(eq(claimCase.id, claimId));
+          await closeRequests(
+            tx,
+            { claimId, kinds: ['correction'] },
+            { actorId: adminUserId },
+            'No longer handled by the law firm'
+          );
         }
 
         await tx.insert(claimWorkflowStates).values({
@@ -2657,9 +2874,7 @@ export class ClaimsApplicationService {
             payoutTarget,
             lawFirmRef,
             note: input.note,
-            clearedPack: routeChanged
-              ? (submission?.submissionPackS3Key ?? null)
-              : null,
+            clearedPack,
           },
         });
 
@@ -3482,10 +3697,16 @@ export class ClaimsApplicationService {
   static async getDocumentForDownload(
     documentId: string,
     claimId: string
-  ): Promise<{ s3Key: string; fileName: string; fileType: string } | null> {
+  ): Promise<{
+    s3Key: string;
+    fileName: string;
+    fileType: string;
+    documentRole: string;
+  } | null> {
     try {
       const [doc] = await db
         .select({
+          documentRole: claimDocuments.documentRole,
           s3Key: documents.s3Key,
           fileName: documents.fileName,
           fileType: documents.fileType,

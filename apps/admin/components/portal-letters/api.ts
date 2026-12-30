@@ -1,7 +1,7 @@
 import apiClient from '@/lib/api';
 
-// Client for /api/law-firm/letters — the return-channel bulk upload.
-// Scoped server-side to the caller's firm.
+// Client for /api/law-firm/letters: upload only, the answer is a receipt.
+// The types and labels below are read by the ATLAES letters page.
 
 export type LetterStatus =
   | 'matched'
@@ -40,24 +40,17 @@ export const LETTER_TYPE_LABELS: Record<LetterType, string> = {
 };
 
 export const LETTER_ACCEPT = 'application/pdf,image/jpeg,image/png';
-export const LETTER_MAX_BYTES = 10 * 1024 * 1024;
 
-export async function getLetters(): Promise<FirmLetter[]> {
-  const { data } = await apiClient.get('/law-firm/letters');
-  return data.letters;
+export interface LetterReceipt {
+  duplicate: boolean;
+  receivedAt: string;
 }
 
-export async function uploadLetter(
-  file: File,
-  onSent?: () => void
-): Promise<{ duplicate: boolean; letter: FirmLetter }> {
+export async function uploadLetter(file: File): Promise<LetterReceipt> {
   const fd = new FormData();
   fd.append('file', file);
   const { data } = await apiClient.post('/law-firm/letters', fd, {
     headers: { 'Content-Type': 'multipart/form-data' },
-    onUploadProgress: (e) => {
-      if (onSent && e.total && e.loaded >= e.total) onSent();
-    },
   });
-  return { duplicate: data.duplicate, letter: data.letter };
+  return { duplicate: data.duplicate, receivedAt: data.receivedAt };
 }

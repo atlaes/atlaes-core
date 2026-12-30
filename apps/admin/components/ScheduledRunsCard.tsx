@@ -16,6 +16,7 @@ const STATE: Record<ScheduledJob['state'], [Tone, string]> = {
   problems: ['wait', 'Finished with problems'],
   running: ['info', 'Running'],
   waiting: ['neutral', 'No run yet'],
+  off: ['neutral', 'Switched off'],
   failed: ['bad', 'Failed'],
   unfinished: ['bad', 'Did not finish'],
   missing: ['bad', 'Did not run'],

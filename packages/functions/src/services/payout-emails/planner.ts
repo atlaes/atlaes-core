@@ -37,6 +37,7 @@
  *   REVIEWINV:<claim>   marker: review invitation sent (once per client)
  */
 
+import type { HoldStep } from '../payout-flow/release-holds';
 import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import type { FormalDeadline } from '../payout-flow/deadlines';
@@ -113,7 +114,35 @@ export interface PlannerRelease {
   forecastOn?: IsoDate | null;
   /** The client was told to expect the next update by this day. */
   delayUpdateBy?: IsoDate | null;
+  /** Above 1: the client signs again after a bank change. */
+  version?: number;
+  /** Invited before the reminders on days 3, 7 and 14 (GPR). */
+  oldReminders?: boolean;
+  /** Payout completed (payout-flow/completion.ts). */
+  completed?: boolean;
+  /** Hold on this release: what staff do next (null: the client's turn). */
+  hold?: { step: HoldStep; since: IsoDate } | null;
 }
+
+/** GPR payouts invited before the launch schedule finish on the old one. */
+export const OLD_SIGNING_REMINDERS = {
+  reminderDays: [7, 14],
+  followUpDays: 30,
+} as const;
+
+/** Part of the event keys: a new instruction has its own reminders. */
+const instructionKey = (r: Pick<PlannerRelease, 'id' | 'version'>): string =>
+  (r.version ?? 1) > 1 ? `${r.id}:v${r.version}` : r.id;
+
+const HOLD_TEXT: Record<Exclude<HoldStep, null>, string> = {
+  check:
+    'It is not clear whether a transfer is under way. A manager checks with the law firm (and SummitFX) what was sent and records it on the payout. Do not ask the client for new details before that.',
+  settle:
+    'Part or all of the money has already left. Nothing more is sent until a manager has settled the rest.',
+  reopen:
+    'Verify the request with the client, then reopen the payout on the case so that the client can enter the new account and sign again.',
+  lift: 'The client has signed a new payment instruction. A manager checks it and lifts the hold; until then nothing is transferred.',
+};
 
 /** Why a matched payout has no client to invite (ended-claim.ts). */
 export type EndedCause = 'rejected' | 'withdrawn';
@@ -136,6 +165,11 @@ export interface PlannerCase {
   decision: PlannerDecision | null;
   /** A client-uploaded decision waits for admin verification. */
   pendingUpload: boolean;
+  /**
+   * A decision staff recorded that is internal until it is checked. Only
+   * its objection deadline matters: nothing goes to the client.
+   */
+  unchecked?: { id: string; formal: FormalDeadline | null } | null;
   releases: PlannerRelease[];
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
@@ -289,18 +323,20 @@ function planSignedPayout(
 
   if (!sentOn) {
     const delayKey = `ED:${r.id}:${delay}`;
-    if (!has(`E3:${r.id}`)) {
+    if (!has(`E3:${instructionKey(r)}`)) {
       // The receipt already carries a delay known before the signature.
       if (r.signedOn && diffDays(r.signedOn, c.today) <= PROMPT_DAYS)
-        email('E3R', `E3:${r.id}`, r.id, { alsoKeys: delay ? [delayKey] : [] });
+        email('E3R', `E3:${instructionKey(r)}`, r.id, {
+          alsoKeys: delay ? [delayKey] : [],
+        });
       else if (delay && delay >= c.today) email('ED', delayKey, r.id);
     } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
 
-    if (r.route === 'B' && r.clientLinePaidOn)
+    if (r.route === 'B' && r.clientLinePaidOn && !r.hold)
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,
-        `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the payment to the client as soon as TransferMate confirms it. The funding alone does not tell the client that the money is on its way.`,
+        `The law firm funded SummitFX on ${r.clientLinePaidOn}. Record the payment to the client as soon as SummitFX confirms it. The funding alone does not tell the client that the money is on its way.`,
         r.id
       );
 
@@ -374,6 +410,7 @@ function planSignedPayout(
   const arrival = expectedArrival(r, c.timers);
   if (
     arrival &&
+    !r.completed &&
     (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
     c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
   )
@@ -451,12 +488,17 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
           ? r.decisionId === d.id
           : !!r.signedOn && r.signedOn >= d.atlaesReceivedAt)
     );
-  if (d?.formal && d.reviewOutcome !== 'confirmed' && !paidOut && !c.closed) {
-    const { status, date } = d.formal;
+  const deadlines = [
+    ...(d && d.reviewOutcome !== 'confirmed' && !paidOut ? [d] : []),
+    ...(c.unchecked ? [c.unchecked] : []),
+  ];
+  for (const { id, formal } of c.closed ? [] : deadlines) {
+    if (!formal) continue;
+    const { status, date } = formal;
     if (status === 'unverified')
       task(
         'deadline_unverified',
-        `deadline_unverified:${d.id}`,
+        `deadline_unverified:${id}`,
         'No verified objection deadline is on file for this decision. Check the notification date and the formal objection deadline with Vividius now and record both on the claim.',
         null,
         true
@@ -464,7 +506,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     else if (status === 'passed')
       task(
         'deadline_passed',
-        `deadline_passed:${d.id}:${date}`,
+        `deadline_passed:${id}:${date}`,
         `The recorded formal objection deadline (${date}) appears to have passed. Clarify the next step with Vividius now.`,
         null,
         true
@@ -472,7 +514,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     else if (date && diffDays(c.today, date) <= SHORT_DEADLINE_DAYS)
       task(
         'deadline_short',
-        `deadline_short:${d.id}:${date}`,
+        `deadline_short:${id}:${date}`,
         `The formal objection deadline is ${date}, ${diffDays(c.today, date)} days away, and the client has not confirmed the decision.`,
         null,
         true
@@ -494,7 +536,8 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     (!c.gated || open.matched)
   ) {
     const key = `E1:${open.id}`;
-    if (!has(key)) {
+    // Signed before: the client was told to continue when it was reopened.
+    if (!has(key) && (open.version ?? 1) === 1) {
       invitationNow = true;
       email(c.gated ? 'E1R' : reviewOpen ? 'E1A' : 'E1C', key, open.id, {
         alsoKeys: reviewOpen ? [`RI:${d.id}`] : [],
@@ -565,34 +608,45 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
 
   // 4. Payout reminders on day 7 / 14 after the invitation. Several due
   //    at once (after a pause) → only the latest goes; the rest settle.
+  //    GPR (launch handover ch. 08): days 3, 7 and 14; the first one is the
+  //    gentle reminder.
   let combinedReview = false;
+  const signing =
+    c.gated && open?.oldReminders
+      ? OLD_SIGNING_REMINDERS
+      : { reminderDays: t.reminderDays, followUpDays: t.followUpDays };
+  const schedule = [...signing.reminderDays].sort((a, b) => a - b);
   //    Gated: not while the release is held for staff; the client could
   //    neither see the amounts nor sign.
-  if (
-    open &&
-    open.invitedOn &&
+  const canSign =
     !c.payoutHold &&
     !c.signingPaused &&
     !c.contactPaused &&
-    (!c.gated || (open.matched && open.signable))
-  ) {
+    (!c.gated || (!!open?.matched && open.signable));
+  if (open && open.invitedOn && canSign) {
     const elapsed = diffDays(open.invitedOn, c.today);
-    const due = [...t.reminderDays]
-      .sort((a, b) => a - b)
-      .filter((n) => n > 0 && elapsed >= n && elapsed < t.followUpDays);
+    const due = schedule.filter(
+      (n) => n > 0 && elapsed >= n && elapsed < signing.followUpDays
+    );
     const latest = due[due.length - 1];
-    if (latest !== undefined && !has(`E2:${open.id}:${latest}`)) {
+    if (latest !== undefined && !has(`E2:${instructionKey(open)}:${latest}`)) {
       const earlier = due
         .filter((n) => n !== latest)
-        .map((n) => `E2:${open.id}:${n}`);
+        .map((n) => `E2:${instructionKey(open)}:${n}`);
       const reviewReminderDue =
         reviewOpen &&
         !reviewPassed &&
         diffDays(c.today, d!.reviewBy) <= t.reviewReminderDaysBefore;
       combinedReview = reviewReminderDue;
       email(
-        c.gated ? 'E2R' : reviewOpen ? 'E2A' : 'E2C',
-        `E2:${open.id}:${latest}`,
+        c.gated
+          ? latest === schedule[0] && !open.oldReminders
+            ? 'E2G'
+            : 'E2R'
+          : reviewOpen
+            ? 'E2A'
+            : 'E2C',
+        `E2:${instructionKey(open)}:${latest}`,
         open.id,
         {
           alsoKeys: [
@@ -646,19 +700,31 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       true
     );
 
-  // 7. No signature 30 days after the invitation: personal follow-up.
+  // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
+  //    while the client could not sign or must not be contacted.
   if (
     open &&
     open.invitedOn &&
-    !c.signingPaused &&
-    diffDays(open.invitedOn, c.today) >= t.followUpDays
+    (c.gated ? canSign : !c.signingPaused) &&
+    diffDays(open.invitedOn, c.today) >= signing.followUpDays
   )
     task(
       'no_signature',
-      `no_signature:${open.id}`,
+      `no_signature:${instructionKey(open)}`,
       `The payment instruction is still unsigned ${diffDays(open.invitedOn, c.today)} days after the payout invitation. Contact the client personally and set the next contact date.`,
       open.id
     );
+
+  // A bank change after signing waits for staff (one task per step).
+  for (const r of live)
+    if (r.hold?.step)
+      task(
+        'bank_change_hold',
+        `bank_change:${instructionKey(r)}:${r.hold.step}:${r.hold.since}`,
+        `The client asked for another account and this payout is on hold since ${r.hold.since}. ${HOLD_TEXT[r.hold.step]}`,
+        r.id,
+        true
+      );
 
   for (const r of live) {
     if (r.status !== 'signed') continue;
@@ -678,7 +744,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         task(
           'transfer_record_incomplete',
           `onward:${r.id}`,
-          `The law firm funded TransferMate on ${r.clientLinePaidOn}. Record the onward payment: final amount and currency, transfer date, expected arrival and the client's transfer receipt (E4B waits for all of them).`,
+          `The law firm funded SummitFX on ${r.clientLinePaidOn}. Record the onward payment: final amount and currency, transfer date, expected arrival and the client's transfer receipt (E4B waits for all of them).`,
           r.id
         );
     } else if (r.clientLinePaidOn) {

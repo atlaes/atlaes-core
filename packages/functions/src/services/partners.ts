@@ -268,9 +268,9 @@ export async function partnerFromLeads(
 }
 
 /**
- * Stores the account on the sign-ups made with this e-mail (staff admin,
- * Eligibility leads), so that they stay together when the account's e-mail
- * changes. A sign-up that has an account keeps it.
+ * Stores the account on the sign-ups and filing-date reminders made with
+ * this e-mail (staff admin, Eligibility leads), so that they stay together
+ * when the account's e-mail changes. A lead that has an account keeps it.
  */
 export async function linkSignupsToAccount(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -283,7 +283,7 @@ export async function linkSignupsToAccount(
     .set({ userId })
     .where(
       and(
-        eq(leads.type, 'gpr-elig-signup'),
+        inArray(leads.type, ['gpr-elig-signup', 'gpr-elig-reminder']),
         eq(leads.email, email.trim().toLowerCase()),
         isNull(leads.userId)
       )

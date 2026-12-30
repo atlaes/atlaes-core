@@ -445,22 +445,38 @@ export class InternalReviewsService {
           403,
           'own_question'
         );
-      await tx
-        .insert(internalReviewAnswers)
-        .values({ reviewId, answer, answeredBy: actor.id });
-      await tx
-        .update(internalReviews)
-        .set({ state: 'answered' })
-        .where(eq(internalReviews.id, reviewId));
-      await closeForSource(
-        tx,
-        { dedupeKeys: [taskKey(reviewId)] },
-        { actorId: actor.id, reason: 'Answered under “Internal reviews”' }
-      );
-      await tellAsker(tx, review, actor, false);
-      await audit(tx, 'internal_review_answered', review, actor);
+      await this.settle(tx, reviewId, answer, actor);
     });
     return this.one(reviewId, actor);
+  }
+
+  /**
+   * Saves the first answer of an open question and closes its task. Also for
+   * a decision taken elsewhere that answers it; the caller has checked who
+   * may decide. Does nothing when it was answered meanwhile.
+   */
+  static async settle(
+    tx: Executor,
+    reviewId: string,
+    answer: string,
+    actor: TaskViewer
+  ): Promise<void> {
+    const review = await lockReview(tx, reviewId);
+    if (review.state !== 'open') return;
+    await tx
+      .insert(internalReviewAnswers)
+      .values({ reviewId, answer, answeredBy: actor.id });
+    await tx
+      .update(internalReviews)
+      .set({ state: 'answered' })
+      .where(eq(internalReviews.id, reviewId));
+    await closeForSource(
+      tx,
+      { dedupeKeys: [taskKey(reviewId)] },
+      { actorId: actor.id, reason: 'Answered under “Internal reviews”' }
+    );
+    await tellAsker(tx, review, actor, false);
+    await audit(tx, 'internal_review_answered', review, actor);
   }
 
   /** A further entry; what was written before stays. */

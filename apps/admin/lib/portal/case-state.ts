@@ -33,6 +33,9 @@ export interface CaseState {
 }
 
 export const DO_NOT_SEND = 'Bitte versenden Sie diesen Antrag nicht.';
+/** Stopped after the download (launch handover, chapter 11). */
+export const DATA_CHECK =
+  'Bitte versenden Sie den Antrag vorerst nicht. Wir prüfen die Mandantendaten. Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.';
 
 export function caseState(c: CaseStateInput): CaseState {
   if (!c.firmSubmittedAt && (c.blocked || c.onHold))

@@ -25,6 +25,7 @@ import {
 } from '../invoicing';
 import { PayoutOnHoldError, PayoutQueueService } from '.';
 import { PayoutEscrowService } from '../payout-flow/escrow';
+import { TransferReportService } from '../payout-flow/transfer-reports';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 import { publishedDecision } from '../../test/payout';
 
@@ -133,7 +134,7 @@ describe('statement → payout queue (DB)', () => {
       userId: staffUserId,
       fileName: 'Kontoauszug.csv',
       buf: csv(),
-      columnMap: preview.suggestedMap as never,
+      columnMap: { ...preview.suggestedMap, amountSigned: true } as never,
     });
     importId = result.id;
     expect(result.lines.map((l) => l.status)).toEqual([
@@ -186,17 +187,18 @@ describe('statement → payout queue (DB)', () => {
     expect(c.invoiceNumber).toBe(inv.invoiceNumber);
   });
 
-  it('re-uploading the same statement marks lines as duplicates', async () => {
+  it('re-uploading the same statement is the same import', async () => {
     const again = await StatementImportService.importStatement({
       firmId: FIRM,
       userId: staffUserId,
       fileName: 'Kontoauszug.csv',
       buf: csv(),
     });
+    expect(again).toMatchObject({ id: importId, repeat: true });
     expect(again.lines.map((l) => l.status)).toEqual([
-      'duplicate',
+      'matched',
       'debit',
-      'duplicate',
+      'unmatched',
     ]);
     const receipts = await db
       .select()
@@ -204,19 +206,13 @@ describe('statement → payout queue (DB)', () => {
       .where(eq(fundsReceipts.claimId, claimIds[0]));
     expect(receipts).toHaveLength(1);
     const last = await StatementImportService.lastUpload(FIRM);
-    expect(last?.columnMap.reference).toBe('Verwendungszweck');
+    expect(last).toMatchObject({ importId, fileName: 'Kontoauszug.csv' });
   });
 
-  it('reconciliation: firm suggests, ATLAES assigns → E1 on that case (capped fee)', async () => {
+  it('reconciliation: ATLAES assigns → E1 on that case (capped fee)', async () => {
     const recon = await StatementImportService.listReconciliation(FIRM);
     const line = recon.find((l) => l.importId === importId)!;
-    expect(line.suggestions).toEqual([]); // firm never sees candidate cases
-    await StatementImportService.suggest({
-      firmId: FIRM,
-      lineId: line.id,
-      note: 'Okafor',
-      userId: staffUserId,
-    });
+    expect(line.disputed).toBe(false);
     await StatementImportService.assign({
       lineId: line.id,
       claimId: claimIds[1],
@@ -434,7 +430,12 @@ describe('statement → payout queue (DB)', () => {
       .where(eq(payoutLines.id, c.lines[0].id));
     expect(still.status).toBe('open');
 
-    // Cleared again: payable.
+    // The click is answered, then the hold is cleared: payable.
+    await TransferReportService.close(
+      [c.lines[0].id],
+      { outcome: 'not_sent', note: 'Asked the law firm' },
+      staffUserId
+    );
     await PayoutEscrowService.setPayoutHold(claimId, null, actor);
     const paid = await PayoutQueueService.markLinePaid({
       firmId: FIRM,

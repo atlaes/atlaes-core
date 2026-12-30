@@ -10,7 +10,12 @@ import {
   renderPayoutEmailText,
   type PayoutEmailContent,
 } from './gpr-payout/email-templates/layout';
-import { MAIL_BRANDS, defaultMailBrand, type MailBrand } from './mail-brand';
+import {
+  MAIL_BRANDS,
+  defaultMailBrand,
+  gprReplyTo,
+  type MailBrand,
+} from './mail-brand';
 import { mailbox } from '../utils/mail-headers';
 import { OpsSettingsService } from './ops-settings';
 
@@ -59,6 +64,12 @@ async function withGprNames(
     email: email.signature ? { ...email, signature: names.teamName } : email,
     fromName: names.senderName,
   };
+}
+
+/** SES wants a list or nothing. */
+function replyToList(brand: MailBrand | undefined): string[] | undefined {
+  const address = gprReplyTo(brand);
+  return address ? [address] : undefined;
 }
 
 /** Which site asked for the link; decides the branding of the e-mail. */
@@ -123,6 +134,7 @@ export async function sendMagicLinkEmail(
       new SendEmailCommand({
         Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(brand),
         Message: {
           Subject: {
             Data: subject,
@@ -149,7 +161,11 @@ export async function sendMagicLinkEmail(
  * link email's branded table layout. In local dev (no SES resource), logs
  * instead of sending.
  */
-export async function sendClaimStoppedEmail(to: string): Promise<boolean> {
+export async function sendClaimStoppedEmail(
+  to: string,
+  /** Brand of the claim: where the reply goes. */
+  brand?: MailBrand
+): Promise<boolean> {
   if (isSuppressedE2eRecipient(to, 'claim-stopped')) return true;
   const html = generateClaimStoppedEmailHtml();
   const plainText = generateClaimStoppedEmailText();
@@ -164,6 +180,7 @@ export async function sendClaimStoppedEmail(to: string): Promise<boolean> {
       new SendEmailCommand({
         Source: `CompanyPension <${FROM_EMAIL}>`,
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(brand),
         Message: {
           Subject: {
             Data: 'Your CompanyPension refund application has been stopped',
@@ -294,6 +311,7 @@ export async function sendContractWithdrawalEmail(
       new SendEmailCommand({
         Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(details.brand),
         Message: {
           Subject: {
             Data: subject,
@@ -922,7 +940,7 @@ export async function sendClientMessageEmail(
       subject: message.subject,
       heading: message.subject,
       paragraphs,
-      replyTo: message.replyTo,
+      replyTo: message.replyTo ?? gprReplyTo(message.brand),
     },
     'client message'
   );
@@ -1033,6 +1051,10 @@ export async function sendClaimCorrectionRequestEmail(
   details: {
     firstName: string | null;
     message: string;
+    /** Several corrections in one e-mail, instead of `message`. */
+    items?: string[];
+    /** Only a written answer is wanted, no document. */
+    answerOnly?: boolean;
     documentLabel: string | null;
     dueDate: string | null; // YYYY-MM-DD
     /** Account task page; null = the client replies with the document. */
@@ -1043,7 +1065,12 @@ export async function sendClaimCorrectionRequestEmail(
 ): Promise<boolean> {
   const brand = details.brand ?? defaultMailBrand();
   const name = MAIL_BRANDS[brand].name;
-  const verb = details.taskUrl ? 'upload it' : 'send it to us';
+  const several = !!details.items?.length;
+  const verb = details.answerOnly
+    ? 'answer'
+    : `${details.taskUrl ? 'upload' : 'send'} ${several ? 'them' : 'it'}${
+        details.taskUrl ? '' : ' to us'
+      }`;
   const due = details.dueDate
     ? `Please ${verb} by ${formatReminderDate(details.dueDate)}.`
     : `Please ${verb} as soon as you can.`;
@@ -1052,22 +1079,35 @@ export async function sendClaimCorrectionRequestEmail(
     {
       brand,
       signature: MAIL_BRANDS[brand].team,
-      replyTo: details.replyTo ?? null,
+      replyTo: details.replyTo ?? gprReplyTo(brand),
       subject: details.documentLabel
         ? `Action needed: ${details.documentLabel}`
         : 'Action needed for your application',
       heading: 'We need a correction before we can file your application',
       paragraphs: [
         `Hello${details.firstName ? ` ${details.firstName}` : ''},`,
-        'we checked the documents for your application. Before it goes to our partner law firm, one thing needs to be corrected:',
-        details.message,
+        `we checked the documents for your application. Before it goes to our partner law firm, ${
+          several ? 'these things need' : 'one thing needs'
+        } to be corrected:`,
+        ...(details.items ?? [details.message]).map((text, i) =>
+          several ? `${i + 1}. ${text}` : text
+        ),
         due,
         details.taskUrl
           ? 'You can reply to this e-mail if anything is unclear.'
           : 'Simply reply to this e-mail with the document attached (a clear scan or photo of every page). You can also reply if anything is unclear.',
       ],
       ...(details.taskUrl
-        ? { cta: { label: 'Upload the document', url: details.taskUrl } }
+        ? {
+            cta: {
+              label: details.answerOnly
+                ? 'Answer in your account'
+                : several
+                  ? 'Open your account'
+                  : 'Upload the document',
+              url: details.taskUrl,
+            },
+          }
         : {}),
     },
     'claim correction request'
@@ -1096,7 +1136,7 @@ export async function sendFileFromConfirmEmail(
     {
       brand,
       signature: MAIL_BRANDS[brand].team,
-      replyTo: details.replyTo ?? null,
+      replyTo: details.replyTo ?? gprReplyTo(brand),
       subject: `Your application will be filed from ${date}`,
       heading: 'Has anything changed?',
       paragraphs: [

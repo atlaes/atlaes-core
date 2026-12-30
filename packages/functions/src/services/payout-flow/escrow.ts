@@ -14,7 +14,15 @@
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  notInArray,
+  sql,
+} from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
@@ -37,6 +45,13 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../payout-emails';
 import {
+  caseFiles,
+  dayReceived,
+  findingsFor,
+  mustBeChecked,
+  waitingDecisions,
+} from './decision-check';
+import {
   formalDeadline,
   isIsoDate,
   todayBerlin,
@@ -53,6 +68,7 @@ import {
   type ReceiptSource,
 } from './missing-payment';
 import { checkPeriods } from './periods';
+import { PayoutCompletionService } from './completion';
 import { REFUND_TASK_KINDS } from './refund-documents';
 import {
   awardFigures,
@@ -66,6 +82,8 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
+import { REPORT_OPEN, openTransferReports } from './release-holds';
+import { lockForTransfer } from '../payout-queue/transfer-lock';
 import {
   checkUpload,
   PayoutFlowError,
@@ -217,7 +235,12 @@ export class PayoutEscrowService {
         gated,
         log.some((l) => l.template === 'E4B' && l.releaseId === signed.id)
       );
-      if (transfer.stage === 'sent' && !signed.receiptStatus) {
+      // Completed without an answer: no open task; the page still takes one.
+      if (
+        transfer.stage === 'sent' &&
+        !signed.receiptStatus &&
+        !signed.completedAt
+      ) {
         tasks.push({
           kind: 'confirm_receipt',
           id: signed.id,
@@ -293,6 +316,8 @@ export class PayoutEscrowService {
           'The client uploaded a copy of the decision. Check it, record who received it and when, verify the notification date and the objection deadline with Vividius and publish it.',
       }
     );
+    const { decisionArrived } = await import('../drv-letters/intake');
+    await decisionArrived(view.id, userId);
     return { decisionId: view.id };
   }
 
@@ -446,6 +471,12 @@ export class PayoutEscrowService {
     );
     if (readinessGated(claim)) {
       if (status === 'confirmed')
+        await PayoutCompletionService.receiptConfirmed(r.id, {
+          by: ctx.by,
+          source: ctx.source,
+          actorId: ctx.actor.id,
+        });
+      if (status === 'confirmed')
         await PayoutMissingService.closed(claim.id, r.id, {
           source: ctx.source,
           note: ctx.note,
@@ -524,10 +555,36 @@ export class PayoutEscrowService {
     actor: Actor
   ): Promise<void> {
     const text = reason?.trim() || null;
-    await updateClaim(claimId, {
-      payoutHoldReason: text,
-      payoutHoldAt: text ? new Date() : null,
-      payoutHoldBy: text ? actor.id : null,
+    await db.transaction(async (tx) => {
+      // Locked: a "sent" report of the firm comes before or after.
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (!text) {
+        const releases = await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.claimId, claimId));
+        const said = await openTransferReports(
+          releases.map((r) => r.id),
+          tx
+        );
+        if (said.length)
+          throw new PayoutFlowError(REPORT_OPEN, 409, 'transfer_reported');
+      }
+      const [saved] = await tx
+        .update(claimsTable)
+        .set({
+          payoutHoldReason: text,
+          payoutHoldAt: text ? new Date() : null,
+          payoutHoldBy: text ? actor.id : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(claimsTable.id, claimId))
+        .returning({ id: claimsTable.id });
+      if (!saved) throw new PayoutFlowError('Claim not found', 404);
     });
     await PayoutFlowService.audit(
       actor,
@@ -649,6 +706,8 @@ export class PayoutEscrowService {
       transferDate?: IsoDate | null;
       expectedArrival?: IsoDate | null;
       receipt?: File | null;
+      /** A manager records what had left before the hold (bank-change.ts). */
+      duringHold?: boolean;
     },
     actor: Actor
   ): Promise<ReleaseRow> {
@@ -714,11 +773,36 @@ export class PayoutEscrowService {
       if (next.onwardTransferDate > todayBerlin())
         throw new PayoutFlowError('The transfer date is in the future');
     }
-    const [row] = await db
-      .update(payoutReleases)
-      .set(set)
-      .where(eq(payoutReleases.id, r.id))
-      .returning();
+    const row: ReleaseRow = await db.transaction(async (tx: any) => {
+      if (gated) {
+        // Exclusive first: two of these at once must not both hold a share.
+        await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.id, r.id))
+          .for('update');
+        const state = await lockForTransfer(tx, r.id);
+        if (!state.signed || state.instructionVersion !== r.instructionVersion)
+          throw new PayoutFlowError(
+            'The payment instruction has changed meanwhile; reload',
+            409,
+            'instruction_changed'
+          );
+        // Correcting a payment that is already recorded stays possible.
+        if (state.held && !input.duringHold && !r.onwardTransferDate)
+          throw new PayoutFlowError(
+            'This payout is on hold. Nothing may be sent; if the payment had already gone out, a manager records it on the hold.',
+            409,
+            'payout_hold'
+          );
+      }
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set(set)
+        .where(eq(payoutReleases.id, r.id))
+        .returning();
+      return updated;
+    });
     await PayoutFlowService.audit(
       actor,
       'payout_onward_transfer_recorded',
@@ -1082,7 +1166,9 @@ export class PayoutEscrowService {
   static async resolveTasksByKind(
     claimId: string,
     kinds: PayoutTaskKind[],
-    actorId: string | null
+    actorId: string | null,
+    /** Dedupe keys of alerts that stay open. */
+    except: string[] = []
   ): Promise<void> {
     await db
       .update(payoutTasks)
@@ -1096,7 +1182,8 @@ export class PayoutEscrowService {
         and(
           eq(payoutTasks.claimId, claimId),
           eq(payoutTasks.status, 'open'),
-          inArray(payoutTasks.kind, kinds)
+          inArray(payoutTasks.kind, kinds),
+          except.length ? notInArray(payoutTasks.dedupeKey, except) : undefined
         )
       );
     await StaffTaskSources.payoutAlertsChanged(db, claimId);
@@ -1202,7 +1289,10 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt));
     const published = decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
-    const pending = await PayoutFlowService.pendingClientUpload(claimId);
+    // Every file nobody has checked yet, newest first.
+    const pending = (await waitingDecisions(claimId)).filter(
+      (d) => d.source === 'client_upload' || mustBeChecked(claim)
+    );
     const clientLines = await db
       .select()
       .from(payoutLines)
@@ -1262,19 +1352,36 @@ export class PayoutEscrowService {
       published?.refundAmountEur != null
         ? Number(published.refundAmountEur)
         : null;
+    const pendingUploads = await Promise.all(
+      pending.map(async (p) => ({
+        decisionId: p.id,
+        byClient: p.source === 'client_upload',
+        uploadedAt: iso(p.createdAt),
+        documentUrl: await urlOf(p.documentId),
+        rejectionWording:
+          (p.extraction as { rejectionWording?: boolean } | null)
+            ?.rejectionWording === true,
+        // What was recorded with it, for the form.
+        receivedAt: p.source === 'client_upload' ? null : p.receivedAt,
+        atlaesReceivedAt: dayReceived(p),
+        recipient: p.recipient,
+        notificationDate: p.notificationDate,
+        objectionDeadline: p.deadlineVerifiedAt ? p.objectionDeadline : null,
+        decisionDate: p.decisionDate,
+        office: p.office,
+        refundAmountEur:
+          p.refundAmountEur === null ? null : Number(p.refundAmountEur),
+        findings: await findingsFor(claim, p, releases),
+      }))
+    );
     return {
       today: todayBerlin(),
       readinessGated: gated,
-      pendingUpload: pending
-        ? {
-            decisionId: pending.id,
-            uploadedAt: iso(pending.createdAt),
-            documentUrl: await urlOf(pending.documentId),
-            rejectionWording:
-              (pending.extraction as { rejectionWording?: boolean } | null)
-                ?.rejectionWording === true,
-          }
-        : null,
+      pendingUploads,
+      // For an admin app that does not know the list yet.
+      pendingUpload: pendingUploads[0] ?? null,
+      // DRV: a decision can be recorded from a file of the case.
+      decisionFiles: mustBeChecked(claim) ? await caseFiles(claimId) : [],
       // The published decision and its verified deadline (editable).
       decision: published
         ? {
@@ -1355,6 +1462,9 @@ export class PayoutEscrowService {
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,
             receiptStatusAt: iso(r.receiptStatusAt),
+            completedAt: iso(r.completedAt),
+            completionReason: r.completionReason ?? null,
+            completion: r.completion ?? null,
             accountEnding: accountEnding(r.account ?? null),
             partsToConfirm: partsToConfirm(r, transferOf(r.id)),
             // Handover v1.6: the platform's summary, every version, and

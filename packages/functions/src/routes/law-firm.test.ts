@@ -1479,12 +1479,15 @@ describe('Law firm portal routes', () => {
       });
 
       describe('a correction while the e-mail is being sent', () => {
+        // Recent, so that the promised date (+ 28 days) is still ahead.
+        const daysAgo = (n: number) =>
+          new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
         const prepared = async (edited: boolean) => {
           const claim = await postable();
           await testClient`
             UPDATE claims.claims SET pension_office = 'DRV Bund'
             WHERE id = ${claim.id}::uuid`;
-          await post(claim.id, '2026-09-10');
+          await post(claim.id, daysAgo(10));
           const [draft] = await drafts(claim.id);
           expect(draft.unresolved_placeholders).toEqual([]);
           if (edited)
@@ -1495,7 +1498,7 @@ describe('Law firm portal routes', () => {
         };
         const fix = async (id: string) => {
           const res = await correct(id, {
-            date: '2026-09-01',
+            date: daysAgo(15),
             reason: 'Receipt',
           });
           expect(res.status).toBe(200);

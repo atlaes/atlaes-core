@@ -9,6 +9,7 @@ import { useClaimsStore } from '@/lib/stores/claims-store';
 import { ClaimsFrame, claimStepTitle } from '@/components/claims/ClaimsFrame';
 import { claimNumber } from '@/lib/claims-api';
 import { claimNotice } from '@/lib/claim-status';
+import { identityStepOpen } from '@/components/claims/form-state';
 
 // Step components
 import ClaimType from '@/components/claims/steps/ClaimType';
@@ -59,7 +60,8 @@ export default function ClaimWizardPage() {
   const { data: claim, isLoading, error } = useClaimQuery(claimId, authed);
 
   // Zustand for navigation
-  const { currentStep, claimType, initializeFromClaim } = useClaimsStore();
+  const { currentStep, claimType, orderFlow, initializeFromClaim } =
+    useClaimsStore();
 
   // Redirect if not authenticated
   useEffect(() => {
@@ -71,9 +73,18 @@ export default function ClaimWizardPage() {
   // Initialize navigation from claim's completed steps
   useEffect(() => {
     if (claim?.completedSteps) {
-      initializeFromClaim(claim.completedSteps, claim.claimType ?? null);
+      initializeFromClaim(
+        claim.completedSteps,
+        claim.claimType ?? null,
+        claim.orderFlow ?? null
+      );
     }
-  }, [claim?.completedSteps, claim?.claimType, initializeFromClaim]);
+  }, [
+    claim?.completedSteps,
+    claim?.claimType,
+    claim?.orderFlow,
+    initializeFromClaim,
+  ]);
 
   if (!authed || isLoading) {
     return (
@@ -121,6 +132,17 @@ export default function ClaimWizardPage() {
             Back to Claims
           </button>
         </div>
+      </ClaimsFrame>
+    );
+  }
+
+  // Ordered, and the certified form is still to come: the one open step.
+  if (identityStepOpen(claim)) {
+    return (
+      <ClaimsFrame title="Your claim · Identity">
+        <main className="claims-wizard-main">
+          <IdentityVerification claimId={claimId} afterOrder />
+        </main>
       </ClaimsFrame>
     );
   }
@@ -183,7 +205,10 @@ export default function ClaimWizardPage() {
   }
 
   return (
-    <ClaimsFrame title={claimStepTitle(currentStep, claimType)} progress>
+    <ClaimsFrame
+      title={claimStepTitle(currentStep, claimType, orderFlow)}
+      progress
+    >
       <main className="claims-wizard-main">
         <StepComponent claimId={claimId} />
       </main>

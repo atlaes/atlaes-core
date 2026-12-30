@@ -96,9 +96,12 @@ export const homeHref = (ctx: QueueContext, taskId?: string | null) =>
 const REVIEW_TYPES = [
   'application_review',
   'correction_review',
+  'upload_check',
   'eligibility_review',
   'drv_letter',
   'internal_review',
+  'senior_review',
+  'possible_duplicate',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
   REVIEW_TYPES.includes(t.type);
@@ -144,7 +147,10 @@ export function taskTarget(
   /** False for the caller, who has no claim pages. */
   caseStaff: boolean
 ): { path: string; hash: string; label: string } | null {
-  if (!caseStaff) return { path: '/follow-ups', hash: '', label: 'Open calls' };
+  // The call screen: the result is saved there, which closes the task.
+  if (t.type === 'pension_office_call' && t.claim)
+    return { path: `/calls?claim=${t.claim.id}`, hash: '', label: 'Open call' };
+  if (!caseStaff) return { path: '/calls', hash: '', label: 'Open calls' };
   if (t.source?.type === 'drv_letter')
     return {
       path: `/letters?letter=${t.source.id}`,
@@ -157,10 +163,38 @@ export function taskTarget(
       hash: '',
       label: 'Open enquiry',
     };
+  if (t.source?.type === 'privacy_request')
+    return {
+      path: `/privacy-requests?request=${t.source.id}`,
+      hash: '',
+      label: 'Open privacy request',
+    };
+  if (t.source?.type === 'retention_batch')
+    return {
+      path: `/privacy-requests?batch=${t.source.id}`,
+      hash: '',
+      label: 'Open trial run',
+    };
+  if (t.source?.type === 'possible_duplicate')
+    return {
+      path: '/payments?tab=attention',
+      hash: '',
+      label: 'Open payments',
+    };
+  if (t.source?.type === 'outside_handoff')
+    return {
+      path: '/payments?tab=attention',
+      hash: 'outside',
+      label: 'Open payment',
+    };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'claim_upload')
+    return { path, hash: 'order', label: 'Open upload' };
+  if (t.source?.type === 'client_request')
+    return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.
@@ -169,7 +203,7 @@ export function taskTarget(
     t.createdByRule === 'internal_review_answered'
   )
     return { path, hash: 'internal-reviews', label: 'Open internal review' };
-  if (t.type === 'customer_update')
+  if (t.type === 'customer_update' || t.type === 'senior_review')
     return { path, hash: 'client-emails', label: 'Open client e-mails' };
   return { path, hash: 'tasks', label: 'Open task' };
 }

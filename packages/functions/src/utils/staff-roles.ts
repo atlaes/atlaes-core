@@ -22,31 +22,41 @@ export const CAPABILITIES = {
   'cases.work': 'work on claims, letters and payments',
   /** Pension office calls: list, contact history, result, next action. */
   'calls.work': 'work on pension office calls',
+  /** Hotline, telephone hours and notes; adding an office is `settings.edit`. */
+  'offices.edit': 'change the details of a pension office',
   'customer.contact': 'write to clients or set a task in their account',
   'tasks.manage': 'change tasks that belong to someone else',
   /** Home: Team Overview and Management. */
   'team.view': 'see the work of the whole team',
   /** The authorised reviewers (ch. 02 "Internal advice"). */
   'internal_reviews.answer': 'answer an internal review',
+  /** The page "Privacy requests": requests, retention rules, trial runs. */
+  'privacy.manage': 'manage privacy requests and the retention rules',
   'staff.manage': 'manage staff roles and reset authenticators',
   /** Portal members, their rights and the firm's IP allowlist. */
   'law_firm_members.manage': 'manage law firm members and their rights',
   'settings.edit': 'open or change the settings',
   'payout_accounts.edit': 'open or change the payout accounts',
   'integrations.edit': 'open or change the integrations',
+  /** The employer directory and its scheme evidence (ch. 10). */
+  'employers.edit': 'change the employer directory',
   'partners.manage': 'manage partners and introductions',
+  /** "Show bank details" of a signed payout; every look is logged. */
+  'payout.bank_details': 'see the full bank details of a payout',
   'payout_hold.release': 'lift a payout hold',
   'money.reassign': 'reassign money that was already booked',
   'money.approve_difference':
     'approve an amount difference or a further payment',
   /** Full access to closed claims, and giving it to case managers per claim. */
   'closed_cases.manage': 'open restricted files of a closed case or change it',
+  /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
+  'claims.decide':
+    'decide whether a claim is eligible, close it or open it again',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */
   'invoices.confirm_absent': 'confirm that a document is not in Lexware',
   'finance.view': 'see financial totals and settlement exports',
-  /** No route yet: original bank statement files are not served to staff. */
   'statements.download': 'download original bank statements',
 } as const;
 export type Capability = keyof typeof CAPABILITIES;
@@ -55,12 +65,14 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'employers.edit',
+  'payout.bank_details',
 ];
 
 export const ROLE_CAPABILITIES: Record<StaffRole, readonly Capability[]> = {
   manager: Object.keys(CAPABILITIES) as Capability[],
   case_manager: CASE_MANAGER,
-  caller: ['calls.work'],
+  caller: ['calls.work', 'offices.edit'],
 };
 
 export function isStaffRole(value: unknown): value is StaffRole {
@@ -82,6 +94,8 @@ export function forbiddenMessage(capability: Capability): string {
     ROLE_CAPABILITIES.case_manager.includes(capability) &&
     !ROLE_CAPABILITIES.caller.includes(capability)
       ? 'a manager or case manager'
-      : 'a manager';
+      : ROLE_CAPABILITIES.caller.includes(capability)
+        ? 'a manager or caller'
+        : 'a manager';
   return `Only ${who} can ${CAPABILITIES[capability]}. Please ask a manager.`;
 }

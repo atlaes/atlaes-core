@@ -19,10 +19,7 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import type {
-  NextOfficeAction,
-  OpenCustomerTask,
-} from '../../drizzle/schema/client-updates';
+import type { NextOfficeAction } from '../../drizzle/schema/client-updates';
 
 import { resolveCaseType } from '../../drizzle/schema/claims';
 import { isRoutineOfficeAction } from './schedule';
@@ -54,6 +51,7 @@ export const claimCase = claimsSchema.table('claims', {
   // Migration 0041 (claim-review.ts): shown on the client's account while
   // the application is being prepared.
   reviewStatus: varchar('review_status', { length: 20 }),
+  orderFlow: varchar('order_flow', { length: 20 }),
   fileFrom: date('file_from'),
 
   // Migration 0017
@@ -68,7 +66,6 @@ export const claimCase = claimsSchema.table('claims', {
   caseManagerSignature: text('case_manager_signature'),
   nextClientUpdateDue: date('next_client_update_due'),
   lastClientUpdateSent: date('last_client_update_sent'),
-  openCustomerTask: jsonb('open_customer_task').$type<OpenCustomerTask>(),
   nextOfficeAction: jsonb('next_office_action').$type<NextOfficeAction>(),
   decisionReceivedAt: timestamp('decision_received_at', {
     withTimezone: true,

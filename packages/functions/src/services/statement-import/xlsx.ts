@@ -1,7 +1,7 @@
 /**
  * Minimal .xlsx reader without dependencies: unzip with node zlib
  * (stored / deflate entries via the central directory) and parse the
- * first worksheet's XML. Returns the sheet as a grid of cell values;
+ * XML of the worksheet with data. Returns the sheet as a grid of cell values;
  * numbers stay numbers, dates (serial numbers in a date-formatted cell)
  * come back as `Date` (UTC midnight), everything else as strings.
  *
@@ -152,54 +152,44 @@ export function columnIndex(ref: string): number {
   return n - 1;
 }
 
-function resolvePath(base: string, target: string): string {
-  if (target.startsWith('/')) return target.slice(1);
-  const parts = base.split('/');
-  parts.pop();
-  for (const seg of target.split('/')) {
-    if (seg === '..') parts.pop();
-    else if (seg !== '.') parts.push(seg);
-  }
-  return parts.join('/');
-}
+/** Any cell with a value; formats and empty rows do not count. */
+const hasContent = (xml: string) =>
+  /<v>[^<]*\S[^<]*<\/v>|<t(?:\s[^>]*)?>[^<]*\S[^<]*<\/t>/.test(xml);
 
-function firstSheetPath(files: Map<string, Buffer>): string {
-  const wb = files.get('xl/workbook.xml')?.toString('utf8');
-  const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8');
-  if (wb && rels) {
-    const sheet = /<sheet\s[^>]*>/.exec(wb);
-    const rid = sheet ? attr(sheet[0], 'r:id') : null;
-    if (rid) {
-      const relRe = /<Relationship\s[^>]*>/g;
-      let m: RegExpExecArray | null;
-      while ((m = relRe.exec(rels))) {
-        if (attr(m[0], 'Id') === rid) {
-          const target = attr(m[0], 'Target');
-          if (target) {
-            const p = resolvePath('xl/workbook.xml', target);
-            if (files.has(p)) return p;
-          }
-        }
-      }
-    }
-  }
-  const fallback = [...files.keys()]
-    .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k))
-    .sort()[0];
-  if (!fallback) throw new Error('Invalid file: no worksheet in workbook');
-  return fallback;
-}
-
-/** Parse the first worksheet of an .xlsx file into rows of cells. */
-export function readXlsx(buf: Buffer): CellValue[][] {
+/**
+ * The one worksheet with data. With more than one nobody could say which
+ * rows are the statement, so the file is refused instead of read in part.
+ */
+export function dataSheet(buf: Buffer): {
+  files: Map<string, Buffer>;
+  sheet: string;
+  shared: string;
+} {
   const files = unzip(buf);
-  const shared = parseSharedStrings(
-    files.get('xl/sharedStrings.xml')?.toString('utf8')
-  );
+  const sheets = [...files.keys()]
+    .filter((k) => /^xl\/worksheets\/[^/]+\.xml$/.test(k))
+    .sort()
+    .map((k) => files.get(k)!.toString('utf8'));
+  if (!sheets.length) throw new Error('Invalid file: no worksheet in workbook');
+  const filled = sheets.filter(hasContent);
+  if (filled.length > 1)
+    throw new Error(
+      `Invalid file: ${filled.length} sheets of this workbook contain data. Upload each sheet as a file of its own`
+    );
+  return {
+    files,
+    sheet: filled[0] ?? sheets[0],
+    shared: files.get('xl/sharedStrings.xml')?.toString('utf8') ?? '',
+  };
+}
+
+/** Parse the worksheet with data into rows of cells. */
+export function readXlsx(buf: Buffer): CellValue[][] {
+  const { files, sheet: sheetXml, shared: sharedXml } = dataSheet(buf);
+  const shared = parseSharedStrings(sharedXml);
   const dateStyles = parseDateStyles(
     files.get('xl/styles.xml')?.toString('utf8')
   );
-  const sheetXml = files.get(firstSheetPath(files))!.toString('utf8');
 
   const rows: CellValue[][] = [];
   const rowRe = /<row(\s[^>]*)?>([\s\S]*?)<\/row>|<row(\s[^>]*)?\/>/g;

@@ -75,6 +75,7 @@ import {
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
 import {
+  OUTSIDE_CREDIT,
   auditReassignment,
   bookedElsewhere,
   type BookedElsewhere,
@@ -87,9 +88,13 @@ import {
 } from '../drizzle/schema/payout';
 import type { PayoutTaskKind } from '../drizzle/schema/payout-emails';
 import { payoutFail, pid } from './payout';
+import { readinessGated } from '../services/payout-flow/readiness';
+import { withMaskedAccounts } from '../services/payout-flow/release-detail';
+import releaseRoutes from './payout-release-admin';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
+router.route('/', releaseRoutes);
 
 const actorOf = (c: Context) => {
   const u = c.get('user') as { id: string; email: string };
@@ -117,9 +122,13 @@ const bad = (c: Context, details: unknown) =>
 
 router.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
+    const id = pid(c, 'id');
+    const state = await PayoutFlowService.getAdminState(id);
+    // GPR: full bank data only through "Show bank details", which is logged.
+    const gpr = readinessGated(await PayoutFlowService.getClaim(id));
     return c.json({
       success: true,
-      ...(await PayoutFlowService.getAdminState(pid(c, 'id'))),
+      ...(gpr ? withMaskedAccounts(state) : state),
     });
   } catch (error) {
     return payoutFail(c, error, 'Admin payout state');
@@ -129,8 +138,13 @@ router.get('/claims/:id', validateUuidParams('id'), async (c) => {
 router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
   try {
     const form = await c.req.formData();
+    // A new file, or `documentId`: one that is already on the claim.
     const file = form.get('file');
-    if (!file || typeof file === 'string')
+    const documentId = form.get('documentId');
+    const reuse = typeof documentId === 'string' && documentId !== '';
+    if (reuse && !z.string().uuid().safeParse(documentId).success)
+      return bad(c, { documentId: 'uuid' });
+    if (!reuse && (!file || typeof file === 'string'))
       return bad(c, { file: 'Bescheid file required' });
     const str = (k: string) => {
       const v = form.get(k);
@@ -175,29 +189,37 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
       if (!parsed.success) return bad(c, parsed.error.flatten());
       periods = parsed.data;
     }
-    const decision = await PayoutFlowService.recordDecision(
-      pid(c, 'id'),
-      {
-        file,
-        receivedAt,
-        decisionDate,
-        office: str('office'),
-        refundAmountEur: amount,
-        periods,
-        runExtraction: str('runExtraction') !== 'false',
-        recipient: recipient as DecisionRecipient | null,
-        atlaesReceivedAt,
-        reviewBy,
-        notificationDate,
-        objectionDeadline,
-        // Admin uploads are verified on entry; publish=false keeps a draft.
-        publish: str('publish') !== 'false',
-        source: 'admin',
-        confirmRefundDecision: str('confirmRefundDecision') === 'true',
-        decisionTypeOverride,
-      },
-      actorOf(c)
-    );
+    const input = {
+      receivedAt,
+      decisionDate,
+      office: str('office'),
+      refundAmountEur: amount,
+      periods,
+      runExtraction: str('runExtraction') !== 'false',
+      recipient: recipient as DecisionRecipient | null,
+      atlaesReceivedAt,
+      reviewBy,
+      notificationDate,
+      objectionDeadline,
+      // GPR: internal until "Verify and publish", whatever is sent here.
+      // bAV: verified on entry; publish=false keeps a draft.
+      verifyFirst: true,
+      publish: str('publish') !== 'false',
+      confirmRefundDecision: str('confirmRefundDecision') === 'true',
+      decisionTypeOverride,
+    };
+    const decision = reuse
+      ? await PayoutFlowService.recordDecisionFromFile(
+          pid(c, 'id'),
+          documentId,
+          input,
+          actorOf(c)
+        )
+      : await PayoutFlowService.recordDecision(
+          pid(c, 'id'),
+          { ...input, file: file as File, source: 'admin' },
+          actorOf(c)
+        );
     const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
     return c.json({ success: true, decision, note }, 201);
   } catch (error) {
@@ -324,9 +346,11 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   } catch (error) {
     if (error instanceof KnownElsewhere) {
       const reason =
-        error.known.kind === 'returned_line'
-          ? 'This credit was already booked once and came back when its release was cancelled.'
-          : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
+        error.known.kind === 'outside'
+          ? OUTSIDE_CREDIT
+          : error.known.kind === 'returned_line'
+            ? 'This credit was already booked once and came back when its release was cancelled.'
+            : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
       if (mayNotMove)
         return (await denyWithout(c, 'money.reassign', reason)) ?? mayNotMove;
       if (!confirmReassignment)
@@ -573,6 +597,8 @@ const publishSchema = z.object({
   objectionDeadline: isoDate.nullish(),
   confirmRefundDecision: z.boolean().optional(),
   decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
+  // Why it is right although it does not fit the case.
+  conflictReason: z.string().trim().min(5).max(1000).nullish(),
 });
 
 router.post(
@@ -1021,6 +1047,16 @@ router.get('/overview', async (c) => {
     return c.json({ success: true, ...(await PayoutOverviewService.list()) });
   } catch (error) {
     return payoutFail(c, error, 'Admin payouts overview');
+  }
+});
+
+/** The three counters alone: the menu asks for them every minute. */
+router.get('/overview/counts', async (c) => {
+  try {
+    const { counts } = await PayoutOverviewService.list();
+    return c.json({ success: true, counts });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout counters');
   }
 });
 
