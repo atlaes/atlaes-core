@@ -206,6 +206,8 @@ export default function ClaimDetailPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-claim', id] });
     queryClient.invalidateQueries({ queryKey: ['admin-claim-correspondence', id] });
     queryClient.invalidateQueries({ queryKey: ['admin-claim-review', id] });
+    // The payout card depends on the claim's status, hold and withdrawal.
+    queryClient.invalidateQueries({ queryKey: ['admin-escrow-payout', id] });
     queryClient.invalidateQueries({ queryKey: ['admin-claims'] });
     queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
