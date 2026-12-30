@@ -83,7 +83,13 @@ import {
   type ClaimCaseRow,
 } from './case-columns';
 import { claimEndings, type ClaimEnding } from './ended-by';
-import { identityStepOpen } from '../order-papers';
+import { REVIEW_NOTE, waitingLead, waitingNote } from '../identity-window/copy';
+import {
+  hasIdentityWindow,
+  identityStepView,
+  type IdentityStepView,
+  type IdentityWaiting,
+} from '../identity-window/state';
 import { missingPapersOf } from '../orders';
 import { OpsSettingsService } from '../ops-settings';
 import { correctedContactIds } from '../office-calls/corrections';
@@ -355,10 +361,20 @@ export function preparingNoteFor(
   formatDate: (iso: string) => string,
   today = todayIso(),
   /** Ordered, and the certified A1002 is still to come (order-papers.ts). */
-  identityOpen = false
+  identityOpen = false,
+  identity: {
+    waiting?: IdentityWaiting | null;
+    /** The client reported a change that staff check. */
+    review?: boolean;
+    /** Ordered under the waiting rules: no two-month mail follows. */
+    noConfirmMail?: boolean;
+  } = {}
 ): string | null {
-  if (identityOpen && row.reviewStatus !== 'changes_requested')
-    return IDENTITY_STEP_NOTE;
+  if (row.reviewStatus !== 'changes_requested') {
+    if (identityOpen) return IDENTITY_STEP_NOTE;
+    if (identity.waiting) return waitingLead(identity.waiting.fileFrom);
+    if (identity.review) return REVIEW_NOTE;
+  }
   switch (row.reviewStatus) {
     case 'pending':
       return "We're checking your documents. Once everything is in order, your application goes to our partner law firm, who files it with the pension office.";
@@ -369,7 +385,7 @@ export function preparingNoteFor(
       if (row.lawFirmReleasedAt && !(row.fileFrom && row.fileFrom > today))
         return 'Your documents are checked and with our partner law firm, who will send your application to the pension office.';
       if (row.fileFrom && row.fileFrom > today)
-        return `Your documents are checked. We'll file your application from ${formatDate(row.fileFrom)}, the first possible date. About two months before, we'll ask you to confirm that nothing has changed.`;
+        return `Your documents are checked. We'll file your application from ${formatDate(row.fileFrom)}, the first possible date.${identity.noConfirmMail ? '' : " About two months before, we'll ask you to confirm that nothing has changed."}`;
       return 'Your documents are checked. Your application is on its way to our partner law firm.';
     default:
       return null;
@@ -426,6 +442,9 @@ export interface AccountPanel {
   preparingNote: string | null;
   /** The certified A1002 is still to be uploaded, on the claim page. */
   identityStep: boolean;
+  /** Where that step stands, also while it waits for its day. */
+  identityPhase: IdentityStepView['identityPhase'];
+  identityWaiting: IdentityWaiting | null;
   heading: string;
   intro: string | null;
   submissionDate: IsoDate | null;
@@ -3615,7 +3634,9 @@ export class ClientUpdatesService {
         createdAt: l.document.createdAt,
         url: await withUrl(l.document.s3Key),
       });
-    for (const d of taskDocs)
+    // An accepted replacement is already listed under its own role.
+    const listed = new Set(documentsOut.map((d) => d.id));
+    for (const d of taskDocs.filter((t) => !listed.has(t.document.id)))
       documentsOut.push({
         id: d.document.id,
         fileName: d.document.fileName,
@@ -3627,11 +3648,11 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
 
-    const identityOpen =
-      stage === 'preparing' &&
-      !stopped &&
-      !closed &&
-      (await identityStepOpen(row));
+    const identity: IdentityStepView =
+      stage === 'preparing' && !stopped && !closed
+        ? await identityStepView(row)
+        : { identityStep: false, identityPhase: null, identityWaiting: null };
+    const identityOpen = identity.identityStep;
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it.
     const nextUpdateDate =
@@ -3650,9 +3671,15 @@ export class ClientUpdatesService {
       // Where a submitted application stands before the firm posts it.
       preparingNote:
         stage === 'preparing' && !stopped && !closed
-          ? preparingNoteFor(row, formatLongDate, undefined, identityOpen)
+          ? preparingNoteFor(row, formatLongDate, undefined, identityOpen, {
+              waiting: identity.identityWaiting,
+              review: identity.identityPhase === 'review',
+              noConfirmMail:
+                row.reviewStatus === 'approved' &&
+                (await hasIdentityWindow(row.id)),
+            })
           : null,
-      identityStep: identityOpen,
+      ...identity,
       heading: ACCOUNT_COPY.heading,
       intro: row.submissionDate
         ? fill(ACCOUNT_COPY.intro, {
@@ -3682,7 +3709,14 @@ export class ClientUpdatesService {
             ? (task.reopenReason ?? task.text)
             : identityOpen
               ? IDENTITY_STEP_NOTE
-              : ACCOUNT_COPY.anythingToDo.nothing,
+              : identity.identityWaiting
+                ? waitingNote(
+                    identity.identityWaiting.contactOn,
+                    identity.identityWaiting.emailed
+                  )
+                : identity.identityPhase === 'review'
+                  ? REVIEW_NOTE
+                  : ACCOUNT_COPY.anythingToDo.nothing,
       },
       whatWeAreDoingNext: {
         heading: ACCOUNT_COPY.whatWeAreDoingNext.heading,

@@ -946,6 +946,10 @@ export class StaffTaskSources {
         const { syncUploadTask } = await import('../unchecked-uploads');
         return syncUploadTask(exec, sourceId, by);
       }
+      case 'claim_identity': {
+        const { syncIdentityTask } = await import('../identity-window');
+        return syncIdentityTask(exec, sourceId, by);
+      }
       case 'client_request': {
         if (task.claimId) return this.requestsChanged(exec, task.claimId, by);
         return guarded(exec, 'request gone', { sourceId }, async (tx) => {
@@ -1097,6 +1101,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you settle the request under “Requests to the client” on the claim.',
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
+  claim_identity:
+    'It closes when the reported changes are marked as checked under “Identity step” on the claim.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',

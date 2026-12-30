@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { ReminderStatus } from './application-reminder-rules';
 
 // Client for /api/admin/eligibility-leads — records from the GPR
 // eligibility check (/check/3-step): free-review requests, filing-date
@@ -75,6 +76,8 @@ export interface EligibilityLeadListItem extends EligibilityLead {
     claimName: string | null;
     /** The account's address today, when it differs from the sign-up's. */
     accountEmail: string | null;
+    /** The two reminders for an application without an order. */
+    reminders: ReminderStatus | null;
   } | null;
   /** Free reviews only: the staff task and who replied. */
   followUp: {

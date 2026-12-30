@@ -39,10 +39,16 @@ const STATUS_LABELS: Partial<Record<ClaimStatus, string>> = {
 
 export function claimStatusLabel(
   claim: StatusFields &
-    Partial<Pick<Claim, 'orderFlow' | 'completedSteps' | 'identityStep'>>
+    Partial<
+      Pick<
+        Claim,
+        'orderFlow' | 'completedSteps' | 'identityStep' | 'identityPhase'
+      >
+    >
 ): string {
   const ended = claim.accountStatus && endedAs(claim);
   if (ended) return ENDED_LABELS[ended];
+  if (claim.identityPhase === 'waiting') return 'Waiting for eligibility';
   if (identityStepOpen(claim)) return 'Confirm your identity';
   if (claim.status === 'draft') return 'In Progress';
   if (claim.status === 'completed') return 'Completed';

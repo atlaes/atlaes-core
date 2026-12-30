@@ -22,6 +22,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { FILE_FROM_MAIL } from '@/lib/identity-window-rules';
 import { approvalStop } from '@/lib/order-rules';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
@@ -522,7 +523,7 @@ export function ClaimReviewCard({
             {s.packByHand
               ? 'For your reference: this claim is not released automatically.'
               : s.fileFrom
-                ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : 'The client gets an “anything changed?” e-mail two months before.'}`
+                ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : FILE_FROM_MAIL[s.fileFromMail]}`
                 : 'Empty: released as soon as it is checked.'}
           </p>
         </div>

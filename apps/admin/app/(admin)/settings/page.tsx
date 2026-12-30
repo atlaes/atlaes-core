@@ -28,6 +28,8 @@ import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutCompletionCard } from '@/components/PayoutCompletionCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
+import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
+import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
@@ -71,6 +73,8 @@ function SettingsContent() {
         <PayoutSigningCard />
         <PayoutServiceCard />
         <PayoutCompletionCard />
+        <ApplicationRemindersCard />
+        <IdentityWindowSettingsCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />

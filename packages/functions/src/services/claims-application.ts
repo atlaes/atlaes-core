@@ -89,8 +89,11 @@ import {
   placeOrder,
   STEPS_AFTER_ORDER,
 } from './orders';
+import { startIdentityWindow } from './identity-window/state';
 import {
+  IdentityStepClosedError,
   identityStepOpen,
+  identityStepRefusal,
   isIdentityStepUpdate,
   onOrderPaperReceived,
 } from './order-papers';
@@ -1197,7 +1200,13 @@ export class ClaimsApplicationService {
       // The certified A1002 follows the order (orders.ts).
       const afterOrder =
         PAPERS_AFTER_ORDER.includes(role) && (await identityStepOpen(existing));
-      if (!afterOrder) assertDraft(existing);
+      if (!afterOrder) {
+        const refusal = PAPERS_AFTER_ORDER.includes(role)
+          ? await identityStepRefusal(existing)
+          : null;
+        if (refusal) throw new IdentityStepClosedError(refusal);
+        assertDraft(existing);
+      }
 
       // Verify the document belongs to the user
       const [doc] = await db
@@ -1800,6 +1809,15 @@ export class ClaimsApplicationService {
         ? termsAcceptanceRecord(termsAcceptance, submittedAt)
         : null;
 
+      // Every route: the filing date of the eligibility check decides when
+      // the identity step opens (services/identity-window). Not for a late
+      // spouse's claim: that check was about the person's own refund.
+      const { ClaimReviewService: Reviews } = await import('./claim-review');
+      const fileFrom =
+        isOrderFirst(current) && !current.fileFrom && !isSurvivorClaim(current)
+          ? await Reviews.fileFromLead(userId)
+          : null;
+
       const result = await db.transaction(async (tx: any) => {
         // Update claim status — only if it is still a draft (see above).
         const [updatedClaim] = await tx
@@ -1809,6 +1827,7 @@ export class ClaimsApplicationService {
             workflowState: 'submitted',
             submittedAt,
             lastCustomerActivityAt: submittedAt,
+            ...(fileFrom ? { fileFrom } : {}),
             ...(terms?.columns ?? {}),
             workflowHistory: sql`${claimsTable.workflowHistory} || ${JSON.stringify(
               [
@@ -1846,6 +1865,11 @@ export class ClaimsApplicationService {
             termsTextVersion: choices.termsTextVersion ?? null,
             consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
+          await startIdentityWindow(
+            { id: claimId, orderFlow: current.orderFlow },
+            fileFrom ?? current.fileFrom ?? null,
+            tx
+          );
         }
 
         // Record workflow transition

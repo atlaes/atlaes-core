@@ -8,7 +8,8 @@
 // the ops address and the admin URL that check needs.
 // And the ATLAES check's daily part (services/claim-review.ts): approved
 // claims whose earliest filing date has come go to the firm, and clients
-// waiting for that date get the "has anything changed?" mail.
+// waiting for that date get the "has anything changed?" mail. Orders get the
+// one invitation to the identity step instead (services/identity-window).
 // Last, the staff tasks are compared with the work behind them
 // (services/staff-tasks/sources.ts, daily), and overdue ones are shown to a
 // manager; it sends nothing. Each run is recorded for the managers
@@ -16,6 +17,7 @@
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
+import { sendIdentityInvitations } from './services/identity-window';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
@@ -43,6 +45,21 @@ async function runReviewDaily(problem: NoteProblem): Promise<{
   }
 }
 
+async function runInvitations(
+  problem: NoteProblem
+): Promise<{ sent: number; failed: number } | null> {
+  try {
+    const result = await sendIdentityInvitations();
+    if (result.failed)
+      problem('Identity invitations', `${result.failed} not sent`);
+    return result;
+  } catch (error) {
+    logger.error('Identity invitations failed', toErrorMeta(error));
+    problem('Identity invitations', error);
+    return null;
+  }
+}
+
 async function runTasksDaily(
   problem: NoteProblem
 ): Promise<Awaited<ReturnType<typeof StaffTaskSources.daily>> | null> {
@@ -61,6 +78,7 @@ async function runTasksDaily(
 async function run(problem: NoteProblem) {
   const overdueWarningsSent = await runOverdueCheck(problem);
   const review = await runReviewDaily(problem);
+  const identityInvitations = await runInvitations(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
@@ -71,6 +89,7 @@ async function run(problem: NoteProblem) {
         warnings: result.warnings.length,
         overdueWarningsSent,
         review,
+        identityInvitations,
         staffTasks,
       }),
     };
@@ -84,6 +103,7 @@ async function run(problem: NoteProblem) {
         error: 'Client updates cron failed',
         overdueWarningsSent,
         review,
+        identityInvitations,
         staffTasks,
       }),
     };

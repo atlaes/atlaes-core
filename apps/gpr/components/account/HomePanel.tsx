@@ -14,7 +14,13 @@ import {
 } from './primitives';
 import { AccountError, AccountLoading } from './AccountStates';
 import { Stepper } from './Stepper';
-import { endedView, headline, clientTodo, type TodoItem } from './home-state';
+import {
+  endedView,
+  headline,
+  clientTodo,
+  nothingToDo,
+  type TodoItem,
+} from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -104,12 +110,15 @@ function TaskCard({
   payout,
   uploadedAt,
   loaded,
+  nothing = HOME_COPY.anythingToDo.nothing,
 }: {
   tasks: AccountOpenTask[];
   payout: TodoItem[];
   /** The client's copy of the decision, not checked yet. */
   uploadedAt: string | null;
   loaded: boolean;
+  /** Shown when there is nothing to do. */
+  nothing?: string;
 }) {
   if (payout.length) {
     return (
@@ -138,7 +147,7 @@ function TaskCard({
         <p>
           {uploadedAt
             ? HOME_COPY.anythingToDo.received(formatLongDate(uploadedAt))
-            : HOME_COPY.anythingToDo.nothing}
+            : nothing}
         </p>
       </Card>
     );
@@ -348,6 +357,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
             payout={clientTodo(data, payout)}
             uploadedAt={payout?.decisionRequest.uploadedAt ?? null}
             loaded={!!payout}
+            nothing={nothingToDo(data, HOME_COPY.anythingToDo.nothing)}
           />
 
           {data.nextOfficeAction ? (

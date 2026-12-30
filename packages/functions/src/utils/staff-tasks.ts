@@ -41,6 +41,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 2,
   },
+  // "Has anything changed?" before the A1002 (services/identity-window).
+  identity_change_review: {
+    label: 'Check changes the client reported',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
   eligibility_review: {
     label: 'Answer free eligibility review',
     capability: 'cases.work',
@@ -142,6 +148,7 @@ export type StaffTaskPriority = (typeof STAFF_TASK_PRIORITIES)[number];
 export type StaffTaskSource =
   | 'claim_review'
   | 'claim_upload'
+  | 'claim_identity'
   | 'drv_letter'
   | 'lead'
   | 'payout_task'

@@ -101,7 +101,11 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'applications',
     label: 'Applications',
-    types: ['application_review', 'eligibility_review'],
+    types: [
+      'application_review',
+      'eligibility_review',
+      'identity_change_review',
+    ],
   },
   { key: 'drv_letters', label: 'DRV letters', types: ['drv_letter'] },
   {

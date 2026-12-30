@@ -3,6 +3,7 @@
 import React, { useEffect } from 'react';
 import { X, Check } from 'lucide-react';
 import { IDENTITY_AFTER_ORDER } from './form-state';
+import { WAITING_COPY } from './identity-window-copy';
 
 interface SuccessModalProps {
   onClose: () => void;
@@ -10,12 +11,15 @@ interface SuccessModalProps {
   claimNumber: string;
   /** An order: closing leads to the identity step. */
   ordered?: boolean;
+  /** An order that waits for its filing date: to the waiting screen. */
+  waiting?: boolean;
 }
 
 export default function SuccessModal({
   onClose,
   claimNumber,
   ordered = false,
+  waiting = false,
 }: SuccessModalProps) {
   // Close on escape key
   useEffect(() => {
@@ -58,15 +62,19 @@ export default function SuccessModal({
           </div>
 
           <h2 className="claims-success-title">
-            {ordered
-              ? IDENTITY_AFTER_ORDER.title
-              : 'Claim submitted successfully!'}
+            {waiting
+              ? WAITING_COPY.title
+              : ordered
+                ? IDENTITY_AFTER_ORDER.title
+                : 'Claim submitted successfully!'}
           </h2>
 
           <p className="claims-success-description">
-            {ordered
-              ? IDENTITY_AFTER_ORDER.lead
-              : 'Thank you for submitting your German pension refund claim. We will review your documents and get back to you within 5 business days.'}
+            {waiting
+              ? WAITING_COPY.thanks
+              : ordered
+                ? IDENTITY_AFTER_ORDER.lead
+                : 'Thank you for submitting your German pension refund claim. We will review your documents and get back to you within 5 business days.'}
           </p>
           <p className="claims-success-number">
             Your claim number: <strong>{claimNumber}</strong>

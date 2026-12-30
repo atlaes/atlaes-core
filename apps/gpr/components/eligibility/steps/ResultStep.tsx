@@ -14,7 +14,12 @@ import React, { useState, type FormEvent } from 'react';
 import { ArrowRight, CalendarClock, Info } from 'lucide-react';
 import { useEligibilityCheck } from '@/hooks/useEligibilityCheck';
 import { countryLabel } from '@/lib/country-search';
-import { RESULT_COPY, formatMonth, reasonLine } from '@/lib/eligibility-rules';
+import {
+  RESULT_COPY,
+  formatMonth,
+  identityContactDate,
+  reasonLine,
+} from '@/lib/eligibility-rules';
 import { estimateNotes, formatEuro } from '@/lib/refund-estimate';
 
 export const CALC_RESULT_COPY = {
@@ -154,7 +159,7 @@ function ProceedFromDate() {
         {decision.effectiveFromLocal
           ? ' ' + c.laterContributions(countryLabel(formData.residence))
           : ''}{' '}
-        {c.outro}
+        {c.outro(identityContactDate(decision.fileFrom))}
       </p>
       <div className="elig-result-actions">
         <button

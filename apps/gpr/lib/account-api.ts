@@ -148,6 +148,8 @@ export interface AccountCase {
   preparingNote: string | null;
   /** Ordered: the certified form is still to be uploaded (claim page). */
   identityStep?: boolean;
+  /** The order waits for its filing date, or we check a reported change. */
+  identityNote?: string | null;
   pensionOffice: string | null;
   /** YYYY-MM-DD */
   submissionDate: string | null;
@@ -456,6 +458,10 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     updatesEnded: r.updatesEnded === true,
     preparingNote: str(r.preparingNote),
     identityStep: r.identityStep === true,
+    identityNote:
+      r.identityPhase === 'waiting' || r.identityPhase === 'review'
+        ? str(anythingToDo?.text)
+        : null,
     pensionOffice: str(r.pensionOffice),
     submissionDate: isoDate(r.submissionDate),
     nextClientUpdateDue:

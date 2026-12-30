@@ -70,6 +70,12 @@ import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import {
+  fileFromMail,
+  hasIdentityWindow,
+  windowForNewDate,
+  type FileFromMail,
+} from './identity-window/state';
 import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
 import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
 import {
@@ -123,6 +129,8 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: Date | null;
+  /** The e-mail that still follows before that date. */
+  fileFromMail: FileFromMail;
   /** The first correction asked of the client, while open. */
   correction: ReviewCorrection | null;
   /** All of them: still with the client, or back and to be checked. */
@@ -250,6 +258,7 @@ export class ClaimReviewService {
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
+      fileFromMail: await fileFromMail(row),
       correction: corrections[0] ?? null,
       corrections,
       severalCorrections: mailBrandForClaim(row) === 'gpr',
@@ -320,7 +329,8 @@ export class ClaimReviewService {
     if (row.reviewStatus) return;
     const fileFrom =
       row.fileFrom ??
-      (resolveCaseType(row) === 'drv_refund'
+      // The check was about the person's own refund, not a late spouse's.
+      (resolveCaseType(row) === 'drv_refund' && !isSurvivorClaim(row)
         ? await this.fileFromLead(row.userId)
         : null);
     const now = new Date();
@@ -404,7 +414,7 @@ export class ClaimReviewService {
    * have two). A date too many only holds the claim, and ops can clear it;
    * a missed one could send the claim to the firm too early.
    */
-  private static async fileFromLead(userId: string): Promise<string | null> {
+  static async fileFromLead(userId: string): Promise<string | null> {
     const [u] = await db
       .select({ email: users.email })
       .from(users)
@@ -965,6 +975,8 @@ export class ClaimReviewService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claimId));
+      if (fileFrom && fileFrom !== row.fileFrom)
+        await windowForNewDate(row, fileFrom, tx);
       await this.record(
         tx,
         row,
@@ -1208,6 +1220,8 @@ export class ClaimReviewService {
         })
       )
         continue;
+      // Orders get the one invitation instead (services/identity-window).
+      if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
       const sent = await sendFileFromConfirmEmail(ctx.to, {
