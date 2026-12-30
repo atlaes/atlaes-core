@@ -148,6 +148,8 @@ export interface StaffTaskHistoryEntry {
 }
 
 export interface StaffTaskFilters {
+  /** These tasks only. */
+  ids?: string[];
   claimId?: string;
   /** A staff user id, or 'unassigned'. */
   owner?: string;
@@ -287,6 +289,7 @@ export class StaffTasksService {
             STAFF_TASK_TYPE_KEYS.filter((t) => mayOwn(viewer.role, t))
           )
         : undefined,
+      filters.ids ? inArray(staffTasks.id, filters.ids) : undefined,
       filters.claimId ? eq(staffTasks.claimId, filters.claimId) : undefined,
       filters.owner === 'unassigned'
         ? isNull(staffTasks.ownerId)

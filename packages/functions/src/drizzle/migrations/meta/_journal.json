@@ -463,6 +463,13 @@
       "when": 1799001300000,
       "tag": "0071_claim_customer_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1799001400000,
+      "tag": "0072_staff_home_state",
+      "breakpoints": true
     }
   ]
 }

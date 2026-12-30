@@ -24,6 +24,8 @@ export const CAPABILITIES = {
   'calls.work': 'work on pension office calls',
   'customer.contact': 'write to clients or set a task in their account',
   'tasks.manage': 'change tasks that belong to someone else',
+  /** Home: Team Overview and Management. */
+  'team.view': 'see the work of the whole team',
   'staff.manage': 'manage staff roles and reset authenticators',
   /** Portal members, their rights and the firm's IP allowlist. */
   'law_firm_members.manage': 'manage law firm members and their rights',
