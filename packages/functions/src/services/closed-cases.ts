@@ -1,0 +1,491 @@
+/**
+ * Closed cases (handover v1.2 ch. 02 and 08). On a closed DRV refund claim
+ * a case manager reads customer data, history, correspondence, payout
+ * records and customer-facing documents, but gets no full account data, no
+ * passport copy and no internal application document, wherever they appear.
+ * A manager keeps full access and can give the ordinary access back for one
+ * claim; that neither reopens the claim nor adds a capability.
+ *
+ * middleware/closed-case-guard.ts applies this to the admin API,
+ * routes/files.ts to file links.
+ */
+
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { keyOfFileLink } from '../utils/file-link';
+import {
+  claimCorrespondence,
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+  contractWithdrawals,
+  resolveCaseType,
+  type ClaimDocumentRole,
+} from '../drizzle/schema/claims';
+import { clientLetters } from '../drizzle/schema/client-updates';
+import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import {
+  payoutDecisions,
+  payoutReleases,
+  payoutSummaries,
+  type PayoutAccount,
+} from '../drizzle/schema/payout';
+import { invoices } from '../drizzle/schema/payout-queue';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
+import { isValidIban } from './payout-flow/bank-validation';
+
+export type ClosedReason = 'completed' | 'rejected' | 'withdrawn';
+
+export interface ClosedCase {
+  reason: ClosedReason;
+  /** Ordinary access given back by a manager, else null. */
+  access: { at: string; by: string | null; reason: string } | null;
+}
+
+export class ClosedCaseError extends Error {
+  constructor(
+    message: string,
+    readonly status: 400 | 404 | 409
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Document roles a case manager may still open: evidence and letters
+ * without account data. Everything else is restricted, new roles included.
+ * Bank statements and payslips show an account, provider forms and ID forms
+ * belong to the application.
+ */
+const OPEN_ROLES: ReadonlySet<string> = new Set<ClaimDocumentRole>([
+  'abmeldung',
+  'marriage_certificate',
+  'death_certificate',
+  'health_insurance',
+  'foreign_health_insurance',
+  'drv_refund_decision',
+  'pension_statement',
+  'employer_consent',
+]);
+
+/** Deployed before migration 0069 was applied: no access was given yet. */
+function isMissingTable(error: unknown): boolean {
+  const e = error as { code?: string; cause?: { code?: string } } | null;
+  return e?.code === '42P01' || e?.cause?.code === '42P01';
+}
+
+async function activeAccess(
+  claimIds: string[]
+): Promise<Map<string, NonNullable<ClosedCase['access']>>> {
+  try {
+    const rows = await db
+      .select({
+        claimId: closedCaseAccess.claimId,
+        at: closedCaseAccess.grantedAt,
+        reason: closedCaseAccess.reason,
+        by: users.email,
+      })
+      .from(closedCaseAccess)
+      .leftJoin(users, eq(users.id, closedCaseAccess.grantedBy))
+      .where(
+        and(
+          inArray(closedCaseAccess.claimId, claimIds),
+          isNull(closedCaseAccess.endedAt)
+        )
+      );
+    return new Map(
+      rows.map((r) => [
+        r.claimId,
+        { at: r.at.toISOString(), by: r.by, reason: r.reason },
+      ])
+    );
+  } catch (error) {
+    if (!isMissingTable(error)) throw error;
+    return new Map();
+  }
+}
+
+/** The closed ones among these claims. Only DRV refunds count. */
+export async function closedCases(
+  claimIds: string[]
+): Promise<Map<string, ClosedCase>> {
+  const found = new Map<string, ClosedCase>();
+  if (!claimIds.length) return found;
+  const rows = await db
+    .select({
+      id: claimsTable.id,
+      status: claimsTable.status,
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+      withdrawalId: contractWithdrawals.id,
+    })
+    .from(claimsTable)
+    .leftJoin(
+      contractWithdrawals,
+      and(
+        eq(contractWithdrawals.claimId, claimsTable.id),
+        // Recorded as not effective: the claim goes on.
+        isNull(contractWithdrawals.notEffectiveAt)
+      )
+    )
+    .where(inArray(claimsTable.id, claimIds));
+  for (const r of rows) {
+    if (resolveCaseType(r) !== 'drv_refund') continue;
+    const status: string | null = r.status;
+    const reason: ClosedReason | null =
+      r.withdrawalId || status === 'withdrawn'
+        ? 'withdrawn'
+        : status === 'completed' || status === 'rejected'
+          ? status
+          : null;
+    if (reason) found.set(r.id, { reason, access: null });
+  }
+  if (found.size) {
+    for (const [id, access] of await activeAccess([...found.keys()]))
+      found.get(id)!.access = access;
+  }
+  return found;
+}
+
+/** Closed, and no manager gave the access back. */
+export async function restrictedClaims(
+  claimIds: string[]
+): Promise<Set<string>> {
+  const closed = await closedCases(claimIds);
+  return new Set([...closed].filter(([, c]) => !c.access).map(([id]) => id));
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+/**
+ * The claims a stored file belongs to, and whether a case manager may open
+ * it once they are closed. Open only when it is known as one of the allowed
+ * kinds and as nothing else.
+ */
+export async function classifyFile(
+  key: string
+): Promise<{ claimIds: string[]; open: boolean }> {
+  const docs = db
+    .select({ id: documents.id })
+    .from(documents)
+    .where(eq(documents.s3Key, key));
+  const [roles, letters, decisions, summaries, uploads, firmLetters, bills] =
+    await Promise.all([
+      db
+        .select({
+          claimId: claimDocuments.claimId,
+          role: claimDocuments.documentRole,
+        })
+        .from(claimDocuments)
+        .where(inArray(claimDocuments.documentId, docs)),
+      db
+        .select({
+          claimId: claimCorrespondence.claimId,
+          direction: claimCorrespondence.direction,
+        })
+        .from(claimCorrespondence)
+        .where(inArray(claimCorrespondence.documentId, docs)),
+      db
+        .select({ claimId: payoutDecisions.claimId })
+        .from(payoutDecisions)
+        .where(inArray(payoutDecisions.documentId, docs)),
+      // SummitFX summaries show the account masked.
+      db
+        .select({ claimId: payoutReleases.claimId })
+        .from(payoutSummaries)
+        .innerJoin(
+          payoutReleases,
+          eq(payoutReleases.id, payoutSummaries.releaseId)
+        )
+        .where(inArray(payoutSummaries.documentId, docs)),
+      db
+        .select({ claimId: clientLetters.claimId })
+        .from(clientLetters)
+        .where(inArray(clientLetters.documentId, docs)),
+      db
+        .select({ claimId: lawFirmLetters.claimId })
+        .from(lawFirmLetters)
+        .where(eq(lawFirmLetters.s3Key, key)),
+      db
+        .select({ claimId: invoices.claimId })
+        .from(invoices)
+        .where(eq(invoices.pdfS3Key, key)),
+    ]);
+  const uses = [
+    ...roles.map((r) => ({ claimId: r.claimId, open: OPEN_ROLES.has(r.role) })),
+    // The generated application packs are filed as correspondence too.
+    ...letters.map((r) => ({
+      claimId: r.claimId,
+      open: r.direction !== 'package_out' && r.direction !== 'copy_out',
+    })),
+    ...[...decisions, ...summaries, ...uploads, ...firmLetters, ...bills].map(
+      (r) => ({ claimId: r.claimId, open: true })
+    ),
+  ];
+  return {
+    claimIds: [
+      ...new Set(uses.map((u) => u.claimId).filter((id): id is string => !!id)),
+    ],
+    open: uses.length > 0 && uses.every((u) => u.open),
+  };
+}
+
+/** May a case manager open this file now? `claimId`: where it was shown. */
+export async function fileOpenToCaseManager(
+  key: string,
+  claimId: string | null
+): Promise<boolean> {
+  const file = await classifyFile(key);
+  if (file.open) return true;
+  const ids = new Set(file.claimIds);
+  if (claimId) ids.add(claimId);
+  return (await restrictedClaims([...ids])).size === 0;
+}
+
+// ---------------------------------------------------------------------------
+// Responses
+// ---------------------------------------------------------------------------
+
+const ENDING_KEYS = new Set(['iban', 'accountNumber']);
+const HIDDEN_KEYS = new Set([
+  'bsb',
+  'swiftBic',
+  'bic',
+  'bankRoutingCode',
+  'routingValue',
+]);
+
+/** "•••• 1234", as on the client's payout summary. */
+export function maskNumber(value: string): string {
+  const v = value.replace(/[\s-]/g, '');
+  return `•••• ${v.length > 4 ? v.slice(-4) : ''}`.trim();
+}
+
+const IBAN_LIKE = /\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){10,30}/gi;
+
+/** IBANs inside a text (letters read by OCR, notes). */
+function maskIbans(text: string): string {
+  return text.replace(IBAN_LIKE, (match) => {
+    // The match may run on into the next word: the longest valid start.
+    for (let end = match.length; end >= 14; end--) {
+      const part = match.slice(0, end);
+      if (/[A-Z0-9]$/i.test(part) && isValidIban(part))
+        return `${maskNumber(part)}${match.slice(end)}`;
+    }
+    return match;
+  });
+}
+
+/** The claim's own account numbers, to find them in free text too. */
+async function accountNumbers(claimIds: string[]): Promise<string[]> {
+  const [own, releases] = await Promise.all([
+    db
+      .select({
+        iban: claimsTable.iban,
+        accountNumber: claimsTable.accountNumber,
+      })
+      .from(claimsTable)
+      .where(inArray(claimsTable.id, claimIds)),
+    db
+      .select({ account: payoutReleases.account })
+      .from(payoutReleases)
+      .where(inArray(payoutReleases.claimId, claimIds)),
+  ]);
+  const accounts = releases
+    .map((r) => r.account as PayoutAccount | null)
+    .filter((a): a is PayoutAccount => !!a);
+  return [
+    ...new Set(
+      [...own, ...accounts]
+        .flatMap((a) => [a.iban, a.accountNumber])
+        .map((v) => (v ?? '').replace(/[\s-]/g, ''))
+        // Shorter ones would hit dates and amounts.
+        .filter((v) => /^[A-Za-z0-9]{6,}$/.test(v))
+    ),
+  ];
+}
+
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+const isObject = (v: JsonValue): v is { [key: string]: JsonValue } =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Removes what a case manager may not see of closed claims. */
+async function redact(value: JsonValue, numbers: RegExp[]): Promise<JsonValue> {
+  if (typeof value === 'string') {
+    const key = keyOfFileLink(value);
+    if (key) return (await classifyFile(key)).open ? value : null;
+    return numbers.reduce(
+      (text, re) => text.replace(re, (m) => maskNumber(m)),
+      maskIbans(value)
+    );
+  }
+  if (Array.isArray(value))
+    return Promise.all(value.map((v) => redact(v, numbers)));
+  if (!isObject(value)) return value;
+  const account = 'accountHolder' in value;
+  const out: { [key: string]: JsonValue } = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (HIDDEN_KEYS.has(k) || (account && (k === 'taxId' || k === 'phone')))
+      out[k] = null;
+    else if (ENDING_KEYS.has(k))
+      out[k] = typeof v === 'string' && v ? maskNumber(v) : null;
+    // Storage keys are no use to the screen beyond "there is a file".
+    else if (/s3Key$/i.test(k)) out[k] = null;
+    else out[k] = await redact(v, numbers);
+  }
+  if (typeof value.documentRole === 'string')
+    out.restricted = !OPEN_ROLES.has(value.documentRole);
+  return out;
+}
+
+const numberPatterns = (numbers: string[]) =>
+  numbers.map(
+    (n) =>
+      new RegExp(`(?<![A-Za-z0-9])${[...n].join('[ -]?')}(?![A-Za-z0-9])`, 'gi')
+  );
+
+/** The response of a request about one restricted claim. */
+export async function redactClaim(
+  body: JsonValue,
+  claimId: string
+): Promise<JsonValue> {
+  return redact(body, numberPatterns(await accountNumbers([claimId])));
+}
+
+/** The claim a list entry is about. */
+function entryClaimId(value: { [key: string]: JsonValue }): string | null {
+  if (typeof value.claimId === 'string') return value.claimId;
+  const ref = value.case ?? null;
+  return isObject(ref) && typeof ref.id === 'string' ? ref.id : null;
+}
+
+/** Lists over many claims: the entries of restricted ones. */
+export async function redactEntries(body: JsonValue): Promise<JsonValue> {
+  const ids = new Set<string>();
+  const collect = (v: JsonValue): void => {
+    if (Array.isArray(v)) v.forEach(collect);
+    else if (isObject(v)) {
+      const id = entryClaimId(v);
+      if (id && /^[0-9a-f-]{36}$/i.test(id)) ids.add(id);
+      Object.values(v).forEach(collect);
+    }
+  };
+  collect(body);
+  const restricted = await restrictedClaims([...ids]);
+  if (!restricted.size) return body;
+  const patterns = numberPatterns(await accountNumbers([...restricted]));
+  const walk = async (v: JsonValue): Promise<JsonValue> => {
+    if (Array.isArray(v)) return Promise.all(v.map(walk));
+    if (!isObject(v)) return v;
+    const id = entryClaimId(v);
+    if (id && restricted.has(id)) return redact(v, patterns);
+    const out: { [key: string]: JsonValue } = {};
+    for (const [k, x] of Object.entries(v)) out[k] = await walk(x);
+    return out;
+  };
+  return walk(body);
+}
+
+// ---------------------------------------------------------------------------
+// Giving the access back
+// ---------------------------------------------------------------------------
+
+type Actor = { id: string; ipAddress?: string | null };
+
+async function record(
+  tx: any,
+  claimId: string,
+  action: 'closed_case_access_restored' | 'closed_case_access_ended',
+  actor: Actor,
+  reason: string | null
+) {
+  const [claim] = await tx
+    .select({ status: claimsTable.status })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  const state = claim?.status ?? 'submitted';
+  await tx.insert(claimWorkflowStates).values({
+    claimId,
+    state,
+    previousState: state,
+    triggeredBy: 'admin',
+    metadata: { action, note: reason, adminUserId: actor.id },
+  });
+  await tx.insert(auditLogs).values({
+    userId: actor.id,
+    action,
+    resource: 'claim',
+    resourceId: claimId,
+    details: { reason },
+    ipAddress: actor.ipAddress ?? null,
+  });
+}
+
+export class ClosedCasesService {
+  static async view(claimId: string): Promise<ClosedCase | null> {
+    return (await closedCases([claimId])).get(claimId) ?? null;
+  }
+
+  static async restore(
+    claimId: string,
+    reason: string,
+    actor: Actor
+  ): Promise<ClosedCase> {
+    const note = reason.trim();
+    if (!note) throw new ClosedCaseError('Give the reason.', 400);
+    if (!(await this.view(claimId)))
+      throw new ClosedCaseError(
+        'This case is not closed, so its access is not restricted.',
+        409
+      );
+    await db.transaction(async (tx: any) => {
+      const added = await tx
+        .insert(closedCaseAccess)
+        .values({ claimId, reason: note, grantedBy: actor.id })
+        .onConflictDoNothing()
+        .returning({ id: closedCaseAccess.id });
+      if (!added.length)
+        throw new ClosedCaseError(
+          'Access to this case is restored already.',
+          409
+        );
+      await record(tx, claimId, 'closed_case_access_restored', actor, note);
+    });
+    return (await this.view(claimId))!;
+  }
+
+  static async end(claimId: string, actor: Actor): Promise<void> {
+    await db.transaction(async (tx: any) => {
+      const ended = await tx
+        .update(closedCaseAccess)
+        .set({ endedAt: new Date(), endedBy: actor.id })
+        .where(
+          and(
+            eq(closedCaseAccess.claimId, claimId),
+            isNull(closedCaseAccess.endedAt)
+          )
+        )
+        .returning({ id: closedCaseAccess.id });
+      if (!ended.length)
+        throw new ClosedCaseError('Access to this case is not restored.', 409);
+      await record(tx, claimId, 'closed_case_access_ended', actor, null);
+    });
+  }
+
+  /** The claim goes on: a later closing starts restricted again. */
+  static async endIfActive(claimId: string, actor: Actor): Promise<void> {
+    if (!(await activeAccess([claimId])).size) return;
+    await this.end(claimId, actor);
+  }
+}

@@ -574,6 +574,8 @@ export class ContractWithdrawalService {
     // What waited for this alone goes on now: the release to the firm and
     // the payout. The daily runs repeat both, so a failure is only logged.
     try {
+      const { ClosedCasesService } = await import('./closed-cases');
+      await ClosedCasesService.endIfActive(claimId, actor);
       const { LawFirmService } = await import('./law-firm');
       await LawFirmService.releaseAfterHoldCleared(claimId, actor.id);
       const { readinessGated } = await import('./payout-flow/readiness');

@@ -7,6 +7,7 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { logger } from './logger';
 import { linkedBucketName } from './sst-links';
+import { currentFileAudience, fileLinkUrl } from './file-link';
 
 // The linked SST bucket (backend: SST_RESOURCE_AtlaesBucket; crons: the
 // `Resource` bundle). In dev, fall back to an env var.
@@ -53,6 +54,10 @@ export async function uploadFile(
  * Get a presigned download URL (valid for 1 hour by default; pass a
  * shorter `expiresIn` in seconds for third-party surfaces).
  * Returns null in dev mode if no bucket is configured.
+ *
+ * While a staff or law firm request is served, the result is a link of our
+ * own API instead (utils/file-link.ts): S3 cannot take a presigned URL back,
+ * our link is checked again on every use.
  */
 export async function getPresignedUrl(
   key: string,
@@ -64,6 +69,8 @@ export async function getPresignedUrl(
     logger.info(`S3 presigned URL skipped (dev mode): ${key}`);
     return null;
   }
+  const audience = currentFileAudience();
+  if (audience) return fileLinkUrl(audience, key, expiresIn, downloadName);
   const url = await getSignedUrl(
     s3Client,
     new GetObjectCommand({
@@ -103,6 +110,26 @@ export async function downloadFile(key: string): Promise<Buffer> {
   const bytes = await response.Body.transformToByteArray();
   logger.info(`S3 download: ${key}`);
   return Buffer.from(bytes);
+}
+
+/** The file with its stored content type, or null when it is gone. */
+export async function openFile(
+  key: string
+): Promise<{ bytes: Buffer; contentType: string } | null> {
+  if (!isS3Available) return null;
+  try {
+    const response = await s3Client.send(
+      new GetObjectCommand({ Bucket: BUCKET_NAME, Key: key })
+    );
+    if (!response.Body) return null;
+    return {
+      bytes: Buffer.from(await response.Body.transformToByteArray()),
+      contentType: response.ContentType ?? 'application/octet-stream',
+    };
+  } catch (error) {
+    if ((error as { name?: string }).name === 'NoSuchKey') return null;
+    throw error;
+  }
 }
 
 /**

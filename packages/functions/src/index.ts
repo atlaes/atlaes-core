@@ -49,6 +49,7 @@ import partnersAdmin from './routes/partners-admin';
 import staffAdmin from './routes/staff-admin';
 import employersRoute from './routes/employers';
 import e2e from './routes/e2e';
+import files from './routes/files';
 
 // Fail fast before serving traffic if this backend would expose
 // /api/migrations/run with the publicly-known dev token, or sign sessions
@@ -107,6 +108,7 @@ app.route('/api/admin/partners', partnersAdmin);
 app.route('/api/admin/staff', staffAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
+app.route('/api/files', files);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).
 app.route('/api/e2e', e2e);
 

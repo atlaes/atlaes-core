@@ -4,7 +4,8 @@ import { logger } from '../utils/logger';
 export const requestLogger = async (c: Context, next: Next) => {
   const start = Date.now();
   const method = c.req.method;
-  const url = c.req.url;
+  // A file link works like a password while it lasts: not into the logs.
+  const url = c.req.url.replace(/(\/api\/files\/).+/, '$1…');
   
   await next();
   

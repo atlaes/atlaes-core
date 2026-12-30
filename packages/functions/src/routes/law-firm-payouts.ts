@@ -17,7 +17,9 @@ import {
   denyWithout,
   requireCapability,
   requireRole,
+  staffRoleOf,
 } from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
@@ -656,7 +658,11 @@ adminPayouts.get('/small-refunds.csv', async (c) => {
 // Route-B payouts for the TransferMate "All" tab, columns A–Y.
 adminPayouts.get('/transfermate.csv', async (c) => {
   try {
-    const csv = transferMateSheetCsv(await pendingTransferMateRows());
+    const csv = transferMateSheetCsv(
+      await pendingTransferMateRows({
+        maskClosed: !can(await staffRoleOf(c), 'closed_cases.manage'),
+      })
+    );
     const day = new Date().toISOString().slice(0, 10);
     return new Response(csv, {
       headers: {

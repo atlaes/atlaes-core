@@ -442,6 +442,13 @@
       "when": 1799000900000,
       "tag": "0067_withdrawal_not_effective",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1799001100000,
+      "tag": "0069_closed_case_access",
+      "breakpoints": true
     }
   ]
 }
