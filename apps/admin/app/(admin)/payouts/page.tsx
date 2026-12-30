@@ -188,7 +188,7 @@ export default function PayoutsOverviewPage() {
   }, [q.data, tab, focus, search, method, status]);
 
   const statuses = useMemo(
-    () => [...new Set((q.data?.rows ?? []).map((r) => r.statusLabel))],
+    () => Array.from(new Set((q.data?.rows ?? []).map((r) => r.statusLabel))),
     [q.data]
   );
 
