@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
@@ -485,11 +485,13 @@ export interface AdminEligibilityLead {
   fbclid: string | null;
   via: string | null;
   partner: string | null;
+  /** Partner page or widget the credited visit came through. */
+  placement: string | null;
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-function toAdmin(l: Lead): AdminEligibilityLead {
+export function toAdminEligibilityLead(l: Lead): AdminEligibilityLead {
   return {
     id: l.id,
     type: l.type,
@@ -520,20 +522,8 @@ function toAdmin(l: Lead): AdminEligibilityLead {
     fbclid: l.fbclid,
     via: l.via,
     partner: l.partner,
+    placement: l.placement,
   };
-}
-
-/** Newest first, at most 200. */
-export async function listEligibilityLeads(
-  kind: GprEligLeadKind
-): Promise<AdminEligibilityLead[]> {
-  const rows = await db
-    .select()
-    .from(leads)
-    .where(eq(leads.type, GPR_ELIG_LEAD_TYPES[kind]))
-    .orderBy(desc(leads.createdAt))
-    .limit(200);
-  return rows.map(toAdmin);
 }
 
 /**
@@ -565,5 +555,5 @@ export async function setEligibilityLeadStatus(
     })
     .where(eq(leads.id, id))
     .returning();
-  return toAdmin(updated);
+  return toAdminEligibilityLead(updated);
 }
