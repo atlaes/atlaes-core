@@ -5,7 +5,8 @@
  * add up, is not booked on its own.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { readFileSync } from 'node:fs';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import app from '../index';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
@@ -382,4 +383,20 @@ describe('the balance in the file', () => {
     } else expect(res).toMatchObject({ status: 200 });
     expect(await receipts(c.id)).toBe(difference ? 0 : 1);
   });
+});
+
+it('migration 0096 can run twice', async () => {
+  const file = readFileSync(
+    new URL(
+      '../drizzle/migrations/0096_statement_overrides.sql',
+      import.meta.url
+    ),
+    'utf8'
+  );
+  for (const statement of file.split('--> statement-breakpoint'))
+    await db.execute(sql.raw(statement));
+  const { statements } = (await call('manager', 'GET', '/statements')).json;
+  expect(
+    statements.filter((s: any) => s.firm.name.includes(tag) && s.override)
+  ).toHaveLength(1);
 });
