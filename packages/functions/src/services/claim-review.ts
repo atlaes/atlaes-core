@@ -112,6 +112,8 @@ export interface ReviewState {
   correction: ReviewCorrection | null;
   /** All of them: still with the client, or back and to be checked. */
   corrections: ReviewCorrection[];
+  /** Several may be open at once; else a new one replaces the last. */
+  severalCorrections: boolean;
   release: {
     released: boolean;
     releasedAt: Date | null;
@@ -220,6 +222,7 @@ export class ClaimReviewService {
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
       correction: corrections[0] ?? null,
       corrections,
+      severalCorrections: mailBrandForClaim(row) === 'gpr',
       release: {
         released: !!row.lawFirmReleasedAt,
         releasedAt: row.lawFirmReleasedAt ?? null,

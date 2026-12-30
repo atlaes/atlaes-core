@@ -161,6 +161,8 @@ export function taskTarget(
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'client_request')
+    return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.

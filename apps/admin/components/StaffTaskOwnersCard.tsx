@@ -14,6 +14,7 @@ type Row = keyof StaffTaskOwnersSetting;
 const ROWS: [Row, string][] = [
   ['application_review', 'New application to check'],
   ['correction_review', 'Replacement document to check'],
+  ['client_request', 'Client needs help or more time'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter from the law firm'],
   ['payout_alert', 'Payment check'],

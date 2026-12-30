@@ -36,6 +36,8 @@ export interface StaffTaskOwnersSetting {
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** "I need help" and "I need more time" in the client's account. */
+  client_request: string | null;
 }
 
 /** Berlin working days until a new automatic task is due. */

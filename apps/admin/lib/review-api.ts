@@ -28,15 +28,19 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: string | null;
-  correction: {
+  /** Asked in this check: with the client, or back and to be checked. */
+  corrections: {
     taskId: string;
     text: string;
     dueDate: string | null;
     documentRole: string | null;
     documentLabel: string | null;
+    part: string | null;
     receivedAt: string | null;
     channel: 'account' | 'email';
-  } | null;
+  }[];
+  /** GPR: several may be open at once. */
+  severalCorrections: boolean;
   release: {
     released: boolean;
     releasedAt: string | null;
@@ -71,8 +75,11 @@ export async function approveReview(
 export async function requestCorrection(
   claimId: string,
   input: {
-    message: string;
-    documentRole: string | null;
+    items: {
+      message: string;
+      documentRole: string | null;
+      part: string | null;
+    }[];
     dueDate: string | null;
   }
 ): Promise<{

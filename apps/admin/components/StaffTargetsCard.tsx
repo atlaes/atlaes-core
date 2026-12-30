@@ -17,6 +17,7 @@ const PREVIEW_KEY = ['staff-alert-preview'];
 const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['drv_letter', 'DRV letter: first review'],
   ['correction_review', 'Replacement document: check'],
+  ['client_request', 'Client needs help: answer'],
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],
   ['payout_alert', 'Payment check'],

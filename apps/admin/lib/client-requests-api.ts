@@ -1,0 +1,162 @@
+import apiClient from './api';
+
+/** Requests to the client (backend routes/client-requests-admin.ts). */
+export type RequestAccepts = 'files' | 'text' | 'both';
+export type RequestState = 'open' | 'received' | 'accepted' | 'closed';
+
+export interface RequestEvent {
+  action:
+    | 'opened'
+    | 'uploaded'
+    | 'answered'
+    | 'accepted'
+    | 'closed'
+    | 'reopened'
+    | 'dates_changed'
+    | 'help_asked'
+    | 'help_done'
+    | 'more_time'
+    | 'more_time_done';
+  round: number;
+  /** E-mail address; null: the client or the platform. */
+  by: string | null;
+  byClient: boolean;
+  text: string | null;
+  details: Record<string, unknown> | null;
+  at: string;
+}
+
+export interface ClientRequest {
+  id: string;
+  kind: 'correction' | 'drv_request' | 'evidence';
+  kindLabel: string;
+  title: string | null;
+  text: string;
+  accepts: RequestAccepts;
+  /** The claim document it is about. */
+  documentRole: string | null;
+  documentLabel: string | null;
+  /** Only this page or field of it. */
+  part: string | null;
+  /** YYYY-MM-DD: the client's date, the office's, the client's own. */
+  dueDate: string | null;
+  officeDeadline: string | null;
+  expectedDate: string | null;
+  lateForOffice: boolean;
+  remindersPaused: boolean;
+  helpAskedAt: string | null;
+  state: RequestState;
+  round: number;
+  reopenReason: string | null;
+  letterId: string | null;
+  formFileName: string | null;
+  createdAt: string;
+  receivedAt: string | null;
+  closedAt: string | null;
+  closedBy: string | null;
+  closeReason: string | null;
+  files: {
+    documentId: string;
+    fileName: string;
+    fileType: string;
+    round: number;
+    at: string | null;
+  }[];
+  history: RequestEvent[];
+}
+
+export interface DocumentVersion {
+  id: string;
+  documentId: string;
+  documentLabel: string;
+  fileName: string;
+  fileType: string;
+  addedAt: string | null;
+  supersededAt: string;
+  supersededBy: string | null;
+  reason: string | null;
+}
+
+export interface ClientRequests {
+  applicable: boolean;
+  requests: ClientRequest[];
+  versions: DocumentVersion[];
+  documentRoles: { role: string; label: string }[];
+}
+
+export interface AskInput {
+  items: {
+    text: string;
+    accepts: RequestAccepts;
+    documentRole: string | null;
+    part: string | null;
+  }[];
+  dueDate: string | null;
+  officeDeadline: string | null;
+  formDocumentId: string | null;
+  message: { subject: string; body: string } | null;
+}
+
+export interface MailResult {
+  emailed: boolean;
+  emailProblems: string[];
+}
+
+const BASE = '/admin/client-requests';
+
+export async function getClientRequests(
+  claimId: string
+): Promise<ClientRequests> {
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}`);
+  return data;
+}
+
+export async function askClient(
+  claimId: string,
+  input: AskInput
+): Promise<MailResult> {
+  const { data } = await apiClient.post(`${BASE}/claims/${claimId}`, input);
+  return data;
+}
+
+export async function uploadRequestForm(
+  claimId: string,
+  file: File
+): Promise<{ documentId: string; fileName: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const { data } = await apiClient.post(
+    `${BASE}/claims/${claimId}/form`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  );
+  return data;
+}
+
+export type RequestChange =
+  | { action: 'accept'; body: { note: string | null; makeCurrent: boolean } }
+  | { action: 'close'; body: { reason: string } }
+  | {
+      action: 'reopen';
+      body: { reason: string; part: string | null; dueDate: string | null };
+    }
+  | {
+      action: 'dates';
+      body: {
+        dueDate: string | null;
+        officeDeadline: string | null;
+        reason: string;
+      };
+    }
+  | { action: 'settle'; body: { what: 'help' | 'more_time'; note: string } };
+
+export async function changeRequest(
+  id: string,
+  change: RequestChange
+): Promise<Partial<MailResult>> {
+  const { data } = await apiClient.post(
+    `${BASE}/${id}/${change.action}`,
+    change.body
+  );
+  return data;
+}
