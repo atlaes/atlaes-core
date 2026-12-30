@@ -47,6 +47,8 @@ export interface TeamRow {
   counts: QueueCounts;
   cover: number;
   absent: { until: string; substituteId: string | null } | null;
+  /** Cover for their calls only; they are not away because of it. */
+  callCover: { byId: string | null } | null;
 }
 
 export interface TeamOverview {

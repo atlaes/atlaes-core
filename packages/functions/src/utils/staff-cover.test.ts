@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   absentOf,
+  callCoverOf,
   effectiveOwnerOf,
   managerOnDuty,
   type ActiveAbsence,
@@ -96,6 +97,19 @@ describe('who a task is shown to', () => {
       until: '2027-01-31',
       substituteId: 'chief',
     });
+  });
+
+  it('call cover says who makes the calls, without an absence', () => {
+    const r = rules([away('caller', 'case', 'calls')]);
+    expect(callCoverOf(r, 'caller')).toEqual({ byId: 'case' });
+    expect(absentOf(r, 'caller')).toBeNull();
+    expect(callCoverOf(r, 'case')).toBeNull();
+    expect(callCoverOf(rules([away('caller')]), 'caller')).toBeNull();
+    // The substitute is away too: whoever really makes them.
+    const on = rules([away('caller', 'case', 'calls'), away('case')]);
+    expect(callCoverOf(on, 'caller')).toEqual({ byId: 'boss' });
+    const nobody = rules([away('caller', null, 'calls')], {});
+    expect(callCoverOf(nobody, 'caller')).toEqual({ byId: null });
   });
 
   it('a manager is stood in for by a manager only', () => {

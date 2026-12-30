@@ -10,6 +10,7 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { staffTaskEvents, staffTasks } from '../../drizzle/schema/staff-tasks';
 import {
   absentOf,
+  callCoverOf,
   effectiveOwnerOf,
   type Absent,
   type CoverRules,
@@ -195,6 +196,8 @@ export interface TeamRow {
   /** Of all their open tasks, those they cover for someone else. */
   cover: number;
   absent: Absent | null;
+  /** Cover for their calls only: who makes them today. */
+  callCover: { byId: string | null } | null;
 }
 
 export interface TeamOverview {
@@ -281,6 +284,7 @@ export class StaffQueueService {
         counts: countsOf(s.id),
         cover: selected(tasks, s.id, staff).filter((t) => t.cover).length,
         absent: absentOf(rules, s.id),
+        callCover: callCoverOf(rules, s.id),
       })),
       unassigned: countsOf('unassigned'),
       former: countsOf('former'),

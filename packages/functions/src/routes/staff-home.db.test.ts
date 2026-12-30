@@ -79,13 +79,17 @@ const make = async (over: Partial<NewTask> = {}) => {
   created.push(row.id);
   return row;
 };
-const away = (who: Who, substitute: Who | null) =>
+const away = (
+  who: Who,
+  substitute: Who | null,
+  scope: 'all' | 'calls' = 'all'
+) =>
   db.insert(staffAbsences).values({
     userId: ids[who],
     substituteId: substitute && ids[substitute],
-    scope: 'all',
+    scope,
     startsOn: day(-1),
-    endsOn: day(1),
+    endsOn: scope === 'all' ? day(1) : null,
     createdBy: ids.manager,
   });
 const rowOf = async (id: string) =>
@@ -412,6 +416,19 @@ describe('Team Overview', () => {
     expect(needs.tasks.map((t: any) => [t.id, t.reasons])).toEqual([
       [uncovered.id, ['uncovered']],
     ]);
+  });
+
+  it('says who covers the calls of someone who is not away', async () => {
+    await away('caller', 'second', 'calls');
+    await make({ ownerId: ids.caller, type: 'pension_office_call' });
+    const { rows } = (await home('manager', 'GET', '/team')).body;
+    const of = (who: Who) => rows.find((r: any) => r.person.id === ids[who]);
+    expect(of('caller')).toMatchObject({
+      counts: { current: 0 },
+      absent: null,
+      callCover: { byId: ids.second },
+    });
+    expect(of('second')).toMatchObject({ cover: 1, callCover: null });
   });
 
   it('shows every manager all escalated work', async () => {

@@ -128,3 +128,21 @@ export function absentOf(rules: CoverRules, userId: string): Absent | null {
       }
     : null;
 }
+
+/**
+ * For lists of people: cover set up for their calls only, away or not.
+ * `byId` null: nobody who may make calls covers. Null: no call cover.
+ */
+export function callCoverOf(
+  rules: CoverRules,
+  userId: string
+): { byId: string | null } | null {
+  if (absenceFor(rules, userId, true)?.scope !== 'calls') return null;
+  return {
+    byId: effectiveOwnerOf(rules, {
+      ownerId: userId,
+      type: 'pension_office_call',
+      createdBy: null,
+    }),
+  };
+}

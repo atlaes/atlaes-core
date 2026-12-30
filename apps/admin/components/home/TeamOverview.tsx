@@ -82,6 +82,9 @@ export function TeamOverviewPanel({
               {nameOf(r.absent.substituteId)}
             </Pill>
           )}
+          {r.callCover && (
+            <Pill tone="wait">Calls covered by {nameOf(r.callCover.byId)}</Pill>
+          )}
         </span>
       ),
     })),
