@@ -147,6 +147,7 @@ const recordsDecision = (path: string, body: Body) =>
 const MANAGERS_ONLY: RegExp[] = [
   `(POST|DELETE) ${CLAIM}/closed-access`,
   `POST ${CLAIM}/withdrawal/not-effective`,
+  `POST /api/admin/eligibility-decisions/claims/${ID}/(decisions|reopen)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** What the guard lets through to a closed claim; the rest is refused. */
@@ -166,6 +167,7 @@ const APPLICATION_FILES: RegExp[] = [
   `${CLAIM}/package`,
   `/api/admin/review/claims/${ID}/preview-pack`,
   `/api/admin/direct-submission/claims/${ID}/download`,
+  `/api/admin/pack-versions/claims/${ID}/${ID}/file`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** The one file a download route is about, by its storage key. */

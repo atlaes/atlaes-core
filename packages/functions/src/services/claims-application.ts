@@ -43,6 +43,7 @@ import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { PackVersionsService } from './pack-versions';
 import {
   buildBavPayoutRecord,
   summarizeSettlementList,
@@ -2432,7 +2433,15 @@ export class ClaimsApplicationService {
     claimId: string,
     newStatus: string,
     adminUserId: string,
-    note?: string
+    note?: string,
+    /** Closing and reopening of GPR claims (eligibility-decisions.ts). */
+    decision?: {
+      /** Statuses it starts from, instead of the ordinary transitions. */
+      from: string[];
+      metadata: Record<string, unknown>;
+      /** First in the transaction; locks and checks the claim. */
+      before: (tx: any) => Promise<void>;
+    }
   ): Promise<Claim> {
     try {
       const claim = await this.getClaimAsAdmin(claimId);
@@ -2443,13 +2452,18 @@ export class ClaimsApplicationService {
       const currentStatus = claim.status;
       const allowedTransitions = this.VALID_TRANSITIONS[currentStatus] || [];
 
-      if (!allowedTransitions.includes(newStatus)) {
+      if (
+        decision
+          ? !decision.from.includes(currentStatus)
+          : !allowedTransitions.includes(newStatus)
+      ) {
         throw new Error(
           `Invalid transition: cannot move from '${currentStatus}' to '${newStatus}'. Allowed: ${allowedTransitions.join(', ') || 'none'}`
         );
       }
 
       const result = await db.transaction(async (tx: any) => {
+        await decision?.before(tx);
         // Update claim status and workflow state
         const [updatedClaim] = await tx
           .update(claimsTable)
@@ -2478,7 +2492,12 @@ export class ClaimsApplicationService {
           state: newStatus,
           previousState: currentStatus,
           triggeredBy: 'admin',
-          metadata: { adminUserId, note, action: 'status_update' },
+          metadata: {
+            adminUserId,
+            note,
+            action: 'status_update',
+            ...decision?.metadata,
+          },
         });
 
         // Audit log
@@ -2593,8 +2612,24 @@ export class ClaimsApplicationService {
           ? input.lawFirmRef?.trim() || claim.lawFirmRef || null
           : null;
       const now = new Date();
+      // Another Aktenzeichen before the posting: the pack with the old one
+      // is replaced, as when the firm changes it (setFirmReference).
+      const newReference =
+        !routeChanged &&
+        !!submission?.submissionPackS3Key &&
+        !submission.lawFirmSubmittedAt &&
+        input.handlingRoute === 'law_firm' &&
+        (claim.lawFirmRef ?? null) !== lawFirmRef;
 
       const result = await db.transaction(async (tx: any) => {
+        if (routeChanged || newReference) {
+          await PackVersionsService.lockCurrent(tx, claimId);
+          await PackVersionsService.supersede(tx, claimId, {
+            reason: routeChanged ? 'route_changed' : 'reference_changed',
+            note: input.note,
+            actorId: adminUserId,
+          });
+        }
         const [updatedClaim] = await tx
           .update(claimsTable)
           .set({
@@ -2618,6 +2653,13 @@ export class ClaimsApplicationService {
                   lawFirmReleasedBy: null,
                   lawFirmRereleasedUntil: null,
                   lawFirmDownloadedAt: null,
+                }
+              : {}),
+            ...(newReference
+              ? {
+                  submissionPackS3Key: null,
+                  submissionPackGeneratedAt: null,
+                  submissionPackManifest: null,
                 }
               : {}),
             // Off the law-firm route the ATLAES check no longer applies;
@@ -2657,9 +2699,10 @@ export class ClaimsApplicationService {
             payoutTarget,
             lawFirmRef,
             note: input.note,
-            clearedPack: routeChanged
-              ? (submission?.submissionPackS3Key ?? null)
-              : null,
+            clearedPack:
+              routeChanged || newReference
+                ? (submission?.submissionPackS3Key ?? null)
+                : null,
           },
         });
 

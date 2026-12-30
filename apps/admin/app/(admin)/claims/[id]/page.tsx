@@ -34,6 +34,8 @@ import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
+import { PackVersionsCard } from '@/components/PackVersionsCard';
+import { EligibilityCard } from '@/components/EligibilityCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -405,7 +407,7 @@ export default function ClaimDetailPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {nextStatuses.map((s) => (
+            {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
               <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
               </Button>
@@ -537,6 +539,8 @@ export default function ClaimDetailPage() {
             />
           )}
 
+          {isDrv && claim.status !== 'draft' && <EligibilityCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="eligibility" title="Eligibility" action={action}>{body}</Section>} />}
+
           <ClaimReviewCard
             claimId={claim.id}
             claimName={name}
@@ -544,6 +548,8 @@ export default function ClaimDetailPage() {
             onPreview={setViewer}
             onChanged={invalidate}
           />
+
+          {isLawFirmClaim && <PackVersionsCard claimId={claim.id} wrap={(body) => <Section id="pack-versions" title="Submission packs">{body}</Section>} />}
 
           <ClientEmailsCard
             claimId={claim.id}

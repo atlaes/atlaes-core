@@ -41,6 +41,9 @@ export const CAPABILITIES = {
     'approve an amount difference or a further payment',
   /** Full access to closed claims, and giving it to case managers per claim. */
   'closed_cases.manage': 'open restricted files of a closed case or change it',
+  /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
+  'claims.decide':
+    'decide whether a claim is eligible, close it or open it again',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */
