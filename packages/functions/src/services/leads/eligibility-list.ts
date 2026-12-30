@@ -48,6 +48,8 @@ export const leadListQuerySchema = z
       blankToUndefined,
       z.enum(['review', 'reminder', 'signup']).default('review')
     ),
+    /** One record: the link from a staff task. */
+    id: optional(z.string().uuid()),
     search: optional(
       z
         .string()
@@ -221,10 +223,11 @@ export interface EligibilityLeadList {
 
 // ------------------------------------------------------------------- query
 
-type Filters = Pick<LeadListQuery, 'search' | 'from' | 'to' | 'source'>;
+type Filters = Pick<LeadListQuery, 'id' | 'search' | 'from' | 'to' | 'source'>;
 
 function whereFor(kind: GprEligLeadKind, q: Filters): SQL {
   const parts: SQL[] = [eq(leads.type, GPR_ELIG_LEAD_TYPES[kind])];
+  if (q.id) parts.push(eq(leads.id, q.id));
   if (q.from)
     parts.push(
       sql`${leads.createdAt} >= (${q.from}::date)::timestamp at time zone 'Europe/Berlin'`

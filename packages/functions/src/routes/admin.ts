@@ -80,7 +80,10 @@ admin.get('/stats', async (c) => {
 
 admin.get('/overview', async (c) => {
   try {
-    const overview = await AdminOverviewService.getOverview();
+    // Management (all services) is for managers; the others get the part
+    // that has no staff tasks: bAV and VBL.
+    const all = can(await staffRoleOf(c), 'team.view');
+    const overview = await AdminOverviewService.getOverview(8, !all);
     return c.json({ success: true, ...overview });
   } catch (error) {
     logger.error('Admin overview error:', toErrorMeta(error));
