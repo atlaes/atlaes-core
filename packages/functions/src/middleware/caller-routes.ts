@@ -216,6 +216,8 @@ export async function callerActionProblem(
 const CALL_LABELS: Record<string, string> = {
   status_enquiry: 'Ask the pension office for the status',
   follow_up: 'Follow up with the pension office',
+  confirm_receipt_new_office:
+    'Confirm that the new office has received the application',
 };
 
 /**
@@ -229,8 +231,9 @@ export async function callerActionInput<
   const kept = [action, action?.plannedCall].some(
     (a) => a?.type === input.type && a.label === input.label
   );
-  const label = CALL_LABELS[input.type];
-  if (kept || !label || label === input.label) return input;
+  // A type without a label of its own must not let the caller's words pass.
+  const label = CALL_LABELS[input.type] ?? CALL_LABELS.follow_up;
+  if (kept || label === input.label) return input;
   return {
     ...input,
     label,
