@@ -2,7 +2,7 @@ import apiClient from './api';
 
 // Client for /api/admin/eligibility-leads — records from the GPR
 // eligibility check (/check/3-step): free-review requests, filing-date
-// reminders and the check a visitor attested to at sign-up.
+// reminders and the answers a visitor confirmed at sign-up.
 
 export type EligibilityLeadKind = 'review' | 'reminder' | 'signup';
 export type EligibilityLeadStatus = 'open' | 'replied' | 'closed';
@@ -48,7 +48,87 @@ export interface EligibilityLead {
   gclid: string | null;
   fbclid: string | null;
   via: string | null;
+  partner: string | null;
+  placement: string | null;
 }
+
+export type SignupStatus =
+  | 'registered'
+  | 'in_progress'
+  | 'dormant'
+  | 'order_placed';
+
+/** `no_account` and `ended` are outside the four statuses of the filter. */
+export type SignupState = SignupStatus | 'no_account' | 'ended';
+
+export interface EligibilityLeadListItem extends EligibilityLead {
+  source: { key: string; label: string };
+  /** Sign-ups only. */
+  signup: {
+    state: SignupState;
+    lastActivityAt: string | null;
+    lastStep: { key: string; label: string } | null;
+    claimId: string | null;
+    claimRef: string | null;
+    claimName: string | null;
+  } | null;
+}
+
+export interface EligibilityLeadQuery {
+  type: EligibilityLeadKind;
+  search: string;
+  /** YYYY-MM-DD, Berlin days, inclusive. */
+  from: string;
+  to: string;
+  source: string;
+  status: string;
+  page: number;
+}
+
+export interface EligibilityLeadList {
+  leads: EligibilityLeadListItem[];
+  total: number;
+  page: number;
+  limit: number;
+  /** Matches per tab for the same search, dates and source. */
+  tabCounts: Record<EligibilityLeadKind, number>;
+  /** Matches per status in this tab, before the status filter. */
+  statusCounts: Record<string, number>;
+}
+
+export interface EligibilityLeadSource {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export const SIGNUP_STATE_LABELS: Record<SignupState, string> = {
+  registered: 'Registered',
+  in_progress: 'In progress',
+  dormant: 'Dormant',
+  order_placed: 'Order placed',
+  no_account: 'No account yet',
+  ended: 'Stopped before an order',
+};
+
+/** Status filter per tab, in display order. */
+export const LEAD_STATUS_OPTIONS: Record<
+  EligibilityLeadKind,
+  { value: string; label: string }[]
+> = {
+  review: [
+    { value: 'open', label: 'Open' },
+    { value: 'replied', label: 'Replied' },
+    { value: 'closed', label: 'Closed' },
+  ],
+  reminder: [
+    { value: 'waiting', label: 'Not sent yet' },
+    { value: 'sent', label: 'Sent' },
+  ],
+  signup: (
+    ['registered', 'in_progress', 'dormant', 'order_placed'] as const
+  ).map((value) => ({ value, label: SIGNUP_STATE_LABELS[value] })),
+};
 
 export const BLOCK_REASON_LABELS: Record<string, string> = {
   citizenship: 'Citizenship',
@@ -88,12 +168,22 @@ export const ANSWER_VALUE_LABELS: Record<string, Record<string, string>> = {
 };
 
 export async function getEligibilityLeads(
-  type: EligibilityLeadKind
-): Promise<EligibilityLead[]> {
+  query: EligibilityLeadQuery
+): Promise<EligibilityLeadList> {
+  // Empty filters are "no filter" for the server.
   const { data } = await apiClient.get('/admin/eligibility-leads', {
+    params: query,
+  });
+  return data;
+}
+
+export async function getEligibilityLeadSources(
+  type: EligibilityLeadKind
+): Promise<EligibilityLeadSource[]> {
+  const { data } = await apiClient.get('/admin/eligibility-leads/sources', {
     params: { type },
   });
-  return data.leads;
+  return data.sources;
 }
 
 export async function setEligibilityLeadStatus(
