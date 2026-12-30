@@ -4,9 +4,12 @@ import {
   assignSummary,
   commonAssignees,
   contextQuery,
+  countdown,
   filterQueue,
   greeting,
+  holdsText,
   homeHref,
+  keepTask,
   nextTask,
   parseContext,
   reasonNeeded,
@@ -121,6 +124,52 @@ describe('links', () => {
     expect(open({ type: 'pension_office_call' }, false)).toBe(
       `/follow-ups?${back}`
     );
+  });
+});
+
+it('keeps the task when a page rewrites its own address', () => {
+  // What Follow-ups does as soon as it opens (the caller's only page).
+  const href = taskHref(task('t1'), { ...mine, filter: 'new' }, false)!;
+  const query = keepTask(new URLSearchParams(href.split('?')[1]), {
+    list: 'office',
+    range: 'due',
+  });
+  const after = new URLSearchParams(query);
+  expect(after.get('list')).toBe('office');
+  expect(after.get('task')).toBe('t1');
+  expect(parseContext(new URLSearchParams(after.get('from')!))).toEqual({
+    ...mine,
+    filter: 'new',
+  });
+  expect(keepTask(new URLSearchParams(), { list: 'office' })).toBe(
+    'list=office'
+  );
+});
+
+describe('opening the next task by itself', () => {
+  it('counts down after the task is done', () => {
+    expect(countdown('done', null, false)).toBe(5);
+    expect(countdown('tick', 5, false)).toBe(4);
+    expect(countdown('tick', 1, false)).toBe(0);
+    expect(countdown('tick', null, false)).toBeNull();
+  });
+  it('never does it over unsaved text or a field in use', () => {
+    expect(countdown('done', null, true)).toBeNull();
+    expect(countdown('tick', 3, true)).toBeNull();
+    expect(countdown('field_used', 3, false)).toBeNull();
+    expect(countdown('stay', 3, false)).toBeNull();
+  });
+  it('counts text that is still on the page', () => {
+    expect(holdsText([])).toBe(false);
+    expect(holdsText([{ isConnected: true, text: '  ' }])).toBe(false);
+    // Sent, and its form is gone.
+    expect(holdsText([{ isConnected: false, text: 'Dear Mei' }])).toBe(false);
+    expect(
+      holdsText([
+        { isConnected: true, text: '' },
+        { isConnected: true, text: 'half a note' },
+      ])
+    ).toBe(true);
   });
 });
 

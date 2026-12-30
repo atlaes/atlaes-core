@@ -59,9 +59,6 @@ export interface AdminOverview {
   };
 }
 
-/** Everything but GPR; an old row without a type as resolveCaseType. */
-const companyPensionSql = sql`coalesce(${claimsTable.caseType}, case when ${claimsTable.pensionType} = 'private' then 'bav_cashout' when ${claimsTable.applicationId} is not null then 'drv_refund' else 'vbl_refund' end) <> 'drv_refund'`;
-
 const ATTENTION_COLUMNS = {
   id: claimsTable.id,
   firstName: claimsTable.firstName,
@@ -126,16 +123,8 @@ function toItem(
 }
 
 export class AdminOverviewService {
-  /**
-   * `companyPensionOnly`: without the GPR claims, for staff who are not
-   * managers. Their GPR work is in My Work; bAV and VBL have no tasks.
-   */
-  static async getOverview(
-    limit = 8,
-    companyPensionOnly = false
-  ): Promise<AdminOverview> {
+  static async getOverview(limit = 8): Promise<AdminOverview> {
     const now = new Date();
-    const scope = companyPensionOnly ? companyPensionSql : undefined;
     // Drizzle builders mutate in place, so each query gets a fresh one.
     const base = () =>
       db
@@ -145,7 +134,7 @@ export class AdminOverviewService {
 
     // Submitted and untouched by ops, oldest first.
     const submitted = await base()
-      .where(and(eq(claimsTable.status, 'submitted'), scope))
+      .where(eq(claimsTable.status, 'submitted'))
       .orderBy(sql`${claimsTable.submittedAt} asc nulls last`)
       .limit(limit);
     // The firm recorded a provider response; ops decide what follows.
@@ -153,8 +142,7 @@ export class AdminOverviewService {
       .where(
         and(
           sql`${effectiveHandlingRouteSql()} = 'law_firm'`,
-          eq(claimsTable.lawFirmCaseState, 'response_received'),
-          scope
+          eq(claimsTable.lawFirmCaseState, 'response_received')
         )
       )
       .orderBy(desc(claimsTable.lawFirmResponseAt))
@@ -197,7 +185,6 @@ export class AdminOverviewService {
       })
       .from(claimWorkflowStates)
       .innerJoin(claimsTable, eq(claimWorkflowStates.claimId, claimsTable.id))
-      .where(scope)
       .orderBy(desc(claimWorkflowStates.createdAt))
       .limit(20);
 
@@ -210,8 +197,7 @@ export class AdminOverviewService {
         lawFirm: sql<number>`count(*) filter (where ${effectiveHandlingRouteSql()} = 'law_firm' and ${claimsTable.status} <> 'draft')`,
         completedThisWeek: sql<number>`count(*) filter (where ${claimsTable.status} = 'completed' and ${claimsTable.updatedAt} >= ${weekAgo.toISOString()}::timestamptz)`,
       })
-      .from(claimsTable)
-      .where(scope);
+      .from(claimsTable);
 
     return {
       attention: {

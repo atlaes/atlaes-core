@@ -178,6 +178,42 @@ export function taskHref(
   return `${target.path}${target.path.includes('?') ? '&' : '?'}${query}${target.hash ? `#${target.hash}` : ''}`;
 }
 
+/** A new query for the same page that stays with its task from Home. */
+export function keepTask(
+  current: { get(name: string): string | null },
+  query: Record<string, string>
+): string {
+  const next = new URLSearchParams(query);
+  for (const key of ['task', 'from']) {
+    const value = current.get(key);
+    if (value !== null) next.set(key, value);
+  }
+  return next.toString();
+}
+
+/** Time to read the result, or to stay, before the next task opens. */
+export const NEXT_AFTER_SECONDS = 5;
+
+/**
+ * The seconds until the next task opens; null: it opens on a click only.
+ * It never opens by itself over unsaved text, nor once the person uses a
+ * field of the page or chose to stay.
+ */
+export function countdown(
+  event: 'done' | 'tick' | 'field_used' | 'stay',
+  seconds: number | null,
+  unsaved: boolean
+): number | null {
+  if (unsaved || event === 'field_used' || event === 'stay') return null;
+  if (event === 'done') return NEXT_AFTER_SECONDS;
+  return seconds === null ? null : Math.max(0, seconds - 1);
+}
+
+/** Of the fields typed in: is one still on the page with text in it? */
+export const holdsText = (
+  fields: Iterable<{ isConnected: boolean; text: string }>
+) => Array.from(fields).some((f) => f.isConnected && !!f.text.trim());
+
 /**
  * The task after this one. `order`: the list as it was when this task was
  * opened; `now`: what is still on it. After the last one it goes on with
