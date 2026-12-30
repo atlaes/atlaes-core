@@ -75,6 +75,7 @@ import {
   type ClaimCaseRow,
 } from './case-columns';
 import { claimEndings, type ClaimEnding } from './ended-by';
+import { identityStepOpen } from '../order-papers';
 import { OpsSettingsService } from '../ops-settings';
 import {
   addDays,
@@ -271,6 +272,10 @@ function warningInput(
   };
 }
 
+/** Handover v1.2 ch. 04, "Active identity step". */
+export const IDENTITY_STEP_NOTE =
+  'Your online application is complete. Before your claim can be filed, your identity must be confirmed.';
+
 /**
  * The account's "preparing" line from the ATLAES check (claim-review.ts):
  * checking, waiting for a correction, waiting for the filing date, or with
@@ -282,8 +287,12 @@ export function preparingNoteFor(
     'reviewStatus' | 'fileFrom' | 'lawFirmReleasedAt' | 'handlingRoute'
   >,
   formatDate: (iso: string) => string,
-  today = new Date().toISOString().slice(0, 10)
+  today = new Date().toISOString().slice(0, 10),
+  /** Ordered, and the certified A1002 is still to come (order-papers.ts). */
+  identityOpen = false
 ): string | null {
+  if (identityOpen && row.reviewStatus !== 'changes_requested')
+    return IDENTITY_STEP_NOTE;
   switch (row.reviewStatus) {
     case 'pending':
       return "We're checking your documents. Once everything is in order, your application goes to our partner law firm, who files it with the pension office.";
@@ -347,6 +356,8 @@ export interface AccountPanel {
   updatesEnded: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
+  /** The certified A1002 is still to be uploaded, on the claim page. */
+  identityStep: boolean;
   heading: string;
   intro: string | null;
   submissionDate: IsoDate | null;
@@ -2902,6 +2913,11 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
 
+    const identityOpen =
+      stage === 'preparing' &&
+      !stopped &&
+      !closed &&
+      (await identityStepOpen(row));
     const nextUpdateDate =
       row.clientUpdateStoppedAt || updatesOff(row)
         ? null
@@ -2916,8 +2932,9 @@ export class ClientUpdatesService {
       // Where a submitted application stands before the firm posts it.
       preparingNote:
         stage === 'preparing' && !stopped && !closed
-          ? preparingNoteFor(row, formatLongDate)
+          ? preparingNoteFor(row, formatLongDate, undefined, identityOpen)
           : null,
+      identityStep: identityOpen,
       heading: ACCOUNT_COPY.heading,
       intro: row.submissionDate
         ? fill(ACCOUNT_COPY.intro, {
@@ -2942,7 +2959,11 @@ export class ClientUpdatesService {
           ? { ...task, uploadUrl: `/api/account/tasks/${task.id}/documents` }
           : null,
         // Never "nothing" alongside an open task.
-        text: task ? task.text : ACCOUNT_COPY.anythingToDo.nothing,
+        text: task
+          ? task.text
+          : identityOpen
+            ? IDENTITY_STEP_NOTE
+            : ACCOUNT_COPY.anythingToDo.nothing,
       },
       whatWeAreDoingNext: {
         heading: ACCOUNT_COPY.whatWeAreDoingNext.heading,

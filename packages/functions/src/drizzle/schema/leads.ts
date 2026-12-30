@@ -51,6 +51,10 @@ export const leads = gpr.table(
     lastContributionMonth: varchar('last_contribution_month', { length: 7 }), // YYYY-MM
     reminderDueOn: date('reminder_due_on'), // 1st of month +23
     reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true }),
+    // The person ordered before the reminder went out (migration 0083).
+    reminderStoppedAt: timestamp('reminder_stopped_at', {
+      withTimezone: true,
+    }),
 
     // Refund-widget context (claim-lead only)
     verdict: varchar('verdict', { length: 20 }), // 'ok' | 'warn' | 'no'
@@ -104,6 +108,10 @@ export const leads = gpr.table(
 
     // Sheet columns kept for the import ("Replied", "Status")
     repliedAt: timestamp('replied_at', { withTimezone: true }),
+    // Staff member who marked the reply (migration 0083); NULL before that.
+    repliedBy: uuid('replied_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
     status: varchar('status', { length: 50 }),
 
     // Request metadata

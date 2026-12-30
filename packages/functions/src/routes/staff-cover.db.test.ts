@@ -213,6 +213,7 @@ describe('targets', () => {
     expect(saved.body.setting.value).toEqual({
       application_review: 2,
       correction_review: 2,
+      upload_check: 2,
       eligibility_review: 1,
       drv_letter: 3,
       payout_alert: 0,

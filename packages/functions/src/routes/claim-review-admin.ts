@@ -17,6 +17,9 @@
  *                                        built on demand (application/pdf)
  *   POST /claims/:id/documents/replace   multipart: file, role — replaces a
  *                                        claim document; resets the pack
+ *   POST /claims/:id/documents/:documentId/verify
+ *                                        staff looked at a file the automatic
+ *                                        check could not confirm
  *   POST /claims/:id/reset-pack          { reason? } — discard the firm pack
  */
 
@@ -27,6 +30,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
 import { ClaimReviewService } from '../services/claim-review';
+import { verifyUpload } from '../services/unchecked-uploads';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
@@ -192,6 +196,19 @@ router.post(
       return c.json({ success: true, ...result, review: await state(id(c)) });
     } catch (error) {
       return fail(c, error, 'Replacing the document');
+    }
+  }
+);
+
+router.post(
+  '/claims/:id/documents/:documentId/verify',
+  validateUuidParams('id', 'documentId'),
+  async (c) => {
+    try {
+      await verifyUpload(id(c), c.req.param('documentId') as string, userId(c));
+      return c.json({ success: true, review: await state(id(c)) });
+    } catch (error) {
+      return fail(c, error, 'Verifying the upload');
     }
   }
 );

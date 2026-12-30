@@ -10,6 +10,7 @@ import {
   ClaimData,
   type Claim,
 } from '../services/claims-application';
+import { recordIdentityFormDownload } from '../services/order-papers';
 import {
   ClientUpdatesService,
   type AccountStatus,
@@ -84,7 +85,11 @@ const createClaimSchema = z.object({
 
 // Optional so clients that send no body (VBL, older GPR bundles) still submit.
 const submitClaimSchema = z
-  .object({ termsVersion: termsVersionSchema.optional() })
+  .object({
+    termsVersion: termsVersionSchema.optional(),
+    // GPR order: "Start work before the 14-day withdrawal period ends".
+    earlyStart: z.boolean().optional(),
+  })
   .strict();
 
 // Update claim schema (all fields optional for partial updates)
@@ -1123,12 +1128,13 @@ claims.post(
       if (!parsed.success) {
         return c.json({ success: false, error: 'Invalid terms version' }, 400);
       }
-      const { termsVersion } = parsed.data;
+      const { termsVersion, earlyStart } = parsed.data;
 
       const claim = await ClaimsApplicationService.submitClaim(
         claimId,
         user.id,
-        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null
+        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null,
+        { earlyStart }
       );
 
       logger.info(`Claim submitted: ${claimId} by user: ${user.id}`);
@@ -1170,37 +1176,19 @@ claims.post(
       const user = c.get('user');
       const claimId = c.req.param('id');
 
-      const claim = await ClaimsApplicationService.updateClaim(
-        claimId,
-        user.id,
-        {}
-      );
-
-      if (!claim) {
+      const result = await recordIdentityFormDownload(claimId, user.id);
+      if (result !== 'recorded') {
         return c.json(
           {
             success: false,
-            error: 'Claim not found',
+            error:
+              result === 'not_found'
+                ? 'Claim not found'
+                : 'Cannot update a submitted claim',
           },
-          404
+          result === 'not_found' ? 404 : 409
         );
       }
-
-      // Update the identity form downloaded timestamp using raw update
-      // (This is a special case - we're recording a timestamp, not user-provided data)
-      const { db } = await import('../utils/db');
-      const { claimsTable } = await import('../drizzle/schema/claims');
-      const { eq, and } = await import('drizzle-orm');
-
-      await db
-        .update(claimsTable)
-        .set({
-          identityFormDownloadedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(eq(claimsTable.id, claimId), eq(claimsTable.userId, user.id))
-        );
 
       logger.info(`Identity form download recorded for claim: ${claimId}`);
 

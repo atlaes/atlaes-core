@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../utils/db';
-import { logger } from '../../utils/logger';
+import { logger, toErrorMeta } from '../../utils/logger';
 import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
@@ -9,6 +9,8 @@ import { OpsSettingsService } from '../ops-settings';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
+import { personHasOrdered } from '../orders';
+import { users } from '../../drizzle/schema/shared';
 import {
   formatFileFromLabel,
   renderEligibilityReminderEmail,
@@ -236,6 +238,58 @@ export type EligibilityCheck = z.infer<typeof eligibilityCheckSchema>;
 export function eligibilityReminderDueOn(fileFrom: string): string {
   const [y, m] = fileFrom.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1 - 2, 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Right after an order: this person's waiting reminders show as stopped at
+ * once. The daily job checks again before each mail, so a problem here is
+ * logged and nothing else.
+ */
+export async function stopRemindersAfterOrder(userId: string): Promise<void> {
+  try {
+    const [user] = await db
+      .select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (!user || !(await personHasOrdered({ userId }))) return;
+    const now = new Date();
+    await db
+      .update(leads)
+      .set({ reminderStoppedAt: now, updatedAt: now })
+      .where(
+        and(
+          eq(leads.type, GPR_ELIG_REMINDER_TYPE),
+          isNull(leads.reminderSentAt),
+          isNull(leads.reminderStoppedAt),
+          or(
+            eq(leads.userId, userId),
+            sql`lower(${leads.email}) = ${user.email.trim().toLowerCase()}`
+          )
+        )
+      );
+  } catch (error) {
+    logger.error('Eligibility reminders not stopped after the order', {
+      userId,
+      ...toErrorMeta(error),
+    });
+  }
+}
+
+/** Stops a waiting filing-date reminder once the person has ordered. */
+export async function stopReminderIfOrdered(
+  lead: Pick<Lead, 'id' | 'email' | 'userId'>,
+  now: Date
+): Promise<boolean> {
+  if (!(await personHasOrdered(lead))) return false;
+  await db
+    .update(leads)
+    .set({ reminderStoppedAt: now, updatedAt: now })
+    .where(and(eq(leads.id, lead.id), isNull(leads.reminderSentAt)));
+  logger.info('Eligibility reminder stopped: the person has ordered', {
+    id: lead.id,
+  });
+  return true;
 }
 
 // ------------------------------------------------------------------ storage
@@ -474,6 +528,8 @@ export interface AdminEligibilityLead {
   fileFrom: string | null;
   reminderDueOn: string | null;
   reminderSentAt: string | null;
+  /** The person ordered first; this reminder is not sent. */
+  reminderStoppedAt: string | null;
   attestedAt: string | null;
   status: string | null;
   repliedAt: string | null;
@@ -511,6 +567,7 @@ export function toAdminEligibilityLead(l: Lead): AdminEligibilityLead {
     fileFrom: l.fileFrom,
     reminderDueOn: l.reminderDueOn,
     reminderSentAt: iso(l.reminderSentAt),
+    reminderStoppedAt: iso(l.reminderStoppedAt),
     attestedAt: iso(l.attestedAt),
     status: l.status,
     repliedAt: iso(l.repliedAt),
@@ -557,6 +614,9 @@ export async function setEligibilityLeadStatus(
     .set({
       status,
       repliedAt: status === 'replied' ? (row.repliedAt ?? now) : row.repliedAt,
+      // Who answered, with the first reply; not known for older replies.
+      repliedBy:
+        status === 'replied' && !row.repliedAt ? actorId : row.repliedBy,
       updatedAt: now,
     })
     .where(eq(leads.id, id))

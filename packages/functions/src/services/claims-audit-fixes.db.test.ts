@@ -69,7 +69,8 @@ async function attachDoc(
   userId: string,
   claimId: string,
   role: string,
-  ocrData: Record<string, string> | null = null
+  // Read by the automatic check, as an upload normally is.
+  ocrData: Record<string, string> | null = { lastName: 'Specimen' }
 ) {
   const [doc] = await db
     .insert(documents)
@@ -139,6 +140,12 @@ async function drvClaim(
     undefined,
     'drv_refund'
   );
+  // A draft from before "order first, then identity" (services/orders.ts);
+  // the new order is tested in orders.db.test.ts.
+  await db
+    .update(claimsTable)
+    .set({ orderFlow: null })
+    .where(eq(claimsTable.id, claim.id));
   await ClaimsApplicationService.updateClaim(claim.id, user.id, {
     ...PERSON,
     germanStreet: 'Musterstraße 1',

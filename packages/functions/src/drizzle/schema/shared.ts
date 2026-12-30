@@ -77,6 +77,13 @@ export const documents = shared.table('documents', {
     'permanent'
   ), // 'permanent', 'temporary'
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  // The automatic check could not confirm the file and the client went on
+  // (migration 0083, services/unchecked-uploads); cleared by checkedAt.
+  uncheckedReason: varchar('unchecked_reason', { length: 40 }),
+  checkedAt: timestamp('checked_at', { withTimezone: true }),
+  checkedBy: uuid('checked_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });
 

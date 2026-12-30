@@ -35,6 +35,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 2,
   },
+  // A file the automatic check could not confirm (services/unchecked-uploads).
+  upload_check: {
+    label: 'Verify uploaded document',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   eligibility_review: {
     label: 'Answer free eligibility review',
     capability: 'cases.work',
@@ -93,6 +99,7 @@ export type StaffTaskPriority = (typeof STAFF_TASK_PRIORITIES)[number];
 
 export type StaffTaskSource =
   | 'claim_review'
+  | 'claim_upload'
   | 'drv_letter'
   | 'lead'
   | 'payout_task'

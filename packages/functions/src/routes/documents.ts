@@ -94,6 +94,21 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
       );
     }
 
+    // "Continue with manual verification" (GPR): a file the check does not
+    // recognise is kept and flagged for staff instead of refused.
+    const manualVerification = formData.get('manualVerification') === 'true';
+    let notRecognised = false;
+    const refuse = (error: string | undefined) => {
+      if (manualVerification) {
+        notRecognised = true;
+        return null;
+      }
+      return c.json(
+        { success: false, error, code: 'not_recognised', ocr: null },
+        400
+      );
+    };
+
     // Get file buffer for OCR processing
     const fileBuffer = Buffer.from(await file.arrayBuffer());
 
@@ -107,14 +122,8 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
       ocrResult = await extractPassportData(fileBuffer, file.name, file.type);
       if (!ocrResult.success && ocrResult.reason === 'not_identity_document') {
         logger.warn('Passport OCR rejected the file:', ocrResult.error);
-        return c.json(
-          {
-            success: false,
-            error: ocrResult.error || 'Passport OCR failed',
-            ocr: null,
-          },
-          400
-        );
+        const refused = refuse(ocrResult.error || 'Passport OCR failed');
+        if (refused) return refused;
       }
       if (!ocrResult.success) {
         // OCR is down or failed on its own side. Keep the file so the client
@@ -142,10 +151,8 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         !abmeldungResult.success &&
         abmeldungResult.reason === 'not_deregistration_certificate'
       ) {
-        return c.json(
-          { success: false, error: abmeldungResult.error, ocr: null },
-          400
-        );
+        const refused = refuse(abmeldungResult.error);
+        if (refused) return refused;
       }
       if (!abmeldungResult.success) {
         logger.warn('Abmeldung OCR unavailable, saving without data:', {
@@ -176,10 +183,8 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         !survivorResult.success &&
         survivorResult.reason === 'wrong_document'
       ) {
-        return c.json(
-          { success: false, error: survivorResult.error, ocr: null },
-          400
-        );
+        const refused = refuse(survivorResult.error);
+        if (refused) return refused;
       }
       if (!survivorResult.success) {
         logger.warn(`${documentType} OCR unavailable, saving without data:`, {
@@ -207,6 +212,7 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         s3Key: s3Key,
         documentType: documentType || null,
         ocrData: ocr?.success ? ocr.data : null,
+        uncheckedReason: notRecognised ? 'not_recognised' : null,
         status: 'completed', // In production, might be 'pending' until OCR processes
       })
       .returning();

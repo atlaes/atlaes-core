@@ -76,6 +76,20 @@ import {
 } from './survivor-claim';
 import { intakePlan } from './payout-flow/intake-profiles';
 import { countryCode } from './payout-flow/bank-validation';
+import {
+  getOrder,
+  isOrderFirst,
+  orderFlowForNewClaim,
+  PAPERS_AFTER_ORDER,
+  placeOrder,
+  STEPS_AFTER_ORDER,
+} from './orders';
+import {
+  identityStepOpen,
+  isIdentityStepUpdate,
+  onOrderPaperReceived,
+} from './order-papers';
+import { syncUploadTask, uncheckedReasonOnAttach } from './unchecked-uploads';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -392,6 +406,8 @@ export interface Claim {
 
   // Submission
   submittedAt: Date | null;
+  /** GPR step order: 'order_first', or null for the old one (orders.ts). */
+  orderFlow: string | null;
 
   // Combined claim PDF
   pdfS3Key: string | null;
@@ -455,6 +471,8 @@ export interface ClaimDocument {
     fileType: string;
     s3Key: string;
     status: string | null;
+    /** Staff still have to look at the file (unchecked-uploads.ts). */
+    needsCheck?: boolean;
   };
 }
 
@@ -611,6 +629,7 @@ function mapRowToClaim(row: any): Claim {
     paidAt: row.paidAt,
     serviceFee: row.serviceFee,
     submittedAt: row.submittedAt,
+    orderFlow: row.orderFlow ?? null,
     pdfS3Key: row.pdfS3Key,
     lettershopSubmissionId: row.lettershopSubmissionId ?? null,
     handlingRoute: row.handlingRoute ?? defaultHandlingRoute(caseType),
@@ -802,6 +821,7 @@ export class ClaimsApplicationService {
             userId,
             applicationId: applicationId || null,
             caseType: resolvedCaseType,
+            orderFlow: orderFlowForNewClaim(resolvedCaseType),
             attribution: storedAttribution,
             partner,
             placement,
@@ -914,6 +934,10 @@ export class ClaimsApplicationService {
         return null;
       }
 
+      // After the order only the identity step is still open.
+      if (isIdentityStepUpdate(data) && (await identityStepOpen(existing)))
+        return this.saveIdentityAuthority(existing, data);
+
       // Don't allow updates to submitted claims
       if (
         existing.status === 'submitted' ||
@@ -967,6 +991,25 @@ export class ClaimsApplicationService {
       logger.error('Error updating claim:', error);
       throw error;
     }
+  }
+
+  /** Who certifies the A1002: the one answer that may follow the order. */
+  private static async saveIdentityAuthority(
+    existing: Claim,
+    data: Partial<ClaimData>
+  ): Promise<Claim | null> {
+    const [row] = await db
+      .update(claimsTable)
+      .set({
+        identityCertifyingAuthority: data.identityCertifyingAuthority ?? null,
+        ...(hasNewAnswer(existing, data)
+          ? { lastCustomerActivityAt: new Date() }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(claimsTable.id, existing.id))
+      .returning();
+    return row ? mapRowToClaim(row) : null;
   }
 
   /**
@@ -1125,7 +1168,10 @@ export class ClaimsApplicationService {
       if (!existing) {
         throw new Error('Claim not found');
       }
-      assertDraft(existing);
+      // The certified A1002 follows the order (orders.ts).
+      const afterOrder =
+        PAPERS_AFTER_ORDER.includes(role) && (await identityStepOpen(existing));
+      if (!afterOrder) assertDraft(existing);
 
       // Verify the document belongs to the user
       const [doc] = await db
@@ -1141,6 +1187,19 @@ export class ClaimsApplicationService {
       // Extras are attached by ops (attachExtraDocument), never here.
       if (MULTI_DOCUMENT_ROLES.has(role)) {
         throw new Error(`Document role ${role} is reserved for ops`);
+      }
+
+      // GPR: a file the automatic check could not confirm is flagged for
+      // staff; the client goes on (unchecked-uploads.ts).
+      const uncheckedReason =
+        existing.caseType === 'drv_refund'
+          ? uncheckedReasonOnAttach(role, doc)
+          : doc.uncheckedReason;
+      if (uncheckedReason !== doc.uncheckedReason) {
+        await db
+          .update(documents)
+          .set({ uncheckedReason })
+          .where(eq(documents.id, documentId));
       }
 
       // Remove any existing document with the same role (replace pattern)
@@ -1170,6 +1229,13 @@ export class ClaimsApplicationService {
 
       if (role === 'abmeldung') {
         await this.fillFromAbmeldung(existing, doc.ocrData);
+      }
+      if (afterOrder) {
+        await onOrderPaperReceived(claimId, role, {
+          userId,
+          documentId,
+          fileName: doc.fileName,
+        });
       }
 
       logger.info(`Document added to claim: ${claimId}, role: ${role}`);
@@ -1278,6 +1344,8 @@ export class ClaimsApplicationService {
             fileType: documents.fileType,
             s3Key: documents.s3Key,
             status: documents.status,
+            uncheckedReason: documents.uncheckedReason,
+            checkedAt: documents.checkedAt,
           },
         })
         .from(claimDocuments)
@@ -1297,6 +1365,8 @@ export class ClaimsApplicationService {
               fileType: row.document.fileType,
               s3Key: row.document.s3Key,
               status: row.document.status,
+              needsCheck:
+                !!row.document.uncheckedReason && !row.document.checkedAt,
             }
           : undefined,
       }));
@@ -1600,10 +1670,13 @@ export class ClaimsApplicationService {
         if (!claim.confirmationAuthorizationAccepted)
           errors.push('Authorization confirmation is required');
 
+        // Order first, then identity: the A1002 may follow (orders.ts).
+        const orderFirst = isOrderFirst(claim);
         const hasCertifiedId = docs.some(
           (d) => d.documentRole === 'certified_id_form'
         );
-        if (!hasCertifiedId) errors.push('Certified identity form is required');
+        if (!hasCertifiedId && !orderFirst)
+          errors.push('Certified identity form is required');
 
         // Check required steps for GPR
         const requiredSteps: ClaimStepName[] = [
@@ -1621,6 +1694,7 @@ export class ClaimsApplicationService {
         ];
 
         for (const step of requiredSteps) {
+          if (orderFirst && STEPS_AFTER_ORDER.includes(step)) continue;
           if (!claim.completedSteps[step]) {
             missingSteps.push(step);
           }
@@ -1643,11 +1717,16 @@ export class ClaimsApplicationService {
    * once the deposit is paid (DRV refunds are fee-on-success). The status
    * flip is conditional on status = 'draft', so a double click or a retried
    * request cannot submit — and dispatch — the same claim twice.
+   *
+   * For a GPR claim this is the order ("Order refund service with
+   * obligation to pay"): the order row is written with the status. On an
+   * order-first claim a retry gives back the order already placed.
    */
   static async submitClaim(
     claimId: string,
     userId: string,
-    termsAcceptance: TermsAcceptance | null = null
+    termsAcceptance: TermsAcceptance | null = null,
+    choices: { earlyStart?: boolean } = {}
   ): Promise<Claim> {
     try {
       const current = await this.getClaim(claimId, userId);
@@ -1655,7 +1734,13 @@ export class ClaimsApplicationService {
         throw new Error('Claim not found');
       }
       if (current.status !== 'draft') {
+        if (isOrderFirst(current) && (await getOrder(claimId))) return current;
         throw new Error('Claim has already been submitted');
+      }
+      if (isOrderFirst(current) && !termsAcceptance) {
+        throw new Error(
+          'Claim validation failed: the Service Terms have to be accepted'
+        );
       }
 
       // bAV: fill the letter address from the provider matrix when the
@@ -1716,7 +1801,19 @@ export class ClaimsApplicationService {
           )
           .returning();
         if (!updatedClaim) {
+          // A double click: the other request placed the order.
+          if (isOrderFirst(current)) return null;
           throw new Error('Claim has already been submitted');
+        }
+
+        if (current.caseType === 'drv_refund') {
+          await placeOrder(tx, {
+            claimId,
+            userId,
+            placedAt: submittedAt,
+            terms: termsAcceptance,
+            earlyStart: choices.earlyStart ?? null,
+          });
         }
 
         // Record workflow transition
@@ -1740,15 +1837,31 @@ export class ClaimsApplicationService {
           resourceId: claimId,
           details: {
             submittedAt: submittedAt.toISOString(),
+            ...(choices.earlyStart === undefined
+              ? {}
+              : { earlyStart: choices.earlyStart }),
             ...(terms?.details ?? {}),
           },
           ipAddress: termsAcceptance?.ip ?? null,
         });
 
+        if (current.caseType === 'drv_refund') {
+          await syncUploadTask(tx, claimId, {
+            actorId: null,
+            reason: 'Ordered with a file the automatic check did not confirm',
+          });
+        }
+
         return updatedClaim;
       });
+      if (!result) return (await this.getClaim(claimId, userId))!;
 
       logger.info(`Claim submitted: ${claimId}`);
+      if (current.caseType === 'drv_refund') {
+        const { stopRemindersAfterOrder } =
+          await import('./leads/gpr-eligibility');
+        await stopRemindersAfterOrder(userId);
+      }
 
       // Law-firm claims wait for the ATLAES check before the firm sees
       // them (claim-review.ts); set before dispatch hands them over.
