@@ -65,6 +65,7 @@ import {
   findHeaderRow,
   layoutKey,
   cellText,
+  refuseSecondTable,
   isCompleteMap,
   suggestColumnMap,
   tableHeaders,
@@ -78,6 +79,8 @@ import {
   type MatchReason,
 } from './match';
 import type { DirectionQuestion } from './direction';
+import { implausible, layoutEffect, type LayoutEffect } from './effect';
+import { activeLayout, correctionFor, saveLayout } from './layouts';
 import { readStatementGrid, statementLineHash } from './parse';
 import { lockStatements, receiveStatement } from './receive';
 import { rowPeriod, statedPeriod } from './coverage';
@@ -94,6 +97,18 @@ export * from './columns';
 export * from './match';
 export { readStatementGrid, detectFileKind, statementLineHash } from './parse';
 
+/** The table of a file; refused when it holds more than one. */
+function readTable(fileName: string, buf: Buffer) {
+  const read = readStatementGrid(fileName, buf);
+  const headerRowIndex = findHeaderRow(read.grid);
+  refuseSecondTable(read.grid, headerRowIndex);
+  return {
+    ...read,
+    headerRowIndex,
+    headers: tableHeaders(read.grid, headerRowIndex),
+  };
+}
+
 export interface StatementPreview {
   fileKind: 'xlsx' | 'csv';
   headers: string[];
@@ -102,6 +117,10 @@ export interface StatementPreview {
   suggestedMap: Partial<StatementColumnMap>;
   /** For this choice of columns (default: the suggested one). */
   questions: DirectionQuestion[];
+  /** Why this choice is not accepted. */
+  refusals: string[];
+  /** Of the whole file; null while a question is open. */
+  effect: LayoutEffect | null;
 }
 
 export interface StatementLineView {
@@ -283,26 +302,6 @@ export class StatementImportService {
     };
   }
 
-  /** What staff confirmed for a file of this firm with the same columns. */
-  private static async confirmedColumns(
-    firmId: string,
-    headers: string[]
-  ): Promise<StatementColumnMap | null> {
-    const [row] = await db
-      .select({ columnMap: statementImports.columnMap })
-      .from(statementImports)
-      .where(
-        and(
-          eq(statementImports.lawFirmId, firmId),
-          eq(statementImports.state, 'done'),
-          sql`${statementImports.columnMap} ->> 'layout' = ${layoutKey(headers)}`
-        )
-      )
-      .orderBy(desc(statementImports.processedAt))
-      .limit(1);
-    return usableMap(row?.columnMap);
-  }
-
   /** The table of a stored file, for staff to choose its columns. */
   static async previewImport(
     importId: string,
@@ -324,13 +323,21 @@ export class StatementImportService {
     buf: Buffer,
     chosen?: Partial<StatementColumnMap>
   ): Promise<StatementPreview> {
-    const { kind, grid } = readStatementGrid(fileName, buf);
-    const headerRowIndex = findHeaderRow(grid);
-    const headers = tableHeaders(grid, headerRowIndex);
-    const confirmed = await this.confirmedColumns(firmId, headers);
-    const suggestedMap = confirmed ?? suggestColumnMap(headers);
+    const { kind, grid, headerRowIndex, headers } = readTable(fileName, buf);
+    const saved = await activeLayout(firmId, headers);
+    const suggestedMap =
+      usableMap(saved?.columnMap) ??
+      (await correctionFor(firmId, headers)) ??
+      suggestColumnMap(headers);
     const map = isCompleteMap(chosen) ? chosen : suggestedMap;
-    const named = [map.valueDate, map.amount, map.reference];
+    const usable =
+      isCompleteMap(map) &&
+      [map.valueDate, map.amount, map.reference].every((h) =>
+        headers.includes(h)
+      )
+        ? map
+        : null;
+    const parsed = usable && extractRows(grid, usable, headerRowIndex);
     return {
       fileKind: kind,
       headers,
@@ -340,14 +347,19 @@ export class StatementImportService {
         .map((r) => headers.map((_, i) => cellText(r?.[i]))),
       suggestedMap,
       // Open whatever was answered: the form shows every question.
-      questions:
-        isCompleteMap(map) && named.every((h) => headers.includes(h!))
-          ? extractRows(
-              grid,
-              { ...map, amountSigned: undefined, meanings: undefined },
-              headerRowIndex
-            ).questions
+      questions: usable
+        ? extractRows(
+            grid,
+            { ...usable, amountSigned: undefined, meanings: undefined },
+            headerRowIndex
+          ).questions
+        : [],
+      refusals:
+        usable && parsed
+          ? implausible(grid, headerRowIndex, usable, parsed)
           : [],
+      effect:
+        parsed && !parsed.questions.length ? layoutEffect(parsed.rows) : null,
     };
   }
 
@@ -420,7 +432,8 @@ export class StatementImportService {
   /**
    * Turns a stored file into statement lines and books what is matched.
    * Can be repeated at any time: the rows of a file are written once, a
-   * second run only finishes bookings that stopped halfway.
+   * second run only finishes bookings that stopped halfway. Returns why the
+   * given columns were refused, else null.
    */
   static async process(
     importId: string,
@@ -429,9 +442,12 @@ export class StatementImportService {
       buf?: Buffer;
       columnMap?: Partial<StatementColumnMap> | null;
     } = {}
-  ): Promise<void> {
+  ): Promise<string | null> {
     const imp = await this.importRow(importId);
-    if (imp.state === 'done') return this.finishImport(importId, actorId);
+    if (imp.state === 'done') {
+      await this.finishImport(importId, actorId);
+      return null;
+    }
     if (imp.state === 'not_stored')
       throw new Error('Invalid state: this file was not stored');
     const notDone = (state: 'failed' | 'needs_columns', error: string) =>
@@ -447,18 +463,24 @@ export class StatementImportService {
         );
     try {
       const buf = given.buf ?? (await downloadFile(imp.s3Key!));
-      const { kind, grid, delimiter } = readStatementGrid(imp.fileName, buf);
-      const headerRowIndex = findHeaderRow(grid);
-      const headers = tableHeaders(grid, headerRowIndex);
+      const { kind, grid, delimiter, headerRowIndex, headers } = readTable(
+        imp.fileName,
+        buf
+      );
+      const saved = isCompleteMap(given.columnMap)
+        ? null
+        : await activeLayout(imp.lawFirmId, headers);
       const map = isCompleteMap(given.columnMap)
         ? given.columnMap
-        : await this.confirmedColumns(imp.lawFirmId, headers);
-      if (!map) {
-        await notDone(
+        : usableMap(saved?.columnMap);
+      const unconfirmed = () =>
+        notDone(
           'needs_columns',
           'The columns of this file were not confirmed yet. Choose them to process it.'
         );
-        return;
+      if (!map) {
+        await unconfirmed();
+        return null;
       }
       const columnMap: StatementColumnMap = {
         valueDate: map.valueDate,
@@ -470,16 +492,23 @@ export class StatementImportService {
         layout: layoutKey(headers),
       };
       const parsed = extractRows(grid, columnMap, headerRowIndex);
+      const refusals = implausible(grid, headerRowIndex, columnMap, parsed);
+      if (refusals.length) {
+        const why = `Nothing was booked. ${refusals.join(' ')}`;
+        await notDone('needs_columns', why);
+        return saved ? null : why;
+      }
       if (parsed.questions.length) {
         await notDone('needs_columns', waitsFor(parsed.questions));
-        return;
+        return null;
       }
       const head = grid
         .slice(0, headerRowIndex)
         .map((r) => (r ?? []).map(cellText).filter(Boolean).join(' '));
-      const { stored, earlier } = await this.storeLines(
+      const rows = await this.storeLines(
         imp,
         { fileKind: kind, columnMap },
+        { headers, savedId: saved?.id ?? null, actorId },
         parsed.rows,
         head,
         countFile(
@@ -489,6 +518,12 @@ export class StatementImportService {
           parsed.amountColumns
         )
       );
+      // A manager withdrew the saved answer meanwhile.
+      if (!rows) {
+        await unconfirmed();
+        return null;
+      }
+      const { stored, earlier } = rows;
       for (const line of stored)
         if (line.claimId) await this.bookLine(line, actorId);
       // The same credits from an earlier upload that stopped halfway.
@@ -505,6 +540,7 @@ export class StatementImportService {
           : 'The file could not be processed. Process it again; if that fails too, tell the developers.'
       );
     }
+    return null;
   }
 
   /** A processed file came again: finish what stopped, repeat nothing. */
@@ -537,10 +573,15 @@ export class StatementImportService {
   private static async storeLines(
     imp: StatementImportRow,
     file: { fileKind: string; columnMap: StatementColumnMap },
+    /** Without `savedId` the answers are new and are saved with the rows. */
+    answer: { headers: string[]; savedId: string | null; actorId: string },
     parsedRows: StatementRow[],
     head: string[],
     inFileItself: FileCount
-  ): Promise<{ stored: StatementLineRow[]; earlier: StatementLineRow[] }> {
+  ): Promise<{
+    stored: StatementLineRow[];
+    earlier: StatementLineRow[];
+  } | null> {
     const importId = imp.id;
     const firmId = imp.lawFirmId;
     const candidates = await this.candidates(firmId);
@@ -571,6 +612,18 @@ export class StatementImportService {
         .from(statementImports)
         .where(eq(statementImports.id, importId));
       if (current?.state === 'done') return { stored: [], earlier: [] };
+      let layoutId = answer.savedId;
+      if (layoutId) {
+        const now = await activeLayout(firmId, answer.headers, tx);
+        if (now?.id !== layoutId) return null;
+      } else
+        layoutId = await saveLayout(tx, {
+          firmId,
+          headers: answer.headers,
+          columnMap: file.columnMap,
+          actorId: answer.actorId,
+          importId,
+        });
       const sameLines: StatementLineRow[] = hashes.length
         ? await tx
             .select()
@@ -646,6 +699,7 @@ export class StatementImportService {
         .update(statementImports)
         .set({
           ...file,
+          layoutId,
           state: 'done',
           error: null,
           processedAt: new Date(),

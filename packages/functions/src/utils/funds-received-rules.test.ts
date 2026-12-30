@@ -13,6 +13,9 @@ import {
   openTab,
   outcomeText,
   overdueText,
+  effectGroups,
+  effectWarning,
+  layoutText,
   questionsToAsk,
   statementState,
   statementWarnings,
@@ -282,5 +285,48 @@ describe('questions about the columns', () => {
     expect(questionsToAsk(all, undefined)).toEqual(all);
     expect(questionsToAsk(all, { Typ: 'none' })).toEqual(all);
     expect(questionsToAsk(all, { Typ: 'marks' })).toEqual([column]);
+  });
+});
+
+describe('what confirming would do', () => {
+  const row = {
+    line: 1,
+    valueDate: '2026-12-01',
+    amount: 5,
+    reference: 'A',
+    payer: '',
+    reason: null,
+  };
+  const effect = (outgoing: number) => ({
+    incoming: { count: 2, total: 1234.5, rows: [row] },
+    outgoing: { count: outgoing, total: outgoing * 10, rows: [] },
+    unclear: { count: 1, rows: [] },
+  });
+
+  it('says number and total, and warns when nothing goes out', () => {
+    expect(effectGroups(effect(3)).map((g) => g.label)).toEqual([
+      'Incoming: 2, €1,234.50',
+      'Outgoing, not booked: 3, €30.00',
+      'Unclear, waits under Needs attention: 1',
+    ]);
+    expect(effectWarning(effect(3))).toBeNull();
+    expect(effectWarning(effect(0))).toContain('No row would count');
+  });
+
+  it('puts a saved answer into sentences', () => {
+    expect(
+      layoutText({
+        valueDate: 'Valuta',
+        amount: 'Betrag',
+        reference: 'Zweck',
+        payer: null,
+        amountSigned: true,
+        meanings: { Typ: 'none' },
+      })
+    ).toEqual([
+      'Value date: Valuta. Amount: Betrag. Reference: Zweck.',
+      'Outgoing amounts have a minus; every other amount came in.',
+      '"Typ" says nothing about the direction.',
+    ]);
   });
 });

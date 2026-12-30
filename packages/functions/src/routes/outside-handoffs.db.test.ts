@@ -12,10 +12,12 @@ import { payoutReleases } from '../drizzle/schema/payout';
 import {
   fundsReceipts,
   statementImports,
+  statementLayouts,
   statementLines,
 } from '../drizzle/schema/payout-queue';
 import { outsidePayments } from '../services/outside-handoffs/view';
 import { StatementImportService } from '../services/statement-import';
+import { undoUpload } from '../services/statement-import/bookings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { letterWorld } from '../test/letters';
 
@@ -41,6 +43,9 @@ afterAll(async () => {
   await db
     .delete(statementImports)
     .where(eq(statementImports.lawFirmId, w.firmId()));
+  await db
+    .delete(statementLayouts)
+    .where(eq(statementLayouts.lawFirmId, w.firmId()));
   await w.stop();
 });
 
@@ -374,6 +379,66 @@ describe('payments', () => {
       );
     expect((await reverse(id)).status).toBe(200);
     expect((await taskOf(key)).status).toBe('open');
+  });
+
+  it('stay as they are when their upload is undone', async () => {
+    const c = await newCase();
+    const rows = [
+      `27.12.26;27.12.26;ERSTATTUNG ${c.vsnr} ${c.lastName};DRV Bund;944,44`,
+      `27.12.26;27.12.26;ERSTATTUNG ZWEI ${w.tag};DRV Bund;955,55`,
+    ].join('\n');
+    const { id: importId, lines } = await upload(rows, 'konto8.csv');
+    const [booked, outside] = lines.map((l) => l.id);
+    expect((await lineOf(booked)).claimId).toBe(c.id);
+    const marked = await call(
+      'case_manager',
+      'POST',
+      `/admin/payouts/reconciliation/${outside}/outside`,
+      handoff()
+    );
+    expect(marked.status).toBe(200);
+    const undo = () =>
+      undoUpload({ importId, reason: 'Wrong file', actorId: w.ids.manager });
+    const done = await undo();
+    expect(done.undone.map((b) => b.lineId)).toEqual([booked]);
+    expect((await lineOf(booked)).status).toBe('unmatched');
+    const same = async () => {
+      expect((await lineOf(outside)).status).toBe('outside');
+      const rows = await db
+        .select()
+        .from(outsideHandoffs)
+        .where(eq(outsideHandoffs.statementLineId, outside));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].reversedAt).toBeNull();
+      expect(
+        (await taskOf(`outside_payment:${marked.body.outside.id}`)).status
+      ).toBe('open');
+      expect(
+        await outsidePayments(eq(statementLines.id, outside))
+      ).toHaveLength(1);
+    };
+    await same();
+    // The same rows again: neither booked nor marked a second time.
+    const again = await upload(
+      `${rows}\n27.12.26;27.12.26;MIETE ${w.tag};Haus;-11,00`,
+      'konto9.csv'
+    );
+    expect(again.lines.slice(0, 2).map((l) => l.status)).toEqual([
+      'duplicate',
+      'duplicate',
+    ]);
+    await same();
+    // Nothing left to undo; the marked payment is no booking.
+    await expect(undo()).rejects.toThrow('no bookings');
+    // By hand it still needs a manager with a reason.
+    expect(
+      (
+        await record('case_manager', (await newCase()).id, {
+          amountEur: 955.55,
+          valueDate: '2026-12-28',
+        })
+      ).status
+    ).toBe(403);
   });
 
   it('are refused when booked to a case', async () => {

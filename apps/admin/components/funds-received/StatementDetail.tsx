@@ -16,7 +16,9 @@ import {
   getStatement,
   processStatement,
   savePeriod,
+  tryColumns,
   type BankStatement,
+  type ColumnEffect,
   type ColumnMap,
   type ColumnMeaning,
   type StatementRow,
@@ -24,6 +26,8 @@ import {
 import {
   canProcess,
   day,
+  effectGroups,
+  effectWarning,
   eur,
   LINE_STATES,
   PERIOD_SOURCES,
@@ -43,6 +47,8 @@ import {
   Th,
   inputClass,
 } from '@/components/ui';
+
+import { UndoForm } from './UndoForm';
 
 /** One bank statement: what became of every row, and what staff can do. */
 export function StatementDetail({ id }: { id: string }) {
@@ -72,6 +78,7 @@ export function StatementDetail({ id }: { id: string }) {
       <Original statement={s} />
       {canProcess(s) && <ProcessForm key={s.state} statement={s} />}
       {s.state === 'done' && <PeriodForm statement={s} />}
+      <UndoForm statement={s} />
       {lines.length > 0 && <Rows lines={lines} />}
     </div>
   );
@@ -108,37 +115,39 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
   const [picked, setPicked] = useState<Partial<ColumnMap>>({});
   const suggested = useQuery({
     queryKey: [FUNDS_KEY, 'columns', s.id],
-    queryFn: () => getColumns(s.id, {}),
+    queryFn: () => getColumns(s.id),
     // Also after a failure: the columns may have been the reason.
     enabled: s.state !== 'received',
     retry: false,
   });
   const map = { ...suggested.data?.suggestedMap, ...picked };
-  // The questions depend on the columns chosen.
-  const choice = FIELDS.map((f) => map[f.key] ?? '');
-  const columns = useQuery({
-    queryKey: [FUNDS_KEY, 'columns', s.id, ...choice],
-    queryFn: () => getColumns(s.id, map),
-    enabled: !!suggested.data,
+  const chosen = FIELDS.every((f) => f.optional || map[f.key]);
+  const answer = { ...(map as ColumnMap), payer: map.payer || null };
+  // The questions, and what would happen, depend on the choice.
+  const tried = useQuery({
+    queryKey: [FUNDS_KEY, 'columns', s.id, answer],
+    queryFn: () => tryColumns(s.id, answer),
+    enabled: !!suggested.data && chosen,
     placeholderData: keepPreviousData,
     retry: false,
   });
+  const shown = suggested.data && (tried.data ?? suggested.data);
+  const ready =
+    !suggested.data ||
+    (chosen &&
+      !tried.isPlaceholderData &&
+      !!tried.data?.effect &&
+      !tried.data.refusals.length);
   const setMeaning = (header: string, meaning: ColumnMeaning) =>
     setPicked((p) => ({
       ...p,
       meanings: { ...map.meanings, ...p.meanings, [header]: meaning },
     }));
   const run = useMutation({
-    mutationFn: () =>
-      processStatement(
-        s.id,
-        columns.data
-          ? { ...(map as ColumnMap), payer: map.payer || null }
-          : undefined
-      ),
+    mutationFn: () => processStatement(s.id, shown ? answer : undefined),
     onSettled: () => qc.invalidateQueries({ queryKey: [FUNDS_KEY] }),
   });
-  if (suggested.isLoading || columns.isLoading) return <Spinner />;
+  if (suggested.isLoading || tried.isLoading) return <Spinner />;
   return (
     <form
       className="space-y-3"
@@ -147,7 +156,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         run.mutate();
       }}
     >
-      {columns.data && (
+      {shown && (
         <>
           <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
             Which column is which?
@@ -169,7 +178,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
                   }
                 >
                   <option value="">{f.optional ? 'None' : 'Choose'}</option>
-                  {columns.data.headers.map((h, i) => (
+                  {shown.headers.map((h, i) => (
                     <option key={i} value={h}>
                       {h}
                     </option>
@@ -180,12 +189,12 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
           </div>
           <Table minWidth={480}>
             <TableHead>
-              {columns.data.headers.map((h, i) => (
+              {shown.headers.map((h, i) => (
                 <Th key={i}>{h}</Th>
               ))}
             </TableHead>
             <TableBody>
-              {columns.data.sampleRows.map((row, i) => (
+              {shown.sampleRows.map((row, i) => (
                 <tr key={i}>
                   {row.map((cell, j) => (
                     <Td key={j}>{cell}</Td>
@@ -194,7 +203,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               ))}
             </TableBody>
           </Table>
-          {questionsToAsk(columns.data.questions, map.meanings).map((q) =>
+          {questionsToAsk(shown.questions, map.meanings).map((q) =>
             q.kind === 'signed' ? (
               <Field
                 key="signed"
@@ -254,6 +263,24 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               </Field>
             )
           )}
+          {tried.isError && (
+            <ErrorText
+              error={tried.error}
+              fallback="Could not check the columns"
+            />
+          )}
+          {tried.data?.refusals.map((text) => (
+            <p
+              key={text}
+              role="alert"
+              className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-900"
+            >
+              {text}
+            </p>
+          ))}
+          {chosen && tried.data?.effect && !tried.data.refusals.length && (
+            <Effect effect={tried.data.effect} />
+          )}
           <p className="text-xs text-gray-500">
             Your answers are kept for later files with exactly these columns.
             Rows that do not say clearly whether the money came in are not
@@ -265,18 +292,53 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         type="submit"
         size="sm"
         variant="primary"
-        disabled={run.isPending || columns.isPlaceholderData}
+        disabled={run.isPending || !ready}
       >
         {run.isPending
           ? 'Processing…'
-          : columns.data
-            ? 'Process with these columns'
+          : shown
+            ? 'Confirm and process'
             : 'Process again'}
       </Button>
       {run.isError && (
         <ErrorText error={run.error} fallback="Could not process the file" />
       )}
     </form>
+  );
+}
+
+/** What confirming would do to the whole file, worked out by the server. */
+function Effect({ effect }: { effect: ColumnEffect }) {
+  const warning = effectWarning(effect);
+  return (
+    <div className="space-y-3 rounded-md border border-gray-200 p-3">
+      <h3 className="text-sm font-medium text-gray-900">
+        If you confirm, this is how the whole file is read
+      </h3>
+      {warning && (
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {warning}
+        </p>
+      )}
+      {effectGroups(effect).map((g) => (
+        <div key={g.key}>
+          <p className="text-sm font-medium text-gray-800">{g.label}</p>
+          <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
+            {g.rows.map((r) => (
+              <li key={r.line} className="break-words">
+                Line {r.line} · {day(r.valueDate)} · {eur(r.amount)} ·{' '}
+                {r.reference || '(no reference)'}
+                {r.payer && ` · ${r.payer}`}
+                {r.reason && ` · ${r.reason}`}
+              </li>
+            ))}
+            {g.count > g.rows.length && (
+              <li>and {g.count - g.rows.length} more</li>
+            )}
+          </ul>
+        </div>
+      ))}
+    </div>
   );
 }
 
