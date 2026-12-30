@@ -65,6 +65,7 @@ import {
   shownOfficeAction,
   openPromiseOf,
   SEND_RESPONSE_LABEL,
+  stoppedByClient,
   stoppedByClosing,
   updatesOff,
   type ClaimCaseRow,
@@ -328,6 +329,8 @@ export interface Actor {
 export interface AccountPanel {
   claimId: string;
   stage: ReturnType<typeof stageFor>;
+  /** The client ended it themselves: no work and no updates follow. */
+  stopped: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
   heading: string;
@@ -2103,7 +2106,7 @@ export class ClientUpdatesService {
       return {
         sent: false,
         problems: [
-          'This draft is older than the deadline fix and may show the date of the letter instead of the client’s deadline. Check the deadline and save the draft again before sending.',
+          'This draft may show the date of the letter instead of the client’s deadline. Check the deadline and save the draft again before sending.',
         ],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
@@ -2805,12 +2808,16 @@ export class ClientUpdatesService {
       row.clientUpdateStoppedAt || updatesOff(row)
         ? null
         : row.nextClientUpdateDue;
+    const stopped = stoppedByClient(row);
     return {
       claimId: row.id,
       stage,
+      stopped,
       // Where a submitted application stands before the firm posts it.
       preparingNote:
-        stage === 'preparing' ? preparingNoteFor(row, formatLongDate) : null,
+        stage === 'preparing' && !stopped
+          ? preparingNoteFor(row, formatLongDate)
+          : null,
       heading: ACCOUNT_COPY.heading,
       intro: row.submissionDate
         ? fill(ACCOUNT_COPY.intro, {

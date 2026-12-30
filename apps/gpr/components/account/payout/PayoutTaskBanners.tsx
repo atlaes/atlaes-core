@@ -1,9 +1,9 @@
 'use client';
 
-import type { PayoutTask } from '@/lib/payout-api';
 import { formatLongDate } from '../format';
+import { payoutButton } from '../home-state';
 import { LinkButton } from '../primitives';
-import { ACK_COPY, REVIEW_COPY } from './copy';
+import { ACK_COPY } from './copy';
 import { accountStatus } from './status';
 import { usePayoutStateQuery } from './usePayout';
 
@@ -12,13 +12,6 @@ import { usePayoutStateQuery } from './usePayout';
  * E1 → "Release your refund"), as amber task banners linking to
  * `/account/payout/…`. Button labels are the A1/A2 e-mail buttons.
  */
-const BUTTON: Record<PayoutTask['kind'], string> = {
-  review_decision: 'Review my decision',
-  release_refund: 'Authorise my payout',
-  upload_decision: 'Upload my decision',
-  confirm_receipt: 'Confirm receipt',
-};
-
 export function PayoutTaskBanners() {
   const query = usePayoutStateQuery(true);
   // GPR: the payout has its own status line, which also asks for receipt.
@@ -45,9 +38,7 @@ export function PayoutTaskBanners() {
             <p className="acc-banner-body">{t.title}</p>
           </div>
           <LinkButton href={t.href} size="sm">
-            {t.kind === 'review_decision' && query.data?.decision?.award
-              ? REVIEW_COPY.award.title
-              : BUTTON[t.kind]}
+            {payoutButton(t, query.data!)}
           </LinkButton>
         </div>
       ))}

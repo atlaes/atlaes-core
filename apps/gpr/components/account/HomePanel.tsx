@@ -13,13 +13,11 @@ import {
   TextLink,
 } from './primitives';
 import { Stepper } from './Stepper';
+import { headline, payoutTodo, type TodoItem } from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
+import { usePayoutStateQuery } from './payout/usePayout';
 
 export const HOME_COPY = {
-  submittedHeading: 'Your application has been submitted',
-  preparingHeading: 'We are preparing your application',
-  intro: (office: string, date: string) =>
-    `Your application was sent to ${office} on ${date}. We'll handle the correspondence and follow-up, and keep you informed as we wait for their decision.`,
   nextUpdate: {
     heading: 'Your next update',
     text: (date: string) =>
@@ -82,12 +80,47 @@ export function taskButton(task: AccountOpenTask) {
   return null;
 }
 
-function TaskCard({ task }: { task: AccountOpenTask | null }) {
-  // Never "nothing" alongside an open task.
+function TaskCard({
+  task,
+  payout,
+  uploadedAt,
+  loaded,
+}: {
+  task: AccountOpenTask | null;
+  payout: TodoItem[];
+  /** The client's copy of the decision, not checked yet. */
+  uploadedAt: string | null;
+  loaded: boolean;
+}) {
+  if (payout.length) {
+    return (
+      <>
+        <Card title={HOME_COPY.anythingToDo.heading}>
+          {payout.map((item) => (
+            <div key={item.href + item.label}>
+              <p>{item.text}</p>
+              <div className="acc-actions">
+                <LinkButton href={item.href}>{item.label}</LinkButton>
+              </div>
+            </div>
+          ))}
+        </Card>
+        {task ? (
+          <TaskCard task={task} payout={[]} uploadedAt={null} loaded />
+        ) : null}
+      </>
+    );
+  }
+  // Never "nothing" alongside an open task, nor before we know.
   if (!task) {
+    if (!loaded) return null;
     return (
       <Card title={HOME_COPY.anythingToDo.heading}>
-        <p>{HOME_COPY.anythingToDo.nothing}</p>
+        <p>
+          {uploadedAt
+            ? HOME_COPY.anythingToDo.received(formatLongDate(uploadedAt))
+            : HOME_COPY.anythingToDo.nothing}
+        </p>
       </Card>
     );
   }
@@ -156,27 +189,32 @@ function TaskBanner({ task }: { task: AccountOpenTask }) {
 const LATEST_LIMIT = 3;
 
 export function HomePanel({ data }: { data: AccountCase }) {
-  const preparing = data.stage === 'preparing';
-  const office = data.pensionOffice || 'the pension office';
+  const query = usePayoutStateQuery(true);
+  const payout = query.data;
+  const { title, lead } = headline(data, payout);
   const latest = data.latest.slice(0, LATEST_LIMIT);
   const task = data.openCustomerTask;
+
+  if (data.stopped) {
+    return (
+      <Column>
+        <PageTitle lead={lead}>{title}</PageTitle>
+        <p>
+          <TextLink href="/account/updates" className="acc-link-sm">
+            {HOME_COPY.latest.all} →
+          </TextLink>
+        </p>
+      </Column>
+    );
+  }
 
   return (
     <Column>
       {task && !task.receivedAt ? <TaskBanner task={task} /> : null}
       <PayoutTaskBanners />
 
-      <PageTitle
-        chip={<StageChip stage={data.stage} />}
-        lead={
-          !preparing && data.submissionDate
-            ? HOME_COPY.intro(office, formatLongDate(data.submissionDate))
-            : preparing && data.preparingNote
-              ? data.preparingNote
-              : undefined
-        }
-      >
-        {preparing ? HOME_COPY.preparingHeading : HOME_COPY.submittedHeading}
+      <PageTitle chip={<StageChip stage={data.stage} />} lead={lead}>
+        {title}
       </PageTitle>
 
       <Stepper steps={data.stepper} />
@@ -196,7 +234,12 @@ export function HomePanel({ data }: { data: AccountCase }) {
             </Card>
           ) : null}
 
-          <TaskCard task={task} />
+          <TaskCard
+            task={task}
+            payout={payoutTodo(payout)}
+            uploadedAt={payout?.decisionRequest.uploadedAt ?? null}
+            loaded={!!payout}
+          />
 
           {data.nextOfficeAction ? (
             <Card title={HOME_COPY.whatNext.heading}>

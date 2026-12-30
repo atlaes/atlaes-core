@@ -1,0 +1,105 @@
+/**
+ * What the overview (`/account`) says about the case: headline, line below
+ * it and "Anything for you to do", from the same data as the task banners
+ * above it, so they never contradict each other.
+ */
+import type { AccountCase } from '@/lib/account-api';
+import type { PayoutState, PayoutTask } from '@/lib/payout-api';
+import { ACK_COPY, REVIEW_COPY } from './payout/copy';
+import { formatLongDate } from './format';
+
+export const HEADLINE_COPY = {
+  // The client ended it at the confirm step. Wording to be confirmed.
+  stopped: 'Your application has been stopped',
+  stoppedLead:
+    "You asked us not to continue with this application, so we're not working on it and there is nothing for you to do. If you have any questions, please reply to any of our emails.",
+  preparing: 'We are preparing your application',
+  submitted: 'Your application has been submitted',
+  decision: 'The pension office has decided on your refund',
+  payout: 'Your refund has reached the payout stage',
+  reviewDecision: 'Your refund decision is ready for you to review',
+  releaseRefund: 'Your refund is waiting for your authorisation',
+  submittedLead: (office: string, date: string) =>
+    `Your application was sent to ${office} on ${date}. We'll handle the correspondence and follow-up, and keep you informed as we wait for their decision.`,
+  decidedLead: (office: string, date: string) =>
+    `Your application was sent to ${office} on ${date}.`,
+};
+
+export const PAYOUT_BUTTON: Record<PayoutTask['kind'], string> = {
+  review_decision: 'Review my decision',
+  release_refund: 'Authorise my payout',
+  upload_decision: 'Upload my decision',
+  confirm_receipt: 'Confirm receipt',
+};
+
+type Payout = Pick<PayoutState, 'tasks' | 'report' | 'decisionRequest'> & {
+  decision: Pick<NonNullable<PayoutState['decision']>, 'award'> | null;
+};
+
+export function payoutButton(task: PayoutTask, payout: Payout): string {
+  return task.kind === 'review_decision' && payout.decision?.award
+    ? REVIEW_COPY.award.title
+    : PAYOUT_BUTTON[task.kind];
+}
+
+export function headline(
+  data: Pick<
+    AccountCase,
+    'stage' | 'stopped' | 'preparingNote' | 'submissionDate' | 'pensionOffice'
+  >,
+  payout: Payout | undefined
+): { title: string; lead?: string } {
+  if (data.stopped)
+    return { title: HEADLINE_COPY.stopped, lead: HEADLINE_COPY.stoppedLead };
+  const open = (kind: PayoutTask['kind']) =>
+    payout?.tasks.some((t) => t.kind === kind);
+  const title = open('review_decision')
+    ? HEADLINE_COPY.reviewDecision
+    : open('release_refund')
+      ? HEADLINE_COPY.releaseRefund
+      : HEADLINE_COPY[data.stage];
+  // A decision is there, whatever the stage says: nobody waits for it.
+  const decided =
+    data.stage === 'decision' ||
+    data.stage === 'payout' ||
+    title !== HEADLINE_COPY[data.stage];
+  if (data.submissionDate && (decided || data.stage === 'submitted')) {
+    const lead = decided
+      ? HEADLINE_COPY.decidedLead
+      : HEADLINE_COPY.submittedLead;
+    return {
+      title,
+      lead: lead(
+        data.pensionOffice || 'the pension office',
+        formatLongDate(data.submissionDate)
+      ),
+    };
+  }
+  return {
+    title,
+    lead: decided ? undefined : (data.preparingNote ?? undefined),
+  };
+}
+
+export interface TodoItem {
+  text: string;
+  href: string;
+  label: string;
+}
+
+/** The payout steps the client has to take, as the banners show them. */
+export function payoutTodo(payout: Payout | undefined): TodoItem[] {
+  if (!payout) return [];
+  const items = payout.tasks.map((t) => ({
+    text: t.title,
+    href: t.href,
+    label: payoutButton(t, payout),
+  }));
+  if (payout.report?.evidence === 'needed' && payout.report.status !== 'done')
+    items.push({
+      text: ACK_COPY.needed.text,
+      href: '/account/payout/documents',
+      label: ACK_COPY.add,
+    });
+  return items;
+}

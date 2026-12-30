@@ -117,6 +117,16 @@ export function stoppedByClosing(
   );
 }
 
+/** The client stopped at the confirm step or withdrew before submission. */
+export function stoppedByClient(
+  row: Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>
+): boolean {
+  return (
+    row.status === 'rejected' &&
+    ['client_stopped', 'withdrawal'].includes(row.clientUpdateStopReason ?? '')
+  );
+}
+
 /** What the engine asks for after a DRV request we answer from the file. */
 export const SEND_RESPONSE_LABEL =
   'Send the requested information to the pension office';

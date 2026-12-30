@@ -337,6 +337,7 @@ describe('drafts written before the deadline fix', () => {
     async (template) => {
       const t = await oldDraft(`old-${template}`, template);
       expect(await problems(t.id)).toMatch(/Check the deadline/);
+      expect(await problems(t.id)).not.toMatch(/deadline fix/);
       await ClientUpdatesService.updateTaskDraft(
         t.id,
         { draftSubject: t.draftSubject!, draftBody: t.draftBody! },
