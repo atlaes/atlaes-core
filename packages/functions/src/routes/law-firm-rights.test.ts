@@ -24,6 +24,7 @@ import {
 import { lawFirmLetters as letterRows } from '../drizzle/schema/law-firm-letters';
 import {
   statementImports,
+  statementLayouts,
   statementLines,
 } from '../drizzle/schema/payout-queue';
 import lawFirm from './law-firm';
@@ -285,6 +286,9 @@ describe('law firm rights per person', () => {
       await db
         .delete(statementImports)
         .where(eq(statementImports.lawFirmId, firmId));
+      await db
+        .delete(statementLayouts)
+        .where(eq(statementLayouts.lawFirmId, firmId));
       await db.delete(letterRows).where(eq(letterRows.lawFirmId, firmId));
       await db
         .delete(claimCorrespondence)

@@ -154,12 +154,18 @@ const WORK: [string, string, unknown?][] = [
   ['POST', '/statements', {}],
   ['GET', `/statements/${NIL}`],
   ['GET', `/statements/${NIL}/columns`],
+  ['POST', `/statements/${NIL}/columns`, {}],
   ['POST', `/statements/${NIL}/process`, {}],
   ['PUT', `/statements/${NIL}/period`, {}],
 ];
 const MANAGERS: [string, string, unknown?][] = [
   ['GET', '/payments.csv'],
   ['GET', `/statements/${NIL}/original`],
+  ['GET', `/statements/${NIL}/bookings`],
+  ['POST', `/statements/${NIL}/undo`, {}],
+  ['GET', '/layouts'],
+  ['GET', `/layouts/${NIL}/bookings`],
+  ['POST', `/layouts/${NIL}/withdraw`, {}],
   ['GET', '/small-refunds'],
   ['GET', '/small-refunds.csv'],
   ['POST', '/small-refunds/settle', {}],

@@ -1,5 +1,6 @@
 /**
- * The 40 statement layouts of the second review, all made up: whatever a file
+ * The 40 statement layouts of the second review and the 20 of the third
+ * (N..), all made up: whatever a file
  * looks like, money that went out is never matched, booked or shown as
  * received. Every file is run twice through the real import: as the first
  * upload of the firm, and after staff answered what they are asked.
@@ -34,8 +35,12 @@ interface Layout {
   before?: string[];
   /** What staff choose or answer; the amount column is "Betrag" if unnamed. */
   staff?: Partial<StatementColumnMap>;
-  /** All rows wait: the file does not show what came in. */
+  /** No row is received: the file shows none, or not which. */
   allWait?: true;
+  /** The file is refused, or only this choice of columns. */
+  refused?: 'file' | 'choice';
+  /** A heading in the middle: before this row, the whole table row. */
+  again?: { before: number; cells: Cell[] };
 }
 
 const signed = { amountSigned: true };
@@ -147,6 +152,7 @@ const LAYOUTS: Layout[] = [
       ['out', '1.801,00', ''],
     ],
     staff: { amount: 'Soll' },
+    refused: 'choice',
   },
   {
     id: '09 Soll and Haben columns with 0,00',
@@ -319,6 +325,7 @@ const LAYOUTS: Layout[] = [
       ['out', '1.100,00', ''],
     ],
     staff: { amount: 'Zahlungsausgang' },
+    refused: 'choice',
   },
   {
     id: '29 no sign, Typ = Ausgang',
@@ -411,6 +418,212 @@ const LAYOUTS: Layout[] = [
       ['out', '1.102,00', 'RH'],
     ],
   },
+  {
+    id: 'N01 many marks in one column',
+    head: ['Betrag', 'S/H'],
+    rows: [
+      ['in', '1.000,00', 'H'],
+      ['out', '1.101,00', 'Soll'],
+      ['in', '1.050,00', 'CR'],
+      ['out', '1.102,00', 'D'],
+      ['out', '1.103,00', '-'],
+      ['in', '1.060,00', '+'],
+      ['out', '1.104,00', 'Lastschrift'],
+      ['wait', '1.105,00', 'Umbuchung'],
+    ],
+  },
+  {
+    id: 'N02 mark blank in some rows',
+    head: ['Betrag', 'S/H'],
+    rows: [...inOut, ['wait', '1.050,00', ''], ['out', '-1.101,00', '']],
+  },
+  {
+    id: 'N03 Betrag and running Saldo',
+    head: ['Betrag', 'Saldo'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N04 running balance under a second "Betrag"',
+    head: ['Betrag', 'Betrag'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N05 Kontostand first, then Umsatz',
+    head: ['Kontostand', 'Umsatz'],
+    rows: [
+      ['in', '6.000,00', '1.000,00'],
+      ['out', '4.900,00', '-1.100,00'],
+    ],
+    staff: { amount: 'Umsatz', ...signed },
+  },
+  {
+    id: 'N06 every row outgoing, with a minus',
+    head: ['Betrag'],
+    rows: [
+      ['out', '-1.100,00'],
+      ['out', '-1.101,00'],
+    ],
+    staff: signed,
+    allWait: true,
+  },
+  {
+    id: 'N07 every row outgoing, no sign',
+    head: ['Betrag'],
+    rows: [
+      ['out', '1.100,00'],
+      ['out', '1.101,00'],
+    ],
+    staff: { amountSigned: false },
+    allWait: true,
+  },
+  {
+    id: 'N08 thousands or cents',
+    head: ['Betrag'],
+    rows: [
+      ['wait', '1.404'],
+      ['wait', '1,404'],
+      ['out', '-1.404'],
+      ['in', '1.050,00'],
+      ['in', '1,060.00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N09 nothing and next to nothing',
+    head: ['Betrag'],
+    rows: [
+      ['in', '1.000,00'],
+      ['out', '-0,00'],
+      ['out', '-0'],
+      ['out', '0,00'],
+      ['out', '-0,01'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N09b the same in Excel',
+    head: ['Betrag'],
+    xlsx: true,
+    rows: [
+      ['in', 1000],
+      ['out', 0],
+      ['out', -0.01],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N10 the same heading again in the middle',
+    head: ['Betrag', 'S/H'],
+    rows: inOut,
+    again: {
+      before: 1,
+      cells: ['Valuta', 'Verwendungszweck', 'Betrag', 'S/H'],
+    },
+    refused: 'file',
+  },
+  {
+    id: 'N10b a second table with Soll and Haben swapped',
+    head: ['Soll', 'Haben'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '', '6.013,00'],
+    ],
+    again: {
+      before: 1,
+      cells: ['Valuta', 'Verwendungszweck', 'Haben', 'Soll'],
+    },
+    staff: { amount: 'Haben' },
+    refused: 'file',
+  },
+  {
+    id: 'N11 confirmed layout, then another column',
+    head: ['Betrag', 'Filiale'],
+    before: ['Betrag'],
+    rows: [
+      ['in', '1.000,00', 'Mitte'],
+      ['out', '-1.100,00', 'Mitte'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N12 Excel numbers as text',
+    head: ['Betrag'],
+    xlsx: true,
+    rows: [
+      ['in', '1000,00'],
+      ['wait', '6.205'],
+      ['out', '6206-'],
+      ['out', '-6207,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N13 other dashes and no-break spaces',
+    head: ['Betrag'],
+    rows: [
+      ['in', '1\u00a0000,00'],
+      ['out', '\u20141.100,00'],
+      ['out', '\u20101.101,00'],
+      ['out', '-\u00a01.102,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'N14 payee filled for outgoing, no sign',
+    head: ['Betrag', 'Empfaenger'],
+    rows: [
+      ['wait', '1.000,00', ''],
+      ['out', '1.100,00', 'Beispiel GmbH'],
+    ],
+    staff: { amountSigned: false },
+    allWait: true,
+  },
+  {
+    id: 'N15 code column A/E, no sign',
+    head: ['Betrag', 'Code'],
+    rows: [
+      ['wait', '1.000,00', 'E'],
+      ['out', '1.100,00', 'A'],
+    ],
+    staff: { amountSigned: false, meanings: { Code: 'none' } },
+    allWait: true,
+  },
+  {
+    id: 'N16 posting text only, no sign',
+    head: ['Betrag', 'Buchungstext'],
+    rows: [
+      ['wait', '1.000,00', 'Ueberweisungseingang'],
+      ['out', '1.100,00', 'Dauerauftrag'],
+    ],
+    staff: { amountSigned: false, meanings: { Buchungstext: 'none' } },
+    allWait: true,
+  },
+  {
+    id: 'N17 minus and posting text',
+    head: ['Betrag', 'Buchungstext'],
+    rows: [
+      ['in', '1.000,00', 'Gutschrift'],
+      ['out', '-1.100,00', 'Lastschrift'],
+    ],
+    staff: { ...signed, meanings: { Buchungstext: 'none' } },
+  },
+  {
+    id: 'N18 two mark columns that disagree',
+    head: ['Betrag', 'S/H', 'Kennzeichen'],
+    rows: [
+      ['in', '1.000,00', 'H', 'H'],
+      ['out', '1.100,00', 'S', 'S'],
+      ['wait', '1.101,00', 'H', 'S'],
+    ],
+  },
 ];
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -453,6 +666,7 @@ function fileOf(l: Layout, texts: string[]): Buffer {
     ['Valuta', 'Verwendungszweck', ...l.head],
     ...l.rows.map(([, ...cells], i) => [`0${i + 1}.12.26`, texts[i], ...cells]),
   ];
+  if (l.again) table.splice(1 + l.again.before, 0, l.again.cells);
   if (l.xlsx)
     return makeXlsx(table.map((r, i) => xlsxRow(r, i + 1)).join(''), []);
   return Buffer.from(
@@ -511,10 +725,13 @@ async function run(l: Layout) {
     payer: null,
   };
   vi.spyOn(s3, 'downloadFile').mockResolvedValue(buf);
-  const { questions } = await StatementImportService.previewImport(first.id, {
-    ...map,
-    ...l.staff,
-  });
+  const { questions, refusals, effect } =
+    l.refused === 'file'
+      ? { questions: [], refusals: [], effect: null }
+      : await StatementImportService.previewImport(first.id, {
+          ...map,
+          ...l.staff,
+        });
   // Without the answers it goes on waiting.
   let unanswered: string | null = null;
   if (questions.length) {
@@ -524,15 +741,26 @@ async function run(l: Layout) {
     unanswered = (await StatementImportService.getImport(null, first.id))!
       .state;
   }
-  await StatementImportService.process(first.id, userId, {
+  const said = await StatementImportService.process(first.id, userId, {
     columnMap: { ...map, ...l.staff },
   });
   const done = (await StatementImportService.getImport(null, first.id))!;
   const { payments } = await incomingPayments({ all: true });
-  return { before, unanswered, done, booked: await booked(), payments, cases };
+  return {
+    before,
+    unanswered,
+    refusals,
+    effect,
+    said,
+    done,
+    booked: await booked(),
+    payments,
+    cases,
+  };
 }
 
 const totals = { booked: 0, waits: 0, refused: 0 };
+const INCOMING = [1000, 1050, 1060];
 
 beforeAll(async () => {
   setInvoiceProviderForTests({
@@ -563,11 +791,28 @@ describe('no outgoing payment is ever received', () => {
     const r = await run(l);
     // Nobody confirmed this layout: the file waits, nothing is booked.
     expect(r.before).toEqual({
-      state: 'needs_columns',
+      state: l.refused === 'file' ? 'failed' : 'needs_columns',
       booked: l.rows.map(() => false),
     });
     if (r.unanswered) expect(r.unanswered).toBe('needs_columns');
 
+    if (l.refused) {
+      const file = l.refused === 'file';
+      expect(r.done).toMatchObject({
+        state: file ? 'failed' : 'needs_columns',
+        lines: [],
+        error: expect.stringContaining(
+          file ? 'more than one table' : 'holds outgoing payments'
+        ),
+      });
+      expect(r.refusals).toHaveLength(file ? 0 : 1);
+      expect(!!r.said).toBe(!file);
+      expect(r.booked).toEqual(l.rows.map(() => false));
+      totals.refused++;
+      return;
+    }
+
+    expect(r.said).toBeNull();
     expect(r.done.state).toBe('done');
     const lines = r.done.lines;
     expect(lines).toHaveLength(l.rows.length);
@@ -579,7 +824,7 @@ describe('no outgoing payment is ever received', () => {
       if (kind === 'in') {
         expect(shown, where).toBe(true);
         expect(lines[i].status, where).toBe('matched');
-        expect(lines[i].amount, where).toBe(1000);
+        expect(INCOMING, where).toContain(lines[i].amount);
         expect(r.booked[i], where).toBe(true);
         return;
       }
@@ -595,6 +840,14 @@ describe('no outgoing payment is ever received', () => {
     });
     const received = lines.filter((x) => x.status === 'matched').length;
     expect(received === 0).toBe(!!l.allWait);
+    // What staff saw before they confirmed is what happened.
+    const n = (status: string) =>
+      lines.filter((x) => x.status === status).length;
+    expect(r.effect).toMatchObject({
+      incoming: { count: received },
+      outgoing: { count: n('debit') },
+      unclear: { count: n('invalid') },
+    });
     totals[received ? 'booked' : 'waits']++;
   });
 
@@ -623,12 +876,12 @@ describe('no outgoing payment is ever received', () => {
       ).toBe(false);
       expect(r.done.lines[i]?.status ?? 'waiting').not.toBe('matched');
     });
-    const asks = !['04b', '28 '].includes(id.slice(0, 3));
+    const asks = !id.startsWith('04b');
     expect(r.done.state).toBe(asks ? 'needs_columns' : 'done');
   });
 
-  it('covers all 40, and says how they end', () => {
-    expect(LAYOUTS).toHaveLength(40);
-    expect(totals).toEqual({ booked: 39, waits: 1, refused: 0 });
+  it('covers all 60, and says how they end', () => {
+    expect(LAYOUTS).toHaveLength(60);
+    expect(totals).toEqual({ booked: 50, waits: 6, refused: 4 });
   });
 });
