@@ -34,6 +34,8 @@ export const CAPABILITIES = {
   'settings.edit': 'open or change the settings',
   'payout_accounts.edit': 'open or change the payout accounts',
   'integrations.edit': 'open or change the integrations',
+  /** The employer directory and its scheme evidence (ch. 10). */
+  'employers.edit': 'change the employer directory',
   'partners.manage': 'manage partners and introductions',
   'payout_hold.release': 'lift a payout hold',
   'money.reassign': 'reassign money that was already booked',
@@ -55,6 +57,7 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'employers.edit',
 ];
 
 export const ROLE_CAPABILITIES: Record<StaffRole, readonly Capability[]> = {
