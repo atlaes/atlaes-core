@@ -58,6 +58,19 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
+  // Due by the response date of the request (services/privacy/requests.ts),
+  // not by this number.
+  privacy_request: {
+    label: 'Privacy request',
+    capability: 'privacy.manage',
+    targetWorkingDays: 20,
+  },
+  // An automatic trial run to check (services/privacy/retention.ts).
+  retention_review: {
+    label: 'Check retention trial run',
+    capability: 'privacy.manage',
+    targetWorkingDays: 10,
+  },
   // Created by a person
   pension_office_call: {
     label: 'Call the pension office',
@@ -96,7 +109,9 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
-  | 'internal_review';
+  | 'internal_review'
+  | 'privacy_request'
+  | 'retention_batch';
 
 export type StaffTaskAction =
   | 'created'

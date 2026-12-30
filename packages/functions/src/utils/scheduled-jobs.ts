@@ -16,6 +16,10 @@ export const SCHEDULED_JOBS = {
     label: 'Payout e-mails and missing invoices',
     dailyAtUtc: '07:00',
   },
+  retention: {
+    label: 'Retention trial runs (a list only, nothing is deleted)',
+    dailyAtUtc: '05:30',
+  },
 } as const satisfies Record<string, { label: string; dailyAtUtc: string }>;
 export type ScheduledJob = keyof typeof SCHEDULED_JOBS;
 export const SCHEDULED_JOB_KEYS = Object.keys(SCHEDULED_JOBS) as ScheduledJob[];

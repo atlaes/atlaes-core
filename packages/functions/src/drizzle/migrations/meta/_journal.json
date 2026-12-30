@@ -484,6 +484,20 @@
       "when": 1799001600000,
       "tag": "0074_internal_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1799003500000,
+      "tag": "0093_privacy_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1799003600000,
+      "tag": "0094_retention_trial_runs",
+      "breakpoints": true
     }
   ]
 }

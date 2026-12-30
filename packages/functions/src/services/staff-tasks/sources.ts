@@ -820,6 +820,9 @@ export const SOURCE_HINTS: Record<string, string> = {
   payout_task: 'It closes when the alert is done in the payout section.',
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
+  privacy_request: 'It closes when a manager completes the privacy request.',
+  retention_batch:
+    'It closes when a manager approves the trial run or marks it as not used.',
 };
 
 export const taskTypeLabel = (type: string) =>

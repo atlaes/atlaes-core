@@ -1,0 +1,911 @@
+/**
+ * Retention rules, part (a): trial runs and their approval (handover v1.2
+ * ch. 03 "Batch review").
+ *
+ * NOTHING IS DELETED OR CHANGED HERE. A trial run reads the client data in
+ * a READ ONLY transaction and lists what the rules would affect. Approving
+ * it records a decision; no code acts on it. Written are only the tables
+ * shared.retention_*, the staff task of a run and the audit log
+ * (utils/retention-rules.test.ts checks this file).
+ *
+ * The deletion itself is a later part: it has to call `recheck` right
+ * before it runs and take only the items that pass.
+ */
+
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { leads } from '../../drizzle/schema/leads';
+import {
+  retentionBatchItems,
+  retentionBatches,
+  retentionClosures,
+  retentionHolds,
+  type RetentionBatchItemRow,
+  type RetentionBatchRow,
+  type RetentionClosureRow,
+  type RetentionHoldRow,
+} from '../../drizzle/schema/privacy';
+import { auditLogs, users } from '../../drizzle/schema/shared';
+import {
+  RETENTION_CLASSES,
+  RETENTION_CLASS_KEYS,
+  type RetentionClass,
+} from '../../utils/privacy-periods';
+import {
+  cadencesDue,
+  classesOf,
+  evaluate,
+  periodKey,
+  recheckItem,
+  type Cadence,
+  type ClosureKind,
+  type HoldKind,
+  type Item,
+  type Periods,
+  type SubjectType,
+} from '../../utils/retention-rules';
+import type { TaskViewer } from '../../utils/staff-tasks';
+import { taskDueDate } from '../../utils/staff-tasks';
+import { OpsSettingsService } from '../ops-settings';
+import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
+import {
+  closeForSource,
+  eligibleOwner,
+  insertTask,
+  type Executor,
+} from '../staff-tasks/store';
+import { PrivacyPeriodsService } from './periods';
+import { loadCandidates, type Reader } from './retention-candidates';
+
+const PAGE = 50;
+const CHUNK = 500;
+const taskKey = (batchId: string) => `retention_batch:${batchId}`;
+const conflict = (message: string, code: string) =>
+  new StaffTaskError(message, 409, code);
+const invalid = (message: string) => new StaffTaskError(message, 400);
+
+export interface BatchView {
+  id: string;
+  cadence: Cadence;
+  periodKey: string;
+  trigger: 'automatic' | 'manual';
+  status: 'prepared' | 'approved' | 'dismissed';
+  asOf: IsoDate;
+  preparedAt: string;
+  preparedBy: TaskPerson | null;
+  decidedAt: string | null;
+  decidedBy: TaskPerson | null;
+  decisionNote: string | null;
+  recheckedAt: string | null;
+  classes: {
+    class: RetentionClass;
+    label: string;
+    amount: number;
+    unit: string;
+    /** Confirmed now; the approval needs it. */
+    confirmed: boolean;
+    /** The number was changed after this run was prepared. */
+    changed: boolean;
+    /** Items, and the records in them. */
+    eligible: number;
+    eligibleRecords: number;
+    excluded: number;
+    setAside: number;
+    approved: number;
+    /** Approved items the last check would skip. */
+    skipped: number;
+  }[];
+}
+
+export interface ItemView {
+  id: string;
+  class: RetentionClass;
+  subject: { type: SubjectType; id: string; name: string | null };
+  clockBasis: string;
+  clockOn: IsoDate | null;
+  keepUntil: IsoDate | null;
+  records: { table: string; count: number }[];
+  state: 'eligible' | 'excluded' | 'set_aside' | 'approved';
+  reasons: string[];
+  setAside: { reason: string; at: string; by: TaskPerson | null } | null;
+  recheck: { ok: boolean; reasons: string[] } | null;
+}
+
+/** Reads everything in one state; PostgreSQL refuses any write in here. */
+export function readOnly<T>(run: (tx: Reader) => Promise<T>): Promise<T> {
+  return db.transaction((tx: any) => run(tx), {
+    accessMode: 'read only',
+    isolationLevel: 'repeatable read',
+  });
+}
+
+async function evaluateNow(
+  cadences: Cadence[],
+  asOf: IsoDate
+): Promise<{ items: Map<Cadence, Item[]>; periods: Periods }> {
+  return readOnly(async (tx) => {
+    const periods = await PrivacyPeriodsService.retention(tx);
+    const candidates = await loadCandidates(tx);
+    return {
+      periods,
+      items: new Map(
+        cadences.map((c) => [c, evaluate(candidates, periods, c, asOf)])
+      ),
+    };
+  });
+}
+
+const audit = (
+  tx: Executor,
+  actor: TaskViewer | null,
+  action: string,
+  resource: string,
+  resourceId: string,
+  details: Record<string, unknown> = {}
+) =>
+  tx.insert(auditLogs).values({
+    userId: actor?.id ?? null,
+    action,
+    resource,
+    resourceId,
+    details,
+  });
+
+async function lockBatch(tx: Executor, id: string): Promise<RetentionBatchRow> {
+  const [row] = await tx
+    .select()
+    .from(retentionBatches)
+    .where(eq(retentionBatches.id, id))
+    .for('update');
+  if (!row) throw new StaffTaskError('Trial run not found', 404);
+  return row;
+}
+
+const mustBePrepared = (b: RetentionBatchRow) => {
+  if (b.status !== 'prepared')
+    throw conflict('This trial run was already decided.', 'decided');
+};
+
+export class RetentionService {
+  // ------------------------------------------------------------ trial runs
+
+  /** Null: the automatic run of this quarter or year exists already. */
+  static async prepare(
+    cadence: Cadence,
+    actor: TaskViewer | null,
+    asOf: IsoDate = todayBerlin()
+  ): Promise<string | null> {
+    const { items: found, periods } = await evaluateNow([cadence], asOf);
+    const items = found.get(cadence) ?? [];
+    return db.transaction(async (tx: any) => {
+      const [batch]: RetentionBatchRow[] = await tx
+        .insert(retentionBatches)
+        .values({
+          cadence,
+          periodKey: periodKey(cadence, asOf),
+          trigger: actor ? 'manual' : 'automatic',
+          asOf,
+          rules: Object.fromEntries(
+            classesOf(cadence, periods).map((c) => [c, periods[c]])
+          ),
+          preparedBy: actor?.id ?? null,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!batch) return null;
+      for (let i = 0; i < items.length; i += CHUNK)
+        await tx.insert(retentionBatchItems).values(
+          items.slice(i, i + CHUNK).map((item) => ({
+            batchId: batch.id,
+            itemKey: item.key,
+            class: item.class,
+            subjectType: item.subjectType,
+            subjectId: item.subjectId,
+            clockBasis: item.clockBasis,
+            clockOn: item.clockOn,
+            keepUntil: item.keepUntil,
+            records: item.records,
+            state: item.state,
+            reasons: item.exclusions,
+          }))
+        );
+      // Someone who prepares a run looks at it now; the daily job asks.
+      if (!actor && items.length) await this.askForReview(tx, batch);
+      await audit(
+        tx,
+        actor,
+        'retention_trial_run_prepared',
+        'retention_batch',
+        batch.id,
+        { cadence, asOf, items: items.length }
+      );
+      return batch.id;
+    });
+  }
+
+  private static async askForReview(
+    tx: Executor,
+    batch: RetentionBatchRow
+  ): Promise<void> {
+    const { owners, closures } = await OpsSettingsService.forStaffTasks(tx);
+    await insertTask(tx, {
+      claimId: null,
+      type: 'retention_review',
+      title: `Check the retention trial run ${batch.periodKey}`,
+      detail: 'Nothing is deleted. The run lists what the rules would affect.',
+      ownerId: await eligibleOwner(
+        tx,
+        'retention_review',
+        owners.retention_review
+      ),
+      dueDate: taskDueDate('retention_review', batch.asOf, closures),
+      source: { type: 'retention_batch', id: batch.id },
+      dedupeKey: taskKey(batch.id),
+      createdBy: null,
+      rule: 'retention_trial_run',
+    });
+  }
+
+  /**
+   * Daily job: the run of the quarter, in January also the one of the year,
+   * each once. Off until a manager turns it on in Settings.
+   */
+  static async runDaily(
+    today: IsoDate = todayBerlin()
+  ): Promise<{ on: boolean; prepared: number }> {
+    if (!(await OpsSettingsService.retentionTrialRuns()).automatic)
+      return { on: false, prepared: 0 };
+    let prepared = 0;
+    for (const cadence of cadencesDue(today)) {
+      const [done] = await db
+        .select({ id: retentionBatches.id })
+        .from(retentionBatches)
+        .where(
+          and(
+            eq(retentionBatches.trigger, 'automatic'),
+            eq(retentionBatches.cadence, cadence),
+            eq(retentionBatches.periodKey, periodKey(cadence, today))
+          )
+        )
+        .limit(1);
+      if (!done && (await this.prepare(cadence, null, today))) prepared += 1;
+    }
+    return { on: true, prepared };
+  }
+
+  static async list(): Promise<BatchView[]> {
+    const rows: RetentionBatchRow[] = await db
+      .select()
+      .from(retentionBatches)
+      .orderBy(desc(retentionBatches.preparedAt), asc(retentionBatches.id))
+      .limit(100);
+    return this.batchViews(rows);
+  }
+
+  static async batch(id: string): Promise<BatchView> {
+    const rows: RetentionBatchRow[] = await db
+      .select()
+      .from(retentionBatches)
+      .where(eq(retentionBatches.id, id));
+    if (!rows.length) throw new StaffTaskError('Trial run not found', 404);
+    return (await this.batchViews(rows))[0];
+  }
+
+  private static async batchViews(
+    rows: RetentionBatchRow[]
+  ): Promise<BatchView[]> {
+    if (!rows.length) return [];
+    const periods = await PrivacyPeriodsService.retention();
+    const counts = await db
+      .select({
+        batchId: retentionBatchItems.batchId,
+        class: retentionBatchItems.class,
+        state: retentionBatchItems.state,
+        items: sql<number>`count(*)::int`,
+        records: sql<number>`coalesce(sum((select sum(jsonb_array_length(r->'ids')) from jsonb_array_elements(${retentionBatchItems.records}) r)), 0)::int`,
+        skipped: sql<number>`(count(*) filter (where ${retentionBatchItems.recheck}->>'ok' = 'false'))::int`,
+      })
+      .from(retentionBatchItems)
+      .where(
+        inArray(
+          retentionBatchItems.batchId,
+          rows.map((r) => r.id)
+        )
+      )
+      .groupBy(
+        retentionBatchItems.batchId,
+        retentionBatchItems.class,
+        retentionBatchItems.state
+      );
+    const who = await people(rows.flatMap((r) => [r.preparedBy, r.decidedBy]));
+    const person = (id: string | null) => (id && who.get(id)) || null;
+    return rows.map((r) => ({
+      id: r.id,
+      cadence: r.cadence as Cadence,
+      periodKey: r.periodKey,
+      trigger: r.trigger as BatchView['trigger'],
+      status: r.status as BatchView['status'],
+      asOf: r.asOf,
+      preparedAt: r.preparedAt.toISOString(),
+      preparedBy: person(r.preparedBy),
+      decidedAt: r.decidedAt?.toISOString() ?? null,
+      decidedBy: person(r.decidedBy),
+      decisionNote: r.decisionNote,
+      recheckedAt: r.recheckedAt?.toISOString() ?? null,
+      classes: RETENTION_CLASS_KEYS.filter((c) => r.rules[c]).map((c) => {
+        const of = (state: string) =>
+          counts.find(
+            (n: (typeof counts)[number]) =>
+              n.batchId === r.id && n.class === c && n.state === state
+          );
+        return {
+          class: c,
+          label: RETENTION_CLASSES[c].label,
+          amount: r.rules[c].amount,
+          unit: r.rules[c].unit,
+          confirmed: periods[c].confirmed,
+          changed: periods[c].amount !== r.rules[c].amount,
+          eligible: of('eligible')?.items ?? 0,
+          eligibleRecords: of('eligible')?.records ?? 0,
+          excluded: of('excluded')?.items ?? 0,
+          setAside: of('set_aside')?.items ?? 0,
+          approved: of('approved')?.items ?? 0,
+          skipped: of('approved')?.skipped ?? 0,
+        };
+      }),
+    }));
+  }
+
+  static async items(
+    batchId: string,
+    filter: { class?: string; state?: string; page?: number }
+  ): Promise<{
+    items: ItemView[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const page = Math.max(1, filter.page ?? 1);
+    const where = and(
+      eq(retentionBatchItems.batchId, batchId),
+      filter.class ? eq(retentionBatchItems.class, filter.class) : undefined,
+      filter.state ? eq(retentionBatchItems.state, filter.state) : undefined
+    );
+    const [{ total }] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(retentionBatchItems)
+      .where(where);
+    const rows: RetentionBatchItemRow[] = await db
+      .select()
+      .from(retentionBatchItems)
+      .where(where)
+      .orderBy(
+        asc(retentionBatchItems.keepUntil),
+        asc(retentionBatchItems.itemKey)
+      )
+      .limit(PAGE)
+      .offset((page - 1) * PAGE);
+    return { items: await this.itemViews(rows), total, page, limit: PAGE };
+  }
+
+  private static async itemViews(
+    rows: RetentionBatchItemRow[]
+  ): Promise<ItemView[]> {
+    const names = await subjectNames(
+      rows.map((r) => ({
+        type: r.subjectType as SubjectType,
+        id: r.subjectId,
+      }))
+    );
+    const who = await people(rows.map((r) => r.setAsideBy));
+    return rows.map((r) => ({
+      id: r.id,
+      class: r.class as RetentionClass,
+      subject: {
+        type: r.subjectType as SubjectType,
+        id: r.subjectId,
+        name: names.get(r.subjectId) ?? null,
+      },
+      clockBasis: r.clockBasis,
+      clockOn: r.clockOn,
+      keepUntil: r.keepUntil,
+      records: r.records.map((x) => ({ table: x.table, count: x.ids.length })),
+      state: r.state as ItemView['state'],
+      reasons: r.reasons,
+      setAside:
+        r.setAsideReason && r.setAsideAt
+          ? {
+              reason: r.setAsideReason,
+              at: r.setAsideAt.toISOString(),
+              by: (r.setAsideBy && who.get(r.setAsideBy)) || null,
+            }
+          : null,
+      recheck: r.recheck,
+    }));
+  }
+
+  /** `reason` null: put the item back. */
+  static async setAside(
+    itemId: string,
+    reason: string | null,
+    actor: TaskViewer
+  ): Promise<ItemView> {
+    const text = reason?.trim() || null;
+    if (reason !== null && !text)
+      throw invalid('Say why this item is set aside');
+    await db.transaction(async (tx: any) => {
+      const [found] = await tx
+        .select({ batchId: retentionBatchItems.batchId })
+        .from(retentionBatchItems)
+        .where(eq(retentionBatchItems.id, itemId));
+      if (!found) throw new StaffTaskError('Item not found', 404);
+      mustBePrepared(await lockBatch(tx, found.batchId));
+      const changed = await tx
+        .update(retentionBatchItems)
+        .set(
+          text
+            ? {
+                state: 'set_aside',
+                setAsideReason: text,
+                setAsideBy: actor.id,
+                setAsideAt: new Date(),
+              }
+            : {
+                state: 'eligible',
+                setAsideReason: null,
+                setAsideBy: null,
+                setAsideAt: null,
+              }
+        )
+        .where(
+          and(
+            eq(retentionBatchItems.id, itemId),
+            eq(retentionBatchItems.state, text ? 'eligible' : 'set_aside')
+          )
+        )
+        .returning({ id: retentionBatchItems.id });
+      if (!changed.length)
+        throw conflict(
+          'This item changed in the meantime. Reload the page.',
+          'item_changed'
+        );
+      await audit(
+        tx,
+        actor,
+        text ? 'retention_item_set_aside' : 'retention_item_put_back',
+        'retention_batch',
+        found.batchId,
+        { itemId, reason: text }
+      );
+    });
+    const rows = await db
+      .select()
+      .from(retentionBatchItems)
+      .where(eq(retentionBatchItems.id, itemId));
+    return (await this.itemViews(rows))[0];
+  }
+
+  /**
+   * Records that a manager approved the items still eligible in this run.
+   * `expected`: how many the manager saw. Nothing is deleted.
+   */
+  static async approve(
+    id: string,
+    input: { expected: number; note?: string | null },
+    actor: TaskViewer
+  ): Promise<BatchView> {
+    await db.transaction(async (tx: any) => {
+      const batch = await lockBatch(tx, id);
+      mustBePrepared(batch);
+      const eligible: { class: RetentionClass }[] = await tx
+        .select({ class: retentionBatchItems.class })
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, id),
+            eq(retentionBatchItems.state, 'eligible')
+          )
+        );
+      if (!eligible.length)
+        throw conflict('There is nothing to approve in this run.', 'empty');
+      if (eligible.length !== input.expected)
+        throw conflict(
+          'The items changed in the meantime. Reload the page.',
+          'items_changed'
+        );
+      const periods = await PrivacyPeriodsService.retention(tx);
+      const classes = [...new Set(eligible.map((e) => e.class))];
+      const label = (cs: RetentionClass[]) =>
+        cs.map((c) => `“${RETENTION_CLASSES[c].label}”`).join(', ');
+      const changed = classes.filter(
+        (c) => periods[c].amount !== batch.rules[c]?.amount
+      );
+      if (changed.length)
+        throw conflict(
+          `The period changed since this run was prepared: ${label(changed)}. Prepare a new trial run.`,
+          'period_changed'
+        );
+      const open = classes.filter((c) => !periods[c].confirmed);
+      if (open.length)
+        throw conflict(
+          `Not confirmed yet: ${label(open)}. Confirm the period first, or set these items aside.`,
+          'period_not_confirmed'
+        );
+      await tx
+        .update(retentionBatchItems)
+        .set({ state: 'approved' })
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, id),
+            eq(retentionBatchItems.state, 'eligible')
+          )
+        );
+      await this.decide(tx, batch, 'approved', input.note, actor, {
+        items: eligible.length,
+      });
+    });
+    return this.batch(id);
+  }
+
+  static async dismiss(
+    id: string,
+    reason: string,
+    actor: TaskViewer
+  ): Promise<BatchView> {
+    if (!reason.trim()) throw invalid('Say why this run is not used');
+    await db.transaction(async (tx: any) => {
+      const batch = await lockBatch(tx, id);
+      mustBePrepared(batch);
+      await this.decide(tx, batch, 'dismissed', reason, actor, {});
+    });
+    return this.batch(id);
+  }
+
+  private static async decide(
+    tx: Executor,
+    batch: RetentionBatchRow,
+    status: 'approved' | 'dismissed',
+    note: string | null | undefined,
+    actor: TaskViewer,
+    details: Record<string, unknown>
+  ): Promise<void> {
+    await tx
+      .update(retentionBatches)
+      .set({
+        status,
+        decidedBy: actor.id,
+        decidedAt: new Date(),
+        decisionNote: note?.trim() || null,
+      })
+      .where(eq(retentionBatches.id, batch.id));
+    await closeForSource(
+      tx,
+      { dedupeKeys: [taskKey(batch.id)] },
+      { actorId: actor.id, reason: `Trial run ${status}` }
+    );
+    await audit(
+      tx,
+      actor,
+      `retention_trial_run_${status}`,
+      'retention_batch',
+      batch.id,
+      details
+    );
+  }
+
+  /**
+   * Checks the approved items of a run again, today. Items that became
+   * protected or are no longer due would be skipped; items due since then
+   * are not added. Only the result is saved. Part (b) has to call this
+   * right before it deletes anything.
+   */
+  static async recheck(
+    id: string,
+    actor: TaskViewer | null,
+    asOf: IsoDate = todayBerlin()
+  ): Promise<BatchView> {
+    const before = await db
+      .select()
+      .from(retentionBatches)
+      .where(eq(retentionBatches.id, id));
+    if (!before.length) throw new StaffTaskError('Trial run not found', 404);
+    if (before[0].status !== 'approved')
+      throw conflict('Only an approved run can be checked again.', 'state');
+    // A changed period can move a class to the other rhythm.
+    const { items, periods } = await evaluateNow(['quarterly', 'annual'], asOf);
+    const now = new Map(
+      [...items.values()].flat().map((i): [string, Item] => [i.key, i])
+    );
+    await db.transaction(async (tx: any) => {
+      await lockBatch(tx, id);
+      const rows: RetentionBatchItemRow[] = await tx
+        .select()
+        .from(retentionBatchItems)
+        .where(
+          and(
+            eq(retentionBatchItems.batchId, id),
+            eq(retentionBatchItems.state, 'approved')
+          )
+        );
+      let skipped = 0;
+      for (const row of rows) {
+        const recheck = periods[row.class as RetentionClass].confirmed
+          ? recheckItem(
+              { key: row.itemKey, records: row.records },
+              now.get(row.itemKey)
+            )
+          : { ok: false, reasons: ['period_not_confirmed'] };
+        if (!recheck.ok) skipped += 1;
+        await tx
+          .update(retentionBatchItems)
+          .set({ recheck })
+          .where(eq(retentionBatchItems.id, row.id));
+      }
+      await tx
+        .update(retentionBatches)
+        .set({ recheckedAt: new Date() })
+        .where(eq(retentionBatches.id, id));
+      await audit(
+        tx,
+        actor,
+        'retention_trial_run_rechecked',
+        'retention_batch',
+        id,
+        { approved: rows.length, skipped }
+      );
+    });
+    return this.batch(id);
+  }
+
+  // ----------------------------------------------------- closures and holds
+
+  /** A further entry replaces the date; earlier ones stay in the list. */
+  static async recordClosure(
+    claimId: string,
+    input: { kind: ClosureKind; closedOn: IsoDate; evidence: string },
+    actor: TaskViewer
+  ): Promise<ClaimRetentionView> {
+    if (!isIsoDate(input.closedOn)) throw invalid('Date: use YYYY-MM-DD');
+    if (input.closedOn > todayBerlin())
+      throw invalid('The end of the contract cannot be in the future');
+    const evidence = input.evidence.trim();
+    if (!evidence) throw invalid('Say what shows that the contract ended');
+    await db.transaction(async (tx: any) => {
+      await mustBeGprClaim(tx, claimId);
+      const [row] = await tx
+        .insert(retentionClosures)
+        .values({
+          claimId,
+          kind: input.kind,
+          closedOn: input.closedOn,
+          evidence,
+          recordedBy: actor.id,
+        })
+        .returning();
+      await audit(tx, actor, 'retention_closure_recorded', 'claim', claimId, {
+        closureId: row.id,
+        kind: input.kind,
+        closedOn: input.closedOn,
+      });
+    });
+    return this.ofClaim(claimId);
+  }
+
+  static async placeHold(
+    input: {
+      subject: { type: SubjectType; id: string };
+      class?: RetentionClass | null;
+      kind: HoldKind;
+      reason: string;
+    },
+    actor: TaskViewer
+  ): Promise<HoldView> {
+    const reason = input.reason.trim();
+    if (!reason) throw invalid('Say why these records are kept');
+    const { type, id } = input.subject;
+    const row: RetentionHoldRow = await db.transaction(async (tx: any) => {
+      const table =
+        type === 'claim' ? claimsTable : type === 'user' ? users : leads;
+      const [found] = await tx
+        .select({ id: table.id })
+        .from(table)
+        .where(eq(table.id, id));
+      if (!found) throw new StaffTaskError('Record not found', 404);
+      const [saved] = await tx
+        .insert(retentionHolds)
+        .values({
+          claimId: type === 'claim' ? id : null,
+          userId: type === 'user' ? id : null,
+          leadId: type === 'lead' ? id : null,
+          class: input.class ?? null,
+          kind: input.kind,
+          reason,
+          placedBy: actor.id,
+        })
+        .returning();
+      await audit(tx, actor, 'retention_hold_placed', type, id, {
+        holdId: saved.id,
+        kind: input.kind,
+        class: input.class ?? null,
+      });
+      return saved;
+    });
+    return (await holdViews([row]))[0];
+  }
+
+  static async releaseHold(
+    holdId: string,
+    reason: string,
+    actor: TaskViewer
+  ): Promise<HoldView> {
+    const text = reason.trim();
+    if (!text) throw invalid('Say why the hold ends');
+    const row: RetentionHoldRow = await db.transaction(async (tx: any) => {
+      const [saved] = await tx
+        .update(retentionHolds)
+        .set({
+          releasedAt: new Date(),
+          releasedBy: actor.id,
+          releaseReason: text,
+        })
+        .where(
+          and(eq(retentionHolds.id, holdId), isNull(retentionHolds.releasedAt))
+        )
+        .returning();
+      if (!saved)
+        throw new StaffTaskError('Hold not found or already ended', 404);
+      await audit(
+        tx,
+        actor,
+        'retention_hold_released',
+        'retention_hold',
+        holdId
+      );
+      return saved;
+    });
+    return (await holdViews([row]))[0];
+  }
+
+  static async holds(): Promise<HoldView[]> {
+    return holdViews(
+      await db
+        .select()
+        .from(retentionHolds)
+        .where(isNull(retentionHolds.releasedAt))
+        .orderBy(desc(retentionHolds.placedAt), asc(retentionHolds.id))
+        .limit(200)
+    );
+  }
+
+  static async ofClaim(claimId: string): Promise<ClaimRetentionView> {
+    const closures: RetentionClosureRow[] = await db
+      .select()
+      .from(retentionClosures)
+      .where(eq(retentionClosures.claimId, claimId))
+      .orderBy(desc(retentionClosures.createdAt), asc(retentionClosures.id));
+    const holds: RetentionHoldRow[] = await db
+      .select()
+      .from(retentionHolds)
+      .where(eq(retentionHolds.claimId, claimId))
+      .orderBy(desc(retentionHolds.placedAt), asc(retentionHolds.id));
+    const who = await people(closures.map((c) => c.recordedBy));
+    return {
+      closures: closures.map((c) => ({
+        id: c.id,
+        kind: c.kind as ClosureKind,
+        closedOn: c.closedOn,
+        evidence: c.evidence,
+        by: (c.recordedBy && who.get(c.recordedBy)) || null,
+        at: c.createdAt.toISOString(),
+      })),
+      holds: await holdViews(holds),
+    };
+  }
+}
+
+export interface HoldView {
+  id: string;
+  subject: { type: SubjectType; id: string; name: string | null };
+  class: RetentionClass | null;
+  kind: HoldKind;
+  reason: string;
+  placedAt: string;
+  placedBy: TaskPerson | null;
+  released: { at: string; by: TaskPerson | null; reason: string } | null;
+}
+
+export interface ClaimRetentionView {
+  /** Newest first; the first one counts. */
+  closures: {
+    id: string;
+    kind: ClosureKind;
+    closedOn: IsoDate;
+    evidence: string;
+    by: TaskPerson | null;
+    at: string;
+  }[];
+  holds: HoldView[];
+}
+
+async function mustBeGprClaim(tx: Executor, claimId: string): Promise<void> {
+  const [claim] = await tx
+    .select({
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+    })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  if (!claim) throw new StaffTaskError('Claim not found', 404);
+  if (resolveCaseType(claim) !== 'drv_refund')
+    throw new StaffTaskError('This is for GPR claims only', 400, 'not_gpr');
+}
+
+/** Read from the records while they exist; never saved with a run. */
+async function subjectNames(
+  subjects: { type: SubjectType; id: string }[]
+): Promise<Map<string, string>> {
+  const ids = (type: SubjectType) => [
+    ...new Set(subjects.filter((s) => s.type === type).map((s) => s.id)),
+  ];
+  const names = new Map<string, string>();
+  if (ids('claim').length)
+    for (const r of await db
+      .select({
+        id: claimsTable.id,
+        first: claimsTable.firstName,
+        last: claimsTable.lastName,
+      })
+      .from(claimsTable)
+      .where(inArray(claimsTable.id, ids('claim'))))
+      names.set(
+        r.id,
+        [r.first, r.last].filter(Boolean).join(' ') || r.id.slice(0, 8)
+      );
+  if (ids('user').length)
+    for (const r of await db
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .where(inArray(users.id, ids('user'))))
+      names.set(r.id, r.email);
+  if (ids('lead').length)
+    for (const r of await db
+      .select({ id: leads.id, email: leads.email })
+      .from(leads)
+      .where(inArray(leads.id, ids('lead'))))
+      names.set(r.id, r.email);
+  return names;
+}
+
+async function holdViews(rows: RetentionHoldRow[]): Promise<HoldView[]> {
+  const subject = (r: RetentionHoldRow): { type: SubjectType; id: string } =>
+    r.claimId
+      ? { type: 'claim', id: r.claimId }
+      : r.userId
+        ? { type: 'user', id: r.userId }
+        : { type: 'lead', id: r.leadId! };
+  const names = await subjectNames(rows.map(subject));
+  const who = await people(rows.flatMap((r) => [r.placedBy, r.releasedBy]));
+  const person = (id: string | null) => (id && who.get(id)) || null;
+  return rows.map((r) => {
+    const s = subject(r);
+    return {
+      id: r.id,
+      subject: { ...s, name: names.get(s.id) ?? null },
+      class: r.class as RetentionClass | null,
+      kind: r.kind as HoldKind,
+      reason: r.reason,
+      placedAt: r.placedAt.toISOString(),
+      placedBy: person(r.placedBy),
+      released: r.releasedAt
+        ? {
+            at: r.releasedAt.toISOString(),
+            by: person(r.releasedBy),
+            reason: r.releaseReason ?? '',
+          }
+        : null,
+    };
+  });
+}
