@@ -46,12 +46,15 @@ const none = <span className="text-gray-400">—</span>;
  */
 export function LateSpouseCard({
   claimId,
+  employers,
   version,
   restrictedDocuments,
   wrap,
   onPreview,
 }: {
   claimId: string;
+  /** The late spouse's (lib/claim-employer-rules.ts). */
+  employers: { label: string; value: string | null };
   /** The claim's updatedAt: a changed claim loads the details again. */
   version: string;
   /** Closed case: document ids this person may not open. */
@@ -86,6 +89,7 @@ export function LateSpouseCard({
           : 'No',
     ],
     ['German pension insurance number', s.svNummer ?? 'Not given'],
+    [employers.label, employers.value || 'Not given'],
     ['Place of death (from the certificate)', s.placeOfDeath ?? none],
     ['Passport number (from the passport)', s.passportNumber ?? none],
     [
