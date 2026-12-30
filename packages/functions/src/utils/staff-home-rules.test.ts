@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assignSummary,
+  cardsAreStale,
   commonAssignees,
   contextQuery,
   countdown,
@@ -236,5 +237,22 @@ describe('assigning', () => {
       text: '1 task assigned. 1 already belonged to this person. 1 not changed:',
       problems: ['Task c: Already closed'],
     });
+  });
+});
+
+describe('when the cards on the page load again', () => {
+  const at = (id: string, open: boolean | null) => ({ id, open });
+
+  it('after the task was closed, and with the next one on the page', () => {
+    expect(cardsAreStale(at('a', true), at('a', false))).toBe(true);
+    expect(cardsAreStale(at('a', true), at('b', null))).toBe(true);
+    expect(cardsAreStale(at('a', false), at('b', true))).toBe(true);
+  });
+
+  it('not when the bar appears, loads or stays as it was', () => {
+    expect(cardsAreStale(null, at('a', null))).toBe(false);
+    expect(cardsAreStale(at('a', null), at('a', true))).toBe(false);
+    expect(cardsAreStale(at('a', null), at('a', false))).toBe(false);
+    expect(cardsAreStale(at('a', true), at('a', true))).toBe(false);
   });
 });

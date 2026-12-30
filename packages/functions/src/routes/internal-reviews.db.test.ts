@@ -495,6 +495,69 @@ describe('answering', () => {
     expect((await answer('manager', randomUUID())).status).toBe(404);
   });
 
+  it('cannot be given to the manager who asked', async () => {
+    const claimId = await makeClaim();
+    const { id } = (
+      await ask('manager', claimId, { reviewerId: ids.second_manager })
+    ).body.review;
+    const [task] = await tasksOf(claimId, 'internal_review');
+    const assign = (who: Who, ownerId: string | null) =>
+      call(who, 'POST', `/staff-tasks/${task.id}/assign`, {
+        ownerId,
+        reason: 'Holiday',
+      });
+    const bulk = async (tasks: { id: string; expectedOwnerId: null }[]) =>
+      (
+        await call('manager', 'POST', '/staff-home/assign', {
+          ownerId: ids.manager,
+          tasks,
+        })
+      ).body;
+    const refused = {
+      code: 'own_question',
+      error: 'You asked this question, so another manager has to answer it.',
+    };
+    expect(await assign('manager', ids.manager)).toMatchObject({
+      status: 403,
+      body: refused,
+    });
+    // Nor by somebody else, nor once nobody has it.
+    expect(await assign('third_manager', ids.manager)).toMatchObject({
+      status: 403,
+      body: {
+        code: 'own_question',
+        error:
+          'This person asked this question, so another manager has to answer it.',
+      },
+    });
+    expect((await assign('manager', null)).status).toBe(200);
+    expect((await assign('manager', ids.manager)).body).toMatchObject(refused);
+
+    // Together with somebody else's question, which goes through.
+    await ask('case_manager', claimId, { reviewerId: ids.second_manager });
+    const other = (await tasksOf(claimId, 'internal_review')).find(
+      (t) => t.id !== task.id
+    );
+    await db
+      .update(staffTasks)
+      .set({ ownerId: null })
+      .where(eq(staffTasks.id, other.id));
+    const result = await bulk(
+      [task.id, other.id].map((x) => ({ id: x, expectedOwnerId: null }))
+    );
+    expect(result).toMatchObject({ assigned: 1, refused: 1 });
+    expect(result.results).toEqual([
+      { id: task.id, result: 'refused', ...refused },
+      { id: other.id, result: 'assigned' },
+    ]);
+    const after = await tasksOf(claimId, 'internal_review');
+    expect(after.find((t) => t.id === task.id).ownerId).toBeNull();
+
+    // Any other manager can still be given it.
+    expect((await assign('manager', ids.third_manager)).status).toBe(200);
+    expect((await answer('third_manager', id)).status).toBe(200);
+  });
+
   it('is not covered by the manager who asked', async () => {
     const claimId = await makeClaim();
     const reviewerId = ids.second_manager;

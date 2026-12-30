@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
 import { getQueue, getStaffTask } from '@/lib/staff-home-api';
 import {
+  cardsAreStale,
   countdown,
   holdsText,
   homeHref,
@@ -14,6 +15,7 @@ import {
   parseContext,
   taskHref,
   visibleQueue,
+  type BarTask,
 } from '@/lib/staff-home-rules';
 import { changeTask } from '@/lib/staff-tasks-api';
 import { Button, ErrorText, inputClass } from '@/components/ui';
@@ -76,18 +78,30 @@ export function QueueBar() {
   const from = params.get('from');
   // Above the bar: it goes on over the tasks of one page.
   const unsaved = useUnsavedText();
+  const shown = useRef<BarTask | null>(null);
   if (!taskId || from === null || pathname.startsWith('/home')) return null;
-  return <Bar key={taskId} taskId={taskId} from={from} unsaved={unsaved} />;
+  return (
+    <Bar
+      key={taskId}
+      taskId={taskId}
+      from={from}
+      unsaved={unsaved}
+      shown={shown}
+    />
+  );
 }
 
 function Bar({
   taskId,
   from,
   unsaved,
+  shown,
 }: {
   taskId: string;
   from: string;
   unsaved: () => boolean;
+  /** What the bar showed last, also for the task before this one. */
+  shown: React.MutableRefObject<BarTask | null>;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -127,6 +141,17 @@ function Bar({
       }),
     [queryClient, taskId]
   );
+
+  // The Tasks and Internal reviews cards; forms on the page stay as they are.
+  const open = task.data ? isOpen : null;
+  useEffect(() => {
+    const now = { id: taskId, open };
+    const stale = cardsAreStale(shown.current, now);
+    shown.current = now;
+    if (!stale) return;
+    queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['internal-reviews'] });
+  }, [taskId, open, shown, queryClient]);
 
   // Read after waiting for the server: the person may have begun to write.
   const fieldUsed = useRef(false);
