@@ -268,8 +268,33 @@ export async function partnerFromLeads(
 }
 
 /**
+ * Stores the account on the sign-ups made with this e-mail (staff admin,
+ * Eligibility leads), so that they stay together when the account's e-mail
+ * changes. A sign-up that has an account keeps it.
+ */
+export async function linkSignupsToAccount(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  executor: any,
+  userId: string,
+  email: string
+): Promise<void> {
+  await executor
+    .update(leads)
+    .set({ userId })
+    .where(
+      and(
+        eq(leads.type, 'gpr-elig-signup'),
+        eq(leads.email, email.trim().toLowerCase()),
+        isNull(leads.userId)
+      )
+    );
+}
+
+/**
  * An account without a partner takes the credit of its first
- * partner-credited eligibility lead (same e-mail). Never fails the caller.
+ * partner-credited eligibility lead (same e-mail). The e-mail's
+ * introductions and sign-ups are linked to the account. Never fails the
+ * caller.
  */
 export async function inheritPartnerFromLeads(
   userId: string,
@@ -287,6 +312,7 @@ export async function inheritPartnerFromLeads(
           isNull(partnerIntroductions.userId)
         )
       );
+    await linkSignupsToAccount(db, userId, email);
   } catch (error) {
     logger.warn('Could not tag the account with its partner', {
       error: error instanceof Error ? error.message : String(error),

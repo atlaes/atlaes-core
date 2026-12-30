@@ -18,7 +18,8 @@ import {
 } from '@/components/ui';
 
 /**
- * Eligibility leads → Countries we don't serve (Johannes, 16 Dec 2026).
+ * Settings → Eligibility rules → Countries we don't serve (Johannes, 16 Dec
+ * 2026; moved from Eligibility leads for the handover of 29 Dec).
  * Citizenship + residence pairs the GPR check answers with "We're
  * currently unable to offer our service" and no sign-up. Every such check
  * is counted anonymously. Saved as the ops setting
@@ -92,7 +93,7 @@ export function EligibilityExclusionsCard() {
     setDraft((d) => (d ?? []).map((r, j) => (j === i ? { ...r, ...p } : r)));
 
   return (
-    <section className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+    <section className="rounded-lg border border-gray-200 bg-white p-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-gray-900">

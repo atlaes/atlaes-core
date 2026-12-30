@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
 import { claimCase } from './client-updates/case-columns';
 import { db } from '../utils/db';
@@ -729,6 +730,23 @@ export function drvPackPatch(data: Partial<ClaimData>): {
   return patch;
 }
 
+/** True when the save holds an answer that differs from the stored one. */
+function hasNewAnswer(existing: Claim, data: Partial<ClaimData>): boolean {
+  const stored = {
+    ...existing,
+    bankDetailsDeferred: !!existing.bankDetailsDeferredAt,
+  } as unknown as Record<string, unknown>;
+  // As stored in jsonb. Compared without regard to the order of keys:
+  // Postgres returns them in its own.
+  const norm = (v: unknown) =>
+    v === undefined || v === '' ? null : JSON.parse(JSON.stringify(v));
+  return Object.entries(data).some(
+    ([key, value]) =>
+      value !== undefined &&
+      !isDeepStrictEqual(norm(value), norm(stored[key] ?? null))
+  );
+}
+
 export class ClaimsApplicationService {
   /**
    * Create a new claim for a user. `caseType` defaults from the
@@ -929,6 +947,9 @@ export class ClaimsApplicationService {
           ...caseTypePatch,
           ...(existing.caseType === 'drv_refund' ? drvPackPatch(data) : {}),
           updatedAt: new Date(),
+          ...(hasNewAnswer(existing, data)
+            ? { lastCustomerActivityAt: new Date() }
+            : {}),
         })
         .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
         .returning();
@@ -1017,6 +1038,9 @@ export class ClaimsApplicationService {
         .set({
           completedSteps: updatedSteps,
           updatedAt: new Date(),
+          ...(existing.completedSteps?.[step]
+            ? {}
+            : { lastCustomerActivityAt: new Date() }),
         })
         .where(
           and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId))
@@ -1135,6 +1159,11 @@ export class ClaimsApplicationService {
           documentRole: role,
         })
         .returning();
+
+      await db
+        .update(claimsTable)
+        .set({ lastCustomerActivityAt: new Date() })
+        .where(eq(claimsTable.id, claimId));
 
       if (role === 'abmeldung') {
         await this.fillFromAbmeldung(existing, doc.ocrData);
@@ -1308,6 +1337,7 @@ export class ClaimsApplicationService {
         .set({
           signatureId,
           signatureCompletedAt: new Date(),
+          lastCustomerActivityAt: new Date(),
           updatedAt: new Date(),
         })
         .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
@@ -1660,6 +1690,7 @@ export class ClaimsApplicationService {
             status: 'submitted',
             workflowState: 'submitted',
             submittedAt,
+            lastCustomerActivityAt: submittedAt,
             ...(terms?.columns ?? {}),
             workflowHistory: sql`${claimsTable.workflowHistory} || ${JSON.stringify(
               [

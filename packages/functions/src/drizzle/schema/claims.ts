@@ -663,6 +663,14 @@ export const claimsTable = claims.table(
     serviceFee: decimal('service_fee', { precision: 10, scale: 2 }), // For deregistration service (€50)
     paidAt: timestamp('paid_at', { withTimezone: true }),
 
+    // The client's own last step on this claim (migration 0071): a new
+    // answer, completed step, upload, signature or the submission. Staff
+    // edits, sign-ins and automatic jobs do not move it. NULL = the intake
+    // has not been started.
+    lastCustomerActivityAt: timestamp('last_customer_activity_at', {
+      withTimezone: true,
+    }),
+
     // Submission
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     pdfS3Key: varchar('pdf_s3_key', { length: 500 }),
@@ -884,6 +892,7 @@ export const claimsTable = claims.table(
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   },
   (table) => ({
+    userIdx: index('claims_user_id_idx').on(table.userId),
     lawFirmIdx: index('claims_law_firm_id_idx').on(table.lawFirmId),
     caseTypeIdx: index('claims_case_type_idx').on(table.caseType),
     partnerIdx: index('claims_partner_idx').on(table.partner),

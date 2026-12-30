@@ -47,6 +47,10 @@ export const claimCase = claimsSchema.table('claims', {
   }),
   drvOffice: varchar('drv_office', { length: 255 }),
   updatedAt: timestamp('updated_at', { withTimezone: true }),
+  // Migration 0071: moved when the client sends a requested file.
+  lastCustomerActivityAt: timestamp('last_customer_activity_at', {
+    withTimezone: true,
+  }),
   // Migration 0041 (claim-review.ts): shown on the client's account while
   // the application is being prepared.
   reviewStatus: varchar('review_status', { length: 20 }),

@@ -21,6 +21,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
+import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
@@ -67,6 +68,12 @@ function SettingsContent() {
         <LexwareCard />
         <StaffRolesCard />
         <StaffTaskOwnersCard />
+        <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
+          <h2 className="text-base font-semibold text-gray-900">
+            Eligibility rules
+          </h2>
+          <EligibilityExclusionsCard />
+        </div>
       </div>
     </div>
   );

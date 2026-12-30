@@ -1,40 +1,61 @@
 'use client';
 
 import { useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { Search } from 'lucide-react';
 import {
   ANSWER_LABELS,
   ANSWER_VALUE_LABELS,
   BLOCK_REASON_LABELS,
   getEligibilityLeads,
+  getEligibilityLeadSources,
+  LEAD_STATUS_OPTIONS,
   RESULT_LABELS,
   setEligibilityLeadStatus,
-  type EligibilityLead,
+  SIGNUP_STATE_LABELS,
   type EligibilityLeadKind,
+  type EligibilityLeadListItem,
+  type EligibilityLeadQuery,
   type EligibilityLeadStatus,
+  type SignupState,
 } from '@/lib/eligibility-leads-api';
+import {
+  changeQuery,
+  changeTab,
+  NO_FILTERS,
+  signupCountsNote,
+} from '@/lib/eligibility-leads-filters';
 import {
   Button,
   EmptyState,
   ErrorText,
   Fact,
   FactGroup,
+  Field,
   PageHeader,
+  Pagination,
   Pill,
   Spinner,
   StatusDot,
   formatDate,
+  inputClass,
   type Tone,
 } from '@/components/ui';
 import { useCan } from '@/contexts/AuthContext';
-import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
 
 /**
  * GPR eligibility check (/check/3-step). The check runs in the visitor's
  * browser; these are the three moments the backend keeps a record: a free
  * review request from a negative result (answer by e-mail, then set the
  * status), a filing-date reminder (sent automatically two months before the
- * date) and the check a visitor attested to when creating an account.
+ * date) and the answers a visitor confirmed when creating an account.
+ * Search, filters and paging run on the server.
  */
 
 const TABS: { kind: EligibilityLeadKind; label: string; hint: string }[] = [
@@ -51,7 +72,7 @@ const TABS: { kind: EligibilityLeadKind; label: string; hint: string }[] = [
   {
     kind: 'signup',
     label: 'Sign-ups',
-    hint: 'The check visitors attested to when they created their account from the funnel.',
+    hint: 'Visitors who confirmed their eligibility answers to create an account, and how far their application is.',
   },
 ];
 
@@ -72,10 +93,19 @@ const RESULT_TONE: Record<string, Tone> = {
   NOT_NOW: 'bad',
 };
 
+const SIGNUP_TONE: Record<SignupState, Tone> = {
+  registered: 'neutral',
+  in_progress: 'info',
+  dormant: 'wait',
+  order_placed: 'good',
+  no_account: 'neutral',
+  ended: 'bad',
+};
+
 const blockLabel = (code: string | null) =>
   code ? (BLOCK_REASON_LABELS[code] ?? code) : null;
 
-const nameOf = (l: EligibilityLead) =>
+const nameOf = (l: EligibilityLeadListItem) =>
   [l.firstName, l.lastName].filter(Boolean).join(' ');
 
 function answerValue(key: string, value: unknown): string {
@@ -86,12 +116,42 @@ function answerValue(key: string, value: unknown): string {
 
 export default function EligibilityLeadsPage() {
   const can = useCan();
-  const [kind, setKind] = useState<EligibilityLeadKind>('review');
+  const [query, setQuery] = useState<EligibilityLeadQuery>({
+    type: 'review',
+    ...NO_FILTERS,
+  });
+  const [searchInput, setSearchInput] = useState('');
+  const kind = query.type;
+  const patch = (p: Partial<EligibilityLeadQuery>) =>
+    setQuery((q) => changeQuery(q, p));
+
   const leads = useQuery({
-    queryKey: ['admin-eligibility-leads', kind],
-    queryFn: () => getEligibilityLeads(kind),
+    queryKey: ['admin-eligibility-leads', query],
+    queryFn: () => getEligibilityLeads(query),
+    // Old rows stay while a page or filter loads, but not across tabs.
+    placeholderData: (previous, previousQuery) =>
+      (previousQuery?.queryKey[1] as EligibilityLeadQuery | undefined)?.type ===
+      kind
+        ? keepPreviousData(previous)
+        : undefined,
+  });
+  const sources = useQuery({
+    queryKey: ['admin-eligibility-lead-sources', kind],
+    queryFn: () => getEligibilityLeadSources(kind),
   });
   const tab = TABS.find((t) => t.kind === kind) ?? TABS[0];
+  const data = leads.data;
+  const filtered = !!(
+    query.search ||
+    query.from ||
+    query.to ||
+    query.source ||
+    query.status
+  );
+  const reset = () => {
+    setSearchInput('');
+    patch(NO_FILTERS);
+  };
 
   return (
     <div>
@@ -99,13 +159,23 @@ export default function EligibilityLeadsPage() {
         title="Eligibility leads"
         subtitle="Records from the GPR eligibility check. The check runs in the visitor's browser; these are the answers they gave when they asked for a review, a reminder or created an account."
       />
-      {/* Country rules are managers only (settings.edit). */}
-      {can('settings.edit') && <EligibilityExclusionsCard />}
+      {can('settings.edit') && (
+        <p className="mb-4 text-sm text-gray-500">
+          “Countries we don’t serve” is now under{' '}
+          <Link
+            href="/settings#eligibility-rules"
+            className="font-medium text-brand-dark hover:underline"
+          >
+            Settings → Eligibility rules
+          </Link>
+          .
+        </p>
+      )}
       <div className="mb-4 flex gap-1 overflow-x-auto border-b border-gray-200">
         {TABS.map((t) => (
           <button
             key={t.kind}
-            onClick={() => setKind(t.kind)}
+            onClick={() => setQuery((q) => changeTab(q, t.kind))}
             className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
               kind === t.kind
                 ? 'border-brand-dark font-medium text-brand-dark'
@@ -113,26 +183,143 @@ export default function EligibilityLeadsPage() {
             }`}
           >
             {t.label}
-            {kind === t.kind && leads.data ? ` (${leads.data.length})` : ''}
+            {data ? ` (${data.tabCounts[t.kind]})` : ''}
           </button>
         ))}
       </div>
       <p className="mb-4 text-sm text-gray-500">{tab.hint}</p>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          patch({ search: searchInput.trim() });
+        }}
+        className="mb-3 flex flex-wrap items-end gap-2"
+      >
+        <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-gray-400" />
+          <input
+            id="leads-search"
+            type="search"
+            aria-label="Search leads"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder={
+              kind === 'signup'
+                ? 'Name, e-mail, file number or claim ID'
+                : 'Name or e-mail'
+            }
+            className={`${inputClass} pl-8`}
+          />
+        </div>
+        <Button type="submit">Search</Button>
+        <Field label="From" htmlFor="leads-from">
+          <input
+            id="leads-from"
+            type="date"
+            value={query.from}
+            max={query.to || undefined}
+            onChange={(e) => patch({ from: e.target.value })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="To" htmlFor="leads-to">
+          <input
+            id="leads-to"
+            type="date"
+            value={query.to}
+            min={query.from || undefined}
+            onChange={(e) => patch({ to: e.target.value })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Source" htmlFor="leads-source">
+          <select
+            id="leads-source"
+            value={query.source}
+            onChange={(e) => patch({ source: e.target.value })}
+            className={inputClass}
+          >
+            <option value="">All sources</option>
+            {query.source &&
+              !sources.data?.some((s) => s.key === query.source) && (
+                <option value={query.source}>Not in this tab</option>
+              )}
+            {sources.data?.map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.label} ({s.count})
+              </option>
+            ))}
+          </select>
+        </Field>
+        {filtered && (
+          <Button type="button" variant="ghost" onClick={reset}>
+            Clear filters
+          </Button>
+        )}
+      </form>
+
+      <div className="mb-4 flex flex-wrap items-center gap-1.5">
+        {[{ value: '', label: 'All' }, ...LEAD_STATUS_OPTIONS[kind]].map(
+          (s) => (
+            <Button
+              key={s.value}
+              size="sm"
+              variant={query.status === s.value ? 'primary' : 'secondary'}
+              aria-pressed={query.status === s.value}
+              onClick={() => patch({ status: s.value })}
+            >
+              {s.label}
+              {data
+                ? ` (${
+                    s.value
+                      ? (data.statusCounts[s.value] ?? 0)
+                      : data.tabCounts[kind]
+                  })`
+                : ''}
+            </Button>
+          )
+        )}
+        {kind === 'signup' && data && (
+          <span className="text-xs text-gray-500">
+            {signupCountsNote(data.statusCounts)}
+          </span>
+        )}
+      </div>
+
       {leads.isLoading && <Spinner />}
       {leads.isError && (
         <ErrorText error={leads.error} fallback="Could not load leads" />
       )}
-      {leads.data && leads.data.length === 0 && (
+      {data && data.leads.length === 0 && (
         <EmptyState
-          title={`No ${tab.label.toLowerCase()} yet`}
-          hint="Records appear here as soon as visitors use the check."
+          title={
+            filtered
+              ? `No ${tab.label.toLowerCase()} match`
+              : `No ${tab.label.toLowerCase()} yet`
+          }
+          hint={
+            filtered
+              ? 'Change or clear the filters.'
+              : 'Records appear here as soon as visitors use the check.'
+          }
         />
       )}
       <div className="space-y-3">
-        {leads.data?.map((l) => (
+        {data?.leads.map((l) => (
           <LeadCard key={l.id} lead={l} kind={kind} />
         ))}
       </div>
+      {data && (
+        <div className="mt-3">
+          <Pagination
+            page={data.page}
+            limit={data.limit}
+            total={data.total}
+            onPage={(page) => patch({ page })}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -141,11 +328,11 @@ function LeadCard({
   lead: l,
   kind,
 }: {
-  lead: EligibilityLead;
+  lead: EligibilityLeadListItem;
   kind: EligibilityLeadKind;
 }) {
   const [open, setOpen] = useState(false);
-  const name = nameOf(l);
+  const name = nameOf(l) || l.signup?.claimName || '';
   const block = blockLabel(l.blockReason);
   const a = l.answers ?? {};
 
@@ -155,7 +342,7 @@ function LeadCard({
       ? `Reminder sent ${formatDate(l.reminderSentAt)}`
       : `Reminder due ${formatDate(l.reminderDueOn)}`;
   } else if (kind === 'signup') {
-    sub = `Attested ${formatDate(l.attestedAt, true)}`;
+    sub = `Eligibility answers confirmed ${formatDate(l.attestedAt, true)}`;
   }
 
   return (
@@ -183,6 +370,9 @@ function LeadCard({
               .filter(Boolean)
               .join(' · ')}
           </p>
+          <p className="mt-0.5 break-words text-xs text-gray-500">
+            Source: {l.source.label}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {block && <Pill tone="bad">{block}</Pill>}
@@ -196,9 +386,43 @@ function LeadCard({
               {STATUS_LABEL[l.status ?? 'open'] ?? l.status}
             </StatusDot>
           )}
+          {l.signup && (
+            <StatusDot tone={SIGNUP_TONE[l.signup.state]}>
+              {SIGNUP_STATE_LABELS[l.signup.state]}
+            </StatusDot>
+          )}
         </div>
       </button>
+      {l.signup && <SignupLine signup={l.signup} />}
       {open && <LeadDetail lead={l} kind={kind} />}
+    </div>
+  );
+}
+
+/** Progress of a sign-up, on the collapsed row (outside the toggle). */
+function SignupLine({
+  signup: s,
+}: {
+  signup: NonNullable<EligibilityLeadListItem['signup']>;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-3 text-xs text-gray-600">
+      <span>Last activity: {formatDate(s.lastActivityAt, true)}</span>
+      <span>Last completed step: {s.lastStep?.label ?? 'none'}</span>
+      {s.accountEmail && <span>E-mail now: {s.accountEmail}</span>}
+      {/* GAP, to-do 43: the e-mails after 24 hours and 7 days do not exist
+          yet. Show their status here once they do. */}
+      {s.claimId ? (
+        <Link
+          href={`/claims/${s.claimId}`}
+          className="font-medium text-brand-dark hover:underline"
+        >
+          {s.state === 'order_placed' ? 'Open claim' : 'Open application'}
+          {` ${s.claimRef ?? s.claimId.slice(0, 8)}`}
+        </Link>
+      ) : (
+        <span>No application yet</span>
+      )}
     </div>
   );
 }
@@ -207,7 +431,7 @@ function LeadDetail({
   lead: l,
   kind,
 }: {
-  lead: EligibilityLead;
+  lead: EligibilityLeadListItem;
   kind: EligibilityLeadKind;
 }) {
   const qc = useQueryClient();
@@ -229,6 +453,8 @@ function LeadDetail({
               {l.message}
             </p>
           )}
+          {/* GAP, to-do 39: the task of this enquiry (owner, due date, who
+              replied) comes from the shared task list. */}
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={`mailto:${l.email}`}
@@ -290,7 +516,10 @@ function LeadDetail({
           </>
         )}
         {kind === 'signup' && (
-          <Fact label="Attested" value={formatDate(l.attestedAt, true)} />
+          <Fact
+            label="Eligibility answers confirmed"
+            value={formatDate(l.attestedAt, true)}
+          />
         )}
         {kind === 'review' && (
           <>
@@ -324,7 +553,9 @@ function LeadDetail({
       </FactGroup>
 
       <FactGroup title="Attribution">
-        <Fact label="Page" value={l.referrer} wide />
+        <Fact label="Source" value={l.source.label} wide />
+        <Fact label="Partner placement" value={l.placement} />
+        <Fact label="Referrer" value={l.referrer} wide />
         <Fact label="Landing page" value={l.landingPage} wide />
         <Fact label="Via" value={l.via} />
         <Fact label="UTM source" value={l.utmSource} />
@@ -334,12 +565,13 @@ function LeadDetail({
         <Fact label="UTM content" value={l.utmContent} />
         <Fact label="gclid" value={l.gclid} />
         <Fact label="fbclid" value={l.fbclid} />
-        {!l.referrer &&
-          !l.landingPage &&
-          !l.via &&
-          !l.utmSource &&
-          !l.gclid &&
-          !l.fbclid && <Fact label="Source" value="Direct / none recorded" />}
+        {l.source.key.startsWith('site:') && (
+          <Fact
+            label="Note"
+            value="A referring website alone does not show whether the visit was paid."
+            wide
+          />
+        )}
       </FactGroup>
     </div>
   );
