@@ -14,15 +14,21 @@ describe('claim list label', () => {
         expect(claimStatusLabel({ status, accountStatus: stage })).toBe(
           STEP_LABELS[stage]
         );
-    // A backend without the field: never claim it is with the office.
-    expect(claimStatusLabel({ status: 'submitted' })).toBe('Preparing');
+  });
+
+  it('a claim of another service keeps its own labels', () => {
+    expect(claimStatusLabel({ status: 'submitted' })).toBe('Submitted');
+    expect(claimStatusLabel({ status: 'processing' })).toBe('Under Review');
   });
 
   it('a rejected claim asks for nothing', () => {
     expect(
       claimStatusLabel({ status: 'rejected', accountStatus: 'closed' })
     ).toBe('Not continued');
-    expect(claimStatusLabel({ status: 'rejected' })).toBe('Not continued');
+    expect(
+      claimStatusLabel({ status: 'rejected', accountStatus: 'ended' })
+    ).toBe('Closed');
+    expect(claimStatusLabel({ status: 'rejected' })).toBe('Closed');
     expect(
       claimStatusLabel({ status: 'rejected', accountStatus: 'stopped' })
     ).toBe('Stopped');
@@ -38,18 +44,52 @@ describe('claim list label', () => {
 
 describe('claim page notice', () => {
   it('a rejected claim points to us, not to an e-mail nobody sent', () => {
-    for (const accountStatus of ['closed', 'stopped'] as const) {
+    for (const accountStatus of ['closed', 'stopped', 'ended'] as const) {
       const notice = claimNotice({ status: 'rejected', accountStatus });
       expect(notice.contact).toBe(true);
       expect(notice.title + notice.body).not.toMatch(/e-?mail|attention/i);
       expect(notice.body).toMatch(/contact us/);
+      // It may never have been submitted.
+      expect(notice.body).not.toMatch(/as submitted/);
     }
   });
 
-  it('open claims keep their notice', () => {
-    expect(
-      claimNotice({ status: 'submitted', accountStatus: 'preparing' }).title
-    ).toBe('Claim submitted');
+  it('not known who ended it: nobody is named', () => {
+    for (const claim of [
+      { status: 'rejected', accountStatus: 'ended' },
+      { status: 'rejected' },
+    ] as const) {
+      const { title, body } = claimNotice(claim);
+      expect(title + '. ' + body).toBe(
+        'This application is closed. If you have questions, contact us.'
+      );
+    }
+  });
+
+  it('a decision comes before the closed text', () => {
+    const claim = { status: 'rejected', accountStatus: 'decision' } as const;
+    expect(claimStatusLabel(claim)).toBe('Decision');
+    expect(claimNotice(claim).title).toBe(
+      'The pension office has decided on your refund'
+    );
+  });
+
+  it('names the pension authorities only after the filing', () => {
+    for (const status of ['submitted', 'processing'] as const) {
+      expect(claimNotice({ status, accountStatus: 'preparing' })).toMatchObject(
+        { title: 'We are preparing your application' }
+      );
+      expect(claimNotice({ status, accountStatus: 'submitted' }).body).toMatch(
+        /being processed with the German pension authorities/
+      );
+    }
+  });
+
+  it('without an account state the notice follows the status', () => {
+    expect(claimNotice({ status: 'submitted' }).title).toBe('Claim submitted');
+    expect(claimNotice({ status: 'processing' }).title).toBe(
+      'Claim in progress'
+    );
     expect(endedAs({ status: 'submitted' })).toBeNull();
   });
 });

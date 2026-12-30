@@ -64,18 +64,17 @@ import {
 import {
   claimCase,
   CLIENT_SUBMISSION_MARK,
-  closedByUs,
   DEFAULT_COMMUNICATION_OWNER,
   isClientUpdateCase,
   isClosedCase,
   shownOfficeAction,
   openPromiseOf,
   SEND_RESPONSE_LABEL,
-  stoppedByClient,
   stoppedByClosing,
   updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
+import { claimEndings, type ClaimEnding } from './ended-by';
 import { OpsSettingsService } from '../ops-settings';
 import {
   addDays,
@@ -333,15 +332,17 @@ export interface Actor {
 }
 
 /** Where a claim stands for the client: its stage, or how it ended. */
-export type AccountStatus = ReturnType<typeof stageFor> | 'closed' | 'stopped';
+export type AccountStatus = ReturnType<typeof stageFor> | ClaimEnding;
 
 export interface AccountPanel {
   claimId: string;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
-  /** Rejected, by ATLAES or the pension office: nobody works on it. */
+  /** Closed otherwise: nobody works on it. */
   closed: boolean;
+  /** Closed, and on file that it was not the client who ended it. */
+  closedByUs: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
   heading: string;
@@ -2600,10 +2601,12 @@ export class ClientUpdatesService {
       .where(
         and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
       )
-      // A claim with something for the client to do comes first, so a
-      // task on an older claim (e.g. own + spouse) is not hidden.
+      // Rejected claims last: their stored task is a leftover. Then a claim
+      // with something for the client to do, so a task on an older claim
+      // (e.g. own + spouse) is not hidden.
       .orderBy(
-        sql`(${claimCase.openCustomerTask} is not null) desc`,
+        sql`(${claimCase.status} = 'rejected')`,
+        sql`(${claimCase.status} <> 'rejected' and ${claimCase.openCustomerTask} is not null) desc`,
         desc(claimCase.updatedAt)
       )
       .limit(1);
@@ -2647,6 +2650,21 @@ export class ClientUpdatesService {
   }
 
   /**
+   * Stage, or how a rejected claim ended. A decision the client can see
+   * comes before the ending. One that is still internal is not hinted at,
+   * nor is the ending called ours: the pension office may have refused.
+   */
+  private static accountStatus(
+    row: ClaimCaseRow,
+    payoutVisible: boolean,
+    ending: ClaimEnding | undefined
+  ): AccountStatus {
+    const stage = this.accountStage(row, payoutVisible);
+    if (!ending || stage === 'decision' || stage === 'payout') return stage;
+    return ending === 'closed' && row.decisionReceivedAt ? 'ended' : ending;
+  }
+
+  /**
    * The state `/account` shows, per claim, for the client's claim list and
    * claim page. DRV refunds only; a claim not in the result has none.
    */
@@ -2659,16 +2677,18 @@ export class ClientUpdatesService {
       .select()
       .from(claimCase)
       .where(inArray(claimCase.id, claimIds));
+    const endings = await claimEndings(rows);
     for (const row of rows) {
       if (!isClientUpdateCase(row) || (row.status ?? 'draft') === 'draft')
         continue;
-      if (stoppedByClient(row)) out.set(row.id, 'stopped');
-      else if (closedByUs(row)) out.set(row.id, 'closed');
-      else
-        out.set(
-          row.id,
-          this.accountStage(row, await this.payoutVisible(row.id))
-        );
+      out.set(
+        row.id,
+        this.accountStatus(
+          row,
+          await this.payoutVisible(row.id),
+          endings.get(row.id)
+        )
+      );
     }
     return out;
   }
@@ -2745,11 +2765,16 @@ export class ClientUpdatesService {
         )
       );
 
-    const stopped = stoppedByClient(row);
-    const closed = closedByUs(row);
+    const ending = (await claimEndings([row])).get(row.id);
+    const status = this.accountStatus(row, payoutVisible, ending);
+    const stopped = status === 'stopped';
+    const closed = status === 'closed' || status === 'ended';
     const openTask = customerTaskOf(row);
     // A correction asked in the check ends with a closed claim.
-    const task = closed && openTask?.source === 'review' ? null : openTask;
+    const task =
+      row.status === 'rejected' && openTask?.source === 'review'
+        ? null
+        : openTask;
     const action = visibleOfficeAction(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
 
@@ -2880,6 +2905,7 @@ export class ClientUpdatesService {
       stage,
       stopped,
       closed,
+      closedByUs: status === 'closed',
       // Where a submitted application stands before the firm posts it.
       preparingNote:
         stage === 'preparing' && !stopped && !closed

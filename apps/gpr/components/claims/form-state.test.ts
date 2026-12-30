@@ -76,11 +76,12 @@ describe('certifying authority', () => {
       signatureAuthority: 'embassy',
       idVerificationAuthority: 'embassy',
     };
-    expect(signatureAuthorityUpdate({}, 'embassy')).toEqual(both);
+    expect(signatureAuthorityUpdate({}, 'embassy', [])).toEqual(both);
     expect(
       signatureAuthorityUpdate(
         { signatureAuthority: 'police', idVerificationAuthority: 'police' },
-        'embassy'
+        'embassy',
+        []
       )
     ).toEqual(both);
     expect(
@@ -89,9 +90,21 @@ describe('certifying authority', () => {
           signatureAuthority: 'police',
           idVerificationAuthority: 'notary_public',
         },
-        'embassy'
+        'embassy',
+        []
       )
     ).toEqual({ signatureAuthority: 'embassy' });
+  });
+
+  it('stays with the certified form once that is uploaded', () => {
+    const claim = {
+      signatureAuthority: 'police',
+      idVerificationAuthority: 'police',
+    } as const;
+    const only = { signatureAuthority: 'embassy' };
+    expect(signatureAuthorityUpdate(claim, 'embassy', form)).toEqual(only);
+    // Not known whether it is uploaded.
+    expect(signatureAuthorityUpdate(claim, 'embassy', undefined)).toEqual(only);
   });
 });
 

@@ -3,16 +3,30 @@
  * the account, the claim list and the claim page say the same (staging test
  * of 30 Dec 2026, faults 2, 9.3 and 9.6).
  */
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { AuthService } from '../../utils/auth';
-import { users } from '../../drizzle/schema/shared';
-import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
+import { auditLogs, documents, users } from '../../drizzle/schema/shared';
+import {
+  claimsTable,
+  claimWorkflowStates,
+  contractWithdrawals,
+} from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
+import { clientLetters } from '../../drizzle/schema/client-updates';
+import * as s3 from '../../utils/s3';
+import * as email from '../email';
 import claimsRouter from '../../routes/claims';
 import { ClientUpdatesService } from '.';
 import { CLIENT_SUBMISSION_MARK, claimCase } from './case-columns';
+
+// A spy, not vi.mock: test files share one module graph (isolate: false).
+const upload = vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+const opsMail = vi
+  .spyOn(email, 'sendOpsLawFirmActivityEmail')
+  .mockResolvedValue(true);
 
 const app = new Hono();
 app.route('/api/claims', claimsRouter);
@@ -22,7 +36,11 @@ const userIds: string[] = [];
 
 afterAll(async () => {
   await db.delete(claimsTable).where(inArray(claimsTable.userId, userIds));
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
+  upload.mockRestore();
+  opsMail.mockRestore();
 });
 
 async function newClaim(
@@ -55,6 +73,7 @@ async function newClaim(
   };
   return {
     claimId: c.id,
+    userId: u.id,
     panel: () => ClientUpdatesService.getAccountCase(u.id),
     listed: async () => (await get('')).claims[0].accountStatus,
     opened: async () => (await get(`/${c.id}`)).claim.accountStatus,
@@ -69,6 +88,51 @@ const reviewTask = {
   source: 'review' as const,
 };
 
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
+
+/** A second claim of the same client. */
+async function addClaim(
+  userId: string,
+  fields: Partial<typeof claimCase.$inferInsert>
+) {
+  const [c] = await db
+    .insert(claimsTable)
+    .values({ userId, status: 'submitted', caseType: 'drv_refund' })
+    .returning();
+  await db.update(claimCase).set(fields).where(eq(claimCase.id, c.id));
+  return c.id;
+}
+
+const rejectedState = (
+  claimId: string,
+  by: { triggeredBy: string; action: string }
+) =>
+  db.insert(claimWorkflowStates).values({
+    claimId,
+    state: 'rejected',
+    previousState: 'processing',
+    triggeredBy: by.triggeredBy,
+    metadata: { action: by.action },
+  });
+
+const withdrawalOf = (
+  c: { claimId: string; userId: string },
+  fields: Partial<typeof contractWithdrawals.$inferInsert> = {}
+) =>
+  db.insert(contractWithdrawals).values({
+    claimId: c.claimId,
+    userId: c.userId,
+    email: 'client@example.com',
+    policyVersion: 'test',
+    declarationText: 'I withdraw.',
+    receivedAt: new Date(),
+    ...fields,
+  });
+
+const CLOSED_BY_US = { closed: true, closedByUs: true, stopped: false };
+const STOPPED = { closed: false, closedByUs: false, stopped: true };
+const NOBODY_BLAMED = { closed: true, closedByUs: false, stopped: false };
+
 describe('a rejected claim', () => {
   it('is closed everywhere, also after it was sent to the office', async () => {
     const c = await newClaim({
@@ -76,7 +140,7 @@ describe('a rejected claim', () => {
       submissionDate: '2026-12-30',
       clientUpdateStopReason: 'rejected',
     });
-    expect(await c.panel()).toMatchObject({ closed: true, stopped: false });
+    expect(await c.panel()).toMatchObject(CLOSED_BY_US);
     expect(await c.listed()).toBe('closed');
     expect(await c.opened()).toBe('closed');
   });
@@ -93,17 +157,194 @@ describe('a rejected claim', () => {
       anythingToDo: { task: null },
     });
   });
+});
 
-  it('the client’s own stop or withdrawal is "stopped", not "closed"', async () => {
+describe('who ended it', () => {
+  it('staff did, also without a stop reason', async () => {
+    const c = await newClaim({ status: 'rejected' });
+    await rejectedState(c.claimId, {
+      triggeredBy: 'admin',
+      action: 'status_update',
+    });
+    expect(await c.panel()).toMatchObject(CLOSED_BY_US);
+    expect(await c.listed()).toBe('closed');
+  });
+
+  it('the client did, by the stop reason', async () => {
     for (const reason of ['client_stopped', 'withdrawal']) {
       const c = await newClaim({
         status: 'rejected',
         clientUpdateStopReason: reason,
       });
-      expect(await c.panel()).toMatchObject({ closed: false, stopped: true });
+      expect(await c.panel()).toMatchObject(STOPPED);
       expect(await c.listed()).toBe('stopped');
     }
   });
+
+  it('the client did, by a withdrawal on file', async () => {
+    const c = await newClaim({ status: 'rejected' });
+    await withdrawalOf(c);
+    // Staff closed the claim because of it.
+    await rejectedState(c.claimId, {
+      triggeredBy: 'admin',
+      action: 'status_update',
+    });
+    expect(await c.panel()).toMatchObject(STOPPED);
+    expect(await c.listed()).toBe('stopped');
+  });
+
+  it('a withdrawal that had no effect does not count', async () => {
+    const c = await newClaim({
+      status: 'rejected',
+      clientUpdateStopReason: 'rejected',
+    });
+    await withdrawalOf(c, {
+      applicationAlreadySubmitted: true,
+      notEffectiveAt: new Date(),
+    });
+    expect(await c.panel()).toMatchObject(CLOSED_BY_US);
+  });
+
+  it('the client did, by the workflow marker alone', async () => {
+    const c = await newClaim({ status: 'rejected' });
+    await rejectedState(c.claimId, {
+      triggeredBy: 'user',
+      action: 'confirm_stop',
+    });
+    expect(await c.panel()).toMatchObject(STOPPED);
+    expect(await c.opened()).toBe('stopped');
+  });
+
+  it('nothing on file: closed, and nobody is named', async () => {
+    const c = await newClaim({ status: 'rejected' });
+    expect(await c.panel()).toMatchObject(NOBODY_BLAMED);
+    expect(await c.listed()).toBe('ended');
+    expect(await c.opened()).toBe('ended');
+  });
+});
+
+describe('a decision of the pension office on a rejected claim', () => {
+  const decided = {
+    status: 'rejected',
+    clientUpdateStopReason: 'rejected',
+    submissionDate: '2026-12-01',
+    decisionReceivedAt: new Date('2026-12-20T10:00:00Z'),
+  };
+
+  it('is shown instead of the closed state (direct route)', async () => {
+    const c = await newClaim({ ...decided, handlingRoute: 'direct' });
+    expect(await c.panel()).toMatchObject({
+      stage: 'decision',
+      closed: false,
+      stopped: false,
+    });
+    expect(await c.listed()).toBe('decision');
+    expect(await c.opened()).toBe('decision');
+  });
+
+  it('is shown on the escrow route once it is matched', async () => {
+    const c = await newClaim(decided);
+    await db.insert(payoutReleases).values({
+      claimId: c.claimId,
+      valueDate: '2026-12-21',
+      amountReceivedEur: '100.00',
+      feeEur: '0',
+      lawFirmFeeEur: '0',
+      atlaesShareEur: '0',
+      clientAmountEur: '100.00',
+      matchedAt: new Date(),
+    });
+    expect(await c.panel()).toMatchObject({ stage: 'decision', closed: false });
+    expect(await c.listed()).toBe('decision');
+  });
+
+  it('while internal: closed, without saying that we ended it', async () => {
+    const c = await newClaim(decided);
+    const panel = await c.panel();
+    expect(panel).toMatchObject({ stage: 'submitted', ...NOBODY_BLAMED });
+    expect(panel!.activity.some((a) => a.kind === 'decision')).toBe(false);
+    expect(await c.listed()).toBe('ended');
+  });
+});
+
+describe('a client with several claims sees', () => {
+  const rejected = { status: 'rejected', openCustomerTask: null };
+  const task = reviewTask as never;
+  const both = async (
+    a: Partial<typeof claimCase.$inferInsert>,
+    b: Partial<typeof claimCase.$inferInsert>
+  ) => {
+    const first = await newClaim(a);
+    const second = await addClaim(first.userId, b);
+    return { a: first.claimId, b: second, panel: (await first.panel())! };
+  };
+
+  it('the open one, although the other was rejected later', async () => {
+    const r = await both(
+      { ...rejected, updatedAt: daysAgo(0) },
+      { updatedAt: daysAgo(5) }
+    );
+    expect(r.panel).toMatchObject({ claimId: r.b, closed: false });
+  });
+
+  it('the open one, although the rejected one has a leftover task', async () => {
+    const r = await both(
+      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { updatedAt: daysAgo(0) }
+    );
+    expect(r.panel.claimId).toBe(r.b);
+  });
+
+  it('the task of the open one, if both have a task', async () => {
+    const r = await both(
+      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(0) },
+      {
+        openCustomerTask: {
+          ...reviewTask,
+          id: '22222222-2222-4222-8222-222222222222',
+        } as never,
+        reviewStatus: 'changes_requested',
+        updatedAt: daysAgo(5),
+      }
+    );
+    expect(r.panel.claimId).toBe(r.b);
+    expect(r.panel.anythingToDo.task?.id).toBe(
+      '22222222-2222-4222-8222-222222222222'
+    );
+  });
+
+  it('the newest closed one, if all are closed', async () => {
+    const r = await both(
+      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...rejected, updatedAt: daysAgo(0) }
+    );
+    expect(r.panel).toMatchObject({ claimId: r.b, closed: true });
+  });
+
+  it('of two open ones, the one with a task, as before', async () => {
+    const r = await both(
+      { openCustomerTask: task, updatedAt: daysAgo(5) },
+      { updatedAt: daysAgo(0) }
+    );
+    expect(r.panel.claimId).toBe(r.a);
+  });
+});
+
+it('a letter for a closed claim is accepted', async () => {
+  const c = await newClaim({
+    status: 'rejected',
+    clientUpdateStopReason: 'rejected',
+  });
+  await ClientUpdatesService.uploadLetter(
+    c.userId,
+    new File(['letter'], 'refusal.pdf', { type: 'application/pdf' }),
+    {}
+  );
+  const letters = await db
+    .select()
+    .from(clientLetters)
+    .where(eq(clientLetters.claimId, c.claimId));
+  expect(letters).toHaveLength(1);
 });
 
 describe('an open claim', () => {

@@ -29,14 +29,20 @@ export function identityAuthority(
 
 /**
  * Signature step: the choice counts for the identity form too, unless the
- * client has picked a different authority there.
+ * client has picked a different authority there or uploaded the certified
+ * form: then the answer there says who certified that file. `documents`
+ * undefined: not known whether it is uploaded, so the answer stays as well.
  */
 export function signatureAuthorityUpdate(
   claim: Authorities | undefined,
-  chosen: CertifyingAuthority
+  chosen: CertifyingAuthority,
+  documents: Pick<ClaimDocument, 'documentRole'>[] | undefined
 ): Pick<UpdateClaimRequest, 'signatureAuthority' | 'idVerificationAuthority'> {
   const own = claim?.idVerificationAuthority;
-  return !own || own === claim?.signatureAuthority
+  const formOpen =
+    !!documents &&
+    !documents.some((d) => d.documentRole === 'certified_id_form');
+  return formOpen && (!own || own === claim?.signatureAuthority)
     ? { signatureAuthority: chosen, idVerificationAuthority: chosen }
     : { signatureAuthority: chosen };
 }

@@ -6,24 +6,44 @@
 import { STEP_LABELS, type AccountStage } from './account-api';
 import type { Claim, ClaimStatus } from './claims-api';
 
-export type AccountStatus = AccountStage | 'closed' | 'stopped';
+/** 'closed' by us, 'stopped' by the client, 'ended': not known by whom. */
+export type ClaimEnding = 'closed' | 'stopped' | 'ended';
+export type AccountStatus = AccountStage | ClaimEnding;
 
 type StatusFields = Pick<Claim, 'status' | 'accountStatus'>;
 
-/** Rejected: 'stopped' by the client, else 'closed'. Null while it is not. */
-export function endedAs(claim: StatusFields): 'closed' | 'stopped' | null {
-  if (claim.status !== 'rejected') return null;
-  return claim.accountStatus === 'stopped' ? 'stopped' : 'closed';
+/** The account shows the decision, also when the claim is rejected. */
+const isDecided = (s: AccountStatus | undefined): s is 'decision' | 'payout' =>
+  s === 'decision' || s === 'payout';
+
+/** How a rejected claim ended. Null while it is open or shows a decision. */
+export function endedAs(claim: StatusFields): ClaimEnding | null {
+  const s = claim.accountStatus;
+  if (claim.status !== 'rejected' || isDecided(s)) return null;
+  return s === 'closed' || s === 'stopped' ? s : 'ended';
 }
+
+const ENDED_LABELS: Record<ClaimEnding, string> = {
+  closed: 'Not continued',
+  stopped: 'Stopped',
+  ended: 'Closed',
+};
+
+/** Claims without an account state: the other services. */
+const STATUS_LABELS: Partial<Record<ClaimStatus, string>> = {
+  submitted: 'Submitted',
+  processing: 'Under Review',
+};
 
 export function claimStatusLabel(claim: StatusFields): string {
   const ended = endedAs(claim);
-  if (ended) return ended === 'stopped' ? 'Stopped' : 'Not continued';
+  if (ended) return ENDED_LABELS[ended];
   if (claim.status === 'draft') return 'In Progress';
   if (claim.status === 'completed') return 'Completed';
   const stage = claim.accountStatus as AccountStage | undefined;
-  // Sent to ATLAES, not to the pension office, unless the backend says so.
-  return STEP_LABELS[stage ?? 'preparing'] ?? STEP_LABELS.preparing;
+  return (
+    (stage ? STEP_LABELS[stage] : STATUS_LABELS[claim.status]) ?? claim.status
+  );
 }
 
 export interface ClaimNotice {
@@ -55,15 +75,33 @@ const NOTICES: Record<
   },
 };
 
-const ENDED_NOTICES: Record<'closed' | 'stopped', ClaimNotice> = {
+/** With ATLAES or the law firm, not yet with the pension office. */
+const PREPARING_NOTICE: ClaimNotice = {
+  title: 'We are preparing your application',
+  body: 'We have received your claim and are preparing your application for the pension office. You will receive updates by email.',
+};
+
+/** Rejected, but the account shows the pension office's decision. */
+const DECIDED_NOTICE: ClaimNotice = {
+  title: 'The pension office has decided on your refund',
+  body: 'You can see where your application stands in your account. Please contact us if you have any questions.',
+  contact: true,
+};
+
+const ENDED_NOTICES: Record<ClaimEnding, ClaimNotice> = {
   closed: {
     title: 'We could not continue with this claim',
-    body: 'We could not process this claim as submitted. Please contact us if you have any questions or would like to know what you can do next.',
+    body: 'This claim is closed. Please contact us if you have any questions or would like to know what you can do next.',
     contact: true,
   },
   stopped: {
     title: 'This claim has been stopped',
     body: 'You asked us not to continue with this claim, so there is nothing for you to do. Please contact us if you have any questions.',
+    contact: true,
+  },
+  ended: {
+    title: 'This application is closed',
+    body: 'If you have questions, contact us.',
     contact: true,
   },
 };
@@ -72,5 +110,13 @@ const ENDED_NOTICES: Record<'closed' | 'stopped', ClaimNotice> = {
 export function claimNotice(claim: StatusFields): ClaimNotice {
   const ended = endedAs(claim);
   if (ended) return ENDED_NOTICES[ended];
+  if (claim.status === 'rejected') return DECIDED_NOTICE;
+  if (
+    claim.accountStatus &&
+    (claim.status === 'submitted' || claim.status === 'processing')
+  )
+    return claim.accountStatus === 'preparing'
+      ? PREPARING_NOTICE
+      : NOTICES.processing;
   return NOTICES[claim.status as keyof typeof NOTICES] ?? NOTICES.submitted;
 }

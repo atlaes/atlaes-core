@@ -137,13 +137,6 @@ export function stoppedByClient(
  */
 export const CLIENT_SUBMISSION_MARK = 'submission';
 
-/** Ended by ATLAES or the pension office, not by the client. */
-export function closedByUs(
-  row: Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>
-): boolean {
-  return row.status === 'rejected' && !stoppedByClient(row);
-}
-
 /** What the engine asks for after a DRV request we answer from the file. */
 export const SEND_RESPONSE_LABEL =
   'Send the requested information to the pension office';

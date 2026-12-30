@@ -109,8 +109,10 @@ export interface AccountCase {
   stage: AccountStage;
   /** The client ended the application: no work and no updates follow. */
   stopped: boolean;
-  /** Rejected by ATLAES or the pension office: nobody works on it. */
+  /** Closed otherwise: nobody works on it. */
   closed: boolean;
+  /** Closed, and on file that the client did not end it themselves. */
+  closedByUs: boolean;
   /**
    * While preparing: where the ATLAES check stands (checking, waiting for
    * a correction, waiting for the filing date, with the law firm).
@@ -385,6 +387,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     stage,
     stopped: r.stopped === true,
     closed: r.closed === true,
+    closedByUs: r.closedByUs === true,
     preparingNote: str(r.preparingNote),
     pensionOffice: str(r.pensionOffice),
     submissionDate: isoDate(r.submissionDate),
