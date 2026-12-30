@@ -719,6 +719,11 @@ export class StaffTaskSources {
           by
         );
       }
+      case 'office_action': {
+        // Loaded on use: that file imports this one.
+        const { syncCallTasks } = await import('../office-calls/link');
+        return task.claimId ? syncCallTasks(exec, task.claimId) : undefined;
+      }
       case 'payout_task': {
         const [alert] = await exec
           .select({ claimId: payoutTasks.claimId })
@@ -818,6 +823,7 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
+  office_action: 'It closes when the call is logged under “DRV calls”.',
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
 };

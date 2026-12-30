@@ -44,6 +44,7 @@ import {
   claimsTable,
   claimWorkflowStates,
 } from '../../drizzle/schema/claims';
+import { officeCallLog } from '../../drizzle/schema/office-calls';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { readinessGated } from '../payout-flow/readiness';
@@ -76,10 +77,13 @@ import {
 } from './case-columns';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { OpsSettingsService } from '../ops-settings';
+import { CALL_ACTION_TYPES, syncCallTasks } from '../office-calls/link';
 import {
   addDays,
+  clientDateOnOrBefore,
   computeWarnings,
   formatLongDate,
+  maxIso,
   mentionsDate,
   initialNextUpdateDue,
   isDraftDue,
@@ -88,6 +92,7 @@ import {
   milestones,
   nextScheduledOfficeAction,
   nextUpdateDueAfterSend,
+  plainFirstUpdateDue,
   latestNextUpdate,
   stageFor,
   todayIso,
@@ -116,6 +121,8 @@ import {
 import { ACCOUNT_COPY, BUTTON_UPLOAD, TEMPLATES } from './emails/templates';
 import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { StaffRolesService } from '../staff-roles';
+import { StaffTasksService } from '../staff-tasks';
 import { clientReplyTo } from '../mail-brand';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 
@@ -207,11 +214,7 @@ function renderStoredDraft(row: ClaimCaseRow, task: DraftRow) {
 }
 
 /** Office actions that are a phone call; a logged enquiry completes them. */
-const CALL_ACTIONS: OfficeActionType[] = [
-  'status_enquiry',
-  'follow_up',
-  'confirm_receipt_new_office',
-];
+const CALL_ACTIONS: OfficeActionType[] = [...CALL_ACTION_TYPES];
 
 function officeActionOf(row: ClaimCaseRow): NextOfficeAction | null {
   return (row.nextOfficeAction as NextOfficeAction | null) ?? null;
@@ -282,7 +285,7 @@ export function preparingNoteFor(
     'reviewStatus' | 'fileFrom' | 'lawFirmReleasedAt' | 'handlingRoute'
   >,
   formatDate: (iso: string) => string,
-  today = new Date().toISOString().slice(0, 10)
+  today = todayIso()
 ): string | null {
   switch (row.reviewStatus) {
     case 'pending':
@@ -428,7 +431,8 @@ export class ClientUpdatesService {
 
   private static async patchCase(
     claimId: string,
-    patch: Partial<typeof claimCase.$inferInsert>
+    patch: Partial<typeof claimCase.$inferInsert>,
+    actorId: string | null = null
   ): Promise<void> {
     // A call planned next to the office action outlives a new action.
     const action = patch.nextOfficeAction as NextOfficeAction | undefined;
@@ -445,6 +449,8 @@ export class ClientUpdatesService {
       .update(claimCase)
       .set({ ...patch, updatedAt: new Date() })
       .where(eq(claimCase.id, claimId));
+    if ('nextOfficeAction' in patch)
+      await syncCallTasks(db, claimId, { actorId });
   }
 
   private static async claimantEmail(
@@ -517,7 +523,7 @@ export class ClientUpdatesService {
    */
   static async onHandedToLawFirm(
     claimId: string,
-    handoffDate: Date | IsoDate = new Date()
+    handoffDate: Date | IsoDate = todayIso()
   ): Promise<{ taskId: string } | null> {
     const row = await this.requireCase(claimId);
     if (row.submissionDate) return null; // already posted; nothing to announce
@@ -536,8 +542,9 @@ export class ClientUpdatesService {
       )
       .limit(1);
     if (earlier) return { taskId: earlier.id };
-    const handoff = isoFromDate(handoffDate)!;
-    const promised = addDays(handoff, 14);
+    const handoff =
+      typeof handoffDate === 'string' ? handoffDate : todayIso(handoffDate);
+    const promised = clientDateOnOrBefore(addDays(handoff, 14));
     await this.patchCase(claimId, {
       nextClientUpdateDue: row.nextClientUpdateDue ?? promised,
       communicationOwner: this.owner(row),
@@ -694,6 +701,8 @@ export class ClientUpdatesService {
         }
         // A pending T1 draft is replaced by M0.
         await this.supersedeOpenDrafts(claimId, ['T1'], tx);
+        if (starts)
+          await syncCallTasks(tx, claimId, { actorId: opts.actor?.id });
         const [inserted] = await tx
           .insert(clientUpdateTasks)
           .values(draft)
@@ -888,6 +897,8 @@ export class ClientUpdatesService {
         updatedAt: new Date(),
       })
       .where(eq(claimCase.id, claimId));
+    if (moved !== action)
+      await syncCallTasks(tx, claimId, { actorId: actor?.id });
 
     let draftsRebuilt = 0;
     let draftsToCheck = 0;
@@ -956,7 +967,11 @@ export class ClientUpdatesService {
   ): Promise<{ task: DraftRow; edited: boolean }[]> {
     if (!row.submissionDate) return [];
     const posted = formatLongDate(row.submissionDate);
-    const firstDue = formatLongDate(initialNextUpdateDue(row.submissionDate));
+    // Drafts from before 30 Dec 2026 promise the plain + 28 days.
+    const firstDue = [
+      initialNextUpdateDue(row.submissionDate),
+      plainFirstUpdateDue(row.submissionDate),
+    ].map(formatLongDate);
     const open: DraftRow[] = await executor
       .select()
       .from(clientUpdateTasks)
@@ -979,7 +994,7 @@ export class ClientUpdatesService {
         rendered.subject !== task.draftSubject ||
         rendered.body !== task.draftBody ||
         (prints && task.variables?.submissionDate !== posted) ||
-        (first && task.variables?.date !== firstDue);
+        (first && !firstDue.includes(task.variables?.date ?? ''));
       const typed =
         edited && `${task.draftSubject}\n${task.draftBody}`.includes(posted);
       return prints || typed ? [{ task, edited }] : [];
@@ -1073,6 +1088,7 @@ export class ClientUpdatesService {
   ): Promise<void> {
     const row = await this.requireCase(claimId);
     if (!isClientUpdateCase(row)) return;
+    await syncCallTasks(db, claimId, { actorId: actor?.id });
     const byStatus = reason === 'rejected' || reason === 'completed';
     // The client's own stop or withdrawal outranks every earlier reason.
     if (!row.clientUpdateStoppedAt || !byStatus)
@@ -1098,6 +1114,7 @@ export class ClientUpdatesService {
   ): Promise<void> {
     if (status === 'rejected' || status === 'completed')
       return this.onCaseClosed(claimId, status, actor);
+    await syncCallTasks(db, claimId, { actorId: actor?.id });
     const row = await this.requireCase(claimId);
     if (!row.clientUpdateStoppedAt || !stoppedByClosing(row)) return;
     await this.patchCase(claimId, {
@@ -1245,14 +1262,18 @@ export class ClientUpdatesService {
       reason: input.reason ?? null,
       completedAt: status === 'done' ? new Date().toISOString() : null,
     };
-    await this.patchCase(claimId, {
-      nextOfficeAction: beside
-        ? { ...current, plannedCall: action }
-        : CALL_ACTIONS.includes(input.type)
-          ? // The new call takes the place of one planned beside a reminder.
-            { ...action, plannedCall: null }
-          : action,
-    });
+    await this.patchCase(
+      claimId,
+      {
+        nextOfficeAction: beside
+          ? { ...current, plannedCall: action }
+          : CALL_ACTIONS.includes(input.type)
+            ? // The new call takes the place of one planned beside a reminder.
+              { ...action, plannedCall: null }
+            : action,
+      },
+      actor.id
+    );
     await this.audit(actor, 'client_updates_office_action', claimId, {
       ...action,
       ...(beside ? { besideAction: current.id } : {}),
@@ -1264,7 +1285,7 @@ export class ClientUpdatesService {
   }
 
   /** Re-derive the schedule-driven office action when none is open. */
-  private static async ensureOfficeAction(claimId: string): Promise<void> {
+  static async ensureOfficeAction(claimId: string): Promise<void> {
     const row = await this.requireCase(claimId);
     if (
       !isSequenceActive({
@@ -1358,12 +1379,18 @@ export class ClientUpdatesService {
       throw new Error('A transfer needs the new office');
     }
 
-    const template = selectContactTemplate({
+    // A letter filed late never replaces the office of a newer transfer.
+    const outdated =
+      input.type === 'transfer' &&
+      (await this.hasLaterTransfer(claimId, input));
+
+    const chosen = selectContactTemplate({
       type: input.type,
       channel: input.channel,
       updateWarranted: !!input.updateWarranted,
       infoRequestSource: input.infoRequestSource ?? null,
     });
+    const template = outdated ? null : chosen;
 
     const [contact] = await db
       .insert(clientContactLog)
@@ -1435,9 +1462,9 @@ export class ClientUpdatesService {
     }
 
     // Transfer: nothing restarts; add "confirm receipt at new office".
-    if (input.type === 'transfer') {
+    if (input.type === 'transfer' && !outdated) {
       patch.pensionOffice = input.newOffice!.trim();
-      patch.nextOfficeAction = {
+      const confirm: NextOfficeAction = {
         id: randomUUID(),
         type: 'confirm_receipt_new_office',
         label: 'Confirm that the new office has received the application',
@@ -1446,6 +1473,19 @@ export class ClientUpdatesService {
         status: 'open',
         contactLogId: contact.id,
       };
+      // A call agreed with the office stays; the confirmation is a further
+      // call beside it.
+      if (action?.agreed && action.status !== 'done' && isClientUpdateCase(row))
+        await StaffTasksService.create(
+          {
+            claimId,
+            type: 'pension_office_call',
+            title: confirm.label,
+            dueDate: maxIso(confirm.dueDate, todayIso()),
+          },
+          { id: actor.id, role: await StaffRolesService.roleOf(actor) }
+        );
+      else patch.nextOfficeAction = confirm;
     }
 
     // Customer task (info request from the customer, or any action given).
@@ -1481,7 +1521,8 @@ export class ClientUpdatesService {
         contactLogId: contact.id,
       };
     }
-    if (Object.keys(patch).length) await this.patchCase(claimId, patch);
+    if (Object.keys(patch).length)
+      await this.patchCase(claimId, patch, actor.id);
 
     let taskId: string | null = null;
     if (template) {
@@ -1512,6 +1553,30 @@ export class ClientUpdatesService {
       taskId,
     });
     return { contactId: contact.id, template, taskId };
+  }
+
+  /** By the date of the letter if given, else of the contact. */
+  private static async hasLaterTransfer(
+    claimId: string,
+    input: Pick<ContactInput, 'contactDate' | 'details'>
+  ): Promise<boolean> {
+    const dated = (c: {
+      contactDate: string;
+      details?: Record<string, string | null> | null;
+    }) => (isIsoDate(c.details?.date ?? '') ? c.details!.date! : c.contactDate);
+    const rows = await db
+      .select({
+        contactDate: clientContactLog.contactDate,
+        details: clientContactLog.details,
+      })
+      .from(clientContactLog)
+      .where(
+        and(
+          eq(clientContactLog.claimId, claimId),
+          eq(clientContactLog.type, 'transfer')
+        )
+      );
+    return rows.some((r: (typeof rows)[number]) => dated(r) > dated(input));
   }
 
   /** Variables the contact supplies to its e-mail. */
@@ -2200,7 +2265,12 @@ export class ClientUpdatesService {
       nextDue = options.promisedUpdateDate ?? null;
     } else if (row.submissionDate) {
       if (template === 'M0') {
-        nextDue = initialNextUpdateDue(row.submissionDate);
+        // The date the e-mail names; set before the holidays counted.
+        const plain = plainFirstUpdateDue(row.submissionDate);
+        nextDue =
+          row.nextClientUpdateDue === plain
+            ? plain
+            : initialNextUpdateDue(row.submissionDate);
       } else if (!routine) {
         nextDue = nextUpdateDueAfterSend({
           submissionDate: row.submissionDate,
@@ -2494,7 +2564,9 @@ export class ClientUpdatesService {
         and(
           eq(clientContactLog.claimId, claimId),
           eq(clientContactLog.uncertain, false),
-          sql`${clientContactLog.type} <> 'unsuccessful_attempt'`
+          sql`${clientContactLog.type} <> 'unsuccessful_attempt'`,
+          // Not one a later entry corrects.
+          sql`not exists (select 1 from ${officeCallLog} where ${officeCallLog.correctsContactId} = ${clientContactLog.id})`
         )
       )
       .orderBy(

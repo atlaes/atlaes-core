@@ -279,6 +279,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   payout_alert: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
+  /** Calls to the pension office: a caller, or anyone who works on cases. */
+  pension_office_call: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -286,7 +288,8 @@ export type StaffTaskOwnersSetting = z.output<
 export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
   staffTaskOwnersSettingSchema.parse({});
 
-const taskTarget = (type: keyof StaffTaskOwnersSetting) =>
+type TargetType = Exclude<keyof StaffTaskOwnersSetting, 'pension_office_call'>;
+const taskTarget = (type: TargetType) =>
   days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
 export const staffTaskTargetsSettingSchema = z.object({
   application_review: taskTarget('application_review'),
@@ -320,6 +323,18 @@ export type StaffOverdueAlertSetting = z.output<
 >;
 export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
   staffOverdueAlertSettingSchema.parse({});
+
+export const officeCallRulesSettingSchema = z.object({
+  /** Nobody answered: suggest the next attempt this many working days later. */
+  retryWorkingDays: z.number().int().min(1).max(20).default(2),
+  /** A flexible call at least this long before the promised client update. */
+  daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
+});
+export type OfficeCallRulesSetting = z.output<
+  typeof officeCallRulesSettingSchema
+>;
+export const DEFAULT_OFFICE_CALL_RULES: OfficeCallRulesSetting =
+  officeCallRulesSettingSchema.parse({});
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -439,6 +454,11 @@ const SETTINGS = {
     schema: staffOverdueAlertSettingSchema,
     fallback: DEFAULT_STAFF_OVERDUE_ALERT as unknown,
   },
+  office_call_rules: {
+    label: 'Pension office calls: suggested dates',
+    schema: officeCallRulesSettingSchema,
+    fallback: DEFAULT_OFFICE_CALL_RULES as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -541,6 +561,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_POSTAL_AGENT;
+    }
+  }
+
+  static async officeCallRules(): Promise<OfficeCallRulesSetting> {
+    try {
+      return view('office_call_rules', await load())
+        .value as OfficeCallRulesSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_OFFICE_CALL_RULES;
     }
   }
 

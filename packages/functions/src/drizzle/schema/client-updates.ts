@@ -141,6 +141,10 @@ export interface NextOfficeAction {
   reason?: string | null; // required when rescheduled
   completedAt?: string | null;
   contactLogId?: string | null;
+  /** A call with a time (Berlin, HH:MM); set in the caller workspace. */
+  time?: string | null;
+  /** Agreed with the office. */
+  agreed?: boolean;
   /**
    * A call planned by the caller while a written reminder is open. Both are
    * on the pension office list; the reminder stays as it is.

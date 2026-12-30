@@ -484,6 +484,20 @@
       "when": 1799001600000,
       "tag": "0074_internal_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1799001900000,
+      "tag": "0077_office_calls",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1799002000000,
+      "tag": "0078_pension_offices",
+      "breakpoints": true
     }
   ]
 }

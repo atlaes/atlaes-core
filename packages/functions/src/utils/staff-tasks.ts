@@ -58,7 +58,8 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
-  // Created by a person
+  // Created by a person; a call also by the office action on the claim
+  // (services/office-calls/link.ts), with the date of that action.
   pension_office_call: {
     label: 'Call the pension office',
     capability: 'calls.work',
@@ -96,7 +97,8 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
-  | 'internal_review';
+  | 'internal_review'
+  | 'office_action';
 
 export type StaffTaskAction =
   | 'created'

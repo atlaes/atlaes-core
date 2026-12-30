@@ -12,7 +12,9 @@
  *
  * Staff tasks: the caller reaches the calls assigned to them; the service
  * (services/staff-tasks) leaves out and refuses every other task. A task
- * alone does not open its claim.
+ * alone does not open its claim in the client-updates routes; the call
+ * screen (/api/admin/office-calls) shows the call side of a claim for every
+ * call on the caller's own list, tasks included.
  */
 
 import type { Context } from 'hono';
@@ -47,12 +49,41 @@ const HOME_ROUTES = [
   'POST /api/admin/staff-home/visit',
 ];
 
+/** The call screen (services/office-calls): the case is checked below. */
+const CALLS = '/api/admin/office-calls';
+const CALL_ROUTES: [method: string, path: RegExp][] = [
+  ['GET', new RegExp(`^${CALLS}/claims/([^/]+)(?:/suggestion)?$`)],
+  ['POST', new RegExp(`^${CALLS}/claims/([^/]+)/calls$`)],
+];
+
+const OFFICES = '/api/admin/pension-offices';
+
+async function mayOpenCall(c: Context): Promise<boolean> {
+  const { method, path } = c.req;
+  for (const [m, re] of CALL_ROUTES) {
+    const claimId = m === method ? re.exec(path)?.[1] : undefined;
+    if (!claimId) continue;
+    if (!isUuid(claimId)) return false;
+    const { OfficeCallsService } = await import('../services/office-calls');
+    return OfficeCallsService.openToCaller(claimId, {
+      id: c.get('user').id,
+      role: 'caller',
+    });
+  }
+  return false;
+}
+
 export async function callerMayUse(c: Context): Promise<boolean> {
   const { method, path } = c.req;
   if (HOME_ROUTES.includes(`${method} ${path}`)) return true;
   if (method === 'GET' && path === '/api/admin/follow-ups')
     return (c.req.query('list') ?? 'office') === 'office';
   if (method === 'GET' && path === '/api/admin/follow-ups/counts') return true;
+  if (method === 'GET' && path === `${CALLS}/queue`) return true;
+  if (path.startsWith(`${CALLS}/`)) return mayOpenCall(c);
+  // Shared by all cases: no client data. Adding one is a manager's.
+  if (method === 'GET' && path === OFFICES) return true;
+  if (method === 'PATCH' && path.startsWith(`${OFFICES}/`)) return true;
   if (path.startsWith(TASKS))
     return TASK_ROUTES.some(([m, re]) => {
       const match = m === method ? re.exec(path) : null;
@@ -66,7 +97,7 @@ export async function callerMayUse(c: Context): Promise<boolean> {
     // Loaded on use: the service pulls in most of the claim code.
     const { FollowUpsService } = await import('../services/follow-ups');
     return (
-      (await FollowUpsService.onOfficeList(claimId)) ||
+      (await FollowUpsService.onOfficeList(claimId, c.get('user').id)) ||
       (await justCompletedCall(claimId, c.get('user').id))
     );
   }

@@ -48,6 +48,9 @@ import blog, { adminBlog } from './routes/blog';
 import partnersAdmin from './routes/partners-admin';
 import staffAdmin from './routes/staff-admin';
 import staffTasksAdmin from './routes/staff-tasks-admin';
+import officeCallsAdmin, {
+  pensionOfficesAdmin,
+} from './routes/office-calls-admin';
 import staffHomeAdmin from './routes/staff-home-admin';
 import staffAlertsAdmin from './routes/staff-alerts-admin';
 import staffCoverAdmin from './routes/staff-cover-admin';
@@ -113,6 +116,8 @@ app.route('/api/admin/eligibility-exclusions', adminEligibilityExclusions);
 app.route('/api/admin/partners', partnersAdmin);
 app.route('/api/admin/staff', staffAdmin);
 app.route('/api/admin/staff-tasks', staffTasksAdmin);
+app.route('/api/admin/office-calls', officeCallsAdmin);
+app.route('/api/admin/pension-offices', pensionOfficesAdmin);
 app.route('/api/admin/staff-home', staffHomeAdmin);
 app.route('/api/admin/staff-alerts', staffAlertsAdmin);
 app.route('/api/admin/staff-cover', staffCoverAdmin);

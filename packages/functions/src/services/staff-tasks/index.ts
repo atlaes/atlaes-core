@@ -65,6 +65,9 @@ import {
   type CoverRules,
 } from '../../utils/staff-cover';
 import { endedState } from '../claim-ended';
+import { lockClaim, moveLinkedCall } from '../office-calls/link';
+import { dropCallPlan } from '../office-calls/plans';
+import { OpsSettingsService } from '../ops-settings';
 import { claimCase } from '../client-updates/case-columns';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
@@ -78,6 +81,7 @@ import {
 import { SOURCE_HINTS, StaffTaskSources, taskTypeLabel } from './sources';
 import {
   addEvents,
+  eligibleOwner,
   insertTask,
   lockTask,
   setClosed,
@@ -493,13 +497,23 @@ export class StaffTasksService {
           'not_gpr'
         );
       if (input.ownerId) await checkOwner(tx, input.type, input.ownerId);
+      // A call nobody was chosen for goes to the person in Settings.
+      const ownerId =
+        input.type === 'pension_office_call' && !input.ownerId
+          ? await eligibleOwner(
+              tx,
+              input.type,
+              (await OpsSettingsService.forStaffTasks(tx)).owners
+                .pension_office_call
+            )
+          : (input.ownerId ?? null);
       const row = await insertTask(tx, {
         claimId: input.claimId,
         type: input.type,
         title,
         detail: text(input.detail),
         priority: input.priority,
-        ownerId: input.ownerId ?? null,
+        ownerId,
         dueDate,
         hardDeadline: input.hardDeadline ?? null,
         dedupeKey,
@@ -585,10 +599,22 @@ export class StaffTasksService {
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for the new date');
     const cover = await loadCover();
+    const [known]: StaffTaskRow[] = await db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.id, taskId))
+      .limit(1);
     await db.transaction(async (tx: any) => {
+      // The claim is locked before the task wherever a call changes.
+      const call =
+        known?.sourceType === 'office_action' && known.claimId
+          ? await lockClaim(tx, known.claimId)
+          : null;
       const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (task.dueDate === dueDate) return;
+      if (call) await moveLinkedCall(tx, call, task.sourceId!, dueDate, reason);
+      else await dropCallPlan(tx, task.id);
       await tx
         .update(staffTasks)
         .set({ dueDate, updatedAt: new Date() })
