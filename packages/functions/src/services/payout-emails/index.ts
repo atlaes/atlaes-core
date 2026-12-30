@@ -96,6 +96,7 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { alertEndedPayout, endedCauses } from './ended-claim';
+import { ReviewInvitationService } from './review-invitation';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -283,6 +284,7 @@ export class PayoutEmailService {
           });
         }
       }
+      await ReviewInvitationService.run(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;
@@ -589,6 +591,8 @@ export class PayoutEmailService {
           (claim.status === 'completed' &&
             !releases.some((r) => r.status !== 'cancelled')),
         closures,
+        reviewInvitationsFrom: (await OpsSettingsService.reviewInvitation())
+          .startsOn,
         refundTasks,
       },
     };

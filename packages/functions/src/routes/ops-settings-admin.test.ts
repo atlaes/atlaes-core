@@ -106,6 +106,8 @@ describe('admin ops settings', () => {
       'payout_signer',
       'summitfx_stall',
       'payout_completion',
+      'review_invitation',
+      'refund_confirmation',
       'staff_task_owners',
       'staff_task_targets',
       'client_more_time',

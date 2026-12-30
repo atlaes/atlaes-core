@@ -31,6 +31,11 @@
  * - "payout_completion": from which transfer date on a payout completes by
  *   itself as "No issue reported" (handover v1.2 ch. 09). Off until a manager
  *   sets the date, so that no old case completes at a deploy.
+ * - "review_invitation": GPR review invitation: from which day on, and
+ *   whether it leads to Google or ProvenExpert. Off until a manager sets the
+ *   day, so that no old payout is invited at a deploy.
+ * - "refund_confirmation": from which completion day on the confirmation
+ *   document of a payout is created. Off until Vividius approved it.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
@@ -292,6 +297,74 @@ export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
 
+const optionalUrl = (hosts: RegExp, what: string) =>
+  z
+    .string()
+    .trim()
+    .url('Enter a full URL')
+    .max(500)
+    .refine((u) => {
+      try {
+        const { protocol, hostname } = new URL(u);
+        return protocol === 'https:' && hosts.test(hostname);
+      } catch {
+        return false;
+      }
+    }, `Enter the https address of the ${what} page`)
+    .nullable()
+    .default(null);
+
+/** GPR review invitation E5 (services/payout-emails/review-invitation.ts). */
+export const reviewInvitationSettingSchema = z
+  .object({
+    /** Payouts from this day on; null = off. */
+    startsOn: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+      .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+      .nullable()
+      .default(null),
+    destination: z.enum(['google', 'provenexpert']).default('google'),
+    googleUrl: optionalUrl(
+      /^((www\.|search\.|maps\.)?google\.[a-z.]{2,6}|g\.page|maps\.app\.goo\.gl|g\.co)$/,
+      'Google review'
+    ),
+    provenExpertUrl: optionalUrl(
+      /^(www\.)?provenexpert\.(com|de)$/,
+      'ProvenExpert'
+    ),
+  })
+  .superRefine((v, ctx) => {
+    const field = v.destination === 'google' ? 'googleUrl' : 'provenExpertUrl';
+    if (v.startsOn && !v[field])
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [field],
+        message: 'Enter the address of the chosen review page first',
+      });
+  });
+export type ReviewInvitationSetting = z.output<
+  typeof reviewInvitationSettingSchema
+>;
+export const DEFAULT_REVIEW_INVITATION: ReviewInvitationSetting =
+  reviewInvitationSettingSchema.parse({});
+
+/** GPR: the confirmation document of a completed payout (ch. 08). */
+export const refundConfirmationSettingSchema = z.object({
+  /** Payouts completed from this day on; null = off. */
+  startsOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+    .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+    .nullable()
+    .default(null),
+});
+export type RefundConfirmationSetting = z.output<
+  typeof refundConfirmationSettingSchema
+>;
+export const DEFAULT_REFUND_CONFIRMATION: RefundConfirmationSetting =
+  refundConfirmationSettingSchema.parse({});
+
 export const payoutCompletionSettingSchema = z.object({
   /** Final transfers from this day on; null = off. */
   startsOn: z
@@ -551,6 +624,16 @@ const SETTINGS = {
     schema: payoutCompletionSettingSchema,
     fallback: DEFAULT_PAYOUT_COMPLETION as unknown,
   },
+  review_invitation: {
+    label: 'Review invitation destination (GPR)',
+    schema: reviewInvitationSettingSchema,
+    fallback: DEFAULT_REVIEW_INVITATION as unknown,
+  },
+  refund_confirmation: {
+    label: 'Confirmation document after a payout (GPR)',
+    schema: refundConfirmationSettingSchema,
+    fallback: DEFAULT_REFUND_CONFIRMATION as unknown,
+  },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
     schema: staffTaskOwnersSettingSchema,
@@ -792,6 +875,28 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_PAYOUT_SIGNER;
+    }
+  }
+
+  /** Fails to "off": nobody is invited on a setting that was not read. */
+  static async reviewInvitation(): Promise<ReviewInvitationSetting> {
+    try {
+      return view('review_invitation', await load())
+        .value as ReviewInvitationSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_REVIEW_INVITATION;
+    }
+  }
+
+  /** Fails to "off", like the above. */
+  static async refundConfirmation(): Promise<RefundConfirmationSetting> {
+    try {
+      return view('refund_confirmation', await load())
+        .value as RefundConfirmationSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_REFUND_CONFIRMATION;
     }
   }
 

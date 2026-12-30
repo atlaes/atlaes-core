@@ -31,3 +31,4 @@ export * from './payout-emails';
 export * from './privacy';
 export * from './refund-orders';
 export * from './payout-holds';
+export * from './after-payout';

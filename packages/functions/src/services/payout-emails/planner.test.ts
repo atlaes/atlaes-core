@@ -831,7 +831,9 @@ describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
       expect.objectContaining({
         template: 'E5',
         key: 'E5T:r1',
-        inviteReview: true,
+        // The review has its own e-mail (review-invitation.ts).
+        inviteReview: false,
+        alsoKeys: ['E5:r1'],
       }),
     ]);
     // Answers from before this flow are not thanked weeks later.

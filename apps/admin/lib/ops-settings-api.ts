@@ -12,6 +12,8 @@ export type OpsSettingKey =
   | 'payout_signer'
   | 'summitfx_stall'
   | 'payout_completion'
+  | 'review_invitation'
+  | 'refund_confirmation'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -53,6 +55,21 @@ export interface SummitFxStallSetting {
 
 /** GPR: payouts complete after ten working days, from this dispatch day. */
 export interface PayoutCompletionSetting {
+  /** Null: off. */
+  startsOn: string | null;
+}
+
+/** GPR: the one review invitation per claim. */
+export interface ReviewInvitationSetting {
+  /** Null: off. */
+  startsOn: string | null;
+  destination: 'google' | 'provenexpert';
+  googleUrl: string | null;
+  provenExpertUrl: string | null;
+}
+
+/** GPR: the confirmation document, for payouts completed from this day. */
+export interface RefundConfirmationSetting {
   /** Null: off. */
   startsOn: string | null;
 }
@@ -238,6 +255,14 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'payout_completion',
   value: PayoutCompletionSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'review_invitation',
+  value: ReviewInvitationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refund_confirmation',
+  value: RefundConfirmationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'staff_task_owners',

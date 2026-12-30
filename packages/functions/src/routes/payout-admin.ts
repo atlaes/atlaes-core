@@ -90,11 +90,13 @@ import type { PayoutTaskKind } from '../drizzle/schema/payout-emails';
 import { payoutFail, pid } from './payout';
 import { readinessGated } from '../services/payout-flow/readiness';
 import { withMaskedAccounts } from '../services/payout-flow/release-detail';
+import afterPayoutRoutes from './after-payout-admin';
 import releaseRoutes from './payout-release-admin';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
 router.route('/', releaseRoutes);
+router.route('/', afterPayoutRoutes);
 
 const actorOf = (c: Context) => {
   const u = c.get('user') as { id: string; email: string };

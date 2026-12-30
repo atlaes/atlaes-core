@@ -631,6 +631,13 @@
       "when": 1799005300000,
       "tag": "0111_returned_payments",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1799005400000,
+      "tag": "0112_after_payout",
+      "breakpoints": true
     }
   ]
 }

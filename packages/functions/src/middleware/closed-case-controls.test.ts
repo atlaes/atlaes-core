@@ -126,7 +126,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     `POST ${UPDATES}/tasks/t1/complete`,
     `POST ${UPDATES}/tasks/t1/discard`,
   ],
-  contactPause: [`PUT ${PAYOUT}/claims/c1/contact-pause`],
+  contactPause: [
+    `PUT ${PAYOUT}/claims/c1/contact-pause`,
+    `PUT ${PAYOUT}/claims/c1/review-opt-out`,
+  ],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
   clientReports: [`POST ${PAYOUT}/customer-inputs/x1/resolve`],
