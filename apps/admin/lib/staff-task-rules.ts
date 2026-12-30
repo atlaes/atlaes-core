@@ -166,6 +166,8 @@ export function describeEvent(
         : `Details added: "${e.to}"`;
     case 'claim_changed':
       return e.from ? 'Moved to another claim' : 'Filed to this claim';
+    case 'overdue_alerted':
+      return `Overdue, shown to ${e.to ?? 'the managers'}`;
     case 'closed':
       return e.to === 'cancelled' ? 'Closed, not needed any more' : 'Closed';
     case 'reopened':

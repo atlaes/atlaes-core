@@ -142,6 +142,10 @@ describe('history', () => {
     expect(line('unassigned', 'Mei', null)).toBe(
       'Taken from Mei, now unassigned'
     );
+    expect(line('overdue_alerted', null, 'Mei')).toBe('Overdue, shown to Mei');
+    expect(line('overdue_alerted', null, null)).toBe(
+      'Overdue, shown to the managers'
+    );
     expect(line('closed', 'open', 'cancelled')).toBe(
       'Closed, not needed any more'
     );
