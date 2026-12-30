@@ -228,7 +228,8 @@ export async function pendingTransferMateRows(
         eq(payoutReleases.route, 'B'),
         isNull(payoutReleases.onwardTransferDate),
         // ATLAES payout hold: not on the transfer list until cleared.
-        isNull(claimsTable.payoutHoldAt)
+        isNull(claimsTable.payoutHoldAt),
+        isNull(payoutReleases.heldAt)
       )
     )
     .orderBy(asc(payoutReleases.signedAt));

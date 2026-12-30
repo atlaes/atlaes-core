@@ -69,6 +69,11 @@ import {
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
 import { PayoutSummaryService } from '../payout-flow/summary';
+import {
+  executionStage,
+  holdStep,
+  openHolds,
+} from '../payout-flow/release-holds';
 import { refreshReviewDate } from '../payout-flow/review-date';
 import {
   renderPayoutEmailHtml,
@@ -168,7 +173,11 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   confirmation_pending: 'Publish the payment confirmation',
   summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
+  bank_change_hold: 'Bank change after signing: payout on hold',
 };
+
+/** Shown in the platform only; no staff e-mail when they open. */
+const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = ['bank_change_hold'];
 
 /** Open while the state of the case calls for them (retireStateTasks). */
 const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
@@ -178,6 +187,7 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'delay_update_due',
   'confirmation_pending',
   'summary_pending',
+  'bank_change_hold',
   ...REFUND_TASK_KINDS,
 ];
 
@@ -445,12 +455,17 @@ export class PayoutEmailService {
           ).PayoutQueueService.forecastByRelease(claim.lawFirmId, today)
         : new Map<string, string>();
 
+    const holds = await openHolds(
+      releases.filter((r) => r.heldAt).map((r) => r.id)
+    );
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
+      const hold = holds.get(r.id);
       return {
         id: r.id,
         status: r.status as PlannerRelease['status'],
         fundsRecordedOn: berlinDate(r.fundsRecordedAt) ?? r.valueDate,
-        invitedOn: berlinDate(r.invitedAt),
+        // A reopened payout starts the reminders again.
+        invitedOn: berlinDate(r.reopenedAt ?? r.invitedAt),
         signable:
           !!(claim.lawFirmRef && atlaesIban) &&
           (!!r.invoiceNumber || !needsInvoice(r)) &&
@@ -484,6 +499,20 @@ export class PayoutEmailService {
           .map((c) => c.id),
         forecastOn: forecast.get(r.id) ?? null,
         delayUpdateBy: activeDelay(r)?.updateBy ?? null,
+        version: r.instructionVersion,
+        hold: hold
+          ? {
+              step: holdStep(
+                r,
+                hold,
+                executionStage(
+                  r,
+                  lineRows.filter((l) => l.payoutReleaseId === r.id)
+                )
+              ),
+              since: todayBerlin(hold.placedAt),
+            }
+          : null,
       };
     });
 
@@ -698,6 +727,7 @@ export class PayoutEmailService {
     );
     // Ops get their own mail for these, every day (alertEndedPayout).
     if (a.task === 'ended_claim_payout') return true;
+    if (PLATFORM_ONLY_TASKS.includes(a.task)) return true;
     const name =
       [snap.claim.firstName, snap.claim.lastName].filter(Boolean).join(' ') ||
       snap.claim.id.slice(0, 8);

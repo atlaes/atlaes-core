@@ -1,0 +1,158 @@
+/**
+ * One release in the admin: bank change after signing (launch handover
+ * ch. 08). Mounted by routes/payout-admin.ts, which checks the sign-in and
+ * the staff role; the closed-case rule covers `/claims/:id`.
+ *
+ *   GET   /claims/:id/bank-changes            holds and instructions per release
+ *   POST  /claims/:id/releases/:releaseId/bank-change
+ *                          { reason, execution, firmReason? } — hold at once
+ *   POST  …/bank-change/reopen     { note } — client enters a new account
+ *   POST  …/bank-change/reconcile  { note, sent: [{ lineId, paidOn }],
+ *                                    onward? } — managers
+ *   POST  …/bank-change/lift       { note, seen: { holdId,
+ *                                    instructionVersion } } — managers
+ */
+
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import { requireCapability } from '../middleware/roles';
+import { validateUuidParams } from '../middleware/validate-uuid';
+import { BankChangeService } from '../services/payout-flow/bank-change';
+import { payoutFail, pid } from './payout';
+
+const router = new Hono();
+
+const actorOf = (c: Context) => {
+  const u = c.get('user') as { id: string; email: string };
+  return { id: u.id, email: u.email };
+};
+const body = async (c: Context): Promise<unknown> => {
+  try {
+    return await c.req.json();
+  } catch {
+    return {};
+  }
+};
+const bad = (c: Context, details: unknown) =>
+  c.json({ success: false, error: 'Validation failed', details }, 400);
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
+const note = z.string().trim().min(5).max(1000);
+const RELEASE = '/claims/:id/releases/:releaseId';
+const ids = validateUuidParams('id', 'releaseId');
+
+router.get('/claims/:id/bank-changes', validateUuidParams('id'), async (c) => {
+  try {
+    return c.json({
+      success: true,
+      releases: await BankChangeService.views(pid(c, 'id')),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin bank changes');
+  }
+});
+
+router.post(`${RELEASE}/bank-change`, ids, async (c) => {
+  const parsed = z
+    .object({
+      reason: note,
+      firmReason: z.string().trim().max(200).nullish(),
+      execution: z.enum(['not_started', 'uncertain']),
+    })
+    .safeParse(await body(c));
+  if (!parsed.success) return bad(c, parsed.error.flatten());
+  try {
+    const result = await BankChangeService.request(
+      pid(c, 'id'),
+      pid(c, 'releaseId'),
+      parsed.data,
+      actorOf(c)
+    );
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin bank change');
+  }
+});
+
+router.post(`${RELEASE}/bank-change/reopen`, ids, async (c) => {
+  const parsed = z.object({ note }).safeParse(await body(c));
+  if (!parsed.success) return bad(c, parsed.error.flatten());
+  try {
+    const result = await BankChangeService.reopen(
+      pid(c, 'id'),
+      pid(c, 'releaseId'),
+      parsed.data,
+      actorOf(c)
+    );
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin bank change reopen');
+  }
+});
+
+router.post(
+  `${RELEASE}/bank-change/reconcile`,
+  ids,
+  requireCapability('payout_hold.release'),
+  async (c) => {
+    const parsed = z
+      .object({
+        note,
+        sent: z
+          .array(z.object({ lineId: z.string().uuid(), paidOn: isoDate }))
+          .max(10)
+          .default([]),
+        onward: z
+          .object({
+            amount: z.number().positive(),
+            currency: z.string().trim().length(3),
+            transferDate: isoDate,
+          })
+          .nullish(),
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await BankChangeService.reconcile(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin bank change reconcile');
+    }
+  }
+);
+
+router.post(
+  `${RELEASE}/bank-change/lift`,
+  ids,
+  requireCapability('payout_hold.release'),
+  async (c) => {
+    const parsed = z
+      .object({
+        note,
+        seen: z.object({
+          holdId: z.string().uuid(),
+          instructionVersion: z.number().int().positive(),
+        }),
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await BankChangeService.lift(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin bank change lift');
+    }
+  }
+);
+
+export default router;

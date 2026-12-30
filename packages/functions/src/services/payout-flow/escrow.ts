@@ -66,6 +66,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
+import { lockForTransfer } from '../payout-queue/transfer-lock';
 import {
   checkUpload,
   PayoutFlowError,
@@ -649,6 +650,8 @@ export class PayoutEscrowService {
       transferDate?: IsoDate | null;
       expectedArrival?: IsoDate | null;
       receipt?: File | null;
+      /** A manager records what had left before the hold (bank-change.ts). */
+      duringHold?: boolean;
     },
     actor: Actor
   ): Promise<ReleaseRow> {
@@ -714,11 +717,36 @@ export class PayoutEscrowService {
       if (next.onwardTransferDate > todayBerlin())
         throw new PayoutFlowError('The transfer date is in the future');
     }
-    const [row] = await db
-      .update(payoutReleases)
-      .set(set)
-      .where(eq(payoutReleases.id, r.id))
-      .returning();
+    const row: ReleaseRow = await db.transaction(async (tx: any) => {
+      if (gated) {
+        // Exclusive first: two of these at once must not both hold a share.
+        await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.id, r.id))
+          .for('update');
+        const state = await lockForTransfer(tx, r.id);
+        if (!state.signed || state.instructionVersion !== r.instructionVersion)
+          throw new PayoutFlowError(
+            'The payment instruction has changed meanwhile; reload',
+            409,
+            'instruction_changed'
+          );
+        // Correcting a payment that is already recorded stays possible.
+        if (state.held && !input.duringHold && !r.onwardTransferDate)
+          throw new PayoutFlowError(
+            'This payout is on hold. Nothing may be sent; if the payment had already gone out, a manager records it on the hold.',
+            409,
+            'payout_hold'
+          );
+      }
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set(set)
+        .where(eq(payoutReleases.id, r.id))
+        .returning();
+      return updated;
+    });
     await PayoutFlowService.audit(
       actor,
       'payout_onward_transfer_recorded',

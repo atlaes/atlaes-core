@@ -44,6 +44,7 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { CONVERSION_PROVIDER } from '../payout-flow/providers';
 import { InvoicingService } from '../invoicing';
+import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { claimPayoutColumns } from './claim-columns';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { round2 } from '../drv-pack/fee';
@@ -76,11 +77,16 @@ import {
   type RouteCode,
 } from './lines';
 import { firmLineText } from './firm-text';
+import { lineWasReplaced, lockForTransfer } from './transfer-lock';
 
 export * from './lines';
 export { FundsService } from './funds';
 
 const DOWNLOAD_TTL_SECONDS = 15 * 60;
+
+/** The portal shows its own German text for it (apps/admin portal/errors). */
+const TRANSFER_CHANGED =
+  'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.';
 
 /** Mark paid on a case ATLAES has put on payout hold (route: 409). */
 export class PayoutOnHoldError extends Error {
@@ -147,6 +153,10 @@ export interface QueueCase {
   hasBescheid: boolean;
   /** ATLAES payout hold: the firm must not transfer; Mark paid is refused. */
   onHold: boolean;
+  /** Why, in German; null = no reason was given for the firm. */
+  holdReason: string | null;
+  /** The client signed a new instruction in place of an earlier one. */
+  instructionChanged: boolean;
   /** "Priority payout requested" by ATLAES: queued ahead (v1.6 §5). */
   priority: boolean;
   /** Client amount and how much of it has been sent. */
@@ -252,7 +262,8 @@ export class PayoutQueueService {
       .select()
       .from(payoutLines)
       .where(eq(payoutLines.payoutReleaseId, releaseId));
-    if (existing.length) return existing;
+    // After a bank change only the transfer to ATLAES is still there.
+    if (existing.some((l) => l.kind === 'client')) return existing;
 
     const [release] = await db
       .select()
@@ -292,7 +303,7 @@ export class PayoutQueueService {
     }
     // ATLAES payout hold: same rule, no lines while it is set.
     // setPayoutHold queues the signed releases when the hold is cleared.
-    if (claim.payoutHoldAt) {
+    if (claim.payoutHoldAt || release.heldAt) {
       logger.info('Payout queue: release waits for the payout hold', {
         claimId: claim.id,
         releaseId,
@@ -335,41 +346,50 @@ export class PayoutQueueService {
       providerName: CONVERSION_PROVIDER,
     });
 
-    const rows = await db
-      .insert(payoutLines)
-      .values(
-        drafts.map((d) => ({
-          claimId: claim.id,
-          payoutReleaseId: release.id,
-          fundsReceiptId: receipt?.id ?? null,
-          lawFirmId: claim.lawFirmId,
-          kind: d.kind,
-          route: d.route,
-          recipient: d.recipient,
-          amount: d.amount.toFixed(2),
-          account: d.account,
-          bic: d.bic,
-          bank: d.bank,
-          transferMethod: d.transferMethod,
-          reference: d.reference,
-          currency: d.currency,
-          remarks: d.remarks,
-        }))
+    const rows = await db.transaction(async (tx) => {
+      // The account above is only right for the instruction it was read from.
+      const now = await lockForTransfer(tx, release.id);
+      if (
+        !now.signed ||
+        now.held ||
+        now.instructionVersion !== release.instructionVersion
       )
-      .onConflictDoNothing()
-      .returning();
+        return null;
+      return tx
+        .insert(payoutLines)
+        .values(
+          drafts.map((d) => ({
+            claimId: claim.id,
+            payoutReleaseId: release.id,
+            fundsReceiptId: receipt?.id ?? null,
+            lawFirmId: claim.lawFirmId,
+            kind: d.kind,
+            route: d.route,
+            recipient: d.recipient,
+            amount: d.amount.toFixed(2),
+            account: d.account,
+            bic: d.bic,
+            bank: d.bank,
+            transferMethod: d.transferMethod,
+            reference: d.reference,
+            currency: d.currency,
+            remarks: d.remarks,
+          }))
+        )
+        .onConflictDoNothing()
+        .returning();
+    });
+    if (!rows) return [];
     if (receipt && !receipt.releasedAt) {
       await db
         .update(fundsReceipts)
         .set({ releasedAt: new Date() })
         .where(eq(fundsReceipts.id, receipt.id));
     }
-    return rows.length
-      ? rows
-      : db
-          .select()
-          .from(payoutLines)
-          .where(eq(payoutLines.payoutReleaseId, releaseId));
+    return db
+      .select()
+      .from(payoutLines)
+      .where(eq(payoutLines.payoutReleaseId, releaseId));
   }
 
   private static async invoiceNumberForReceipt(receiptId: string) {
@@ -400,8 +420,9 @@ export class PayoutQueueService {
           // "payout details need review" blocks the queue until cleared.
           eq(claimsTable.payoutDetailsReviewRequired, false),
           isNull(claimsTable.payoutHoldAt),
+          isNull(payoutReleases.heldAt),
           sql`(${payoutReleases.reviewRequired} = false OR ${payoutReleases.reviewClearedAt} IS NOT NULL)`,
-          sql`NOT EXISTS (SELECT 1 FROM ${payoutLines} pl WHERE pl.payout_release_id = ${payoutReleases.id})`
+          sql`NOT EXISTS (SELECT 1 FROM ${payoutLines} pl WHERE pl.payout_release_id = ${payoutReleases.id} AND pl.kind = 'client')`
         )
       );
     for (const r of pending) {
@@ -510,6 +531,25 @@ export class PayoutQueueService {
         })
         .from(claimsTable)
         .where(inArray(claimsTable.id, claimIds));
+      const heldIds = releases.filter((r) => r.heldAt).map((r) => r.id);
+      const firmReasons = new Map(
+        heldIds.length
+          ? (
+              await db
+                .select({
+                  releaseId: payoutReleaseHolds.releaseId,
+                  reason: payoutReleaseHolds.firmReason,
+                })
+                .from(payoutReleaseHolds)
+                .where(
+                  and(
+                    inArray(payoutReleaseHolds.releaseId, heldIds),
+                    isNull(payoutReleaseHolds.liftedAt)
+                  )
+                )
+            ).map((h) => [h.releaseId, h.reason])
+          : []
+      );
       const lines = await db
         .select()
         .from(payoutLines)
@@ -583,7 +623,9 @@ export class PayoutQueueService {
           sumOk: sumCheck(figures),
           hasZe: !!r.zeS3Key,
           hasBescheid: bescheidClaims.has(r.claimId),
-          onHold: !!claim?.payoutHoldAt,
+          onHold: !!claim?.payoutHoldAt || !!r.heldAt,
+          holdReason: firmReasons.get(r.id) ?? null,
+          instructionChanged: r.instructionVersion > 1,
           priority: !!r.priorityRequestedAt,
           clientAmount: figures.clientAmount,
           clientSent: round2(
@@ -769,6 +811,9 @@ export class PayoutQueueService {
         )
         .limit(1);
       if (!target) throw new Error('Line not found');
+      const state = await lockForTransfer(tx, target.payoutReleaseId);
+      if (state.held) throw new PayoutOnHoldError();
+      if (!state.signed) throw new PayoutQueueError(TRANSFER_CHANGED);
       const lines = await tx
         .select()
         .from(payoutLines)
@@ -784,13 +829,6 @@ export class PayoutQueueService {
         throw new PayoutQueueError(
           'Part of this payout has already been sent. Refresh the page.'
         );
-      const [hold] = await tx
-        .select({ at: claimsTable.payoutHoldAt })
-        .from(claimsTable)
-        .where(eq(claimsTable.id, target.claimId))
-        .limit(1);
-      if (hold?.at) throw new PayoutOnHoldError();
-
       const total = round2(lines.reduce((sum, l) => sum + n(l.amount), 0));
       if (total <= limit)
         throw new PayoutQueueError(
@@ -992,6 +1030,11 @@ export class PayoutQueueService {
     seen?: { amount: number; part: number; parts: number };
     /** The day goes over the limit and the firm confirmed it did. */
     confirmOverrun?: boolean;
+    /**
+     * A manager records a transfer that had gone out before the hold
+     * (payout-flow/bank-change.ts, reconcile). Never from the portal.
+     */
+    duringHold?: boolean;
     actorId: string;
     ip?: string | null;
   }): Promise<{
@@ -1013,16 +1056,14 @@ export class PayoutQueueService {
         )
       )
       .limit(1);
-    if (!line) throw new Error('Line not found');
+    if (!line) {
+      if (await lineWasReplaced(input.lineId))
+        throw new PayoutQueueError(TRANSFER_CHANGED);
+      throw new Error('Line not found');
+    }
     if (line.status === 'paid') {
       return { line, caseClosed: false, invoicePaid: false };
     }
-    const [hold] = await db
-      .select({ at: claimsTable.payoutHoldAt })
-      .from(claimsTable)
-      .where(eq(claimsTable.id, line.claimId))
-      .limit(1);
-    if (hold?.at) throw new PayoutOnHoldError();
     // v1.6 §2: an actual date from the signature through today (Berlin).
     const [rel] = await db
       .select({ signedAt: payoutReleases.signedAt })
@@ -1033,10 +1074,7 @@ export class PayoutQueueService {
       throw new PayoutQueueError(
         'The transfer date is before the client signed the payment instruction. Enter the date you actually sent it.'
       );
-    const changed = () =>
-      new PayoutQueueError(
-        'This transfer has changed since you opened the page. Check the amount in the refreshed queue before you record it.'
-      );
+    const changed = () => new PayoutQueueError(TRANSFER_CHANGED);
     if (
       input.seen &&
       (round2(input.seen.amount) !== round2(n(line.amount)) ||
@@ -1067,6 +1105,9 @@ export class PayoutQueueService {
     // other, so the capacity check and the save cannot both pass on the
     // same free euros. The lock ends with the transaction.
     const { after, updated } = await db.transaction(async (tx) => {
+      const state = await lockForTransfer(tx, line.payoutReleaseId);
+      if (state.held && !input.duringHold) throw new PayoutOnHoldError();
+      if (!state.signed) throw changed();
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext(${`payout-day:${input.firmId}:${paidOn}`}))`
       );
@@ -1191,7 +1232,19 @@ export class PayoutQueueService {
           eq(payoutLines.status, 'open')
         )
       );
-    const caseClosed = (open?.c ?? 0) === 0;
+    // A held release can have no transfer in the queue and still be unpaid.
+    const [held] = await db
+      .select({ id: payoutReleases.id })
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.claimId, line.claimId),
+          ne(payoutReleases.status, 'cancelled'),
+          isNotNull(payoutReleases.heldAt)
+        )
+      )
+      .limit(1);
+    const caseClosed = (open?.c ?? 0) === 0 && !held;
     if (caseClosed) {
       await db
         .update(claimPayoutColumns)

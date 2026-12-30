@@ -134,6 +134,7 @@ import {
   type AwardFigures,
   type PriorFees,
   suggestedPriorAward,
+  wasInstructed,
 } from './additional-award';
 import { activeDelay, type PayoutDelay } from './confirmations';
 import type { ClientTransferView } from './transfer-view';
@@ -602,7 +603,7 @@ export function splitReceivedFunds(
   const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
   const previous = prior
     ? releases
-        .filter((r) => r.status === 'signed')
+        .filter(wasInstructed)
         .sort(
           (a, b) => (b.signedAt?.getTime() ?? 0) - (a.signedAt?.getTime() ?? 0)
         )[0]
@@ -1420,7 +1421,7 @@ export class PayoutFlowService {
     // The annual settlement still covers an earlier small refund.
     const smallRefund =
       split.smallRefund ||
-      (!!prior && existing.some((r) => r.status === 'signed' && r.smallRefund));
+      (!!prior && existing.some((r) => wasInstructed(r) && r.smallRefund));
     await tx
       .update(claimsTable)
       .set({ payoutSmallRefund: smallRefund, updatedAt: new Date() })
@@ -2336,9 +2337,7 @@ export class PayoutFlowService {
         throw new PayoutFlowError('Additional awards apply to GPR cases only');
       return;
     }
-    const signed = (await this.releases(claim.id)).filter(
-      (r) => r.status === 'signed'
-    );
+    const signed = (await this.releases(claim.id)).filter(wasInstructed);
     if (basisTouched && signed.some((r) => r.decisionId === d.id))
       throw new PayoutFlowError(
         'The client already signed the payout for this decision; this can no longer change',
@@ -2826,7 +2825,7 @@ export class PayoutFlowService {
   }
 
   /** "We'll let you know when you can continue" (spec v1.5, 3a). */
-  private static async notifyCanContinue(claimId: string): Promise<void> {
+  static async notifyCanContinue(claimId: string): Promise<void> {
     // The client could not sign; the payout reminders follow afterwards.
     if (await OpsSettingsService.signingPaused()) return;
     try {
@@ -2951,12 +2950,21 @@ export class PayoutFlowService {
           : 'The release is already cancelled',
         409
       );
+    if (r.instructionVersion > 1)
+      throw new PayoutFlowError(
+        'The client signed this payout before and is giving a new account; it cannot be cancelled here',
+        409
+      );
 
     const [updated] = await db
       .update(payoutReleases)
       .set({ status: 'cancelled', updatedAt: new Date() })
       .where(
-        and(eq(payoutReleases.id, releaseId), eq(payoutReleases.status, 'open'))
+        and(
+          eq(payoutReleases.id, releaseId),
+          eq(payoutReleases.status, 'open'),
+          eq(payoutReleases.instructionVersion, 1)
+        )
       )
       .returning({ id: payoutReleases.id });
     if (!updated)

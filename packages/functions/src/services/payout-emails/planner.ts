@@ -37,6 +37,7 @@
  *   REVIEWINV:<claim>   marker: review invitation sent (once per client)
  */
 
+import type { HoldStep } from '../payout-flow/release-holds';
 import type { PayoutTimers } from '../ops-settings';
 import type { PayoutTaskKind } from '../../drizzle/schema/payout-emails';
 import type { FormalDeadline } from '../payout-flow/deadlines';
@@ -113,7 +114,25 @@ export interface PlannerRelease {
   forecastOn?: IsoDate | null;
   /** The client was told to expect the next update by this day. */
   delayUpdateBy?: IsoDate | null;
+  /** Above 1: the client signs again after a bank change. */
+  version?: number;
+  /** Hold on this release: what staff do next (null: the client's turn). */
+  hold?: { step: HoldStep; since: IsoDate } | null;
 }
+
+/** Part of the event keys: a new instruction has its own reminders. */
+const instructionKey = (r: Pick<PlannerRelease, 'id' | 'version'>): string =>
+  (r.version ?? 1) > 1 ? `${r.id}:v${r.version}` : r.id;
+
+const HOLD_TEXT: Record<Exclude<HoldStep, null>, string> = {
+  check:
+    'It is not clear whether a transfer is under way. A manager checks with the law firm (and SummitFX) what was sent and records it on the payout. Do not ask the client for new details before that.',
+  settle:
+    'Part or all of the money has already left. Nothing more is sent until a manager has settled the rest.',
+  reopen:
+    'Verify the request with the client, then reopen the payout on the case so that the client can enter the new account and sign again.',
+  lift: 'The client has signed a new payment instruction. A manager checks it and lifts the hold; until then nothing is transferred.',
+};
 
 /** Why a matched payout has no client to invite (ended-claim.ts). */
 export type EndedCause = 'rejected' | 'withdrawn';
@@ -289,14 +308,16 @@ function planSignedPayout(
 
   if (!sentOn) {
     const delayKey = `ED:${r.id}:${delay}`;
-    if (!has(`E3:${r.id}`)) {
+    if (!has(`E3:${instructionKey(r)}`)) {
       // The receipt already carries a delay known before the signature.
       if (r.signedOn && diffDays(r.signedOn, c.today) <= PROMPT_DAYS)
-        email('E3R', `E3:${r.id}`, r.id, { alsoKeys: delay ? [delayKey] : [] });
+        email('E3R', `E3:${instructionKey(r)}`, r.id, {
+          alsoKeys: delay ? [delayKey] : [],
+        });
       else if (delay && delay >= c.today) email('ED', delayKey, r.id);
     } else if (delay && delay >= c.today) email('ED', delayKey, r.id);
 
-    if (r.route === 'B' && r.clientLinePaidOn)
+    if (r.route === 'B' && r.clientLinePaidOn && !r.hold)
       task(
         'transfer_record_incomplete',
         `onward:${r.id}`,
@@ -494,7 +515,8 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     (!c.gated || open.matched)
   ) {
     const key = `E1:${open.id}`;
-    if (!has(key)) {
+    // Signed before: the client was told to continue when it was reopened.
+    if (!has(key) && (open.version ?? 1) === 1) {
       invitationNow = true;
       email(c.gated ? 'E1R' : reviewOpen ? 'E1A' : 'E1C', key, open.id, {
         alsoKeys: reviewOpen ? [`RI:${d.id}`] : [],
@@ -581,10 +603,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       .sort((a, b) => a - b)
       .filter((n) => n > 0 && elapsed >= n && elapsed < t.followUpDays);
     const latest = due[due.length - 1];
-    if (latest !== undefined && !has(`E2:${open.id}:${latest}`)) {
+    if (latest !== undefined && !has(`E2:${instructionKey(open)}:${latest}`)) {
       const earlier = due
         .filter((n) => n !== latest)
-        .map((n) => `E2:${open.id}:${n}`);
+        .map((n) => `E2:${instructionKey(open)}:${n}`);
       const reviewReminderDue =
         reviewOpen &&
         !reviewPassed &&
@@ -592,7 +614,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       combinedReview = reviewReminderDue;
       email(
         c.gated ? 'E2R' : reviewOpen ? 'E2A' : 'E2C',
-        `E2:${open.id}:${latest}`,
+        `E2:${instructionKey(open)}:${latest}`,
         open.id,
         {
           alsoKeys: [
@@ -659,6 +681,17 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       `The payment instruction is still unsigned ${diffDays(open.invitedOn, c.today)} days after the payout invitation. Contact the client personally and set the next contact date.`,
       open.id
     );
+
+  // A bank change after signing waits for staff (one task per step).
+  for (const r of live)
+    if (r.hold?.step)
+      task(
+        'bank_change_hold',
+        `bank_change:${instructionKey(r)}:${r.hold.step}:${r.hold.since}`,
+        `The client asked for another account and this payout is on hold since ${r.hold.since}. ${HOLD_TEXT[r.hold.step]}`,
+        r.id,
+        true
+      );
 
   for (const r of live) {
     if (r.status !== 'signed') continue;

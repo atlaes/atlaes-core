@@ -246,6 +246,24 @@ export interface PayoutReviewReason {
   detail: string;
 }
 
+export type PayoutCompletionReason = 'receipt_confirmed' | 'no_issue_reported';
+
+/** How a payout was completed; kept as it was, also after a later report. */
+export interface PayoutCompletion {
+  /** Final transfer to the beneficiary. */
+  dispatchedOn: string | null;
+  /** 'no_issue_reported': the day the rule was met, and what it looked at. */
+  dueOn?: string;
+  expectedArrival?: string | null;
+  workingDays?: number;
+  /** 'receipt_confirmed': who said so and how. */
+  by?: 'client' | 'staff';
+  source?: string | null;
+  actorId?: string | null;
+  /** The client confirmed after the payout was already completed. */
+  confirmedLater?: { at: string; by: 'client' | 'staff'; source: string };
+}
+
 export const PAYOUT_RELEASE_STATUSES = ['open', 'signed', 'cancelled'] as const;
 export type PayoutReleaseStatus = (typeof PAYOUT_RELEASE_STATUSES)[number];
 
@@ -378,6 +396,22 @@ export const payoutReleases = claims.table(
     delaySetBy: uuid('delay_set_by'),
     receiptStatus: varchar('receipt_status', { length: 20 }), // confirmed | not_received
     receiptStatusAt: timestamp('receipt_status_at', { withTimezone: true }),
+    // Migration 0086 (payout-flow/bank-change.ts). Set while a release hold
+    // is open: no transfer, whatever the release's status.
+    heldAt: timestamp('held_at', { withTimezone: true }),
+    // Signed instructions so far plus the current one; above 1 the earlier
+    // ones are in payout_instructions.
+    instructionVersion: integer('instruction_version').notNull().default(1),
+    // The client has to sign again since; reminders count from here.
+    reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+    // Migration 0087 (payout-flow/completion.ts).
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    completionReason: varchar('completion_reason', {
+      length: 20,
+    }).$type<PayoutCompletionReason>(),
+    completion: jsonb('completion').$type<PayoutCompletion>(),
+    // Invited before the reminders on days 3, 7 and 14 (also 0087).
+    oldReminders: boolean('old_reminders').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   },

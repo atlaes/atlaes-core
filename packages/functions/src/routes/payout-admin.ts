@@ -87,9 +87,11 @@ import {
 } from '../drizzle/schema/payout';
 import type { PayoutTaskKind } from '../drizzle/schema/payout-emails';
 import { payoutFail, pid } from './payout';
+import releaseRoutes from './payout-release-admin';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
+router.route('/', releaseRoutes);
 
 const actorOf = (c: Context) => {
   const u = c.get('user') as { id: string; email: string };
