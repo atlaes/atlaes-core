@@ -97,7 +97,11 @@ export function EscrowPayoutCard({
   const queryClient = useQueryClient();
   const key = ['admin-escrow-payout', claimId];
   const state = useQuery({ queryKey: key, queryFn: () => getEscrow(claimId) });
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
+  const refresh = () => {
+    // A payout alert is also a staff task on this page.
+    queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+    return queryClient.invalidateQueries({ queryKey: key });
+  };
   const act = useMutation({
     mutationFn: (fn: () => Promise<unknown>) => fn(),
     onSuccess: refresh,

@@ -12,11 +12,20 @@ import {
   getTaskHistory,
   type ManualTaskType,
   type StaffTask,
-  type StaffTaskHistoryEntry,
   type StaffTaskPriority,
-  type TaskChange,
   type TaskPerson,
 } from '@/lib/staff-tasks-api';
+import {
+  changeFormState,
+  changeFrom,
+  describeEvent,
+  newTaskInput,
+  reasonField,
+  taskButtons,
+  type ChangeFormState,
+  type NewTaskForm as NewTaskFields,
+  type TaskAction,
+} from '@/lib/staff-task-rules';
 import {
   Button,
   ErrorText,
@@ -171,26 +180,19 @@ function NewTaskForm({
 }) {
   // One id per opened form: a second click cannot create a second task.
   const [requestId] = useState(() => crypto.randomUUID());
-  const [form, setForm] = useState({
-    type: 'pension_office_call' as ManualTaskType,
+  const [form, setForm] = useState<NewTaskFields>({
+    type: 'pension_office_call',
     title: '',
     detail: '',
     ownerId: '',
     dueDate: '',
-    priority: 'normal' as StaffTaskPriority,
+    hardDeadline: '',
+    priority: 'normal',
   });
   const set = (patch: Partial<typeof form>) =>
     setForm((f) => ({ ...f, ...patch }));
   const save = useMutation({
-    mutationFn: () =>
-      createTask({
-        ...form,
-        claimId,
-        title: form.title.trim(),
-        detail: form.detail.trim() || null,
-        ownerId: form.ownerId || null,
-        requestId,
-      }),
+    mutationFn: () => createTask(newTaskInput(form, claimId, requestId)),
     onSuccess: onCreated,
   });
   return (
@@ -236,6 +238,18 @@ function NewTaskForm({
             className={inputClass}
             value={form.dueDate}
             onChange={(e) => set({ dueDate: e.target.value })}
+          />
+        </Field>
+        <Field
+          label="Formal deadline (optional)"
+          htmlFor="new-task-hard-deadline"
+        >
+          <input
+            id="new-task-hard-deadline"
+            type="date"
+            className={inputClass}
+            value={form.hardDeadline}
+            onChange={(e) => set({ hardDeadline: e.target.value })}
           />
         </Field>
         <Field label="Priority" htmlFor="new-task-priority">
@@ -287,7 +301,7 @@ function NewTaskForm({
   );
 }
 
-type Panel = TaskChange['action'] | 'history';
+type Panel = TaskAction | 'history';
 
 function TaskRow({
   task,
@@ -302,6 +316,7 @@ function TaskRow({
   const [tone, label] = STATUS[task.status];
   const button = (next: Panel, text: string) => (
     <Button
+      key={next}
       size="sm"
       variant="ghost"
       aria-expanded={panel === next}
@@ -356,10 +371,9 @@ function TaskRow({
         </p>
       )}
       <div className="-ml-2.5 mt-1 flex flex-wrap gap-1">
-        {task.allowed.assign && button('assign', 'Change owner')}
-        {task.allowed.change && button('due-date', 'Change due date')}
-        {task.allowed.close && button('close', 'Close')}
-        {task.allowed.reopen && button('reopen', 'Reopen')}
+        {taskButtons(task).map(({ action, label: text }) =>
+          button(action, text)
+        )}
         {button('history', 'History')}
       </div>
       {panel === 'history' ? (
@@ -382,13 +396,6 @@ function TaskRow({
   );
 }
 
-const TEXT_LABEL: Record<TaskChange['action'], string> = {
-  assign: 'Reason',
-  'due-date': 'Reason',
-  close: 'Result',
-  reopen: 'Reason',
-};
-
 function ChangeForm({
   task,
   action,
@@ -396,37 +403,17 @@ function ChangeForm({
   onChanged,
 }: {
   task: StaffTask;
-  action: TaskChange['action'];
+  action: TaskAction;
   onClose: () => void;
   onChanged: () => void;
 }) {
-  const [ownerId, setOwnerId] = useState(task.owner?.id ?? '');
-  const [dueDate, setDueDate] = useState(task.dueDate);
-  const [outcome, setOutcome] = useState<'done' | 'cancelled'>('done');
-  const [text, setText] = useState('');
+  const [form, setForm] = useState(() => changeFormState(task));
+  const set = (patch: Partial<ChangeFormState>) =>
+    setForm((f) => ({ ...f, ...patch }));
   const id = (field: string) => `task-${task.id}-${field}`;
-  const textRequired = action !== 'assign' || !!task.owner;
-
-  const change = (): TaskChange => {
-    const reason = text.trim();
-    switch (action) {
-      case 'assign':
-        return {
-          action,
-          ownerId: ownerId || null,
-          reason: reason || null,
-          expectedOwnerId: task.owner?.id ?? null,
-        };
-      case 'due-date':
-        return { action, dueDate, reason };
-      case 'close':
-        return { action, note: reason, outcome };
-      case 'reopen':
-        return { action, reason };
-    }
-  };
+  const reason = reasonField(task, action);
   const save = useMutation({
-    mutationFn: () => changeTask(task.id, change()),
+    mutationFn: () => changeTask(task.id, changeFrom(task, action, form)),
     onSuccess: onChanged,
   });
   return (
@@ -443,8 +430,8 @@ function ChangeForm({
             <OwnerSelect
               id={id('owner')}
               type={task.type}
-              value={ownerId}
-              onChange={setOwnerId}
+              value={form.ownerId}
+              onChange={(ownerId) => set({ ownerId })}
             />
           </Field>
         )}
@@ -456,8 +443,8 @@ function ChangeForm({
               required
               min={todayBerlin()}
               className={inputClass}
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
+              value={form.dueDate}
+              onChange={(e) => set({ dueDate: e.target.value })}
             />
           </Field>
         )}
@@ -466,9 +453,9 @@ function ChangeForm({
             <select
               id={id('outcome')}
               className={inputClass}
-              value={outcome}
+              value={form.outcome}
               onChange={(e) =>
-                setOutcome(e.target.value as 'done' | 'cancelled')
+                set({ outcome: e.target.value as 'done' | 'cancelled' })
               }
             >
               <option value="done">Done</option>
@@ -476,23 +463,61 @@ function ChangeForm({
             </select>
           </Field>
         )}
-        <Field
-          label={
-            textRequired
-              ? TEXT_LABEL[action]
-              : `${TEXT_LABEL[action]} (optional)`
-          }
-          htmlFor={id('text')}
-        >
-          <input
-            id={id('text')}
-            required={textRequired}
-            maxLength={2000}
-            className={inputClass}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-          />
-        </Field>
+        {action === 'hard-deadline' && (
+          <Field
+            label={
+              task.hardDeadline
+                ? 'Formal deadline (empty: none)'
+                : 'Formal deadline'
+            }
+            htmlFor={id('deadline')}
+          >
+            <input
+              id={id('deadline')}
+              type="date"
+              required={!task.hardDeadline}
+              className={inputClass}
+              value={form.hardDeadline}
+              onChange={(e) => set({ hardDeadline: e.target.value })}
+            />
+          </Field>
+        )}
+        {action === 'edit' && (
+          <>
+            <Field label="What has to be done" htmlFor={id('title')}>
+              <input
+                id={id('title')}
+                required
+                maxLength={200}
+                className={inputClass}
+                value={form.title}
+                onChange={(e) => set({ title: e.target.value })}
+              />
+            </Field>
+            <Field label="Details (optional)" htmlFor={id('detail')}>
+              <textarea
+                id={id('detail')}
+                rows={2}
+                maxLength={5000}
+                className={inputClass}
+                value={form.detail}
+                onChange={(e) => set({ detail: e.target.value })}
+              />
+            </Field>
+          </>
+        )}
+        {reason && (
+          <Field label={reason.label} htmlFor={id('text')}>
+            <input
+              id={id('text')}
+              required={reason.required}
+              maxLength={2000}
+              className={inputClass}
+              value={form.text}
+              onChange={(e) => set({ text: e.target.value })}
+            />
+          </Field>
+        )}
       </div>
       <div className="flex gap-2">
         <Button variant="primary" type="submit" disabled={save.isPending}>
@@ -509,29 +534,6 @@ function ChangeForm({
   );
 }
 
-function describe(e: StaffTaskHistoryEntry): string {
-  switch (e.action) {
-    case 'created':
-      return `Created, due ${formatDate(e.to)}`;
-    case 'assigned':
-      return `Assigned to ${e.to}`;
-    case 'reassigned':
-      return `Moved from ${e.from} to ${e.to}`;
-    case 'unassigned':
-      return `Taken from ${e.from}, now unassigned`;
-    case 'due_date_changed':
-      return `Due date moved from ${formatDate(e.from)} to ${formatDate(e.to)}`;
-    case 'priority_changed':
-      return `Priority changed to ${e.to}`;
-    case 'claim_changed':
-      return e.from ? 'Moved to another claim' : 'Filed to this claim';
-    case 'closed':
-      return e.to === 'cancelled' ? 'Closed, not needed any more' : 'Closed';
-    case 'reopened':
-      return 'Opened again';
-  }
-}
-
 function TaskHistory({ taskId }: { taskId: string }) {
   const history = useQuery({
     queryKey: ['staff-tasks', 'history', taskId],
@@ -546,7 +548,7 @@ function TaskHistory({ taskId }: { taskId: string }) {
     <ol className="mt-2 space-y-2 border-l border-gray-200 pl-3">
       {history.data.map((e) => (
         <li key={e.id} className="text-sm text-gray-800">
-          {describe(e)}
+          {describeEvent(e, formatDate)}
           {e.reason ? `: ${e.reason}` : ''}
           <span className="block text-xs text-gray-500">
             {formatDate(e.createdAt, true)} · {nameOf(e.actor) ?? 'Platform'}

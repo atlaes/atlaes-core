@@ -44,6 +44,11 @@ export interface StaffTask {
     assign: boolean;
     close: boolean;
     reopen: boolean;
+    /** Priority to urgent / back to normal. */
+    raise: boolean;
+    lower: boolean;
+    /** Title and details. */
+    edit: boolean;
   };
 }
 
@@ -56,6 +61,9 @@ export interface StaffTaskHistoryEntry {
     | 'unassigned'
     | 'due_date_changed'
     | 'priority_changed'
+    | 'hard_deadline_changed'
+    | 'title_changed'
+    | 'detail_changed'
     | 'claim_changed'
     | 'closed'
     | 'reopened';
@@ -91,16 +99,19 @@ export async function getTaskAssignees(type: string): Promise<TaskPerson[]> {
   return data.assignees;
 }
 
-export async function createTask(input: {
+export interface NewTaskInput {
   claimId: string;
   type: ManualTaskType;
   title: string;
   detail: string | null;
   ownerId: string | null;
   dueDate: string;
+  hardDeadline: string | null;
   priority: StaffTaskPriority;
   requestId: string;
-}): Promise<StaffTask> {
+}
+
+export async function createTask(input: NewTaskInput): Promise<StaffTask> {
   const { data } = await apiClient.post(BASE, input);
   return data.task;
 }
@@ -113,6 +124,9 @@ export type TaskChange =
       expectedOwnerId: string | null;
     }
   | { action: 'due-date'; dueDate: string; reason: string }
+  | { action: 'hard-deadline'; hardDeadline: string | null; reason: string }
+  | { action: 'priority'; priority: StaffTaskPriority; reason: string | null }
+  | { action: 'edit'; title: string; detail: string | null }
   | { action: 'close'; note: string; outcome: 'done' | 'cancelled' }
   | { action: 'reopen'; reason: string };
 
