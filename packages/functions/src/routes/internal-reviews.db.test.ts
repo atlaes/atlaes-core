@@ -657,8 +657,9 @@ describe('from a DRV letter', () => {
 });
 
 describe('a closed case', () => {
-  // The example IBAN of the banks' documentation.
-  const IBAN = 'DE89370400440532013000';
+  // Made up: its check digits are wrong, so no bank has it. It is masked
+  // because it is the account saved on the claim.
+  const IBAN = 'DE00123456780000001234';
 
   it('can be asked about and answered; account data stays masked', async () => {
     const claimId = await makeClaim({ status: 'completed', iban: IBAN });
@@ -670,7 +671,7 @@ describe('a closed case', () => {
       passage: `Konto ${IBAN}`,
     });
     expect(res.status).toBe(201);
-    expect(res.body.review.passage).toBe('Konto •••• 3000');
+    expect(res.body.review.passage).toBe('Konto •••• 1234');
     expect((await record('case_manager', claimId)).status).toBe(201);
     expect((await answer('manager', res.body.review.id)).status).toBe(200);
     const text = JSON.stringify(await listed('case_manager', claimId));
@@ -678,5 +679,39 @@ describe('a closed case', () => {
     expect(text).toContain('Yes, within the deadline.');
     expect(JSON.stringify(await listed('manager', claimId))).toContain(IBAN);
     expect(await claim()).toEqual(before);
+  });
+
+  it('masks the texts in every task list too, except for managers', async () => {
+    const claimId = await makeClaim({ status: 'completed', iban: IBAN });
+    const spaced = IBAN.replace(/(.{4})/g, '$1 ').trim();
+    const question = `Pay to ${IBAN}?`;
+    const { id } = (await ask('case_manager', claimId, { question })).body
+      .review;
+    // Still open: the question is on the reviewer's task.
+    const paths = [
+      `/staff-tasks?claimId=${claimId}&status=all`,
+      `/staff-tasks?owner=me&claimId=${claimId}&status=all`,
+      '/staff-tasks?owner=me&status=all&limit=200',
+      `/internal-reviews/claims/${claimId}`,
+    ];
+    const read = async (who: Who, path: string) => {
+      const res = await call(who, 'GET', path);
+      expect(res.status, path).toBe(200);
+      return JSON.stringify(res.body);
+    };
+    expect(await read('case_manager', paths[0])).toContain('Pay to •••• 1234?');
+    await answer('manager', id, `Not to ${IBAN}.`);
+    await correct('manager', id, `Yes, to ${spaced}.`);
+    for (const path of paths) {
+      const text = await read('case_manager', path);
+      expect(text, path).toContain('Pay to •••• 1234?');
+      expect(text, path).not.toContain(IBAN);
+      expect(text, path).not.toContain(spaced);
+    }
+    for (const path of paths)
+      expect(await read('manager', path), path).toContain(question);
+    const reviews = await read('manager', paths[3]);
+    expect(reviews).toContain(`Not to ${IBAN}.`);
+    expect(reviews).toContain(`Yes, to ${spaced}.`);
   });
 });
