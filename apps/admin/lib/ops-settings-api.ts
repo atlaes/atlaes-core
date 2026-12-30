@@ -13,7 +13,8 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'office_call_rules';
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -36,11 +37,19 @@ export interface StaffTaskOwnersSetting {
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** Calls to a pension office. */
+  pension_office_call: string | null;
+}
+
+/** Dates the call screen suggests (Berlin working days). */
+export interface OfficeCallRulesSetting {
+  retryWorkingDays: number;
+  daysBeforeClientUpdate: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
 export type StaffTaskTargetsSetting = Record<
-  keyof StaffTaskOwnersSetting,
+  Exclude<keyof StaffTaskOwnersSetting, 'pension_office_call'>,
   number
 >;
 
@@ -191,6 +200,10 @@ export async function saveOpsSetting(
   value: StaffOverdueAlertSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'office_call_rules',
+  value: OfficeCallRulesSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -206,6 +219,7 @@ export async function saveOpsSetting(
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
+    | OfficeCallRulesSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

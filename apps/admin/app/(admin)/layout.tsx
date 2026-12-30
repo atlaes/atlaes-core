@@ -12,13 +12,19 @@ import { EmptyState, LinkButton, Spinner } from '@/components/ui';
  * My Work and the follow-up calls; the other pages are not open to that
  * role.
  */
-export default function AdminLayout({ children }: { children: React.ReactNode }) {
+export default function AdminLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
   const isAdmin = user?.role === 'admin';
   const callsOnly = !useCan()('cases.work');
-  const forCaller = ['/home', '/follow-ups'].some((p) => pathname.startsWith(p));
+  const forCaller = ['/home', '/follow-ups', '/calls'].some((p) =>
+    pathname.startsWith(p)
+  );
 
   useEffect(() => {
     if (isLoading) return;
@@ -36,9 +42,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         <div className="text-center">
           <EmptyState
             title="This page is not available for your role yet"
-            hint="Your work is under Home and Follow-ups."
+            hint="Your work is under Home and DRV calls."
           />
-          <LinkButton href="/follow-ups">Open Follow-ups</LinkButton>
+          <LinkButton href="/calls">Open DRV calls</LinkButton>
         </div>
       ) : (
         children

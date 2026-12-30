@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   FileClock,
   FileText,
+  Phone,
   Scale,
   LogOut,
   ExternalLink,
@@ -47,6 +48,7 @@ interface NavItem {
 const NEEDS: Record<string, string> = {
   '/home': 'calls.work',
   '/follow-ups': 'calls.work',
+  '/calls': 'calls.work',
   '/partners': 'partners.manage',
   '/law-firms': 'law_firm_members.manage',
   '/settings': 'settings.edit',
@@ -116,6 +118,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: CalendarClock,
       count: followUpsDue || undefined,
       active: pathname.startsWith('/follow-ups'),
+    },
+    {
+      href: '/calls',
+      label: 'DRV calls',
+      icon: Phone,
+      count: undefined,
+      active: pathname.startsWith('/calls'),
     },
     {
       href: '/letters',

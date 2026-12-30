@@ -117,13 +117,13 @@ export function MyWorkPanel({
         <p className="mt-3 text-sm text-gray-600">
           Not in this list:{' '}
           <Link
-            href="/follow-ups"
+            href={caseStaff ? '/follow-ups' : '/calls'}
             className="font-medium text-brand-dark hover:underline"
           >
             {caseStaff
               ? 'scheduled pension office calls and client updates'
               : 'the scheduled pension office calls'}{' '}
-            under Follow-ups
+            under {caseStaff ? 'Follow-ups' : 'DRV calls'}
           </Link>
           {followUps.data ? ` (${due} due)` : ''}.
         </p>

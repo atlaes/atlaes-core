@@ -130,13 +130,13 @@ describe('links', () => {
 
   it('never send the caller to a claim', () => {
     expect(open({ type: 'pension_office_call' }, false)).toBe(
-      `/follow-ups?${back}`
+      `/calls?claim=c1&${back}`
     );
   });
 });
 
 it('keeps the task when a page rewrites its own address', () => {
-  // What Follow-ups does as soon as it opens (the caller's only page).
+  // What Follow-ups does as soon as it opens (where a caller also works).
   const href = taskHref(task('t1'), { ...mine, filter: 'new' }, false)!;
   const query = keepTask(new URLSearchParams(href.split('?')[1]), {
     list: 'office',
