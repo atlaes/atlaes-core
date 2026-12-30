@@ -25,10 +25,7 @@ import type { ReactNode } from 'react';
 import { useAuth, useCan } from '@/contexts/AuthContext';
 import { getStats } from '@/lib/admin-api';
 import { getLetterCount } from '@/lib/letters-api';
-import {
-  getUnmatchedPayments,
-  UNMATCHED_PAYMENTS_KEY,
-} from '@/lib/reconciliation-api';
+import { FUNDS_COUNT_KEY, getFundsCount } from '@/lib/funds-received-api';
 import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
 import {
   OUTSTANDING_COUNT_KEY,
@@ -75,8 +72,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
     refetchInterval: 60_000,
   });
   const payments = useQuery({
-    queryKey: UNMATCHED_PAYMENTS_KEY,
-    queryFn: getUnmatchedPayments,
+    queryKey: FUNDS_COUNT_KEY,
+    queryFn: getFundsCount,
     enabled: casework,
     refetchInterval: 60_000,
   });
@@ -133,9 +130,9 @@ export function AdminShell({ children }: { children: ReactNode }) {
     },
     {
       href: '/payments',
-      label: 'Unmatched payments',
+      label: 'Funds received',
       icon: Banknote,
-      count: payments.data?.length || undefined,
+      count: payments.data || undefined,
       active: pathname.startsWith('/payments'),
     },
     {

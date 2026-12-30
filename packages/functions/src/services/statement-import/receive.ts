@@ -68,7 +68,10 @@ export async function receiveStatement(input: {
 }): Promise<{ row: StatementImportRow; repeat: boolean }> {
   const fileKind = statementFormat(input.fileName);
   if (!input.buf.length)
-    throw new StatementUploadError('empty_file', 'Invalid file: it is empty');
+    throw new StatementUploadError(
+      'empty_file',
+      'Invalid file: the file is empty'
+    );
   const fileHash = createHash('sha256').update(input.buf).digest('hex');
 
   const received = await db.transaction(async (tx: any) => {

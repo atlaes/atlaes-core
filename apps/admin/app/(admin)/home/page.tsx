@@ -13,6 +13,7 @@ import {
   parseContext,
   type QueueContext,
 } from '@/lib/staff-home-rules';
+import { StatementWarning } from '@/components/funds-received/StatementWarning';
 import { ManagementPanel } from '@/components/home/Management';
 import { MyWorkPanel } from '@/components/home/MyWork';
 import { TeamOverviewPanel } from '@/components/home/TeamOverview';
@@ -83,6 +84,7 @@ export default function HomePage() {
           ) : null
         }
       />
+      <StatementWarning link />
       {manager && (
         <div className="mb-5 flex flex-wrap items-end justify-between gap-2 border-b border-gray-200">
           <nav className="flex gap-1" aria-label="Home">

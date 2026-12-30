@@ -32,6 +32,7 @@ import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
+import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
@@ -72,6 +73,7 @@ function SettingsContent() {
         <StaffRolesCard />
         <StaffTaskOwnersCard />
         <StaffTargetsCard />
+        <StatementWarningCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">

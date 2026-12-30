@@ -13,7 +13,13 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'statement_warning';
+
+/** Calendar days without a bank statement until staff see a warning. */
+export interface StatementWarningSetting {
+  days: number;
+}
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -191,6 +197,10 @@ export async function saveOpsSetting(
   value: StaffOverdueAlertSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'statement_warning',
+  value: StatementWarningSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -206,6 +216,7 @@ export async function saveOpsSetting(
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
+    | StatementWarningSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,
