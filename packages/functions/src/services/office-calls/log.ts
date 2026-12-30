@@ -160,7 +160,7 @@ const isOpen = (a: { status: string } | null | undefined) =>
 
 /** Everything the steps of one save share. */
 interface Save {
-  tx: Executor;
+  tx: Executor & Pick<typeof db, 'delete'>;
   row: ClaimCaseRow;
   input: LogCallInput;
   viewer: TaskViewer;
