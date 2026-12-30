@@ -67,6 +67,7 @@ import {
   MISSING,
   bankAddressLine,
   buildPayoutLines,
+  dayDe,
   exportCsv,
   partReference,
   stripPartReference,
@@ -1382,7 +1383,7 @@ export class PayoutQueueService {
           reference: l.reference,
           status:
             l.status === 'paid'
-              ? `überwiesen ${l.paidOn ?? ''}`.trim()
+              ? `überwiesen ${l.paidOn ? dayDe(l.paidOn) : ''}`.trim()
               : l.needsPlan || l.proposal
                 ? 'aufzuteilen'
                 : 'offen',

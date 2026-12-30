@@ -6,7 +6,7 @@ describe('firmLineText', () => {
   it.each([
     [
       'Additional refund · Fee capped at €2,500',
-      'Weitere Erstattung · Honorar auf 2.500 € begrenzt',
+      'Weitere Erstattung · ATLAES-Gebühr auf 2.500 € begrenzt',
     ],
     ['Incl. €119.5 deregistration service', 'Inkl. 119,50 € Abmeldeservice'],
     [
@@ -21,7 +21,7 @@ describe('firmLineText', () => {
       'Invoice set to paid (Lexoffice)',
       'Rechnung als bezahlt markiert (Lexoffice)',
     ],
-    ['SummitFX collection account', 'SummitFX Sammelkonto'],
+    ['SummitFX collection account', 'SummitFX-Sammelkonto'],
   ])('%s', (en, de) => {
     expect(firmLineText(en)).toBe(de);
   });

@@ -18,7 +18,10 @@ function euroDe(en: string): string {
 
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^Additional refund$/, () => 'Weitere Erstattung'],
-  [/^Fee capped at (€[\d.,]+)$/, (m) => `Honorar auf ${euroDe(m[1])} begrenzt`],
+  [
+    /^Fee capped at (€[\d.,]+)$/,
+    (m) => `ATLAES-Gebühr auf ${euroDe(m[1])} begrenzt`,
+  ],
   [
     /^Small refund — annual settlement$/,
     () => 'Kleine Erstattung – Jahresabrechnung',
@@ -46,7 +49,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
     /^No account on the payment instruction$/,
     () => 'Kein Konto in der Zahlungsanweisung',
   ],
-  [/^(.+) collection account$/, (m) => `${m[1]} Sammelkonto`],
+  [/^(.+) collection account$/, (m) => `${m[1]}-Sammelkonto`],
 ];
 
 function partDe(text: string): string {

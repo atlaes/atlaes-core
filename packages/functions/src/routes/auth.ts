@@ -624,8 +624,16 @@ auth.post(
           ? callbackUrl
           : env.FRONTEND_URL;
       const baseMagicLinkUrl = AuthService.generateMagicLinkUrl(token, baseUrl);
-      const magicLinkUrl = redirectUrl
-        ? `${baseMagicLinkUrl}&redirect=${encodeURIComponent(redirectUrl)}`
+      // A law-firm member always lands on the (German) portal pages, also
+      // when the link was asked for on the staff login.
+      const firmMember =
+        (await UserService.findByEmail(email))?.role === 'law_firm';
+      const redirect =
+        firmMember && !redirectUrl?.startsWith('/portal')
+          ? '/portal'
+          : redirectUrl;
+      const magicLinkUrl = redirect
+        ? `${baseMagicLinkUrl}&redirect=${encodeURIComponent(redirect)}`
         : baseMagicLinkUrl;
 
       // Send magic link email (skips in local dev, sends via SES in prod).
@@ -635,10 +643,7 @@ auth.post(
       // a law-firm member anywhere) get the portal mail, not the client
       // "continue your claim" one.
       if (!isE2e) {
-        if (
-          redirectUrl?.startsWith('/portal') ||
-          (await UserService.findByEmail(email))?.role === 'law_firm'
-        ) {
+        if (redirect?.startsWith('/portal')) {
           await sendPortalSignInEmail(email, { magicLinkUrl });
         } else {
           await sendMagicLinkEmail(
