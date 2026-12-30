@@ -11,11 +11,11 @@ import {
   type FirmMonitoring,
 } from '@/lib/funds-received-api';
 import {
-  eur,
   monitoringText,
   outcomeText,
   periodText,
   statementState,
+  totalsText,
   uploadText,
 } from '@/lib/funds-received-rules';
 import {
@@ -92,8 +92,7 @@ export function StatementsTab({ initial }: { initial: string | null }) {
                   </p>
                   <p className="mt-0.5 text-xs text-gray-600">
                     Period {periodText(s)} · {outcomeText(s)}
-                    {s.totals &&
-                      ` · ${eur(s.totals.credits)} received, ${eur(s.totals.booked)} on cases`}
+                    {s.totals && ` · ${totalsText(s.totals)}`}
                   </p>
                   <p className="mt-0.5 break-words text-xs text-gray-500">
                     {s.firm.name} · uploaded {formatDate(s.uploadedAt, true)}

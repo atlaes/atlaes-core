@@ -152,6 +152,16 @@ export function outcomeText(s: BankStatement): string {
   return parts.length ? `${rows}: ${parts.join(', ')}` : rows;
 }
 
+/** Money handled outside the platform is accounted for, not missing. */
+export const totalsText = (t: NonNullable<BankStatement['totals']>): string =>
+  [
+    `${eur(t.credits)} received`,
+    `${eur(t.booked)} on cases`,
+    t.outside > 0 && `${eur(t.outside)} handled outside the platform`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
 const PAYOUTS: Record<NonNullable<IncomingPayment['payout']>, string> = {
   waiting_for_decision: 'Waits for the match with the decision',
   waiting_for_client: 'Waits for the client',

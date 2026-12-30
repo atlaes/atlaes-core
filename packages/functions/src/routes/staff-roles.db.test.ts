@@ -527,7 +527,10 @@ describe('case manager', () => {
         (l) => l.id === line.id
       )?.bookedBefore;
     expect(await bookedBefore()).toBe(false);
-    const first = await reconcile('case_manager', 'assign', { claimId: a });
+    const first = await reconcile('case_manager', 'assign', {
+      claimId: a,
+      note: 'Name in the bank letter',
+    });
     expect(first.status).toBe(200);
     const [release] = await db
       .select()
@@ -781,7 +784,7 @@ describe('case manager', () => {
           'case_manager',
           'POST',
           `/admin/payouts/reconciliation/${line.id}/assign`,
-          { claimId: a }
+          { claimId: a, note: 'Name in the bank letter' }
         )
       ).status
     ).toBe(200);

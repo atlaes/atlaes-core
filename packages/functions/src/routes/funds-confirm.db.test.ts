@@ -55,6 +55,7 @@ async function newCase(lawFirmId: string) {
   n++;
   const lastName = `Co${tag}${String.fromCharCode(65 + (n % 26))}${String.fromCharCode(65 + Math.floor(n / 26))}`;
   const vsnr = `${10 + (n % 80)}080880C${100 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -64,11 +65,12 @@ async function newCase(lawFirmId: string) {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId,
       handlingRoute: 'law_firm',
     })
     .returning();
-  return { id: c.id, text: `${vsnr} ${lastName}` };
+  return { id: c.id, text: `AZ ${lawFirmRef} ${vsnr} Test ${lastName}` };
 }
 const upload = async (firmId: string, name: string, ...rows: string[]) => {
   const text = rows.join('\n');
@@ -193,7 +195,13 @@ describe('confirming a bank statement', () => {
     const send = (who: Who, more: object = {}) =>
       confirm(who, id, { columnMap: MAP, confirm: hash, ...more });
     expect((await send('caller')).status).toBe(403);
-    expect((await send('case_manager')).status).toBe(403);
+    const refused = await send('case_manager');
+    expect(refused.status).toBe(403);
+    // Nothing is booked yet, so it is not about money that moves.
+    expect(refused.json.error).toContain(
+      'Only a manager can confirm this bank statement.'
+    );
+    expect(refused.json.error).not.toMatch(/already booked|reassign/);
     for (const who of ['caller', 'case_manager'] as const)
       await expect(
         StatementImportService.process(id, ids[who], {

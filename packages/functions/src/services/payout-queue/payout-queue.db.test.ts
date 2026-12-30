@@ -92,6 +92,8 @@ beforeAll(async () => {
         firstName: first,
         lastName: last,
         vsnr: vsnr(i),
+        status: 'submitted',
+        lawFirmRef: `3000${i}-26`,
         lawFirmId: FIRM,
         handlingRoute: 'law_firm',
         currentCountry: 'India',
@@ -110,7 +112,7 @@ const csv = () =>
   Buffer.from(
     [
       'Buchungstag;Valutadatum;Verwendungszweck;Beguenstigter/Zahlungspflichtiger;Betrag',
-      `18.09.26;18.09.26;BEITRAGSERSTATTUNG ${vsnr(0).slice(0, 2)} ${vsnr(0).slice(2, 8)} S ${vsnr(0).slice(9)} SHARMA${tag};DRV Bund;3.038,49`,
+      `18.09.26;18.09.26;BEITRAGSERSTATTUNG AZ: 30000-26 ${vsnr(0).slice(0, 2)} ${vsnr(0).slice(2, 8)} S ${vsnr(0).slice(9)} ANITA SHARMA${tag};DRV Bund;3.038,49`,
       `19.09.26;19.09.26;Kontofuehrung;Sparkasse;-12,50`,
       `21.09.26;21.09.26;ERSTATTUNG BEITRAEGE ${tag};DRV Bund;29.601,90`,
     ].join('\n'),
@@ -219,6 +221,7 @@ describe('statement → payout queue (DB)', () => {
       lineId: line.id,
       claimId: claimIds[1],
       adminId: staffUserId,
+      note: 'Name in the bank letter',
     });
     const [l] = await db
       .select()

@@ -1281,6 +1281,29 @@ export class PayoutFlowService {
       })
     );
     await PayoutEmailService.run(claimId);
+    await this.recheckCredits(claimId, actor);
+  }
+
+  /** A credit that waits for a case may have waited for this decision. */
+  private static async recheckCredits(
+    claimId: string,
+    actor: Actor | null
+  ): Promise<void> {
+    try {
+      const claim = await this.getClaim(claimId);
+      if (!claim.lawFirmId || !readinessGated(claim)) return;
+      const { StatementImportService } = await import('../statement-import');
+      await StatementImportService.recheckOpenLines(
+        claim.lawFirmId,
+        actor?.id ?? null,
+        claimId
+      );
+    } catch (error) {
+      logger.error('Payout: open credits not checked again', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
   }
 
   /**
@@ -2411,6 +2434,8 @@ export class PayoutFlowService {
     if (row.publishedAt) {
       await this.flagPeriods(claim, row);
       await PayoutEmailService.run(claimId);
+      if (awardTouched || patch.refundAmountEur !== undefined)
+        await this.recheckCredits(claimId, actor);
     }
     return decisionView(row, claim);
   }

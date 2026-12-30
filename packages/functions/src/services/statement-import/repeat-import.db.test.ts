@@ -63,6 +63,7 @@ async function newCase() {
   n++;
   const lastName = `Zz${tag}${String.fromCharCode(64 + n)}`;
   const vsnr = `${10 + n}010190Z${500 + n}`;
+  const lawFirmRef = `${20000 + n}-26`;
   const [c] = await db
     .insert(claimsTable)
     .values({
@@ -72,6 +73,7 @@ async function newCase() {
       firstName: 'Test',
       lastName,
       vsnr,
+      lawFirmRef,
       lawFirmId: firmId,
       handlingRoute: 'law_firm',
     })
@@ -79,7 +81,7 @@ async function newCase() {
   return {
     id: c.id,
     row: (amount: string) =>
-      `21.12.26;21.12.26;ERSTATTUNG ${vsnr} ${lastName};DRV Bund;${amount}`,
+      `21.12.26;21.12.26;ERSTATTUNG AZ ${lawFirmRef} ${vsnr} Test ${lastName};DRV Bund;${amount}`,
   };
 }
 
@@ -257,7 +259,12 @@ describe('interrupted import', () => {
     const c = await newCase();
     await upload(csv(`21.12.26;21.12.26;OHNE NAMEN ${tag};DRV Bund;77,00`));
     const l = (await queued()).find((x) => x.amount === 77)!;
-    const args = { lineId: l.id, claimId: c.id, adminId: userId };
+    const args = {
+      lineId: l.id,
+      claimId: c.id,
+      adminId: userId,
+      note: 'Name in the bank letter',
+    };
     // The process dies during the assignment.
     const dead = vi
       .spyOn(FundsService, 'recordFundsReceived')
@@ -425,7 +432,8 @@ describe('only staff book a line from their queue', () => {
       status: 'unmatched',
       claimId: null,
       suggestedClaimIds: [c.id],
-      resolutionNote: expect.stringMatching(/Recorded by hand: EUR 4001\.00/),
+      matchReason: 'case_not_open',
+      matchEvidence: { why: expect.stringMatching(/EUR 4001\.00, value/) },
     });
     await sign(c.id);
     await upload(csv(c.row('4.000,00')), 'week2.csv');
@@ -499,9 +507,12 @@ describe('only staff book a line from their queue', () => {
     const c = await newCase();
     await upload(csv(c.row('610,00')));
     const r = await upload(csv(c.row('45,00')), 'week2.csv');
-    const { resolutionNote } = await line(r.lines[0].id);
-    expect(resolutionNote).toMatch(/looks like a second payment/);
-    expect(resolutionNote).not.toMatch(/cancel/i);
+    const { matchEvidence, suggestedClaimIds } = await line(r.lines[0].id);
+    expect(suggestedClaimIds).toEqual([c.id]);
+    expect(matchEvidence!.why).toMatch(
+      /has a payment already \(EUR 610\.00, value date 2026-12-21\)/
+    );
+    expect(matchEvidence!.why).not.toMatch(/cancel/i);
   });
 
   it('recorded by hand on the same case weeks apart: asks before a second', async () => {
@@ -593,6 +604,7 @@ describe('identical credits', () => {
       lineId: r.lines[1].id,
       claimId: c.id,
       adminId: userId,
+      note: 'Two credits',
     };
     const separateReason = 'two credits on the bank statement';
     // One open release per case: the second follows once this is signed.
@@ -625,7 +637,7 @@ describe('identical credits', () => {
     expect(await amounts(c.id)).toEqual(['500.00', '500.00']);
     expect(await line(args.lineId)).toMatchObject({
       status: 'assigned',
-      resolutionNote: `Second, separate payment: ${separateReason} Evidence: DRV letter names two instalments`,
+      resolutionNote: `Two credits Second, separate payment: ${separateReason} Evidence: DRV letter names two instalments`,
     });
     const audit = await db
       .select()

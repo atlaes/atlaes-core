@@ -50,7 +50,10 @@ import {
   smallRefunds,
   smallRefundsCsv,
 } from '../services/small-refunds';
-import { StatementImportService } from '../services/statement-import';
+import {
+  MANAGER_BOOKS_REFUSED,
+  StatementImportService,
+} from '../services/statement-import';
 import { bookingsOf, undoUpload } from '../services/statement-import/bookings';
 import {
   layoutBookings,
@@ -467,7 +470,7 @@ router.post('/statements/:id/process', work, id, async (c) => {
       return c.json(
         {
           success: false,
-          error: forbiddenMessage('money.reassign'),
+          error: MANAGER_BOOKS_REFUSED,
           code: 'role_forbidden',
         },
         403

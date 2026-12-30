@@ -40,6 +40,15 @@ export type MatchReason =
   | 'az_only'
   | 'name_only'
   | 'ambiguous'
+  // GPR only (./gpr-match.ts)
+  | 'name+amount'
+  | 'az_unknown'
+  | 'conflict'
+  | 'case_not_open'
+  | 'vsnr_only'
+  | 'vsnr_unknown'
+  | 'name_no_decision'
+  | 'name_other_amount'
   | 'none';
 
 export interface MatchResult {
@@ -224,5 +233,13 @@ export const MATCH_REASON_TEXT: Record<MatchReason, string> = {
   az_only: 'Short or date-like Aktenzeichen only — needs ATLAES confirmation',
   name_only: 'Name only — needs ATLAES confirmation',
   ambiguous: 'Several cases fit',
+  'name+amount': 'Full name, and the amount of the verified decision',
+  az_unknown: 'Aktenzeichen of no case of this firm',
+  conflict: 'The references contradict each other or the case',
+  case_not_open: 'The case is closed or has a payment already',
+  vsnr_only: 'VSNR only — needs ATLAES confirmation',
+  vsnr_unknown: 'VSNR of no case of this firm',
+  name_no_decision: 'Name fits — a verified decision is missing',
+  name_other_amount: 'Name fits — the amount is not the decision’s',
   none: 'no VSNR or name in reference',
 };

@@ -95,8 +95,8 @@ export interface StatementSummary {
   override: (OverrideNote & { refusals: string[] }) | null;
   /** Who confirmed its summary; null if nobody had to. */
   confirmed: { by: string | null; at: string } | null;
-  /** Managers only. */
-  totals?: { credits: number; booked: number };
+  /** Managers only. `outside`: handled outside the platform. */
+  totals?: { credits: number; booked: number; outside: number };
 }
 
 const cents = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
@@ -152,9 +152,10 @@ export async function listStatements(opts: {
     ) as Counts;
     const lines = own.reduce((n, s) => n + s.n, 0);
     const lineCents = own.reduce((n, s) => n + cents(s.credits), 0);
-    const booked = own
-      .filter((s) => s.status === 'matched' || s.status === 'assigned')
-      .reduce((n, s) => n + cents(s.credits), 0);
+    const sumOf = (...wanted: string[]) =>
+      own
+        .filter((s) => wanted.includes(s.status))
+        .reduce((n, s) => n + cents(s.credits), 0) / 100;
     return {
       id: row.id,
       firm: { id: row.lawFirmId, name: firm ?? 'Unknown firm' },
@@ -194,7 +195,13 @@ export async function listStatements(opts: {
         unreadable: counts.invalid,
       }),
       ...(opts.withTotals
-        ? { totals: { credits: lineCents / 100, booked: booked / 100 } }
+        ? {
+            totals: {
+              credits: lineCents / 100,
+              booked: sumOf('matched', 'assigned'),
+              outside: sumOf('outside'),
+            },
+          }
         : {}),
     };
   });
