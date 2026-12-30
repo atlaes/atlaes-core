@@ -117,9 +117,8 @@ function AttentionGroup({
 }
 
 /**
- * What needs ops across all services, and what changed last. Managers see
- * it on Management. For everyone else the server leaves the GPR claims out
- * (they are in My Work) and it stands below My Work for bAV and VBL.
+ * What needs ops across all services, and what changed last: on Management,
+ * and folded below My Work.
  */
 export function OverviewPanel() {
   const overview = useQuery({

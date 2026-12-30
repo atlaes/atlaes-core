@@ -1,7 +1,9 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { ChevronRight } from 'lucide-react';
 import { useCan } from '@/contexts/AuthContext';
 import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
 import { getMyWork, type MyWork } from '@/lib/staff-home-api';
@@ -141,14 +143,35 @@ export function MyWorkPanel({
         </p>
       </section>
 
-      {caseStaff && !can('team.view') && (
-        <section>
-          <h2 className="mb-3 text-base font-semibold text-gray-900">
-            CompanyPension (bAV and VBL)
-          </h2>
-          <OverviewPanel />
-        </section>
-      )}
+      {caseStaff && <AllOpenWork />}
     </div>
+  );
+}
+
+/** The overview every admin had on Home before My Work. */
+function AllOpenWork() {
+  const [open, setOpen] = useState(false);
+  return (
+    <section>
+      <h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex items-center gap-1.5 text-base font-semibold text-gray-900 hover:underline"
+        >
+          <ChevronRight
+            className={`h-4 w-4 transition-transform ${open ? 'rotate-90' : ''}`}
+            aria-hidden
+          />
+          All open work (all services)
+        </button>
+      </h2>
+      <p className="mb-3 mt-0.5 text-sm text-gray-500">
+        Also work without a task: bAV and VBL applications, and GPR applications
+        from before tasks existed.
+      </p>
+      {open && <OverviewPanel />}
+    </section>
   );
 }
