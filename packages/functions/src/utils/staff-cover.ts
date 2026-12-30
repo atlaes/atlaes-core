@@ -87,21 +87,26 @@ export interface CoveredTask {
   createdBy: string | null;
 }
 
+/** Who asked the question behind an internal review; they may not answer it. */
+export const askerOf = (
+  task: Pick<CoveredTask, 'type' | 'createdBy'>
+): string | null => (task.type === 'internal_review' ? task.createdBy : null);
+
 /**
  * Who does an open task today: its owner, whoever covers for them, or null
  * when it needs a manager (nobody owns it, or nobody who may do it covers).
  */
 export function effectiveOwnerOf(
   rules: CoverRules,
-  { ownerId, type, createdBy }: CoveredTask
+  task: CoveredTask
 ): string | null {
+  const { ownerId, type } = task;
   if (!ownerId) return null;
-  const asker = type === 'internal_review' ? createdBy : null;
   return follow(
     rules,
     ownerId,
     isCallTask(type),
-    (role, person) => mayOwn(role, type) && person !== asker
+    (role, person) => mayOwn(role, type) && person !== askerOf(task)
   );
 }
 

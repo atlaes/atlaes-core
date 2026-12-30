@@ -59,6 +59,7 @@ import {
 } from '../../utils/staff-tasks';
 import {
   absentOf,
+  askerOf,
   effectiveOwnerOf,
   type Absent,
   type CoverRules,
@@ -544,6 +545,12 @@ export class StaffTasksService {
         );
       if (!mayAssign(actor, asCovered(task, actor, cover))) throw notYours();
       if (input.ownerId === task.ownerId) return;
+      if (input.ownerId && input.ownerId === askerOf(task))
+        throw new StaffTaskError(
+          `${input.ownerId === actor.id ? 'You' : 'This person'} asked this question, so another manager has to answer it.`,
+          403,
+          'own_question'
+        );
       const reason = text(input.reason);
       if (task.ownerId && !reason)
         throw invalid('Give the reason for the change');
