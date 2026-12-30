@@ -8,7 +8,12 @@ import { Hono } from 'hono';
 import { and, eq, inArray, like } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { auditLogs, employers, users } from '../drizzle/schema/shared';
+import {
+  auditLogs,
+  employers,
+  profiles,
+  users,
+} from '../drizzle/schema/shared';
 import { employerSchemeEvidence } from '../drizzle/schema/employer-evidence';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { clearEmployerCache } from '../services/employer-directory';
@@ -93,6 +98,7 @@ afterAll(async () => {
   const everyone = Object.values(ids);
   await db.delete(employers).where(like(employers.name, `${tag}%`));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, everyone));
+  await db.delete(profiles).where(inArray(profiles.userId, everyone));
   await db.delete(users).where(inArray(users.id, everyone));
   clearEmployerCache();
 });
@@ -248,6 +254,30 @@ describe('scheme evidence', () => {
     const list = (await call('manager', 'GET', `/?q=${q}`)).body.employers;
     expect(list[0].evidence).toEqual([]);
   });
+
+  it('names who checked it and who withdrew it', async () => {
+    const e = await add(`${tag} Checked`);
+    await db
+      .insert(profiles)
+      .values({ userId: ids.case_manager, firstName: 'Ada', lastName: tag });
+    const { evidence } = (
+      await call('case_manager', 'POST', `/${e.id}/evidence`, good)
+    ).body;
+    const shown = async () =>
+      (await call('manager', 'GET', `/${e.id}`)).body.employer.evidence[0];
+    expect(await shown()).toMatchObject({
+      recordedBy: `Ada ${tag}`,
+      verifiedOn: good.verifiedOn,
+      withdrawnBy: null,
+    });
+    await call('manager', 'POST', `/evidence/${evidence.id}/withdraw`, {
+      reason: 'Test',
+    });
+    expect(await shown()).toMatchObject({
+      recordedBy: `Ada ${tag}`,
+      withdrawnBy: `manager-${tag}@example.com`.toLowerCase(),
+    });
+  });
 });
 
 describe('import', () => {
@@ -291,6 +321,40 @@ describe('import', () => {
       cityHint: 'Bonn',
       aliases: ['Z'],
     });
+  });
+
+  it('the original file attaches its ids, so a corrected name adds nothing', async () => {
+    // Stored like the rows of migration 0062: under their name, without id.
+    const names = [`${tag} Alt`, `${tag} Altt`];
+    await db
+      .insert(employers)
+      .values(names.map((name) => ({ name, seedName: name })));
+    const file = csv(`${tag}-20,${names[0]},,`, `${tag}-21,${names[1]},,`);
+    const none = {
+      new: 0,
+      updated: 0,
+      attached: 0,
+      unchanged: 0,
+      kept: 0,
+      skipped: 0,
+    };
+    const dry = await run(file, true);
+    expect(dry.counts).toEqual({ ...none, attached: 2 });
+    const stored = async () =>
+      (await mine())
+        .filter((r: any) => names.includes(r.seedName))
+        .map((r: any) => r.seedId)
+        .sort();
+    expect(await stored()).toEqual([null, null]);
+
+    expect((await run(file)).counts).toMatchObject({ attached: 2 });
+    expect(await stored()).toEqual([`${tag}-20`, `${tag}-21`]);
+    expect((await run(file, true)).counts).toEqual({ ...none, unchanged: 2 });
+
+    const size = (await mine()).length;
+    const corrected = csv(`${tag}-20,${tag} Alt GmbH,,`);
+    expect((await run(corrected)).counts).toEqual({ ...none, updated: 1 });
+    expect(await mine()).toHaveLength(size);
   });
 
   it('knows the entries of the first import, even renamed ones', async () => {

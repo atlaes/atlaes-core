@@ -59,6 +59,23 @@ describe('employer import', () => {
     ]);
   });
 
+  it('attaches the ids of the original file to rows stored without', () => {
+    const file = 'S1,A GmbH,Köln,\nS2,B GmbH,,\n';
+    const stored = [
+      entry('a', 'A GmbH', { cityHint: 'Köln' }),
+      entry('b', 'B GmbH'),
+    ];
+    expect(plan(file, stored)).toMatchObject([
+      { action: 'attached', employerId: 'a', adoptsSeedId: true },
+      { action: 'attached', employerId: 'b', adoptsSeedId: true },
+    ]);
+    const again = stored.map((e, i) => ({ ...e, seedId: `S${i + 1}` }));
+    expect(short(file, again)).toEqual([
+      ['unchanged', 'a'],
+      ['unchanged', 'b'],
+    ]);
+  });
+
   it('leaves entries alone that staff changed, renamed ones included', () => {
     const existing = [
       entry('a', 'Corrected GmbH', {
@@ -98,6 +115,7 @@ describe('employer import', () => {
     expect(countActions(rows)).toEqual({
       new: 1,
       updated: 0,
+      attached: 0,
       unchanged: 0,
       kept: 0,
       skipped: 4,

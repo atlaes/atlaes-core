@@ -74,7 +74,33 @@ const view = (e: Row) => ({
   updatedAt: e.updatedAt.toISOString(),
 });
 
-const evidenceView = (e: EvidenceRow) => ({
+const personName = (p: {
+  email: string | null;
+  firstName: string | null;
+  lastName: string | null;
+}) => [p.firstName, p.lastName].filter(Boolean).join(' ') || p.email || null;
+
+/** Names of staff by account id. */
+async function staffNames(
+  ids: (string | null)[],
+  executor: Pick<typeof db, 'select'>
+): Promise<Map<string, string | null>> {
+  const wanted = Array.from(new Set(ids.filter((id): id is string => !!id)));
+  if (!wanted.length) return new Map();
+  const rows = await executor
+    .select({
+      id: users.id,
+      email: users.email,
+      firstName: profiles.firstName,
+      lastName: profiles.lastName,
+    })
+    .from(users)
+    .leftJoin(profiles, eq(profiles.userId, users.id))
+    .where(inArray(users.id, wanted));
+  return new Map(rows.map((r) => [r.id, personName(r)]));
+}
+
+const evidenceView = (e: EvidenceRow, names: Map<string, string | null>) => ({
   id: e.id,
   scheme: e.scheme,
   schemeName: e.schemeName,
@@ -83,6 +109,8 @@ const evidenceView = (e: EvidenceRow) => ({
   verifiedOn: e.verifiedOn,
   note: e.note,
   createdAt: e.createdAt.toISOString(),
+  recordedBy: names.get(e.recordedBy ?? '') ?? null,
+  withdrawnBy: names.get(e.withdrawnBy ?? '') ?? null,
   withdrawnAt: e.withdrawnAt?.toISOString() ?? null,
   withdrawnReason: e.withdrawnReason,
 });
@@ -196,6 +224,10 @@ export class EmployerAdminService {
       .from(employerSchemeEvidence)
       .where(eq(employerSchemeEvidence.employerId, id))
       .orderBy(desc(employerSchemeEvidence.createdAt));
+    const names = await staffNames(
+      evidence.flatMap((e) => [e.recordedBy, e.withdrawnBy]),
+      db
+    );
     const history = await db
       .select({
         id: auditLogs.id,
@@ -217,16 +249,13 @@ export class EmployerAdminService {
     return {
       ...view(row),
       importedAs: row.seedName,
-      evidence: evidence.map(evidenceView),
+      evidence: evidence.map((e) => evidenceView(e, names)),
       history: history.map((h) => ({
         id: h.id,
         action: h.action,
         details: h.details,
         at: h.at?.toISOString() ?? null,
-        by:
-          [h.firstName, h.lastName].filter(Boolean).join(' ') ||
-          h.email ||
-          null,
+        by: personName(h),
       })),
     };
   }
@@ -317,7 +346,10 @@ export class EmployerAdminService {
         evidenceId: row.id,
         ...input,
       });
-      return evidenceView(row);
+      return evidenceView(
+        row,
+        await staffNames([row.recordedBy, row.withdrawnBy], tx)
+      );
     });
   }
 
@@ -348,7 +380,10 @@ export class EmployerAdminService {
         scheme: row.scheme,
         reason,
       });
-      return evidenceView(row);
+      return evidenceView(
+        row,
+        await staffNames([row.recordedBy, row.withdrawnBy], tx)
+      );
     });
   }
 

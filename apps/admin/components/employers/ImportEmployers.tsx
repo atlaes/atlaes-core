@@ -17,7 +17,12 @@ import {
   type ImportAction,
   type ImportResult,
 } from '@/lib/employers-api';
-import { IMPORT_LABELS, canImport } from '@/lib/employer-rules';
+import {
+  IMPORT_LABELS,
+  canImport,
+  importRowLabel,
+  importRowsToShow,
+} from '@/lib/employer-rules';
 
 const MAX_SHOWN = 200;
 
@@ -34,7 +39,7 @@ export function ImportEmployers({ onClose }: { onClose: () => void }) {
         await queryClient.invalidateQueries({ queryKey: EMPLOYERS_KEY });
     },
   });
-  const rows = (result?.rows ?? []).filter((r) => r.action !== 'unchanged');
+  const rows = importRowsToShow(result?.rows ?? []);
   return (
     <section className="mb-6 rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-base font-semibold text-gray-900">
@@ -109,7 +114,7 @@ export function ImportEmployers({ onClose }: { onClose: () => void }) {
                           <span className="text-gray-400"> · {r.city}</span>
                         )}
                       </Td>
-                      <Td>{IMPORT_LABELS[r.action]}</Td>
+                      <Td>{importRowLabel(r)}</Td>
                       <Td nowrap={false} className="text-amber-800">
                         {r.reason ??
                           (r.similar.length

@@ -6,11 +6,15 @@ import {
   NO_FILTERS,
   SCHEME_LABELS,
   canImport,
+  evidenceCheckedText,
   evidenceReady,
   evidenceSummary,
+  evidenceWithdrawnText,
   formChanged,
   fromForm,
   historyText,
+  importRowLabel,
+  importRowsToShow,
   listParams,
   toForm,
 } from '../../../../apps/admin/lib/employer-rules';
@@ -105,12 +109,87 @@ describe('employer screens', () => {
   });
 
   it('imports only after a dry run with something to write', () => {
-    const counts = { new: 0, updated: 1, unchanged: 0, kept: 0, skipped: 0 };
+    const counts = {
+      new: 0,
+      updated: 1,
+      attached: 0,
+      unchanged: 0,
+      kept: 0,
+      skipped: 0,
+    };
     expect(canImport(null)).toBe(false);
     expect(canImport({ dryRun: true, counts, rows: [] })).toBe(true);
     expect(canImport({ dryRun: false, counts, rows: [] })).toBe(false);
     expect(
       canImport({ dryRun: true, counts: { ...counts, updated: 0 }, rows: [] })
     ).toBe(false);
+  });
+
+  it('imports the original file, which only attaches ids', () => {
+    const row = {
+      row: 2,
+      action: 'attached' as const,
+      seedId: 'S1',
+      name: 'A GmbH',
+      city: null,
+      aliases: [],
+      employerId: '1',
+      adoptsSeedId: true,
+      reason: null,
+      similar: [],
+    };
+    const kept = { ...row, action: 'kept' as const };
+    const same = { ...row, action: 'unchanged' as const, adoptsSeedId: false };
+    const zero = { new: 0, updated: 0, unchanged: 0, skipped: 0 };
+    const preview = (r: typeof row | typeof kept | typeof same) => ({
+      dryRun: true,
+      counts: { ...zero, attached: 0, kept: 0, [r.action]: 1 },
+      rows: [r],
+    });
+    expect(canImport(preview(row))).toBe(true);
+    expect(canImport(preview(kept))).toBe(true);
+    expect(canImport(preview(same))).toBe(false);
+    expect(importRowLabel(row)).toBe('Id attached');
+    expect(importRowLabel(kept)).toBe(
+      'Kept as corrected by staff, id attached'
+    );
+    expect(importRowLabel(same)).toBe('No change');
+    expect(importRowsToShow([row, same, kept])).toEqual([kept, row]);
+  });
+
+  it('the evidence list says who checked it and when', () => {
+    const e = {
+      id: '1',
+      scheme: 'vbl' as const,
+      schemeName: null,
+      status: 'observed' as const,
+      source: 'Payslip',
+      verifiedOn: '2027-01-05',
+      note: null,
+      createdAt: '2027-01-05T10:00:00.000Z',
+      recordedBy: 'Ada Example',
+      withdrawnAt: null as string | null,
+      withdrawnBy: null as string | null,
+      withdrawnReason: null as string | null,
+    };
+    const day = (d: string) => d.slice(0, 10);
+    expect(evidenceCheckedText(e, day)).toBe(
+      'Payslip, checked on 2027-01-05 by Ada Example'
+    );
+    expect(evidenceCheckedText({ ...e, recordedBy: null }, day)).toMatch(
+      /by a former staff member$/
+    );
+    expect(evidenceWithdrawnText(e, day)).toBeNull();
+    expect(
+      evidenceWithdrawnText(
+        {
+          ...e,
+          withdrawnAt: '2027-01-06T08:00:00.000Z',
+          withdrawnBy: 'Bo Example',
+          withdrawnReason: 'wrong company',
+        },
+        day
+      )
+    ).toBe('Withdrawn on 2027-01-06 by Bo Example: wrong company');
   });
 });

@@ -46,7 +46,10 @@ export interface EmployerEvidence {
   verifiedOn: string;
   note: string | null;
   createdAt: string;
+  /** Who recorded it; null when the account is gone. */
+  recordedBy: string | null;
   withdrawnAt: string | null;
+  withdrawnBy: string | null;
   withdrawnReason: string | null;
 }
 
@@ -81,7 +84,13 @@ export interface EvidenceFields {
   note: string;
 }
 
-export type ImportAction = 'new' | 'updated' | 'unchanged' | 'kept' | 'skipped';
+export type ImportAction =
+  | 'new'
+  | 'updated'
+  | 'attached'
+  | 'unchanged'
+  | 'kept'
+  | 'skipped';
 
 export interface ImportRow {
   row: number;
@@ -91,6 +100,8 @@ export interface ImportRow {
   city: string | null;
   aliases: string[];
   employerId: string | null;
+  /** The entry had no id of the file yet and gets this row's. */
+  adoptsSeedId: boolean;
   reason: string | null;
   similar: string[];
 }

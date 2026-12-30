@@ -19,7 +19,9 @@ import {
 import {
   SCHEME_LABELS,
   STATUS_LABELS,
+  evidenceCheckedText,
   evidenceReady,
+  evidenceWithdrawnText,
 } from '@/lib/employer-rules';
 import { todayBerlin } from '@/lib/portal/format';
 
@@ -106,12 +108,12 @@ export function SchemeEvidence({
                 )}
               </div>
               <p className="text-gray-600">
-                {e.source}, checked on {formatDate(e.verifiedOn)}
+                {evidenceCheckedText(e, formatDate)}
               </p>
               {e.note && <p className="text-gray-500">{e.note}</p>}
               {e.withdrawnAt && (
                 <p className="text-gray-500">
-                  Withdrawn on {formatDate(e.withdrawnAt)}: {e.withdrawnReason}
+                  {evidenceWithdrawnText(e, formatDate)}
                 </p>
               )}
               {withdrawing === e.id && (

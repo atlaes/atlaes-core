@@ -23,7 +23,14 @@ export interface ExistingEmployer extends EmployerEntry {
   staffEditedAt: Date | null;
 }
 
-export type ImportAction = 'new' | 'updated' | 'unchanged' | 'kept' | 'skipped';
+export type ImportAction =
+  | 'new'
+  | 'updated'
+  /** Nothing changes but the id: the entry had none and gets the file's. */
+  | 'attached'
+  | 'unchanged'
+  | 'kept'
+  | 'skipped';
 
 export interface ImportRow {
   /** Line in the file, the heading being 1. */
@@ -154,7 +161,9 @@ export function planEmployerImport(
       (entry.cityHint ?? null) === city &&
       sameSet(entry.aliases, aliases)
     )
-      return [{ ...known, action: 'unchanged' }];
+      return [
+        { ...known, action: known.adoptsSeedId ? 'attached' : 'unchanged' },
+      ];
     if (nameTaken) return skip('An entry with this name already exists');
     names.delete(lower(entry.name));
     names.set(lower(name), entry);
@@ -168,6 +177,7 @@ export function countActions(rows: ImportRow[]): ImportCounts {
   const counts: ImportCounts = {
     new: 0,
     updated: 0,
+    attached: 0,
     unchanged: 0,
     kept: 0,
     skipped: 0,

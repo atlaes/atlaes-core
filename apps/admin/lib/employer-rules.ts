@@ -10,10 +10,12 @@ import type {
   EmployerKind,
   EmployerListRow,
   EmployerScheme,
+  EmployerEvidence,
   EvidenceFields,
   EvidenceStatus,
   ImportAction,
   ImportResult,
+  ImportRow,
 } from './employers-api';
 
 export const KIND_LABELS: Record<EmployerKind, string> = {
@@ -43,6 +45,7 @@ export const STATUS_LABELS: Record<EvidenceStatus, string> = {
 export const IMPORT_LABELS: Record<ImportAction, string> = {
   new: 'New',
   updated: 'Changed',
+  attached: 'Id attached',
   unchanged: 'No change',
   kept: 'Kept as corrected by staff',
   skipped: 'Left out',
@@ -178,5 +181,42 @@ export function historyText(h: EmployerHistoryEntry): string {
 
 /** The import button: only after a dry run that has something to write. */
 export function canImport(preview: ImportResult | null): boolean {
-  return !!preview?.dryRun && preview.counts.new + preview.counts.updated > 0;
+  return (
+    !!preview?.dryRun &&
+    (preview.counts.new + preview.counts.updated > 0 ||
+      preview.rows.some((r) => r.adoptsSeedId))
+  );
+}
+
+/** What the import does with a row, the id it attaches included. */
+export function importRowLabel(r: ImportRow): string {
+  return r.adoptsSeedId && r.action !== 'attached'
+    ? `${IMPORT_LABELS[r.action]}, id attached`
+    : IMPORT_LABELS[r.action];
+}
+
+/** Rows worth a look first; those that only get their id come last. */
+export function importRowsToShow(rows: ImportRow[]): ImportRow[] {
+  return [
+    ...rows.filter((r) => r.action !== 'unchanged' && r.action !== 'attached'),
+    ...rows.filter((r) => r.action === 'attached'),
+  ];
+}
+
+/** "Payslip, checked on 05.01.2027 by Ada Example". */
+export function evidenceCheckedText(
+  e: EmployerEvidence,
+  formatDate: (day: string) => string
+): string {
+  return `${e.source}, checked on ${formatDate(e.verifiedOn)} by ${e.recordedBy ?? 'a former staff member'}`;
+}
+
+/** "Withdrawn on 06.01.2027 by Ada Example: wrong company". */
+export function evidenceWithdrawnText(
+  e: EmployerEvidence,
+  formatDate: (day: string) => string
+): string | null {
+  return e.withdrawnAt
+    ? `Withdrawn on ${formatDate(e.withdrawnAt)} by ${e.withdrawnBy ?? 'a former staff member'}: ${e.withdrawnReason ?? ''}`
+    : null;
 }
