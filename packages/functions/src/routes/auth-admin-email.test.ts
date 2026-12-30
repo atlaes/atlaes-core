@@ -31,6 +31,16 @@ describe('isAutoAdminEmail', () => {
 
   it('admits the developer address on deployed non-production stages only', () => {
     expect(isAutoAdminEmail('kkalibuas@gmail.com', 'staging')).toBe(true);
+    // The staff-role test account: staging only, like the address above.
+    expect(isAutoAdminEmail('kkalibuas+casemanager@gmail.com', 'staging')).toBe(
+      true
+    );
+    expect(
+      isAutoAdminEmail('kkalibuas+casemanager@gmail.com', 'production')
+    ).toBe(false);
+    expect(adminRoleUsable('kkalibuas+casemanager@gmail.com', 'production')).toBe(
+      false
+    );
     expect(isAutoAdminEmail(' KKalibuas@Gmail.com ', 'staging')).toBe(true);
     expect(isAutoAdminEmail('kkalibuas@gmail.com', undefined)).toBe(false);
     expect(isAutoAdminEmail('kkalibuas@gmail.com', '')).toBe(false);

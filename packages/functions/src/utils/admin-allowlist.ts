@@ -28,8 +28,15 @@ const NON_PRODUCTION_ADMIN_DOMAINS = [
   'germanypensionrefund.com',
 ];
 
-/** Non-production only: single extra addresses. */
-const NON_PRODUCTION_ADMIN_EMAILS = ['kkalibuas@gmail.com'];
+/**
+ * Non-production only: single extra addresses. The second one is a test
+ * account for staff roles (case manager): it shares the developer's inbox
+ * and never exists on production.
+ */
+const NON_PRODUCTION_ADMIN_EMAILS = [
+  'kkalibuas@gmail.com',
+  'kkalibuas+casemanager@gmail.com',
+];
 
 function normalize(email: string): string {
   return email.trim().toLowerCase();
