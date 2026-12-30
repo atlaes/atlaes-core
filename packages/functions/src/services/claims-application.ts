@@ -43,7 +43,11 @@ import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
-import { recordClaimEvent } from './service-events';
+import {
+  claimStartRoute,
+  recordClaimEvent,
+  type ClaimEntry,
+} from './service-events';
 import { employerPatch, employersOf } from '../utils/employers';
 import {
   buildBavPayoutRecord,
@@ -768,7 +772,9 @@ export class ClaimsApplicationService {
     caseType?: ClaimCaseType,
     attribution?: Record<string, unknown> | null,
     initial: Pick<ClaimData, 'identityCertifyingAuthority'> = {},
-    termsAcceptance: TermsAcceptance | null = null
+    termsAcceptance: TermsAcceptance | null = null,
+    /** Where the client app was opened from, for the service events. */
+    entry: ClaimEntry | null = null
   ): Promise<Claim> {
     try {
       const terms = termsAcceptance
@@ -853,7 +859,10 @@ export class ClaimsApplicationService {
         await recordClaimEvent(
           'service_requested',
           { id: newClaim.id, userId, caseType: resolvedCaseType },
-          { route: 'account', source: 'claim_start' },
+          {
+            route: claimStartRoute(entry, attribution),
+            source: 'claim_start',
+          },
           tx
         );
 
@@ -1761,7 +1770,6 @@ export class ClaimsApplicationService {
           'service_agreed',
           { id: claimId, userId, caseType: current.caseType },
           {
-            route: 'account',
             source: 'claim_submission',
             occurredAt: submittedAt,
           },
@@ -2524,7 +2532,7 @@ export class ClaimsApplicationService {
           await recordClaimEvent(
             'service_completed',
             { id: claimId, userId: claim.userId, caseType: claim.caseType },
-            { route: null, source: 'claim_status', actorId: adminUserId },
+            { source: 'claim_status', actorId: adminUserId },
             tx
           );
 

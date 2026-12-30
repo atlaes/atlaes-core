@@ -11,7 +11,12 @@ import { serviceEvents } from '../drizzle/schema/service-events';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { ClaimsApplicationService } from './claims-application';
 import { ClaimReviewService } from './claim-review';
-import { recordServiceEvent, type ServiceEventInput } from './service-events';
+import {
+  claimStartRoute,
+  recordClaimEvent,
+  recordServiceEvent,
+  type ServiceEventInput,
+} from './service-events';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const userIds: string[] = [];
@@ -155,6 +160,27 @@ describe('recordServiceEvent', () => {
   });
 });
 
+describe('route of a claim start', () => {
+  const now = new Date('2027-01-05T10:00:00Z');
+  const visits = (...touches: object[]) => ({ touches });
+  const mail = { at: '2027-01-05T08:00:00Z', utmMedium: 'Email' };
+
+  it('takes what the app says, and unknown without a sign', () => {
+    expect(claimStartRoute('email', null, now)).toBe('email');
+    expect(claimStartRoute('account', null, now)).toBe('account');
+    expect(claimStartRoute(null, null, now)).toBe('unknown');
+    expect(claimStartRoute(null, visits({ at: 'x' }), now)).toBe('unknown');
+  });
+
+  it('an e-mail link counts when it was the last visit, within a day', () => {
+    expect(claimStartRoute('account', visits(mail), now)).toBe('email');
+    const ad = { at: '2027-01-05T09:00:00Z', utmMedium: 'cpc' };
+    expect(claimStartRoute('account', visits(mail, ad), now)).toBe('account');
+    const old = { ...mail, at: '2027-01-03T08:00:00Z' };
+    expect(claimStartRoute(null, visits(old), now)).toBe('unknown');
+  });
+});
+
 describe('events of a claim', () => {
   it('start, order and completion, once each', async () => {
     stubSubmission();
@@ -166,9 +192,9 @@ describe('events of a claim', () => {
     await service.updateClaimStatus(claim.id, 'completed', userId);
     const rows = await eventsOf(userId);
     expect(rows.map((r) => [r.event, r.route, r.actorId])).toEqual([
-      ['service_requested', 'account', null],
-      ['service_agreed', 'account', null],
-      ['service_completed', null, userId],
+      ['service_requested', 'unknown', null],
+      ['service_agreed', 'unknown', null],
+      ['service_completed', 'staff', userId],
     ]);
     for (const r of rows)
       expect(r).toMatchObject({
@@ -176,6 +202,52 @@ describe('events of a claim', () => {
         claimId: claim.id,
         originService: null,
       });
+  });
+
+  it.each(['account', 'email'] as const)(
+    'started from the %s: the order keeps that route',
+    async (entry) => {
+      stubSubmission();
+      const userId = await newUser();
+      const claim = await service.createClaim(
+        userId,
+        undefined,
+        'drv_refund',
+        null,
+        {},
+        null,
+        entry
+      );
+      await service.submitClaim(claim.id, userId);
+      expect((await eventsOf(userId)).map((r) => [r.event, r.route])).toEqual([
+        ['service_requested', entry],
+        ['service_agreed', entry],
+      ]);
+    }
+  );
+
+  it('a start by a staff member is staff, whatever else is given', async () => {
+    const userId = await newUser();
+    const actorId = await newUser();
+    const id = '00000000-0000-4000-8000-000000000001';
+    await db.insert(claimsTable).values({ id, userId, caseType: 'drv_refund' });
+    await recordClaimEvent(
+      'service_requested',
+      { id, userId, caseType: 'drv_refund' },
+      { route: 'account', source: 'admin', actorId }
+    );
+    expect(await eventsOf(userId)).toMatchObject([{ route: 'staff', actorId }]);
+  });
+
+  it('an order of a draft from before the events has an unknown route', async () => {
+    stubSubmission();
+    const userId = await newUser();
+    const claim = await service.createClaim(userId, undefined, 'drv_refund');
+    await db.delete(serviceEvents).where(eq(serviceEvents.userId, userId));
+    await service.submitClaim(claim.id, userId);
+    expect(await eventsOf(userId)).toMatchObject([
+      { event: 'service_agreed', route: 'unknown' },
+    ]);
   });
 
   it('names the claim a second service came from, but not a draft', async () => {

@@ -344,6 +344,8 @@ export interface CreateClaimRequest {
   /** The Terms & Conditions version the client agreed to on the claim
    * start screen (TERMS_VERSION_ID); stored with the claim. */
   termsVersion?: string;
+  /** Where the claim start was opened from (lib/claim-entry.ts). */
+  entry?: 'account' | 'email';
 }
 
 // Flat update request (matches API)

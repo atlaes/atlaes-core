@@ -228,7 +228,7 @@ async function sendReceipt(lead: Lead): Promise<boolean> {
   const mail = renderReceiptEmail({
     firstName: lead.firstName,
     hasMessage: !!lead.message,
-    checkUrl: `${gprAppUrl()}/check/3-step`,
+    checkUrl: `${gprAppUrl()}/check/3-step?utm_medium=email`,
     teamName: (await OpsSettingsService.payoutSigner()).teamName,
   });
   return sendLeadMail({ to: lead.email, ...mail }, 'lead receipt');
@@ -245,7 +245,8 @@ export async function sendGprWelcome(user: {
   const base = gprAppUrl();
   const mail = renderWelcomeEmail({
     firstName: user.firstName ?? null,
-    continueUrl: `${base}/claims`,
+    // `from=email`: apps/gpr lib/claim-entry.ts
+    continueUrl: `${base}/claims?from=email`,
     photoUrl: `${base}/email/signatures/johannes-kuehn.png`,
     siteUrl: leadsConfig.siteUrl,
   });

@@ -46,8 +46,46 @@ export type ServiceEventName = (typeof SERVICE_EVENTS)[number];
 export const SERVICES = ['gpr', 'company_pension', 'income_tax'] as const;
 export type ServiceName = (typeof SERVICES)[number];
 
-/** How the customer got into it. */
-export const SERVICE_ROUTES = ['account', 'email', 'staff'] as const;
+/**
+ * How the customer got into it. 'unknown': nothing shows how; never guess
+ * one of the others, reports compare them.
+ */
+export const SERVICE_ROUTES = ['account', 'email', 'staff', 'unknown'] as const;
+export type ServiceRoute = (typeof SERVICE_ROUTES)[number];
+
+/** What the client app can say about how a claim was started. */
+export const CLAIM_ENTRIES = ['account', 'email'] as const;
+export type ClaimEntry = (typeof CLAIM_ENTRIES)[number];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const EMAIL_MEDIUM = /^e-?mail$|^newsletter$/i;
+
+/**
+ * The route of a claim the client starts. An e-mail link counts when the
+ * app says so or when the last recorded visit, within a day, came by one
+ * (visits are only recorded with the client's consent). 'account' only
+ * when the app says the claim was started from the client's claims page.
+ */
+export function claimStartRoute(
+  entry: ClaimEntry | null | undefined,
+  attribution: Record<string, unknown> | null | undefined,
+  now = new Date()
+): ServiceRoute {
+  if (entry === 'email') return 'email';
+  const touches = Array.isArray(attribution?.touches)
+    ? attribution.touches
+    : [];
+  const last = touches[touches.length - 1] as
+    | { at?: unknown; utmMedium?: unknown }
+    | undefined;
+  const age = now.getTime() - new Date(String(last?.at)).getTime();
+  if (
+    EMAIL_MEDIUM.test(String(last?.utmMedium ?? '').trim()) &&
+    Math.abs(age) <= DAY_MS
+  )
+    return 'email';
+  return entry ?? 'unknown';
+}
 
 const WITH_AMOUNT: readonly ServiceEventName[] = [
   'service_fee_recorded',
@@ -152,11 +190,17 @@ export function serviceOfCase(caseType: ClaimCaseType): ServiceName {
  * Start, order and completion of a claim, once each. A customer who already
  * ordered the other service came from there: the first such claim is the
  * origin.
+ *
+ * Route: 'staff' when a staff member did it. An order or completion by the
+ * client keeps the route the claim was started by; 'unknown' without one.
  */
 export async function recordClaimEvent(
   event: 'service_requested' | 'service_agreed' | 'service_completed',
   claim: { id: string; userId: string; caseType: ClaimCaseType },
-  how: Pick<ServiceEventInput, 'route' | 'source' | 'actorId' | 'occurredAt'>,
+  how: Pick<ServiceEventInput, 'source' | 'actorId' | 'occurredAt'> & {
+    /** For the start: `claimStartRoute`. */
+    route?: ServiceRoute;
+  },
   within?: Tx
 ): Promise<ServiceEventStatus> {
   return recordServiceEvent(async (tx) => {
@@ -179,6 +223,15 @@ export async function recordClaimEvent(
     const origin = ordered
       .map((c) => ({ id: c.id, service: serviceOfCase(resolveCaseType(c)) }))
       .find((c) => c.service !== service);
+    const [start] = await tx
+      .select({ route: serviceEvents.route })
+      .from(serviceEvents)
+      .where(
+        eq(serviceEvents.dedupeKey, `service_requested:claim:${claim.id}`)
+      );
+    const route: ServiceRoute = how.actorId
+      ? 'staff'
+      : (how.route ?? (start?.route as ServiceRoute | null) ?? 'unknown');
     return {
       event,
       key: `claim:${claim.id}`,
@@ -188,6 +241,7 @@ export async function recordClaimEvent(
       originService: origin?.service,
       originClaimId: origin?.id,
       ...how,
+      route,
     };
   }, within);
 }

@@ -203,6 +203,26 @@ describe('Claims Routes', () => {
       createdClaimIds.push(data.claim.id);
     });
 
+    it.each([
+      [{ entry: 'account' }, 'account'],
+      [{ entry: 'email' }, 'email'],
+      [{}, 'unknown'],
+      // Only the server says that staff did it.
+      [{ entry: 'staff' }, 'unknown'],
+    ])('records how it was started: %j → %s', async (body, route) => {
+      const { token } = await createTestUserWithToken();
+      const res = await request('POST', '/api/claims', body, {
+        Authorization: `Bearer ${token}`,
+      });
+      expect(res.status).toBe(200);
+      const { claim } = await res.json();
+      createdClaimIds.push(claim.id);
+      const [event] = await testClient`
+        SELECT route FROM shared.service_events WHERE claim_id = ${claim.id}
+      `;
+      expect(event.route).toBe(route);
+    });
+
     it('creates claim without applicationId', async () => {
       // Note: applicationId has FK constraint to gpr.applications table
       // So we test creation without it (FK violations would fail with 500)

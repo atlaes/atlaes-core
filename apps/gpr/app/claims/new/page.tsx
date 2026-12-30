@@ -5,14 +5,13 @@ import { useRouter } from 'next/navigation';
 import { FileText, Shield, Check, ArrowRight } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiErrorMessage } from '@/lib/api';
+import { claimEntry, signInPath } from '@/lib/claim-entry';
 import { claimsApi } from '@/lib/claims-api';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 import { TERMS_VERSION_ID } from '@/content/terms-version';
 import '@/app/claims.css';
 
 type IntroStep = 'terms' | 'documents';
-
-const SIGN_IN_HREF = '/auth?redirect=' + encodeURIComponent('/claims/new');
 
 export default function NewClaimPage() {
   const router = useRouter();
@@ -25,7 +24,7 @@ export default function NewClaimPage() {
   // Creating a claim needs a session; without one the API answers 401.
   useEffect(() => {
     if (!authLoading && !user) {
-      router.push(SIGN_IN_HREF);
+      router.push(signInPath('/claims/new', window.location.search));
     }
   }, [authLoading, user, router]);
 
@@ -37,6 +36,7 @@ export default function NewClaimPage() {
       const newClaim = await claimsApi.createClaim({
         caseType: 'drv_refund',
         termsVersion: TERMS_VERSION_ID,
+        entry: claimEntry(window.location.search),
       });
       router.push(`/claims/${newClaim.id}`);
     } catch (err) {
