@@ -19,6 +19,7 @@ import {
   CalendarClock,
   Users,
   Send,
+  ShieldCheck,
   type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
@@ -49,6 +50,7 @@ const NEEDS: Record<string, string> = {
   '/follow-ups': 'calls.work',
   '/partners': 'partners.manage',
   '/law-firms': 'law_firm_members.manage',
+  '/privacy-requests': 'privacy.manage',
   '/settings': 'settings.edit',
 };
 
@@ -179,6 +181,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: Newspaper,
       count: undefined,
       active: pathname.startsWith('/blog'),
+    },
+    {
+      href: '/privacy-requests',
+      label: 'Privacy requests',
+      icon: ShieldCheck,
+      count: undefined,
+      active: pathname.startsWith('/privacy-requests'),
     },
     {
       href: '/settings',

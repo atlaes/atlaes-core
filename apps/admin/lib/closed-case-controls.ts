@@ -29,6 +29,7 @@ export const CLAIM_CONTROLS = {
   notes: true,
   staffTasks: true,
   internalReviews: true,
+  privacyRequests: true,
   clientEmails: true,
   contactPause: true,
   paymentReceipt: true,

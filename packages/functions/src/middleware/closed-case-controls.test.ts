@@ -102,6 +102,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/internal-reviews/r1/answer',
     'POST /api/admin/internal-reviews/r1/corrections',
   ],
+  privacyRequests: [
+    'POST /api/admin/privacy/requests',
+    'POST /api/admin/privacy/requests/r1/notes',
+  ],
   clientEmails: [
     `POST ${UPDATES}/claims/c1/messages`,
     `POST ${UPDATES}/claims/c1/promise-settled`,

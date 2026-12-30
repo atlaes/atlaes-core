@@ -13,7 +13,8 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'retention_trial_runs';
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -36,11 +37,14 @@ export interface StaffTaskOwnersSetting {
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** Managers. */
+  privacy_request: string | null;
+  retention_review: string | null;
 }
 
 /** Berlin working days until a new automatic task is due. */
 export type StaffTaskTargetsSetting = Record<
-  keyof StaffTaskOwnersSetting,
+  Exclude<keyof StaffTaskOwnersSetting, 'privacy_request' | 'retention_review'>,
   number
 >;
 
