@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'crypto';
+import { readFileSync } from 'fs';
 import { Hono } from 'hono';
 import { eq, inArray, sql } from 'drizzle-orm';
 
@@ -32,6 +33,7 @@ import {
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { officeCallLog, pensionOffices } from '../drizzle/schema/office-calls';
 import { opsSettings } from '../drizzle/schema/ops-settings';
+import { shownUpdateDates } from '../drizzle/schema/shown-update-dates';
 import { staffAbsences } from '../drizzle/schema/staff-cover';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
@@ -523,6 +525,62 @@ describe('what the caller proposes for the client', () => {
     expect(await drafts(other.claimId)).toEqual([]);
   });
 
+  it('the task speaks of a draft only where there can be one', async () => {
+    const { claimId, key } = await running();
+    await log(
+      'caller',
+      claimId,
+      answer(key, { clientUpdate: 'now', uncertain: true })
+    );
+    const [task] = await openTasks(claimId, 'office_call_update:');
+    expect(task.detail).toContain('no draft was prepared');
+    // A certain answer later: the same task tells the newest news.
+    await log('case_manager', claimId, {
+      clientUpdate: 'now',
+      clientNote: 'The file is complete.',
+    });
+    const [later, ...more] = await openTasks(claimId, 'office_call_update:');
+    expect(more).toEqual([]);
+    expect(later.id).toBe(task.id);
+    expect(later.detail).toContain('The file is complete.');
+    expect(later.detail).not.toContain('March');
+    expect((await drafts(claimId))[0].draftBody).toContain(
+      'The file is complete.'
+    );
+  });
+
+  it('a newer answer takes an older sentence out of the drafts', async () => {
+    const { claimId, key } = await running(today);
+    await log('caller', claimId, answer(key, { clientUpdate: 'next' }));
+    await ClientUpdatesService.runDaily();
+    expect((await drafts(claimId))[0].draftBody).toContain('in March');
+    // A failed try is no answer.
+    await log('case_manager', claimId, {
+      reached: false,
+      outcome: 'No answer',
+    });
+    expect((await drafts(claimId))[0].draftBody).toContain('in March');
+    await log('case_manager', claimId, {
+      outcome: 'File lost, no date any more',
+      clientUpdate: 'none',
+    });
+    expect((await drafts(claimId))[0].draftBody).not.toContain('March');
+
+    // Nor does it come back in a draft made later.
+    const other = await running(day(1));
+    await log(
+      'caller',
+      other.claimId,
+      answer(other.key, { clientUpdate: 'next' })
+    );
+    await log('case_manager', other.claimId, { clientUpdate: 'none' });
+    await setCase(other.claimId, { nextClientUpdateDue: today });
+    await ClientUpdatesService.runDaily();
+    const [draft] = await drafts(other.claimId);
+    expect(draft.trigger).toBe('scheduled');
+    expect(draft.draftBody).not.toContain('March');
+  });
+
   it('without a choice (a form still open at the deploy) nothing starts', async () => {
     const { claimId, key } = await running();
     await log('caller', claimId, answer(key));
@@ -606,6 +664,134 @@ describe('the promised date', () => {
     expect(
       (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date
     ).toBe(next);
+  });
+
+  it('a free message: the text, the case and the account agree', async () => {
+    const { claimId, userId } = await running(day(8));
+    const send = (text: string) =>
+      ClientMessagesService.send(claimId, actor(), {
+        subject: 'Your application',
+        body: `Dear Mei,\n\n${text}`,
+      });
+    const by = (n: number) => formatLongDate(day(n));
+    const shown = async () => [
+      await due(claimId),
+      (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date,
+    ];
+    // The employer's deadline, and a call that was made.
+    for (const text of [
+      `Please get in touch with your former employer by ${by(3)}.`,
+      `We have been in touch with the pension office on ${by(-4)}.`,
+    ]) {
+      expect((await send(text)).problems ?? []).toEqual([]);
+      expect(await shown()).toEqual([day(8), day(8)]);
+    }
+    expect(
+      await send(
+        `We'll keep you informed and get back to you by ${by(11)} at the latest.`
+      )
+    ).toMatchObject({ sent: true });
+    expect(await shown()).toEqual([day(11), day(11)]);
+    expect(await send(`We'll write to you again by ${by(9)}.`)).toMatchObject({
+      sent: true,
+    });
+    expect(await shown()).toEqual([day(9), day(9)]);
+    // Not sure what it means: it does not go out.
+    expect(await send(`We'll have news by ${by(12)}.`)).toMatchObject({
+      sent: false,
+    });
+    expect(await shown()).toEqual([day(9), day(9)]);
+  });
+
+  it('an old receipt does not move the promise back', async () => {
+    const { claimId } = await running(day(14));
+    const [contact] = await db
+      .insert(clientContactLog)
+      .values({
+        claimId,
+        type: 'documents_forwarded',
+        channel: 'post',
+        contactDate: today,
+        outcome: 'Forwarded',
+        createdAt: new Date(Date.now() - 1000),
+      } as typeof clientContactLog.$inferInsert)
+      .returning();
+    const receipt = (n: number) =>
+      `Hi Mei,\n\nThank you for sending your passport.\n\nYour next update from me is due by ${formatLongDate(day(n))}, or sooner if there's news.`;
+    const [task] = await db
+      .insert(clientUpdateTasks)
+      .values({
+        claimId,
+        kind: 'client_update_draft',
+        trigger: 'contact',
+        templateKey: 'E3',
+        assignedTo: 'Team',
+        dueDate: today,
+        status: 'open',
+        contactLogId: contact.id,
+        draftSubject: 'We forwarded your documents',
+        draftBody: receipt(7),
+      } as typeof clientUpdateTasks.$inferInsert)
+      .returning();
+    const refused = await ClientUpdatesService.sendTask(task.id, actor());
+    expect(refused.sent).toBe(false);
+    expect(refused.problems.join()).toContain(formatLongDate(day(14)));
+    expect(await due(claimId)).toBe(day(14));
+    await ClientUpdatesService.updateTaskDraft(
+      task.id,
+      { draftBody: receipt(14) },
+      actor()
+    );
+    expect(await ClientUpdatesService.sendTask(task.id, actor())).toMatchObject(
+      { sent: true, problems: [] }
+    );
+    expect(await due(claimId)).toBe(day(14));
+  });
+
+  it('a date the client saw before the deploy stays visible', async () => {
+    const { claimId, userId } = await running(day(8));
+    const shown = async () =>
+      (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date;
+    // Its M0 never went out.
+    await db
+      .update(clientUpdateTasks)
+      .set({ status: 'open', sentAt: null, promisedUpdateDate: null })
+      .where(eq(clientUpdateTasks.claimId, claimId));
+    expect(await shown()).toBeNull();
+
+    // The migration itself, on a database that has the case.
+    const migration = readFileSync(
+      new URL(
+        '../drizzle/migrations/0103_office_call_follow_up.sql',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    const undo = new Error('undo');
+    const kept = await db
+      .transaction(async (tx: any) => {
+        await tx.execute(sql`drop table claims.shown_update_dates`);
+        for (const part of migration.split('--> statement-breakpoint'))
+          await tx.execute(sql.raw(part));
+        const rows = await tx.select().from(shownUpdateDates);
+        await tx.update(claimCase).set({ nextClientUpdateDue: day(9) });
+        for (const part of migration.split('--> statement-breakpoint'))
+          await tx.execute(sql.raw(part));
+        expect(await tx.select().from(shownUpdateDates)).toEqual(rows);
+        throw Object.assign(undo, { rows });
+      })
+      .catch((e: any) => {
+        if (e !== undo) throw e;
+        return e.rows as { claimId: string; nextUpdateDate: string }[];
+      });
+    const mine = kept.filter((r) => r.claimId === claimId);
+    expect(mine).toEqual([{ claimId, nextUpdateDate: day(8) }]);
+
+    await db.insert(shownUpdateDates).values(mine);
+    expect(await shown()).toBe(day(8));
+    // A date planned from now on waits for its e-mail.
+    await setCase(claimId, { nextClientUpdateDue: day(10) });
+    expect(await shown()).toBeNull();
   });
 
   it('a date sent before the posting stands until M0 is sent', async () => {

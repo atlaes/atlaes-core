@@ -136,6 +136,7 @@ import {
   type TemplateFacts,
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
+import { shownBeforeRule } from './shown-dates';
 import { personalSigner, takeoverProblem } from './takeover';
 import { EVIDENCE_CHECKED, dispatchProblems } from './send-checks';
 import {
@@ -2018,6 +2019,7 @@ export class ClientUpdatesService {
       .select({
         choice: officeCallLog.clientUpdate,
         told: officeCallLog.toldInTaskId,
+        reached: officeCallLog.reached,
         contact: clientContactLog,
       })
       .from(officeCallLog)
@@ -2027,11 +2029,14 @@ export class ClientUpdatesService {
       )
       .where(eq(officeCallLog.contactId, contactId))
       .limit(1);
-    if (!call || !['now', 'next'].includes(call.choice ?? '') || call.told)
-      return;
+    if (!call) return;
     const { contact } = call;
     const row = await this.requireCase(claimId);
+    const said = await sentenceForClient(claimId);
+    if (call.reached) await this.dropOldSentence(claimId, said);
     if (
+      !['now', 'next'].includes(call.choice ?? '') ||
+      call.told ||
       contact.uncertain ||
       contact.draftTaskId ||
       updatesOff(row) ||
@@ -2052,7 +2057,6 @@ export class ClientUpdatesService {
     const drafts = open.filter(
       (d) => !isRoutineAcknowledgement(d.templateKey as ClientUpdateTemplate)
     );
-    const said = await sentenceForClient(claimId);
     const free = (d: DraftRow) =>
       d.status === 'open' &&
       !this.draftEdited(d) &&
@@ -2062,31 +2066,7 @@ export class ClientUpdatesService {
       const draft = drafts.find(free);
       if (!draft || !said || draft.variables?.[CALL_SENTENCE] === said.sentence)
         return;
-      const variables = {
-        ...(draft.variables ?? {}),
-        [CALL_SENTENCE]: said.sentence,
-      };
-      const rendered = renderStoredDraft(
-        { ...draft, variables },
-        await clientHasSomethingToDo(claimId)
-      );
-      await db
-        .update(clientUpdateTasks)
-        .set({
-          variables,
-          draftSubject: rendered.subject,
-          draftBody: rendered.body,
-          unresolvedPlaceholders: rendered.unresolved,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            this.stillOpen(draft),
-            eq(clientUpdateTasks.id, draft.id),
-            // Not over what staff typed in the meantime.
-            eq(clientUpdateTasks.draftBody, draft.draftBody ?? '')
-          )
-        );
+      await this.putCallSentence(draft, said.sentence);
       return;
     }
 
@@ -2142,6 +2122,60 @@ export class ClientUpdatesService {
       return created;
     });
     if (task) await this.sendDraftNotice(row, task);
+  }
+
+  /** A newer answer stands: what an older call proposed leaves the drafts. */
+  private static async dropOldSentence(
+    claimId: string,
+    said: { sentence: string } | null
+  ): Promise<void> {
+    const open: DraftRow[] = await db
+      .select()
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, claimId),
+          eq(clientUpdateTasks.kind, 'client_update_draft'),
+          eq(clientUpdateTasks.status, 'open')
+        )
+      );
+    for (const draft of open) {
+      const old = draft.variables?.[CALL_SENTENCE];
+      if (old && old !== said?.sentence && !this.draftEdited(draft))
+        await this.putCallSentence(draft, null);
+    }
+  }
+
+  /** The caller's sentence in a draft nobody changed by hand. */
+  private static async putCallSentence(
+    draft: DraftRow,
+    sentence: string | null
+  ): Promise<void> {
+    const variables = {
+      ...(draft.variables ?? {}),
+      [CALL_SENTENCE]: sentence,
+    };
+    const rendered = renderStoredDraft(
+      { ...draft, variables },
+      await clientHasSomethingToDo(draft.claimId)
+    );
+    await db
+      .update(clientUpdateTasks)
+      .set({
+        variables,
+        draftSubject: rendered.subject,
+        draftBody: rendered.body,
+        unresolvedPlaceholders: rendered.unresolved,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          this.stillOpen(draft),
+          eq(clientUpdateTasks.id, draft.id),
+          // Not over what staff typed in the meantime.
+          eq(clientUpdateTasks.draftBody, draft.draftBody ?? '')
+        )
+      );
   }
 
   private static async createDraftTask(input: DraftInput) {
@@ -2914,6 +2948,9 @@ export class ClientUpdatesService {
       acknowledgement: isRoutineAcknowledgement(
         task.templateKey as ClientUpdateTemplate
       ),
+      receipt:
+        isRoutineAcknowledgement(task.templateKey as ClientUpdateTemplate) &&
+        options.routineAcknowledgement !== false,
     });
     const takeover = await takeoverProblem(
       row.id,
@@ -3860,12 +3897,16 @@ export class ClientUpdatesService {
       (await identityStepOpen(row));
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it. Nor a date that is
-    // only planned: no e-mail with it has gone out.
+    // only planned: no e-mail with it has gone out, unless the client saw it
+    // already before this rule came.
     const nextUpdateDate =
       row.clientUpdateStoppedAt ||
       updatesOff(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin() ||
-      !(await this.promiseWasSent(db, row))
+      !(
+        (await this.promiseWasSent(db, row)) ||
+        (await shownBeforeRule(row.id, row.nextClientUpdateDue))
+      )
         ? null
         : row.nextClientUpdateDue;
     return {

@@ -135,7 +135,7 @@ const draft = async (
       assignedTo: 'Team',
       dueDate: today,
       draftSubject: 'Your update',
-      draftBody: 'Hi Ana,\n\nNo news yet.',
+      draftBody: `Hi Ana,\n\nNo news yet. You'll hear from me again by ${formatLongDate(addDays(today, 12))}.`,
       status: 'open',
       ...set,
     })
@@ -472,7 +472,9 @@ describe('sending', () => {
     // Saving other changes is not that check.
     await ClientUpdatesService.updateTaskDraft(
       t.id,
-      { draftBody: 'Hi Ana,\n\nStill nothing.' },
+      {
+        draftBody: `Hi Ana,\n\nStill nothing. You'll hear from me again by ${formatLongDate(addDays(today, 12))}.`,
+      },
       manager
     );
     expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(

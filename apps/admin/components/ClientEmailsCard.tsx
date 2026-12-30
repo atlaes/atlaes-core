@@ -34,7 +34,7 @@ import {
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { promisedDates } from '@/lib/promise-rules';
+import { messagePromiseHint, promisedDates } from '@/lib/promise-rules';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
@@ -67,12 +67,15 @@ function Composer({
   claimId,
   firstName,
   context,
+  promised,
   onClose,
   onSent,
 }: {
   claimId: string;
   firstName: string | null;
   context: ClientMessageContext;
+  /** The next-update date the client has; undefined: no such updates. */
+  promised?: string | null;
   onClose: () => void;
   onSent: () => void;
 }) {
@@ -87,6 +90,7 @@ function Composer({
     },
   });
   // Free text may contain [brackets]; only {{tokens}} are refused.
+  const promise = promised === undefined ? null : messagePromiseHint(body, promised);
   const ready = !!context.to && !!subject.trim() && !!body.trim() && !draftPlaceholders(`${subject}\n${body}`).some((p) => p.startsWith('{{'));
 
   return (
@@ -124,6 +128,7 @@ function Composer({
         />
       </Field>
       <PlaceholderHint text={`${subject}\n${body}`} curlyOnly />
+      {promise && <p className="text-xs text-gray-700">Next customer update: {promise}</p>}
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -346,6 +351,7 @@ export function ClientEmailsCard({
           claimId={claimId}
           firstName={firstName}
           context={contextQuery.data}
+          promised={data?.case.nextClientUpdateDue}
           onClose={() => setComposing(false)}
           onSent={() => {
             setComposing(false);

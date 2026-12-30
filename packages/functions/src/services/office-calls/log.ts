@@ -74,8 +74,8 @@ export interface LogCallInput {
   outcome: string;
   /**
    * A sentence the case manager can use in the client update. Internal: it
-   * never goes into the contact's `summaryEn`, which the client's account
-   * shows.
+   * never goes into the contact's `summaryEn`, which staff may offer to a
+   * draft; the client's account shows neither.
    */
   clientNote?: string | null;
   /** An estimate or a doubt, not a confirmed answer. */

@@ -7,6 +7,8 @@
  *    caller's sentence reaches a draft, and only a draft.
  *  - An answer that is not certain, or that a later entry corrects, never
  *    goes into a text by itself.
+ *  - Only the newest answer counts: a later call that reached the office
+ *    replaces what an earlier one proposed, also when it proposes nothing.
  *  - A sentence is used once: the next client update that goes out settles
  *    everything proposed before it.
  */
@@ -79,21 +81,28 @@ export async function tellCaseManager(
       )
     )
     .limit(1);
-  if (open) return open.id;
+  const detail = [
+    input.uncertain
+      ? 'The answer was not certain, so no draft was prepared from it. Read the note of the call on the claim page under "Client e-mails", then write to the client or check with the caller first. Nothing was sent.'
+      : 'Go to "Client e-mails" on the claim page. The note of the call is there. If there is no draft with this news yet, write one. Nothing was sent.',
+    input.sentence ? `Proposed sentence: ${input.sentence}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  if (open) {
+    // The newest answer is the one to tell.
+    await tx
+      .update(staffTasks)
+      .set({ detail, updatedAt: new Date() })
+      .where(eq(staffTasks.id, open.id));
+    return open.id;
+  }
   const { closures } = await OpsSettingsService.forStaffTasks(tx);
   const task = await insertTask(tx, {
     claimId: row.id,
     type: 'customer_update',
     title: 'Update the client now: news from the pension office',
-    detail: [
-      'The draft is on the claim page under "Client e-mails", with the note of the call beside it. Nothing was sent.',
-      input.sentence ? `Proposed sentence: ${input.sentence}` : null,
-      input.uncertain
-        ? 'The answer was not certain, so the sentence is not in the draft.'
-        : null,
-    ]
-      .filter(Boolean)
-      .join('\n'),
+    detail,
     ownerId: await clientServiceOwner(tx, row, input.requestedBy),
     dueDate: taskDueDate('customer_update', todayBerlin(), closures, 0),
     dedupeKey: `${start}${input.requestId}`,
@@ -110,7 +119,10 @@ export interface CallSentence {
   date: IsoDate;
 }
 
-/** The newest sentence the client has not been told yet; null: none. */
+/**
+ * What the newest answer of the office proposes for the client, if they have
+ * not been told; null: nothing. An older sentence never comes back.
+ */
 export async function sentenceForClient(
   claimId: string
 ): Promise<CallSentence | null> {
@@ -119,6 +131,9 @@ export async function sentenceForClient(
       contactId: officeCallLog.contactId,
       sentence: officeCallLog.clientNote,
       date: clientContactLog.contactDate,
+      choice: officeCallLog.clientUpdate,
+      told: officeCallLog.toldInTaskId,
+      uncertain: clientContactLog.uncertain,
     })
     .from(officeCallLog)
     .innerJoin(
@@ -129,16 +144,14 @@ export async function sentenceForClient(
       and(
         eq(officeCallLog.claimId, claimId),
         eq(officeCallLog.reached, true),
-        inArray(officeCallLog.clientUpdate, ['now', 'next']),
-        isNull(officeCallLog.toldInTaskId),
-        eq(clientContactLog.uncertain, false),
-        sql`${officeCallLog.clientNote} is not null`,
         notCorrected
       )
     )
-    .orderBy(desc(officeCallLog.createdAt))
+    .orderBy(desc(clientContactLog.contactDate), desc(officeCallLog.createdAt))
     .limit(1);
-  return row?.sentence ? { ...row, sentence: row.sentence } : null;
+  if (!row?.sentence || row.told || row.uncertain) return null;
+  if (row.choice !== 'now' && row.choice !== 'next') return null;
+  return { contactId: row.contactId, sentence: row.sentence, date: row.date };
 }
 
 const waitingFor = (claimId: string) =>
