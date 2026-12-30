@@ -10,7 +10,9 @@ import {
   contractWithdrawals,
 } from '../../drizzle/schema/claims';
 import { identityWindows } from '../../drizzle/schema/identity-windows';
+import { users } from '../../drizzle/schema/shared';
 import {
+  awaitsInvitation,
   berlinDay,
   identityPhase,
   invitationPromised,
@@ -22,6 +24,7 @@ import {
   type IdentityPhase,
 } from '../../utils/identity-window-rules';
 import { isMissingTable, whenTableExists } from '../../utils/missing-table';
+import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import { OpsSettingsService } from '../ops-settings';
 import {
@@ -57,17 +60,16 @@ export async function identityFacts(
   exec: any = db
 ): Promise<IdentityFacts | null> {
   const { windowDays } = await OpsSettingsService.identityWindow();
+  const read = (from: any) =>
+    from
+      .select({ fileFrom: claimsTable.fileFrom, window: identityWindows })
+      .from(claimsTable)
+      .leftJoin(identityWindows, eq(identityWindows.claimId, claimsTable.id))
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
   const [row] = await whenTableExists(
-    () =>
-      exec
-        .select({
-          fileFrom: claimsTable.fileFrom,
-          window: identityWindows,
-        })
-        .from(claimsTable)
-        .leftJoin(identityWindows, eq(identityWindows.claimId, claimsTable.id))
-        .where(eq(claimsTable.id, claimId))
-        .limit(1),
+    // In a savepoint, so a missing table does not end the caller's transaction.
+    () => (exec === db ? read(db) : exec.transaction(read)),
     [] as any[]
   );
   if (!row) return null;
@@ -77,6 +79,35 @@ export async function identityFacts(
     fileFrom: row.fileFrom,
     window: row.window,
   };
+}
+
+/**
+ * The client reported a change that staff have not checked: the claim may
+ * not be approved or released. Also true once the certificate is on file.
+ */
+export async function hasUncheckedChange(
+  claimId: string,
+  tx: any = db
+): Promise<boolean> {
+  const facts = await identityFacts(claimId, new Date(), tx);
+  return !!facts && identityPhase(facts) === 'review';
+}
+
+/**
+ * Where an invitation may go; null for a deleted account and after a
+ * privacy request. For the sending and for what the screens promise.
+ */
+export async function invitationAddress(
+  claimId: string
+): Promise<string | null> {
+  const [who] = await db
+    .select({ userId: users.id, email: users.email })
+    .from(claimsTable)
+    .innerJoin(users, eq(users.id, claimsTable.userId))
+    .where(and(eq(claimsTable.id, claimId), isNull(users.deletedAt)))
+    .limit(1);
+  if (!who?.email) return null;
+  return (await hasPrivacyStop({ ...who, claimId })) ? null : who.email;
 }
 
 /** Null: no identity step (not ordered, ended, or the form is on file). */
@@ -113,7 +144,10 @@ export async function identityStepState(
           fileFrom: facts.fileFrom!,
           contactOn,
           waitingEnds: waitingEnds(facts.fileFrom!),
-          emailed: invitationPromised(contactOn, invitationStartsOn),
+          emailed:
+            awaitsInvitation(facts) &&
+            invitationPromised(contactOn, invitationStartsOn) &&
+            !!(await invitationAddress(claim.id)),
         }
       : null,
   };
@@ -224,7 +258,8 @@ export async function fileFromMail(claim: {
   return invitationStartsOn &&
     state &&
     (state.phase === 'waiting' || state.phase === 'questions') &&
-    !isInvited(state.facts)
+    awaitsInvitation(state.facts) &&
+    (await invitationAddress(claim.id))
     ? 'invitation'
     : 'none';
 }

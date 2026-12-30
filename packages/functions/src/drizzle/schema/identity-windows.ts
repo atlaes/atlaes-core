@@ -25,7 +25,7 @@ export const identityWindows = claims.table('identity_windows', {
   /** "It's time to prepare …" went out, and the filing date it named. */
   invitedAt: timestamp('invited_at', { withTimezone: true }),
   invitedFileFrom: date('invited_file_from', { mode: 'string' }),
-  /** "Has anything changed?", for this filing date. */
+  /** "Has anything changed?", and the filing date at that time. */
   answeredAt: timestamp('answered_at', { withTimezone: true }),
   answeredFileFrom: date('answered_file_from', { mode: 'string' }),
   /** Wording the client saw. */

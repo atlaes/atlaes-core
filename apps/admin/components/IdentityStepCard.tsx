@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   checkIdentityChange,
   getIdentityState,
+  sendInvitationAgain,
 } from '@/lib/identity-window-api';
 import {
   PHASE_LABELS,
@@ -53,6 +54,15 @@ export function IdentityStepCard({
       onChanged();
     },
   });
+  const [reason, setReason] = useState('');
+  const invite = useMutation({
+    mutationFn: () => sendInvitationAgain(claimId, reason.trim()),
+    onSuccess: (identity) => {
+      queryClient.setQueryData(key, identity);
+      setReason('');
+      onChanged();
+    },
+  });
   if (query.isError)
     return wrap(
       <ErrorText error={query.error} fallback="Could not load this step" />
@@ -77,6 +87,53 @@ export function IdentityStepCard({
             : 'no invitation sent'}
         </p>
       )}
+      {s.sendAgain === 'later' && s.opensOn && (
+        <p>
+          No automatic invitation follows. You can send it from{' '}
+          {formatDate(s.opensOn)}, when the step opens.
+        </p>
+      )}
+      {s.sendAgain === 'now' && (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (reason.trim()) invite.mutate();
+          }}
+        >
+          <Field
+            label="Reason for sending the invitation"
+            htmlFor="identity-invite-reason"
+          >
+            <input
+              id="identity-invite-reason"
+              className={inputClass}
+              maxLength={1000}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+          {invite.isError && (
+            <ErrorText
+              error={invite.error}
+              fallback="Could not send the invitation"
+            />
+          )}
+          <Button
+            type="submit"
+            size="sm"
+            variant="secondary"
+            disabled={!reason.trim() || invite.isPending}
+          >
+            {invite.isPending
+              ? 'Sending…'
+              : s.invitedAt
+                ? 'Send the invitation again'
+                : 'Send the invitation'}
+          </Button>
+        </form>
+      )}
+      {invite.isSuccess && <p role="status">The invitation has been sent.</p>}
       {s.changes && (
         <div>
           <p className="font-medium text-gray-900">

@@ -7,10 +7,9 @@
  * staff before the certificate can be downloaded.
  *
  * That an order had to wait is stored with it, so a new number of days or
- * an earlier date does not let it skip the questions. The rest is worked out
- * from the dates, so a new filing date needs no clean-up: what was sent or
- * answered before the current opening day, for another filing date, no
- * longer counts.
+ * an earlier date does not let it skip the questions. The invitation and the
+ * questions come once per claim: a later filing date closes the step until
+ * its new opening day, but only staff send the invitation again.
  */
 
 import { addDaysIso, type IsoDate } from '../services/payout-flow/deadlines';
@@ -67,34 +66,32 @@ export const mustWait = (
   today: IsoDate
 ): boolean => !!fileFrom && today < opensOn(fileFrom, windowDays);
 
-/** Done for this filing date, or since its step opened. */
-function stands(
-  f: IdentityFacts,
-  at: Date | null,
-  forFileFrom: IsoDate | null
-): boolean {
-  if (!at) return false;
-  return (
-    !f.fileFrom ||
-    forFileFrom === f.fileFrom ||
-    berlinDay(at) >= opensOn(f.fileFrom, f.windowDays)
-  );
-}
+export const isInvited = (f: IdentityFacts): boolean => !!f.window?.invitedAt;
 
-export const isInvited = (f: IdentityFacts): boolean =>
-  !!f.window && stands(f, f.window.invitedAt, f.window.invitedFileFrom);
+/** Opened before, and the filing date is no later than it was then. */
+function openedBefore(f: IdentityFacts, w: WindowFacts): boolean {
+  const dates = [
+    w.invitedAt && w.invitedFileFrom,
+    w.answeredAt && w.answeredFileFrom,
+  ];
+  return dates.some((d) => !!d && !!f.fileFrom && f.fileFrom <= d);
+}
 
 export function identityPhase(f: IdentityFacts): IdentityPhase {
   const w = f.window;
   if (!w) return 'open';
   // First, whatever the filing date is by now: staff have not checked it.
   if (w.changes && !w.checkedAt) return 'review';
-  if (!w.waited || stands(f, w.answeredAt, w.answeredFileFrom)) return 'open';
-  // Once invited, a shorter setting does not close it again.
-  return mustWait(f.fileFrom, f.windowDays, f.today) && !isInvited(f)
-    ? 'waiting'
-    : 'questions';
+  if (!w.waited) return 'open';
+  // Once opened, only a later filing date closes it, not a shorter setting.
+  if (mustWait(f.fileFrom, f.windowDays, f.today) && !openedBefore(f, w))
+    return 'waiting';
+  return w.answeredAt ? 'open' : 'questions';
 }
+
+/** Neither invited nor answered: the one automatic invitation may follow. */
+export const awaitsInvitation = (f: IdentityFacts): boolean =>
+  !!f.window?.waited && !isInvited(f) && !f.window.answeredAt;
 
 /**
  * The one invitation: to an order that waited, once its step is open and
@@ -108,7 +105,18 @@ export const invitationDue = (
   !!startsOn &&
   f.today >= startsOn &&
   identityPhase(f) === 'questions' &&
-  !isInvited(f);
+  awaitsInvitation(f);
+
+/**
+ * "Send the invitation again" by staff. 'later': the step is closed until
+ * its opening day. Null: the automatic one is still to come, or no use.
+ */
+export function manualInvitation(f: IdentityFacts): 'now' | 'later' | null {
+  if (!f.window?.waited || awaitsInvitation(f)) return null;
+  const phase = identityPhase(f);
+  if (phase === 'review') return null;
+  return phase === 'waiting' ? 'later' : 'now';
+}
 
 /** The waiting screen may promise the e-mail for this opening day. */
 export const invitationPromised = (

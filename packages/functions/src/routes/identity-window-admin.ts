@@ -6,6 +6,7 @@
  *   GET  /uninvited              UninvitedOrders, for Home and Settings
  *   GET  /claims/:claimId        IdentityAdminState
  *   POST /claims/:claimId/check  { note, notify } a reported change is checked
+ *   POST /claims/:claimId/invite { reason } the invitation is sent again
  */
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -15,6 +16,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import {
   identityAdminState,
   resolveIdentityChange,
+  sendInvitationAgain,
 } from '../services/identity-window';
 import { uninvitedOrders } from '../services/identity-window/state';
 import { answerWith } from './identity-step';
@@ -31,6 +33,8 @@ const checkSchema = z.object({
   note: z.string().trim().min(1).max(5000),
   notify: z.boolean().default(false),
 });
+
+const inviteSchema = z.object({ reason: z.string().trim().min(1).max(1000) });
 
 router.get('/uninvited', (c) =>
   answerWith(c, async () => ({ orders: await uninvitedOrders() }))
@@ -57,6 +61,24 @@ router.post(
         parsed.data
       );
       return { notified, identity: await identityAdminState(claimId) };
+    });
+  }
+);
+
+router.post(
+  '/claims/:claimId/invite',
+  validateUuidParams('claimId'),
+  async (c) => {
+    const parsed = inviteSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success)
+      return c.json(
+        { success: false, error: 'Write why it is sent again' },
+        400
+      );
+    const claimId = c.req.param('claimId') as string;
+    return answerWith(c, async () => {
+      await sendInvitationAgain(claimId, c.get('user').id, parsed.data);
+      return { identity: await identityAdminState(claimId) };
     });
   }
 );

@@ -12,6 +12,7 @@ import {
   claimWorkflowStates,
 } from '../../drizzle/schema/claims';
 import { identityWindows } from '../../drizzle/schema/identity-windows';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
 import { refundOrders } from '../../drizzle/schema/refund-orders';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
@@ -35,6 +36,7 @@ import { privacyRequests } from '../../drizzle/schema/privacy';
 import { users } from '../../drizzle/schema/shared';
 import { ClaimsApplicationService } from '../claims-application';
 import { sendIdentityInvitations } from './index';
+import { hasUncheckedChange } from './state';
 
 const g = gprOrders('identity');
 const today = todayBerlin();
@@ -630,4 +632,137 @@ it('staff read which e-mail still follows before the filing date', async () => {
     .delete(identityWindows)
     .where(eq(identityWindows.claimId, c.claimId));
   expect(await mailOf()).toBe('confirm');
+});
+
+it('a new filing date brings no second invitation; staff can send one', async () => {
+  startInvitations(today);
+  const c = await dayHasCome();
+  await sendIdentityInvitations();
+  expect(mine(c)).toHaveLength(1);
+  await client(c)(`/${c.claimId}/identity/changes`, NOTHING);
+  const admin = await g.newUser('admin');
+  const as = (user: typeof admin, role?: 'admin') =>
+    requestsAs('/api/admin/identity-window', identityAdmin, user, role);
+  const invite = (body: object, who = as(admin, 'admin')) =>
+    who(`/claims/${c.claimId}/invite`, body);
+  const REASON = { reason: 'New filing date' };
+  const move = (day: string) =>
+    ClaimReviewService.setFileFrom(c.claimId, admin.id, day);
+
+  // Months later: the waiting screen with the new date, no e-mail promised.
+  await move(inDays(100));
+  expect(await seen(c)).toMatchObject({
+    identityPhase: 'waiting',
+    identityWaiting: {
+      fileFrom: inDays(100),
+      contactOn: inDays(55),
+      emailed: false,
+    },
+  });
+  expect((await invite(REASON)).status).toBe(409);
+
+  // A day later than before, inside the 45 days: nothing starts again.
+  await move(inDays(41));
+  expect(await seen(c)).toMatchObject({ identityPhase: 'open' });
+  await sendIdentityInvitations();
+  await sendIdentityInvitations(new Date(Date.now() + 5 * 86_400_000));
+  expect(mine(c)).toHaveLength(1);
+
+  expect((await invite(REASON)).status).toBe(429); // just sent
+  await db
+    .update(identityWindows)
+    .set({ invitedAt: new Date(Date.now() - 3_600_000) })
+    .where(eq(identityWindows.claimId, c.claimId));
+  expect((await invite({ reason: ' ' })).status).toBe(400);
+  expect((await invite(REASON, as(c.user))).status).toBe(403);
+  sending.mockResolvedValueOnce(false as never);
+  expect((await invite(REASON)).status).toBe(502);
+  const both = await Promise.all([invite(REASON), invite(REASON)]);
+  expect(both.filter((r) => r.status === 200)).toHaveLength(1);
+  expect(mine(c)).toHaveLength(2);
+  const logged = await db
+    .select()
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.resourceId, c.claimId),
+        eq(auditLogs.action, 'claim_identity_invitation_sent_again')
+      )
+    );
+  expect(logged).toHaveLength(1);
+  expect(logged[0]).toMatchObject({ userId: admin.id, details: REASON });
+});
+
+it('no e-mail is promised or sent by staff after a privacy request', async () => {
+  startInvitations(today);
+  const c = await g.readyToOrder();
+  await g.signUp(c, inDays(100));
+  await g.order(c);
+  const promised = async () => (await seen(c)).identityWaiting.emailed;
+  const mailOf = async () =>
+    (await ClaimReviewService.getState(c.claimId)).fileFromMail;
+  expect(await promised()).toBe(true);
+  const [row] = await db
+    .insert(privacyRequests)
+    .values({
+      kind: 'deletion',
+      userId: c.user.id,
+      receivedOn: today,
+      receivedVia: 'email',
+      responseDueOn: inDays(30),
+    } as never)
+    .returning();
+  const set = (values: object) =>
+    db
+      .update(privacyRequests)
+      .set(values as never)
+      .where(eq(privacyRequests.id, row.id));
+  expect(await promised()).toBe(false);
+  expect(await mailOf()).toBe('none');
+  const account = await ClientUpdatesService.getAccountCase(c.user.id);
+  expect(account!.anythingToDo.text).toMatch(/come back to your account/);
+  await set({ status: 'completed', outcome: 'fulfilled' });
+  expect(await promised()).toBe(false);
+
+  await db
+    .update(identityWindows)
+    .set({ invitedAt: new Date(Date.now() - 86_400_000) })
+    .where(eq(identityWindows.claimId, c.claimId));
+  const admin = await g.newUser('admin');
+  await ClaimReviewService.setFileFrom(c.claimId, admin.id, inDays(20));
+  const res = await requestsAs(
+    '/api/admin/identity-window',
+    identityAdmin,
+    admin,
+    'admin'
+  )(`/claims/${c.claimId}/invite`, { reason: 'Asked by phone' });
+  expect(res.status).toBe(409);
+  expect(((await res.json()) as any).error).toMatch(/privacy request/);
+  expect(mine(c)).toHaveLength(0);
+});
+
+it('an unchecked change is found, also with the certificate on file', async () => {
+  const { c, check } = await changeReported();
+  expect(await hasUncheckedChange(c.claimId)).toBe(true);
+  const [doc] = await db
+    .select()
+    .from(claimDocuments)
+    .where(eq(claimDocuments.claimId, c.claimId));
+  await db.insert(claimDocuments).values({
+    claimId: c.claimId,
+    documentId: doc.documentId,
+    documentRole: 'certified_id_form',
+  });
+  const inTx = () =>
+    db.transaction((tx: any) => hasUncheckedChange(c.claimId, tx));
+  expect(await inTx()).toBe(true);
+  expect((await check()).status).toBe(200);
+  expect(await inTx()).toBe(false);
+  // Without an answer, and without a row.
+  const other = await dayHasCome();
+  expect(await hasUncheckedChange(other.claimId)).toBe(false);
+  await db
+    .delete(identityWindows)
+    .where(eq(identityWindows.claimId, other.claimId));
+  expect(await hasUncheckedChange(other.claimId)).toBe(false);
 });

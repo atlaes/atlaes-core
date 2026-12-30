@@ -13,6 +13,7 @@ import {
   anyChange,
   berlinDay,
   invitationDue,
+  manualInvitation,
   opensOn,
   type IdentityChanges,
   type IdentityPhase,
@@ -24,7 +25,6 @@ import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions
 import { identityWindows } from '../../drizzle/schema/identity-windows';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimUrl, sendGprMail } from '../client-mails/gpr-mail';
-import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { OpsSettingsService } from '../ops-settings';
 import { ORDER_FIRST } from '../orders';
 import { isContactPaused } from '../payout-flow/readiness';
@@ -40,7 +40,12 @@ import {
   invitationMail,
   returnLinkMail,
 } from './copy';
-import { identityFacts, identityStepState } from './state';
+import {
+  identityFacts,
+  identityStepState,
+  invitationAddress,
+  type IdentityStepState,
+} from './state';
 
 export class IdentityWindowError extends Error {
   constructor(
@@ -138,7 +143,7 @@ export function syncIdentityTask(
 
 // ------------------------------------------------------- the client
 
-/** "Has anything changed?" Answered once per filing date. */
+/** "Has anything changed?" Answered once per claim. */
 export async function answerIdentityQuestions(
   claimId: string,
   userId: string,
@@ -163,7 +168,6 @@ export async function answerIdentityQuestions(
     : null;
   await db.transaction(async (tx: any) => {
     // The second of two clicks changes nothing.
-    const before = state.facts.window?.answeredAt ?? null;
     const [saved] = await tx
       .update(identityWindows)
       .set({
@@ -178,9 +182,7 @@ export async function answerIdentityQuestions(
       .where(
         and(
           eq(identityWindows.claimId, claimId),
-          before
-            ? eq(identityWindows.answeredAt, before)
-            : isNull(identityWindows.answeredAt)
+          isNull(identityWindows.answeredAt)
         )
       )
       .returning({ id: identityWindows.claimId });
@@ -189,7 +191,7 @@ export async function answerIdentityQuestions(
       .update(claimsTable)
       .set({
         lastCustomerActivityAt: now,
-        // A form downloaded for an earlier date is out of date.
+        // A form downloaded before the waiting is out of date.
         identityFormDownloadedAt: null,
       })
       .where(eq(claimsTable.id, claimId));
@@ -326,6 +328,8 @@ export interface IdentityAdminState {
   fileFrom: IsoDate | null;
   opensOn: IsoDate | null;
   invitedAt: string | null;
+  /** "Send the invitation again": now, once the step opens, or not at all. */
+  sendAgain: 'now' | 'later' | null;
   answeredAt: string | null;
   changes: IdentityChanges | null;
   checkedAt: string | null;
@@ -368,6 +372,7 @@ export async function identityAdminState(
         ? opensOn(facts.fileFrom, facts.windowDays)
         : null,
     invitedAt: w?.invitedAt?.toISOString() ?? null,
+    sendAgain: state && manualInvitation(state.facts),
     answeredAt: w?.answeredAt?.toISOString() ?? null,
     changes: w?.changes ?? null,
     checkedAt: w?.checkedAt?.toISOString() ?? null,
@@ -462,9 +467,119 @@ async function onHold(claim: ClaimRow, today: IsoDate): Promise<boolean> {
 }
 
 /**
- * Daily: "It's time to prepare your claim", once per waiting period. The
- * sending is written down first, so two runs at once send one e-mail; a
- * failed one is taken back and tried on the next day.
+ * The sending is written down first, so two at once send one e-mail; a
+ * failed one is taken back.
+ */
+async function sendInvitation(
+  claim: ClaimRow,
+  state: IdentityStepState,
+  to: string,
+  now: Date,
+  by: Parameters<typeof record>[2],
+  reason?: string
+): Promise<'sent' | 'failed' | 'taken'> {
+  const { fileFrom } = state.facts;
+  const w = state.facts.window!;
+  const [mine] = await db
+    .update(identityWindows)
+    .set({ invitedAt: now, invitedFileFrom: fileFrom })
+    .where(
+      and(
+        eq(identityWindows.claimId, claim.id),
+        w.invitedAt
+          ? eq(identityWindows.invitedAt, w.invitedAt)
+          : isNull(identityWindows.invitedAt)
+      )
+    )
+    .returning({ id: identityWindows.claimId });
+  if (!mine) return 'taken';
+  const ok = await sendGprMail(
+    to,
+    invitationMail({
+      firstName: claim.firstName,
+      // Today when the date is cleared: it can be filed at once.
+      fileFrom: fileFrom ?? berlinDay(now),
+      url: claimUrl(claim.id),
+    })
+  ).catch(() => false);
+  if (!ok) {
+    await db
+      .update(identityWindows)
+      .set({ invitedAt: w.invitedAt, invitedFileFrom: w.invitedFileFrom })
+      .where(eq(identityWindows.claimId, claim.id));
+    return 'failed';
+  }
+  await record(
+    db,
+    claim,
+    by,
+    reason ? 'identity_invitation_sent_again' : 'identity_invitation_sent',
+    {
+      fileFrom,
+      version: IDENTITY_WINDOW_COPY_VERSION,
+      ...(reason && { reason }),
+    }
+  );
+  return 'sent';
+}
+
+/** Staff send it once more, the only way to a second one; see the reason. */
+export async function sendInvitationAgain(
+  claimId: string,
+  staffId: string,
+  input: { reason: string },
+  now = new Date()
+): Promise<void> {
+  const reason = input.reason.trim();
+  if (!reason) throw new IdentityWindowError('Write why it is sent again', 400);
+  const [claim] = await db
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .limit(1);
+  if (!claim) throw new IdentityWindowError('Claim not found', 404);
+  const state = await identityStepState(claim, now);
+  if (!state || manualInvitation(state.facts) !== 'now')
+    throw new IdentityWindowError(
+      'The invitation cannot be sent again now. Reload the page.'
+    );
+  const last = state.facts.window?.invitedAt?.getTime() ?? 0;
+  if (now.getTime() - last < RESEND_WAIT_MINUTES * 60_000)
+    throw new IdentityWindowError(
+      `The invitation was sent less than ${RESEND_WAIT_MINUTES} minutes ago.`,
+      429
+    );
+  if (await onHold(claim, berlinDay(now)))
+    throw new IdentityWindowError(
+      'The claim or the contact with this client is on hold.'
+    );
+  const to = await invitationAddress(claimId);
+  if (!to)
+    throw new IdentityWindowError(
+      'No e-mail may be sent: the account is deleted or there is a privacy request.'
+    );
+  const outcome = await sendInvitation(
+    claim,
+    state,
+    to,
+    now,
+    { kind: 'admin', userId: staffId },
+    reason
+  );
+  if (outcome === 'taken')
+    throw new IdentityWindowError(
+      'The invitation has just been sent. Reload the page.'
+    );
+  if (outcome === 'failed')
+    throw new IdentityWindowError(
+      'The e-mail could not be sent. Try again later.',
+      502
+    );
+}
+
+/**
+ * Daily: "It's time to prepare your claim", once per claim. A
+ * failed one is tried on the next day.
  */
 export async function sendIdentityInvitations(
   now = new Date()
@@ -498,61 +613,14 @@ export async function sendIdentityInvitations(
       const state = await identityStepState(claim, now);
       if (!state || !invitationDue(state.facts, invitationStartsOn)) continue;
       if (await onHold(claim, today)) continue;
-      const to = await clientOf(claim.userId);
+      const to = await invitationAddress(claim.id);
       if (!to) continue;
-      if (
-        await hasPrivacyStop({
-          userId: claim.userId,
-          claimId: claim.id,
-          email: to,
-        })
-      )
-        continue;
-      const w = state.facts.window!;
-      const [mine] = await db
-        .update(identityWindows)
-        .set({ invitedAt: now, invitedFileFrom: state.facts.fileFrom })
-        .where(
-          and(
-            eq(identityWindows.claimId, claim.id),
-            w.invitedAt
-              ? eq(identityWindows.invitedAt, w.invitedAt)
-              : isNull(identityWindows.invitedAt)
-          )
-        )
-        .returning({ id: identityWindows.claimId });
-      if (!mine) continue;
-      const ok = await sendGprMail(
-        to,
-        invitationMail({
-          firstName: claim.firstName,
-          // Today when the date is cleared: it can be filed at once.
-          fileFrom: state.facts.fileFrom ?? today,
-          url: claimUrl(claim.id),
-        })
-      ).catch(() => false);
-      if (!ok) {
-        result.failed++;
-        await db
-          .update(identityWindows)
-          .set({
-            invitedAt: w.invitedAt,
-            invitedFileFrom: w.invitedFileFrom,
-          })
-          .where(eq(identityWindows.claimId, claim.id));
-        continue;
-      }
-      result.sent++;
-      await record(
-        db,
-        claim,
-        { kind: 'system', userId: null },
-        'identity_invitation_sent',
-        {
-          fileFrom: state.facts.fileFrom,
-          version: IDENTITY_WINDOW_COPY_VERSION,
-        }
-      );
+      const outcome = await sendInvitation(claim, state, to, now, {
+        kind: 'system',
+        userId: null,
+      });
+      if (outcome === 'sent') result.sent++;
+      if (outcome === 'failed') result.failed++;
     } catch (error) {
       result.failed++;
       logger.error('Identity invitation failed', {

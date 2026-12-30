@@ -3,6 +3,7 @@ import {
   identityPhase,
   invitationDue,
   invitationPromised,
+  manualInvitation,
   mustWait,
   opensOn,
   waitingEnds,
@@ -101,19 +102,34 @@ describe('identity step of an order that waits', () => {
     ).toBe('open');
   });
 
-  it('a later filing date starts the waiting and the questions again', () => {
-    const before = {
+  it('a new filing date asks and invites nobody again by itself', () => {
+    const invited = {
       invitedAt: at('2027-02-15'),
       invitedFileFrom: '2027-04-01',
+    };
+    const answered = {
+      ...invited,
       answeredAt: at('2027-02-16'),
       answeredFileFrom: '2027-04-01',
     };
-    const later = { fileFrom: '2027-10-01' };
-    expect(identityPhase(facts('2027-02-20', later, before))).toBe('waiting');
-    expect(identityPhase(facts('2027-08-17', later, before))).toBe('questions');
-    expect(
-      invitationDue(facts('2027-08-17', later, before), '2027-01-01')
-    ).toBe(true);
+    for (const [fileFrom, opening] of [
+      ['2027-04-02', '2027-02-16'],
+      ['2027-10-01', '2027-08-17'],
+    ]) {
+      const f = (today: string, w: Partial<WindowFacts>) =>
+        facts(today, { fileFrom }, w);
+      // Outside the 45 days again: it waits for the new day.
+      expect(identityPhase(f('2027-02-15', answered))).toBe('waiting');
+      expect(manualInvitation(f('2027-02-15', answered))).toBe('later');
+      expect(identityPhase(f(opening, answered))).toBe('open');
+      expect(identityPhase(f(opening, invited))).toBe('questions');
+      for (const w of [invited, answered]) {
+        expect(invitationDue(f(opening, w), '2027-01-01')).toBe(false);
+        expect(manualInvitation(f(opening, w))).toBe('now');
+      }
+    }
+    // Before the automatic one there is nothing to send again.
+    expect(manualInvitation(facts('2027-02-15'))).toBeNull();
   });
 
   it('an earlier filing date asks and invites nobody twice', () => {

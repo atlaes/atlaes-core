@@ -32,6 +32,8 @@ const HISTORY: Record<string, string> = {
   identity_link_resent: 'Link to the identity step e-mailed again',
   identity_change_checked: 'Reported change checked',
   identity_invitation_sent: 'Invitation to confirm the identity sent',
+  identity_invitation_sent_again:
+    'Invitation to confirm the identity sent again by staff',
 };
 
 /** Title in the claim's history; null for other entries. */
