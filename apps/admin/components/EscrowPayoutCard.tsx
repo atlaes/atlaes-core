@@ -43,6 +43,7 @@ import {
 } from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
@@ -133,48 +134,50 @@ export function EscrowPayoutCard({
             reminders and signing
           </p>
         )}
-        <div className="flex flex-wrap items-end gap-2">
-          {!s.hold && (
-            <div className="min-w-[16rem] flex-1">
-              <Field label="Hold reason" htmlFor="hold-reason">
-                <input
-                  id="hold-reason"
-                  value={holdReason}
-                  onChange={(e) => setHoldReason(e.target.value)}
-                  maxLength={1000}
-                  placeholder="e.g. identity check, dispute, legal question"
-                  className={inputClass}
-                />
-              </Field>
-            </div>
-          )}
-          {s.hold ? (
-            <ManagerOnly
-              capability="payout_hold.release"
-              text="Only a manager can lift the hold."
-            >
-              <Button
-                disabled={act.isPending}
-                onClick={() => act.mutate(() => setPayoutHold(claimId, null))}
+        <ClosedCaseLock control="payoutHold">
+          <div className="flex flex-wrap items-end gap-2">
+            {!s.hold && (
+              <div className="min-w-[16rem] flex-1">
+                <Field label="Hold reason" htmlFor="hold-reason">
+                  <input
+                    id="hold-reason"
+                    value={holdReason}
+                    onChange={(e) => setHoldReason(e.target.value)}
+                    maxLength={1000}
+                    placeholder="e.g. identity check, dispute, legal question"
+                    className={inputClass}
+                  />
+                </Field>
+              </div>
+            )}
+            {s.hold ? (
+              <ManagerOnly
+                capability="payout_hold.release"
+                text="Only a manager can lift the hold."
               >
-                Lift hold
+                <Button
+                  disabled={act.isPending}
+                  onClick={() => act.mutate(() => setPayoutHold(claimId, null))}
+                >
+                  Lift hold
+                </Button>
+              </ManagerOnly>
+            ) : (
+              <Button
+                variant="danger"
+                disabled={act.isPending || !holdReason.trim()}
+                onClick={() =>
+                  act.mutate(async () => {
+                    await setPayoutHold(claimId, holdReason);
+                    setHoldReason('');
+                  })
+                }
+              >
+                Put payout on hold
               </Button>
-            </ManagerOnly>
-          ) : (
-            <Button
-              variant="danger"
-              disabled={act.isPending || !holdReason.trim()}
-              onClick={() =>
-                act.mutate(async () => {
-                  await setPayoutHold(claimId, holdReason);
-                  setHoldReason('');
-                })
-              }
-            >
-              Put payout on hold
-            </Button>
-          )}
-        </div>
+            )}
+          </div>
+        </ClosedCaseLock>
       </div>
 
       {/* Contact pause */}
@@ -243,71 +246,75 @@ export function EscrowPayoutCard({
       </div>
 
       {/* Decision */}
-      <div className="space-y-2">
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={!!s.decisionDirectToClientAt}
-            disabled={act.isPending}
-            onChange={(e) =>
-              act.mutate(() => setDecisionDirect(claimId, e.target.checked))
-            }
-          />
-          {s.readinessGated
-            ? 'The decision went to the client directly (no automatic e-mail: ask the client for a copy)'
-            : 'The decision went to the client directly (sends the decision request EM now)'}
-        </label>
-        {s.decisionNotReceivedAt && (
-          <p className="text-xs text-amber-700">
-            Client reported on {formatDate(s.decisionNotReceivedAt, true)} that
-            the decision has not arrived.
-          </p>
-        )}
-        {s.pendingUpload && (
-          <PublishUpload
-            claimId={claimId}
-            today={s.today}
-            upload={s.pendingUpload}
-            withDeadline={s.readinessGated}
-            onDone={refresh}
-          />
-        )}
-        {s.decision?.formalDeadline && (
-          <DecisionDeadline
-            key={`${s.decision.decisionId}:${s.decision.deadlineVerifiedAt}`}
-            claimId={claimId}
-            today={s.today}
-            decision={s.decision}
-            onDone={refresh}
-          />
-        )}
-        {s.decision && (
-          <DecisionAmount
-            key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
-            claimId={claimId}
-            decision={s.decision}
-            waiting={
-              (s.releases ?? []).find(
-                (r) => r.status === 'open' && !r.readiness.matchedAt
-              )?.readiness ?? null
-            }
-            onDone={refresh}
-          />
-        )}
-        {s.decision && (
-          <DecisionPeriods
-            key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}
-            claimId={claimId}
-            decision={s.decision}
-            onDone={refresh}
-          />
-        )}
-      </div>
+      <ClosedCaseLock control="payoutDecision">
+        <div className="space-y-2">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={!!s.decisionDirectToClientAt}
+              disabled={act.isPending}
+              onChange={(e) =>
+                act.mutate(() => setDecisionDirect(claimId, e.target.checked))
+              }
+            />
+            {s.readinessGated
+              ? 'The decision went to the client directly (no automatic e-mail: ask the client for a copy)'
+              : 'The decision went to the client directly (sends the decision request EM now)'}
+          </label>
+          {s.decisionNotReceivedAt && (
+            <p className="text-xs text-amber-700">
+              Client reported on {formatDate(s.decisionNotReceivedAt, true)}{' '}
+              that the decision has not arrived.
+            </p>
+          )}
+          {s.pendingUpload && (
+            <PublishUpload
+              claimId={claimId}
+              today={s.today}
+              upload={s.pendingUpload}
+              withDeadline={s.readinessGated}
+              onDone={refresh}
+            />
+          )}
+          {s.decision?.formalDeadline && (
+            <DecisionDeadline
+              key={`${s.decision.decisionId}:${s.decision.deadlineVerifiedAt}`}
+              claimId={claimId}
+              today={s.today}
+              decision={s.decision}
+              onDone={refresh}
+            />
+          )}
+          {s.decision && (
+            <DecisionAmount
+              key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
+              claimId={claimId}
+              decision={s.decision}
+              waiting={
+                (s.releases ?? []).find(
+                  (r) => r.status === 'open' && !r.readiness.matchedAt
+                )?.readiness ?? null
+              }
+              onDone={refresh}
+            />
+          )}
+          {s.decision && (
+            <DecisionPeriods
+              key={`${s.decision.decisionId}:${JSON.stringify(s.decision.periods)}`}
+              claimId={claimId}
+              decision={s.decision}
+              onDone={refresh}
+            />
+          )}
+        </div>
+      </ClosedCaseLock>
 
       <DecisionReports reports={s.reports ?? []} onDone={refresh} />
 
       {(s.openDocuments ?? []).length > 0 && (
-        <OpenDocuments documents={s.openDocuments} onDone={refresh} />
+        <ClosedCaseLock control="payoutInvoices">
+          <OpenDocuments documents={s.openDocuments} onDone={refresh} />
+        </ClosedCaseLock>
       )}
 
       {/* Releases: invoice number and payout-details review */}
@@ -317,15 +324,16 @@ export function EscrowPayoutCard({
             Releases
           </h3>
           {(s.releases ?? []).map((r) => (
-            <ReleaseRow
-              key={r.releaseId}
-              claimId={claimId}
-              today={s.today}
-              r={r}
-              onHold={!!s.hold}
-              transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
-              onDone={refresh}
-            />
+            <ClosedCaseLock key={r.releaseId} control="payoutRelease">
+              <ReleaseRow
+                claimId={claimId}
+                today={s.today}
+                r={r}
+                onHold={!!s.hold}
+                transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
+                onDone={refresh}
+              />
+            </ClosedCaseLock>
           ))}
         </div>
       )}
@@ -355,13 +363,14 @@ export function EscrowPayoutCard({
                 onDone={refresh}
               />
             ) : (
-              <TransferRow
-                key={t.releaseId}
-                claimId={claimId}
-                today={s.today}
-                t={t}
-                onDone={refresh}
-              />
+              <ClosedCaseLock key={t.releaseId} control="payoutTransfer">
+                <TransferRow
+                  claimId={claimId}
+                  today={s.today}
+                  t={t}
+                  onDone={refresh}
+                />
+              </ClosedCaseLock>
             )
           )}
         </div>

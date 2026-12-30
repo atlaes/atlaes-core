@@ -131,6 +131,12 @@ export function stoppedByClient(
   );
 }
 
+/**
+ * `metadata.clientActivity` of the workflow state written when the client
+ * submits: the account lists it ("You submitted your application").
+ */
+export const CLIENT_SUBMISSION_MARK = 'submission';
+
 /** What the engine asks for after a DRV request we answer from the file. */
 export const SEND_RESPONSE_LABEL =
   'Send the requested information to the pension office';

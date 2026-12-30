@@ -53,6 +53,9 @@ import {
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
 import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/components/claim-hold';
 import { ClosedCaseBanner } from '@/components/ClosedCaseBanner';
+import { ClosedCaseLock, ClosedCaseProvider } from '@/components/ClosedCaseLock';
+import { closedCaseBlock } from '@/lib/closed-case-controls';
+import { useCan } from '@/contexts/AuthContext';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
 
@@ -190,6 +193,7 @@ function CopyId({ id }: { id: string }) {
 export default function ClaimDetailPage() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
+  const manager = useCan()('closed_cases.manage');
 
   const [pendingStatus, setPendingStatus] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('');
@@ -332,6 +336,13 @@ export default function ClaimDetailPage() {
 
   const { claim, documents, userInfo, withdrawal, closedCase } = detailQuery.data;
   const ended = ['rejected', 'completed'].includes(claim.status) || (!!withdrawal && (!withdrawal.notEffective || claim.submissionHold === 'withdrawal_received'));
+  // Closed case: the reason replaces the tooltip these buttons have.
+  const blockedHandling = closedCaseBlock('handling', closedCase, manager);
+  const blockedRelease = closedCaseBlock('firmRelease', closedCase, manager);
+  const blockedPosting = closedCaseBlock('postingDate', closedCase, manager);
+  const blockedPackage = closedCaseBlock('package', closedCase, manager);
+  const blockedStatus = closedCaseBlock('status', closedCase, manager);
+  const restrictedDocuments = new Set(documents.filter((d) => d.restricted).map((d) => d.documentId));
   const name = claim.firstName && claim.lastName ? `${claim.firstName} ${claim.lastName}` : userInfo?.firstName && userInfo?.lastName ? `${userInfo.firstName} ${userInfo.lastName}` : 'Unnamed claimant';
   const nextStatuses = VALID_TRANSITIONS[claim.status] || [];
   const currentRoute: ClaimHandlingRoute = claim.handlingRoute ?? 'direct';
@@ -371,6 +382,7 @@ export default function ClaimDetailPage() {
   const openRouteForm = () => setRouteForm({ handlingRoute: currentRoute, payoutTarget: claim.payoutTarget ?? 'client', lawFirmRef: claim.lawFirmRef ?? '', note: '' });
 
   return (
+    <ClosedCaseProvider closedCase={closedCase}>
     <div>
       {/* Header */}
       <div className="mb-6">
@@ -390,26 +402,28 @@ export default function ClaimDetailPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {nextStatuses.map((s) => (
-              <Button key={s} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
+              <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
               </Button>
             ))}
-            <Button onClick={openRouteForm} disabled={routeLocked || !!routeForm} title={routeLocked ? 'Already sent to the lettershop' : undefined}>Change handling</Button>
+            <Button onClick={openRouteForm} disabled={!!blockedHandling || routeLocked || !!routeForm} title={blockedHandling ?? (routeLocked ? 'Already sent to the lettershop' : undefined)}>Change handling</Button>
             {canRegenerate && (
-              <Button disabled={regenerateMutation.isPending} onClick={() => regenerateMutation.mutate()}>{regenerateMutation.isPending ? 'Generating…' : 'Regenerate package'}</Button>
+              <ClosedCaseLock control="package">
+                <Button disabled={regenerateMutation.isPending} onClick={() => regenerateMutation.mutate()}>{regenerateMutation.isPending ? 'Generating…' : 'Regenerate package'}</Button>
+              </ClosedCaseLock>
             )}
             {canRelease && (
-              <Button disabled={releaseMutation.isPending} onClick={() => releaseMutation.mutate()} title={claim.lawFirmReleasedAt ? 'Release again (resets the release date)' : 'Make the case visible to the firm'}>
+              <Button disabled={!!blockedRelease || releaseMutation.isPending} onClick={() => releaseMutation.mutate()} title={blockedRelease ?? (claim.lawFirmReleasedAt ? 'Release again (resets the release date)' : 'Make the case visible to the firm')}>
                 {releaseMutation.isPending ? 'Releasing…' : claim.lawFirmReleasedAt ? 'Release again' : 'Release to firm'}
               </Button>
             )}
             {canRerelease && (
-              <Button disabled={rereleaseMutation.isPending} onClick={() => rereleaseMutation.mutate()} title="Visible to the firm for another 24 hours">
+              <Button disabled={!!blockedRelease || rereleaseMutation.isPending} onClick={() => rereleaseMutation.mutate()} title={blockedRelease ?? 'Visible to the firm for another 24 hours'}>
                 {rereleaseMutation.isPending ? 'Re-releasing…' : 'Re-release for 24 h'}
               </Button>
             )}
             {currentRoute === 'law_firm' && claim.lawFirmSubmittedAt && (
-              <Button disabled={!!postingForm} onClick={() => { postingMutation.reset(); setPostingForm({ date: claim.lawFirmSubmittedAt!.slice(0, 10), reason: '' }); }} title="The date the firm recorded for sending the case">
+              <Button disabled={!!blockedPosting || !!postingForm} onClick={() => { postingMutation.reset(); setPostingForm({ date: claim.lawFirmSubmittedAt!.slice(0, 10), reason: '' }); }} title={blockedPosting ?? 'The date the firm recorded for sending the case'}>
                 Correct posting date
               </Button>
             )}
@@ -418,7 +432,7 @@ export default function ClaimDetailPage() {
         {(releaseMutation.isError || rereleaseMutation.isError) && (
           <div className="mt-2"><ErrorText error={releaseMutation.error ?? rereleaseMutation.error} fallback="Could not release the case" /></div>
         )}
-        {pendingStatus && (
+        {pendingStatus && !blockedStatus && (
           <div className="mt-3 flex flex-wrap items-end gap-2 rounded-md border border-gray-200 bg-white p-3">
             <div className="min-w-[240px] flex-1">
               <Field label={`Note for “${CLAIM_STATUS_LABEL[pendingStatus] ?? pendingStatus}” (optional)`} htmlFor="status-note">
@@ -430,7 +444,7 @@ export default function ClaimDetailPage() {
             {statusMutation.isError && <div className="w-full"><ErrorText error={statusMutation.error} fallback="Could not update" /></div>}
           </div>
         )}
-        {postingForm && (
+        {postingForm && !blockedPosting && (
           <div className="mt-3 space-y-3 rounded-md border border-gray-200 bg-white p-3">
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label="Posting date" htmlFor="posting-date">
@@ -460,7 +474,7 @@ export default function ClaimDetailPage() {
             {postingMutation.data.draftsToCheck > 0 && ' An edited e-mail draft is blocked until its dates are checked under “Client e-mails”.'}
           </p>
         )}
-        {routeForm && (
+        {routeForm && !blockedHandling && (
           <div className="mt-3 space-y-3 rounded-md border border-gray-200 bg-white p-3">
             <div className="grid gap-3 sm:grid-cols-3">
               <Field label={isDrv ? 'Submission route' : 'Handling'} htmlFor="route-select">
@@ -516,7 +530,7 @@ export default function ClaimDetailPage() {
           <ClaimReviewCard
             claimId={claim.id}
             claimName={name}
-            wrap={(body) => <Section title="ATLAES check before the law firm">{body}</Section>}
+            wrap={(body) => <Section title="ATLAES check before the law firm"><ClosedCaseLock control="review" note>{body}</ClosedCaseLock></Section>}
             onPreview={setViewer}
             onChanged={invalidate}
           />
@@ -622,6 +636,7 @@ export default function ClaimDetailPage() {
             <LateSpouseCard
               claimId={claim.id}
               version={claim.updatedAt}
+              restrictedDocuments={restrictedDocuments}
               onPreview={setViewer}
               wrap={(body) => <Section title="Late spouse (insured person)">{body}</Section>}
             />
@@ -656,24 +671,24 @@ export default function ClaimDetailPage() {
 
           <ClientDetailsCard
             claimId={claim.id}
-            wrap={(body) => <Section title="Client details">{body}</Section>}
+            wrap={(body) => <Section title="Client details"><ClosedCaseLock control="clientDetails" note>{body}</ClosedCaseLock></Section>}
             onChanged={invalidate}
           />
 
           <DrvPackDataCard
             claimId={claim.id}
-            wrap={(body) => <Section title="DRV pack data">{body}</Section>}
+            wrap={(body) => <Section title="DRV pack data"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>}
             onChanged={invalidate}
           />
 
           <V0901AnswersCard
             claimId={claim.id}
-            wrap={(body) => <Section title="V0901 answers (5.1, 6.1, 6.3, 8.1)">{body}</Section>}
+            wrap={(body) => <Section title="V0901 answers (5.1, 6.1, 6.3, 8.1)"><ClosedCaseLock control="v0901" note>{body}</ClosedCaseLock></Section>}
           />
 
           <DirectSubmissionCard
             claimId={claim.id}
-            wrap={(body) => <Section title="Direct client submission">{body}</Section>}
+            wrap={(body) => <Section title="Direct client submission"><ClosedCaseLock control="directSubmission" note>{body}</ClosedCaseLock></Section>}
             onPreview={setViewer}
             onChanged={invalidate}
           />
@@ -681,7 +696,7 @@ export default function ClaimDetailPage() {
           {isDrv && (
             <DeregistrationSurchargeCard
               claimId={claim.id}
-              wrap={(body) => <Section title="Deregistration surcharge">{body}</Section>}
+              wrap={(body) => <Section title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
             />
           )}
 
@@ -762,7 +777,11 @@ export default function ClaimDetailPage() {
                       <Td className="text-gray-600">From provider via law firm{c.receivedDate ? ` · received ${formatDate(c.receivedDate)}` : ''}</Td>
                       <Td className="tabular-nums text-gray-600">{formatDate(c.createdAt)}</Td>
                       <Td align="right">
-                        <Button size="sm" variant="ghost" onClick={() => setViewer({ title: c.document!.fileName, subtitle: `From the provider · ${formatBytes(c.document!.fileSize)}`, fileType: c.document!.fileType, load: () => getCorrespondenceDownloadUrl(id, c.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
+                        {blockedPackage && ['package_out', 'copy_out'].includes(c.direction) ? (
+                          <span className="text-xs text-gray-500">Restricted</span>
+                        ) : (
+                          <Button size="sm" variant="ghost" onClick={() => setViewer({ title: c.document!.fileName, subtitle: `From the provider · ${formatBytes(c.document!.fileSize)}`, fileType: c.document!.fileType, load: () => getCorrespondenceDownloadUrl(id, c.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
+                        )}
                       </Td>
                     </tr>
                   ))}
@@ -820,5 +839,6 @@ export default function ClaimDetailPage() {
 
       <DocumentViewer doc={viewer} onClose={() => setViewer(null)} />
     </div>
+    </ClosedCaseProvider>
   );
 }

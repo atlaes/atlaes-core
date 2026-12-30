@@ -530,7 +530,7 @@ export function generateClaimStoppedEmailHtml(): string {
 </html>`;
 }
 
-function generateMagicLinkEmailText(magicLinkUrl: string): string {
+export function generateMagicLinkEmailText(magicLinkUrl: string): string {
   return [
     'Sign in to your secure claim',
     '',
@@ -700,7 +700,7 @@ function escapeHtml(value: string): string {
  * Same table layout as the magic link email, parameterised so the portal
  * notifications look like the rest of the platform's mail.
  */
-function renderBrandedEmailHtml(email: BrandedEmail): string {
+export function renderBrandedEmailHtml(email: BrandedEmail): string {
   const chrome = BRANDED_CHROME[email.lang ?? 'en'];
   const frontendUrl = env.FRONTEND_URL.replace(/\/$/, '');
   const logoUrl = `${frontendUrl}/companypension-cashouts-refunds.svg`;
@@ -764,7 +764,7 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
 </html>`;
 }
 
-function renderBrandedEmailText(email: BrandedEmail): string {
+export function renderBrandedEmailText(email: BrandedEmail): string {
   const lines = [
     email.heading,
     '',
@@ -964,28 +964,56 @@ export async function sendPortalSignInEmail(
   to: string,
   details: { magicLinkUrl: string; brand?: MailBrand }
 ): Promise<boolean> {
+  return sendBrandedEmail(to, portalSignInEmail(details), 'portal sign-in');
+}
+
+export function portalSignInEmail(details: {
+  magicLinkUrl: string;
+  brand?: MailBrand;
+}): BrandedEmail {
   const brand = details.brand ?? defaultMailBrand();
-  return sendBrandedEmail(
-    to,
-    {
-      brand,
-      lang: 'de',
-      signature: MAIL_BRANDS[brand].team,
-      subject: 'Ihr Anmeldelink für das Kanzleiportal',
-      heading: 'Anmeldung im Kanzleiportal',
-      paragraphs: [
-        'Bitte melden Sie sich über die Schaltfläche im Kanzleiportal an. Geben Sie anschließend den Code aus Ihrer Authenticator-App ein.',
-        'Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren.',
-      ],
-      cta: {
-        label: 'Im Kanzleiportal anmelden',
-        url: details.magicLinkUrl,
-      },
-      footnote:
-        'Dieser Anmeldelink ist 15 Minuten gültig. Einen neuen Link können Sie jederzeit auf der Anmeldeseite des Portals anfordern.',
+  return {
+    brand,
+    lang: 'de',
+    signature: MAIL_BRANDS[brand].team,
+    subject: 'Ihr Anmeldelink für das Kanzleiportal',
+    heading: 'Anmeldung im Kanzleiportal',
+    paragraphs: [
+      'Bitte melden Sie sich über die Schaltfläche im Kanzleiportal an. Geben Sie anschließend den Code aus Ihrer Authenticator-App ein.',
+      'Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren.',
+    ],
+    cta: {
+      label: 'Im Kanzleiportal anmelden',
+      url: details.magicLinkUrl,
     },
-    'portal sign-in'
-  );
+    footnote:
+      'Dieser Anmeldelink ist 15 Minuten gültig. Einen neuen Link können Sie jederzeit auf der Anmeldeseite des Portals anfordern.',
+  };
+}
+
+/**
+ * Sign-in link requested on the staff login of the admin site: staff have
+ * no claim to continue, so not the client mail.
+ */
+export async function sendStaffSignInEmail(
+  to: string,
+  details: { magicLinkUrl: string }
+): Promise<boolean> {
+  return sendBrandedEmail(to, staffSignInEmail(details), 'staff sign-in');
+}
+
+export function staffSignInEmail(details: {
+  magicLinkUrl: string;
+}): BrandedEmail {
+  return {
+    subject: 'Your sign-in link for CompanyPension Operations',
+    heading: 'Sign in to CompanyPension Operations',
+    paragraphs: [
+      'The button below signs you in to the operations site. The link is valid for 15 minutes.',
+      'If you did not request this e-mail, you can ignore it.',
+    ],
+    cta: { label: 'Sign in', url: details.magicLinkUrl },
+  };
 }
 
 // The platform does not e-mail the law firm on its own (owner instruction,

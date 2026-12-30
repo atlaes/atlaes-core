@@ -10,7 +10,8 @@ import { getTaskAssignees } from '@/lib/staff-tasks-api';
 import { ErrorText, Field, Spinner, inputClass } from '@/components/ui';
 
 const QUERY_KEY = ['admin-ops-settings'];
-const ROWS: [keyof StaffTaskOwnersSetting, string][] = [
+type Row = keyof StaffTaskOwnersSetting;
+const ROWS: [Row, string][] = [
   ['application_review', 'New application to check'],
   ['correction_review', 'Replacement document to check'],
   ['eligibility_review', 'Free eligibility review'],
@@ -30,8 +31,8 @@ export function StaffTaskOwnersCard() {
   const value = settings.data?.find((s) => s.key === 'staff_task_owners')
     ?.value as StaffTaskOwnersSetting | undefined;
   const save = useMutation({
-    mutationFn: (next: StaffTaskOwnersSetting) =>
-      saveOpsSetting('staff_task_owners', next),
+    mutationFn: ({ key, id }: { key: Row; id: string | null }) =>
+      saveOpsSetting('staff_task_owners', { ...value!, [key]: id }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   });
   return (
@@ -65,7 +66,7 @@ export function StaffTaskOwnersCard() {
                   value={current ?? ''}
                   disabled={save.isPending}
                   onChange={(e) =>
-                    save.mutate({ ...value, [key]: e.target.value || null })
+                    save.mutate({ key, id: e.target.value || null })
                   }
                 >
                   <option value="">Nobody (unassigned)</option>
@@ -80,6 +81,14 @@ export function StaffTaskOwnersCard() {
                     </option>
                   ))}
                 </select>
+                {save.isSuccess && save.variables.key === key && (
+                  <span
+                    role="status"
+                    className="mt-1 block text-xs text-emerald-700"
+                  >
+                    Saved
+                  </span>
+                )}
               </Field>
             );
           })}

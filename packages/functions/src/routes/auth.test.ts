@@ -16,6 +16,7 @@ import * as schema from '../drizzle/schema';
 import { users, profiles } from '../drizzle/schema/shared';
 import { pendingSessions } from '../drizzle/schema/gpr';
 import auth from './auth';
+import * as emailService from '../services/email';
 import * as leadsService from '../services/leads';
 import jwt from 'jsonwebtoken';
 import { AuthService } from '../utils/auth';
@@ -216,6 +217,55 @@ describe('Auth Routes', () => {
       for (const site of ['http://localhost:3000', 'http://localhost:3002']) {
         expect(await linkFor('law_firm', undefined, site)).toBeNull();
         expect(await linkFor('law_firm', '/account', site)).toBe('/account');
+      }
+    });
+
+    it('sends the staff mail for the admin site only', async () => {
+      const { env } = await import('../utils/env');
+      const admin = new URL(env.ADMIN_URL).origin;
+      const spies = {
+        client: vi.spyOn(emailService, 'sendMagicLinkEmail'),
+        portal: vi.spyOn(emailService, 'sendPortalSignInEmail'),
+        staff: vi.spyOn(emailService, 'sendStaffSignInEmail'),
+      };
+      const mailFor = async (body: object, email = uniqueEmail()) => {
+        for (const spy of Object.values(spies)) spy.mockClear();
+        createdSessionEmails.push(email);
+        const res = await request('POST', '/api/auth/magic-link/request', {
+          email,
+          ...body,
+        });
+        expect(res.status).toBe(200);
+        return Object.entries(spies).flatMap(([name, spy]) =>
+          spy.mock.calls.map((call) => (name === 'client' ? call[2] : name))
+        );
+      };
+      try {
+        expect(await mailFor({ callbackUrl: admin })).toEqual(['staff']);
+        expect(
+          await mailFor({ callbackUrl: admin, redirectUrl: '/claims' })
+        ).toEqual(['staff']);
+        expect(
+          await mailFor({ callbackUrl: admin, redirectUrl: '/portal' })
+        ).toEqual(['portal']);
+        const { user } = await createTestUserWithToken();
+        await testClient`
+          UPDATE shared.users SET role = 'law_firm' WHERE id = ${user.id}::uuid
+        `;
+        expect(await mailFor({ callbackUrl: admin }, user.email)).toEqual([
+          'portal',
+        ]);
+        expect(await mailFor({ callbackUrl: 'http://localhost:3002' })).toEqual(
+          ['gpr']
+        );
+        for (const body of [
+          {},
+          { callbackUrl: 'http://localhost:3000' },
+          { callbackUrl: 'https://evil.example' },
+        ])
+          expect(await mailFor(body)).toEqual(['companypension']);
+      } finally {
+        for (const spy of Object.values(spies)) spy.mockRestore();
       }
     });
 

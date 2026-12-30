@@ -5,12 +5,14 @@ import { ArrowRight, ArrowLeft, CheckCircle, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import AuthoritySelector from '../AuthoritySelector';
 import ErrorNotice from '../ErrorNotice';
+import { signatureAuthorityUpdate } from '../form-state';
 import {
   SignaturePad,
   type SignaturePadHandle,
 } from '@/components/account/payout/SignaturePad';
 import {
   useClaimQuery,
+  useClaimDocumentsQuery,
   useUpdateClaimMutation,
   useCompleteStepMutation,
   useSignClaimMutation,
@@ -57,6 +59,7 @@ interface SignDocumentsProps {
 
 export default function SignDocuments({ claimId }: SignDocumentsProps) {
   const { data: claim } = useClaimQuery(claimId);
+  const documentsQuery = useClaimDocumentsQuery(claimId);
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
   const signMutation = useSignClaimMutation();
@@ -148,9 +151,12 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
     setError(null);
 
     try {
+      // Still loading: wait for it, whether the form is uploaded matters.
+      const documents =
+        documentsQuery.data ?? (await documentsQuery.refetch()).data;
       await updateMutation.mutateAsync({
         claimId,
-        data: { signatureAuthority: selectedAuthority },
+        data: signatureAuthorityUpdate(claim, selectedAuthority, documents),
       });
 
       await completeMutation.mutateAsync({

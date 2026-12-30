@@ -18,6 +18,7 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import {
   Button,
   ErrorText,
@@ -94,62 +95,72 @@ export function TransferProgress({
           onDone={onDone}
         />
       )}
-      {managed ? (
-        <OnwardForm
-          key={`${t.onwardTransferDate}-${t.expectedArrivalDate}`}
-          t={t}
-          today={today}
-          busy={act.isPending}
-          onSave={(input) =>
-            act.mutate(() => recordOnwardTransfer(claimId, t.releaseId, input))
-          }
-          onReturned={(reason) =>
-            act.mutate(() => reportOnwardReturned(claimId, t.releaseId, reason))
-          }
-        />
-      ) : (
-        sent && (
-          <ArrivalForm
-            key={t.expectedArrivalDate ?? ''}
+      <ClosedCaseLock control="payoutTransfer">
+        {managed ? (
+          <OnwardForm
+            key={`${t.onwardTransferDate}-${t.expectedArrivalDate}`}
             t={t}
+            today={today}
             busy={act.isPending}
-            onSave={(d) =>
-              act.mutate(() => setExpectedArrival(claimId, t.releaseId, d))
+            onSave={(input) =>
+              act.mutate(() =>
+                recordOnwardTransfer(claimId, t.releaseId, input)
+              )
+            }
+            onReturned={(reason) =>
+              act.mutate(() =>
+                reportOnwardReturned(claimId, t.releaseId, reason)
+              )
             }
           />
-        )
-      )}
+        ) : (
+          sent && (
+            <ArrivalForm
+              key={t.expectedArrivalDate ?? ''}
+              t={t}
+              busy={act.isPending}
+              onSave={(d) =>
+                act.mutate(() => setExpectedArrival(claimId, t.releaseId, d))
+              }
+            />
+          )
+        )}
+      </ClosedCaseLock>
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
       )}
-      <SummaryBlock
-        claimId={claimId}
-        t={t}
-        sent={managed ? sent : !!release?.transfer?.completedOn}
-        onDone={onDone}
-      />
+      <ClosedCaseLock control="payoutTransfer">
+        <SummaryBlock
+          claimId={claimId}
+          t={t}
+          sent={managed ? sent : !!release?.transfer?.completedOn}
+          onDone={onDone}
+        />
+      </ClosedCaseLock>
       {/* v1.6 §7: proof of payment only during an investigation (and the
           evidence published under v1.5 stays visible). */}
       {missing || t.confirmations.length > 0 ? (
-        <div className="space-y-2">
-          <h4 className="text-xs font-medium text-gray-700">
-            Proof of payment{missing ? ' (investigation)' : ''}
-          </h4>
-          {Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
-            (part) => (
-              <Confirmation
-                key={part}
-                claimId={claimId}
-                today={today}
-                t={t}
-                part={part}
-                line={parts.find((p) => p.part === part) ?? null}
-                c={t.confirmations.find((x) => x.part === part) ?? null}
-                onDone={onDone}
-              />
-            )
-          )}
-        </div>
+        <ClosedCaseLock control="payoutTransfer">
+          <div className="space-y-2">
+            <h4 className="text-xs font-medium text-gray-700">
+              Proof of payment{missing ? ' (investigation)' : ''}
+            </h4>
+            {Array.from({ length: t.partsToConfirm }, (_, i) => i + 1).map(
+              (part) => (
+                <Confirmation
+                  key={part}
+                  claimId={claimId}
+                  today={today}
+                  t={t}
+                  part={part}
+                  line={parts.find((p) => p.part === part) ?? null}
+                  c={t.confirmations.find((x) => x.part === part) ?? null}
+                  onDone={onDone}
+                />
+              )
+            )}
+          </div>
+        </ClosedCaseLock>
       ) : null}
     </div>
   );

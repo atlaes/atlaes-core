@@ -15,6 +15,15 @@ import AuthoritySelector from '../AuthoritySelector';
 import DocumentUpload from '../DocumentUpload';
 import ErrorNotice from '../ErrorNotice';
 import {
+  CERTIFIED_FORM_MISSING,
+  IDENTITY_SUB_STEPS,
+  identityAuthority,
+  identitySubStepDone,
+  type IdentitySubStep,
+} from '../form-state';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  claimsKeys,
   useClaimQuery,
   useClaimDocumentsQuery,
   useUpdateClaimMutation,
@@ -30,14 +39,7 @@ import { apiErrorMessage } from '@/lib/api';
 // and nationality): GET /claims/:id/forms/a1002 returns it with Part A
 // pre-filled, in English, Spanish or Portuguese by country of residence.
 // Downloading is offered, not required (a client may already have one).
-type SubStep = 'download' | 'instructions' | 'authority' | 'upload';
-
-const SUB_STEPS: { id: SubStep; title: string }[] = [
-  { id: 'download', title: 'Download Form' },
-  { id: 'instructions', title: 'Instructions' },
-  { id: 'authority', title: 'Select Authority' },
-  { id: 'upload', title: 'Upload Document' },
-];
+const SUB_STEPS = IDENTITY_SUB_STEPS;
 
 interface IdentityVerificationProps {
   claimId: string;
@@ -52,9 +54,11 @@ export default function IdentityVerification({
   const completeMutation = useCompleteStepMutation();
   const uploadMutation = useUploadDocumentMutation();
   const removeMutation = useRemoveDocumentMutation();
+  const queryClient = useQueryClient();
   const { goToNextStep, goToPreviousStep } = useClaimsStore();
 
-  const [currentSubStep, setCurrentSubStep] = useState<SubStep>('download');
+  const [currentSubStep, setCurrentSubStep] =
+    useState<IdentitySubStep>('download');
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [downloaded, setDownloaded] = useState(false);
@@ -63,13 +67,14 @@ export default function IdentityVerification({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [stepError, setStepError] = useState<string | null>(null);
 
-  // Initialize from claim data (identityCertifyingAuthority, separate from
-  // the signature's certifyingAuthority)
+  // Saved answer, else the authority chosen with the signature.
+  const savedAuthority = identityAuthority(claim);
   useEffect(() => {
-    if (claim?.idVerificationAuthority) {
-      setSelectedAuthority(claim.idVerificationAuthority);
-    }
-  }, [claim?.idVerificationAuthority]);
+    if (savedAuthority) setSelectedAuthority(savedAuthority);
+  }, [savedAuthority]);
+
+  // The backend records the download (GET /claims/:id/forms/a1002).
+  const formDownloaded = downloaded || !!claim?.identityFormDownloadedAt;
 
   // Find existing certified ID form document
   const certifiedIdDoc = documents?.find(
@@ -81,13 +86,33 @@ export default function IdentityVerification({
   );
 
   const handleSubStepNext = () => {
+    setStepError(null);
     const nextIndex = currentSubStepIndex + 1;
     if (nextIndex < SUB_STEPS.length) {
       setCurrentSubStep(SUB_STEPS[nextIndex].id);
     }
   };
 
+  // Saved at once: the upload may follow weeks later.
+  const handleAuthorityNext = async () => {
+    if (!selectedAuthority) return;
+    setStepError(null);
+    try {
+      if (claim?.idVerificationAuthority !== selectedAuthority)
+        await updateMutation.mutateAsync({
+          claimId,
+          data: { idVerificationAuthority: selectedAuthority },
+        });
+      handleSubStepNext();
+    } catch (error) {
+      setStepError(
+        apiErrorMessage(error, 'Could not save this step. Please try again.')
+      );
+    }
+  };
+
   const handleSubStepBack = () => {
+    setStepError(null);
     const prevIndex = currentSubStepIndex - 1;
     if (prevIndex >= 0) {
       setCurrentSubStep(SUB_STEPS[prevIndex].id);
@@ -110,6 +135,10 @@ export default function IdentityVerification({
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDownloaded(true);
+      void queryClient.invalidateQueries({
+        queryKey: claimsKeys.detail(claimId),
+        exact: true,
+      });
     } catch (error) {
       setDownloadError(
         apiErrorMessage(error, 'Could not download the form. Please try again.')
@@ -127,6 +156,7 @@ export default function IdentityVerification({
         file,
         role: 'certified_id_form',
       });
+      setStepError(null);
     } catch (error) {
       setUploadError(apiErrorMessage(error, 'Upload failed'));
       throw error;
@@ -148,7 +178,11 @@ export default function IdentityVerification({
   };
 
   const handleContinue = async () => {
-    if (!selectedAuthority || !certifiedIdDoc) return;
+    if (!selectedAuthority) return;
+    if (!certifiedIdDoc) {
+      setStepError(CERTIFIED_FORM_MISSING);
+      return;
+    }
     setStepError(null);
 
     try {
@@ -306,6 +340,8 @@ export default function IdentityVerification({
               onChange={setSelectedAuthority}
             />
 
+            <ErrorNotice message={stepError} />
+
             <div className="claims-substep-nav">
               <button
                 type="button"
@@ -317,11 +353,11 @@ export default function IdentityVerification({
               </button>
               <button
                 type="button"
-                onClick={handleSubStepNext}
+                onClick={handleAuthorityNext}
                 className="claims-btn claims-btn-primary"
-                disabled={!selectedAuthority}
+                disabled={!selectedAuthority || isSubmitting}
               >
-                <span>Next</span>
+                <span>{isSubmitting ? 'Saving...' : 'Next'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
@@ -373,7 +409,7 @@ export default function IdentityVerification({
                 type="button"
                 onClick={handleContinue}
                 className="claims-btn claims-btn-primary"
-                disabled={!certifiedIdDoc || !selectedAuthority || isSubmitting}
+                disabled={!selectedAuthority || isSubmitting}
               >
                 <span>{isSubmitting ? 'Saving...' : 'Continue'}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -389,7 +425,7 @@ export default function IdentityVerification({
       claimId={claimId}
       stepName="identityConfirmationForm"
       title="Identity Verification"
-      description="Have your identity confirmation form certified and upload it."
+      description="Have your identity confirmation form certified and upload it. You can only submit your claim once the certified form is uploaded. If you do not have it yet, choose “Save & exit” and come back when you do: the steps you finished are saved."
       hideContinue
       hideBack
     >
@@ -398,7 +434,11 @@ export default function IdentityVerification({
         <div className="claims-substep-progress">
           {SUB_STEPS.map((step, index) => {
             const isActive = step.id === currentSubStep;
-            const isComplete = index < currentSubStepIndex;
+            const isComplete = identitySubStepDone(
+              step.id,
+              currentSubStep,
+              formDownloaded
+            );
 
             return (
               <div
