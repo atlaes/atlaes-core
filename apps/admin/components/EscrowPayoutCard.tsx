@@ -451,7 +451,7 @@ export function EscrowPayoutCard({
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   {t.closesItself ? (
                     <Link
-                      href="/outstanding-documents"
+                      href="/claims/missing-documents"
                       className="text-xs text-brand-dark underline"
                     >
                       Record a follow-up

@@ -48,6 +48,7 @@ import { formatLongDate } from '../client-updates/schedule';
 import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
+import { escalateTask } from '../staff-tasks/escalation';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { OpsSettingsService } from '../ops-settings';
 import {
@@ -742,15 +743,25 @@ export class PayoutEmailService {
     justOpened: boolean
   ): Promise<void> {
     const { teamLead } = await OpsSettingsService.refundDocuments();
+    // The mail goes out also when the task could not be handed over.
+    const owner = await escalateTask(a.key).catch((error) => {
+      logger.error('Payout: escalated task kept its owner', {
+        key: a.key,
+        ...toErrorMeta(error),
+      });
+      return null;
+    });
+    const to = owner?.email ?? teamLead?.email ?? null;
     // Found late: the same mailbox has just had the notice.
-    if (justOpened && (teamLead?.email ?? null) === (snap.managerEmail || null))
-      return;
-    await sendTaskNoticeEmail({
-      to: teamLead?.email,
+    if (justOpened && to === (snap.managerEmail || null)) return;
+    const sent = await sendTaskNoticeEmail({
+      to,
       subject: `Escalated: ${a.title ?? PAYOUT_TASK_LABELS[a.task]}`,
       lines: [a.detail],
       caseUrl: adminClaimUrl(snap.claim.id),
     }).catch(() => false);
+    if (!sent)
+      logger.error('Payout: escalation notice not delivered', { key: a.key });
   }
 
   /** Open an admin task once per dedupe key; notify ops on creation. */

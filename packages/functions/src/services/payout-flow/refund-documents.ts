@@ -240,14 +240,14 @@ export function refundTask(
       task: 'award_mismatch',
       title: `Reconcile refund · ${reference}`,
       detail: item.awardUnclear
-        ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. The client is not contacted until then.`
+        ? `A further decision is on file for the ${eur(got ?? 0)} credited on ${on}. Record whether it states the additional amount or the revised total. No payout message goes to the client until then.`
         : award === null
-          ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. The client is not contacted until then.`
+          ? `The decision for the ${eur(got ?? 0)} credited on ${on} is on file without a refund amount. Enter the amount from the decision or confirm the match. No payout message goes to the client until then.`
           : item.managerReason
-            ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. The client is not contacted until then.`
+            ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree now, but not before the decision was corrected or replaced. ${item.managerReason} A manager has to approve the match. No payout message goes to the client until then.`
             : amountsMatch(award, got ?? 0)
-              ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. The client is not contacted until then.`
-              : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. The client is not contacted until then.`,
+              ? `The decision and the credit of ${eur(got ?? 0)} on ${on} agree, but it is unclear which payment they belong to. Confirm the match. No payout message goes to the client until then.`
+              : `The decision awards ${eur(award)}, but ${eur(got ?? 0)} was credited on ${on}. Check both and confirm the match or correct the record. No payout message goes to the client until then.`,
       escalate: false,
     };
   }

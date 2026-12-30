@@ -149,6 +149,17 @@ export const refundDocumentsSettingSchema = z.object({
     })
     .nullable()
     .default(null),
+  /** Staff who take the task over on the escalation day (staff user ids). */
+  escalateTo: z
+    .object({
+      first: z.string().uuid().nullable().default(null),
+      /** When the first person had the task already. */
+      second: z.string().uuid().nullable().default(null),
+    })
+    .refine((p) => !p.first || p.first !== p.second, {
+      message: 'Choose two different people',
+    })
+    .default({}),
 });
 export type RefundDocumentsSetting = z.output<
   typeof refundDocumentsSettingSchema

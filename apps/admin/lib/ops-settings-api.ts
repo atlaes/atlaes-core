@@ -125,6 +125,8 @@ export interface RefundDocumentsSetting {
   missingDecision: { alertDay: number; escalateDay: number };
   missingPayment: { alertDay: number; escalateDay: number };
   teamLead: { name: string; email: string } | null;
+  /** Staff user ids: who takes the task over on the escalation day. */
+  escalateTo: { first: string | null; second: string | null };
 }
 
 /** Escrow payout e-mail timers per product (days unless noted). */
