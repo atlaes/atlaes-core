@@ -82,6 +82,8 @@ describe('law-firm package for a VBL refund', () => {
   it('tells ATLAES once when the V0901 has no room for the Aktenzeichen', async () => {
     const LawFirmService = await lawFirmWithS3Stub();
     const mail = await import('./email');
+    const { env } = await import('../utils/env');
+    env.OPS_NOTIFICATION_EMAIL = 'ops@example.com';
     const { AKTENZEICHEN_CUT_WARNING } = await import('./drv-pack/pack');
     const notice = vi
       .spyOn(mail, 'sendOpsLawFirmActivityEmail')

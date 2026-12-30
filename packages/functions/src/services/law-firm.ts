@@ -569,6 +569,16 @@ function adminClaimUrl(claimId: string): string {
 // Service
 // ---------------------------------------------------------------------------
 
+/** One internal notice, in audit_logs.details (see notifyOpsOnce). */
+interface OpsNoticeState {
+  key: string;
+  state: 'sending' | 'sent' | 'failed' | 'no_address';
+  triedAt: string;
+}
+const OPS_NOTICE_RETRY_MS = 60 * 60 * 1000;
+/** A page of the firm waits this long at most for the notice to go out. */
+const OPS_NOTICE_WAIT_MS = 2000;
+
 /** How the "released to the firm" notice names the case. */
 const NEW_CASE_KIND: Record<ClaimCaseType, string> = {
   bav_cashout: 'bAV cash-out',
@@ -1665,10 +1675,13 @@ export class LawFirmService {
 
   /**
    * Internal notice, once per case, kind and `key`, however often the firm
-   * opens the case or clicks. The audit log keeps what was sent (as for
-   * the ended-payout notice). True when ATLAES has been told, now or
-   * before; a notice that could not be sent is tried again next time.
-   * Never throws, never goes to the firm.
+   * opens the case or clicks. One audit-log row per notice keeps its state;
+   * a failed one is tried again after an hour at the earliest, and without
+   * an address (OPS_NOTIFICATION_EMAIL) not before there is one.
+   *
+   * True only when the notice has verifiably gone out, now or before. The
+   * request waits OPS_NOTICE_WAIT_MS for that at most; a slower mail goes
+   * on by itself. Never throws, never goes to the firm.
    */
   private static async notifyOpsOnce(
     claim: ClaimRow,
@@ -1677,54 +1690,91 @@ export class LawFirmService {
     mail: { subject: string; summary: string; detailLines: string[] }
   ): Promise<boolean> {
     const action = `law_firm_notice_${kind}`;
-    try {
-      const mine: string | null = await db.transaction(async (tx: any) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`${action}:${claim.id}`}, 0))`
-        );
-        const [sent] = await tx
-          .select({ id: auditLogs.id })
-          .from(auditLogs)
-          .where(
-            and(
-              eq(auditLogs.resourceId, claim.id),
-              eq(auditLogs.action, action),
-              sql`${auditLogs.details}->>'key' = ${key}`,
-              sql`${auditLogs.details}->>'sent' is distinct from 'false'`
-            )
-          )
-          .limit(1);
-        if (sent) return null;
-        const [log] = await tx
-          .insert(auditLogs)
-          .values({
-            action,
-            resource: 'claim',
-            resourceId: claim.id,
-            details: { key },
-          })
-          .returning({ id: auditLogs.id });
-        return log.id;
-      });
-      if (!mine) return true;
-      const sent = await sendOpsLawFirmActivityEmail({
-        brand: mailBrandForClaim(claim),
-        ...mail,
-        claimUrl: adminClaimUrl(claim.id),
-      }).catch(() => false);
-      if (!sent)
-        await db
-          .update(auditLogs)
-          .set({ details: { key, sent: false } })
-          .where(eq(auditLogs.id, mine));
-      return sent;
-    } catch (error) {
+    const failed = (error: unknown) => {
       logger.error('Law firm: internal notice failed', {
         claimId: claim.id,
         kind,
         error: error instanceof Error ? error.message : String(error),
       });
       return false;
+    };
+    try {
+      const mine: { told: boolean } | { id: string; details: OpsNoticeState } =
+        await db.transaction(async (tx: any) => {
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`${action}:${claim.id}`}, 0))`
+          );
+          const [log] = await tx
+            .select({ id: auditLogs.id, details: auditLogs.details })
+            .from(auditLogs)
+            .where(
+              and(
+                eq(auditLogs.resourceId, claim.id),
+                eq(auditLogs.action, action),
+                sql`${auditLogs.details}->>'key' = ${key}`
+              )
+            )
+            .limit(1);
+          const last = log?.details as OpsNoticeState | undefined;
+          if (last?.state === 'sent') return { told: true };
+          const hasAddress = !!env.OPS_NOTIFICATION_EMAIL;
+          if (last && !hasAddress) return { told: false };
+          if (
+            last &&
+            last.state !== 'no_address' &&
+            Date.now() - Date.parse(last.triedAt) < OPS_NOTICE_RETRY_MS
+          )
+            return { told: false };
+          const details: OpsNoticeState = {
+            key,
+            state: hasAddress ? 'sending' : 'no_address',
+            triedAt: new Date().toISOString(),
+          };
+          const [row] = log
+            ? await tx
+                .update(auditLogs)
+                .set({ details })
+                .where(eq(auditLogs.id, log.id))
+                .returning({ id: auditLogs.id })
+            : await tx
+                .insert(auditLogs)
+                .values({
+                  action,
+                  resource: 'claim',
+                  resourceId: claim.id,
+                  details,
+                })
+                .returning({ id: auditLogs.id });
+          return hasAddress ? { id: row.id, details } : { told: false };
+        });
+      if ('told' in mine) return mine.told;
+      const sending = sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
+        ...mail,
+        claimUrl: adminClaimUrl(claim.id),
+      })
+        .catch(() => false)
+        .then(async (sent) => {
+          const details: OpsNoticeState = {
+            ...mine.details,
+            state: sent ? 'sent' : 'failed',
+          };
+          await db
+            .update(auditLogs)
+            .set({ details })
+            .where(eq(auditLogs.id, mine.id));
+          return sent;
+        })
+        .catch(failed);
+      let timer: NodeJS.Timeout | undefined;
+      const tooSlow = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), OPS_NOTICE_WAIT_MS);
+      });
+      return await Promise.race([sending, tooSlow]).finally(() =>
+        clearTimeout(timer)
+      );
+    } catch (error) {
+      return failed(error);
     }
   }
 

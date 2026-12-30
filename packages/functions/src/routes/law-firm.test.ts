@@ -7,6 +7,7 @@ import {
   expect,
   it,
   vi,
+  type MockInstance,
 } from 'vitest';
 import { readFile } from 'fs/promises';
 import { Hono } from 'hono';
@@ -30,6 +31,7 @@ import { ClientUpdatesService } from '../services/client-updates';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { LawFirmService } from '../services/law-firm';
 import * as mail from '../services/email';
+import { env } from '../utils/env';
 import * as clientMail from '../services/client-updates/emails/send';
 import { OpsSettingsService } from '../services/ops-settings';
 
@@ -1721,66 +1723,116 @@ describe('Law firm portal routes', () => {
         ).json()
       ).claims.find((c: { id: string }) => c.id === id);
 
-    it('ATLAES hears once per set of missing data that no pack can be built', async () => {
-      const notices: { summary: string; detailLines?: string[] }[] = [];
-      const send = vi
-        .spyOn(mail, 'sendOpsLawFirmActivityEmail')
-        .mockImplementation(async (m) => {
-          notices.push(m);
-          return false; // The first one does not get out.
-        });
-      try {
-        const claim = await makeFirmCase({
-          caseType: 'drv_refund',
-          lawFirmRef: '06152-26',
-        });
-        const open = async () =>
-          (
-            await (
-              await request(
-                'GET',
-                `/api/law-firm/claims/${claim.id}`,
-                memberA.token
-              )
-            ).json()
-          ).claim.pack;
-        const download = async () => {
-          const res = await request(
-            'GET',
-            `/api/law-firm/claims/${claim.id}/package`,
-            memberA.token
-          );
-          expect(res.status).toBe(400);
-          return (await res.json()).error as string;
-        };
-        expect(await open()).toMatchObject({ missingDataReported: false });
-        expect(await download()).not.toContain('has been informed');
-        expect(notices).toHaveLength(2);
+    describe('ATLAES hears that no pack can be built', () => {
+      let send: MockInstance<typeof mail.sendOpsLawFirmActivityEmail>;
+      const address = env.OPS_NOTIFICATION_EMAIL;
+      beforeEach(() => {
+        env.OPS_NOTIFICATION_EMAIL = 'ops@example.com';
+        send = vi
+          .spyOn(mail, 'sendOpsLawFirmActivityEmail')
+          .mockResolvedValue(true);
+      });
+      afterEach(() => {
+        env.OPS_NOTIFICATION_EMAIL = address;
+        send.mockRestore();
+      });
 
-        send.mockImplementation(async (m) => {
-          notices.push(m);
-          return true;
-        });
-        notices.length = 0;
-        const error = await download();
+      const incomplete = () =>
+        makeFirmCase({ caseType: 'drv_refund', lawFirmRef: '06152-26' });
+      const reported = async (id: string) =>
+        (
+          await (
+            await request('GET', `/api/law-firm/claims/${id}`, memberA.token)
+          ).json()
+        ).claim.pack.missingDataReported;
+      const download = async (id: string) => {
+        const res = await request(
+          'GET',
+          `/api/law-firm/claims/${id}/package`,
+          memberA.token
+        );
+        expect(res.status).toBe(400);
+        return (await res.json()).error as string;
+      };
+      const markers = (id: string) => testClient`
+        SELECT id, details->>'state' AS state FROM shared.audit_logs
+        WHERE resource_id = ${id} AND action = 'law_firm_notice_data_missing'`;
+      const anHourPasses = (id: string) => testClient`
+        UPDATE shared.audit_logs
+        SET details = jsonb_set(details::jsonb, '{triedAt}',
+          to_jsonb((now() - interval '61 minutes')::text))
+        WHERE resource_id = ${id} AND action = 'law_firm_notice_data_missing'`;
+
+      it('once per set of missing data', async () => {
+        const { id } = await incomplete();
+        const error = await download(id);
         expect(error).toMatch(/case data incomplete.*passport number/);
         expect(error).toContain('ATLAES has been informed');
-        await download();
-        expect((await open()).missingDataReported).toBe(true);
-        expect(notices).toHaveLength(1);
-        expect(notices[0].detailLines?.join(' ')).toContain('passport number');
+        await download(id);
+        expect(await reported(id)).toBe(true);
+        expect(send).toHaveBeenCalledTimes(1);
+        const lines = (n: number) =>
+          send.mock.calls[n][0].detailLines.join(' ');
+        expect(lines(0)).toContain('passport number');
 
         // Another set of missing data is another notice.
         await testDb
           .update(claimsTable)
           .set({ passportNumber: 'X1234567' })
-          .where(eq(claimsTable.id, claim.id));
-        await Promise.all([download(), download()]);
-        expect(notices).toHaveLength(2);
-        expect(notices[1].detailLines?.join(' ')).not.toContain('passport');
-      } finally {
-        send.mockRestore();
-      }
+          .where(eq(claimsTable.id, id));
+        await Promise.all([download(id), download(id)]);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(lines(1)).not.toContain('passport');
+      });
+
+      it('a failed notice is retried after an hour, in the same row', async () => {
+        send.mockResolvedValue(false);
+        const { id } = await incomplete();
+        expect(await reported(id)).toBe(false);
+        expect(await reported(id)).toBe(false);
+        expect(await download(id)).not.toContain('has been informed');
+        expect(send).toHaveBeenCalledTimes(1);
+
+        await anHourPasses(id);
+        send.mockResolvedValue(true);
+        expect(await reported(id)).toBe(true);
+        expect(await reported(id)).toBe(true);
+        expect(send).toHaveBeenCalledTimes(2);
+        const rows = await markers(id);
+        expect(rows.map((r) => r.state)).toEqual(['sent']);
+      });
+
+      it('without an address: one marker, sent once there is one', async () => {
+        env.OPS_NOTIFICATION_EMAIL = '';
+        const { id } = await incomplete();
+        expect(await reported(id)).toBe(false);
+        await anHourPasses(id);
+        expect(await reported(id)).toBe(false);
+        expect(send).not.toHaveBeenCalled();
+        expect((await markers(id)).map((r) => r.state)).toEqual(['no_address']);
+
+        env.OPS_NOTIFICATION_EMAIL = 'ops@example.com';
+        expect(await reported(id)).toBe(true);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect((await markers(id)).map((r) => r.state)).toEqual(['sent']);
+      });
+
+      it('a slow mail service does not hold up the page', async () => {
+        let deliver: (sent: boolean) => void = () => undefined;
+        send.mockImplementation(
+          () => new Promise<boolean>((resolve) => (deliver = resolve))
+        );
+        const { id } = await incomplete();
+        const start = Date.now();
+        expect(await reported(id)).toBe(false);
+        expect(Date.now() - start).toBeLessThan(4000);
+        // Still under way: not sent a second time, and not claimed as sent.
+        expect(await reported(id)).toBe(false);
+        expect(send).toHaveBeenCalledTimes(1);
+        deliver(true);
+        await vi.waitFor(async () => expect(await reported(id)).toBe(true));
+        expect(send).toHaveBeenCalledTimes(1);
+      });
     });
 
     it('takes the same number twice, with a warning while both cases are open', async () => {
