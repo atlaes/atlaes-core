@@ -1197,10 +1197,12 @@ describe('limits', () => {
           .set({ status: end })
           .where(eq(claimsTable.id, claimId));
       expect(await list('caller'), end).toMatchObject({ tasks: [], total: 0 });
-      expect((await call('caller', 'GET', `/${id}`)).status, end).toBe(404);
+      // The closed-case rule of the admin API answers first (403); the
+      // task service on its own would say 404.
+      expect((await call('caller', 'GET', `/${id}`)).status, end).toBe(403);
       expect(
         (await call('caller', 'POST', `/${id}/close`, { note: 'x' })).status
-      ).toBe(404);
+      ).toBe(403);
       expect((await list('case_manager')).total, end).toBe(1);
     }
   });

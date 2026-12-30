@@ -38,6 +38,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { FollowUpsService } from '../services/follow-ups';
 import { ClaimsApplicationService } from '../services/claims-application';
@@ -52,6 +53,7 @@ import files from './files';
 import { adminLetters } from './law-firm-letters';
 import { adminPayouts } from './law-firm-payouts';
 import payoutAdmin from './payout-admin';
+import staffTasksAdmin from './staff-tasks-admin';
 
 const tag = `cc${Math.random().toString(36).slice(2, 8)}`;
 const IBAN = 'DE89370400440532013000';
@@ -69,6 +71,7 @@ app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/admin/payout', payoutAdmin);
 app.route('/api/admin/review', claimReviewAdmin);
 app.route('/api/admin/letters', adminLetters);
+app.route('/api/admin/staff-tasks', staffTasksAdmin);
 app.route('/api/files', files);
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client';
@@ -227,6 +230,7 @@ afterAll(async () => {
   if (claims.length) {
     await db.delete(payoutLines).where(inArray(payoutLines.claimId, claims));
     await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
+    await db.delete(staffTasks).where(inArray(staffTasks.claimId, claims));
     await db.delete(claimsTable).where(inArray(claimsTable.id, claims));
   }
   if (docs.length)
@@ -368,6 +372,36 @@ describe('a closed case for the case manager', () => {
       {}
     );
     expect(contact.status).toBe(400);
+  });
+
+  it('takes staff tasks as follow-up work, in any spelling of the id', async () => {
+    const id = await makeClaim('completed');
+    const made = await call('case_manager', 'POST', '/staff-tasks', {
+      claimId: id.toUpperCase(),
+      type: 'customer_update',
+      title: 'Answer the privacy enquiry',
+      dueDate: '2027-02-01',
+    });
+    expect(made.status).toBe(201);
+    const task = (await json(made)).task.id as string;
+    // The task names the claim: the guard finds it, and still lets it be
+    // worked, for the owner and under a capital-letter id alike.
+    for (const taskId of [task, task.toUpperCase()]) {
+      const moved = await call(
+        'case_manager',
+        'POST',
+        `/staff-tasks/${taskId}/due-date`,
+        { dueDate: '2027-02-02', reason: 'Client asked for a later call' }
+      );
+      expect(moved.status, taskId).toBe(200);
+    }
+    const done = await call('case_manager', 'POST', `/staff-tasks/${task}/close`, {
+      note: 'Answered by e-mail',
+    });
+    expect(done.status).toBe(200);
+    // The claim itself stays closed to changes.
+    const change = await call('case_manager', 'PUT', `/claims/${id}/status`, {});
+    expect(change.status).toBe(403);
   });
 
   it('masks the payout records', async () => {

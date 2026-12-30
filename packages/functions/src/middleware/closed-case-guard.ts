@@ -22,6 +22,7 @@ import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { invoices } from '../drizzle/schema/payout-queue';
 import { documents } from '../drizzle/schema/shared';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import {
   classifyFile,
   redactClaims,
@@ -42,6 +43,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/client-updates\/tasks\/([^/]+)/, clientUpdateTasks],
   [/^\/api\/admin\/client-updates\/contacts\/([^/]+)/, clientContactLog],
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
+  [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
 ];
 
 /** Ids in lower case, as the database returns them. */
@@ -91,9 +93,7 @@ async function jsonBody(c: Context): Promise<Body> {
 /**
  * Every claim a request is about: the one of the path (or of the record the
  * path names, BY_RECORD) and a `claimId` in the body. A new route that names
- * a claim another way belongs in one of the two. After the merge with the
- * staff tasks: `/api/admin/staff-tasks/:id` needs its table in BY_RECORD,
- * and what stays allowed on a closed claim a line in FOLLOW_UP.
+ * a claim another way belongs in one of the two.
  */
 async function claimsOfRequest(c: Context, body: Body): Promise<string[]> {
   const ids = [await claimOfPath(c.req.path)];
@@ -124,6 +124,10 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
   `POST /api/admin/letters/${ID}/(assign|dismiss|complete)`,
+  // Staff tasks are the follow-up work itself: a call, a client update or
+  // a general task on a closed claim can be added and worked.
+  `POST /api/admin/staff-tasks`,
+  `POST /api/admin/staff-tasks/${ID}/(assign|due-date|priority|hard-deadline|edit|close|reopen)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */
