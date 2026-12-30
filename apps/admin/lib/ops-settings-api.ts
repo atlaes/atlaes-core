@@ -57,6 +57,8 @@ export interface StaffTaskOwnersSetting {
   /** Managers. */
   privacy_request: string | null;
   retention_review: string | null;
+  /** A manager; reviews cases six months without a decision. */
+  senior_review: string | null;
   /** Calls to a pension office. */
   pension_office_call: string | null;
 }

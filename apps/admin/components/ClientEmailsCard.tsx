@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mail, Send } from 'lucide-react';
 import {
-  completeReviewTask,
   confirmDraftDates,
   draftPlaceholders,
   getClientUpdateCase,
@@ -18,6 +17,7 @@ import {
   sendTask,
   updateTaskDraft,
   type ClientMessageContext,
+  type ClientUpdateCase,
   type ClientUpdateTask,
   type ClientUpdateTemplateInfo,
   type SendOutcome,
@@ -31,6 +31,9 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
+import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
+import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
   if (!outcome || outcome.sent) return null;
@@ -137,10 +140,15 @@ function Composer({
 function DraftTask({
   task,
   template,
+  data,
+  to,
   onChanged,
 }: {
   task: ClientUpdateTask;
   template: ClientUpdateTemplateInfo | undefined;
+  data: ClientUpdateCase;
+  /** The client's address as shown here; the server compares it. */
+  to: string | null;
   onChanged: () => void;
 }) {
   const [subject, setSubject] = useState(task.draftSubject ?? '');
@@ -165,11 +173,15 @@ function DraftTask({
   const send = useMutation({
     mutationFn: async () => {
       if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
-      return sendTask(task.id, { promisedUpdateDate: promised || null });
+      return sendTask(task.id, { promisedUpdateDate: promised || null, expectedTo: to });
     },
     onSuccess: (outcome) => {
       if (outcome.sent || dirty) onChanged();
     },
+  });
+  const checked = useMutation({
+    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? { draftSubject: subject, draftBody: body } : {}), evidenceChecked: true }),
+    onSuccess: () => { send.reset(); onChanged(); },
   });
   const datesChanged = postingDateChange(task);
   const confirm = useMutation({
@@ -206,6 +218,11 @@ function DraftTask({
           {confirm.isError && <ErrorText error={confirm.error} fallback="Could not save" />}
         </div>
       )}
+      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} unsaved={dirty} onChanged={onChanged} />
+      {(task.templateKey === 'M5' || task.templateKey === 'M6B') && (
+        <DraftReviewer task={task} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} disabled={dirty} onChanged={onChanged} />
+      )}
+      {to && <p className="text-xs text-gray-600">Goes to {to}</p>}
       <Field label="Subject" htmlFor={`task-subject-${task.id}`}>
         <input id={`task-subject-${task.id}`} value={subject} onChange={(e) => setSubject(e.target.value)} className={inputClass} />
       </Field>
@@ -248,8 +265,15 @@ function DraftTask({
         <Button size="sm" disabled={(!dirty && !old) || save.isPending} onClick={() => save.mutate()}>
           {save.isPending ? 'Saving…' : 'Save draft'}
         </Button>
+        <DiscardDraft task={task} onChanged={onChanged} />
       </div>
       <Problems outcome={send.data} />
+      {send.data && !send.data.sent && needsEvidenceCheck(send.data.problems) && (
+        <Button size="sm" disabled={checked.isPending} onClick={() => checked.mutate()}>
+          {checked.isPending ? 'Saving…' : 'I have checked the text against the new contact'}
+        </Button>
+      )}
+      {checked.isError && <ErrorText error={checked.error} fallback="Could not save the check" />}
       {send.isError && <ErrorText error={send.error} fallback="Could not send the update" />}
       {save.isError && <ErrorText error={save.error} fallback="Could not save the draft" />}
     </li>
@@ -271,32 +295,6 @@ function OpenPromise({ claimId, date, onChanged }: { claimId: string; date: stri
       </Button>
       {settle.isError && <ErrorText error={settle.error} fallback="Could not save" />}
     </div>
-  );
-}
-
-/** The +6 months senior review: closes with complaint filed or not. */
-function ReviewTask({ task, onChanged }: { task: ClientUpdateTask; onChanged: () => void }) {
-  const [complaintFiled, setComplaintFiled] = useState(false);
-  const [note, setNote] = useState('');
-  const done = useMutation({
-    mutationFn: () => completeReviewTask(task.id, { complaintFiled, note: note.trim() || null }),
-    onSuccess: onChanged,
-  });
-  return (
-    <li className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
-      <p className="font-medium text-amber-900">
-        Senior review due {formatDate(task.dueDate)} · {task.assignedTo}
-      </p>
-      <label className="flex items-center gap-2 text-gray-800">
-        <input type="checkbox" checked={complaintFiled} onChange={(e) => setComplaintFiled(e.target.checked)} />
-        A complaint was filed with the office
-      </label>
-      <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Note (optional)" className={inputClass} />
-      <Button size="sm" disabled={done.isPending} onClick={() => done.mutate()}>
-        {done.isPending ? 'Saving…' : 'Mark review done'}
-      </Button>
-      {done.isError && <ErrorText error={done.error} fallback="Could not close the review" />}
-    </li>
   );
 }
 
@@ -395,9 +393,9 @@ export function ClientEmailsCard({
               <ul className="space-y-3">
                 {open.map((t) =>
                   t.kind === 'senior_review' ? (
-                    <ReviewTask key={t.id} task={t} onChanged={refreshCase} />
+                    <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} onChanged={refreshCase} />
                   )
                 )}
               </ul>
@@ -412,7 +410,7 @@ export function ClientEmailsCard({
                   <li key={t.id} className="py-2">
                     <details>
                       <summary className="cursor-pointer text-gray-900">
-                        {formatDate(t.sentAt, true)} · {t.kind === 'senior_review' ? 'Senior review done' : t.sentSubject ?? templates.get(t.templateKey ?? '')?.title ?? 'Update'}
+                        {formatDate(t.sentAt, true)} · {t.kind === 'senior_review' ? `Six-month review by ${t.assignedTo}${t.variables?.reviewerRole ? `, ${t.variables.reviewerRole}` : ''}` : t.sentSubject ?? templates.get(t.templateKey ?? '')?.title ?? 'Update'}
                       </summary>
                       {t.sentBody && <p className="mt-2 whitespace-pre-line text-gray-600">{t.sentBody}</p>}
                     </details>

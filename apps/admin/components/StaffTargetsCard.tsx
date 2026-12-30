@@ -22,6 +22,7 @@ const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['eligibility_review', 'Free eligibility review: answer'],
   ['payout_alert', 'Payment check'],
   ['internal_review', 'Internal review: answer'],
+  ['senior_review', 'Six-month review'],
 ];
 
 /**

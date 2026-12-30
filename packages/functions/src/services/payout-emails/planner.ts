@@ -165,6 +165,11 @@ export interface PlannerCase {
   decision: PlannerDecision | null;
   /** A client-uploaded decision waits for admin verification. */
   pendingUpload: boolean;
+  /**
+   * A decision staff recorded that is internal until it is checked. Only
+   * its objection deadline matters: nothing goes to the client.
+   */
+  unchecked?: { id: string; formal: FormalDeadline | null } | null;
   releases: PlannerRelease[];
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
@@ -483,12 +488,17 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
           ? r.decisionId === d.id
           : !!r.signedOn && r.signedOn >= d.atlaesReceivedAt)
     );
-  if (d?.formal && d.reviewOutcome !== 'confirmed' && !paidOut && !c.closed) {
-    const { status, date } = d.formal;
+  const deadlines = [
+    ...(d && d.reviewOutcome !== 'confirmed' && !paidOut ? [d] : []),
+    ...(c.unchecked ? [c.unchecked] : []),
+  ];
+  for (const { id, formal } of c.closed ? [] : deadlines) {
+    if (!formal) continue;
+    const { status, date } = formal;
     if (status === 'unverified')
       task(
         'deadline_unverified',
-        `deadline_unverified:${d.id}`,
+        `deadline_unverified:${id}`,
         'No verified objection deadline is on file for this decision. Check the notification date and the formal objection deadline with Vividius now and record both on the claim.',
         null,
         true
@@ -496,7 +506,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     else if (status === 'passed')
       task(
         'deadline_passed',
-        `deadline_passed:${d.id}:${date}`,
+        `deadline_passed:${id}:${date}`,
         `The recorded formal objection deadline (${date}) appears to have passed. Clarify the next step with Vividius now.`,
         null,
         true
@@ -504,7 +514,7 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     else if (date && diffDays(c.today, date) <= SHORT_DEADLINE_DAYS)
       task(
         'deadline_short',
-        `deadline_short:${d.id}:${date}`,
+        `deadline_short:${id}:${date}`,
         `The formal objection deadline is ${date}, ${diffDays(c.today, date)} days away, and the client has not confirmed the decision.`,
         null,
         true

@@ -64,6 +64,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
+  // Six months without a decision (services/client-updates/senior-review.ts).
+  senior_review: {
+    label: 'Six-month review',
+    capability: 'internal_reviews.answer',
+    targetWorkingDays: 1,
+  },
   // Due by the response date of the request (services/privacy/requests.ts),
   // not by this number.
   privacy_request: {
@@ -118,6 +124,7 @@ export type StaffTaskSource =
   | 'lead'
   | 'payout_task'
   | 'internal_review'
+  | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action';

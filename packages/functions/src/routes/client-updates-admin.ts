@@ -24,6 +24,7 @@ import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import { PayoutFlowService } from '../services/payout-flow';
+import { REVIEWER_ROLES } from '../services/client-updates/senior-review';
 import { readinessGated } from '../services/payout-flow/readiness';
 import {
   CLIENT_MESSAGE_LIMITS,
@@ -130,6 +131,8 @@ router.get('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
 
 const draftPatchSchema = z.object({
   templateKey: z.enum(CLIENT_UPDATE_TEMPLATES).optional(),
+  replaceEdits: z.boolean().optional(),
+  evidenceChecked: z.boolean().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
@@ -176,6 +179,7 @@ const sendSchema = z.object({
   promisedUpdateDate: isoDate.nullable().optional(),
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
+  expectedTo: z.string().max(255).nullable().optional(),
 });
 
 /**
@@ -205,15 +209,60 @@ router.post(
   }
 );
 
-const completeSchema = z.object({
-  complaintFiled: z.boolean(),
-  note: z.string().max(5000).nullable().optional(),
+/**
+ * POST /tasks/:taskId/discard { reason } — a draft nobody will send, or
+ * (whoever may finish it) a six-month review a decision has overtaken.
+ */
+router.post(
+  '/tasks/:taskId/discard',
+  validateUuidParams('taskId'),
+  requireCapability('customer.contact'),
+  async (c) => {
+    const parsed = await parseJson(
+      c,
+      z.object({ reason: z.string().trim().min(3).max(500) })
+    );
+    if (!parsed.ok) return parsed.res;
+    try {
+      const taskId = c.req.param('taskId') as string;
+      const task = await ClientUpdatesService.getTask(taskId);
+      if (
+        task?.kind === 'senior_review' &&
+        !can(await staffRoleOf(c), 'internal_reviews.answer')
+      )
+        return c.json(
+          { success: false, error: 'Only a manager can close the review' },
+          403
+        );
+      await ClientUpdatesService.discardDraft(
+        taskId,
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Client-update discard');
+    }
+  }
+);
+
+const reviewerSchema = z.object({
+  reviewerId: z.string().uuid(),
+  reviewerRole: z.enum(REVIEWER_ROLES),
+  reviewerName: z.string().trim().max(100).nullable().optional(),
 });
 
-/** POST /tasks/:taskId/complete — close a senior-review task (→ M6A / M6B). */
+const completeSchema = reviewerSchema.extend({
+  complaintFiled: z.boolean(),
+  reason: z.string().trim().min(3).max(5000),
+  clientText: z.string().max(5000).nullable().optional(),
+});
+
+/** POST /tasks/:taskId/complete — finish the six-month review (→ M6A / M6B). */
 router.post(
   '/tasks/:taskId/complete',
   validateUuidParams('taskId'),
+  requireCapability('internal_reviews.answer'),
   async (c) => {
     const parsed = await parseJson(c, completeSchema);
     if (!parsed.ok) return parsed.res;
@@ -283,11 +332,7 @@ const caseFieldsSchema = z.object({
   pensionOffice: z.string().max(255).nullable().optional(),
   communicationOwner: z.string().max(100).nullable().optional(),
   communicationOwnerEmail: z.string().email().max(255).nullable().optional(),
-  reviewerName: z.string().max(100).nullable().optional(),
-  reviewerRole: z
-    .enum(['head of customer service', 'managing director'])
-    .nullable()
-    .optional(),
+  reviewer: reviewerSchema.optional(),
   caseManagerSignature: z.string().max(2000).nullable().optional(),
   submissionDate: isoDate.nullable().optional(),
   openCustomerTask: z

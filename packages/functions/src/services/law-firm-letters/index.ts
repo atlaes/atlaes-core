@@ -867,11 +867,15 @@ export class LawFirmLettersService {
           // The upload day is the closest we know unless ATLAES enters it.
           // The objection deadline never follows from it.
           receivedAt: input.receivedAt || dayOf(letter.createdAt),
+          atlaesReceivedAt: dayOf(letter.createdAt),
           notificationDate: input.notificationDate,
           objectionDeadline: input.objectionDeadline,
           confirmRefundDecision: input.confirmRefundDecision,
           decisionTypeOverride: override,
           letterType: letter.letterType,
+          // The letter itself becomes the decision file, once checked.
+          documentId: letter.documentId,
+          verifyFirst: true,
         },
         actor
       );

@@ -37,6 +37,18 @@ export interface ClientUpdateTask {
   sentBody: string | null;
   promisedUpdateDate: string | null;
   createdAt: string | null;
+  /** Staff changed the text; another template would replace it. */
+  edited?: boolean;
+}
+
+/** How the client e-mails name the person who reviewed the case. */
+export const REVIEWER_ROLES = ['head of customer service', 'managing director'] as const;
+
+export interface ReviewerChoice {
+  reviewerId: string;
+  reviewerRole: string;
+  /** Only used when the staff account has no name. */
+  reviewerName?: string | null;
 }
 
 export interface ClientUpdateTemplateInfo {
@@ -53,6 +65,8 @@ export interface ClientUpdateCase {
     claimant: string;
     stage: string | null;
     communicationOwner: string;
+    reviewerName: string | null;
+    reviewerRole: string | null;
     nextClientUpdateDue: string | null;
     /** Closed case: the client was still promised news by this date. */
     openPromise: string | null;
@@ -77,6 +91,8 @@ export interface ClientUpdateCase {
   warnings: { kind: string; since: string; detail: string }[];
   tasks: ClientUpdateTask[];
   templates: ClientUpdateTemplateInfo[];
+  /** Templates what is on file supports. */
+  applicableTemplates: string[];
 }
 
 const BASE = '/admin/client-updates';
@@ -120,6 +136,11 @@ export async function updateTaskDraft(
     /** E2A / originals: the client's deadline; rewrites the draft. */
     customerActionDue?: string;
     variables?: Record<string, string | null>;
+    templateKey?: string;
+    /** The changed text may be replaced. */
+    replaceEdits?: boolean;
+    /** The text was checked against what was logged after it. */
+    evidenceChecked?: boolean;
   }
 ): Promise<ClientUpdateTask> {
   const { data } = await apiClient.patch(`${BASE}/tasks/${taskId}`, patch);
@@ -142,7 +163,7 @@ export async function confirmDraftDates(taskId: string): Promise<void> {
 
 export function sendTask(
   taskId: string,
-  input: { promisedUpdateDate?: string | null }
+  input: { promisedUpdateDate?: string | null; expectedTo?: string | null }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
 }
@@ -166,9 +187,23 @@ export function isOldDeadlineDraft(task: ClientUpdateTask): boolean {
 
 export async function completeReviewTask(
   taskId: string,
-  input: { complaintFiled: boolean; note?: string | null }
+  input: ReviewerChoice & { complaintFiled: boolean; reason: string; clientText?: string | null }
 ): Promise<void> {
   await apiClient.post(`${BASE}/tasks/${taskId}/complete`, input);
+}
+
+/** The reviewer the client reads about in M5 and M6B. */
+export async function setReviewer(claimId: string, reviewer: ReviewerChoice): Promise<void> {
+  await apiClient.patch(`${BASE}/claims/${claimId}`, { reviewer });
+}
+
+export async function discardDraft(taskId: string, reason: string): Promise<void> {
+  await apiClient.post(`${BASE}/tasks/${taskId}/discard`, { reason });
+}
+
+export async function getClientUpdateTask(taskId: string): Promise<ClientUpdateTask> {
+  const { data } = await apiClient.get(`${BASE}/tasks/${taskId}`);
+  return data.task;
 }
 
 /** Placeholders the backend refuses on send: {{token}} and [bracketed] slots. */
@@ -178,7 +213,7 @@ export function draftPlaceholders(text: string): string[] {
     if (found.indexOf(p) === -1) found.push(p);
   };
   const token = /\{\{\s*([^}]*?)\s*\}\}/g;
-  const bracket = /\[[^\]\n]{1,120}\]/g;
+  const bracket = /\[[^\]\n]{1,400}\]/g;
   let m: RegExpExecArray | null;
   while ((m = token.exec(text))) add(`{{${m[1]}}}`);
   while ((m = bracket.exec(text))) add(m[0]);

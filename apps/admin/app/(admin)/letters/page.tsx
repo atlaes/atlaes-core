@@ -638,7 +638,8 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       {action === 'record_decision' && !hideForm && (
         <>
           <p className="text-sm text-gray-600">
-            Records this Bescheid on the case. Enter the notification date and
+            Records this Bescheid on the case. It stays internal until it is
+            verified and published under “Escrow payout” on the claim. Enter the notification date and
             the formal objection deadline once Vividius verified both; they are
             never calculated. Without them the case gets an urgent alert.
           </p>

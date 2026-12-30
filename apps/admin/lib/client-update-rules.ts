@@ -1,0 +1,49 @@
+/** Rules of the client update cards; tested from packages/functions. */
+
+/** The templates a draft can change to, its own first. */
+export function templateChoices<T extends { key: string; title: string }>(
+  templates: T[],
+  applicable: string[],
+  current: string | null
+): T[] {
+  return [
+    ...templates.filter((t) => t.key === current),
+    ...templates.filter((t) => t.key !== current && applicable.includes(t.key)),
+  ];
+}
+
+/** Changing the template throws away what staff wrote: ask first. */
+export function switchNeedsConfirm(
+  task: { edited?: boolean },
+  unsaved: boolean
+): boolean {
+  return unsaved || !!task.edited;
+}
+
+/** The server stopped only for something logged after the draft. */
+export function needsEvidenceCheck(problems: string[]): boolean {
+  return problems.some((p) => p.includes('was logged after this draft'));
+}
+
+export interface ReviewForm {
+  reviewerId: string;
+  reviewerRole: string;
+  reviewerName: string;
+  reason: string;
+}
+
+/** What is still missing before a review can be saved; null: ready. */
+export function reviewMissing(
+  form: ReviewForm,
+  people: { id: string; name: string | null }[],
+  withReason = true
+): string | null {
+  const person = people.find((p) => p.id === form.reviewerId);
+  if (!person) return 'Choose who reviewed the case.';
+  if (!person.name && !form.reviewerName.trim())
+    return 'Enter the name the client will read.';
+  if (!form.reviewerRole) return 'Choose the role the client will read.';
+  if (withReason && form.reason.trim().length < 3)
+    return 'Write down the reason.';
+  return null;
+}

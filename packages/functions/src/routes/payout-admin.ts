@@ -137,8 +137,13 @@ router.get('/claims/:id', validateUuidParams('id'), async (c) => {
 router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
   try {
     const form = await c.req.formData();
+    // A new file, or `documentId`: one that is already on the claim.
     const file = form.get('file');
-    if (!file || typeof file === 'string')
+    const documentId = form.get('documentId');
+    const reuse = typeof documentId === 'string' && documentId !== '';
+    if (reuse && !z.string().uuid().safeParse(documentId).success)
+      return bad(c, { documentId: 'uuid' });
+    if (!reuse && (!file || typeof file === 'string'))
       return bad(c, { file: 'Bescheid file required' });
     const str = (k: string) => {
       const v = form.get(k);
@@ -183,29 +188,37 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
       if (!parsed.success) return bad(c, parsed.error.flatten());
       periods = parsed.data;
     }
-    const decision = await PayoutFlowService.recordDecision(
-      pid(c, 'id'),
-      {
-        file,
-        receivedAt,
-        decisionDate,
-        office: str('office'),
-        refundAmountEur: amount,
-        periods,
-        runExtraction: str('runExtraction') !== 'false',
-        recipient: recipient as DecisionRecipient | null,
-        atlaesReceivedAt,
-        reviewBy,
-        notificationDate,
-        objectionDeadline,
-        // Admin uploads are verified on entry; publish=false keeps a draft.
-        publish: str('publish') !== 'false',
-        source: 'admin',
-        confirmRefundDecision: str('confirmRefundDecision') === 'true',
-        decisionTypeOverride,
-      },
-      actorOf(c)
-    );
+    const input = {
+      receivedAt,
+      decisionDate,
+      office: str('office'),
+      refundAmountEur: amount,
+      periods,
+      runExtraction: str('runExtraction') !== 'false',
+      recipient: recipient as DecisionRecipient | null,
+      atlaesReceivedAt,
+      reviewBy,
+      notificationDate,
+      objectionDeadline,
+      // GPR: internal until "Verify and publish", whatever is sent here.
+      // bAV: verified on entry; publish=false keeps a draft.
+      verifyFirst: true,
+      publish: str('publish') !== 'false',
+      confirmRefundDecision: str('confirmRefundDecision') === 'true',
+      decisionTypeOverride,
+    };
+    const decision = reuse
+      ? await PayoutFlowService.recordDecisionFromFile(
+          pid(c, 'id'),
+          documentId,
+          input,
+          actorOf(c)
+        )
+      : await PayoutFlowService.recordDecision(
+          pid(c, 'id'),
+          { ...input, file: file as File, source: 'admin' },
+          actorOf(c)
+        );
     const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
     return c.json({ success: true, decision, note }, 201);
   } catch (error) {
@@ -581,6 +594,8 @@ const publishSchema = z.object({
   objectionDeadline: isoDate.nullish(),
   confirmRefundDecision: z.boolean().optional(),
   decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
+  // Why it is right although it does not fit the case.
+  conflictReason: z.string().trim().min(5).max(1000).nullish(),
 });
 
 router.post(

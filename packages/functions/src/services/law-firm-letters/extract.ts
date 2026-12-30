@@ -684,3 +684,27 @@ export const MATCH_REASON_LABELS: Record<LetterMatchReason, string> = {
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
 };
+
+/**
+ * Whether a decision read from its file is about this case: the name and
+ * the insurance number as printed. Null: not printed, or not on the case.
+ */
+export function identityFits(
+  c: LetterCandidate,
+  read: { name?: string | null; vsnr?: string | null }
+): { name: boolean | null; vsnr: boolean | null } {
+  const name = nameWords(read.name);
+  const persons = personsOf(c);
+  const known = caseVsnr(c);
+  const vsnr = read.vsnr ? compact(read.vsnr) : '';
+  return {
+    name:
+      name.length && persons.length
+        ? persons.some((p) => canBe(name, p, true))
+        : null,
+    vsnr:
+      vsnr.length >= 10 && known.length
+        ? known.some((k) => vsnr.includes(k) || k.includes(vsnr))
+        : null,
+  };
+}

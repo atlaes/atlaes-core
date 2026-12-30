@@ -33,6 +33,7 @@ import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
+import { SentUpdateLink } from '@/components/ClientUpdateTools';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { ClaimStageCard } from '@/components/claim/ClaimStageCard';
 import { ClaimTabBar, ClaimTabPanel } from '@/components/claim/ClaimTabs';
@@ -138,6 +139,8 @@ interface TimelineItem {
   title: string;
   body?: string | null;
   actor?: string | null;
+  /** Client update: opens the text as sent. */
+  sentTaskId?: string | null;
 }
 
 /** Flat label/value row, Stripe-style: label left in grey, value right. */
@@ -213,6 +216,7 @@ function TimelineList({ items }: { items: TimelineItem[] }) {
             <div className="min-w-0">
               <p className="text-sm text-gray-900">{item.title}</p>
               {item.body && <p className="whitespace-pre-line text-sm text-gray-600">{item.body}</p>}
+              {item.sentTaskId && <SentUpdateLink taskId={item.sentTaskId} />}
               <p className="text-xs text-gray-400">{formatDate(item.at, true)}{item.actor ? ` · ${item.actor}` : ''}</p>
             </div>
           </li>
@@ -294,6 +298,7 @@ export default function ClaimDetailPage() {
       const meta = (entry.metadata ?? {}) as Record<string, any>;
       if (meta.type === 'admin_note') return { id: entry.id, at: entry.createdAt, kind: 'note', title: 'Note', body: meta.note, actor: 'ops' };
       if (meta.type === 'client_message') return { id: entry.id, at: entry.createdAt, kind: 'message', title: `E-mail to the client: ${meta.subject}`, body: meta.body, actor: meta.adminEmail ?? 'ops' };
+      if (meta.type === 'client_update') return { id: entry.id, at: entry.createdAt, kind: 'message', title: `Client update sent: ${meta.subject}`, body: meta.promisedUpdateDate ? `Next update promised by ${formatDate(meta.promisedUpdateDate)}` : null, actor: meta.adminEmail ?? 'ops', sentTaskId: meta.taskId };
       if (meta.type === 'law_firm_event') {
         return {
           id: entry.id, at: entry.createdAt, kind: 'firm',
@@ -323,7 +328,7 @@ export default function ClaimDetailPage() {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: 'V0901 answers changed', body: null, actor: 'ops' };
       }
       if (meta.action === 'decision_type_overridden' || meta.action === 'decision_upload_rejected') {
-        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: meta.action === 'decision_type_overridden' ? 'Recorded as a refund decision although it did not read as one' : 'Client upload rejected: not the refund decision', body: meta.note ?? null, actor: 'ops' };
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: meta.action === 'decision_type_overridden' ? 'Recorded as a refund decision although it did not read as one' : meta.byStaff ? 'Recorded file rejected: not the refund decision' : 'Client upload rejected: not the refund decision', body: meta.note ?? null, actor: 'ops' };
       }
       if (meta.type === 'direct_submission') {
         const title = ({ direct_pack_generated: 'Direct pack generated', direct_pack_released: 'Direct pack released for dispatch', direct_pack_release_withdrawn: 'Direct pack release withdrawn', direct_submission_dispatched: `Submitted to the DRV${meta.date ? ` on ${formatDate(meta.date)}` : ''}${meta.sender ? ` by ${meta.sender}` : ''}`, direct_refund_payment_confirmed: `Client confirmed payment${meta.date ? ` (${formatDate(meta.date)})` : ''}` } as Record<string, string>)[String(meta.action)] ?? String(meta.action);

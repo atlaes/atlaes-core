@@ -22,6 +22,7 @@ const ROWS: [Row, string][] = [
   ['privacy_request', 'Privacy request'],
   ['retention_review', 'Retention trial run to check'],
   ['pension_office_call', 'Call to a pension office'],
+  ['senior_review', 'Six-month review'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -78,7 +79,10 @@ export function StaffTaskOwnersCard() {
             // Asked by a person, answered by a manager only.
             const review = key === 'internal_review';
             const managers =
-              review || key === 'privacy_request' || key === 'retention_review';
+              review ||
+              key === 'senior_review' ||
+              key === 'privacy_request' ||
+              key === 'retention_review';
             const choices = managers
               ? reviewers.data
               : key === 'pension_office_call'

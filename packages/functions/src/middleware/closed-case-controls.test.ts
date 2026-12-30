@@ -113,6 +113,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     `POST ${UPDATES}/tasks/t1/confirm-dates`,
     `POST ${UPDATES}/tasks/t1/send`,
     `POST ${UPDATES}/tasks/t1/complete`,
+    `POST ${UPDATES}/tasks/t1/discard`,
   ],
   contactPause: [`PUT ${PAYOUT}/claims/c1/contact-pause`],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],

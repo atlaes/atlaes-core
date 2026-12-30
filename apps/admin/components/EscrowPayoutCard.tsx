@@ -29,7 +29,10 @@ import {
   type EscrowDecision,
   type EscrowRelease,
   type EscrowTransfer,
+  type WaitingDecision,
 } from '@/lib/escrow-payout-api';
+import { DecisionFromFile } from '@/components/DecisionFromFile';
+import { findingsMissing } from '@/lib/decision-check-rules';
 import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
 import {
   DecisionOverride,
@@ -48,6 +51,7 @@ import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
 import { PayoutReleaseDetail } from './PayoutReleaseDetail';
+import { useCan } from '@/contexts/AuthContext';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -279,12 +283,21 @@ export function EscrowPayoutCard({
               that the decision has not arrived.
             </p>
           )}
-          {s.pendingUpload && (
+          {s.pendingUploads.map((u) => (
             <PublishUpload
+              key={u.decisionId}
               claimId={claimId}
               today={s.today}
-              upload={s.pendingUpload}
+              upload={u}
               withDeadline={s.readinessGated}
+              onDone={refresh}
+            />
+          ))}
+          {s.pendingUploads.length === 0 && s.decisionFiles.length > 0 && (
+            <DecisionFromFile
+              claimId={claimId}
+              today={s.today}
+              files={s.decisionFiles}
               onDone={refresh}
             />
           )}
@@ -666,20 +679,23 @@ function PublishUpload({
   today: string;
   /** DRV decisions carry a formal objection deadline; bAV does not. */
   withDeadline: boolean;
-  upload: {
-    decisionId: string;
-    uploadedAt: string | null;
-    documentUrl: string | null;
-    rejectionWording: boolean;
-  };
+  upload: WaitingDecision;
   onDone: () => void;
 }) {
-  const [receivedAt, setReceivedAt] = useState('');
-  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(today);
+  const [receivedAt, setReceivedAt] = useState(upload.receivedAt ?? '');
+  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(
+    upload.atlaesReceivedAt
+  );
   const [reviewBy, setReviewBy] = useState('');
-  const [recipient, setRecipient] = useState<DecisionRecipient>('client');
-  const [notificationDate, setNotificationDate] = useState('');
-  const [deadline, setDeadline] = useState('');
+  const [recipient, setRecipient] = useState<DecisionRecipient>(
+    upload.recipient ?? 'client'
+  );
+  const [notificationDate, setNotificationDate] = useState(
+    upload.notificationDate ?? ''
+  );
+  const [deadline, setDeadline] = useState(upload.objectionDeadline ?? '');
+  const [conflictReason, setConflictReason] = useState('');
+  const mayOverride = useCan()('decision.override_type');
   const [confirmed, setConfirmed] = useState(false);
   const [override, setOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
@@ -695,6 +711,7 @@ function PublishUpload({
         objectionDeadline: deadline || null,
         confirmRefundDecision: confirmed,
         decisionTypeOverride: override ? overrideReason.trim() : null,
+        conflictReason: conflictReason.trim() || null,
       }),
     onSuccess: onDone,
   });
@@ -703,6 +720,7 @@ function PublishUpload({
       rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
     onSuccess: onDone,
   });
+  const held = findingsMissing(upload.findings, conflictReason, mayOverride);
   const mustConfirm = needsDecisionConfirmation(publish.error);
   const blocked = isNotADecision(publish.error);
   const overridden =
@@ -710,10 +728,10 @@ function PublishUpload({
   return (
     <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
       <p>
-        The client uploaded a copy of the decision
-        {upload.uploadedAt
-          ? ` on ${formatDate(upload.uploadedAt, true)}`
-          : ''}.{' '}
+        {upload.byClient
+          ? 'The client uploaded a copy of the decision'
+          : 'A decision was recorded and is internal until it is checked'}
+        {upload.uploadedAt ? ` on ${formatDate(upload.uploadedAt, true)}` : ''}.{' '}
         {upload.documentUrl && (
           <a
             href={upload.documentUrl}
@@ -721,7 +739,7 @@ function PublishUpload({
             rel="noopener noreferrer"
             className="underline"
           >
-            Open the upload
+            Open the file
           </a>
         )}
       </p>
@@ -732,6 +750,40 @@ function PublishUpload({
           ? 'Enter the objection deadline once Vividius verified it; without it the case gets an urgent alert. The client sees the decision when the refund is matched.'
           : 'Publishing shows it to the client and starts the review.'}
       </p>
+      <p>
+        Decision of{' '}
+        {upload.decisionDate ? formatDate(upload.decisionDate) : '–'}
+        {' · '}
+        {upload.office ?? 'office not recorded'}
+        {' · '}
+        {upload.refundAmountEur === null
+          ? 'no amount'
+          : `€${upload.refundAmountEur.toFixed(2)}`}
+      </p>
+      {upload.findings.length > 0 && (
+        <ul className="list-disc space-y-1 pl-5">
+          {upload.findings.map((f) => (
+            <li key={f.code} className={f.blocking ? 'text-red-700' : ''}>
+              {f.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      {upload.findings.some((f) => f.blocking) && (
+        <Field
+          label="Why is the file right for this case?"
+          htmlFor={`conflict-${upload.decisionId}`}
+          hint={held ?? 'For our records only.'}
+        >
+          <input
+            id={`conflict-${upload.decisionId}`}
+            value={conflictReason}
+            maxLength={1000}
+            onChange={(e) => setConflictReason(e.target.value)}
+            className={inputClass}
+          />
+        </Field>
+      )}
       <div className="grid gap-2 sm:grid-cols-4">
         <Field label="Received by" htmlFor="pub-recipient">
           <select
@@ -819,7 +871,7 @@ function PublishUpload({
                 refused before you confirm.
               </strong>
             )}
-            I opened the upload and confirm that the pension office grants the
+            I opened the file and confirm that the pension office grants the
             refund.
           </span>
         </label>
@@ -828,6 +880,7 @@ function PublishUpload({
         variant="primary"
         disabled={
           publish.isPending ||
+          !!held ||
           (mustConfirm && !confirmed) ||
           ((blocked || override) && !overridden) ||
           !receivedAt ||
@@ -838,13 +891,17 @@ function PublishUpload({
         Verify and publish
       </Button>{' '}
       {rejectReason === null ? (
-        <Button onClick={() => setRejectReason('')}>Reject this upload</Button>
+        <Button onClick={() => setRejectReason('')}>Reject this file</Button>
       ) : (
         <div className="space-y-2 border-t border-amber-200 pt-2">
           <Field
             label="Why is this not the refund decision? (required)"
             htmlFor="reject-upload"
-            hint="For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out."
+            hint={
+              upload.byClient
+                ? 'For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out.'
+                : 'For our records only. The client sees nothing. If it came from a DRV letter, that letter is open again.'
+            }
           >
             <textarea
               id="reject-upload"
@@ -859,7 +916,7 @@ function PublishUpload({
             disabled={reject.isPending || rejectReason.trim().length < 5}
             onClick={() => reject.mutate()}
           >
-            Reject this upload
+            Reject this file
           </Button>{' '}
           <Button onClick={() => setRejectReason(null)}>Cancel</Button>
           {reject.isError && (

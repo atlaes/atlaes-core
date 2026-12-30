@@ -100,6 +100,7 @@ const REVIEW_TYPES = [
   'eligibility_review',
   'drv_letter',
   'internal_review',
+  'senior_review',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
   REVIEW_TYPES.includes(t.type);
@@ -187,7 +188,7 @@ export function taskTarget(
     t.createdByRule === 'internal_review_answered'
   )
     return { path, hash: 'internal-reviews', label: 'Open internal review' };
-  if (t.type === 'customer_update')
+  if (t.type === 'customer_update' || t.type === 'senior_review')
     return { path, hash: 'client-emails', label: 'Open client e-mails' };
   return { path, hash: 'tasks', label: 'Open task' };
 }

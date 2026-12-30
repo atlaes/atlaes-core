@@ -1116,7 +1116,7 @@ describe('work from before the tasks', () => {
 
     const run = await call('manager', 'POST', '/backfill', { dryRun: false });
     expect(run.body.missing).toEqual(dry.body.missing);
-    expect(Object.values(run.body.stillMissing)).toEqual([0, 0, 0, 0, 0]);
+    expect(Object.values(run.body.stillMissing)).toEqual([0, 0, 0, 0, 0, 0]);
     const rows = await mine();
     expect(rows.map((r: any) => r.dedupeKey)).toEqual(
       [
@@ -1135,7 +1135,7 @@ describe('work from before the tasks', () => {
       expect(r).toMatchObject({ receivedAt: old, dueDate: '2026-12-15' });
 
     const again = await call('manager', 'POST', '/backfill', { dryRun: false });
-    expect(Object.values(again.body.missing)).toEqual([0, 0, 0, 0, 0]);
+    expect(Object.values(again.body.missing)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(await mine()).toEqual(rows);
   });
 

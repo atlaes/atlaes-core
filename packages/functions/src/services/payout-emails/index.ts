@@ -28,7 +28,7 @@ import { env } from '../../utils/env';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { documents, users } from '../../drizzle/schema/shared';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import {
   payoutDecisions,
   payoutReleases,
@@ -161,7 +161,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   transfer_record_incomplete: 'Record the SummitFX payment to the client',
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
-  decision_upload: 'Client uploaded a decision: verify and publish',
+  decision_upload: 'Refund decision to check: verify and publish',
   deadline_unverified: 'Objection deadline not verified',
   deadline_short: 'Objection deadline is close',
   deadline_passed: 'Objection deadline appears to have passed',
@@ -375,6 +375,11 @@ export class PayoutEmailService {
     const pendingUpload = decisions.some(
       (d) => !d.publishedAt && d.source === 'client_upload'
     );
+    // Recorded by staff, internal until checked: its deadline runs anyway.
+    const internal =
+      resolveCaseType(claim) === 'drv_refund'
+        ? decisions.find((d) => !d.publishedAt && d.source === 'admin')
+        : undefined;
     const releases = await db
       .select()
       .from(payoutReleases)
@@ -560,6 +565,9 @@ export class PayoutEmailService {
             }
           : null,
         pendingUpload,
+        unchecked: internal
+          ? { id: internal.id, formal: formalDeadline(internal, today) }
+          : null,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
         signingPaused:
@@ -721,6 +729,8 @@ export class PayoutEmailService {
       urgent: boolean;
       detail: string;
       title?: string;
+      /** Shown in the platform only, without the notice to ops. */
+      inAppOnly?: boolean;
     }
   ): Promise<boolean> {
     const [row] = await db
@@ -742,7 +752,7 @@ export class PayoutEmailService {
       PAYOUT_TASK_LABELS[a.task]
     );
     // Ops get their own mail for these, every day (alertEndedPayout).
-    if (a.task === 'ended_claim_payout') return true;
+    if (a.task === 'ended_claim_payout' || a.inAppOnly) return true;
     if (PLATFORM_ONLY_TASKS.includes(a.task)) return true;
     const name =
       [snap.claim.firstName, snap.claim.lastName].filter(Boolean).join(' ') ||

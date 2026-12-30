@@ -328,7 +328,8 @@ export interface SendCheckResult {
   problems: string[];
 }
 
-const LEFTOVER_PLACEHOLDER = /\[[^\]\n]{1,120}\]/;
+// The longest slot ("reviewOutcome") has 142 characters.
+const LEFTOVER_PLACEHOLDER = /\[[^\]\n]{1,400}\]/;
 
 export function checkBeforeSend(input: SendCheckInput): SendCheckResult {
   const problems: string[] = [];
