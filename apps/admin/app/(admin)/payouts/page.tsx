@@ -5,6 +5,12 @@ import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
 import {
+  filterPayouts,
+  payoutDone,
+  payoutHref,
+  type PayoutTab as Tab,
+} from '@/lib/payout-detail-rules';
+import {
   PAYOUT_OVERVIEW_KEY,
   getPayoutOverview,
   type PayoutOverviewRow,
@@ -34,22 +40,25 @@ import {
  * arrival estimate for today). Staff act on the payout itself.
  */
 
-type Tab = 'open' | 'history' | 'all';
-type Method = 'all' | PayoutOverviewRow['method'];
-
 const euro = (n: number) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(
     n
   );
 
 const tone = (r: PayoutOverviewRow): Tone =>
-  r.status === 'received'
+  payoutDone(r)
     ? 'good'
     : r.status === 'not_received' || r.alerts.length
       ? 'bad'
       : r.status === 'on_hold'
         ? 'wait'
         : 'info';
+
+/** The currency only says something for a conversion. */
+const methodText = (r: PayoutOverviewRow) =>
+  r.method === 'FX' && r.currency
+    ? `${r.methodName} (${r.currency})`
+    : (r.methodName ?? '');
 
 const COLUMNS = [
   'Payout ID',
@@ -63,6 +72,9 @@ const COLUMNS = [
   'Received',
   'Parts',
   'Status',
+  'Progress',
+  'Outstanding EUR',
+  'Reason',
   'Next action',
   'Owner',
   'Alert',
@@ -101,13 +113,16 @@ function csvOf(rows: PayoutOverviewRow[]): string {
       r.clientName,
       r.netEur.toFixed(2),
       r.signedAt?.slice(0, 10) ?? '',
-      r.method === 'FX' ? `FX ${r.currency ?? ''}`.trim() : r.method,
+      methodText(r),
       r.destination,
       r.sentOn,
       r.expectedArrival,
       r.receivedOn,
       `${r.parts.sent}/${r.parts.total}`,
       r.statusLabel,
+      r.progress,
+      r.outstandingEur.toFixed(2),
+      r.reason,
       r.nextAction,
       r.owner,
       r.alerts.join('; '),
@@ -160,54 +175,20 @@ export default function PayoutsOverviewPage() {
   const [tab, setTab] = useState<Tab>('open');
   const [focus, setFocus] = useState<null | 'attention' | 'today'>(null);
   const [search, setSearch] = useState('');
-  const [method, setMethod] = useState<Method>('all');
+  const [method, setMethod] = useState('all');
   const [status, setStatus] = useState<string>('all');
 
   const rows = useMemo(() => {
     if (!q.data) return [];
-    const { today } = q.data;
-    const s = search.trim().toLowerCase();
-    const list = q.data.rows.filter((r) => {
-      if (tab === 'open' && r.status === 'received') return false;
-      if (tab === 'history' && r.status !== 'received') return false;
-      if (
-        focus === 'attention' &&
-        !(r.alerts.length || r.status === 'not_received')
-      )
-        return false;
-      if (
-        focus === 'today' &&
-        !(
-          r.expectedArrival === today &&
-          (r.status === 'in_transit' || r.status === 'part_sent')
-        )
-      )
-        return false;
-      if (method !== 'all' && r.method !== method) return false;
-      if (status !== 'all' && r.status !== status) return false;
-      if (
-        s &&
-        ![r.payoutId, r.clientName, r.destination, r.owner ?? '', r.claimId]
-          .join(' ')
-          .toLowerCase()
-          .includes(s)
-      )
-        return false;
-      return true;
-    });
-    // Open: oldest signature first. History: newest receipt first.
-    return tab === 'history'
-      ? [...list].sort((a, b) =>
-          (b.receivedOn ?? '').localeCompare(a.receivedOn ?? '')
-        )
-      : list;
+    return filterPayouts(
+      q.data.rows,
+      { tab, focus, search, method, status },
+      q.data.today
+    );
   }, [q.data, tab, focus, search, method, status]);
 
   const statuses = useMemo(
-    () =>
-      Array.from(
-        new Map((q.data?.rows ?? []).map((r) => [r.status, r.statusLabel]))
-      ),
+    () => [...new Set((q.data?.rows ?? []).map((r) => r.statusLabel))],
     [q.data]
   );
 
@@ -286,14 +267,14 @@ export default function PayoutsOverviewPage() {
               onChange={(e) => setSearch(e.target.value)}
             />
             <select
-              className={`${inputClass} w-36`}
+              className={`${inputClass} w-56`}
               value={method}
-              onChange={(e) => setMethod(e.target.value as Method)}
+              onChange={(e) => setMethod(e.target.value)}
             >
               <option value="all">All methods</option>
-              <option value="SEPA">SEPA</option>
-              <option value="SWIFT">SWIFT</option>
-              <option value="FX">FX (SummitFX)</option>
+              <option value="SEPA">SEPA in EUR</option>
+              <option value="SWIFT">SWIFT in EUR</option>
+              <option value="FX">SummitFX managed conversion</option>
             </select>
             <select
               className={`${inputClass} w-44`}
@@ -301,8 +282,8 @@ export default function PayoutsOverviewPage() {
               onChange={(e) => setStatus(e.target.value)}
             >
               <option value="all">All statuses</option>
-              {statuses.map(([k, label]) => (
-                <option key={k} value={k}>
+              {statuses.map((label) => (
+                <option key={label} value={label}>
                   {label}
                 </option>
               ))}
@@ -326,9 +307,14 @@ export default function PayoutsOverviewPage() {
                 {rows.map((r) => (
                   <tr key={r.releaseId}>
                     <Td nowrap={false}>
-                      <div>{r.clientName}</div>
                       <Link
                         href={`/claims/${r.claimId}`}
+                        className="block hover:underline"
+                      >
+                        {r.clientName}
+                      </Link>
+                      <Link
+                        href={payoutHref(r)}
                         className="whitespace-nowrap font-mono text-xs text-blue-600 underline"
                       >
                         {r.payoutId}
@@ -341,9 +327,7 @@ export default function PayoutsOverviewPage() {
                     <Td nowrap={false}>
                       <div>{r.destination}</div>
                       <div className="text-xs text-gray-500">
-                        {r.method === 'FX'
-                          ? `FX ${r.currency ?? ''}`.trim()
-                          : r.method}
+                        {methodText(r)}
                       </div>
                     </Td>
                     <Td className="text-xs">
@@ -359,6 +343,19 @@ export default function PayoutsOverviewPage() {
                       <StatusDot tone={tone(r)} wrap>
                         {r.statusLabel}
                       </StatusDot>
+                      {r.progress && (
+                        <div className="text-xs text-gray-500">
+                          So far: {r.progress}
+                        </div>
+                      )}
+                      {r.reason && (
+                        <div className="text-xs text-gray-500">{r.reason}</div>
+                      )}
+                      {r.outstandingEur > 0 && r.parts.sent > 0 && (
+                        <div className="text-xs text-gray-500">
+                          {euro(r.outstandingEur)} outstanding
+                        </div>
+                      )}
                       {r.parts.total > 1 && (
                         <div className="text-xs text-gray-500">
                           {r.parts.sent} of {r.parts.total} parts

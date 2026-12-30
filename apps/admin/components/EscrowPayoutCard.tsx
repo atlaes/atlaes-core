@@ -35,6 +35,7 @@ import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
 } from '@/components/DecisionOverride';
+import { METHOD_NAMES } from '@/lib/payout-detail-rules';
 import { getClaimDetail } from '@/lib/admin-api';
 import {
   ENDED_CLIENT_TEXT,
@@ -45,6 +46,7 @@ import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
+import { PayoutReleaseDetail } from './PayoutReleaseDetail';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -58,6 +60,7 @@ import {
 
 const TEMPLATE_LABELS: Record<string, string> = {
   E1R: 'E1R payout invitation (decision matched)',
+  E2G: 'E2G first payout reminder',
   E2R: 'E2R payout reminder',
   E1A: 'E1A review + release invitation',
   E1B: 'E1B review only (late decision)',
@@ -72,15 +75,11 @@ const TEMPLATE_LABELS: Record<string, string> = {
   E4D: 'E4D transfer on its way',
   E4R: 'E4R payment confirmation available',
   E4A: 'E4A payment sent',
-  E4B: 'E4B TransferMate payment sent',
+  E4B: 'E4B SummitFX payment sent',
   E5: 'E5 arrival check',
 };
 
-const ROUTE_LABEL: Record<string, string> = {
-  A: 'SEPA (EUR)',
-  B: 'TransferMate',
-  C: 'SWIFT (EUR)',
-};
+const ROUTE_LABEL = METHOD_NAMES;
 
 /**
  * Claim page: escrow payout controls. Payout hold and contact pause,
@@ -101,6 +100,9 @@ export function EscrowPayoutCard({
   const refresh = () => {
     // A payout alert is also a staff task on this page.
     queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+    queryClient.invalidateQueries({
+      queryKey: ['admin-payout-detail', claimId],
+    });
     return queryClient.invalidateQueries({ queryKey: key });
   };
   const act = useMutation({
@@ -317,6 +319,22 @@ export function EscrowPayoutCard({
         </ClosedCaseLock>
       )}
 
+      {s.readinessGated && (s.releases ?? []).length > 0 && (
+        <div className="space-y-3">
+          {(s.releases ?? []).map((r) => (
+            <PayoutReleaseDetail
+              key={r.releaseId}
+              claimId={claimId}
+              releaseId={r.releaseId}
+              title={`Payout ${r.releaseId.slice(0, 8)} · ${euro(r.clientAmountEur)} to the client`}
+              today={s.today}
+              templateLabels={TEMPLATE_LABELS}
+              onChanged={refresh}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (
         <div className="space-y-3">
@@ -359,7 +377,9 @@ export function EscrowPayoutCard({
                 today={s.today}
                 t={t}
                 release={s.releases.find((x) => x.releaseId === t.releaseId)}
-                routeLabel={t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+                routeLabel={
+                  t.route ? ROUTE_LABEL[t.route] : 'Method not chosen'
+                }
                 onDone={refresh}
               />
             ) : (
@@ -1546,7 +1566,7 @@ function TransferRow({
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-medium">
-          {t.route ? ROUTE_LABEL[t.route] : 'Route not chosen'}
+          {t.route ? ROUTE_LABEL[t.route] : 'Method not chosen'}
         </span>
         <span className="text-xs text-gray-500">
           signed {formatDate(t.signedAt, true)}

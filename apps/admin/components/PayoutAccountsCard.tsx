@@ -23,7 +23,7 @@ const HINT: Record<PayoutAccountEntry['key'], string> = {
   atlaes:
     'Receives the ATLAES share (payout queue line 1, reference = invoice number) and is printed on the payment declaration. Clients cannot sign until it is set.',
   summitfx_collection:
-    'Route 2 payouts (conversion through SummitFX) are paid into this account. The reference field is the provider’s required reference.',
+    'SummitFX managed conversions are paid into this account. The reference field is the provider’s required reference.',
 };
 
 const EMPTY: PayoutAccountInput = {
@@ -296,7 +296,7 @@ function AccountRow({ entry }: { entry: PayoutAccountEntry }) {
                   onClick={() => {
                     if (
                       window.confirm(
-                        `Confirm that ${a.holder} holds this account?\n\nIBAN ${a.iban}\n\nThe payment instruction names this holder. Confirm only after you have checked this with TransferMate.`
+                        `Confirm that ${a.holder} holds this account?\n\nIBAN ${a.iban}\n\nThe payment instruction names this holder. Confirm only after you have checked this with SummitFX.`
                       )
                     )
                       confirmHolder.mutate();

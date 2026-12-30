@@ -5,12 +5,14 @@ import apiClient from './api';
 
 export type OverviewStatus =
   | 'on_hold'
+  | 'unsigned'
   | 'preparing'
   | 'part_sent'
   | 'funding'
   | 'in_transit'
   | 'not_received'
-  | 'received';
+  | 'received'
+  | 'completed';
 
 export interface PayoutOverviewRow {
   claimId: string;
@@ -19,7 +21,9 @@ export interface PayoutOverviewRow {
   clientName: string;
   netEur: number;
   signedAt: string | null;
-  method: 'SEPA' | 'SWIFT' | 'FX';
+  /** Null while a reopened payout is not signed again. */
+  method: 'SEPA' | 'SWIFT' | 'FX' | null;
+  methodName: string | null;
   currency: string | null;
   destination: string;
   sentOn: string | null;
@@ -29,6 +33,11 @@ export interface PayoutOverviewRow {
   parts: { sent: number; total: number };
   status: OverviewStatus;
   statusLabel: string;
+  /** On hold: how far it had come. */
+  progress: string | null;
+  outstandingEur: number;
+  /** Of a hold or an investigation. */
+  reason: string | null;
   nextAction: string;
   owner: string | null;
   nextFollowUpOn: string | null;
