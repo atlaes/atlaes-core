@@ -5,8 +5,16 @@
  *
  *   GET  /claims/:id                     review state (checklist, correction,
  *                                        filing date, release + blocker)
- *   POST /claims/:id/approve             { checklist? } → released now or on
- *                                        the filing date
+ *   PUT  /claims/:id/checks              GPR: { item, answer: ok | not_ok |
+ *                                        null, note?, seen } — one point of
+ *                                        the checklist, saved at once
+ *   PUT  /claims/:id/a1002-date          GPR: { certifiedOn: YYYY-MM-DD |
+ *                                        null, seen }
+ *   POST /claims/:id/approve             { checklist? } → refused while a
+ *                                        point is open. GPR then waits for
+ *                                        POST /api/admin/claims/:id/law-firm/
+ *                                        release; others are released now or
+ *                                        on the filing date
  *   POST /claims/:id/request-correction  { message, documentRole?, part?,
  *                                        accepts?, dueDate? }, or several:
  *                                        { items: [...], dueDate? }
@@ -32,6 +40,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
 import { ClaimReviewService } from '../services/claim-review';
+import { answerCheck, recordCertificationDate } from '../services/claim-checks';
 import { ClientRequestError, LIMITS } from '../services/client-requests';
 import { verifyUpload } from '../services/unchecked-uploads';
 
@@ -82,6 +91,17 @@ const correctionBody = z.union([
   }),
   correctionItem.extend({ dueDate: isoDate.nullish() }),
 ]);
+const version = z.string().max(4000);
+const checkBody = z.object({
+  item: z.string().max(40),
+  answer: z.enum(['ok', 'not_ok']).nullable(),
+  note: z.string().trim().max(1000).nullish(),
+  seen: version,
+});
+const a1002DateBody = z.object({
+  certifiedOn: isoDate.nullable(),
+  seen: version,
+});
 const fileFromBody = z.object({ fileFrom: isoDate.nullable() });
 const resetBody = z.object({ reason: z.string().max(500).optional() });
 
@@ -102,6 +122,28 @@ router.get('/claims/:id', validateUuidParams('id'), async (c) => {
     return c.json({ success: true, review: await state(id(c)) });
   } catch (error) {
     return fail(c, error, 'Loading the check');
+  }
+});
+
+router.put('/claims/:id/checks', validateUuidParams('id'), async (c) => {
+  const parsed = checkBody.safeParse(await json(c));
+  if (!parsed.success) return badRequest(c, parsed.error);
+  try {
+    await answerCheck(id(c), userId(c), parsed.data);
+    return c.json({ success: true, review: await state(id(c)) });
+  } catch (error) {
+    return fail(c, error, 'Saving the check');
+  }
+});
+
+router.put('/claims/:id/a1002-date', validateUuidParams('id'), async (c) => {
+  const parsed = a1002DateBody.safeParse(await json(c));
+  if (!parsed.success) return badRequest(c, parsed.error);
+  try {
+    await recordCertificationDate(id(c), userId(c), parsed.data);
+    return c.json({ success: true, review: await state(id(c)) });
+  } catch (error) {
+    return fail(c, error, 'Saving the certification date');
   }
 });
 

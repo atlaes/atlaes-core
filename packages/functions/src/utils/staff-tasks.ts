@@ -83,6 +83,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'customer.contact',
     targetWorkingDays: 0,
   },
+  // Approved GPR claim whose filing date has come: a person releases it
+  // (services/staff-tasks/release-ready.ts).
+  firm_release: {
+    label: 'Release to the law firm',
+    capability: 'claims.release',
+    targetWorkingDays: 1,
+  },
   // Six months without a decision (services/client-updates/senior-review.ts).
   senior_review: {
     label: 'Six-month review',
@@ -148,6 +155,7 @@ export type StaffTaskSource =
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'firm_release'
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'

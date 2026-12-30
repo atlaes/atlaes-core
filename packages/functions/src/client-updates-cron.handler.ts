@@ -7,7 +7,8 @@
 // figures for managers instead); this function already has
 // the ops address and the admin URL that check needs.
 // And the ATLAES check's daily part (services/claim-review.ts): approved
-// claims whose earliest filing date has come go to the firm, and clients
+// claims whose earliest filing date has come go to the firm (a GPR claim
+// gets a staff task instead: only a person releases it), and clients
 // waiting for that date get the "has anything changed?" mail.
 // Last, the staff tasks are compared with the work behind them
 // (services/staff-tasks/sources.ts, daily), and overdue ones are shown to a
@@ -32,6 +33,7 @@ async function runOverdueCheck(problem: NoteProblem): Promise<number | null> {
 
 async function runReviewDaily(problem: NoteProblem): Promise<{
   released: number;
+  readyForRelease: number;
   confirmationsSent: number;
 } | null> {
   try {

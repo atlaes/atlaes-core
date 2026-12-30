@@ -25,6 +25,10 @@ import { claimLetters } from './drv-letters-admin';
 import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
+import {
+  isReleasedByPersonOnly,
+  releaseByPerson,
+} from '../services/firm-release';
 import { PayoutFlowService } from '../services/payout-flow';
 import { withMaskedClaimBank } from '../services/payout-flow/release-detail';
 import { AdminOverviewService } from '../services/admin-overview';
@@ -1212,13 +1216,16 @@ admin.put(
 admin.post(
   '/claims/:id/law-firm/release',
   validateUuidParams('id'),
+  requireCapability('claims.release'),
   async (c) => {
     try {
       const user = c.get('user');
-      const result = await LawFirmService.releaseToFirm(
-        c.req.param('id'),
-        user.id
-      );
+      const id = c.req.param('id') as string;
+      // GPR: the answer says what is in the way, and that the client was
+      // asked for a new A1002 (services/firm-release.ts).
+      const result = (await isReleasedByPersonOnly(id))
+        ? await releaseByPerson(id, user.id)
+        : await LawFirmService.releaseToFirm(id, user.id);
       return c.json({ success: true, ...result });
     } catch (error) {
       const message =
@@ -1237,6 +1244,7 @@ admin.post(
 admin.post(
   '/claims/:id/law-firm/rerelease',
   validateUuidParams('id'),
+  requireCapability('claims.release'),
   async (c) => {
     try {
       const user = c.get('user');

@@ -107,6 +107,7 @@ import {
   isoToday,
   releaseBlockMessage,
   releaseBlockWithPapers,
+  type OrdinaryBlock,
   type ReleaseBlock,
   type ReleaseGateInput,
 } from './claim-review-rules';
@@ -120,6 +121,11 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
+import {
+  gprGateOf,
+  releaseByPerson,
+  releasedByPersonOnly,
+} from './firm-release';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -475,14 +481,16 @@ export async function releaseBlockOf(
     id: string;
     orderFlow?: string | null;
   },
-  now = new Date()
-): Promise<ReleaseBlock | null> {
+  now = new Date(),
+  /** The caller's transaction. */
+  exec: any = db
+): Promise<OrdinaryBlock | null> {
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
-    missing: (await missingPapersOf(claim)).length,
-    unchecked: (await openUncheckedUploads(claim)).length,
+    missing: (await missingPapersOf(claim, exec)).length,
+    unchecked: (await openUncheckedUploads(claim, exec)).length,
   });
   if (block) return block;
-  return (await hasEffectiveWithdrawal(claim.id)) ? 'ended' : null;
+  return (await hasEffectiveWithdrawal(claim.id, exec)) ? 'ended' : null;
 }
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
@@ -513,7 +521,7 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
         }
       : null,
     carrier:
-      resolveCaseType(claim) === 'drv_refund' ? carrierOf(claim) : undefined,
+      resolveCaseType(claim) === 'drv_refund' ? officeOf(claim) : undefined,
   });
 }
 
@@ -523,7 +531,7 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
  * data does not name one office, and for a surviving spouse, whose pack
  * ATLAES prepares by hand.
  */
-function carrierOf(claim: ClaimRow): {
+export function officeOf(claim: ClaimRow): {
   name: string | null;
   address: string | null;
 } {
@@ -1039,7 +1047,8 @@ export class LawFirmService {
    * ATLAES check, earliest filing date) and it is not released yet, then
    * mails the firm. Assigns it first when no firm is set. Used after
    * approval, when a hold is cleared, on the filing date (daily cron).
-   * Returns what blocked it, or null when it is (now) with the firm.
+   * Returns what blocked it, or null when it is (now) with the firm. A GPR
+   * case is never released here: that is a person's step.
    */
   static async releaseIfReady(
     claimId: string,
@@ -1048,6 +1057,14 @@ export class LawFirmService {
   ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
     const row = await this.getClaimRow(claimId);
     if (!row) throw new Error('Claim not found');
+    // GPR: only a person releases a case or ends its stop
+    // (services/firm-release.ts). Nothing but the assignment happens here.
+    if (releasedByPersonOnly(row)) {
+      const { block } = await gprGateOf(row, asOf);
+      if (!block && !row.lawFirmId)
+        await this.assignClaimToDefaultFirm(claimId, actorId);
+      return { released: false, block };
+    }
     const block = await releaseBlockOf(row, asOf);
     if (block) return { released: false, block };
     if (!row.lawFirmId) {
@@ -2425,6 +2442,17 @@ export class LawFirmService {
   ): Promise<{ releasedAt: Date; skipped?: true }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
+    if (releasedByPersonOnly(claim)) {
+      if (!adminUserId)
+        throw new Error('Invalid release: a person has to release this case');
+      const r = await releaseByPerson(claimId, adminUserId, asOf);
+      if (!r.releasedAt)
+        throw new Error(r.message ?? 'Invalid release: not released');
+      return {
+        releasedAt: r.releasedAt,
+        ...(r.alreadyReleased ? { skipped: true as const } : {}),
+      };
+    }
     const route =
       claim.handlingRoute ?? defaultHandlingRoute(resolveCaseType(claim));
     if (route !== 'law_firm' || !claim.lawFirmId) {

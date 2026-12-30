@@ -27,6 +27,7 @@ import {
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
+import { filesChanged } from '../claim-checks';
 import {
   earlierVersions,
   makeEarlier,
@@ -602,6 +603,10 @@ export class StaffRequests {
             actorId: actor.id,
             reason: 'Replaced by ATLAES',
           });
+          await filesChanged(tx, claim.id, {
+            actorId: actor.id,
+            reason: 'A file of a request was accepted',
+          });
         }
       }
       await audit(tx, actor, 'client_request_accepted', r, { replaced });
@@ -693,6 +698,10 @@ export class StaffRequests {
         await syncUploadTask(tx, r.claimId, {
           actorId: actor.id,
           reason: 'Taken out by ATLAES',
+        });
+        await filesChanged(tx, r.claimId, {
+          actorId: actor.id,
+          reason: input.reason,
         });
       }
       await tx

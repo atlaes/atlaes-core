@@ -14,6 +14,7 @@
  *   - its earliest filing date (file_from), if any, has been reached.
  */
 
+import { gprChecks } from './claim-check-rules';
 import type {
   ClaimCaseType,
   ClaimDocumentRole,
@@ -32,7 +33,13 @@ export type ReleaseBlock =
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
-  | 'file_from';
+  | 'file_from'
+  // GPR only, checked when a person releases it (services/firm-release.ts).
+  | 'files_changed'
+  | 'pack_data_missing'
+  | 'office_unknown'
+  | 'a1002_date_unknown'
+  | 'a1002_too_old';
 
 export interface ReleaseGateInput {
   status: string;
@@ -46,7 +53,7 @@ export interface ReleaseGateInput {
 }
 
 /** Why the claim cannot go to the firm now, or null when it can. */
-export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
+export function releaseBlock(input: ReleaseGateInput): OrdinaryBlock | null {
   if (input.status === 'draft') return 'draft';
   if (['rejected', 'completed'].includes(input.status)) return 'ended';
   if (input.route !== 'law_firm') return 'not_law_firm';
@@ -66,7 +73,7 @@ export function releaseBlock(input: ReleaseGateInput): ReleaseBlock | null {
 export function releaseBlockWithPapers(
   input: ReleaseGateInput,
   papers: { missing: number; unchecked: number }
-): ReleaseBlock | null {
+): OrdinaryBlock | null {
   const block = releaseBlock(input);
   if (
     block === 'draft' ||
@@ -81,8 +88,18 @@ export function releaseBlockWithPapers(
   return block;
 }
 
+/** The ordinary gate; services/firm-release.ts words its own blocks. */
+export type OrdinaryBlock = Exclude<
+  ReleaseBlock,
+  | 'files_changed'
+  | 'pack_data_missing'
+  | 'office_unknown'
+  | 'a1002_date_unknown'
+  | 'a1002_too_old'
+>;
+
 export function releaseBlockMessage(
-  block: ReleaseBlock,
+  block: OrdinaryBlock,
   input: Pick<ReleaseGateInput, 'submissionHold' | 'fileFrom'>
 ): string {
   switch (block) {
@@ -105,7 +122,7 @@ export function releaseBlockMessage(
     case 'survivor_pack':
       return 'Invalid release: the paperwork for a surviving-spouse claim is prepared by hand; the firm portal cannot build it yet';
     case 'file_from':
-      return `Invalid release: the claim can only be filed from ${input.fileFrom}; it is released on that day`;
+      return `Invalid release: the claim can only be filed from ${input.fileFrom}`;
   }
 }
 
@@ -189,34 +206,6 @@ const COMMON_CHECKS: ReviewChecklistItem[] = [
   },
 ];
 
-const DRV_CHECKS: ReviewChecklistItem[] = [
-  {
-    key: 'a1002',
-    label:
-      'A1002 is notarised/certified, A3 is signed and dated, data matches the passport',
-  },
-  {
-    key: 'abmeldung',
-    label:
-      'Abmeldung (or the typed last address and move-out date) matches the claim',
-  },
-];
-
-/** The intake asks a surviving spouse for no Abmeldung. */
-const SURVIVOR_CHECKS: ReviewChecklistItem[] = [
-  ...DRV_CHECKS.filter((i) => i.key !== 'abmeldung'),
-  {
-    key: 'late_spouse',
-    label:
-      'Death certificate and the late spouse’s passport are readable and match the late spouse details',
-  },
-  {
-    key: 'marriage_certificate',
-    label:
-      'Marriage certificate names both spouses and was issued after the date of death',
-  },
-];
-
 const BAV_CHECKS: ReviewChecklistItem[] = [
   {
     key: 'provider',
@@ -233,8 +222,9 @@ export function reviewChecklistFor(
   caseType: ClaimCaseType,
   survivor = false
 ): ReviewChecklistItem[] {
-  if (survivor) return [...COMMON_CHECKS, ...SURVIVOR_CHECKS];
-  if (caseType === 'drv_refund') return [...COMMON_CHECKS, ...DRV_CHECKS];
+  // GPR: answered one by one (services/claim-checks.ts).
+  if (survivor || caseType === 'drv_refund')
+    return gprChecks(survivor).map(({ key, label }) => ({ key, label }));
   if (caseType === 'bav_cashout') return [...COMMON_CHECKS, ...BAV_CHECKS];
   return COMMON_CHECKS;
 }
