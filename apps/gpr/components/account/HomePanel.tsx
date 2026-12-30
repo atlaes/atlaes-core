@@ -13,7 +13,13 @@ import {
   TextLink,
 } from './primitives';
 import { Stepper } from './Stepper';
-import { headline, isStopped, payoutTodo, type TodoItem } from './home-state';
+import {
+  headline,
+  isClosed,
+  isStopped,
+  payoutTodo,
+  type TodoItem,
+} from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -61,6 +67,8 @@ export const HOME_COPY = {
   buttons: {
     uploadDocuments: 'Upload requested documents',
     uploadLetter: 'Upload a letter',
+    contact: 'Contact us',
+    allClaims: 'See your claims',
   },
 } as const;
 
@@ -199,6 +207,31 @@ export function HomePanel({ data }: { data: AccountCase }) {
     return (
       <Column>
         <PageTitle lead={lead}>{title}</PageTitle>
+        <p>
+          <TextLink href="/account/updates" className="acc-link-sm">
+            {HOME_COPY.latest.all} →
+          </TextLink>
+        </p>
+      </Column>
+    );
+  }
+
+  if (isClosed(data, payout)) {
+    return (
+      <Column>
+        <PageTitle lead={lead}>{title}</PageTitle>
+        <div className="acc-actions">
+          <LinkButton href="/contact-us">
+            {HOME_COPY.buttons.contact}
+          </LinkButton>
+          <LinkButton href="/claims" variant="secondary">
+            {HOME_COPY.buttons.allClaims}
+          </LinkButton>
+        </div>
+        {/* Only when staff still need something from the client. */}
+        {task ? (
+          <TaskCard task={task} payout={[]} uploadedAt={null} loaded />
+        ) : null}
         <p>
           <TextLink href="/account/updates" className="acc-link-sm">
             {HOME_COPY.latest.all} →

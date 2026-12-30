@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
-import { claimCase } from './client-updates/case-columns';
+import {
+  CLIENT_SUBMISSION_MARK,
+  claimCase,
+} from './client-updates/case-columns';
 import { db } from '../utils/db';
 import {
   claimsTable,
@@ -1722,7 +1725,11 @@ export class ClaimsApplicationService {
           state: 'submitted',
           previousState: 'review',
           triggeredBy: 'user',
-          metadata: { action: 'user_submission' },
+          // Listed in the client's account ("You submitted …").
+          metadata: {
+            action: 'user_submission',
+            clientActivity: CLIENT_SUBMISSION_MARK,
+          },
         });
 
         // Audit log

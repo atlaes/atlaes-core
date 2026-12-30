@@ -13,6 +13,9 @@ export const HEADLINE_COPY = {
   stopped: 'Your application has been stopped',
   stoppedLead:
     "You asked us not to continue with this application, so we're not working on it and there is nothing for you to do. If you have any questions, please reply to any of our emails.",
+  closed: 'We could not continue with your application',
+  closedLead:
+    'This application is closed and we are no longer working on it. If you have any questions, or would like to know what you can do next, please contact us.',
   preparing: 'We are preparing your application',
   submitted: 'Your application has been submitted',
   decision: 'The pension office has decided on your refund',
@@ -53,15 +56,33 @@ export function isStopped(
   return !!data.stopped && payoutTodo(payout).length === 0;
 }
 
+/**
+ * ATLAES closed the application or it was rejected. As above, an open
+ * payout step comes first.
+ */
+export function isClosed(
+  data: Pick<AccountCase, 'closed'>,
+  payout: Payout | undefined
+): boolean {
+  return !!data.closed && payoutTodo(payout).length === 0;
+}
+
 export function headline(
   data: Pick<
     AccountCase,
-    'stage' | 'stopped' | 'preparingNote' | 'submissionDate' | 'pensionOffice'
+    | 'stage'
+    | 'stopped'
+    | 'closed'
+    | 'preparingNote'
+    | 'submissionDate'
+    | 'pensionOffice'
   >,
   payout: Payout | undefined
 ): { title: string; lead?: string } {
   if (isStopped(data, payout))
     return { title: HEADLINE_COPY.stopped, lead: HEADLINE_COPY.stoppedLead };
+  if (isClosed(data, payout))
+    return { title: HEADLINE_COPY.closed, lead: HEADLINE_COPY.closedLead };
   const open = (kind: PayoutTask['kind']) =>
     payout?.tasks.some((t) => t.kind === kind);
   const title = open('review_decision')

@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { useClaimQuery } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { ClaimsFrame, claimStepTitle } from '@/components/claims/ClaimsFrame';
-import { claimNumber, type ClaimStatus } from '@/lib/claims-api';
+import { claimNumber } from '@/lib/claims-api';
+import { claimNotice } from '@/lib/claim-status';
 
 // Step components
 import ClaimType from '@/components/claims/steps/ClaimType';
@@ -43,33 +45,6 @@ const STEP_COMPONENTS: Record<
   identityConfirmationForm: IdentityVerification,
   reviewInformation: ReviewInformation,
   finalConfirmation: FinalConfirmation,
-};
-
-/** What a customer sees for a claim that is no longer editable. */
-const STATUS_NOTICES: Record<
-  Exclude<ClaimStatus, 'draft'>,
-  { title: string; body: string }
-> = {
-  ready: {
-    title: 'Claim ready for submission',
-    body: 'Your claim is complete and queued for submission. You will receive an email once it has been filed.',
-  },
-  submitted: {
-    title: 'Claim submitted',
-    body: 'We have received your claim and are reviewing your documents. You will receive updates by email.',
-  },
-  processing: {
-    title: 'Claim in progress',
-    body: 'Your claim is being processed with the German pension authorities. You will receive updates by email.',
-  },
-  completed: {
-    title: 'Claim completed',
-    body: 'This claim has been completed. Thank you for using Germany Pension Refund.',
-  },
-  rejected: {
-    title: 'Claim needs your attention',
-    body: 'This claim could not be processed as submitted. Please check your email for the details, or contact us if you have questions.',
-  },
 };
 
 export default function ClaimWizardPage() {
@@ -152,13 +127,20 @@ export default function ClaimWizardPage() {
 
   // Only drafts are editable; everything else gets its own notice.
   if (claim.status !== 'draft') {
-    const notice = STATUS_NOTICES[claim.status] ?? STATUS_NOTICES.submitted;
+    const notice = claimNotice(claim);
     return (
       <ClaimsFrame title="Your claim">
         <div className="claims-wizard-submitted">
           <div className="claims-wizard-submitted-content">
             <h2>{notice.title}</h2>
             <p>{notice.body}</p>
+            {notice.contact ? (
+              <p>
+                <Link href="/contact-us" className="claims-link">
+                  Contact us
+                </Link>
+              </p>
+            ) : null}
             <p className="claims-success-number">
               Your claim number: <strong>{claimNumber(claim.id)}</strong>
             </p>

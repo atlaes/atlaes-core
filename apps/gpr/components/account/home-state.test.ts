@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeAccountCase } from '@/lib/account-api';
 import type { PayoutTask } from '@/lib/payout-api';
-import { HEADLINE_COPY, headline, isStopped, payoutTodo } from './home-state';
+import {
+  HEADLINE_COPY,
+  headline,
+  isClosed,
+  isStopped,
+  payoutTodo,
+} from './home-state';
 
 const task = (kind: PayoutTask['kind']): PayoutTask => ({
   kind,
@@ -76,6 +82,18 @@ describe('overview headline', () => {
     expect(isStopped(data, payout())).toBe(true);
     expect(isStopped(data, invited)).toBe(false);
     expect(headline(data, invited).title).toBe(HEADLINE_COPY.releaseRefund);
+  });
+
+  it('a closed application is not with the pension office, whatever its stage', () => {
+    for (const stage of ['preparing', 'submitted', 'decision'] as const) {
+      const h = headline(home({ stage, closed: true }), payout());
+      expect(h.title).toBe('We could not continue with your application');
+      expect(h.lead).toMatch(/contact us/);
+      expect(h.lead).not.toMatch(/pension office|wait|keep you informed/i);
+    }
+    const data = home({ stage: 'payout', closed: true });
+    expect(isClosed(data, undefined)).toBe(true);
+    expect(isClosed(data, payout(task('confirm_receipt')))).toBe(false);
   });
 });
 

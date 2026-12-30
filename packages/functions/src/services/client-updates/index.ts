@@ -39,7 +39,11 @@ import {
   signatures,
   users,
 } from '../../drizzle/schema/shared';
-import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+} from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { readinessGated } from '../payout-flow/readiness';
@@ -59,6 +63,8 @@ import {
 } from '../../drizzle/schema/client-updates';
 import {
   claimCase,
+  CLIENT_SUBMISSION_MARK,
+  closedByUs,
   DEFAULT_COMMUNICATION_OWNER,
   isClientUpdateCase,
   isClosedCase,
@@ -326,11 +332,16 @@ export interface Actor {
   email: string;
 }
 
+/** Where a claim stands for the client: its stage, or how it ended. */
+export type AccountStatus = ReturnType<typeof stageFor> | 'closed' | 'stopped';
+
 export interface AccountPanel {
   claimId: string;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
+  /** Rejected, by ATLAES or the pension office: nobody works on it. */
+  closed: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
   heading: string;
@@ -361,6 +372,7 @@ export interface AccountPanel {
   activity: Array<{
     date: IsoDate;
     kind:
+      | 'client_submitted'
       | 'submitted'
       | 'update_sent'
       | 'contact'
@@ -2624,17 +2636,48 @@ export class ClientUpdatesService {
     return !!matched;
   }
 
-  static async getAccountCase(userId: string): Promise<AccountPanel | null> {
-    const row = await this.findCaseForUser(userId);
-    if (!row) return null;
-    const payoutVisible = await this.payoutVisible(row.id);
-    const stage = stageFor({
+  private static accountStage(row: ClaimCaseRow, payoutVisible: boolean) {
+    return stageFor({
       submissionDate: row.submissionDate,
       decisionReceivedAt: payoutVisible
         ? isoFromDate(row.decisionReceivedAt)
         : null,
       fundsReceivedAt: payoutVisible ? isoFromDate(row.fundsReceivedAt) : null,
     });
+  }
+
+  /**
+   * The state `/account` shows, per claim, for the client's claim list and
+   * claim page. DRV refunds only; a claim not in the result has none.
+   */
+  static async accountStatuses(
+    claimIds: string[]
+  ): Promise<Map<string, AccountStatus>> {
+    const out = new Map<string, AccountStatus>();
+    if (!claimIds.length) return out;
+    const rows: ClaimCaseRow[] = await db
+      .select()
+      .from(claimCase)
+      .where(inArray(claimCase.id, claimIds));
+    for (const row of rows) {
+      if (!isClientUpdateCase(row) || (row.status ?? 'draft') === 'draft')
+        continue;
+      if (stoppedByClient(row)) out.set(row.id, 'stopped');
+      else if (closedByUs(row)) out.set(row.id, 'closed');
+      else
+        out.set(
+          row.id,
+          this.accountStage(row, await this.payoutVisible(row.id))
+        );
+    }
+    return out;
+  }
+
+  static async getAccountCase(userId: string): Promise<AccountPanel | null> {
+    const row = await this.findCaseForUser(userId);
+    if (!row) return null;
+    const payoutVisible = await this.payoutVisible(row.id);
+    const stage = this.accountStage(row, payoutVisible);
     const office = row.pensionOffice || row.drvOffice || 'the pension office';
     const fill = (s: string, v: Record<string, string>) =>
       s.replace(/\{\{(\w+)\}\}/g, (_m, k) => v[k] ?? '');
@@ -2690,7 +2733,23 @@ export class ClientUpdatesService {
       .innerJoin(signatures, eq(signatures.id, claimsTable.signatureId))
       .where(and(eq(claimsTable.id, row.id), eq(signatures.userId, userId)));
 
-    const task = customerTaskOf(row);
+    // Only submissions since this entry exists carry the mark.
+    const submissions = await db
+      .select({ at: claimWorkflowStates.createdAt })
+      .from(claimWorkflowStates)
+      .where(
+        and(
+          eq(claimWorkflowStates.claimId, row.id),
+          eq(claimWorkflowStates.state, 'submitted'),
+          sql`${claimWorkflowStates.metadata}->>'clientActivity' = ${CLIENT_SUBMISSION_MARK}`
+        )
+      );
+
+    const stopped = stoppedByClient(row);
+    const closed = closedByUs(row);
+    const openTask = customerTaskOf(row);
+    // A correction asked in the check ends with a closed claim.
+    const task = closed && openTask?.source === 'review' ? null : openTask;
     const action = visibleOfficeAction(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
 
@@ -2746,6 +2805,14 @@ export class ClientUpdatesService {
         kind: 'funds',
         text: 'Your refund reached the client escrow account.',
       });
+    // Last: the sort is stable, so on one day it stays below what followed.
+    for (const s of submissions)
+      if (s.at)
+        activity.push({
+          date: toIsoDate(s.at),
+          kind: 'client_submitted',
+          text: 'You submitted your application.',
+        });
     activity.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
     const withUrl = async (s3Key: string) =>
@@ -2808,14 +2875,14 @@ export class ClientUpdatesService {
       row.clientUpdateStoppedAt || updatesOff(row)
         ? null
         : row.nextClientUpdateDue;
-    const stopped = stoppedByClient(row);
     return {
       claimId: row.id,
       stage,
       stopped,
+      closed,
       // Where a submitted application stands before the firm posts it.
       preparingNote:
-        stage === 'preparing' && !stopped
+        stage === 'preparing' && !stopped && !closed
           ? preparingNoteFor(row, formatLongDate)
           : null,
       heading: ACCOUNT_COPY.heading,

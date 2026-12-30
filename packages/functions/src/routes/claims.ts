@@ -8,7 +8,12 @@ import { clientIp } from '../middleware/rate-limiter';
 import {
   ClaimsApplicationService,
   ClaimData,
+  type Claim,
 } from '../services/claims-application';
+import {
+  ClientUpdatesService,
+  type AccountStatus,
+} from '../services/client-updates';
 import {
   BAV_DURCHFUEHRUNGSWEGE,
   BAV_STATEMENT_TYPES,
@@ -409,6 +414,24 @@ claims.post(
   }
 );
 
+/**
+ * Adds the state `/account` shows, so the client's list and claim page never
+ * say something else. DRV refunds only; other claims stay as they are.
+ */
+async function withAccountStatus(
+  list: Claim[]
+): Promise<Array<Claim & { accountStatus?: AccountStatus }>> {
+  const statuses = await ClientUpdatesService.accountStatuses(
+    list
+      .filter((c) => c.caseType === 'drv_refund' && c.status !== 'draft')
+      .map((c) => c.id)
+  );
+  return list.map((c) => {
+    const accountStatus = statuses.get(c.id);
+    return accountStatus ? { ...c, accountStatus } : c;
+  });
+}
+
 // Get all claims for user
 claims.get('/', authMiddleware, async (c) => {
   try {
@@ -417,7 +440,7 @@ claims.get('/', authMiddleware, async (c) => {
 
     return c.json({
       success: true,
-      claims: userClaims,
+      claims: await withAccountStatus(userClaims),
     });
   } catch (error) {
     logger.error('Get claims error:', error);
@@ -449,9 +472,10 @@ claims.get('/:id', authMiddleware, validateUuidParams('id'), async (c) => {
       );
     }
 
+    const [withStatus] = await withAccountStatus([claim]);
     return c.json({
       success: true,
-      claim,
+      claim: withStatus,
     });
   } catch (error) {
     logger.error('Get claim error:', error);
