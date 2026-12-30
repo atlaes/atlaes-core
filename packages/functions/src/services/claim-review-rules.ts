@@ -30,6 +30,7 @@ export type ReleaseBlock =
   | 'hold'
   | 'papers_missing'
   | 'unchecked_upload'
+  | 'identity_change_unchecked'
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
@@ -52,6 +53,10 @@ export interface ReleaseGateInput {
   today: IsoDate;
 }
 
+/** Staff read this at the approval, the release and the direct dispatch. */
+export const IDENTITY_CHANGE_UNCHECKED =
+  'The client reported a change to their name or passport. Check it before the case goes on.';
+
 /** Why the claim cannot go to the firm now, or null when it can. */
 export function releaseBlock(input: ReleaseGateInput): OrdinaryBlock | null {
   if (input.status === 'draft') return 'draft';
@@ -72,7 +77,12 @@ export function releaseBlock(input: ReleaseGateInput): OrdinaryBlock | null {
  */
 export function releaseBlockWithPapers(
   input: ReleaseGateInput,
-  papers: { missing: number; unchecked: number }
+  papers: {
+    missing: number;
+    unchecked: number;
+    /** A change the client reported waits for staff (hasUncheckedChange). */
+    identityChange?: boolean;
+  }
 ): OrdinaryBlock | null {
   const block = releaseBlock(input);
   if (
@@ -85,6 +95,7 @@ export function releaseBlockWithPapers(
     return block;
   if (papers.missing > 0) return 'papers_missing';
   if (papers.unchecked > 0) return 'unchecked_upload';
+  if (papers.identityChange) return 'identity_change_unchecked';
   return block;
 }
 
@@ -115,6 +126,8 @@ export function releaseBlockMessage(
       return 'Invalid release: the certified A1002 has not been uploaded yet';
     case 'unchecked_upload':
       return 'Invalid release: an upload the automatic check could not confirm has not been verified yet';
+    case 'identity_change_unchecked':
+      return `Invalid release: ${IDENTITY_CHANGE_UNCHECKED}`;
     case 'review_pending':
       return 'Invalid release: the claim has not passed the ATLAES check yet';
     case 'review_changes_requested':

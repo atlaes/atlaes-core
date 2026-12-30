@@ -13,6 +13,7 @@ export type ReleaseBlock =
   | 'hold'
   | 'papers_missing'
   | 'unchecked_upload'
+  | 'identity_change_unchecked'
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'

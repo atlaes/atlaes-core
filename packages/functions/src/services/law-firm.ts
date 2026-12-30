@@ -68,6 +68,7 @@ import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
+import { hasUncheckedChange } from './identity-window/state';
 import { endedState, type EndedState } from './claim-ended';
 import { claimCase } from './client-updates/case-columns';
 import { UserService } from './user';
@@ -494,6 +495,8 @@ export async function releaseBlockOf(
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
     missing: (await missingPapersOf(claim, exec)).length,
     unchecked: (await openUncheckedUploads(claim, exec)).length,
+    // Whatever `duringCorrection` says.
+    identityChange: await hasUncheckedChange(claim.id, exec),
   });
   if (block) return block;
   return (await hasEffectiveWithdrawal(claim.id, exec)) ? 'ended' : null;

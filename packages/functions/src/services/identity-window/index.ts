@@ -167,6 +167,13 @@ export async function answerIdentityQuestions(
       }
     : null;
   await db.transaction(async (tx: any) => {
+    // Before anything is written: an approval or a release holds this lock
+    // while it looks for an unchecked change.
+    await tx
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .for('update');
     // The second of two clicks changes nothing.
     const [saved] = await tx
       .update(identityWindows)

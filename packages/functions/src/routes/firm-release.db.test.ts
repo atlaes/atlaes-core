@@ -25,6 +25,7 @@ import { applications } from '../drizzle/schema/gpr';
 import { claimWorkflowStates } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { opsSettings } from '../drizzle/schema/ops-settings';
+import { identityWindows } from '../drizzle/schema/identity-windows';
 import { reviewChecks } from '../drizzle/schema/review-checks';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
@@ -32,6 +33,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { A1002_DECISIONS } from '../services/claim-check-rules';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
+import { IDENTITY_CHANGE_UNCHECKED } from '../services/claim-review-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
   addCalendarMonths,
@@ -223,6 +225,75 @@ afterAll(async () => {
     .delete(auditLogs)
     .where(inArray(auditLogs.userId, Object.values(ids)));
   await db.delete(users).where(inArray(users.id, Object.values(ids)));
+});
+
+// ------------------------------------------- a change the client reported
+
+describe('an unchecked change the client reported', () => {
+  const report = (claimId: string, exec: any = db) =>
+    exec.insert(identityWindows).values({
+      claimId,
+      waited: true,
+      answeredAt: new Date(),
+      changes: { residence: true, citizenship: false, work: false, note: null },
+    });
+  const settle = (claimId: string) =>
+    db
+      .update(identityWindows)
+      .set({ checkedAt: new Date() })
+      .where(eq(identityWindows.claimId, claimId));
+
+  it('stops the approval until staff checked it', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await report(id);
+    expect((await ClaimReviewService.getState(id)).release.block).toBe(
+      'identity_change_unchecked'
+    );
+    const refused = await approve(id);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toBe(
+      `Invalid review: ${IDENTITY_CHANGE_UNCHECKED}`
+    );
+    expect((await row(id)).reviewStatus).toBe('pending');
+    await settle(id);
+    expect((await approve(id)).status).toBe(200);
+  });
+
+  it('stops an approval that waited while the change was saved', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    let waiting!: ReturnType<typeof approve>;
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, id))
+        .for('update');
+      waiting = approve(id);
+      await new Promise((r) => setTimeout(r, 300));
+      await report(id, tx);
+    });
+    expect((await waiting).body.error).toMatch(/reported a change/);
+    expect((await row(id)).reviewStatus).toBe('pending');
+  });
+
+  it('stops the release to the law firm until staff checked it', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await approve(id);
+    await report(id);
+    const refused = await release(id);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      released: false,
+      block: 'identity_change_unchecked',
+      error: `Invalid release: ${IDENTITY_CHANGE_UNCHECKED}`,
+    });
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+    await settle(id);
+    expect((await release(id)).body.released).toBe(true);
+  });
 });
 
 // ------------------------------------------------------------ the checklist

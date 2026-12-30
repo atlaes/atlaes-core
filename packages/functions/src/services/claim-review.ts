@@ -69,6 +69,7 @@ import {
   DOCUMENT_ROLE_LABELS,
   fileFromConfirmDue,
   futureFileFrom,
+  IDENTITY_CHANGE_UNCHECKED,
   isoToday,
   isReplaceableRole,
   releaseBlockMessage,
@@ -83,6 +84,7 @@ import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import {
+  hasUncheckedChange,
   fileFromMail,
   hasIdentityWindow,
   windowForNewDate,
@@ -542,6 +544,8 @@ export class ClaimReviewService {
       if (locked.reviewStatus === 'approved') {
         throw new Error('Invalid review: the claim is already approved');
       }
+      if (await hasUncheckedChange(claimId, tx))
+        throw new Error(`Invalid review: ${IDENTITY_CHANGE_UNCHECKED}`);
       const checked = gpr ? await mustBeChecked(tx, locked) : ticks;
       await tx
         .update(claimsTable)

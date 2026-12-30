@@ -42,6 +42,8 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../drizzle/schema/claims';
+import { IDENTITY_CHANGE_UNCHECKED } from './claim-review-rules';
+import { hasUncheckedChange } from './identity-window/state';
 import {
   drvDirectPackClientFromClaim,
   submissionPackKey,
@@ -222,7 +224,11 @@ const PROVIDER_QUEUE_HOLD = 'manual_submission_required';
 export function directReleaseBlockers(
   claim: ClaimRow,
   missing: string[],
-  documents: { missing: number; unchecked: number } = {
+  documents: {
+    missing: number;
+    unchecked: number;
+    identityChange?: boolean;
+  } = {
     missing: 0,
     unchecked: 0,
   }
@@ -247,6 +253,7 @@ export function directReleaseBlockers(
     out.push(
       'An upload the automatic check could not confirm has not been verified yet.'
     );
+  if (documents.identityChange) out.push(IDENTITY_CHANGE_UNCHECKED);
   const m = directManifest(claim);
   if (!claim.submissionPackS3Key || !m) {
     out.push('Generate the direct pack first.');
@@ -269,12 +276,26 @@ export function directReleaseBlockers(
   return out;
 }
 
-/** Papers to come after the order and uploads staff have to look at. */
+/** Papers to come after the order, uploads and changes staff have to check. */
 async function openDocuments(claim: ClaimRow) {
   return {
     missing: (await missingPapersOf(claim)).length,
     unchecked: (await openUncheckedUploads(claim)).length,
+    identityChange: await hasUncheckedChange(claim.id),
   };
+}
+
+/** With the claim locked, so that no change is saved in between. */
+async function mustHaveNoOpenChange(tx: any, claimId: string): Promise<void> {
+  await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
+  if (await hasUncheckedChange(claimId, tx))
+    throw new DirectSubmissionError(IDENTITY_CHANGE_UNCHECKED, 409, [
+      IDENTITY_CHANGE_UNCHECKED,
+    ]);
 }
 
 export class DirectSubmissionService {
@@ -721,18 +742,23 @@ export class DirectSubmissionService {
       );
     const now = new Date();
     // Conditional update: a concurrent release or regeneration loses.
-    const updated = await db
-      .update(claimsTable)
-      // updatedAt untouched: it is the "case changed since generation"
-      // signal of directReleaseBlockers.
-      .set({ directPackReleasedAt: now, directPackReleasedBy: actor.id })
-      .where(
-        and(
-          eq(claimsTable.id, claim.id),
-          eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
-        )
-      )
-      .returning({ id: claimsTable.id });
+    const updated = await db.transaction(async (tx: any) => {
+      await mustHaveNoOpenChange(tx, claim.id);
+      return (
+        tx
+          .update(claimsTable)
+          // updatedAt untouched: it is the "case changed since generation"
+          // signal of directReleaseBlockers.
+          .set({ directPackReleasedAt: now, directPackReleasedBy: actor.id })
+          .where(
+            and(
+              eq(claimsTable.id, claim.id),
+              eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
+            )
+          )
+          .returning({ id: claimsTable.id })
+      );
+    });
     if (!updated.length)
       throw new DirectSubmissionError(
         'The pack changed while releasing; reload and try again',
@@ -815,23 +841,27 @@ export class DirectSubmissionService {
 
     const now = new Date();
     const dispatchedAt = new Date(`${input.date}T12:00:00Z`);
-    const updated = await db
-      .update(claimsTable)
-      .set({
-        submissionDispatchedAt: dispatchedAt,
-        submissionDispatchedBy: sender.slice(0, 200),
-        submissionDispatchMethod: input.method,
-        submissionDispatchRecordedAt: now,
-        submissionDispatchRecordedBy: actor.id,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(claimsTable.id, claim.id),
-          eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
+    const updated = await db.transaction(async (tx: any) => {
+      // It may have been reported since the release.
+      await mustHaveNoOpenChange(tx, claim.id);
+      return tx
+        .update(claimsTable)
+        .set({
+          submissionDispatchedAt: dispatchedAt,
+          submissionDispatchedBy: sender.slice(0, 200),
+          submissionDispatchMethod: input.method,
+          submissionDispatchRecordedAt: now,
+          submissionDispatchRecordedBy: actor.id,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(claimsTable.id, claim.id),
+            eq(claimsTable.submissionPackS3Key, claim.submissionPackS3Key!)
+          )
         )
-      )
-      .returning({ id: claimsTable.id });
+        .returning({ id: claimsTable.id });
+    });
     if (!updated.length)
       throw new DirectSubmissionError(
         'The pack changed while recording; reload and try again',

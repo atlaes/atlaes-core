@@ -57,6 +57,8 @@ const BLOCK_HINT: Record<string, string> = {
     'Waiting for the certified A1002. The check starts with the upload.',
   unchecked_upload:
     'An upload needs a look first: see “Order and uploads” on this page.',
+  identity_change_unchecked:
+    'The client reported a change to their name or passport. Check it before the case goes on.',
   file_from: 'Checked. It goes to the firm on its earliest filing date.',
 };
 /** A GPR case is released by a person. */
@@ -251,7 +253,11 @@ export function ClaimReviewCard({
       : s.status === 'changes_requested'
         ? 'wait'
         : 'info';
-  const stop = approvalStop(s);
+  const stop =
+    approvalStop(s) ??
+    (s.release.block === 'identity_change_unchecked'
+      ? BLOCK_HINT.identity_change_unchecked
+      : null);
   const notChecked = s.checks
     ? checksOpen(s.checks)
     : s.checklist.every((i) => ticked[i.key])

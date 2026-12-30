@@ -18,6 +18,8 @@ import {
   claimsTable,
   claimWorkflowStates,
 } from '../drizzle/schema/claims';
+import { identityWindows } from '../drizzle/schema/identity-windows';
+import { IDENTITY_CHANGE_UNCHECKED } from './claim-review-rules';
 import { DirectSubmissionService } from './direct-submission';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
 import { ClaimsApplicationService } from './claims-application';
@@ -177,6 +179,20 @@ afterAll(async () => {
 
 const admin = () => ({ id: adminId, email: 'admin@example.com' });
 
+/** The client reports a change; `false`: staff have checked it. */
+const changeOpen = async (open: boolean) => {
+  const values = {
+    waited: true,
+    answeredAt: new Date(),
+    changes: { residence: true, citizenship: false, work: false, note: null },
+    checkedAt: open ? null : new Date(),
+  };
+  await db
+    .insert(identityWindows)
+    .values({ claimId, ...values })
+    .onConflictDoUpdate({ target: identityWindows.claimId, set: values });
+};
+
 describe('direct client submission (db)', () => {
   it('keeps a direct case out of the firm portal', async () => {
     const list = await LawFirmService.listClaimsForFirm(DEFAULT_LAW_FIRM_ID, {
@@ -257,6 +273,41 @@ describe('direct client submission (db)', () => {
     await DirectSubmissionService.withdrawRelease(claimId, admin());
     const again = await DirectSubmissionService.release(claimId, admin());
     expect(again.release).not.toBeNull();
+  });
+
+  it('an unchecked reported change stops the release of the documents', async () => {
+    await DirectSubmissionService.withdrawRelease(claimId, admin());
+    await changeOpen(true);
+    const s = await DirectSubmissionService.getState(claimId);
+    expect(s.releaseBlockers).toEqual([IDENTITY_CHANGE_UNCHECKED]);
+    await expect(
+      DirectSubmissionService.release(claimId, admin())
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await DirectSubmissionService.getState(claimId)).release).toBe(
+      null
+    );
+    await changeOpen(false);
+    const released = await DirectSubmissionService.release(claimId, admin());
+    expect(released.release).not.toBeNull();
+  });
+
+  it('a change reported after the release stops the dispatch', async () => {
+    await changeOpen(true);
+    const dispatch = DirectSubmissionService.recordDispatch(claimId, admin(), {
+      sender: 'ATLAES',
+      method: 'post',
+      date: new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Europe/Berlin',
+      }).format(new Date()),
+    });
+    await expect(dispatch).rejects.toMatchObject({
+      status: 409,
+      message: IDENTITY_CHANGE_UNCHECKED,
+    });
+    expect((await DirectSubmissionService.getState(claimId)).dispatch).toBe(
+      null
+    );
+    await changeOpen(false);
   });
 
   it('records the dispatch as the submission', async () => {
