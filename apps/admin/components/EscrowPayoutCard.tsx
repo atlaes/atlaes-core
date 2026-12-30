@@ -643,7 +643,9 @@ function PublishUpload({
   onDone: () => void;
 }) {
   const [receivedAt, setReceivedAt] = useState(upload.receivedAt ?? '');
-  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(today);
+  const [atlaesReceivedAt, setAtlaesReceivedAt] = useState(
+    upload.atlaesReceivedAt
+  );
   const [reviewBy, setReviewBy] = useState('');
   const [recipient, setRecipient] = useState<DecisionRecipient>(
     upload.recipient ?? 'client'

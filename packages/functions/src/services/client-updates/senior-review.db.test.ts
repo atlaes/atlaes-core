@@ -34,9 +34,11 @@ import {
   clientContactLog,
   clientUpdateTasks,
 } from '../../drizzle/schema/client-updates';
+import { payoutDecisions } from '../../drizzle/schema/payout';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { claimCase } from './case-columns';
+import { claimEndings } from './ended-by';
 import {
   addCalendarMonths,
   addDays,
@@ -508,4 +510,169 @@ describe('sending', () => {
     });
     expect(res.problems.join()).toContain('has changed');
   });
+});
+
+describe('after a decision, before the payout invitation', () => {
+  const TRUE_TEXT =
+    'Hi Ana,\n\nThe pension office has decided on your refund. We are waiting for the payment.';
+
+  for (const months of [4, 7])
+    it(`the promised update goes out with a corrected text (${months} months)`, async () => {
+      const id = await claim(addCalendarMonths(today, -months), {
+        nextClientUpdateDue: today,
+        seniorReviewTaskCreatedAt: new Date(),
+      });
+      await ClientUpdatesService.onDecision(id, new Date(), manager, {
+        keepSequence: true,
+      });
+      await ClientUpdatesService.runDaily();
+      const [t] = await updates(id);
+      expect(t.trigger).toBe('scheduled');
+
+      const first = await ClientUpdatesService.sendTask(t.id, manager);
+      expect(first.sent).toBe(false);
+      await ClientUpdatesService.updateTaskDraft(
+        t.id,
+        { draftBody: t.draftBody!.replace(/\[[^\]]*\]/g, 'x') },
+        manager
+      );
+      const untrue = await ClientUpdatesService.sendTask(t.id, manager);
+      expect(untrue.problems.join()).toContain('correct the text');
+
+      await ClientUpdatesService.updateTaskDraft(
+        t.id,
+        { draftBody: TRUE_TEXT },
+        manager
+      );
+      const res = await ClientUpdatesService.sendTask(t.id, manager);
+      expect(res).toMatchObject({ sent: true, problems: [] });
+      expect(res.nextClientUpdateDue! > today).toBe(true);
+    });
+
+  it('a discarded update does not come back before the next round', async () => {
+    const id = await claim(addDays(today, -60), { nextClientUpdateDue: today });
+    await ClientUpdatesService.runDaily();
+    const [t] = await updates(id);
+    await ClientUpdatesService.discardDraft(t.id, 'Phoned them', manager);
+    await ClientUpdatesService.runDaily();
+    await ClientUpdatesService.runDaily(new Date(Date.now() + 5 * 86_400_000));
+    expect(await updates(id)).toHaveLength(1);
+    // The promise to the client is not settled by it.
+    expect((await row(id)).nextClientUpdateDue).toBe(today);
+
+    await ClientUpdatesService.runDaily(new Date(Date.now() + 28 * 86_400_000));
+    const all = await updates(id);
+    expect(all.map((x) => x.status).sort()).toEqual(['cancelled', 'open']);
+    expect(all.find((x) => x.status === 'open')!.dueDate).toBe(
+      addDays(today, 28)
+    );
+  });
+
+  it('a new promise starts a new period', async () => {
+    const id = await claim(addDays(today, -60), { nextClientUpdateDue: today });
+    await ClientUpdatesService.runDaily();
+    const [t] = await updates(id);
+    await ClientUpdatesService.discardDraft(t.id, 'Phoned them', manager);
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: addDays(today, 1) })
+      .where(eq(claimCase.id, id));
+    await ClientUpdatesService.runDaily();
+    expect((await updates(id)).filter((x) => x.status === 'open')).toHaveLength(
+      1
+    );
+  });
+
+  it('a decision nobody checked holds the update until it is settled', async () => {
+    const id = await claim(addDays(today, -60));
+    const t = await draft(id);
+    const [d] = await db
+      .insert(payoutDecisions)
+      .values({
+        claimId: id,
+        source: 'admin',
+        receivedAt: today,
+        objectionDeadline: addDays(today, 30),
+        clientReviewBy: addDays(today, 7),
+      } as typeof payoutDecisions.$inferInsert)
+      .returning();
+    const held = await ClientUpdatesService.sendTask(t.id, manager);
+    expect(held.problems.join()).toContain('has not been checked yet');
+    expect((await ClientUpdatesService.getTask(t.id))!.status).toBe('open');
+    expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+    await db
+      .update(payoutDecisions)
+      .set({ source: 'upload_rejected' })
+      .where(eq(payoutDecisions.id, d.id));
+    expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(
+      true
+    );
+  });
+
+  it('an old six-month review can be finished or closed', async () => {
+    const decidedLater = async () => {
+      const id = await claim();
+      await ClientUpdatesService.runDaily();
+      const review = await reviewOf(id);
+      await expect(
+        ClientUpdatesService.discardDraft(review.id, 'Too early', manager)
+      ).rejects.toThrow('needs to be finished');
+      // As decisions were recorded before the rule: the review stayed open.
+      await db
+        .update(claimCase)
+        .set({ decisionReceivedAt: new Date() })
+        .where(eq(claimCase.id, id));
+      return { id, review };
+    };
+    const a = await decidedLater();
+    const res = await ClientUpdatesService.completeTask(
+      a.review.id,
+      manager,
+      outcome()
+    );
+    expect(res.taskId).toBeNull();
+    expect((await reviewOf(a.id)).status).toBe('done');
+    expect((await staffTask(a.id)).status).toBe('done');
+    expect(
+      (await updates(a.id)).filter((t) => /^M6[AB]$/.test(t.templateKey ?? ''))
+    ).toEqual([]);
+
+    const b = await decidedLater();
+    await ClientUpdatesService.discardDraft(b.review.id, 'Decided', manager);
+    expect((await reviewOf(b.id)).status).toBe('cancelled');
+    expect((await staffTask(b.id)).status).toBe('cancelled');
+    await ClientUpdatesService.runDaily();
+    expect(
+      (await updates(b.id)).filter((t) => t.kind === 'senior_review')
+    ).toHaveLength(1);
+  });
+});
+
+it('an update sent later does not change who ended an older claim', async () => {
+  const id = await claim(addDays(today, -60));
+  await db.insert(claimWorkflowStates).values({
+    claimId: id,
+    state: 'rejected',
+    triggeredBy: 'user',
+    metadata: { action: 'confirm_stop' },
+    createdAt: new Date(Date.now() - 60_000),
+  });
+  await db
+    .update(claimsTable)
+    .set({ status: 'rejected', workflowState: 'rejected' })
+    .where(eq(claimsTable.id, id));
+  const ending = async () => (await claimEndings([await row(id)])).get(id);
+  expect(await ending()).toBe('stopped');
+  await contact(id, {});
+  const t = await draft(id, 'M3A', { trigger: 'contact' });
+  await ClientUpdatesService.updateTaskDraft(
+    t.id,
+    { evidenceChecked: true },
+    manager
+  );
+  expect(await ClientUpdatesService.sendTask(t.id, manager)).toMatchObject({
+    sent: true,
+  });
+  expect(await timeline(id)).toHaveLength(1);
+  expect(await ending()).toBe('stopped');
 });

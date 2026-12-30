@@ -7,6 +7,7 @@
 
 import type { ClientUpdateTemplate } from '../../drizzle/schema/client-updates';
 import { toIsoDate, type IsoDate } from './schedule';
+import { WAITING } from './applicable-templates';
 import { isRoutineAcknowledgement } from './templates';
 
 /** In a draft's variables: staff looked at what arrived after it. */
@@ -25,7 +26,9 @@ export interface DispatchCheckInput {
   accountUrl: string;
   customerTaskOpen: boolean;
   decisionOnFile: boolean;
-  /** Why the template does not fit the case (templateProblem). */
+  /** A decision nobody has verified yet: internal, not for the client. */
+  decisionWaiting: boolean;
+  /** Why the template does not fit the case (draftProblem). */
   templateProblem: string | null;
   templateTitle: string;
   /** Other update drafts of the case, open or on their way out. */
@@ -97,8 +100,25 @@ function wrongAccountLink(body: string, accountUrl: string): boolean {
 const NOTHING_TO_DO =
   /\bnothing (?:else )?(?:for you|you need|you have) to (?:do|send|find|upload)/i;
 
-const WAITING_FOR_DECISION =
-  /\b(still waiting for[^.\n]*\b(decision|decide)|haven't received a decision|still have no decision)/i;
+/**
+ * "No decision yet", in the words of the approved texts. Waiting for the
+ * money that follows the decision is something else.
+ */
+const WAITING_FOR_DECISION = [
+  /\bwaiting for((?!\b(payment|funds|money|transfer|refund(?! decision))\b)[^.\n])*\b(decision|decide)\b/i,
+  /\bstill waiting to hear from\b/i,
+  /\bto decide your application\b/i,
+  /\bwhile we wait for the decision\b/i,
+  /\bdecision hasn't arrived\b/i,
+  /\bhaven't received a decision\b/i,
+  /\bstill have no decision\b/i,
+];
+
+export const saysWaiting = (body: string): boolean =>
+  WAITING_FOR_DECISION.some((r) => r.test(body.replace(/[’‘]/g, "'")));
+
+export const DECISION_WAITS =
+  'A refund decision on this case has not been checked yet: verify and publish it, or reject it, then send this update';
 
 export function dispatchProblems(i: DispatchCheckInput): string[] {
   const problems: string[] = [];
@@ -123,10 +143,13 @@ export function dispatchProblems(i: DispatchCheckInput): string[] {
 
   if (i.templateProblem)
     problems.push(`"${i.templateTitle}" does not fit: ${i.templateProblem}`);
-  if (i.decisionOnFile && !i.templateProblem && WAITING_FOR_DECISION.test(body))
+  if (i.decisionOnFile && saysWaiting(body))
     problems.push(
-      'The text says we are waiting for the decision, but one is on file'
+      'The text says we are waiting for the decision, but one is on file: correct the text, then send it'
     );
+  // Routine updates report "no news", whatever staff changed in them.
+  if (i.decisionWaiting && (WAITING.includes(i.template) || saysWaiting(body)))
+    problems.push(DECISION_WAITS);
   if (i.customerTaskOpen && NOTHING_TO_DO.test(body))
     problems.push(
       'The text says there is nothing to do while a customer task is open'

@@ -38,6 +38,7 @@ import {
 } from '../payout-emails';
 import {
   caseFiles,
+  dayReceived,
   findingsFor,
   mustBeChecked,
   waitingDecisions,
@@ -1271,30 +1272,34 @@ export class PayoutEscrowService {
       published?.refundAmountEur != null
         ? Number(published.refundAmountEur)
         : null;
+    const pendingUploads = await Promise.all(
+      pending.map(async (p) => ({
+        decisionId: p.id,
+        byClient: p.source === 'client_upload',
+        uploadedAt: iso(p.createdAt),
+        documentUrl: await urlOf(p.documentId),
+        rejectionWording:
+          (p.extraction as { rejectionWording?: boolean } | null)
+            ?.rejectionWording === true,
+        // What was recorded with it, for the form.
+        receivedAt: p.source === 'client_upload' ? null : p.receivedAt,
+        atlaesReceivedAt: dayReceived(p),
+        recipient: p.recipient,
+        notificationDate: p.notificationDate,
+        objectionDeadline: p.deadlineVerifiedAt ? p.objectionDeadline : null,
+        decisionDate: p.decisionDate,
+        office: p.office,
+        refundAmountEur:
+          p.refundAmountEur === null ? null : Number(p.refundAmountEur),
+        findings: await findingsFor(claim, p, releases),
+      }))
+    );
     return {
       today: todayBerlin(),
       readinessGated: gated,
-      pendingUploads: await Promise.all(
-        pending.map(async (p) => ({
-          decisionId: p.id,
-          byClient: p.source === 'client_upload',
-          uploadedAt: iso(p.createdAt),
-          documentUrl: await urlOf(p.documentId),
-          rejectionWording:
-            (p.extraction as { rejectionWording?: boolean } | null)
-              ?.rejectionWording === true,
-          // What was recorded with it, for the form.
-          receivedAt: p.source === 'client_upload' ? null : p.receivedAt,
-          recipient: p.recipient,
-          notificationDate: p.notificationDate,
-          objectionDeadline: p.deadlineVerifiedAt ? p.objectionDeadline : null,
-          decisionDate: p.decisionDate,
-          office: p.office,
-          refundAmountEur:
-            p.refundAmountEur === null ? null : Number(p.refundAmountEur),
-          findings: await findingsFor(claim, p, releases),
-        }))
-      ),
+      pendingUploads,
+      // For an admin app that does not know the list yet.
+      pendingUpload: pendingUploads[0] ?? null,
       // DRV: a decision can be recorded from a file of the case.
       decisionFiles: mustBeChecked(claim) ? await caseFiles(claimId) : [],
       // The published decision and its verified deadline (editable).

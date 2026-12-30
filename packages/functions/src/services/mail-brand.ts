@@ -61,6 +61,14 @@ export function clientReplyTo(
   return owner || MAIL_BRANDS[brand].supportEmail;
 }
 
+/**
+ * Reply-To of an automated client mail that had none: GPR gets the refund
+ * mailbox, the other brands stay as they are.
+ */
+export function gprReplyTo(brand: MailBrand | undefined): string | undefined {
+  return brand === 'gpr' ? MAIL_BRANDS.gpr.supportEmail : undefined;
+}
+
 /** Brand of a mail with no claim behind it. */
 export function defaultMailBrand(
   override: MailBrand | undefined = env.MAIL_BRAND

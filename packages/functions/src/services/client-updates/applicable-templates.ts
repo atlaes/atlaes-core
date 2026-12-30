@@ -11,7 +11,11 @@ import {
   type ContactType,
   type InfoRequestSource,
 } from '../../drizzle/schema/client-updates';
-import { isFortnightlyPhase, type IsoDate } from './schedule';
+import {
+  initialNextUpdateDue,
+  isFortnightlyPhase,
+  type IsoDate,
+} from './schedule';
 import type { TemplateVariables } from './templates';
 
 export interface ContactEvidence {
@@ -101,7 +105,7 @@ const NO_EVIDENCE: Partial<Record<ClientUpdateTemplate, string>> = {
 };
 
 /** Templates that tell the client the office has not decided yet. */
-const WAITING: ClientUpdateTemplate[] = [
+export const WAITING: ClientUpdateTemplate[] = [
   'M1',
   'M2',
   'M3_ONWARD',
@@ -124,7 +128,11 @@ export function templateProblem(
       return f.handedOver ? null : 'the case is not with the law firm yet';
     case 'M0':
       if (!f.submissionDate) return 'no posting date is recorded';
-      return f.sent.includes('M0') ? 'it was already sent on this case' : null;
+      if (f.sent.includes('M0')) return 'it was already sent on this case';
+      // It announces the first update, 28 days after posting.
+      return f.today < initialNextUpdateDue(f.submissionDate)
+        ? null
+        : 'the first update after posting is already due';
     case 'M1':
     case 'M2':
     case 'M3_ONWARD':
@@ -147,7 +155,13 @@ export function templateProblem(
         : 'the six-month review is not finished yet';
     default: {
       const evidence = evidenceFor(template, f.contacts);
-      if (!evidence) return NO_EVIDENCE[template] ?? 'nothing on file';
+      if (!evidence)
+        return evidenceFor(
+          template,
+          f.contacts.map((c) => ({ ...c, uncertain: false }))
+        )
+          ? 'the contact it tells about is marked as uncertain'
+          : (NO_EVIDENCE[template] ?? 'nothing on file');
       if (
         template === 'M3B' &&
         f.contacts.some(
@@ -161,6 +175,23 @@ export function templateProblem(
       return null;
     }
   }
+}
+
+/**
+ * The same for a draft that is already there. Two rules only steer the
+ * choice of a template: with a decision on file the promised update still
+ * goes out (payout spec v1.5: until the payout invitation), with a text
+ * staff corrected (send-checks refuses the "still waiting" sentences); and
+ * an M0 written late may still be sent.
+ */
+export function draftProblem(
+  template: ClientUpdateTemplate,
+  f: TemplateFacts
+): string | null {
+  if (f.decisionOnFile && WAITING.includes(template)) return null;
+  if (template === 'M0' && f.submissionDate)
+    return templateProblem(template, { ...f, today: f.submissionDate });
+  return templateProblem(template, f);
 }
 
 export function applicableTemplates(f: TemplateFacts): ClientUpdateTemplate[] {

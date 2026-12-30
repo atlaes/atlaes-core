@@ -25,6 +25,7 @@ import {
 } from '../law-firm-letters/extract';
 import { isSurvivorClaim } from '../survivor-claim';
 import { StaffRolesService } from '../staff-roles';
+import { todayBerlin } from './deadlines';
 import { PayoutFlowError, type Actor } from './index';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -66,8 +67,15 @@ interface Facts {
       refundAmount?: string | null;
     } | null;
   };
-  /** The other decisions of the case that were not rejected. */
-  others: { decisionDate: string | null; refundAmountEur: string | null }[];
+  /**
+   * Published decisions of the case, and copies that waited here before
+   * this one (`waitingSince`). A later copy carries the notice itself.
+   */
+  others: {
+    decisionDate: string | null;
+    refundAmountEur: string | null;
+    waitingSince?: string | null;
+  }[];
   /** What the open release received; null = no funds yet. */
   receivedEur: number | null;
 }
@@ -107,21 +115,25 @@ export function decisionFindings(f: Facts): DecisionFinding[] {
       'identity'
     );
   const amount = d.refundAmountEur === null ? null : Number(d.refundAmountEur);
-  if (
-    d.decisionDate &&
-    f.others.some(
-      (o) =>
-        o.decisionDate === d.decisionDate &&
-        (o.refundAmountEur === null ||
-          amount === null ||
-          !differ(Number(o.refundAmountEur), amount))
-    )
-  )
+  const same = d.decisionDate
+    ? f.others.filter(
+        (o) =>
+          o.decisionDate === d.decisionDate &&
+          (o.refundAmountEur === null ||
+            amount === null ||
+            !differ(Number(o.refundAmountEur), amount))
+      )
+    : [];
+  if (same.length) {
+    const published = same.some((o) => !o.waitingSince);
     add(
       'duplicate',
-      `The case already has a decision of ${d.decisionDate}. This looks like the same letter again.`,
+      published
+        ? `The case already has a decision of ${d.decisionDate}. This looks like the same letter again.`
+        : `A decision of ${d.decisionDate} has been waiting here for its check since ${same[0].waitingSince}. This looks like the same letter again: check the earlier one.`,
       'blocking'
     );
+  }
   if (d.decisionDate && d.receivedAt && d.decisionDate > d.receivedAt)
     add(
       'date_order',
@@ -164,8 +176,17 @@ export async function findingsFor(
   exec: any = db
 ): Promise<DecisionFinding[]> {
   if (!mustBeChecked(claim)) return [];
-  const others = await exec
+  const rows: {
+    id: string;
+    decisionDate: string | null;
+    refundAmountEur: string | null;
+    publishedAt: Date | null;
+    createdAt: Date | null;
+  }[] = await exec
     .select({
+      id: payoutDecisions.id,
+      publishedAt: payoutDecisions.publishedAt,
+      createdAt: payoutDecisions.createdAt,
       decisionDate: payoutDecisions.decisionDate,
       refundAmountEur: payoutDecisions.refundAmountEur,
     })
@@ -177,6 +198,15 @@ export async function findingsFor(
         ne(payoutDecisions.source, UPLOAD_REJECTED)
       )
     );
+  const since = (r: { id: string; createdAt: Date | null }) =>
+    `${r.createdAt?.toISOString() ?? ''} ${r.id}`;
+  const others = rows
+    .filter((r) => r.publishedAt || since(r) < since(decision))
+    .sort((a, b) => since(a).localeCompare(since(b)))
+    .map((r) => ({
+      ...r,
+      waitingSince: r.publishedAt ? null : todayBerlin(r.createdAt!),
+    }));
   const open = releases.find((r) => r.status === 'open');
   return decisionFindings({
     claim: {
@@ -336,6 +366,21 @@ export async function caseFiles(claimId: string): Promise<CaseFile[]> {
       });
     }
   return out.sort((a, b) => (b.addedAt ?? '').localeCompare(a.addedAt ?? ''));
+}
+
+/** The day ATLAES received a decision: as recorded, else when it came in. */
+export const dayReceived = (d: DecisionRow): string =>
+  d.atlaesReceivedAt ?? todayBerlin(d.createdAt ?? new Date());
+
+/** The day (Berlin) a file came onto the case. */
+export async function caseFileDay(
+  claimId: string,
+  documentId: string
+): Promise<string | null> {
+  const file = (await caseFiles(claimId)).find(
+    (f) => f.documentId === documentId
+  );
+  return file?.addedAt ? todayBerlin(new Date(file.addedAt)) : null;
 }
 
 /** The bytes of a file of this case; never of another one. */

@@ -192,6 +192,19 @@ export function initialNextUpdateDue(submissionDate: IsoDate): IsoDate {
 }
 
 /**
+ * The scheduled update staff decided not to send stays away for its period:
+ * the next one is written for the regular interval after that day (or after
+ * the promised date, if later).
+ */
+export function dueAfterDiscard(
+  submissionDate: IsoDate,
+  promised: IsoDate,
+  discardedOn: IsoDate
+): IsoDate {
+  return latestNextUpdate(submissionDate, maxIso(promised, discardedOn));
+}
+
+/**
  * When the draft has to exist: at least one working day before the
  * promised date. Returns the calendar day on which the cron creates it.
  */

@@ -71,6 +71,7 @@ export interface ClientUpdateCase {
     /** Closed case: the client was still promised news by this date. */
     openPromise: string | null;
     lastClientUpdateSent: string | null;
+    decisionReceivedAt: string | null;
     sequenceStoppedAt: string | null;
     sequenceStopReason: string | null;
   };

@@ -27,6 +27,7 @@ import {
 } from '../drizzle/schema/claims';
 import { lateSpouseSchema } from '../services/survivor-claim';
 import { ClaimPdfService } from '../services/claim-pdf';
+import { mailBrandForClaim } from '../services/mail-brand';
 import { getPresignedUrl } from '../utils/s3';
 import { partnerField, touchSchema, touchesField } from '../services/partners';
 import {
@@ -814,7 +815,7 @@ claims.post(
       // Email is best-effort — a delivery failure must not fail the stop.
       try {
         const { sendClaimStoppedEmail } = await import('../services/email');
-        await sendClaimStoppedEmail(user.email);
+        await sendClaimStoppedEmail(user.email, mailBrandForClaim(claim));
       } catch (emailError) {
         logger.warn('Failed to send claim-stopped email', {
           claimId,

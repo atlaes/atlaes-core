@@ -208,7 +208,10 @@ router.post(
   }
 );
 
-/** POST /tasks/:taskId/discard { reason } — a draft nobody will send. */
+/**
+ * POST /tasks/:taskId/discard { reason } — a draft nobody will send, or
+ * (whoever may finish it) a six-month review a decision has overtaken.
+ */
 router.post(
   '/tasks/:taskId/discard',
   validateUuidParams('taskId'),
@@ -220,8 +223,18 @@ router.post(
     );
     if (!parsed.ok) return parsed.res;
     try {
+      const taskId = c.req.param('taskId') as string;
+      const task = await ClientUpdatesService.getTask(taskId);
+      if (
+        task?.kind === 'senior_review' &&
+        !can(await staffRoleOf(c), 'internal_reviews.answer')
+      )
+        return c.json(
+          { success: false, error: 'Only a manager can close the review' },
+          403
+        );
       await ClientUpdatesService.discardDraft(
-        c.req.param('taskId') as string,
+        taskId,
         parsed.data.reason,
         actorOf(c)
       );

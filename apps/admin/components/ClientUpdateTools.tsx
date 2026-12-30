@@ -61,17 +61,20 @@ export function TemplateSwitch({
   );
 }
 
-/** A draft nobody will send. */
-export function DiscardDraft({ task, onChanged }: { task: ClientUpdateTask; onChanged: () => void }) {
+/** A draft nobody will send, or a review a decision has overtaken. */
+export function DiscardDraft({ task, label = 'Discard draft', onChanged }: { task: ClientUpdateTask; label?: string; onChanged: () => void }) {
   const [reason, setReason] = useState<string | null>(null);
   const discard = useMutation({ mutationFn: () => discardDraft(task.id, (reason ?? '').trim()), onSuccess: onChanged });
   if (reason === null)
-    return <Button size="sm" variant="ghost" onClick={() => setReason('')}>Discard draft</Button>;
+    return <Button size="sm" variant="ghost" onClick={() => setReason('')}>{label}</Button>;
   return (
     <div className="flex w-full flex-wrap items-center gap-2">
-      <input aria-label="Why is this draft not needed?" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why is it not needed?" maxLength={500} className={`${inputClass} max-w-xs`} autoFocus />
+      <input aria-label="Why is it not needed?" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why is it not needed?" maxLength={500} className={`${inputClass} max-w-xs`} autoFocus />
       <Button size="sm" disabled={reason.trim().length < 3 || discard.isPending} onClick={() => discard.mutate()}>Discard</Button>
       <Button size="sm" variant="ghost" onClick={() => setReason(null)}>Cancel</Button>
+      {task.trigger === 'scheduled' && (
+        <p className="w-full text-xs text-gray-600">No new draft is written for this period. The date promised to the client stays open.</p>
+      )}
       {discard.isError && <ErrorText error={discard.error} fallback="Could not discard the draft" />}
     </div>
   );

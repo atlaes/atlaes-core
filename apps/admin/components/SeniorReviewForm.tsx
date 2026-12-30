@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { completeReviewTask, REVIEWER_ROLES, setReviewer, type ClientUpdateTask } from '@/lib/client-emails-api';
 import { reviewMissing, type ReviewForm } from '@/lib/client-update-rules';
+import { DiscardDraft } from '@/components/ClientUpdateTools';
 import { getClaimTasks, getTaskAssignees, type TaskPerson } from '@/lib/staff-tasks-api';
 import { Button, ErrorText, Field, Spinner, formatDate, inputClass } from '@/components/ui';
 
@@ -70,11 +71,14 @@ export function SeniorReviewForm({
   task,
   reviewerName,
   reviewerRole,
+  decided,
   onChanged,
 }: {
   task: ClientUpdateTask;
   reviewerName: string | null;
   reviewerRole: string | null;
+  /** A decision is on file: nothing is left to tell the client. */
+  decided: boolean;
   onChanged: () => void;
 }) {
   // The person the review was given to is suggested as the reviewer.
@@ -105,7 +109,9 @@ export function SeniorReviewForm({
     <li className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm">
       <p className="font-medium text-amber-900">Six-month review, due {formatDate(task.dueDate)}</p>
       <p className="text-amber-900">
-        There is no decision after six months. A manager checks the case and the follow-up so far and decides the next step.
+        {decided
+          ? 'A decision has arrived since. A manager can record the review or close it; no e-mail is drafted.'
+          : 'There is no decision after six months. A manager checks the case and the follow-up so far and decides the next step.'}
       </p>
       <ReviewerFields idPrefix={`review-${task.id}`} people={people.data} form={form} set={set} />
       <Field label="Reason (only for the team)" htmlFor={`review-reason-${task.id}`}>
@@ -115,7 +121,7 @@ export function SeniorReviewForm({
         <input type="checkbox" checked={complaintFiled} onChange={(e) => setComplaintFiled(e.target.checked)} />
         A complaint was sent to the office and is in the contact log
       </label>
-      {!complaintFiled && (
+      {!complaintFiled && !decided && (
         <Field
           label="Outcome for the client (optional now)"
           htmlFor={`review-outcome-${task.id}`}
@@ -125,8 +131,9 @@ export function SeniorReviewForm({
         </Field>
       )}
       <Button size="sm" disabled={!!missing || done.isPending} onClick={() => done.mutate()}>
-        {done.isPending ? 'Saving…' : 'Finish review and draft the e-mail'}
+        {done.isPending ? 'Saving…' : decided ? 'Finish review' : 'Finish review and draft the e-mail'}
       </Button>
+      {decided && <DiscardDraft task={task} label="Close without a review" onChanged={onChanged} />}
       {missing && <p className="text-xs text-gray-600">{missing}</p>}
       {done.isError && <ErrorText error={done.error} fallback="Could not save the review" />}
     </li>

@@ -23,6 +23,7 @@ import {
   eq,
   inArray,
   isNotNull,
+  isNull,
   lt,
   ne,
   or,
@@ -44,7 +45,11 @@ import {
   claimsTable,
   claimWorkflowStates,
 } from '../../drizzle/schema/claims';
-import { payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { readinessGated } from '../payout-flow/readiness';
 import {
@@ -81,6 +86,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   addDays,
   computeWarnings,
+  dueAfterDiscard,
   formatLongDate,
   mentionsDate,
   initialNextUpdateDue,
@@ -106,6 +112,7 @@ import {
 } from './office-reports';
 import {
   applicableTemplates,
+  draftProblem,
   evidenceFor,
   supportedScheduled,
   switchVariables,
@@ -197,6 +204,27 @@ const datesChangedProblem = (change: string) =>
 
 /** Set on a draft whose sending was cut off; staff see a note (admin app). */
 const SEND_INTERRUPTED = '__sendInterrupted';
+
+/** In a discarded scheduled draft: when, and which promise it was for. */
+const DISCARDED_ON = '__discardedOn';
+const DISCARDED_PROMISE = '__discardedPromise';
+
+/** A refund decision is on the case, and nobody has verified it yet. */
+async function decisionWaits(row: ClaimCaseRow): Promise<boolean> {
+  if (!isClientUpdateCase(row)) return false;
+  const [waiting] = await db
+    .select({ id: payoutDecisions.id })
+    .from(payoutDecisions)
+    .where(
+      and(
+        eq(payoutDecisions.claimId, row.id),
+        isNull(payoutDecisions.publishedAt),
+        ne(payoutDecisions.source, UPLOAD_REJECTED)
+      )
+    )
+    .limit(1);
+  return !!waiting;
+}
 
 /** Keys starting with "__" are the server's; a request cannot set them. */
 function clientVariables(variables: TemplateVariables = {}): TemplateVariables {
@@ -2169,36 +2197,88 @@ export class ClientUpdatesService {
     );
   }
 
-  /** A draft nobody will send. The daily run may write a new one. */
+  /**
+   * A draft nobody will send. A scheduled one does not come back for the
+   * same period (scheduledDue). A six-month review can go the same way once
+   * a decision is on file: there is nothing left to review.
+   */
   static async discardDraft(
     taskId: string,
     reason: string,
     actor: Actor
   ): Promise<void> {
+    const task = await this.getTask(taskId);
+    if (!task) throw new Error('Task not found');
+    const row = await this.requireCase(task.claimId);
+    const review = task.kind === 'senior_review';
+    if (review && !row.decisionReceivedAt)
+      throw new Error(
+        'The review needs to be finished: no decision is on file'
+      );
+    const record = {
+      cancelledBecause: reason,
+      ...(task.trigger === 'scheduled' && row.nextClientUpdateDue
+        ? {
+            [DISCARDED_ON]: todayIso(),
+            [DISCARDED_PROMISE]: row.nextClientUpdateDue,
+          }
+        : {}),
+    };
     const [done] = await db
       .update(clientUpdateTasks)
       .set({
         status: 'cancelled',
         updatedAt: new Date(),
-        variables: sql`coalesce(${clientUpdateTasks.variables}, '{}'::jsonb) || ${JSON.stringify({ cancelledBecause: reason })}::jsonb`,
+        variables: sql`coalesce(${clientUpdateTasks.variables}, '{}'::jsonb) || ${JSON.stringify(record)}::jsonb`,
       })
       .where(
         and(
           eq(clientUpdateTasks.id, taskId),
-          eq(clientUpdateTasks.kind, 'client_update_draft'),
           eq(clientUpdateTasks.status, 'open')
         )
       )
       .returning();
-    if (!done) {
-      if (!(await this.getTask(taskId))) throw new Error('Task not found');
-      throw new Error('Task is not open');
-    }
-    await this.audit(actor, 'client_updates_draft_discarded', done.claimId, {
-      taskId,
-      template: done.templateKey,
-      reason,
-    });
+    if (!done) throw new Error('Task is not open');
+    await this.audit(
+      actor,
+      review
+        ? 'client_updates_senior_review_discarded'
+        : 'client_updates_draft_discarded',
+      done.claimId,
+      { taskId, template: done.templateKey, reason }
+    );
+    if (review)
+      await StaffTaskSources.seniorReviewChanged(db, taskId, {
+        actorId: actor.id,
+        reason: 'Six-month review not needed: a decision is on file',
+      });
+  }
+
+  /**
+   * The day the next scheduled update is written for: the date promised to
+   * the client, or the round after it once staff discarded that draft. The
+   * promise on the case stays as it is.
+   */
+  private static async scheduledDue(row: ClaimCaseRow): Promise<IsoDate> {
+    const promised = row.nextClientUpdateDue!;
+    const discarded: { variables: TemplateVariables | null }[] = await db
+      .select({ variables: clientUpdateTasks.variables })
+      .from(clientUpdateTasks)
+      .where(
+        and(
+          eq(clientUpdateTasks.claimId, row.id),
+          eq(clientUpdateTasks.status, 'cancelled'),
+          eq(clientUpdateTasks.trigger, 'scheduled')
+        )
+      );
+    const last = discarded
+      .filter((t) => t.variables?.[DISCARDED_PROMISE] === promised)
+      .map((t) => t.variables![DISCARDED_ON]!)
+      .sort()
+      .pop();
+    return last
+      ? dueAfterDiscard(row.submissionDate!, promised, last)
+      : promised;
   }
 
   /** Open, and no posting-date flag set or cleared since `task` was read. */
@@ -2408,7 +2488,7 @@ export class ClientUpdatesService {
       templateTitle:
         TEMPLATES[task.templateKey as ClientUpdateTemplate]?.title ??
         'This update',
-      templateProblem: templateProblem(
+      templateProblem: draftProblem(
         task.templateKey as ClientUpdateTemplate,
         facts
       ),
@@ -2421,6 +2501,7 @@ export class ClientUpdatesService {
       accountUrl: accountUrl(),
       customerTaskOpen: !!customerTaskOf(row),
       decisionOnFile: facts.decisionOnFile,
+      decisionWaiting: await decisionWaits(row),
       otherDrafts: tasks.filter(
         (t) =>
           t.id !== task.id &&
@@ -2563,6 +2644,8 @@ export class ClientUpdatesService {
    * Finish the six-month review: who reviewed, in which role and why. With
    * a complaint it has to be in the contact log, and M6A tells the client;
    * otherwise M6B is drafted, to be edited and sent. Nothing is sent here.
+   * With a decision on file (reviews from before the rule) it is only
+   * recorded: both texts are about a case without one.
    */
   static async completeTask(
     taskId: string,
@@ -2577,8 +2660,6 @@ export class ClientUpdatesService {
     if (!reason) throw new Error('The review needs a reason');
     const reviewer = await resolveReviewer(outcome);
     const row = await this.requireCase(task.claimId);
-    if (row.decisionReceivedAt)
-      throw new Error('The review is not open any more: a decision is on file');
     const { facts, contacts, tasks } = await this.templateFacts(row);
     const complaint = evidenceFor('M6A', contacts);
     if (outcome.complaintFiled && !complaint)
@@ -2596,10 +2677,12 @@ export class ClientUpdatesService {
       reviewerName: reviewer.name,
       reviewerRole: reviewer.role,
     };
-    const fits = !templateProblem(template, {
-      ...facts,
-      review: { complaintFiled: outcome.complaintFiled },
-    });
+    const fits =
+      !facts.decisionOnFile &&
+      !templateProblem(template, {
+        ...facts,
+        review: { complaintFiled: outcome.complaintFiled },
+      });
     // The complaint contact usually drafted M6A already.
     const has = tasks.some(
       (t) =>
@@ -2770,10 +2853,10 @@ export class ClientUpdatesService {
         }
 
         // Scheduled draft.
-        if (
-          row.nextClientUpdateDue &&
-          isDraftDue(row.nextClientUpdateDue, today)
-        ) {
+        const due = row.nextClientUpdateDue
+          ? await this.scheduledDue(row)
+          : null;
+        if (due && isDraftDue(due, today)) {
           const [open] = await db
             .select({ id: clientUpdateTasks.id })
             .from(clientUpdateTasks)
@@ -2808,13 +2891,13 @@ export class ClientUpdatesService {
             const latest = await this.latestVerifiedContact(row.id);
             const action = officeActionOf(row);
             const promise = formatLongDate(
-              latestNextUpdate(row.submissionDate!, row.nextClientUpdateDue)
+              latestNextUpdate(row.submissionDate!, due)
             );
             await this.createDraftTask({
               row,
               template,
               trigger: 'scheduled',
-              dueDate: row.nextClientUpdateDue,
+              dueDate: due,
               variables: {
                 date: promise,
                 customerUpdateDate: promise,

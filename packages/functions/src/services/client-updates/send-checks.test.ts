@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applicableTemplates,
+  draftProblem,
   supportedScheduled,
   switchVariables,
   templateProblem,
@@ -14,6 +15,8 @@ import {
   type DispatchCheckInput,
 } from './send-checks';
 import { putReviewer } from './senior-review';
+import { dueAfterDiscard } from './schedule';
+import { renderTemplate } from './templates';
 
 const today = '2027-01-15';
 const contact = (over: Partial<ContactEvidence>): ContactEvidence => ({
@@ -99,7 +102,33 @@ describe('which template fits the case', () => {
   });
 
   it('no "still waiting" text once a decision is on file', () => {
-    expect(applicableTemplates(facts({ decisionOnFile: true }))).toEqual([]);
+    const decided = facts({ decisionOnFile: true });
+    expect(applicableTemplates(decided)).toEqual([]);
+    // The draft that is there can still go out, once its text is corrected.
+    for (const t of ['M1', 'M2', 'M3_ONWARD', 'M6B', 'M6_ONWARD'] as const)
+      expect(draftProblem(t, decided)).toBeNull();
+    expect(draftProblem('M6A', decided)).toContain('no complaint');
+  });
+
+  it('M0 only until the first update after posting is due', () => {
+    const on = (day: string, sent: string[] = []) =>
+      templateProblem('M0', facts({ today: day, sent }));
+    expect(on('2026-11-02')).toBeNull();
+    expect(on('2026-11-28')).toBeNull();
+    expect(on('2026-11-29')).toContain('already due');
+    expect(on('2026-11-02', ['M0'])).toContain('already sent');
+    // One that was written late is not stuck.
+    expect(draftProblem('M0', facts({ sent: [] }))).toBeNull();
+    expect(draftProblem('M0', facts())).toContain('already sent');
+  });
+
+  it('an uncertain contact is named as such', () => {
+    expect(
+      templateProblem(
+        'M3A',
+        facts({ contacts: [contact({ uncertain: true })] })
+      )
+    ).toContain('uncertain');
   });
 
   it('the schedule avoids "they asked for nothing" when they did', () => {
@@ -149,6 +178,7 @@ const mail = (over: Partial<DispatchCheckInput> = {}) =>
     accountUrl: ACCOUNT,
     customerTaskOpen: false,
     decisionOnFile: false,
+    decisionWaiting: false,
     templateProblem: null,
     otherDrafts: [],
     reviewer: { name: null, role: null },
@@ -229,11 +259,68 @@ describe('checks before sending', () => {
     ).toContain('one is on file');
   });
 
+  it('with a decision on file: every default text is stopped, a true one is not', () => {
+    for (const template of [
+      'M1',
+      'M2',
+      'M3_ONWARD',
+      'M6B',
+      'M6_ONWARD',
+    ] as const) {
+      const { body } = renderTemplate({
+        template,
+        variables: { firstName: 'Ana', pensionOffice: 'DRV Bund (Ref. 12)' },
+        accountUrl: ACCOUNT,
+        customerTaskOpen: false,
+      });
+      const of = (over: object) => mail({ template, body, ...over }).join();
+      expect(of({ decisionOnFile: true }), template).toContain(
+        'one is on file'
+      );
+      expect(of({}), template).not.toContain('one is on file');
+    }
+    for (const text of [
+      "We've received the official decision and are now waiting for the funds to arrive.",
+      "We're still waiting for the payment that follows the decision.",
+      "We're still waiting for your refund to arrive after the decision.",
+    ])
+      expect(
+        mail({ body: `Hi Ana,\n\n${text}`, decisionOnFile: true })
+      ).toEqual([]);
+  });
+
+  it('a decision nobody checked holds routine updates and "still waiting"', () => {
+    const waits = { decisionWaiting: true };
+    expect(mail(waits)[0]).toContain('has not been checked yet');
+    expect(mail({ ...waits, template: 'E1' })).toEqual([]);
+    expect(
+      mail({
+        ...waits,
+        template: 'M4',
+        body: "Hi Ana,\n\nWe're still waiting for the decision.",
+      })[0]
+    ).toContain('has not been checked yet');
+  });
+
   it('M5 and M6B name the reviewer of the case', () => {
     expect(mail({ template: 'M6B' })[0]).toContain('Choose the reviewer');
     const reviewer = { name: 'Rita Example', role: 'managing director' };
     expect(mail({ template: 'M6B', reviewer })[0]).toContain('Rita Example');
   });
+});
+
+it('a discarded update stays away for one interval, also when long overdue', () => {
+  const posted = '2026-11-01';
+  expect(dueAfterDiscard(posted, '2026-12-28', '2026-12-25')).toBe(
+    '2027-01-25'
+  );
+  expect(dueAfterDiscard(posted, '2026-12-28', '2027-02-10')).toBe(
+    '2027-03-10'
+  );
+  // Fortnightly from six months.
+  expect(dueAfterDiscard(posted, '2027-05-10', '2027-05-10')).toBe(
+    '2027-05-24'
+  );
 });
 
 it('a new reviewer replaces the slot or the person before, nothing else', () => {

@@ -295,6 +295,76 @@ describe('a decision from a file on the case', () => {
   });
 });
 
+describe('the day it was received, and two copies', () => {
+  const backdate = (id: string, day: string) =>
+    db
+      .update(payoutDecisions)
+      .set({ createdAt: new Date(`${day}T10:00:00Z`) })
+      .where(eq(payoutDecisions.id, id));
+  const upload = async (c: { userId: string }) =>
+    (
+      await PayoutEscrowService.clientUploadDecision(c.userId, [
+        new File(['%PDF-1.4'], 'mine.pdf', { type: 'application/pdf' }),
+      ])
+    ).decisionId;
+
+  it('publishing keeps the day ATLAES received it', async () => {
+    // A file that came in earlier, recorded today.
+    const c = await setup();
+    const documentId = await clientLetter(c);
+    await db
+      .update(documents)
+      .set({ createdAt: new Date('2026-12-07T10:00:00Z') })
+      .where(eq(documents.id, documentId));
+    const d = await record(c, documentId);
+    const view = await PayoutEscrowService.adminView(c.id);
+    expect(view.pendingUploads[0].atlaesReceivedAt).toBe('2026-12-07');
+    // An admin app from before the list still finds its field.
+    expect(view.pendingUpload).toEqual(view.pendingUploads[0]);
+    await publish(c, d.id);
+    expect((await decision(d.id)).atlaesReceivedAt).toBe('2026-12-07');
+    expect(
+      (await PayoutEscrowService.adminView(c.id)).pendingUpload
+    ).toBeNull();
+
+    // A client upload: the day it was uploaded.
+    const u = await setup();
+    const id = await upload(u);
+    await backdate(id, '2026-12-08');
+    const [seen] = (await PayoutEscrowService.adminView(u.id)).pendingUploads;
+    expect(seen.atlaesReceivedAt).toBe('2026-12-08');
+    await publish(u, id);
+    expect((await decision(id)).atlaesReceivedAt).toBe('2026-12-08');
+  });
+
+  it('two waiting copies: only the later one carries the notice', async () => {
+    const c = await setup();
+    const first = await record(c, await clientLetter(c));
+    await backdate(first.id, '2026-12-07');
+    const second = await upload(c);
+    await db
+      .update(payoutDecisions)
+      .set({ decisionDate: '2026-12-01', refundAmountEur: '5000.00' })
+      .where(eq(payoutDecisions.id, second));
+    const { pendingUploads } = await PayoutEscrowService.adminView(c.id);
+    const notes = (id: string) =>
+      pendingUploads
+        .find((p) => p.decisionId === id)!
+        .findings.filter((f) => f.code === 'duplicate')
+        .map((f) => f.text);
+    expect(notes(first.id)).toEqual([]);
+    expect(notes(second)).toHaveLength(1);
+    expect(notes(second)[0]).toContain('since 2026-12-07');
+
+    // The copy goes; the client is not asked for a third one.
+    await PayoutFlowService.rejectUpload(c.id, second, 'A copy', caseManager);
+    const st = await PayoutFlowService.getClientState(c.userId);
+    expect(st.decisionRequest).toMatchObject({ open: false });
+    await publish(c, first.id);
+    expect((await decision(first.id)).publishedAt).not.toBeNull();
+  });
+});
+
 describe('what does not fit the case', () => {
   it('another person: only a manager, with a reason', async () => {
     const c = await setup();

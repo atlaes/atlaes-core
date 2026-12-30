@@ -271,6 +271,8 @@ export interface WaitingDecision {
   /** The text (also) says that something is refused. */
   rejectionWording: boolean;
   receivedAt: string | null;
+  /** The day ATLAES received it: as recorded, else the upload day. */
+  atlaesReceivedAt: string;
   recipient: DecisionRecipient | null;
   notificationDate: string | null;
   objectionDeadline: string | null;

@@ -393,7 +393,7 @@ export function ClientEmailsCard({
               <ul className="space-y-3">
                 {open.map((t) =>
                   t.kind === 'senior_review' ? (
-                    <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} onChanged={refreshCase} />
+                    <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
                     <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} onChanged={refreshCase} />
                   )

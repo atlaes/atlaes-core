@@ -87,6 +87,8 @@ import {
 } from './decision-type';
 import {
   caseFile,
+  caseFileDay,
+  dayReceived,
   findingsFor,
   mustBeChecked,
   refuseSecondWaiting,
@@ -110,7 +112,7 @@ import {
   sendOpsClaimAttentionEmail,
   sendOpsLawFirmActivityEmail,
 } from '../email';
-import { mailBrandForClaim } from '../mail-brand';
+import { gprReplyTo, mailBrandForClaim } from '../mail-brand';
 import { PayoutAccountsService } from '../payout-accounts';
 import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
@@ -2204,7 +2206,14 @@ export class PayoutFlowService {
   ): Promise<DecisionView> {
     return this.recordDecision(
       claimId,
-      { ...input, file: await caseFile(claimId, documentId), documentId },
+      {
+        ...input,
+        // On the case since then, whenever somebody records it.
+        atlaesReceivedAt:
+          input.atlaesReceivedAt ?? (await caseFileDay(claimId, documentId)),
+        file: await caseFile(claimId, documentId),
+        documentId,
+      },
       actor
     );
   }
@@ -2549,8 +2558,7 @@ export class PayoutFlowService {
       set.clientReviewBy = input.reviewBy;
       set.reviewDueVerifiedAt = new Date();
     }
-    set.atlaesReceivedAt =
-      input.atlaesReceivedAt ?? d.atlaesReceivedAt ?? todayBerlin();
+    set.atlaesReceivedAt = input.atlaesReceivedAt ?? dayReceived(d);
     if (input.recipient !== undefined) set.recipient = input.recipient;
     const findings = await findingsFor(
       claim,
@@ -2730,6 +2738,9 @@ export class PayoutFlowService {
       .where(eq(payoutDecisions.claimId, claimId))
       .orderBy(desc(payoutDecisions.createdAt));
     // A file staff recorded and rejected is nothing the client sent.
+    // Another decision waits for its check: no second copy is needed.
+    if (rows.some(({ d }) => d.source !== UPLOAD_REJECTED && !d.publishedAt))
+      return null;
     const last = rows.find(
       ({ d, userId }) =>
         d.source !== UPLOAD_REJECTED || !d.createdBy || d.createdBy === userId
@@ -2965,6 +2976,7 @@ export class PayoutFlowService {
         ],
         button,
         fromName: names.senderName,
+        replyTo: gprReplyTo(mailBrandForClaim(claim)),
       });
     } catch (error) {
       logger.error('Payout: continue notice failed', {
@@ -3688,6 +3700,7 @@ export class PayoutFlowService {
           `Best regards,\n${names.teamName}`,
         ],
         fromName: names.senderName,
+        replyTo: gprReplyTo(mailBrandForClaim(claim)),
       });
     }
     await sendOpsLawFirmActivityEmail({

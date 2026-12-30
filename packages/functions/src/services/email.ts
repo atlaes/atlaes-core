@@ -10,7 +10,12 @@ import {
   renderPayoutEmailText,
   type PayoutEmailContent,
 } from './gpr-payout/email-templates/layout';
-import { MAIL_BRANDS, defaultMailBrand, type MailBrand } from './mail-brand';
+import {
+  MAIL_BRANDS,
+  defaultMailBrand,
+  gprReplyTo,
+  type MailBrand,
+} from './mail-brand';
 import { mailbox } from '../utils/mail-headers';
 import { OpsSettingsService } from './ops-settings';
 
@@ -59,6 +64,12 @@ async function withGprNames(
     email: email.signature ? { ...email, signature: names.teamName } : email,
     fromName: names.senderName,
   };
+}
+
+/** SES wants a list or nothing. */
+function replyToList(brand: MailBrand | undefined): string[] | undefined {
+  const address = gprReplyTo(brand);
+  return address ? [address] : undefined;
 }
 
 /** Which site asked for the link; decides the branding of the e-mail. */
@@ -123,6 +134,7 @@ export async function sendMagicLinkEmail(
       new SendEmailCommand({
         Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(brand),
         Message: {
           Subject: {
             Data: subject,
@@ -149,7 +161,11 @@ export async function sendMagicLinkEmail(
  * link email's branded table layout. In local dev (no SES resource), logs
  * instead of sending.
  */
-export async function sendClaimStoppedEmail(to: string): Promise<boolean> {
+export async function sendClaimStoppedEmail(
+  to: string,
+  /** Brand of the claim: where the reply goes. */
+  brand?: MailBrand
+): Promise<boolean> {
   if (isSuppressedE2eRecipient(to, 'claim-stopped')) return true;
   const html = generateClaimStoppedEmailHtml();
   const plainText = generateClaimStoppedEmailText();
@@ -164,6 +180,7 @@ export async function sendClaimStoppedEmail(to: string): Promise<boolean> {
       new SendEmailCommand({
         Source: `CompanyPension <${FROM_EMAIL}>`,
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(brand),
         Message: {
           Subject: {
             Data: 'Your CompanyPension refund application has been stopped',
@@ -294,6 +311,7 @@ export async function sendContractWithdrawalEmail(
       new SendEmailCommand({
         Source: mailbox(fromName, FROM_EMAIL),
         Destination: { ToAddresses: [to] },
+        ReplyToAddresses: replyToList(details.brand),
         Message: {
           Subject: {
             Data: subject,
@@ -922,7 +940,7 @@ export async function sendClientMessageEmail(
       subject: message.subject,
       heading: message.subject,
       paragraphs,
-      replyTo: message.replyTo,
+      replyTo: message.replyTo ?? gprReplyTo(message.brand),
     },
     'client message'
   );
@@ -1052,7 +1070,7 @@ export async function sendClaimCorrectionRequestEmail(
     {
       brand,
       signature: MAIL_BRANDS[brand].team,
-      replyTo: details.replyTo ?? null,
+      replyTo: details.replyTo ?? gprReplyTo(brand),
       subject: details.documentLabel
         ? `Action needed: ${details.documentLabel}`
         : 'Action needed for your application',
@@ -1096,7 +1114,7 @@ export async function sendFileFromConfirmEmail(
     {
       brand,
       signature: MAIL_BRANDS[brand].team,
-      replyTo: details.replyTo ?? null,
+      replyTo: details.replyTo ?? gprReplyTo(brand),
       subject: `Your application will be filed from ${date}`,
       heading: 'Has anything changed?',
       paragraphs: [
