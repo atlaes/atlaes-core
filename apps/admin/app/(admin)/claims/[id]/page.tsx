@@ -32,6 +32,9 @@ import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
+import { ClaimStageCard } from '@/components/claim/ClaimStageCard';
+import { ClaimTabBar, ClaimTabPanel } from '@/components/claim/ClaimTabs';
+import { useClaimTab } from '@/components/claim/useClaimTab';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import {
@@ -192,6 +195,27 @@ function CopyId({ id }: { id: string }) {
   );
 }
 
+function TimelineList({ items }: { items: TimelineItem[] }) {
+  if (items.length === 0) return <p className="text-sm text-gray-400">Nothing recorded yet.</p>;
+  return (
+    <ol className="space-y-3">
+      {items.map((item) => {
+        const Icon = item.kind === 'message' ? Mail : item.kind === 'note' ? MessageSquare : item.kind === 'firm' ? Scale : item.kind === 'file' ? Inbox : Clock;
+        return (
+          <li key={item.id} className="flex gap-3">
+            <span className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-full bg-gray-100 text-gray-500"><Icon className="h-3 w-3" /></span>
+            <div className="min-w-0">
+              <p className="text-sm text-gray-900">{item.title}</p>
+              {item.body && <p className="whitespace-pre-line text-sm text-gray-600">{item.body}</p>}
+              <p className="text-xs text-gray-400">{formatDate(item.at, true)}{item.actor ? ` · ${item.actor}` : ''}</p>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export default function ClaimDetailPage() {
   const { id } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
@@ -207,7 +231,8 @@ export default function ClaimDetailPage() {
   const [editingRecipient, setEditingRecipient] = useState(false);
 
   const detailQuery = useQuery({ queryKey: ['admin-claim', id], queryFn: () => getClaimDetail(id), enabled: !!id });
-  // Links from Home name the section of the task.
+  const { tab, releaseId: openRelease, setTab } = useClaimTab(id);
+  // Links from Home name the section of the task; useClaimTab opens its tab.
   useScrollToHash(!!detailQuery.data, `${id}:${useSearchParams().get('task')}`);
   const isLawFirmClaim = detailQuery.data?.claim.handlingRoute === 'law_firm';
   const exchangeQuery = useQuery({ queryKey: ['admin-claim-correspondence', id], queryFn: () => getClaimCorrespondence(id), enabled: !!id && isLawFirmClaim });
@@ -377,6 +402,7 @@ export default function ClaimDetailPage() {
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {
+    setTab('documents');
     setEditingRecipient(true);
     setTimeout(() => document.getElementById('bav-recipient-editor')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
   };
@@ -521,284 +547,305 @@ export default function ClaimDetailPage() {
         )}
       </div>
 
+      <ClaimTabBar tab={tab} onSelect={setTab} />
+
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Main */}
-        <div className="min-w-0 space-y-8">
-          {isDrv && (
-            <StaffTasksCard
+        <div className="min-w-0">
+          <ClaimTabPanel tab="overview" open={tab}>
+            {/* Stage, open actions, dates and recent events */}
+            <ClaimStageCard
               claimId={claim.id}
-              wrap={(body, action) => <Section id="tasks" title="Tasks" action={action}>{body}</Section>}
+              isDrv={isDrv}
+              submittedAt={claim.submittedAt}
+              reviewStatus={claim.reviewStatus}
+              releasedAt={claim.lawFirmReleasedAt}
+              postedAt={claim.lawFirmSubmittedAt}
+              onOpen={setTab}
+              wrap={(body) => <Section title="Stage and dates">{body}</Section>}
             />
-          )}
-          {isDrv && (
-            <InternalReviewsCard
-              claimId={claim.id}
-              wrap={(body, action) => <div id="internal-reviews" className="scroll-mt-6"><Section title="Internal reviews" action={action}>{body}</Section></div>}
-            />
-          )}
 
-          <ClaimReviewCard
-            claimId={claim.id}
-            claimName={name}
-            wrap={(body) => <Section id="review" title="ATLAES check before the law firm"><ClosedCaseLock control="review" note>{body}</ClosedCaseLock></Section>}
-            onPreview={setViewer}
-            onChanged={invalidate}
-          />
-
-          <ClientEmailsCard
-            claimId={claim.id}
-            firstName={claim.firstName ?? userInfo?.firstName ?? null}
-            onSent={invalidate}
-            wrap={(body, action) => <Section id="client-emails" title="Client e-mails" action={action}>{body}</Section>}
-          />
-
-          <Section
-            title="Timeline"
-            action={!composing && <Button size="sm" onClick={() => setComposing(true)}><MessageSquare className="h-3.5 w-3.5" />Add note</Button>}
-          >
-            {composing && (
-              <div className="mb-4 rounded-md border border-gray-200 bg-white p-3">
-                <textarea id="claim-note" value={newNote} onChange={(e) => setNewNote(e.target.value)} placeholder="Note for the team…" rows={3} className={inputClass} autoFocus />
-                <div className="mt-2 flex gap-2">
-                  <Button variant="primary" size="sm" disabled={!newNote.trim() || noteMutation.isPending} onClick={() => noteMutation.mutate(newNote.trim())}>Add note</Button>
-                  <Button variant="ghost" size="sm" onClick={() => { setComposing(false); setNewNote(''); }}>Cancel</Button>
-                </div>
-                {noteMutation.isError && <ErrorText error={noteMutation.error} fallback="Could not add the note" />}
-              </div>
+            {isDrv && (
+              <StaffTasksCard
+                claimId={claim.id}
+                wrap={(body, action) => <Section id="tasks" title="Tasks" action={action}>{body}</Section>}
+              />
             )}
-            {timeline.length === 0 ? (
-              <p className="text-sm text-gray-400">Nothing recorded yet.</p>
-            ) : (
-              <ol className="space-y-3">
-                {timeline.map((item) => {
-                  const Icon = item.kind === 'message' ? Mail : item.kind === 'note' ? MessageSquare : item.kind === 'firm' ? Scale : item.kind === 'file' ? Inbox : Clock;
-                  return (
-                    <li key={item.id} className="flex gap-3">
-                      <span className="mt-0.5 flex h-5 w-5 flex-none items-center justify-center rounded-full bg-gray-100 text-gray-500"><Icon className="h-3 w-3" /></span>
-                      <div className="min-w-0">
-                        <p className="text-sm text-gray-900">{item.title}</p>
-                        {item.body && <p className="whitespace-pre-line text-sm text-gray-600">{item.body}</p>}
-                        <p className="text-xs text-gray-400">{formatDate(item.at, true)}{item.actor ? ` · ${item.actor}` : ''}</p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
+            {isDrv && (
+              <InternalReviewsCard
+                claimId={claim.id}
+                wrap={(body, action) => <div id="internal-reviews" className="scroll-mt-6"><Section title="Internal reviews" action={action}>{body}</Section></div>}
+              />
             )}
-          </Section>
 
-          <PartnerAttributionCard
-            claimId={claim.id}
-            wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
-          />
+            <Section
+              title="Recent events"
+              action={<Button size="sm" onClick={() => setTab('history')}>Full history</Button>}
+            >
+              <TimelineList items={timeline.slice(0, 5)} />
+            </Section>
+          </ClaimTabPanel>
 
-          {isBav && <BavLetterSettingsCard claimId={claim.id} version={claim.updatedAt} onChanged={invalidate} />}
-
-          {isBav && (
-            <Section title="bAV intake" action={!editingRecipient && <Button size="sm" onClick={openRecipientEditor}>Edit recipient</Button>}>
-              {editingRecipient && <BavRecipientEditor claim={claim} onClose={() => setEditingRecipient(false)} onSaved={invalidate} />}
+          <ClaimTabPanel tab="client" open={tab}>
+            {/* Contact and identity */}
+            <Section title={claim.claimType === 'surviving_spouse' ? 'Claim details (surviving spouse, the applicant)' : 'Claim details'}>
               <dl className="grid gap-x-8 sm:grid-cols-2">
                 <div>
-                  <Row label="Route" value={claim.drvRefundReceived === true ? 'A · DRV refund granted (§ 3 Abs. 3)' : claim.drvRefundReceived === false ? 'B · small entitlement (§ 3 Abs. 2)' : null} />
-                  <Row label="Employer" value={claim.employerName} />
-                  <Row label="Employment ended" value={formatDate(claim.employmentEndDate)} />
-                  <Row label="Personnel no." value={claim.employerPersonnelNumber} />
-                  <Row label="Provider" value={claim.bavProviderName} />
-                  <Row label="Durchführungsweg" value={claim.bavDurchfuehrungsweg} />
-                  <Row label={claim.bavContractReferenceLabel || 'Contract ref.'} value={claim.bavContractReference} />
+                  <Row label="Claim type" value={claim.claimType ? CLAIM_TYPE_LABELS[claim.claimType] ?? claim.claimType : null} />
+                  <Row label="Salutation" value={claim.salutation === 'herr' ? 'Herr' : claim.salutation === 'frau' ? 'Frau' : null} />
+                  <Row label="Date of birth" value={formatDate(claim.dateOfBirth)} />
+                  <Row label="Place of birth" value={claim.placeOfBirth} />
+                  <Row label="Nationality" value={claim.nationality} />
+                  <Row label="Passport" value={claim.passportNumber ? `${claim.passportNumber}${claim.passportExpiryDate ? `, expires ${formatDate(claim.passportExpiryDate)}` : ''}` : null} />
+                  <Row label="Institution" value={!isBav ? claim.pensionProvider : null} />
+                  <Row label={claim.pensionProvider && !isBav ? 'Membership no.' : 'SV-Nummer'} value={claim.svNummer} />
                 </div>
                 <div>
-                  <Row label="DRV office" value={claim.drvOffice} />
-                  <Row label="DRV decision" value={formatDate(claim.drvDecisionDate)} />
-                  <Row label="Statement" value={claim.bavStatementType ? `${claim.bavStatementType}${claim.bavStatementDate ? `, ${formatDate(claim.bavStatementDate)}` : ''}` : null} />
-                  <Row label="Benefit" value={claim.bavBenefitAmount ? `€${claim.bavBenefitAmount} (${claim.bavBenefitForm ?? 'unknown'})` : null} />
-                  <Row label="Addressee" value={claim.bavRecipientName ? `${claim.bavAddresseeType === 'employer' ? 'Employer' : 'Provider'}: ${claim.bavRecipientName}${claim.bavRecipientDepartment ? `, ${claim.bavRecipientDepartment}` : ''}` : null} />
-                  <Row label="Address" value={[claim.bavRecipientStreet, [claim.bavRecipientPostalCode, claim.bavRecipientCity].filter(Boolean).join(' '), claim.bavRecipientCountry].filter(Boolean).join(', ') || <span className="text-amber-700">missing</span>} />
-                  <Row label="Their reference" value={claim.bavRecipientRef} />
-                  <Row label="Tax ID" value={claim.taxId} />
-                  <Row label="Health insurance ended" value={formatDate(claim.healthInsuranceEndDate)} />
+                  <Row label="Address" value={[claim.currentAddressLine1, claim.currentAddressLine2, [claim.currentPostalCode, claim.currentCity].filter(Boolean).join(' '), claim.currentCountry].filter(Boolean).join(', ') || null} />
+                  <Row label="Last German address" value={[claim.germanStreet, [claim.germanPostalCode, claim.germanCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null} />
+                  {!isBav && <Row label="Last German employer" value={claim.employerName} />}
+                  <Row label="Left Germany" value={formatDate(claim.moveOutDate)} />
+                  <Row label="Abmeldung" value={claim.abmeldungMethod} />
+                  <Row label="Health insurance" value={claim.healthInsuranceProviderName ? `${claim.healthInsuranceProviderName}${claim.healthInsuranceType ? ` (${claim.healthInsuranceType})` : ''}` : claim.healthInsuranceType} />
+                  <Row label="Identity verified" value={claim.identityVerifiedAt ? `${formatDate(claim.identityVerifiedAt)}${claim.certifyingAuthority ? ` by ${claim.certifyingAuthority.replace(/_/g, ' ')}` : ''}` : null} />
+                  <Row label="Signature certified by" value={claim.certifyingAuthority?.replace(/_/g, ' ')} />
+                  <Row label="ID form certified by" value={claim.identityCertifyingAuthority?.replace(/_/g, ' ')} />
+                  <Row label="Terms accepted" value={claim.termsAcceptedAt ? `Version ${claim.termsVersion ?? 'unknown'}, ${formatDate(claim.termsAcceptedAt, true)}${claim.termsAcceptedIp ? ` from ${claim.termsAcceptedIp}` : ''}` : null} />
                 </div>
               </dl>
             </Section>
-          )}
 
-          {isStage && (
-            <Section title="Stage employment">
-              <dl className="grid gap-x-8 sm:grid-cols-2">
-                <div>
-                  <Row label="Institution" value={claim.pensionProvider} />
-                  <Row label="Membership no." value={claim.svNummer ?? <span className="text-amber-700">missing</span>} />
-                  <Row label="Stage / orchestra" value={stage.stageName} />
-                  <Row label="Role" value={stage.rolePosition} />
-                  <Row label="Employment ended" value={stage.employmentEndDate ? formatDate(stage.employmentEndDate) : null} />
-                </div>
-                <div>
-                  <Row label="Stopped for good" value={stage.permanentlyStopped} />
-                  <Row label="Reason for leaving" value={stage.reasonForLeaving ? `${STAGE_REASON_LABELS[stage.reasonForLeaving] ?? stage.reasonForLeaving}${stage.reasonForLeavingOther ? `: ${stage.reasonForLeavingOther}` : ''}` : null} />
-                  <Row label="Current occupation" value={stage.currentOccupation} />
-                  <Row label="Unable to work (health)" value={stage.unableToWorkHealth} />
-                </div>
-              </dl>
-            </Section>
-          )}
+            {claim.claimType === 'surviving_spouse' && (
+              <LateSpouseCard
+                claimId={claim.id}
+                version={claim.updatedAt}
+                restrictedDocuments={restrictedDocuments}
+                onPreview={setViewer}
+                wrap={(body) => <Section title="Late spouse (insured person)">{body}</Section>}
+              />
+            )}
 
-          {claim.claimType === 'surviving_spouse' && (
-            <LateSpouseCard
+            <ClientDetailsCard
               claimId={claim.id}
-              version={claim.updatedAt}
-              restrictedDocuments={restrictedDocuments}
+              wrap={(body) => <Section title="Client details"><ClosedCaseLock control="clientDetails" note>{body}</ClosedCaseLock></Section>}
+              onChanged={invalidate}
+            />
+
+            <PartnerAttributionCard
+              claimId={claim.id}
+              wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
+            />
+          </ClaimTabPanel>
+
+          <ClaimTabPanel tab="documents" open={tab}>
+            {/* The check, files, document requests, pack data and previews */}
+            <ClaimReviewCard
+              claimId={claim.id}
+              claimName={name}
+              wrap={(body) => <Section id="review" title="ATLAES check before the law firm"><ClosedCaseLock control="review" note>{body}</ClosedCaseLock></Section>}
               onPreview={setViewer}
-              wrap={(body) => <Section title="Late spouse (insured person)">{body}</Section>}
+              onChanged={invalidate}
             />
-          )}
 
-          <Section title={claim.claimType === 'surviving_spouse' ? 'Claim details (surviving spouse, the applicant)' : 'Claim details'}>
-            <dl className="grid gap-x-8 sm:grid-cols-2">
-              <div>
-                <Row label="Claim type" value={claim.claimType ? CLAIM_TYPE_LABELS[claim.claimType] ?? claim.claimType : null} />
-                <Row label="Salutation" value={claim.salutation === 'herr' ? 'Herr' : claim.salutation === 'frau' ? 'Frau' : null} />
-                <Row label="Date of birth" value={formatDate(claim.dateOfBirth)} />
-                <Row label="Place of birth" value={claim.placeOfBirth} />
-                <Row label="Nationality" value={claim.nationality} />
-                <Row label="Passport" value={claim.passportNumber ? `${claim.passportNumber}${claim.passportExpiryDate ? `, expires ${formatDate(claim.passportExpiryDate)}` : ''}` : null} />
-                <Row label="Institution" value={!isBav ? claim.pensionProvider : null} />
-                <Row label={claim.pensionProvider && !isBav ? 'Membership no.' : 'SV-Nummer'} value={claim.svNummer} />
-              </div>
-              <div>
-                <Row label="Address" value={[claim.currentAddressLine1, claim.currentAddressLine2, [claim.currentPostalCode, claim.currentCity].filter(Boolean).join(' '), claim.currentCountry].filter(Boolean).join(', ') || null} />
-                <Row label="Last German address" value={[claim.germanStreet, [claim.germanPostalCode, claim.germanCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null} />
-                {!isBav && <Row label="Last German employer" value={claim.employerName} />}
-                <Row label="Left Germany" value={formatDate(claim.moveOutDate)} />
-                <Row label="Abmeldung" value={claim.abmeldungMethod} />
-                <Row label="Health insurance" value={claim.healthInsuranceProviderName ? `${claim.healthInsuranceProviderName}${claim.healthInsuranceType ? ` (${claim.healthInsuranceType})` : ''}` : claim.healthInsuranceType} />
-                <Row label="Identity verified" value={claim.identityVerifiedAt ? `${formatDate(claim.identityVerifiedAt)}${claim.certifyingAuthority ? ` by ${claim.certifyingAuthority.replace(/_/g, ' ')}` : ''}` : null} />
-                <Row label="Signature certified by" value={claim.certifyingAuthority?.replace(/_/g, ' ')} />
-                <Row label="ID form certified by" value={claim.identityCertifyingAuthority?.replace(/_/g, ' ')} />
-                <Row label="Terms accepted" value={claim.termsAcceptedAt ? `Version ${claim.termsVersion ?? 'unknown'}, ${formatDate(claim.termsAcceptedAt, true)}${claim.termsAcceptedIp ? ` from ${claim.termsAcceptedIp}` : ''}` : null} />
-              </div>
-            </dl>
-          </Section>
+            <Section id="claim-documents" title="Documents">
+              {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (
+                <p className="text-sm text-gray-400">No files yet.</p>
+              ) : (
+                <Table minWidth={560}>
+                  <TableHead>
+                    <Th>File</Th>
+                    <Th>Type</Th>
+                    <Th>Added</Th>
+                    <Th align="right"></Th>
+                  </TableHead>
+                  <TableBody>
+                    {claim.pdfS3Key && (
+                      <tr>
+                        <Td><span className="text-gray-900">Letter package</span></Td>
+                        <Td className="text-gray-600">{isBav ? 'bAV Abfindung package' : isDrv ? 'DRV submission pack' : 'VBL package'}</Td>
+                        <Td className="tabular-nums text-gray-600">{formatDate(claim.updatedAt)}</Td>
+                        <Td align="right">
+                          <Button size="sm" variant="ghost" onClick={() => setViewer({ title: 'Letter package', subtitle: name, fileType: 'application/pdf', load: () => getPackageDownloadUrl(id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
+                        </Td>
+                      </tr>
+                    )}
+                    {documents.map((doc) => (
+                      <tr key={doc.id}>
+                        <Td nowrap={false}><span className="text-gray-900">{doc.document?.fileName ?? 'file'}</span></Td>
+                        <Td className="text-gray-600">{ROLE_LABELS[doc.documentRole] ?? doc.documentRole.replace(/_/g, ' ')}</Td>
+                        <Td className="tabular-nums text-gray-600">{formatDate(doc.createdAt)}</Td>
+                        <Td align="right">
+                          {doc.restricted ? (
+                            <span className="text-xs text-gray-500">Restricted</span>
+                          ) : doc.document && (
+                            <Button size="sm" variant="ghost" onClick={() => setViewer({ title: doc.document!.fileName, subtitle: ROLE_LABELS[doc.documentRole] ?? doc.documentRole, fileType: doc.document!.fileType, load: () => getDocumentDownloadUrl(id, doc.document!.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
+                          )}
+                        </Td>
+                      </tr>
+                    ))}
+                    {correspondenceFiles.map((c) => (
+                      <tr key={c.id}>
+                        <Td nowrap={false}>
+                          <span className="text-gray-900">{c.document!.fileName}</span>
+                          {c.note && <span className="block text-xs text-gray-500">{c.note}</span>}
+                        </Td>
+                        <Td className="text-gray-600">From provider via law firm{c.receivedDate ? ` · received ${formatDate(c.receivedDate)}` : ''}</Td>
+                        <Td className="tabular-nums text-gray-600">{formatDate(c.createdAt)}</Td>
+                        <Td align="right">
+                          {blockedPackage && ['package_out', 'copy_out'].includes(c.direction) ? (
+                            <span className="text-xs text-gray-500">Restricted</span>
+                          ) : (
+                            <Button size="sm" variant="ghost" onClick={() => setViewer({ title: c.document!.fileName, subtitle: `From the provider · ${formatBytes(c.document!.fileSize)}`, fileType: c.document!.fileType, load: () => getCorrespondenceDownloadUrl(id, c.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
+                          )}
+                        </Td>
+                      </tr>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </Section>
 
-          <ClientDetailsCard
-            claimId={claim.id}
-            wrap={(body) => <Section title="Client details"><ClosedCaseLock control="clientDetails" note>{body}</ClosedCaseLock></Section>}
-            onChanged={invalidate}
-          />
+            {isBav && <BavLetterSettingsCard claimId={claim.id} version={claim.updatedAt} onChanged={invalidate} />}
 
-          <DrvPackDataCard
-            claimId={claim.id}
-            wrap={(body) => <Section title="DRV pack data"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>}
-            onChanged={invalidate}
-          />
-
-          <V0901AnswersCard
-            claimId={claim.id}
-            wrap={(body) => <Section title="V0901 answers (5.1, 6.1, 6.3, 8.1)"><ClosedCaseLock control="v0901" note>{body}</ClosedCaseLock></Section>}
-          />
-
-          <DirectSubmissionCard
-            claimId={claim.id}
-            wrap={(body) => <Section title="Direct client submission"><ClosedCaseLock control="directSubmission" note>{body}</ClosedCaseLock></Section>}
-            onPreview={setViewer}
-            onChanged={invalidate}
-          />
-
-          {isDrv && (
-            <DeregistrationSurchargeCard
-              claimId={claim.id}
-              wrap={(body) => <Section title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
-            />
-          )}
-
-          {!isBav && (
-            <EscrowPayoutCard
-              claimId={claim.id}
-              wrap={(body) => <Section id="payout" title="Escrow payout">{body}</Section>}
-            />
-          )}
-
-          <Section title="Bank and payment">
-            {claim.eurAccountRequest && (
-              <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-                Asked us to open a free EUR account{claim.eurAccountRequest.consent ? ' (consent given)' : ' (no consent recorded)'} · phone {claim.eurAccountRequest.phone}
-                {claim.eurAccountRequest.requestedAt ? ` · requested ${formatDate(claim.eurAccountRequest.requestedAt, true)}` : ''}
-              </p>
+            {isBav && (
+              <Section title="bAV intake" action={!editingRecipient && <Button size="sm" onClick={openRecipientEditor}>Edit recipient</Button>}>
+                {editingRecipient && <BavRecipientEditor claim={claim} onClose={() => setEditingRecipient(false)} onSaved={invalidate} />}
+                <dl className="grid gap-x-8 sm:grid-cols-2">
+                  <div>
+                    <Row label="Route" value={claim.drvRefundReceived === true ? 'A · DRV refund granted (§ 3 Abs. 3)' : claim.drvRefundReceived === false ? 'B · small entitlement (§ 3 Abs. 2)' : null} />
+                    <Row label="Employer" value={claim.employerName} />
+                    <Row label="Employment ended" value={formatDate(claim.employmentEndDate)} />
+                    <Row label="Personnel no." value={claim.employerPersonnelNumber} />
+                    <Row label="Provider" value={claim.bavProviderName} />
+                    <Row label="Durchführungsweg" value={claim.bavDurchfuehrungsweg} />
+                    <Row label={claim.bavContractReferenceLabel || 'Contract ref.'} value={claim.bavContractReference} />
+                  </div>
+                  <div>
+                    <Row label="DRV office" value={claim.drvOffice} />
+                    <Row label="DRV decision" value={formatDate(claim.drvDecisionDate)} />
+                    <Row label="Statement" value={claim.bavStatementType ? `${claim.bavStatementType}${claim.bavStatementDate ? `, ${formatDate(claim.bavStatementDate)}` : ''}` : null} />
+                    <Row label="Benefit" value={claim.bavBenefitAmount ? `€${claim.bavBenefitAmount} (${claim.bavBenefitForm ?? 'unknown'})` : null} />
+                    <Row label="Addressee" value={claim.bavRecipientName ? `${claim.bavAddresseeType === 'employer' ? 'Employer' : 'Provider'}: ${claim.bavRecipientName}${claim.bavRecipientDepartment ? `, ${claim.bavRecipientDepartment}` : ''}` : null} />
+                    <Row label="Address" value={[claim.bavRecipientStreet, [claim.bavRecipientPostalCode, claim.bavRecipientCity].filter(Boolean).join(' '), claim.bavRecipientCountry].filter(Boolean).join(', ') || <span className="text-amber-700">missing</span>} />
+                    <Row label="Their reference" value={claim.bavRecipientRef} />
+                    <Row label="Tax ID" value={claim.taxId} />
+                    <Row label="Health insurance ended" value={formatDate(claim.healthInsuranceEndDate)} />
+                  </div>
+                </dl>
+              </Section>
             )}
-            <dl className="grid gap-x-8 sm:grid-cols-2">
-              <div>
-                <Row label="Account holder" value={claim.accountHolderName} />
-                <Row label="Bank" value={claim.bankName} />
-                <Row label="IBAN" value={maskIban(claim.iban)} />
-                <Row label="BIC" value={claim.swiftBic} />
-                <Row label="Currency" value={claim.preferredCurrency} />
-              </div>
-              <div>
-                <Row label="Payment" value={claim.paymentStatus ? <StatusDot tone={claim.paymentStatus === 'paid' ? 'good' : claim.paymentStatus === 'failed' ? 'bad' : 'wait'}>{claim.paymentStatus}</StatusDot> : null} />
-                <Row label="Paid" value={formatDate(claim.paidAt, true)} />
-                <Row label="Service fee" value={claim.serviceFee ? `€${claim.serviceFee}` : null} />
-                <Row label="Stripe" value={claim.stripePaymentId ? <a className="underline" href={`https://dashboard.stripe.com/payments/${claim.stripePaymentId}`} target="_blank" rel="noopener noreferrer">{claim.stripePaymentId}</a> : null} />
-                <Row label="Deregistration service" value={claim.deregistrationServiceRequested ? 'requested' : null} />
-              </div>
-            </dl>
-          </Section>
 
-          <Section title="Documents">
-            {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (
-              <p className="text-sm text-gray-400">No files yet.</p>
-            ) : (
-              <Table minWidth={560}>
-                <TableHead>
-                  <Th>File</Th>
-                  <Th>Type</Th>
-                  <Th>Added</Th>
-                  <Th align="right"></Th>
-                </TableHead>
-                <TableBody>
-                  {claim.pdfS3Key && (
-                    <tr>
-                      <Td><span className="text-gray-900">Letter package</span></Td>
-                      <Td className="text-gray-600">{isBav ? 'bAV Abfindung package' : isDrv ? 'DRV submission pack' : 'VBL package'}</Td>
-                      <Td className="tabular-nums text-gray-600">{formatDate(claim.updatedAt)}</Td>
-                      <Td align="right">
-                        <Button size="sm" variant="ghost" onClick={() => setViewer({ title: 'Letter package', subtitle: name, fileType: 'application/pdf', load: () => getPackageDownloadUrl(id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
-                      </Td>
-                    </tr>
-                  )}
-                  {documents.map((doc) => (
-                    <tr key={doc.id}>
-                      <Td nowrap={false}><span className="text-gray-900">{doc.document?.fileName ?? 'file'}</span></Td>
-                      <Td className="text-gray-600">{ROLE_LABELS[doc.documentRole] ?? doc.documentRole.replace(/_/g, ' ')}</Td>
-                      <Td className="tabular-nums text-gray-600">{formatDate(doc.createdAt)}</Td>
-                      <Td align="right">
-                        {doc.restricted ? (
-                          <span className="text-xs text-gray-500">Restricted</span>
-                        ) : doc.document && (
-                          <Button size="sm" variant="ghost" onClick={() => setViewer({ title: doc.document!.fileName, subtitle: ROLE_LABELS[doc.documentRole] ?? doc.documentRole, fileType: doc.document!.fileType, load: () => getDocumentDownloadUrl(id, doc.document!.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
-                        )}
-                      </Td>
-                    </tr>
-                  ))}
-                  {correspondenceFiles.map((c) => (
-                    <tr key={c.id}>
-                      <Td nowrap={false}>
-                        <span className="text-gray-900">{c.document!.fileName}</span>
-                        {c.note && <span className="block text-xs text-gray-500">{c.note}</span>}
-                      </Td>
-                      <Td className="text-gray-600">From provider via law firm{c.receivedDate ? ` · received ${formatDate(c.receivedDate)}` : ''}</Td>
-                      <Td className="tabular-nums text-gray-600">{formatDate(c.createdAt)}</Td>
-                      <Td align="right">
-                        {blockedPackage && ['package_out', 'copy_out'].includes(c.direction) ? (
-                          <span className="text-xs text-gray-500">Restricted</span>
-                        ) : (
-                          <Button size="sm" variant="ghost" onClick={() => setViewer({ title: c.document!.fileName, subtitle: `From the provider · ${formatBytes(c.document!.fileSize)}`, fileType: c.document!.fileType, load: () => getCorrespondenceDownloadUrl(id, c.id) })}><Eye className="h-3.5 w-3.5" />Preview</Button>
-                        )}
-                      </Td>
-                    </tr>
-                  ))}
-                </TableBody>
-              </Table>
+            {isStage && (
+              <Section title="Stage employment">
+                <dl className="grid gap-x-8 sm:grid-cols-2">
+                  <div>
+                    <Row label="Institution" value={claim.pensionProvider} />
+                    <Row label="Membership no." value={claim.svNummer ?? <span className="text-amber-700">missing</span>} />
+                    <Row label="Stage / orchestra" value={stage.stageName} />
+                    <Row label="Role" value={stage.rolePosition} />
+                    <Row label="Employment ended" value={stage.employmentEndDate ? formatDate(stage.employmentEndDate) : null} />
+                  </div>
+                  <div>
+                    <Row label="Stopped for good" value={stage.permanentlyStopped} />
+                    <Row label="Reason for leaving" value={stage.reasonForLeaving ? `${STAGE_REASON_LABELS[stage.reasonForLeaving] ?? stage.reasonForLeaving}${stage.reasonForLeavingOther ? `: ${stage.reasonForLeavingOther}` : ''}` : null} />
+                    <Row label="Current occupation" value={stage.currentOccupation} />
+                    <Row label="Unable to work (health)" value={stage.unableToWorkHealth} />
+                  </div>
+                </dl>
+              </Section>
             )}
-          </Section>
+
+            <DrvPackDataCard
+              claimId={claim.id}
+              wrap={(body) => <Section title="DRV pack data"><ClosedCaseLock control="packData" note>{body}</ClosedCaseLock></Section>}
+              onChanged={invalidate}
+            />
+
+            <V0901AnswersCard
+              claimId={claim.id}
+              wrap={(body) => <Section title="V0901 answers (5.1, 6.1, 6.3, 8.1)"><ClosedCaseLock control="v0901" note>{body}</ClosedCaseLock></Section>}
+            />
+
+            <DirectSubmissionCard
+              claimId={claim.id}
+              wrap={(body) => <Section title="Direct client submission"><ClosedCaseLock control="directSubmission" note>{body}</ClosedCaseLock></Section>}
+              onPreview={setViewer}
+              onChanged={invalidate}
+            />
+          </ClaimTabPanel>
+
+          <ClaimTabPanel tab="communication" open={tab}>
+            {/* Client updates, client letters, call log and office contact */}
+            <ClientEmailsCard
+              claimId={claim.id}
+              firstName={claim.firstName ?? userInfo?.firstName ?? null}
+              onSent={invalidate}
+              wrap={(body, action) => <Section id="client-emails" title="Client e-mails" action={action}>{body}</Section>}
+            />
+          </ClaimTabPanel>
+
+          <ClaimTabPanel tab="payout" open={tab}>
+            {/* Decision, payouts, surcharge and bank details */}
+            {!isBav && (
+              <EscrowPayoutCard
+                claimId={claim.id}
+                openRelease={openRelease}
+                wrap={(body) => <Section id="payout" title="Escrow payout">{body}</Section>}
+              />
+            )}
+
+            {isDrv && (
+              <DeregistrationSurchargeCard
+                claimId={claim.id}
+                wrap={(body) => <Section title="Deregistration surcharge"><ClosedCaseLock control="surcharge" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
+
+            <Section title="Bank and payment">
+              {claim.eurAccountRequest && (
+                <p className="mb-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  Asked us to open a free EUR account{claim.eurAccountRequest.consent ? ' (consent given)' : ' (no consent recorded)'} · phone {claim.eurAccountRequest.phone}
+                  {claim.eurAccountRequest.requestedAt ? ` · requested ${formatDate(claim.eurAccountRequest.requestedAt, true)}` : ''}
+                </p>
+              )}
+              <dl className="grid gap-x-8 sm:grid-cols-2">
+                <div>
+                  <Row label="Account holder" value={claim.accountHolderName} />
+                  <Row label="Bank" value={claim.bankName} />
+                  <Row label="IBAN" value={maskIban(claim.iban)} />
+                  <Row label="BIC" value={claim.swiftBic} />
+                  <Row label="Currency" value={claim.preferredCurrency} />
+                </div>
+                <div>
+                  <Row label="Payment" value={claim.paymentStatus ? <StatusDot tone={claim.paymentStatus === 'paid' ? 'good' : claim.paymentStatus === 'failed' ? 'bad' : 'wait'}>{claim.paymentStatus}</StatusDot> : null} />
+                  <Row label="Paid" value={formatDate(claim.paidAt, true)} />
+                  <Row label="Service fee" value={claim.serviceFee ? `€${claim.serviceFee}` : null} />
+                  <Row label="Stripe" value={claim.stripePaymentId ? <a className="underline" href={`https://dashboard.stripe.com/payments/${claim.stripePaymentId}`} target="_blank" rel="noopener noreferrer">{claim.stripePaymentId}</a> : null} />
+                  <Row label="Deregistration service" value={claim.deregistrationServiceRequested ? 'requested' : null} />
+                </div>
+              </dl>
+            </Section>
+          </ClaimTabPanel>
+
+          <ClaimTabPanel tab="history" open={tab}>
+            {/* The full chronology */}
+            <Section
+              title="Timeline"
+              action={!composing && <Button size="sm" onClick={() => setComposing(true)}><MessageSquare className="h-3.5 w-3.5" />Add note</Button>}
+            >
+              {composing && (
+                <div className="mb-4 rounded-md border border-gray-200 bg-white p-3">
+                  <textarea id="claim-note" value={newNote} onChange={(e) => setNewNote(e.target.value)} placeholder="Note for the team…" rows={3} className={inputClass} autoFocus />
+                  <div className="mt-2 flex gap-2">
+                    <Button variant="primary" size="sm" disabled={!newNote.trim() || noteMutation.isPending} onClick={() => noteMutation.mutate(newNote.trim())}>Add note</Button>
+                    <Button variant="ghost" size="sm" onClick={() => { setComposing(false); setNewNote(''); }}>Cancel</Button>
+                  </div>
+                  {noteMutation.isError && <ErrorText error={noteMutation.error} fallback="Could not add the note" />}
+                </div>
+              )}
+              <TimelineList items={timeline} />
+            </Section>
+          </ClaimTabPanel>
         </div>
 
         {/* Details rail */}

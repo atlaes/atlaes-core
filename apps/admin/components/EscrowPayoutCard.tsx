@@ -43,6 +43,7 @@ import {
 } from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { releaseAnchor } from '@/lib/claim-tabs';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from './ManagerOnly';
 import { DelayNote, TransferProgress } from './TransferProgress';
@@ -90,9 +91,12 @@ const ROUTE_LABEL: Record<string, string> = {
  */
 export function EscrowPayoutCard({
   claimId,
+  openRelease = null,
   wrap,
 }: {
   claimId: string;
+  /** The payout a link asked for: marked, or said that it is not here. */
+  openRelease?: string | null;
   wrap: (body: React.ReactNode) => React.ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -123,6 +127,12 @@ export function EscrowPayoutCard({
 
   return wrap(
     <div className="space-y-5 text-sm">
+      {openRelease &&
+        !(s.releases ?? []).some((r) => r.releaseId === openRelease) && (
+          <p className="text-sm text-amber-700">
+            The payout of this link is not on this claim any more.
+          </p>
+        )}
       {/* Hold */}
       <div className="space-y-2">
         <StatusDot tone={s.hold ? 'bad' : 'good'}>
@@ -324,16 +334,26 @@ export function EscrowPayoutCard({
             Releases
           </h3>
           {(s.releases ?? []).map((r) => (
-            <ClosedCaseLock key={r.releaseId} control="payoutRelease">
-              <ReleaseRow
-                claimId={claimId}
-                today={s.today}
-                r={r}
-                onHold={!!s.hold}
-                transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
-                onDone={refresh}
-              />
-            </ClosedCaseLock>
+            <div
+              key={r.releaseId}
+              id={releaseAnchor(r.releaseId)}
+              className={`scroll-mt-24 rounded-md ${
+                r.releaseId === openRelease ? 'ring-2 ring-blue-500' : ''
+              }`}
+            >
+              <ClosedCaseLock control="payoutRelease">
+                <ReleaseRow
+                  claimId={claimId}
+                  today={s.today}
+                  r={r}
+                  onHold={!!s.hold}
+                  transfer={s.transfers.find(
+                    (t) => t.releaseId === r.releaseId
+                  )}
+                  onDone={refresh}
+                />
+              </ClosedCaseLock>
+            </div>
           ))}
         </div>
       )}

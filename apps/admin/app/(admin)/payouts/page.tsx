@@ -9,6 +9,7 @@ import {
   getPayoutOverview,
   type PayoutOverviewRow,
 } from '@/lib/payouts-overview-api';
+import { payoutHref } from '@/lib/claim-tabs';
 import {
   Button,
   EmptyState,
@@ -326,10 +327,15 @@ export default function PayoutsOverviewPage() {
                 {rows.map((r) => (
                   <tr key={r.releaseId}>
                     <Td nowrap={false}>
-                      <div>{r.clientName}</div>
                       <Link
                         href={`/claims/${r.claimId}`}
-                        className="whitespace-nowrap font-mono text-xs text-blue-600 underline"
+                        className="text-gray-900 hover:underline"
+                      >
+                        {r.clientName}
+                      </Link>
+                      <Link
+                        href={payoutHref(r.claimId, r.releaseId)}
+                        className="block whitespace-nowrap font-mono text-xs text-blue-600 underline"
                       >
                         {r.payoutId}
                       </Link>
