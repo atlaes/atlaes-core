@@ -309,6 +309,11 @@ function InternalReview({
           File the letter to a case first, then you can ask for an internal
           review.
         </p>
+      ) : l.caseType !== 'drv_refund' ? (
+        <p className="text-sm text-gray-600">
+          Internal reviews are for GPR claims only. This letter is filed to
+          another service.
+        </p>
       ) : asking ? (
         <AskReviewForm
           // Marked while the form is open: the form takes the new passage.

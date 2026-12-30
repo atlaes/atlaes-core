@@ -1,3 +1,4 @@
+import type { ClaimCaseType } from './admin-api';
 import apiClient from './api';
 import type {
   CaseRef,
@@ -23,6 +24,8 @@ export interface AdminLetter {
   letterType: LetterType;
   matchReason: string;
   case: CaseRef | null;
+  /** The service of the claim it is filed to; null when it is not filed. */
+  caseType: ClaimCaseType | null;
   firm: { id: string; name: string };
   fileType: string;
   fileSize: number;
