@@ -53,11 +53,10 @@ import {
   todayBerlin,
 } from '@/lib/portal/format';
 import {
-  BAV_DOCUMENTS,
-  DRV_DOCUMENTS,
-  documentLabel,
+  earlierDownloads,
   identifierLabel,
   missingDataText,
+  packContentLabels,
 } from '@/lib/portal/labels';
 
 /**
@@ -142,7 +141,11 @@ export default function PortalCasePage() {
       const r = await fn();
       if (r.downloadUrl) {
         window.open(r.downloadUrl, '_blank', 'noopener');
-        queryClient.invalidateQueries({ queryKey: ['firm-case', id] });
+        const refresh = () =>
+          queryClient.invalidateQueries({ queryKey: ['firm-case', id] });
+        refresh();
+        // The download counts once the new tab has fetched the file.
+        window.addEventListener('focus', refresh, { once: true });
       } else {
         setDownloadError(DOCUMENT_UNAVAILABLE);
       }
@@ -244,7 +247,12 @@ export default function PortalCasePage() {
 
   const azSavedAt = events.find((e) => e.event === 'reference_set')?.createdAt;
   const submittedEvent = events.find((e) => e.event === 'submitted');
-  const downloads = events.filter((e) => e.event === 'downloaded');
+  const downloads = caseQuery.data.downloads ?? [];
+  const moreDownloads = earlierDownloads(
+    downloads.length,
+    caseQuery.data.downloadsTotal
+  );
+  const packLabels = packContentLabels(claim);
   const incoming = correspondence.filter((c) => c.direction === 'provider_in');
 
   const reload = () => {
@@ -344,10 +352,10 @@ export default function PortalCasePage() {
     </PortalCard>
   );
 
-  const packContents = (
+  const packContents = packLabels.length > 0 && (
     <PortalCard title="Enthaltene Dokumente">
       <ol className="flex w-full flex-col gap-2.5 leading-[1.5]">
-        {packContentLabels(claim, isBav).map((label, i) => (
+        {packLabels.map((label, i) => (
           <li key={`${i}-${label}`} className="flex w-full items-start gap-2.5">
             <span className="w-4 shrink-0 text-[12px] font-bold leading-[21px] text-[#5e8cd9]">
               {String(i + 1).padStart(2, '0')}
@@ -372,13 +380,19 @@ export default function PortalCasePage() {
             >
               <span className="text-[13px] font-semibold text-[#181818]">
                 Antragsunterlagen
+                {d.lawFirmRef ? ` · AZ ${d.lawFirmRef}` : ''}
               </span>
-              <span className="text-[12px] text-[#8c8c8c]">
-                {fmtDateTime(d.createdAt)}
+              <span className="break-words text-[12px] text-[#8c8c8c]">
+                {[fmtDateTime(d.createdAt), d.by].filter(Boolean).join(' · ')}
               </span>
             </li>
           ))}
         </ul>
+        {moreDownloads && (
+          <p className="text-[12px] leading-[1.5] text-[#8c8c8c]">
+            {moreDownloads}
+          </p>
+        )}
         {!isSubmitted && (
           <Note>
             Jeder Download wird protokolliert (Benutzer, Zeit, IP-Adresse).
@@ -876,22 +890,15 @@ function caseDataRows(claim: Claim, compact: boolean): CaseRow[] {
   ];
 }
 
-function packContentLabels(claim: Claim, isBav: boolean): string[] {
-  const docs = claim.pack?.manifest?.documents;
-  if (Array.isArray(docs) && docs.length > 0) return docs.map(documentLabel);
-  return isBav ? BAV_DOCUMENTS : DRV_DOCUMENTS;
-}
-
 function packSummary(claim: Claim): string {
   const m = claim.pack?.manifest;
   const parts = [
     `Erstellt am ${fmtDateTime(claim.pack?.generatedAt ?? m?.generatedAt ?? claim.downloadedAt)}`,
   ];
   if (claim.lawFirmRef) parts.push(`AZ ${claim.lawFirmRef}`);
-  if (Array.isArray(m?.documents) && m!.documents!.length > 0)
-    parts.push(
-      `${count(m!.documents!.length, 'Dokument', 'Dokumente')}, 1 PDF`
-    );
+  const docs = claim.pack?.documents;
+  if (docs?.length)
+    parts.push(`${count(docs.length, 'Dokument', 'Dokumente')}, 1 PDF`);
   return parts.join(' · ');
 }
 

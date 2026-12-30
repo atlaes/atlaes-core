@@ -8,6 +8,7 @@ import {
   referenceChanged,
   type CaseStateInput,
 } from '../../../../apps/admin/lib/portal/case-state';
+import { documentLang } from '../../../../apps/admin/lib/portal/document-lang';
 import {
   CHANGED,
   missingDataAction,
@@ -296,6 +297,28 @@ describe('portal errors', () => {
     );
     expect(twoFactorError({ code: 'challenge_invalid' })).toMatch(/abgelaufen/);
     expect(twoFactorError(new Error('boom'))).not.toContain('boom');
+  });
+});
+
+describe('document language', () => {
+  it('is German on every portal page, before the sign-in too', () => {
+    for (const path of [
+      '/portal',
+      '/portal/claims/1',
+      '/auth/portal-sign-in',
+      '/auth/portal-sign-in/',
+    ])
+      expect(documentLang(path, null)).toBe('de');
+    expect(documentLang('/auth/magic-link', '/portal')).toBe('de');
+    expect(documentLang('/auth/magic-link', '/portal/claims/1')).toBe('de');
+  });
+
+  it('stays English for the staff admin', () => {
+    for (const path of ['/', '/claims', '/portalx', '/auth/magic-link'])
+      expect(documentLang(path, null)).toBe('en');
+    expect(documentLang('/auth/magic-link', '/claims')).toBe('en');
+    expect(documentLang('/auth/magic-link', '/portalx')).toBe('en');
+    expect(documentLang('/claims', '/portal')).toBe('en');
   });
 });
 

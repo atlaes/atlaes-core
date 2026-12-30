@@ -691,6 +691,10 @@ export function submissionPackKey(claimId: string, generatedAt: Date): string {
   return `claims/${claimId}/submission-pack/${generatedAt.toISOString().replace(/[:.]/g, '-')}.pdf`;
 }
 
+/** Whether attachmentAsPdf can take the file into a pack. */
+export const attachmentUsable = (fileType: string): boolean =>
+  /pdf|png|jpe?g/i.test(fileType);
+
 /** Wraps an uploaded image (passport photo, payslip scan) into a one-page A4 PDF; PDFs pass through. */
 export async function attachmentAsPdf(
   bytes: Uint8Array,
