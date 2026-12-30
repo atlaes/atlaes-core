@@ -279,6 +279,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   payout_alert: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
+  /** "I need help" and "I need more time". */
+  client_request: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -295,6 +297,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),
   internal_review: taskTarget('internal_review'),
+  client_request: taskTarget('client_request'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema

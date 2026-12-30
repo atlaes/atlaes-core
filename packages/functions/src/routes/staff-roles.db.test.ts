@@ -1636,7 +1636,7 @@ describe('caller', () => {
     const state = async () =>
       Array.from(
         (await db.execute(
-          sql`select next_office_action, open_customer_task from claims.claims where id = ${c}`
+          sql`select c.next_office_action, r.text, r.state from claims.claims c left join claims.client_requests r on r.claim_id = c.id where c.id = ${c} order by r.created_at`
         )) as any
       );
     const before = await state();

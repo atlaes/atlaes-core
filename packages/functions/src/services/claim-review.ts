@@ -23,7 +23,6 @@ import { db } from '../utils/db';
 import { logger } from '../utils/logger';
 import { uploadFile } from '../utils/s3';
 import {
-  claimDocuments,
   claimsTable,
   claimWorkflowStates,
   REVIEW_STATUS_LABELS,
@@ -32,8 +31,15 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { leads } from '../drizzle/schema/leads';
-import type { OpenCustomerTask } from '../drizzle/schema/client-updates';
-import { claimCase } from './client-updates/case-columns';
+import type { ClientRequestRow } from '../drizzle/schema/client-requests';
+import { putCurrentDocument } from './claim-document-versions';
+import {
+  activeRequests,
+  closeRequests,
+  openRequest,
+  reopenRequest,
+} from './client-requests/store';
+import { isRealDate, type RequestAccepts } from './client-requests/rules';
 import { accountUrl } from './client-updates';
 import {
   sendClaimCorrectionRequestEmail,
@@ -66,10 +72,29 @@ type Actor = {
   userId: string | null;
 };
 
-const BUTTON_UPLOAD = 'Upload requested documents';
 const UPLOAD_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png']);
 const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const OPEN_STATUSES = ['submitted', 'processing'];
+
+export interface ReviewCorrection {
+  taskId: string;
+  text: string;
+  dueDate: string | null;
+  documentRole: string | null;
+  documentLabel: string | null;
+  part: string | null;
+  receivedAt: string | null;
+  /** account: GPR upload task; email: the client replies with it. */
+  channel: 'account' | 'email';
+}
+
+export interface CorrectionItem {
+  message: string;
+  documentRole?: string | null;
+  /** Only this page or field of the document. */
+  part?: string | null;
+  accepts?: RequestAccepts;
+}
 
 export interface ReviewState {
   claimId: string;
@@ -83,17 +108,10 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: Date | null;
-  /** The correction asked of the client, while open. */
-  correction: {
-    taskId: string;
-    text: string;
-    dueDate: string | null;
-    documentRole: string | null;
-    documentLabel: string | null;
-    receivedAt: string | null;
-    /** account: GPR upload task; email: the client replies with it. */
-    channel: 'account' | 'email';
-  } | null;
+  /** The first correction asked of the client, while open. */
+  correction: ReviewCorrection | null;
+  /** All of them: still with the client, or back and to be checked. */
+  corrections: ReviewCorrection[];
   release: {
     released: boolean;
     releasedAt: Date | null;
@@ -126,31 +144,8 @@ function routeOf(row: ClaimRow): 'law_firm' | 'direct' {
     : 'direct';
 }
 
-/** The claim's open customer task (claims.open_customer_task). */
-async function openTaskOf(claimId: string): Promise<OpenCustomerTask | null> {
-  const [r] = await db
-    .select({ task: claimCase.openCustomerTask })
-    .from(claimCase)
-    .where(eq(claimCase.id, claimId))
-    .limit(1);
-  return (r?.task as OpenCustomerTask | null | undefined) ?? null;
-}
-
-function reviewTask(task: OpenCustomerTask | null): OpenCustomerTask | null {
-  return task && task.source === 'review' ? task : null;
-}
-
-/** Sets or clears the open customer task inside a transaction. */
-async function setOpenTask(
-  tx: any,
-  claimId: string,
-  task: OpenCustomerTask | null
-): Promise<void> {
-  await tx
-    .update(claimCase)
-    .set({ openCustomerTask: task })
-    .where(eq(claimCase.id, claimId));
-}
+const openCorrections = async (claimId: string) =>
+  (await activeRequests(claimId)).filter((r) => r.kind === 'correction');
 
 /** The account task page of a customer task. */
 function taskUrl(taskId: string): string {
@@ -200,7 +195,7 @@ export class ClaimReviewService {
     const { gateInputOf, releaseBlockOf } = await import('./law-firm');
     const gate = gateInputOf(row);
     const block = await releaseBlockOf(row);
-    const task = reviewTask(await openTaskOf(claimId));
+    const corrections = await this.correctionsOf(row, survivor);
     let approvedBy: string | null = null;
     if (row.reviewApprovedBy) {
       const [u] = await db
@@ -223,19 +218,8 @@ export class ClaimReviewService {
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
-      correction: task
-        ? {
-            taskId: task.id,
-            text: task.text,
-            dueDate: task.dueDate,
-            documentRole: task.documentRole ?? null,
-            documentLabel: isReplaceableRole(task.documentRole, survivor)
-              ? DOCUMENT_ROLE_LABELS[task.documentRole]
-              : null,
-            receivedAt: task.documentsReceivedAt ?? null,
-            channel: mailBrandForClaim(row) === 'gpr' ? 'account' : 'email',
-          }
-        : null,
+      correction: corrections[0] ?? null,
+      corrections,
       release: {
         released: !!row.lawFirmReleasedAt,
         releasedAt: row.lawFirmReleasedAt ?? null,
@@ -251,6 +235,25 @@ export class ClaimReviewService {
         label: DOCUMENT_ROLE_LABELS[role],
       })),
     };
+  }
+
+  private static async correctionsOf(
+    row: ClaimRow,
+    survivor: boolean
+  ): Promise<ReviewCorrection[]> {
+    const channel = mailBrandForClaim(row) === 'gpr' ? 'account' : 'email';
+    return (await openCorrections(row.id)).map((r) => ({
+      taskId: r.id,
+      text: r.reopenReason ?? r.text,
+      dueDate: r.dueDate,
+      documentRole: r.documentRole,
+      documentLabel: isReplaceableRole(r.documentRole, survivor)
+        ? DOCUMENT_ROLE_LABELS[r.documentRole]
+        : null,
+      part: r.part,
+      receivedAt: r.receivedAt?.toISOString() ?? null,
+      channel,
+    }));
   }
 
   // ------------------------------------------------------------ the check
@@ -373,7 +376,6 @@ export class ClaimReviewService {
       input.checklist,
       isSurvivorClaim(row)
     );
-    const task = reviewTask(await openTaskOf(claimId));
     const now = new Date();
     await db.transaction(async (tx: any) => {
       await tx
@@ -386,13 +388,22 @@ export class ClaimReviewService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claimId));
-      if (task) await setOpenTask(tx, claimId, null);
+      const closed = await closeRequests(
+        tx,
+        { claimId, kinds: ['correction'] },
+        { actorId: adminUserId },
+        'Claim approved'
+      );
       await this.record(
         tx,
         row,
         { triggeredBy: 'admin', userId: adminUserId },
         'review_approved',
-        { checked: Object.keys(checked), closedTask: task?.id ?? null }
+        {
+          checked: Object.keys(checked),
+          closedTask: closed[0] ?? null,
+          closedTasks: closed,
+        }
       );
       await StaffTaskSources.reviewChanged(tx, claimId, {
         actorId: adminUserId,
@@ -403,27 +414,8 @@ export class ClaimReviewService {
     return LawFirmService.releaseIfReady(claimId, adminUserId);
   }
 
-  /**
-   * Ops ask the client for a correction. The client gets an e-mail and a
-   * task in their account; with `documentRole` their upload replaces that
-   * claim document. A case already with the firm (not yet sent by it) is
-   * taken back and its pack discarded.
-   */
-  static async requestCorrection(
-    claimId: string,
-    adminUserId: string,
-    input: {
-      message: string;
-      documentRole?: string | null;
-      dueDate?: string | null;
-    }
-  ): Promise<{
-    taskId: string;
-    emailed: boolean;
-    withdrawn: boolean;
-    channel: 'account' | 'email';
-  }> {
-    const row = await this.row(claimId);
+  /** A correction may be asked: open claim, with the firm but not filed. */
+  private static mustBeCorrectable(row: ClaimRow): void {
     if (!OPEN_STATUSES.includes(row.status ?? '')) {
       throw new Error('Invalid review: the claim is not open');
     }
@@ -437,194 +429,371 @@ export class ClaimReviewService {
         'Invalid review: the firm already sent this case to the provider'
       );
     }
-    const message = input.message.trim();
-    if (!message) throw new Error('Invalid review: say what needs correcting');
-    const role = input.documentRole ? input.documentRole : null;
-    if (role && !isReplaceableRole(role, isSurvivorClaim(row))) {
-      throw new Error('Invalid review: unknown document type');
-    }
-    const due = input.dueDate?.trim() || null;
-    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
+  }
+
+  private static dateOf(value: string | null | undefined): string | null {
+    const due = value?.trim() || null;
+    if (due && !isRealDate(due)) {
       throw new Error('Invalid review: due date must be YYYY-MM-DD');
     }
-    const existing = await openTaskOf(claimId);
-    if (existing && existing.source !== 'review') {
-      throw new Error(
-        'Invalid review: another client task is open; close it first'
-      );
-    }
+    return due;
+  }
 
-    // Out of the firm's portal first: nothing wrong may be sent meanwhile.
+  /**
+   * Ops ask the client for one or more corrections. The client gets one
+   * e-mail and, per correction, a task in their account; with
+   * `documentRole` the upload replaces that claim document, unless only a
+   * `part` of it was asked for. A case already with the firm (not yet sent
+   * by it) is taken back and its pack discarded.
+   *
+   * Asked again for the same document, the request that is there goes into
+   * its next round, so links in earlier e-mails keep working. A claim of
+   * another service has one correction at a time, as its clients answer by
+   * e-mail.
+   */
+  static async requestCorrection(
+    claimId: string,
+    adminUserId: string,
+    input: Partial<CorrectionItem> & {
+      items?: CorrectionItem[];
+      dueDate?: string | null;
+    }
+  ): Promise<{
+    taskId: string;
+    taskIds: string[];
+    emailed: boolean;
+    withdrawn: boolean;
+    channel: 'account' | 'email';
+  }> {
+    const row = await this.row(claimId);
+    this.mustBeCorrectable(row);
+    const survivor = isSurvivorClaim(row);
+    const items = (
+      input.items?.length ? input.items : [{ ...input, message: input.message }]
+    ).map((i) => ({
+      message: i.message?.trim() ?? '',
+      role: i.documentRole || null,
+      part: i.part?.trim() || null,
+      accepts: i.accepts,
+    }));
+    for (const i of items) {
+      if (!i.message)
+        throw new Error('Invalid review: say what needs correcting');
+      if (i.role && !isReplaceableRole(i.role, survivor)) {
+        throw new Error('Invalid review: unknown document type');
+      }
+    }
+    const due = this.dateOf(input.dueDate);
+    const single = mailBrandForClaim(row) !== 'gpr';
+    if (single && items.length > 1)
+      throw new Error('Invalid review: ask for one correction at a time');
+
+    const withdrawn = await this.takeBack(claimId, adminUserId);
+    const by = { actorId: adminUserId };
+    const note = items.map((i) => i.message).join('\n');
+    const asked = await db.transaction(async (tx: any) => {
+      await this.changesRequested(tx, claimId, note);
+      const requests: ClientRequestRow[] = [];
+      for (const i of items) {
+        const there = (await activeRequests(claimId, tx)).find(
+          (r) =>
+            r.kind === 'correction' &&
+            !requests.some((x) => x.id === r.id) &&
+            (single ||
+              (!!i.role && r.documentRole === i.role && r.part === i.part))
+        );
+        const request =
+          there && there.documentRole === i.role
+            ? await reopenRequest(tx, there.id, by, {
+                reason: i.message,
+                part: i.part,
+                accepts: i.accepts,
+                dueDate: due,
+              })
+            : null;
+        if (there && !request)
+          await closeRequests(
+            tx,
+            { claimId, kinds: ['correction'] },
+            by,
+            'Replaced by a new request'
+          );
+        requests.push(
+          request ??
+            (
+              await openRequest(
+                tx,
+                {
+                  claimId,
+                  kind: 'correction',
+                  text: i.message,
+                  title: isReplaceableRole(i.role, survivor)
+                    ? DOCUMENT_ROLE_LABELS[i.role]
+                    : null,
+                  documentRole: i.role,
+                  part: i.part,
+                  accepts: i.accepts,
+                  dueDate: due,
+                },
+                by
+              )
+            ).request
+        );
+      }
+      await this.recordChangesRequested(tx, row, adminUserId, {
+        note,
+        requests,
+        withdrawn,
+      });
+      return requests;
+    });
+    const sent = await this.sendCorrectionRequest(row, asked);
+    return {
+      taskId: asked[0].id,
+      taskIds: asked.map((r) => r.id),
+      withdrawn,
+      ...sent,
+    };
+  }
+
+  /** What came back is not right: the same correction, the next round. */
+  static async reopenCorrection(
+    request: ClientRequestRow,
+    adminUserId: string,
+    input: {
+      reason: string;
+      part?: string | null;
+      accepts?: RequestAccepts;
+      dueDate?: string | null;
+    }
+  ): Promise<{ emailed: boolean; withdrawn: boolean }> {
+    const row = await this.row(request.claimId);
+    this.mustBeCorrectable(row);
+    const dueDate = this.dateOf(input.dueDate);
+    const withdrawn = await this.takeBack(row.id, adminUserId);
+    const reopened = await db.transaction(async (tx: any) => {
+      await this.changesRequested(tx, row.id, input.reason);
+      const r = await reopenRequest(
+        tx,
+        request.id,
+        { actorId: adminUserId },
+        { ...input, dueDate }
+      );
+      await this.recordChangesRequested(tx, row, adminUserId, {
+        note: input.reason,
+        requests: [r],
+        withdrawn,
+      });
+      return r;
+    });
+    const { emailed } = await this.sendCorrectionRequest(row, [reopened]);
+    return { emailed, withdrawn };
+  }
+
+  /** Out of the firm's portal first: nothing wrong may be sent meanwhile. */
+  private static async takeBack(
+    claimId: string,
+    adminUserId: string
+  ): Promise<boolean> {
     const { LawFirmService } = await import('./law-firm');
     const { withdrawn } = await LawFirmService.withdrawRelease(
       claimId,
       adminUserId,
       'correction requested in the ATLAES check'
     );
+    return withdrawn;
+  }
 
-    const task: OpenCustomerTask = {
-      id: randomUUID(),
-      text: message,
-      dueDate: due,
-      button: BUTTON_UPLOAD,
-      contactLogId: null,
-      createdAt: new Date().toISOString(),
-      source: 'review',
-      documentRole: role,
-    };
+  private static async changesRequested(
+    tx: any,
+    claimId: string,
+    note: string
+  ): Promise<void> {
     const now = new Date();
-    await db.transaction(async (tx: any) => {
-      await tx
-        .update(claimsTable)
-        .set({
-          reviewStatus: 'changes_requested',
-          reviewStatusAt: now,
-          reviewApprovedBy: null,
-          reviewNote: message,
-          updatedAt: now,
-        })
-        .where(eq(claimsTable.id, claimId));
-      await setOpenTask(tx, claimId, task);
-      await this.record(
-        tx,
-        row,
-        { triggeredBy: 'admin', userId: adminUserId },
-        'review_changes_requested',
-        {
-          note: message,
-          documentRole: role,
-          dueDate: due,
-          taskId: task.id,
-          withdrawn,
-        }
-      );
-      await StaffTaskSources.reviewChanged(tx, claimId, {
-        actorId: adminUserId,
-        reason: 'Correction requested from the client',
-      });
-    });
+    await tx
+      .update(claimsTable)
+      .set({
+        reviewStatus: 'changes_requested',
+        reviewStatusAt: now,
+        reviewApprovedBy: null,
+        reviewNote: note,
+        updatedAt: now,
+      })
+      .where(eq(claimsTable.id, claimId));
+  }
 
+  private static async recordChangesRequested(
+    tx: any,
+    row: ClaimRow,
+    adminUserId: string,
+    d: { note: string; requests: ClientRequestRow[]; withdrawn: boolean }
+  ): Promise<void> {
+    const [first] = d.requests;
+    await this.record(
+      tx,
+      row,
+      { triggeredBy: 'admin', userId: adminUserId },
+      'review_changes_requested',
+      {
+        note: d.note,
+        documentRole: first.documentRole,
+        dueDate: first.dueDate,
+        taskId: first.id,
+        ...(d.requests.length > 1
+          ? { taskIds: d.requests.map((r) => r.id) }
+          : {}),
+        withdrawn: d.withdrawn,
+      }
+    );
+    await StaffTaskSources.reviewChanged(tx, row.id, {
+      actorId: adminUserId,
+      reason: 'Correction requested from the client',
+    });
+  }
+
+  /** One e-mail for all of them. */
+  private static async sendCorrectionRequest(
+    row: ClaimRow,
+    requests: ClientRequestRow[]
+  ): Promise<{ emailed: boolean; channel: 'account' | 'email' }> {
     const { ClientMessagesService } = await import('./client-messages');
-    const ctx = await ClientMessagesService.getContext(claimId);
+    const ctx = await ClientMessagesService.getContext(row.id);
     // Only GPR clients have an account with tasks and uploads (apps/gpr).
     // CompanyPension (bAV) clients reply to the e-mail with the document;
     // ops add it with "Replace a document".
     const channel: 'account' | 'email' =
       mailBrandForClaim(row) === 'gpr' ? 'account' : 'email';
-    let emailed = false;
-    if (ctx?.to) {
-      emailed = await sendClaimCorrectionRequestEmail(ctx.to, {
-        firstName: row.firstName,
-        message,
-        documentLabel:
-          role && isReplaceableRole(role, isSurvivorClaim(row))
-            ? DOCUMENT_ROLE_LABELS[role]
-            : null,
-        dueDate: due,
-        taskUrl: channel === 'account' ? taskUrl(task.id) : null,
-        replyTo: ctx.replyTo,
-        brand: ctx.brand,
-      }).catch(() => false);
-    }
-    return { taskId: task.id, emailed, withdrawn, channel };
+    if (!ctx?.to) return { emailed: false, channel };
+    const survivor = isSurvivorClaim(row);
+    const label = (r: ClientRequestRow) =>
+      isReplaceableRole(r.documentRole, survivor)
+        ? DOCUMENT_ROLE_LABELS[r.documentRole]
+        : null;
+    const [first] = requests;
+    const several = requests.length > 1;
+    const text = (r: ClientRequestRow) => r.reopenReason ?? r.text;
+    const emailed = await sendClaimCorrectionRequestEmail(ctx.to, {
+      firstName: row.firstName,
+      message: text(first),
+      ...(several
+        ? {
+            items: requests.map((r) =>
+              [label(r), text(r)].filter(Boolean).join(': ')
+            ),
+          }
+        : {}),
+      answerOnly: requests.every((r) => r.accepts === 'text'),
+      documentLabel: several ? null : label(first),
+      dueDate: first.dueDate,
+      taskUrl:
+        channel !== 'account'
+          ? null
+          : several
+            ? accountUrl()
+            : taskUrl(first.id),
+      replyTo: ctx.replyTo,
+      brand: ctx.brand,
+    }).catch(() => false);
+    return { emailed, channel };
   }
 
   /**
-   * The client uploaded a file against a correction task (called from
-   * ClientUpdatesService.uploadTaskDocument). With a document role the
-   * upload replaces that claim document; the claim is up for the check
-   * again and ops are told.
+   * The client answered a correction, inside the transaction that recorded
+   * it (services/client-requests/client.ts). A file for a whole document
+   * becomes the current one; the one before it is kept as an earlier
+   * version. Files of the same round stand beside each other. What was sent
+   * for a part of a document is kept with the request: the pages that were
+   * fine stay, and staff decide.
    */
-  static async onCorrectionUploaded(
-    claimId: string,
-    task: OpenCustomerTask,
-    documentId: string,
+  static async onCorrectionReturned(
+    tx: any,
+    request: ClientRequestRow,
     userId: string,
-    fileName: string
-  ): Promise<void> {
-    const row = await this.row(claimId);
-    const role = isReplaceableRole(task.documentRole, isSurvivorClaim(row))
-      ? task.documentRole
-      : null;
-    const now = new Date();
-    await db.transaction(async (tx: any) => {
-      if (role) {
-        await tx
-          .delete(claimDocuments)
-          .where(
-            and(
-              eq(claimDocuments.claimId, claimId),
-              eq(claimDocuments.documentRole, role)
-            )
-          );
-        await tx
-          .insert(claimDocuments)
-          .values({ claimId, documentId, documentRole: role });
+    file: { documentId: string; fileName: string; sameRound: string[] } | null
+  ): Promise<{ claim: ClaimRow; replaced: ReplaceableDocumentRole | null }> {
+    const [row] = await tx
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, request.claimId))
+      .limit(1);
+    const role =
+      file &&
+      !request.part &&
+      isReplaceableRole(request.documentRole, isSurvivorClaim(row))
+        ? request.documentRole
+        : null;
+    if (file && role)
+      await putCurrentDocument(tx, {
+        claimId: row.id,
+        role,
+        documentId: file.documentId,
+        by: userId,
+        reason: request.reopenReason ?? request.text,
+        requestId: request.id,
+        keep: file.sameRound,
+      });
+    await this.record(
+      tx,
+      row,
+      { triggeredBy: 'user', userId },
+      'review_correction_received',
+      {
+        taskId: request.id,
+        documentId: file?.documentId ?? null,
+        documentRole: role,
+        fileName: file?.fileName ?? null,
       }
-      // Conditional in SQL: an approval made meanwhile is not undone.
-      await tx
-        .update(claimsTable)
-        .set({ reviewStatus: 'pending', reviewStatusAt: now, updatedAt: now })
-        .where(
-          and(
-            eq(claimsTable.id, claimId),
-            eq(claimsTable.reviewStatus, 'changes_requested')
-          )
-        );
-      await this.record(
-        tx,
-        row,
-        { triggeredBy: 'user', userId },
-        'review_correction_received',
-        { taskId: task.id, documentId, documentRole: role, fileName }
-      );
-      await StaffTaskSources.correctionReceived(tx, claimId, task.id);
-    });
+    );
+    return { claim: row, replaced: role };
+  }
+
+  /** Tells ops, once it is saved. */
+  static async notifyCorrectionReturned(
+    row: ClaimRow,
+    request: ClientRequestRow,
+    fileName: string | null,
+    replaced: ReplaceableDocumentRole | null
+  ): Promise<void> {
     await sendOpsClaimAttentionEmail({
-      subject: `Correction received: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
-      summary: 'The client uploaded the requested correction',
+      subject: `Correction received: ${claimantName(row)} (claim ${row.id.slice(0, 8)})`,
+      summary: fileName
+        ? 'The client uploaded the requested correction'
+        : 'The client answered the requested correction',
       detailLines: [
-        `${claimantName(row)} uploaded ${fileName} for: "${task.text}".`,
-        role
-          ? `It replaces the claim's ${DOCUMENT_ROLE_LABELS[role]}.`
+        fileName
+          ? `${claimantName(row)} uploaded ${fileName} for: "${request.text}".`
+          : `${claimantName(row)} wrote an answer for: "${request.text}".`,
+        replaced
+          ? `It replaces the claim's ${DOCUMENT_ROLE_LABELS[replaced]}.`
           : 'It is on the claim page under the client task documents.',
         'Check it, then approve the claim or ask again.',
       ],
-      claimUrl: adminClaimUrl(claimId),
+      claimUrl: adminClaimUrl(row.id),
       brand: mailBrandForClaim(row),
     }).catch(() => false);
   }
 
-  /** Ops close a correction task without an upload (e.g. sorted by phone). */
+  /** Ops close the corrections without an upload (e.g. sorted by phone). */
   static async closeCorrection(
     claimId: string,
     adminUserId: string
   ): Promise<void> {
     const row = await this.row(claimId);
-    const task = reviewTask(await openTaskOf(claimId));
-    if (!task) return;
-    const now = new Date();
     await db.transaction(async (tx: any) => {
-      await setOpenTask(tx, claimId, null);
-      await tx
-        .update(claimsTable)
-        .set({
-          ...(row.reviewStatus === 'changes_requested'
-            ? { reviewStatus: 'pending', reviewStatusAt: now }
-            : {}),
-          updatedAt: now,
-        })
-        .where(eq(claimsTable.id, claimId));
+      const closed = await closeRequests(
+        tx,
+        { claimId, kinds: ['correction'] },
+        { actorId: adminUserId },
+        'Correction closed by ATLAES'
+      );
+      if (!closed.length) return;
       await this.record(
         tx,
         row,
         { triggeredBy: 'admin', userId: adminUserId },
         'review_correction_closed',
-        { taskId: task.id }
+        { taskId: closed[0], taskIds: closed }
       );
-      // Nothing left to check of an upload: the application itself again.
-      if (row.reviewStatus === 'changes_requested')
-        await StaffTaskSources.reviewStarted(tx, claimId, adminUserId);
     });
   }
 
@@ -710,17 +879,13 @@ export class ClaimReviewService {
           status: 'completed',
         })
         .returning();
-      await tx
-        .delete(claimDocuments)
-        .where(
-          and(
-            eq(claimDocuments.claimId, claimId),
-            eq(claimDocuments.documentRole, role)
-          )
-        );
-      await tx
-        .insert(claimDocuments)
-        .values({ claimId, documentId: doc.id, documentRole: role });
+      await putCurrentDocument(tx, {
+        claimId,
+        role,
+        documentId: doc.id,
+        by: adminUserId,
+        reason: 'Replaced by ATLAES',
+      });
       await tx
         .update(claimsTable)
         .set({ updatedAt: new Date() })

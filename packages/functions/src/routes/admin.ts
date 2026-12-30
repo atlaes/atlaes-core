@@ -53,6 +53,7 @@ import {
   ClientDetailsService,
   clientDetailsSchema,
 } from '../services/client-details-admin';
+import { claimFileForStaff } from '../services/claim-document-versions';
 import { getLateSpouse, LateSpouseError } from '../services/late-spouse-admin';
 
 const admin = new Hono();
@@ -339,10 +340,13 @@ admin.get(
 
       // Scoped to the claim in the URL: a document id from another claim
       // is not served here.
-      const doc = await ClaimsApplicationService.getDocumentForDownload(
-        documentId,
-        c.req.param('id')
-      );
+      const doc =
+        (await ClaimsApplicationService.getDocumentForDownload(
+          documentId,
+          c.req.param('id')
+        )) ??
+        // An earlier version, or sent for a request.
+        (await claimFileForStaff(c.req.param('id'), documentId));
       if (!doc) {
         return c.json({ success: false, error: 'Document not found' }, 404);
       }

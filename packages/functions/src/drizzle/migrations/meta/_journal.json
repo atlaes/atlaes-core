@@ -484,6 +484,20 @@
       "when": 1799001600000,
       "tag": "0074_internal_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1799001700000,
+      "tag": "0075_client_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1799001800000,
+      "tag": "0076_claim_document_versions",
+      "breakpoints": true
     }
   ]
 }

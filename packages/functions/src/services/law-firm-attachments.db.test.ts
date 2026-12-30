@@ -4,6 +4,7 @@
  * which replaces the pre-filled download in the pack.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'crypto';
 import { eq, inArray } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 
@@ -22,6 +23,7 @@ const s3 = vi.hoisted(() => ({
 
 import { db } from '../utils/db';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { clientTaskDocuments } from '../drizzle/schema/client-updates';
 import { documents, users } from '../drizzle/schema/shared';
 
 // isolate: false, so load law-firm fresh with the S3 stub (see
@@ -64,6 +66,7 @@ async function attach(role: string, pageCount: number, createdAt: Date) {
     documentRole: role,
     createdAt,
   });
+  return d.id;
 }
 
 describe('LawFirmService.loadClaimAttachments', () => {
@@ -84,6 +87,27 @@ describe('LawFirmService.loadClaimAttachments', () => {
     await attach('certified_id_form', 2, new Date('2026-12-02T10:00:00Z'));
     await attach('certified_id_form', 3, new Date('2026-12-03T10:00:00Z'));
 
+    // Two pages the client sent one by one for the same request, beside an
+    // older file nobody replaced.
+    await attach('payslip', 4, new Date('2026-12-02T10:00:00Z'));
+    const customerTaskId = randomUUID();
+    for (const [n, round] of [
+      [5, 1],
+      [6, 2],
+      [7, 2],
+    ])
+      await db.insert(clientTaskDocuments).values({
+        claimId: claim.id,
+        customerTaskId,
+        documentId: await attach(
+          'payslip',
+          n,
+          new Date(`2026-12-0${n}T10:00:00Z`)
+        ),
+        uploadedBy: u.id,
+        round,
+      });
+
     const LawFirmService = await lawFirmWithS3Stub();
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
     vi.doUnmock('../utils/s3');
@@ -93,7 +117,7 @@ describe('LawFirmService.loadClaimAttachments', () => {
       b ? (await PDFDocument.load(b)).getPageCount() : 0;
     expect(await count(docs.passport)).toBe(1);
     expect(await count(docs.certifiedA1002)).toBe(3);
-    expect(docs.payslip).toBeNull();
+    expect(await count(docs.payslip)).toBe(6 + 7);
     expect(docs.abmeldung).toBeNull();
   });
 });

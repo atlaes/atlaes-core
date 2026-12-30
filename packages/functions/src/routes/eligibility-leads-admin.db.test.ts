@@ -24,7 +24,7 @@ import type { StaffRole } from '../utils/staff-roles';
 import { ClaimReviewService } from '../services/claim-review';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientDetailsService } from '../services/client-details-admin';
-import { claimCase } from '../services/client-updates/case-columns';
+import { clientRequests } from '../drizzle/schema/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
 import { inheritPartnerFromLeads } from '../services/partners';
 import { adminEligibilityLeads } from './eligibility-leads';
@@ -839,12 +839,10 @@ describe('what counts as client activity on a claim', () => {
       const task = {
         id: randomUUID(),
         text: 'A clearer scan',
-        dueDate: null,
+        kind: source === 'review' ? 'correction' : 'drv_request',
         button: 'Upload',
-        contactLogId: null,
-        createdAt: old.toISOString(),
-        ...(source === 'review' ? { source } : {}),
-      };
+        createdAt: old,
+      } as const;
       const [claim] = await db
         .insert(claimsTable)
         .values({
@@ -857,10 +855,7 @@ describe('what counts as client activity on a claim', () => {
           lastCustomerActivityAt: old,
         })
         .returning();
-      await db
-        .update(claimCase)
-        .set({ openCustomerTask: task })
-        .where(eq(claimCase.id, claim.id));
+      await db.insert(clientRequests).values({ ...task, claimId: claim.id });
       await ClientUpdatesService.uploadTaskDocument(
         userId,
         task.id,

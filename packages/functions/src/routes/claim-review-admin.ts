@@ -7,10 +7,12 @@
  *                                        filing date, release + blocker)
  *   POST /claims/:id/approve             { checklist? } → released now or on
  *                                        the filing date
- *   POST /claims/:id/request-correction  { message, documentRole?, dueDate? }
+ *   POST /claims/:id/request-correction  { message, documentRole?, part?,
+ *                                        accepts?, dueDate? }, or several:
+ *                                        { items: [...], dueDate? }
  *                                        → client e-mail + account task; a
  *                                        released case is taken back
- *   POST /claims/:id/close-correction    close the client task (sorted
+ *   POST /claims/:id/close-correction    close the client tasks (sorted
  *                                        another way); back to "to check"
  *   PUT  /claims/:id/file-from           { fileFrom: YYYY-MM-DD | null }
  *   GET  /claims/:id/preview-pack        the firm's pack, stamped PREVIEW,
@@ -27,6 +29,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
 import { ClaimReviewService } from '../services/claim-review';
+import { LIMITS } from '../services/client-requests/rules';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
@@ -59,11 +62,19 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const approveBody = z.object({
   checklist: z.record(z.string(), z.boolean()).optional(),
 });
-const correctionBody = z.object({
+const correctionItem = z.object({
   message: z.string().trim().min(1).max(4000),
   documentRole: z.string().max(40).nullish(),
-  dueDate: isoDate.nullish(),
+  part: z.string().trim().max(LIMITS.part).nullish(),
+  accepts: z.enum(['files', 'text', 'both']).optional(),
 });
+const correctionBody = z.union([
+  z.object({
+    items: z.array(correctionItem).min(1).max(10),
+    dueDate: isoDate.nullish(),
+  }),
+  correctionItem.extend({ dueDate: isoDate.nullish() }),
+]);
 const fileFromBody = z.object({ fileFrom: isoDate.nullable() });
 const resetBody = z.object({ reason: z.string().max(500).optional() });
 

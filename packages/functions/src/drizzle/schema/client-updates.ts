@@ -18,6 +18,7 @@ import {
   boolean,
   date,
   index,
+  integer,
   jsonb,
   text,
   timestamp,
@@ -101,23 +102,6 @@ export const CLIENT_UPDATE_TASK_STATUSES = [
 ] as const;
 export type ClientUpdateTaskStatus =
   (typeof CLIENT_UPDATE_TASK_STATUSES)[number];
-
-// Shape of claims.claims.open_customer_task (jsonb). Never shown next to
-// "Nothing at the moment".
-export interface OpenCustomerTask {
-  id: string;
-  text: string;
-  dueDate: string | null; // YYYY-MM-DD
-  button: string; // e.g. "Upload requested documents"
-  contactLogId: string | null;
-  createdAt: string;
-  documentsReceivedAt?: string | null;
-  // A correction asked in the ATLAES check (services/claim-review.ts):
-  // the upload goes back to review and, with a role, replaces that claim
-  // document (e.g. 'certified_id_form' for a new A1002).
-  source?: 'review';
-  documentRole?: string | null;
-}
 
 // Shape of claims.claims.next_office_action (jsonb).
 export const OFFICE_ACTION_TYPES = [
@@ -260,7 +244,9 @@ export const clientTaskDocuments = claims.table(
     claimId: uuid('claim_id')
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
-    customerTaskId: uuid('customer_task_id').notNull(), // OpenCustomerTask.id
+    customerTaskId: uuid('customer_task_id').notNull(), // client_requests.id
+    // The round of the request it answers (migration 0075).
+    round: integer('round').notNull().default(1),
     documentId: uuid('document_id')
       .notNull()
       .references(() => documents.id),

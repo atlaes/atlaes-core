@@ -269,6 +269,11 @@ export interface SourceTask {
   /** The task was closed before: open it again (default), with this clock. */
   onClosed?: 'new_clock' | 'old_clock' | 'leave';
   reopenReason?: string;
+  /** Instead of the target: this day, or the next Berlin working day. */
+  dueDate?: IsoDate;
+  /** Also moves a task that is open already to `dueDate`. */
+  moveDueDate?: boolean;
+  hardDeadline?: IsoDate | null;
 }
 
 /**
@@ -283,12 +288,14 @@ export async function openForSource(
   const { owners, targets, closures } =
     await OpsSettingsService.forStaffTasks(tx);
   const title = t.title ?? STAFF_TASK_TYPES[t.type].label;
-  const dueDate = taskDueDate(
-    t.type,
-    todayBerlin(t.receivedAt),
-    closures,
-    (targets as Partial<Record<StaffTaskType, number>>)[t.type]
-  );
+  const dueDate = t.dueDate
+    ? taskDueDate(t.type, t.dueDate, closures, 0)
+    : taskDueDate(
+        t.type,
+        todayBerlin(t.receivedAt),
+        closures,
+        (targets as Partial<Record<StaffTaskType, number>>)[t.type]
+      );
   const ownerId = await eligibleOwner(
     tx,
     t.type,
@@ -304,6 +311,7 @@ export async function openForSource(
     escalatedAt: t.escalatedAt,
     ownerId,
     dueDate,
+    hardDeadline: t.hardDeadline,
     receivedAt: t.receivedAt,
     source: t.source,
     dedupeKey: t.dedupeKey,
@@ -329,11 +337,21 @@ export async function openForSource(
         ? undefined
         : { dueDate, receivedAt: t.receivedAt }
     );
+  } else if (t.moveDueDate && task.dueDate !== dueDate) {
+    await tx
+      .update(staffTasks)
+      .set({ dueDate, overdueAlertedAt: null, updatedAt: new Date() })
+      .where(eq(staffTasks.id, task.id));
+    await addEvents(tx, task.id, t.actorId ?? null, [
+      { action: 'due_date_changed', from: task.dueDate, to: dueDate },
+    ]);
   }
   await updateFacts(tx, task, t.actorId ?? null, {
     claimId: t.claimId,
     title,
     ...(t.detail !== undefined ? { detail: t.detail } : {}),
+    // Never takes away a deadline staff set on the task.
+    ...(t.hardDeadline ? { hardDeadline: t.hardDeadline } : {}),
   });
 }
 
@@ -400,6 +418,7 @@ export async function closeForSource(
   by: { actorId: string | null; reason: string },
   status: 'done' | 'cancelled' = 'done'
 ): Promise<number> {
+  if ('dedupeKeys' in where && !where.dedupeKeys.length) return 0;
   const rows: StaffTaskRow[] = await tx
     .select()
     .from(staffTasks)

@@ -1,0 +1,133 @@
+/**
+ * The staff tasks of a request to a client (services/client-requests):
+ *
+ *   correction_review  something came back      → accepted, closed, reopened
+ *   client_request     "I need help"            → settled, or request done
+ *   client_request     "I need more time"       → due on the client's date;
+ *                                                 sent, settled or done
+ *
+ * One of each per request at most: the same record opens again. GPR claims
+ * that have not ended only.
+ */
+
+import { asc, eq, sql } from 'drizzle-orm';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  clientRequests,
+  type ClientRequestRow,
+} from '../../drizzle/schema/client-requests';
+import { isMissingTable } from '../../utils/missing-table';
+import { endedState, type EndedState } from '../claim-ended';
+import { CHECK_TITLES, isActive } from '../client-requests/rules';
+import { closeForSource, openForSource, type Executor } from './store';
+
+/** As before migration 0075, so tasks already there are found. */
+export const checkKey = (requestId: string) => `correction_review:${requestId}`;
+export const helpKey = (requestId: string) => `client_help:${requestId}`;
+export const moreTimeKey = (requestId: string) =>
+  `client_more_time:${requestId}`;
+
+/** Empty while the table does not exist; safe inside a transaction. */
+export async function requestsOfClaim(
+  exec: Executor,
+  claimId: string
+): Promise<ClientRequestRow[]> {
+  try {
+    return await exec.transaction((tx: any) =>
+      tx
+        .select()
+        .from(clientRequests)
+        .where(eq(clientRequests.claimId, claimId))
+        .orderBy(asc(clientRequests.createdAt))
+    );
+  } catch (error) {
+    if (!isMissingTable(error)) throw error;
+    return [];
+  }
+}
+
+/** Opens and closes the tasks so that they match the requests. */
+export async function syncRequestTasks(
+  tx: Executor,
+  claimId: string,
+  by: { actorId: string | null; reason: string },
+  opts: {
+    /** The client just gave this request a date: its task moves there. */
+    movedDate?: string;
+  } = {}
+): Promise<void> {
+  const requests = await requestsOfClaim(tx, claimId);
+  if (!requests.length) return;
+  const [claim] = await tx
+    .select({
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+      ended: sql<EndedState | null>`${endedState}`,
+    })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .limit(1);
+  const live =
+    !!claim && !claim.ended && resolveCaseType(claim) === 'drv_refund';
+  const done: string[] = [];
+  for (const r of requests) {
+    const source = { type: 'client_request' as const, id: r.id };
+    const about = r.title ?? undefined;
+
+    if (live && r.state === 'received')
+      await openForSource(tx, {
+        type: 'correction_review',
+        dedupeKey: checkKey(r.id),
+        source,
+        claimId,
+        title: CHECK_TITLES[r.kind],
+        detail: about,
+        hardDeadline: r.officeDeadline,
+        receivedAt: r.receivedAt ?? new Date(),
+        rule: r.kind === 'correction' ? 'correction_uploaded' : 'client_answer',
+        actorId: by.actorId,
+        reopenReason: by.reason,
+      });
+    else done.push(checkKey(r.id));
+
+    if (live && isActive(r.state) && r.helpAskedAt)
+      await openForSource(tx, {
+        type: 'client_request',
+        dedupeKey: helpKey(r.id),
+        source,
+        claimId,
+        title: 'Client needs help with a request',
+        detail: about,
+        hardDeadline: r.officeDeadline,
+        receivedAt: r.helpAskedAt,
+        rule: 'client_needs_help',
+        reopenReason: 'The client asked for help again',
+      });
+    else done.push(helpKey(r.id));
+
+    if (live && r.state === 'open' && r.expectedDate)
+      await openForSource(tx, {
+        type: 'client_request',
+        dedupeKey: moreTimeKey(r.id),
+        source,
+        claimId,
+        title: 'Client asked for more time: check what is still missing',
+        detail: about,
+        dueDate: r.expectedDate,
+        moveDueDate: opts.movedDate === r.id,
+        hardDeadline: r.officeDeadline,
+        receivedAt: new Date(),
+        rule: 'client_needs_time',
+        reopenReason: 'The client asked for more time again',
+      });
+    else done.push(moreTimeKey(r.id));
+  }
+  if (done.length)
+    await closeForSource(
+      tx,
+      { dedupeKeys: done },
+      by,
+      claim?.ended === 'withdrawn' ? 'cancelled' : 'done'
+    );
+}

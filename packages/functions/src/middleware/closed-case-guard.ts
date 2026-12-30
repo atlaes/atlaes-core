@@ -13,6 +13,7 @@ import { and, eq } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { claimCorrespondence } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
 import {
   clientContactLog,
   clientUpdateTasks,
@@ -46,6 +47,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
+  [/^\/api\/admin\/client-requests\/([^/]+)/, clientRequests],
 ];
 
 /** Ids in lower case, as the database returns them. */

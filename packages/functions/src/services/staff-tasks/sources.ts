@@ -7,7 +7,8 @@
  *
  *   application_review  GPR claim up for the ATLAES check → approved, sent
  *                       back for a correction, or no longer checked
- *   correction_review   client uploaded a requested correction → same
+ *   correction_review,  what a client sent for a request, "I need help" and
+ *   client_request      "I need more time" (./client-requests.ts)
  *   drv_letter          letter uploaded by the firm → handled or dismissed
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -20,7 +21,6 @@
 
 import {
   and,
-  desc,
   eq,
   gte,
   inArray,
@@ -33,11 +33,11 @@ import {
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import {
-  claimWorkflowStates,
   claimsTable,
   defaultHandlingRoute,
   resolveCaseType,
 } from '../../drizzle/schema/claims';
+import { clientRequests } from '../../drizzle/schema/client-requests';
 import {
   lawFirmLetters,
   type LetterType,
@@ -54,6 +54,8 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
+import { whenTableExists } from '../../utils/missing-table';
+import { checkKey, requestsOfClaim, syncRequestTasks } from './client-requests';
 import { alertOverdue } from './overdue';
 import {
   closeForSource,
@@ -168,8 +170,11 @@ async function reviewState(
 const reviewPending = async (tx: Executor, claimId: string) =>
   !!(await reviewState(tx, claimId))?.pending;
 
-/** Something on this claim is up for the check, by a task already. */
-async function hasOpenReviewTask(
+/**
+ * The check is waiting and nothing says so yet: no task for the
+ * application, and no correction that came back (it has its own).
+ */
+async function needsApplicationTask(
   tx: Executor,
   claimId: string
 ): Promise<boolean> {
@@ -180,68 +185,54 @@ async function hasOpenReviewTask(
       and(
         eq(staffTasks.claimId, claimId),
         eq(staffTasks.status, 'open'),
-        inArray(staffTasks.type, [...REVIEW_TYPES])
+        eq(staffTasks.type, 'application_review')
       )
     )
     .limit(1);
-  return !!row;
+  if (row) return false;
+  return !(await requestsOfClaim(tx, claimId)).some(
+    (r) => r.kind === 'correction' && r.state === 'received'
+  );
 }
 
-/** The uploaded correction the check waits for; null: the application. */
-async function uploadedCorrection(
+/** Tasks for corrections from before migration 0075 that were replaced. */
+async function tasksWithoutRequest(
   tx: Executor,
   claimId: string
-): Promise<string | null> {
-  const action = sql<string>`${claimWorkflowStates.metadata}->>'action'`;
-  const [last] = await tx
-    .select({
-      action,
-      taskId: sql<string | null>`${claimWorkflowStates.metadata}->>'taskId'`,
-    })
-    .from(claimWorkflowStates)
+): Promise<string[]> {
+  const tasks: { key: string | null }[] = await tx
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
     .where(
       and(
-        eq(claimWorkflowStates.claimId, claimId),
-        inArray(action, [
-          'review_pending',
-          'review_correction_received',
-          'review_correction_closed',
-        ])
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.status, 'open'),
+        eq(staffTasks.type, 'correction_review')
       )
-    )
-    .orderBy(desc(claimWorkflowStates.createdAt))
-    .limit(1);
-  return last?.action === 'review_correction_received' ? last.taskId : null;
+    );
+  if (!tasks.length) return [];
+  const known = (await requestsOfClaim(tx, claimId)).map((r) => checkKey(r.id));
+  return tasks.flatMap(({ key }) => (key && !known.includes(key) ? [key] : []));
 }
 
 /** The task for a pending check that has none open; its first clock. */
-async function openPendingReview(
+const openPendingReview = (
   tx: Executor,
   claimId: string,
   since: Date,
   by?: By
-): Promise<void> {
-  const correction = await uploadedCorrection(tx, claimId);
-  await openForSource(tx, {
-    ...(correction
-      ? {
-          type: 'correction_review',
-          dedupeKey: `correction_review:${correction}`,
-          rule: 'correction_uploaded',
-        }
-      : {
-          type: 'application_review',
-          dedupeKey: `application_review:${claimId}`,
-          rule: 'claim_submitted',
-        }),
+): Promise<void> =>
+  openForSource(tx, {
+    type: 'application_review',
+    dedupeKey: `application_review:${claimId}`,
     source: { type: 'claim_review', id: claimId },
     claimId,
+    rule: 'claim_submitted',
     receivedAt: since,
     actorId: by?.actorId,
     onClosed: 'old_clock',
     reopenReason: by?.reason ?? 'Still waiting for the check',
   });
-}
 
 const letterKey = (id: string) => `drv_letter:${id}`;
 const leadKey = (id: string) => `eligibility_review:${id}`;
@@ -337,44 +328,45 @@ export class StaffTaskSources {
     });
   }
 
-  /** The client uploaded a file for a correction asked in the check. */
-  static correctionReceived(
-    exec: Executor,
-    claimId: string,
-    customerTaskId: string
-  ): Promise<void> {
-    return guarded(exec, 'correction received', { claimId }, async (tx) => {
-      if (!(await reviewPending(tx, claimId))) return;
-      await openForSource(tx, {
-        type: 'correction_review',
-        dedupeKey: `correction_review:${customerTaskId}`,
-        source: { type: 'claim_review', id: claimId },
-        claimId,
-        receivedAt: new Date(),
-        rule: 'correction_uploaded',
-      });
-    });
-  }
-
   /**
    * After anything that can end the check or bring it back (approved,
-   * status, route, withdrawal): closes the task, or opens it again.
+   * status, route, withdrawal, a correction asked or settled): closes the
+   * task, or opens it again, and brings the tasks of the claim's requests
+   * in line.
    */
   static reviewChanged(exec: Executor, claimId: string, by: By): Promise<void> {
     return guarded(exec, 'review changed', { claimId }, async (tx) => {
       const state = await reviewState(tx, claimId);
-      if (state?.pending) {
-        if (!(await hasOpenReviewTask(tx, claimId)))
-          await openPendingReview(tx, claimId, state.since, by);
-        return;
-      }
-      await closeForSource(
-        tx,
-        { claimId, types: [...REVIEW_TYPES] },
-        by,
-        state?.withdrawn ? 'cancelled' : 'done'
-      );
+      if (!state?.pending) {
+        const status = state?.withdrawn ? 'cancelled' : 'done';
+        await closeForSource(
+          tx,
+          { claimId, types: ['application_review'] },
+          by,
+          status
+        );
+        await closeForSource(
+          tx,
+          { dedupeKeys: await tasksWithoutRequest(tx, claimId) },
+          by,
+          status
+        );
+      } else if (await needsApplicationTask(tx, claimId))
+        await openPendingReview(tx, claimId, state.since, by);
+      await syncRequestTasks(tx, claimId, by);
     });
+  }
+
+  /** A request of this claim changed; `movedDate`: the client gave a date. */
+  static requestsChanged(
+    exec: Executor,
+    claimId: string,
+    by: By,
+    opts: { movedDate?: string } = {}
+  ): Promise<void> {
+    return guarded(exec, 'client requests changed', { claimId }, (tx) =>
+      syncRequestTasks(tx, claimId, by, opts)
+    );
   }
 
   // -------------------------------------------------------- DRV letters
@@ -564,7 +556,7 @@ export class StaffTaskSources {
     const noOpenTask = (prefix: string, id: SQLWrapper) =>
       sql`not exists (select 1 from ${staffTasks} where ${staffTasks.dedupeKey} = ${prefix} || ${id}::text and ${staffTasks.status} = 'open')`;
 
-    if (wanted(...REVIEW_TYPES)) {
+    if (wanted('application_review')) {
       const rows: { id: string }[] = await db
         .select({ id: claimsTable.id })
         .from(claimsTable)
@@ -573,15 +565,41 @@ export class StaffTaskSources {
       for (const { id } of rows) {
         const state = await reviewState(db, id);
         if (!state?.pending || (since && state.since < since)) continue;
-        if (await hasOpenReviewTask(db, id)) continue;
-        const type = (await uploadedCorrection(db, id))
-          ? 'correction_review'
-          : 'application_review';
-        if (!types.includes(type)) continue;
+        if (!(await needsApplicationTask(db, id))) continue;
         found.push({
-          type,
+          type: 'application_review',
           open: () =>
             this.reviewChanged(db, id, {
+              actorId: null,
+              reason: 'Still waiting for the check',
+            }),
+        });
+      }
+    }
+    if (wanted('correction_review')) {
+      const rows: { id: string; claimId: string }[] = await whenTableExists(
+        () =>
+          db
+            .select({ id: clientRequests.id, claimId: clientRequests.claimId })
+            .from(clientRequests)
+            .innerJoin(claimsTable, eq(claimsTable.id, clientRequests.claimId))
+            .where(
+              and(
+                eq(clientRequests.state, 'received'),
+                sql`${endedState} is null`,
+                since ? gte(clientRequests.receivedAt, since) : undefined,
+                noOpenTask('correction_review:', clientRequests.id)
+              )
+            )
+            .orderBy(clientRequests.receivedAt),
+        []
+      );
+      for (const r of rows) {
+        if (!(await isGprClaim(db, r.claimId))) continue;
+        found.push({
+          type: 'correction_review',
+          open: () =>
+            this.requestsChanged(db, r.claimId, {
               actorId: null,
               reason: 'Still waiting for the check',
             }),
@@ -705,6 +723,12 @@ export class StaffTaskSources {
     switch (sourceType) {
       case 'claim_review':
         return this.reviewChanged(exec, sourceId, by);
+      case 'client_request': {
+        if (task.claimId) return this.requestsChanged(exec, task.claimId, by);
+        return guarded(exec, 'request gone', { sourceId }, async (tx) => {
+          await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
+        });
+      }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
       case 'lead': {
@@ -815,6 +839,8 @@ export class StaffTaskSources {
 export const SOURCE_HINTS: Record<string, string> = {
   claim_review:
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
+  client_request:
+    'It closes when you settle the request under “Requests to the client” on the claim.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',

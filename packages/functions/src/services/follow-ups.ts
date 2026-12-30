@@ -21,10 +21,10 @@ import { db } from '../utils/db';
 import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import type { ClaimCaseType } from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
-import type {
-  NextOfficeAction,
-  OpenCustomerTask,
-} from '../drizzle/schema/client-updates';
+import type { NextOfficeAction } from '../drizzle/schema/client-updates';
+import type { ClientRequestRow } from '../drizzle/schema/client-requests';
+import { chaseFrom } from './client-requests/rules';
+import { activeRequestsOf } from './client-requests/store';
 import {
   claimCase,
   openPromiseOf,
@@ -86,7 +86,11 @@ export interface FollowUpCase {
   /** Reported on a call, no transfer recorded yet. */
   reportedOffice?: { office: string; reportedOn: IsoDate } | null;
   nextClientUpdateDue: IsoDate | null;
-  openCustomerTask: OpenCustomerTask | null;
+  /** What the client is asked for (services/client-requests). */
+  clientRequests?: Pick<
+    ClientRequestRow,
+    'text' | 'state' | 'dueDate' | 'expectedDate'
+  >[];
   decisionReceivedAt: IsoDate | null;
   fundsReceivedAt: IsoDate | null;
   clientUpdateStoppedAt: IsoDate | null;
@@ -199,14 +203,16 @@ export function buildFollowUps(
           c.communicationOwner
         );
       }
-      const t = c.openCustomerTask;
-      if (t?.dueDate && !t.documentsReceivedAt) {
-        push(
-          'customer_task',
-          t.dueDate,
-          `Client task due: ${t.text}`,
-          c.communicationOwner
-        );
+      for (const r of c.clientRequests ?? []) {
+        // "I need more time" moves it to the client's own date.
+        const from = chaseFrom(r);
+        if (from)
+          push(
+            'customer_task',
+            from,
+            `Client task due: ${r.text}`,
+            c.communicationOwner
+          );
       }
     }
   }
@@ -234,7 +240,6 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       communicationOwner: claimCase.communicationOwner,
       nextOfficeAction: claimCase.nextOfficeAction,
       nextClientUpdateDue: claimCase.nextClientUpdateDue,
-      openCustomerTask: claimCase.openCustomerTask,
       decisionReceivedAt: claimCase.decisionReceivedAt,
       fundsReceivedAt: claimCase.fundsReceivedAt,
       clientUpdateStoppedAt: claimCase.clientUpdateStoppedAt,
@@ -249,8 +254,9 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
     );
   if (rows.length === 0) return [];
   const ids = rows.map((r: { id: string }) => r.id);
-  const [reported, meta, drafts] = await Promise.all([
+  const [reported, asked, meta, drafts] = await Promise.all([
     reportedOffices(rows),
+    activeRequestsOf(ids),
     db
       .select({
         id: claimsTable.id,
@@ -296,7 +302,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
         : r.nextOfficeAction,
       reportedOffice: reported.get(r.id) ?? null,
       nextClientUpdateDue: isoOf(r.nextClientUpdateDue),
-      openCustomerTask: r.openCustomerTask,
+      clientRequests: asked.get(r.id) ?? [],
       decisionReceivedAt: isoOf(r.decisionReceivedAt),
       fundsReceivedAt: isoOf(r.fundsReceivedAt),
       clientUpdateStoppedAt: isoOf(r.clientUpdateStoppedAt),

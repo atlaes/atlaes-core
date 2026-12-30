@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
-import {
-  CLIENT_SUBMISSION_MARK,
-  claimCase,
-} from './client-updates/case-columns';
+import { CLIENT_SUBMISSION_MARK } from './client-updates/case-columns';
 import { db } from '../utils/db';
 import {
   claimsTable,
@@ -43,6 +40,7 @@ import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { closeRequests } from './client-requests/store';
 import {
   buildBavPayoutRecord,
   summarizeSettlementList,
@@ -2636,12 +2634,12 @@ export class ClaimsApplicationService {
           .returning();
         if (leavesLawFirm) {
           // A correction asked in the check is no longer the client's task.
-          await tx
-            .update(claimCase)
-            .set({
-              openCustomerTask: sql`case when ${claimCase.openCustomerTask}->>'source' = 'review' then null else ${claimCase.openCustomerTask} end`,
-            })
-            .where(eq(claimCase.id, claimId));
+          await closeRequests(
+            tx,
+            { claimId, kinds: ['correction'] },
+            { actorId: adminUserId },
+            'No longer handled by the law firm'
+          );
         }
 
         await tx.insert(claimWorkflowStates).values({

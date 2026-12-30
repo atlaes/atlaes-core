@@ -58,6 +58,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
+  // "I need help" and "I need more time" beside a request to the client.
+  client_request: {
+    label: 'Client needs help or more time',
+    capability: 'customer.contact',
+    targetWorkingDays: 0,
+  },
   // Created by a person
   pension_office_call: {
     label: 'Call the pension office',
@@ -96,7 +102,8 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
-  | 'internal_review';
+  | 'internal_review'
+  | 'client_request';
 
 export type StaffTaskAction =
   | 'created'

@@ -55,6 +55,7 @@ import {
   type LawFirmSubmissionChannel,
 } from '../drizzle/schema/claims';
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
+import { clientTaskDocuments } from '../drizzle/schema/client-updates';
 import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import { endedState, type EndedState } from './claim-ended';
@@ -81,6 +82,7 @@ import {
   attachmentUsable,
   caseCopyFields,
   drvPackClientFromClaim,
+  joinPdfs,
   submissionPackKey,
 } from './law-firm-pack';
 import {
@@ -2131,14 +2133,40 @@ export class LawFirmService {
         s3Key: documents.s3Key,
         fileType: documents.fileType,
         createdAt: claimDocuments.createdAt,
+        // Set when the client sent it for a request.
+        requestId: clientTaskDocuments.customerTaskId,
+        round: clientTaskDocuments.round,
       })
       .from(claimDocuments)
       .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
+      .leftJoin(
+        clientTaskDocuments,
+        and(
+          eq(clientTaskDocuments.documentId, documents.id),
+          eq(clientTaskDocuments.claimId, claimId)
+        )
+      )
       .where(eq(claimDocuments.claimId, claimId))
       .orderBy(desc(claimDocuments.createdAt));
-    const latest = new Map<string | null, (typeof rows)[number]>();
-    for (const r of rows) if (!latest.has(r.role)) latest.set(r.role, r);
-    return latest;
+    type Row = (typeof rows)[number];
+    const get = (role: string): Row | undefined =>
+      rows.find((r: Row) => r.role === role);
+    return {
+      get,
+      /** The latest, with what the client sent together with it; in order. */
+      all: (role: string): Row[] => {
+        const latest = get(role);
+        if (!latest?.requestId) return latest ? [latest] : [];
+        return rows
+          .filter(
+            (r: Row) =>
+              r.role === role &&
+              r.requestId === latest.requestId &&
+              r.round === latest.round
+          )
+          .reverse();
+      },
+    };
   }
 
   /**
@@ -2169,8 +2197,15 @@ export class LawFirmService {
       const row = files.get(role);
       if (!row) continue;
       try {
-        const raw = new Uint8Array(await downloadFile(row.s3Key));
-        out[field] = await attachmentAsPdf(raw, row.fileType);
+        // Several files: the client sent the pages one by one.
+        const parts = files.all(role);
+        const pdfs: Uint8Array[] = [];
+        for (const part of parts) {
+          const raw = new Uint8Array(await downloadFile(part.s3Key));
+          const pdf = await attachmentAsPdf(raw, part.fileType);
+          if (pdf) pdfs.push(pdf);
+        }
+        out[field] = await joinPdfs(pdfs);
       } catch (error) {
         logger.warn('Pack attachment unavailable', {
           claimId,

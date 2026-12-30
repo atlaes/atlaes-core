@@ -39,7 +39,8 @@ import { BavLetterPackageService } from './bav-letters';
 import { ClaimPdfService } from './claim-pdf';
 import { LettershopService } from './lettershop';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
-import { claimCase } from './client-updates/case-columns';
+import { clientRequests } from '../drizzle/schema/client-requests';
+import { activeRequests } from './client-requests';
 import { ClientUpdatesService, preparingNoteFor } from './client-updates';
 import { ClaimReviewService } from './claim-review';
 import { drvPackClientFromClaim } from './law-firm-pack';
@@ -708,11 +709,9 @@ describe('ATLAES check before the law firm', () => {
     });
     expect(state.release.block).toBe('review_changes_requested');
     // The client sees the task in their account.
-    const [task] = await db
-      .select({ task: claimCase.openCustomerTask })
-      .from(claimCase)
-      .where(eq(claimCase.id, claimId));
-    expect(task.task).toMatchObject({ id: taskId, source: 'review' });
+    expect(
+      (await ClientUpdatesService.getAccountCase(user.id))?.anythingToDo.task
+    ).toMatchObject({ id: taskId, source: 'review' });
 
     // A second, more recently updated claim of the same client (e.g. a
     // spouse claim) must not hide the task or take the upload.
@@ -933,11 +932,7 @@ describe('ATLAES check before the law firm', () => {
     } as any);
     let r = await row(claimId);
     expect(r.reviewStatus).toBeNull();
-    const [t] = await db
-      .select({ task: claimCase.openCustomerTask })
-      .from(claimCase)
-      .where(eq(claimCase.id, claimId));
-    expect(t.task).toBeNull();
+    expect(await activeRequests(claimId)).toEqual([]);
     expect(await inList()).toBe(false);
 
     await ClaimsApplicationService.setHandlingRoute(claimId, admin.id, {
@@ -994,24 +989,21 @@ describe('ATLAES check before the law firm', () => {
     ).toMatch(/partner law firm/);
   });
 
-  it('a correction is refused while another client task is open', async () => {
+  it('a correction is asked beside another open request', async () => {
     const { claimId, admin } = await submittedDrv();
-    await db
-      .update(claimCase)
-      .set({
-        openCustomerTask: {
-          id: '00000000-0000-4000-8000-000000000001',
-          text: 'Office asks for a payslip',
-          dueDate: null,
-          button: 'Upload requested documents',
-          contactLogId: null,
-          createdAt: new Date().toISOString(),
-        },
-      })
-      .where(eq(claimCase.id, claimId));
-    await expect(
-      ClaimReviewService.requestCorrection(claimId, admin.id, { message: 'x' })
-    ).rejects.toThrow(/another client task is open/);
+    await db.insert(clientRequests).values({
+      claimId,
+      kind: 'drv_request',
+      text: 'Office asks for a payslip',
+      button: 'Upload requested documents',
+    });
+    await ClaimReviewService.requestCorrection(claimId, admin.id, {
+      message: 'x',
+    });
+    expect((await activeRequests(claimId)).map((r) => r.text)).toEqual([
+      'Office asks for a payslip',
+      'x',
+    ]);
   });
 });
 

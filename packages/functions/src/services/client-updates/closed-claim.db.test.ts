@@ -21,6 +21,7 @@ import * as email from '../email';
 import claimsRouter from '../../routes/claims';
 import { ClientUpdatesService } from '.';
 import { CLIENT_SUBMISSION_MARK, claimCase } from './case-columns';
+import { clientRequests } from '../../drizzle/schema/client-requests';
 
 // A spy, not vi.mock: test files share one module graph (isolate: false).
 const upload = vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
@@ -43,10 +44,20 @@ afterAll(async () => {
   opsMail.mockRestore();
 });
 
-async function newClaim(
-  fields: Partial<typeof claimCase.$inferInsert>,
-  caseType = 'drv_refund'
-) {
+type Task = { id?: string; text: string; dueDate: string | null };
+type Fields = Partial<typeof claimCase.$inferInsert> & { task?: Task };
+
+/** The case fields, and a correction the client was asked for. */
+async function setUp(claimId: string, { task, ...fields }: Fields) {
+  if (Object.keys(fields).length)
+    await db.update(claimCase).set(fields).where(eq(claimCase.id, claimId));
+  if (task)
+    await db
+      .insert(clientRequests)
+      .values({ ...task, claimId, kind: 'correction', button: 'Upload' });
+}
+
+async function newClaim(fields: Fields, caseType = 'drv_refund') {
   const email = `closed-${tag}-${userIds.length}@example.com`;
   const [u] = await db
     .insert(users)
@@ -57,7 +68,7 @@ async function newClaim(
     .insert(claimsTable)
     .values({ userId: u.id, status: 'submitted', caseType })
     .returning();
-  await db.update(claimCase).set(fields).where(eq(claimCase.id, c.id));
+  await setUp(c.id, fields);
   const { accessToken } = AuthService.generateTokens({
     userId: u.id,
     email,
@@ -80,26 +91,20 @@ async function newClaim(
   };
 }
 
-const reviewTask = {
-  id: '11111111-1111-4111-8111-111111111111',
+const reviewTask: Task = {
   text: 'Please upload your passport again',
   dueDate: '2026-12-31',
-  button: 'upload_documents',
-  source: 'review' as const,
 };
 
 const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
 
 /** A second claim of the same client. */
-async function addClaim(
-  userId: string,
-  fields: Partial<typeof claimCase.$inferInsert>
-) {
+async function addClaim(userId: string, fields: Fields) {
   const [c] = await db
     .insert(claimsTable)
     .values({ userId, status: 'submitted', caseType: 'drv_refund' })
     .returning();
-  await db.update(claimCase).set(fields).where(eq(claimCase.id, c.id));
+  await setUp(c.id, fields);
   return c.id;
 }
 
@@ -149,7 +154,7 @@ describe('a rejected claim', () => {
     const c = await newClaim({
       status: 'rejected',
       reviewStatus: 'changes_requested',
-      openCustomerTask: reviewTask as never,
+      task: reviewTask,
     });
     expect(await c.panel()).toMatchObject({
       closed: true,
@@ -269,12 +274,9 @@ describe('a decision of the pension office on a rejected claim', () => {
 });
 
 describe('a client with several claims sees', () => {
-  const rejected = { status: 'rejected', openCustomerTask: null };
-  const task = reviewTask as never;
-  const both = async (
-    a: Partial<typeof claimCase.$inferInsert>,
-    b: Partial<typeof claimCase.$inferInsert>
-  ) => {
+  const rejected = { status: 'rejected' };
+  const task = reviewTask;
+  const both = async (a: Fields, b: Fields) => {
     const first = await newClaim(a);
     const second = await addClaim(first.userId, b);
     return { a: first.claimId, b: second, panel: (await first.panel())! };
@@ -290,7 +292,7 @@ describe('a client with several claims sees', () => {
 
   it('the open one, although the rejected one has a leftover task', async () => {
     const r = await both(
-      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...rejected, task, updatedAt: daysAgo(5) },
       { updatedAt: daysAgo(0) }
     );
     expect(r.panel.claimId).toBe(r.b);
@@ -298,12 +300,9 @@ describe('a client with several claims sees', () => {
 
   it('the task of the open one, if both have a task', async () => {
     const r = await both(
-      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(0) },
+      { ...rejected, task, updatedAt: daysAgo(0) },
       {
-        openCustomerTask: {
-          ...reviewTask,
-          id: '22222222-2222-4222-8222-222222222222',
-        } as never,
+        task: { ...reviewTask, id: '22222222-2222-4222-8222-222222222222' },
         reviewStatus: 'changes_requested',
         updatedAt: daysAgo(5),
       }
@@ -316,7 +315,7 @@ describe('a client with several claims sees', () => {
 
   it('the newest closed one, if all are closed', async () => {
     const r = await both(
-      { ...rejected, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...rejected, task, updatedAt: daysAgo(5) },
       { ...rejected, updatedAt: daysAgo(0) }
     );
     expect(r.panel).toMatchObject({ claimId: r.b, closed: true });
@@ -329,7 +328,7 @@ describe('a client with several claims sees', () => {
     ['a newer completed one', { ...completed, updatedAt: daysAgo(0) }],
     [
       'an older completed one with a leftover task',
-      { ...completed, openCustomerTask: task, updatedAt: daysAgo(9) },
+      { ...completed, task, updatedAt: daysAgo(9) },
     ],
     ['a newer VBL one', { ...vbl, updatedAt: daysAgo(0) }],
   ])('the open DRV claim, not %s', async (_name, other) => {
@@ -339,7 +338,7 @@ describe('a client with several claims sees', () => {
 
   it('the newly rejected one, not an old completed one', async () => {
     const r = await both(
-      { ...completed, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...completed, task, updatedAt: daysAgo(5) },
       { ...rejected, updatedAt: daysAgo(0) }
     );
     expect(r.panel.claimId).toBe(r.b);
@@ -347,7 +346,7 @@ describe('a client with several claims sees', () => {
 
   it('the rejected DRV claim, not an older open VBL one', async () => {
     const r = await both(
-      { ...vbl, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...vbl, task, updatedAt: daysAgo(5) },
       { ...rejected, updatedAt: daysAgo(0) }
     );
     expect(r.panel.claimId).toBe(r.b);
@@ -362,7 +361,7 @@ describe('a client with several claims sees', () => {
 
   it('of two open ones, the one with a task, as before', async () => {
     const r = await both(
-      { openCustomerTask: task, updatedAt: daysAgo(5) },
+      { task, updatedAt: daysAgo(5) },
       { updatedAt: daysAgo(0) }
     );
     expect(r.panel.claimId).toBe(r.a);

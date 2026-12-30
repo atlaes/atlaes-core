@@ -19,6 +19,7 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { leads } from '../drizzle/schema/leads';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -27,6 +28,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
+import { uploadForRequest } from '../services/client-requests/client';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import {
@@ -562,33 +564,11 @@ describe('automatic: the ATLAES check', () => {
       closeReason: 'Correction requested from the client',
     });
 
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: ids.client,
-        fileName: 'scan.pdf',
-        fileType: 'application/pdf',
-        fileSize: 10,
-        s3Key: `test/${tag}.pdf`,
-        documentType: 'task_document',
-        status: 'completed',
-      })
-      .returning();
     const uploaded = () =>
-      ClaimReviewService.onCorrectionUploaded(
-        claimId,
-        {
-          id: taskId,
-          text: 'Please upload a better scan',
-          dueDate: null,
-          button: 'Upload',
-          contactLogId: null,
-          createdAt: new Date().toISOString(),
-          source: 'review',
-        } as any,
-        doc.id,
+      uploadForRequest(
         ids.client,
-        'scan.pdf'
+        taskId,
+        new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
       );
     await uploaded();
     await uploaded(); // a second file for the same request
@@ -1039,14 +1019,15 @@ describe('work from before the tasks', () => {
     const correction = await makeClaim();
     const customerTaskId = randomUUID();
     for (const id of [check, correction]) await startReview(id);
-    const uploaded = JSON.stringify({
-      action: 'review_correction_received',
-      taskId: customerTaskId,
+    await db.insert(clientRequests).values({
+      id: customerTaskId,
+      claimId: correction,
+      kind: 'correction',
+      text: 'A better scan',
+      button: 'Upload',
+      state: 'received',
+      receivedAt: old,
     });
-    await db.execute(sql`insert into claims.claim_workflow_states
-      (claim_id, state, triggered_by, metadata, created_at) values
-      (${correction}, 'submitted', 'user', ${uploaded}::text::jsonb,
-       now() + interval '1 second')`);
     await db
       .update(claimsTable)
       .set({ reviewStatusAt: old })
@@ -1084,7 +1065,13 @@ describe('work from before the tasks', () => {
           .select()
           .from(staffTasks)
           .where(
-            inArray(staffTasks.sourceId, [...claims, bav, ...sources, alert.id])
+            inArray(staffTasks.sourceId, [
+              ...claims,
+              customerTaskId,
+              bav,
+              ...sources,
+              alert.id,
+            ])
           )
       ).sort((a: any, b: any) => a.dedupeKey.localeCompare(b.dedupeKey));
 
