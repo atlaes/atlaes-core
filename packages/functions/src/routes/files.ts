@@ -4,6 +4,7 @@ import { db } from '../utils/db';
 import { env } from '../utils/env';
 import { openFile } from '../utils/s3';
 import { logger, toErrorMeta } from '../utils/logger';
+import { AuthService } from '../utils/auth';
 import { adminRoleUsable } from '../utils/admin-allowlist';
 import { can } from '../utils/staff-roles';
 import {
@@ -31,11 +32,41 @@ const files = new Hono();
 type Firm = Extract<FileAudience, { kind: 'firm' }>;
 type Staff = Extract<FileAudience, { kind: 'staff' }>;
 
-/** Shown in the browser. The firm's text is the one of handover ch. 11. */
-const REFUSED = {
-  firm: 'Sie haben keinen Zugriff auf diesen Bereich.',
-  staff: 'You no longer have access to this file.',
+/** Shown in the browser. The firm's refusal is the one of handover ch. 11. */
+const TEXTS = {
+  firm: {
+    refused: 'Sie haben keinen Zugriff auf diesen Bereich.',
+    expired:
+      'Dieser Link ist abgelaufen. Bitte öffnen Sie das Dokument erneut im Kanzleiportal.',
+    missing: 'Das Dokument wurde nicht gefunden.',
+    failed:
+      'Das Dokument konnte nicht geöffnet werden. Bitte versuchen Sie es später erneut.',
+  },
+  staff: {
+    refused: 'You no longer have access to this file.',
+    expired: 'This link has expired. Please open the file again from the case.',
+    missing: 'File not found',
+    failed: 'The file could not be opened',
+  },
 };
+
+/**
+ * Someone else is signed in where the link is opened. The browser opens a
+ * link without a session, so there is usually nothing to compare.
+ */
+function openedByAnother(c: Context, userId: string): boolean {
+  const token = c.req.header('Authorization')?.replace(/^Bearer\s+/i, '');
+  if (!token) return false;
+  try {
+    const session = AuthService.verifyToken(token) as {
+      userId?: string;
+      type?: string;
+    };
+    return !session.type && session.userId !== userId;
+  } catch {
+    return false;
+  }
+}
 
 async function firmMayOpen(
   c: Context,
@@ -113,14 +144,15 @@ files.get('/:token', async (c) => {
   // The admin app previews files in a frame; nobody else may.
   c.header('X-Frame-Options', undefined);
   c.header('Content-Security-Policy', `frame-ancestors ${env.ADMIN_URL}`);
-  const link = readFileLink(c.req.param('token'));
-  if (!link)
-    return c.text(
-      'This link has expired. Please open the file again from the case.',
-      410
-    );
+  const token = c.req.param('token');
+  const link = readFileLink(token);
+  if (!link) {
+    const old = readFileLink(token, { ignoreExpiration: true });
+    return c.text(TEXTS[old?.audience.kind ?? 'staff'].expired, 410);
+  }
+  const text = TEXTS[link.audience.kind];
   try {
-    if (!(await mayOpen(c, link))) {
+    if (openedByAnother(c, link.audience.userId) || !(await mayOpen(c, link))) {
       await db
         .insert(auditLogs)
         .values({
@@ -132,10 +164,10 @@ files.get('/:token', async (c) => {
           ipAddress: portalClientIp(c)?.slice(0, 45) ?? null,
         })
         .catch(() => undefined);
-      return c.text(REFUSED[link.audience.kind], 403);
+      return c.text(text.refused, 403);
     }
     const file = await openFile(link.key);
-    if (!file) return c.text('File not found', 404);
+    if (!file) return c.text(text.missing, 404);
     const inline = INLINE.test(file.contentType) && !link.downloadName;
     const name = (link.downloadName ?? link.key.split('/').pop()!).replace(
       /[^\w. -]/g,
@@ -149,10 +181,11 @@ files.get('/:token', async (c) => {
       'Content-Type',
       inline ? file.contentType : 'application/octet-stream'
     );
-    return c.body(new Uint8Array(file.bytes));
+    if (file.size !== null) c.header('Content-Length', String(file.size));
+    return c.body(file.stream);
   } catch (error) {
     logger.error('File link failed', toErrorMeta(error));
-    return c.text('The file could not be opened', 500);
+    return c.text(text.failed, 500);
   }
 });
 

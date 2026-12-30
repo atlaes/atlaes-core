@@ -68,10 +68,16 @@ export function fileLinkUrl(
   return `${base}${FILE_LINK_PATH}${token}`;
 }
 
-/** Null for anything but a file link that has not expired. */
-export function readFileLink(token: string): FileLink | null {
+/** Null for anything but a file link, and for an expired one. */
+export function readFileLink(
+  token: string,
+  opts: { ignoreExpiration?: boolean } = {}
+): FileLink | null {
   try {
-    const p = jwt.verify(token, getJwtSecret()) as Record<string, unknown>;
+    const p = jwt.verify(token, getJwtSecret(), opts) as Record<
+      string,
+      unknown
+    >;
     if (p.type !== FILE_LINK_TYPE || typeof p.key !== 'string') return null;
     return {
       audience: p.audience as FileAudience,

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import jwt from 'jsonwebtoken';
 
 // The module reads the linked bucket when it loads.
 async function load() {
@@ -33,5 +34,41 @@ describe('getPresignedUrl', () => {
       audience: { kind: 'staff', userId: 'u1' },
     });
     expect(link.readFileLink(`${token}x`)).toBeNull();
+  });
+
+  it('keeps staff links to 10 minutes', async () => {
+    const { s3, link } = await load();
+    const url = await link.withFileAudience(
+      { kind: 'staff', userId: 'u1', staffRole: 'manager', claimId: null },
+      () => s3.getPresignedUrl('claims/a/passport.pdf')
+    );
+    const { iat, exp } = jwt.decode(
+      url!.split('/api/files/')[1]
+    ) as jwt.JwtPayload;
+    expect(exp! - iat!).toBe(600);
+  });
+
+  it('opens a file without reading it into memory', async () => {
+    const { s3 } = await load();
+    const { S3Client } = await import('@aws-sdk/client-s3');
+    let read = 0;
+    const source = new ReadableStream({
+      pull(controller) {
+        read += 1;
+        controller.enqueue(new Uint8Array([read]));
+        if (read === 100) controller.close();
+      },
+    });
+    const send = vi.spyOn(S3Client.prototype, 'send').mockResolvedValue({
+      Body: { transformToWebStream: () => source },
+      ContentLength: 100,
+      ContentType: 'application/pdf',
+    } as never);
+    const file = await s3.openFile('claims/a/pack.pdf');
+    expect(file).toMatchObject({ size: 100, contentType: 'application/pdf' });
+    expect(read).toBeLessThan(3);
+    const bytes = await new Response(file!.stream).arrayBuffer();
+    expect(bytes.byteLength).toBe(100);
+    send.mockRestore();
   });
 });

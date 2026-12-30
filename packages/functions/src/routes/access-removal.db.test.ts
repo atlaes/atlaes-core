@@ -99,6 +99,11 @@ const post = (path: string, body: object) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
+const start2fa = (token: string) =>
+  app.request('/api/auth/2fa/enrol/start', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
 const remove = async (memberId: string) => {
   const res = await app.request(
     `/api/admin/law-firms/${firmId}/members/${memberId}`,
@@ -179,10 +184,11 @@ beforeEach(async () => {
         : `https://s3.test/${key}`;
     }
   );
-  vi.spyOn(s3, 'openFile').mockResolvedValue({
-    bytes: Buffer.from('%PDF'),
+  vi.spyOn(s3, 'openFile').mockImplementation(async () => ({
+    stream: new Blob(['%PDF']).stream() as ReadableStream,
+    size: 4,
     contentType: 'application/pdf',
-  });
+  }));
   await db
     .update(claimsTable)
     .set({
@@ -276,6 +282,44 @@ describe('a removed law firm member', () => {
     expect(logged).toHaveLength(1);
   });
 
+  it('invited again: links and sign-ins from before stay dead', async () => {
+    vi.spyOn(emails, 'sendLawFirmInviteEmail').mockResolvedValue(
+      undefined as never
+    );
+    const { user, member, tokens } = await makeMember();
+    const { challengeToken } = createChallengeToken({
+      userId: user.id,
+      email: user.email,
+      emailVerified: true,
+      role: 'law_firm',
+    });
+    // Sent a few seconds before the removal.
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now - 5000);
+    const oldLink = AuthService.generateMagicLinkToken(user.email);
+    vi.mocked(Date.now).mockRestore();
+    await remove(member.id);
+    const invited = await LawFirmService.inviteMember(firmId, managerId, {
+      email: user.email,
+      firstName: 'Kim',
+      lastName: 'Example',
+    });
+    // The rights and the first sign-in change the membership row as well.
+    await LawFirmService.setMemberRights(firmId, member.id, managerId, {
+      letters: false,
+    });
+    const old = await post('/api/auth/magic-link/verify', { token: oldLink });
+    expect(old.status).toBe(400);
+    for (const res of [
+      await start2fa(tokens.accessToken),
+      await post('/api/auth/2fa/enrol/start', { challengeToken }),
+    ])
+      expect(res.status).toBe(401);
+    const token = new URL(invited.magicLinkUrl!).searchParams.get('token')!;
+    const fresh = await post('/api/auth/magic-link/verify', { token });
+    expect(fresh.status).toBe(200);
+  });
+
   it('gets in again with a new invitation, not with the old links', async () => {
     vi.spyOn(emails, 'sendLawFirmInviteEmail').mockResolvedValue(
       undefined as never
@@ -359,7 +403,100 @@ describe('staff', () => {
   });
 });
 
+describe('a session that was signed out', () => {
+  it('does not come back through two-factor set-up', async () => {
+    const user = await makeUser('admin');
+    const { accessToken } = session(user);
+    expect((await start2fa(accessToken)).status).toBe(200);
+    const out = await app.request('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    expect(out.status).toBe(200);
+    expect((await get('/api/admin/stats', accessToken)).status).toBe(401);
+    for (const step of ['enrol/start', 'enrol/confirm', 'verify']) {
+      const res = await app.request(`/api/auth/2fa/${step}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ code: '123456' }),
+      });
+      expect(res.status, step).toBe(401);
+      expect(await res.json()).toMatchObject({ code: 'challenge_invalid' });
+    }
+  });
+});
+
+describe('a database fault', () => {
+  it('answers 503, so that nobody loses the session', async () => {
+    const { tokens } = await makeMember();
+    const broken = () => {
+      throw new Error('connection lost');
+    };
+    const select = vi.spyOn(db, 'select').mockImplementation(broken as never);
+    const answers = [
+      await get('/api/law-firm/me', tokens.accessToken),
+      await get('/api/admin/stats', manager),
+      await post('/api/auth/refresh', { refreshToken: tokens.refreshToken }),
+      await start2fa(tokens.accessToken),
+    ];
+    const bad = [
+      await get('/api/law-firm/me', 'no-token'),
+      await post('/api/auth/refresh', { refreshToken: 'no-token' }),
+    ];
+    select.mockRestore();
+    expect(answers.map((r) => r.status)).toEqual([503, 503, 503, 503]);
+    expect(bad.map((r) => r.status)).toEqual([401, 401]);
+    expect((await get('/api/law-firm/me', tokens.accessToken)).status).toBe(
+      200
+    );
+  });
+});
+
 describe('file links', () => {
+  it('tell staff when they have expired', async () => {
+    const res = await get(
+      `/api/admin/claims/${claimId}/correspondence/${corrId}/download`,
+      manager
+    );
+    const { downloadUrl } = (await res.json()) as { downloadUrl: string };
+    const link = new URL(downloadUrl).pathname;
+    expect((await get(link)).status).toBe(200);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    const late = await get(link);
+    expect(late.status).toBe(410);
+    expect(await late.text()).toMatch(/^This link has expired/);
+  });
+
+  it('answer the firm in German', async () => {
+    const { tokens } = await makeMember();
+    const link = await fileLink(tokens.accessToken);
+    vi.mocked(s3.openFile).mockResolvedValueOnce(null);
+    const missing = await get(link);
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toBe('Das Dokument wurde nicht gefunden.');
+    vi.mocked(s3.openFile).mockRejectedValueOnce(new Error('S3 down'));
+    const failed = await get(link);
+    expect(failed.status).toBe(500);
+    expect(await failed.text()).toMatch(/^Das Dokument konnte nicht/);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60 * 1000);
+    const late = await get(link);
+    expect(late.status).toBe(410);
+    expect(await late.text()).toBe(
+      'Dieser Link ist abgelaufen. Bitte öffnen Sie das Dokument erneut im Kanzleiportal.'
+    );
+  });
+
+  it('are refused to another signed-in person', async () => {
+    const one = await makeMember();
+    const two = await makeMember();
+    const link = await fileLink(one.tokens.accessToken);
+    expect((await get(link, two.tokens.accessToken)).status).toBe(403);
+    expect((await get(link, one.tokens.accessToken)).status).toBe(200);
+  });
+
   it('are no session, and a session token is no file link', async () => {
     const { tokens } = await makeMember();
     expect((await get(`/api/files/${tokens.accessToken}`)).status).toBe(410);
@@ -386,7 +523,8 @@ describe('file links', () => {
     const { tokens } = await makeMember();
     const link = await fileLink(tokens.accessToken);
     vi.mocked(s3.openFile).mockResolvedValue({
-      bytes: Buffer.from('<script>'),
+      stream: new Blob(['<script>']).stream() as ReadableStream,
+      size: 8,
       contentType: 'text/html',
     });
     const res = await get(link);

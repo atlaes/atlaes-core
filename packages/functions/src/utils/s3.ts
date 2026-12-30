@@ -50,6 +50,14 @@ export async function uploadFile(
   logger.info(`S3 upload: ${key}`);
 }
 
+const STAFF_LINK_SECONDS = 10 * 60;
+
+export interface OpenedFile {
+  stream: ReadableStream;
+  size: number | null;
+  contentType: string;
+}
+
 /**
  * Get a presigned download URL (valid for 1 hour by default; pass a
  * shorter `expiresIn` in seconds for third-party surfaces).
@@ -70,7 +78,16 @@ export async function getPresignedUrl(
     return null;
   }
   const audience = currentFileAudience();
-  if (audience) return fileLinkUrl(audience, key, expiresIn, downloadName);
+  if (audience)
+    return fileLinkUrl(
+      audience,
+      key,
+      // Whoever has the link can open it: staff links are short, too.
+      audience.kind === 'staff'
+        ? Math.min(expiresIn, STAFF_LINK_SECONDS)
+        : expiresIn,
+      downloadName
+    );
   const url = await getSignedUrl(
     s3Client,
     new GetObjectCommand({
@@ -112,10 +129,11 @@ export async function downloadFile(key: string): Promise<Buffer> {
   return Buffer.from(bytes);
 }
 
-/** The file with its stored content type, or null when it is gone. */
-export async function openFile(
-  key: string
-): Promise<{ bytes: Buffer; contentType: string } | null> {
+/**
+ * The file as a stream with its stored content type, or null when it is
+ * gone. Not read into memory: packs are large and the container is small.
+ */
+export async function openFile(key: string): Promise<OpenedFile | null> {
   if (!isS3Available) return null;
   try {
     const response = await s3Client.send(
@@ -123,7 +141,8 @@ export async function openFile(
     );
     if (!response.Body) return null;
     return {
-      bytes: Buffer.from(await response.Body.transformToByteArray()),
+      stream: response.Body.transformToWebStream(),
+      size: response.ContentLength ?? null,
       contentType: response.ContentType ?? 'application/octet-stream',
     };
   } catch (error) {
