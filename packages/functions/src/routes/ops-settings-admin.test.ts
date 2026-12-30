@@ -114,6 +114,7 @@ describe('admin ops settings', () => {
       'retention_trial_runs',
       'office_call_rules',
       'statement_warning',
+      'statement_import',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

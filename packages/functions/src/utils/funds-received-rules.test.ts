@@ -13,8 +13,12 @@ import {
   openTab,
   outcomeText,
   overdueText,
+  allRowsShown,
   effectGroups,
-  effectWarning,
+  balanceText,
+  effectPeriod,
+  skippedReasons,
+  overrideText,
   layoutText,
   questionsToAsk,
   statementState,
@@ -67,6 +71,8 @@ const statement = (over: Partial<BankStatement> = {}): BankStatement => ({
   uploadedAt: null,
   uploadedBy: null,
   uploadedVia: 'firm',
+  override: null,
+  confirmed: null,
   state: 'done',
   error: null,
   stored: true,
@@ -159,7 +165,7 @@ describe('statements', () => {
       'nothing was booked again'
     );
     expect(uploadText({ repeat: false, state: 'needs_columns' })).toBe(
-      'The statement is stored. Choose its columns to process it.'
+      'The statement is stored. Nothing is booked yet: open it and check the summary.'
     );
   });
 });
@@ -292,25 +298,77 @@ describe('what confirming would do', () => {
   const row = {
     line: 1,
     valueDate: '2026-12-01',
+    written: '5,00',
     amount: 5,
     reference: 'A',
     payer: '',
+    other: '',
     reason: null,
   };
   const effect = (outgoing: number) => ({
     incoming: { count: 2, total: 1234.5, rows: [row] },
     outgoing: { count: outgoing, total: outgoing * 10, rows: [] },
-    unclear: { count: 1, rows: [] },
+    unclear: {
+      count: 1,
+      rows: [],
+      reasons: [{ reason: 'The amount is zero.', count: 1 }],
+    },
+    period: { from: '2026-12-01', to: '2026-12-05' },
   });
 
-  it('says number and total, and warns when nothing goes out', () => {
+  it('says number, total and period', () => {
     expect(effectGroups(effect(3)).map((g) => g.label)).toEqual([
       'Incoming: 2, €1,234.50',
       'Outgoing, not booked: 3, €30.00',
-      'Unclear, waits under Needs attention: 1',
+      'Skipped, not booked: 1',
     ]);
-    expect(effectWarning(effect(3))).toBeNull();
-    expect(effectWarning(effect(0))).toContain('No row would count');
+    expect(effectPeriod(effect(3))).toBe(
+      'Bookings from 01.12.2026 to 05.12.2026.'
+    );
+    expect(effectPeriod({ ...effect(3), period: null })).toContain('No row');
+  });
+
+  it('says what is skipped and whether the balance was checked', () => {
+    expect(skippedReasons(effect(0))).toEqual(['1 row: The amount is zero.']);
+    const summary = (
+      status: 'matches' | 'differs' | 'not_checked',
+      text: string | null
+    ) => ({
+      hash: '',
+      confirmBy: 'staff' as const,
+      why: [],
+      balance: { status, text },
+    });
+    expect(balanceText(summary('matches', null), effect(0))).toBe(
+      'Balance check: matches.'
+    );
+    expect(balanceText(summary('differs', 'x'), effect(0))).toContain(
+      'does not match. x'
+    );
+    expect(balanceText(summary('not_checked', 'no balance.'), effect(0))).toBe(
+      'Warning: the balance was not checked, no balance. Compare the incoming total of €1,234.50 and every incoming row with the bank statement.'
+    );
+  });
+
+  it('is confirmed only with every row on the screen', () => {
+    const all = {
+      ...effect(0),
+      incoming: { count: 1, total: 5, rows: [row] },
+      unclear: { count: 0, rows: [], reasons: [] },
+    };
+    expect(allRowsShown(all)).toBe(true);
+    for (const key of ['incoming', 'outgoing', 'unclear'] as const)
+      expect(
+        allRowsShown({ ...all, [key]: { ...all[key], count: 2 } }),
+        key
+      ).toBe(false);
+  });
+
+  it('says why a refused file was booked', () => {
+    expect(overrideText('checked', 'm@example.com')).toBe(
+      'The bank statement was refused and booked by a manager (m@example.com): checked'
+    );
+    expect(overrideText('checked')).toContain('by a manager: checked');
   });
 
   it('puts a saved answer into sentences', () => {

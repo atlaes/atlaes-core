@@ -12,7 +12,8 @@
  * Everything else is 'unknown': never booked, but shown to staff with the
  * reason. A column that may say something about the direction and is not
  * understood is a question to staff; until it is answered the whole file
- * waits (`questions`).
+ * waits (`questions`). A row in which anything says "outgoing" is never
+ * incoming, whatever staff answered.
  */
 
 import type { CellValue } from './xlsx';
@@ -29,11 +30,14 @@ export interface DirectionAnswers {
   amountSigned?: boolean;
   /** By header label. */
   meanings?: Record<string, ColumnMeaning>;
+  /** Of two columns that are never filled together: the incoming one. */
+  incomingColumn?: string;
 }
 
 export type DirectionQuestion =
   | { kind: 'signed' }
-  | { kind: 'column'; header: string; values: string[] };
+  | { kind: 'column'; header: string; values: string[] }
+  | { kind: 'pair'; headers: [string, string] };
 
 export interface DirectionResult {
   direction: Direction;
@@ -46,6 +50,10 @@ export interface DirectionResult {
 
 export interface DirectionReader {
   questions: DirectionQuestion[];
+  /** Two amount columns whose headings do not say which one is incoming. */
+  pair: [string, string] | null;
+  /** What the direction rests on in this file. */
+  rule: DirectionRule | null;
   /** Where the amounts are: the chosen column, then separate Soll/Haben. */
   amountColumns: number[];
   read(cells: CellValue[]): DirectionResult;
@@ -59,10 +67,10 @@ const CREDIT_MARKS = words(
   'h haben c cr crdt credit gutschrift gutgeschrieben eingang eingehend einzahlung zahlungseingang zugang einnahme incoming in deposit habenbuchung plus +'
 );
 const DEBIT_LABELS = words(
-  's soll d dr debit debits belastung belastungen lastschrift lastschriften abbuchung abbuchungen ausgang ausgange ausgehend ausgaben auszahlung auszahlungen zahlungsausgang zahlungsausgange abgang abgange outgoing withdrawal withdrawals lasten payments paid'
+  's soll d dr debit debits belastung belastungen lastschrift lastschriften abbuchung abbuchungen ausgang ausgange ausgehend ausgaben auszahlung auszahlungen zahlungsausgang zahlungsausgange abgang abgange outgoing withdrawal withdrawals lasten payments paid abgebucht belastet verfugung verfugungen abfluss abflusse'
 );
 const CREDIT_LABELS = words(
-  'h haben c cr credit credits gutschrift gutschriften eingang eingange eingehend einnahmen einzahlung einzahlungen zahlungseingang zahlungseingange zugang zugange incoming deposit deposits gunsten receipts received'
+  'h haben c cr credit credits gutschrift gutschriften eingang eingange eingehend einnahmen einzahlung einzahlungen zahlungseingang zahlungseingange zugang zugange incoming deposit deposits gunsten receipts received gutgeschrieben zufluss zuflusse'
 );
 /** Words that say nothing about the direction ("Betrag Soll (EUR)"). */
 const NEUTRAL = words('betrag umsatz amount in eur euro zu');
@@ -70,14 +78,27 @@ const IN_OUT = /^(paid|money|payments?|amount) (in|out)$/;
 const MARK_LABEL =
   /(^|\s|haben|soll)(kennzeichen|kz|vorzeichen|richtung|direction|indicator)$|kennzeichen$/;
 const OTHER_MARK = /wahrung|currency|storno|steuer|lander|bank/;
-const BALANCE = /saldo|balance|kontostand|guthaben/;
+const BALANCE = /saldo|balance|kontostand|guthaben|bestand|(^| )stand$/;
 const NO_LABEL = /^Column \d+$/;
 
 /** Also "Lastschriftbetrag"; not "Debitor". */
 const LOOSE_DEBIT =
-  /soll|lasten|lastschrift|debit(?!or)|belast|abbuch|ausgang|ausgehend|auszahl|ausgabe|outgoing|withdraw/;
+  /soll|lasten|lastschrift|debit(?!or)|belast|abbuch|abgebucht|ausgang|ausgehend|auszahl|ausgabe|outgoing|withdraw/;
 const LOOSE_CREDIT =
   /haben|gunsten|gutschrift|credit|eingang|eingehend|einzahl|einnahme|incoming|deposit/;
+
+/** Words of a posting text; "Gutschr. Ueberweisung" came in. */
+const OUT_TEXT =
+  /uberweis|ueberweis|dauerauftrag|(^| )(transfer|paid|payout)( |$)/;
+const IN_TEXT = /gutschr|gutgeschr|received|zugang/;
+const saysOut = (text: string): boolean => {
+  const t = plain(text);
+  return (
+    (LOOSE_DEBIT.test(t) || OUT_TEXT.test(t)) &&
+    !LOOSE_CREDIT.test(t) &&
+    !IN_TEXT.test(t)
+  );
+};
 
 /** A running balance by its heading ("Saldo"). */
 export const isBalanceHeading = (header: string): boolean =>
@@ -128,7 +149,7 @@ export function readMark(cell: string): 'debit' | 'credit' | null {
 }
 
 /** The mark behind an amount: "12,00 S", "12,00 CR". */
-function readSuffix(cell: string): 'debit' | 'credit' | null {
+export function readSuffix(cell: string): 'debit' | 'credit' | null {
   const m = /[\d\s](S|Soll|D|DR|DBIT|H|Haben|C|CR|CRDT)$/i.exec(cell.trim());
   return m ? readMark(m[1]) : null;
 }
@@ -169,7 +190,7 @@ function kindOfLabel(header: string): LabelKind | null {
 }
 
 /**
- * `rows`: the cells below the header. `mapped`: the date, reference and
+ * `rows`: the payments below the header. `mapped`: the date, reference and
  * payer columns.
  */
 export function directionReader(
@@ -239,10 +260,38 @@ export function directionReader(
   // A lone Haben is an amount column like any other.
   if (chosen === 'credit' && (debits.length || credits.length))
     credits.unshift(amountIndex);
+  const suffixed = cellsOf(amountIndex).some((c) => readSuffix(c));
+  const filledRows = (i: number) =>
+    rows.flatMap((r, n) => (parseAmount(r?.[i]) ? [n] : []));
+  // Never filled in the same row: one is for incoming, one for outgoing.
+  let pair: [number, number] | null = null;
+  if (!marks.length && !debits.length && !credits.length && !suffixed) {
+    const own = new Set(filledRows(amountIndex));
+    const other = own.size
+      ? headers.findIndex((header, i) => {
+          if (
+            [amountIndex, mapped.date, mapped.reference, mapped.payer].includes(
+              i
+            ) ||
+            isBalance(i) ||
+            isDebitHeading(header) ||
+            !cellsOf(i).every((c) => parseAmount(c) != null)
+          )
+            return false;
+          const filled = filledRows(i);
+          return filled.length > 0 && !filled.some((n) => own.has(n));
+        })
+      : -1;
+    if (other >= 0) pair = [amountIndex, other];
+  }
+  const incoming = pair?.find((i) => headers[i] === answers.incomingColumn);
+  if (pair && incoming !== undefined) {
+    credits.push(incoming);
+    debits.push(pair.find((i) => i !== incoming)!);
+  }
   const outgoingOnly = chosen === 'debit' && !credits.length;
   if (chosen === 'debit' && credits.length) debits.unshift(amountIndex);
 
-  const suffixed = cellsOf(amountIndex).some((c) => readSuffix(c));
   const separate = debits.length + credits.length > 0;
   // "Betrag; S/H; Saldo; S/H": the second one belongs to the balance.
   if (!marks.length && !separate && !suffixed) nearBalance.forEach(ask);
@@ -261,15 +310,45 @@ export function directionReader(
     header: headers[i],
     values: [...new Set(cellsOf(i))].slice(0, 8),
   }));
-  if (!rule && !outgoingOnly && answers.amountSigned === undefined)
+  const pairHeaders = pair && ([headers[pair[0]], headers[pair[1]]] as const);
+  if (pairHeaders && incoming === undefined)
+    questions.push({ kind: 'pair', headers: [...pairHeaders] });
+  else if (!rule && !outgoingOnly && answers.amountSigned === undefined)
     questions.push({ kind: 'signed' });
 
   const amountColumns = [
     ...new Set([amountIndex, ...(separate ? [...debits, ...credits] : [])]),
   ];
 
+  // Whatever staff said about them, what is written there counts.
+  const debitHeadings = headers.flatMap((h, i) =>
+    i !== amountIndex &&
+    !credits.includes(i) &&
+    ![mapped.date, mapped.reference, mapped.payer].includes(i) &&
+    !isBalance(i) &&
+    isDebitHeading(h)
+      ? [i]
+      : []
+  );
+  // "D" may be a country, but not next to a "C".
+  const countries = setAside.filter(
+    (i) => !cellsOf(i).some((c) => readMark(c) === 'credit')
+  );
+  const speaksAgainst = (cells: CellValue[]): number | undefined =>
+    debitHeadings.find(
+      (i) => textOf(cells[i]) !== '' && parseAmount(cells[i]) !== 0
+    ) ??
+    setAside.find((i) => {
+      const cell = textOf(cells[i]);
+      return readMark(cell) === 'debit'
+        ? !(/^d$/i.test(cell) && countries.includes(i))
+        : saysOut(cell);
+    });
+
   return {
     questions,
+    pair: pairHeaders ? [...pairHeaders] : null,
+    rule,
     amountColumns,
     read(cells) {
       const size = Math.abs(
@@ -337,16 +416,10 @@ export function directionReader(
       }
       if (given != null && given < 0) found.add('debit');
       else if (rule === 'signed') found.add('credit');
-      // "D" may be a country.
-      if (
-        setAside.some((i) => {
-          const cell = textOf(cells[i]);
-          return readMark(cell) === 'debit' && !/^d$/i.test(cell);
-        }) &&
-        !found.has('debit')
-      )
+      const against = found.has('debit') ? undefined : speaksAgainst(cells);
+      if (against !== undefined)
         return unknown(
-          'Another column of this row says that the money went out.'
+          `The column "${headers[against]}" ("${textOf(cells[against])}") says that the money went out.`
         );
       if (found.size !== 1)
         return unknown(

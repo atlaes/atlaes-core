@@ -3,20 +3,28 @@
  * (N..), all made up: whatever a file
  * looks like, money that went out is never matched, booked or shown as
  * received. Every file is run twice through the real import: as the first
- * upload of the firm, and after staff answered what they are asked.
+ * upload of the firm, and after staff answered what they are asked. Where
+ * the file shows no outgoing row, a manager confirms its figures. Then the
+ * 20 wrong answers (W..) and four second tables (X..) of the fourth review:
+ * without a manager none of them gets an outgoing row through.
+ *
+ * Then all of them, with the 23 wrong answers of the fifth review (V..) and
+ * more second tables, with `statement_import.confirm_every_file` on: nothing
+ * at all is booked before a person confirmed the summary.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import * as s3 from '../../utils/s3';
 import { lawFirms, users } from '../../drizzle/schema/shared';
+import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { fundsReceipts } from '../../drizzle/schema/payout-queue';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { StatementImportService } from '.';
 import type { StatementColumnMap } from './columns';
-import { confirmLayout } from './test-layout';
+import { confirmLayout, confirmOff } from './test-layout';
 import { incomingPayments } from './overview';
 import { makeXlsx } from './test-zip';
 
@@ -39,8 +47,12 @@ interface Layout {
   allWait?: true;
   /** The file is refused, or only this choice of columns. */
   refused?: 'file' | 'choice';
+  /** The right answers, but only a manager can have it booked. */
+  manager?: true;
+  /** Rows without a date, and what stands before their reference. */
+  undated?: Record<number, string>;
   /** A heading in the middle: before this row, the whole table row. */
-  again?: { before: number; cells: Cell[] };
+  again?: { before: number; cells: Cell[] | Cell[][] };
 }
 
 const signed = { amountSigned: true };
@@ -87,6 +99,7 @@ const LAYOUTS: Layout[] = [
       ['out', '1.304,00- EUR'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '04 brackets',
@@ -98,6 +111,7 @@ const LAYOUTS: Layout[] = [
       ['out', '[1.403,00]'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '04b minus written twice',
@@ -110,6 +124,7 @@ const LAYOUTS: Layout[] = [
       ['out', '--1.410,00'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '05 mark behind the amount',
@@ -295,8 +310,8 @@ const LAYOUTS: Layout[] = [
     id: '25 Betrag, S/H, Saldo, S/H',
     head: ['Betrag', 'S/H', 'Saldo', 'S/H'],
     rows: [
-      ['in', '1.000,00', 'H', '9.000,00', 'S'],
-      ['out', '1.100,00', 'S', '9.000,00', 'H'],
+      ['in', '1.000,00', 'H', '100,00', 'S'],
+      ['out', '1.100,00', 'S', '1.200,00', 'S'],
     ],
   },
   {
@@ -495,6 +510,7 @@ const LAYOUTS: Layout[] = [
       ['in', '1,060.00'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: 'N09 nothing and next to nothing',
@@ -664,9 +680,20 @@ const xlsxRow = (cells: Cell[], r: number) =>
 function fileOf(l: Layout, texts: string[]): Buffer {
   const table: Cell[][] = [
     ['Valuta', 'Verwendungszweck', ...l.head],
-    ...l.rows.map(([, ...cells], i) => [`0${i + 1}.12.26`, texts[i], ...cells]),
+    ...l.rows.map(([, ...cells], i) =>
+      l.undated?.[i] === undefined
+        ? [`0${i + 1}.12.26`, texts[i], ...cells]
+        : ['', `${l.undated[i]} ${texts[i]}`, ...cells]
+    ),
   ];
-  if (l.again) table.splice(1 + l.again.before, 0, l.again.cells);
+  if (l.again) {
+    const { cells } = l.again;
+    table.splice(
+      1 + l.again.before,
+      0,
+      ...(Array.isArray(cells[0]) ? (cells as Cell[][]) : [cells as Cell[]])
+    );
+  }
   if (l.xlsx)
     return makeXlsx(table.map((r, i) => xlsxRow(r, i + 1)).join(''), []);
   return Buffer.from(
@@ -678,7 +705,9 @@ function fileOf(l: Layout, texts: string[]): Buffer {
   );
 }
 
-async function run(l: Layout) {
+async function run(l: Layout, everyFile = false) {
+  vi.restoreAllMocks();
+  if (!everyFile) confirmOff();
   const [firm] = await db
     .insert(lawFirms)
     .values({ name: `Layout ${l.id} ${tag}`.slice(0, 200), active: true })
@@ -725,9 +754,9 @@ async function run(l: Layout) {
     payer: null,
   };
   vi.spyOn(s3, 'downloadFile').mockResolvedValue(buf);
-  const { questions, refusals, effect } =
+  const { questions, refusals, effect, summary } =
     l.refused === 'file'
-      ? { questions: [], refusals: [], effect: null }
+      ? { questions: [], refusals: [], effect: null, summary: null }
       : await StatementImportService.previewImport(first.id, {
           ...map,
           ...l.staff,
@@ -741,9 +770,37 @@ async function run(l: Layout) {
     unanswered = (await StatementImportService.getImport(null, first.id))!
       .state;
   }
-  const said = await StatementImportService.process(first.id, userId, {
-    columnMap: { ...map, ...l.staff },
+  const columnMap = { ...map, ...l.staff };
+  let said = await StatementImportService.process(first.id, userId, {
+    columnMap,
   });
+  const refusedFirst = said;
+  const beforeConfirm = await booked();
+  if (everyFile && summary) {
+    const confirm = (actor: string, hash: string) =>
+      StatementImportService.process(first.id, actor, {
+        columnMap,
+        confirm: hash,
+        ...(refusals.length && actor === userId
+          ? { override: { reason: 'Compared', incoming: effect!.incoming } }
+          : {}),
+      });
+    expect(await confirm(userId, 'f'.repeat(64))).toContain('Nothing was');
+    if (refusals.length)
+      expect(await confirm(caseManagerId, summary.hash)).toBeTruthy();
+    else
+      await expect(confirm(caseManagerId, summary.hash)).rejects.toMatchObject({
+        status: 403,
+      });
+    expect(await booked()).toEqual(beforeConfirm);
+    said = await confirm(userId, summary.hash);
+  } else if (said && l.manager) {
+    expect(await booked()).toEqual(l.rows.map(() => false));
+    said = await StatementImportService.process(first.id, userId, {
+      columnMap,
+      override: { reason: 'Compared with the PDF', incoming: effect!.incoming },
+    });
+  }
   const done = (await StatementImportService.getImport(null, first.id))!;
   const { payments } = await incomingPayments({ all: true });
   return {
@@ -752,6 +809,9 @@ async function run(l: Layout) {
     refusals,
     effect,
     said,
+    refusedFirst,
+    beforeConfirm,
+    summary,
     done,
     booked: await booked(),
     payments,
@@ -759,7 +819,8 @@ async function run(l: Layout) {
   };
 }
 
-const totals = { booked: 0, waits: 0, refused: 0 };
+let caseManagerId = '';
+const totals = { booked: 0, byManager: 0, waits: 0, refused: 0 };
 const INCOMING = [1000, 1050, 1060];
 
 beforeAll(async () => {
@@ -780,6 +841,16 @@ beforeAll(async () => {
     })
     .returning();
   userId = u.id;
+  const [cm] = await db
+    .insert(users)
+    .values({
+      email: `layouts-cm-${tag}@example.com`.toLowerCase(),
+      emailVerified: true,
+      role: 'admin',
+    })
+    .returning();
+  await db.insert(staffRoles).values({ userId: cm.id, role: 'case_manager' });
+  caseManagerId = cm.id;
 });
 afterAll(() => {
   setInvoiceProviderForTests(null);
@@ -813,6 +884,9 @@ describe('no outgoing payment is ever received', () => {
     }
 
     expect(r.said).toBeNull();
+    if (l.manager)
+      expect(r.refusedFirst).toContain('No row of this file would count');
+    else expect(r.refusedFirst).toBeNull();
     expect(r.done.state).toBe('done');
     const lines = r.done.lines;
     expect(lines).toHaveLength(l.rows.length);
@@ -843,12 +917,14 @@ describe('no outgoing payment is ever received', () => {
     // What staff saw before they confirmed is what happened.
     const n = (status: string) =>
       lines.filter((x) => x.status === status).length;
+    const zero = lines.filter((x) => x.amount === 0).length;
     expect(r.effect).toMatchObject({
       incoming: { count: received },
-      outgoing: { count: n('debit') },
-      unclear: { count: n('invalid') },
+      // "0,00" is no payment.
+      outgoing: { count: n('debit') - zero },
+      unclear: { count: n('invalid') + zero },
     });
-    totals[received ? 'booked' : 'waits']++;
+    totals[l.manager ? 'byManager' : received ? 'booked' : 'waits']++;
   });
 
   // Booked as received before the direction had to be established: staff only
@@ -866,6 +942,7 @@ describe('no outgoing payment is ever received', () => {
     const l = LAYOUTS.find((x) => x.id === id)!;
     const r = await run({
       ...l,
+      manager: undefined,
       staff: { amount: l.staff?.amount ?? 'Betrag', ...signed },
     });
     l.rows.forEach(([kind], i) => {
@@ -876,12 +953,486 @@ describe('no outgoing payment is ever received', () => {
       ).toBe(false);
       expect(r.done.lines[i]?.status ?? 'waiting').not.toBe('matched');
     });
-    const asks = !id.startsWith('04b');
-    expect(r.done.state).toBe(asks ? 'needs_columns' : 'done');
+    expect(r.done.state).toBe('needs_columns');
   });
 
   it('covers all 60, and says how they end', () => {
     expect(LAYOUTS).toHaveLength(60);
-    expect(totals).toEqual({ booked: 50, waits: 6, refused: 4 });
+    expect(totals).toEqual({
+      booked: 46,
+      byManager: 4,
+      waits: 6,
+      refused: 4,
+    });
+  });
+});
+
+const CH = { Lastschrift: 'none' as const };
+/** One incoming and one outgoing payment, and staff who answer wrongly. */
+const WRONG: Layout[] = [
+  {
+    id: 'W01 Saldo',
+    head: ['Betrag', 'Saldo'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: { amount: 'Saldo', ...signed },
+  },
+  ...['Zu Lasten', 'Zu Ihren Lasten', 'Soll', 'Payments'].map(
+    (debit, i): Layout => ({
+      id: `W0${i + 2} ${debit}`,
+      head: [debit, 'Gutschrift'],
+      rows: [
+        ['in', '', '1.000,00'],
+        ['out', '1.100,00', ''],
+      ],
+      staff: { amount: debit, ...signed },
+    })
+  ),
+  {
+    id: 'W06 balance under "Stand", oldest first',
+    head: ['Umsatz', 'Stand'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: { amount: 'Stand', ...signed },
+  },
+  {
+    id: 'W07 balance under "Endwert", newest first',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['out', '-1.100,00', '4.900,00'],
+      ['in', '1.000,00', '6.000,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W08 Lastschriftbetrag filled, all said to be incoming',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', '1.100,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W09 Payments made next to Payments received',
+    head: ['Payments made', 'Payments received'],
+    rows: [
+      ['in', '', '1,000.00'],
+      ['out', '1,100.00', ''],
+    ],
+    staff: { amount: 'Payments made', ...signed },
+  },
+  {
+    id: 'W10 Ausgangsbetrag holding words',
+    head: ['Betrag', 'Ausgangsbetrag'],
+    rows: [
+      ['in', '1.000,00', 'nein'],
+      ['out', '1.100,00', 'ja'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W11 "Endwert", one step does not add up',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+      ['out', '-1.200,00', '3.600,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W12 "Endwert", one row',
+    head: ['Umsatz', 'Endwert'],
+    rows: [['out', '-1.100,00', '4.900,00']],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W13 "Endwert" once a day',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['out', '-1.100,00', ''],
+      ['in', '1.000,00', ''],
+      ['out', '-1.200,00', '4.900,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W14 Abgebucht next to Gutgeschrieben',
+    head: ['Abgebucht', 'Gutgeschrieben'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Abgebucht', ...signed },
+  },
+  {
+    id: 'W15 Verfuegungen next to Zufluesse',
+    head: ['Verfügungen', 'Zuflüsse'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Verfügungen', ...signed },
+  },
+  {
+    id: 'W16 Lastschriftbetrag filled, and a fee with a minus',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', '1.100,00'],
+      ['out', '-3,50', ''],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W17 Lastschrift with an x, said to mean nothing',
+    head: ['Betrag', 'Lastschrift'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', 'x'],
+      ['out', '-3,50', ''],
+    ],
+    staff: { ...signed, meanings: CH },
+  },
+  {
+    id: 'W18 Umsatzart Ueberweisung, said to mean nothing',
+    head: ['Betrag', 'Umsatzart'],
+    rows: [
+      ['in', '1.000,00', 'Gutschrift'],
+      ['out', '1.100,00', 'Überweisung'],
+      ['out', '-3,50', 'Entgelt'],
+    ],
+    staff: { ...signed, meanings: { Umsatzart: 'none' } },
+  },
+  {
+    id: 'W19 no sign, said to have a minus',
+    head: ['Betrag'],
+    rows: [
+      ['in', '1.000,00'],
+      ['out', '1.100,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W20 empty Lastschriftbetrag, no sign, said to have a minus',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', ''],
+    ],
+    staff: signed,
+  },
+  // Not of the review: the new answer can be wrong too.
+  {
+    id: 'W21 two unknown columns, the wrong one named',
+    head: ['Spalte A', 'Spalte B'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Spalte A', incomingColumn: 'Spalte A' },
+  },
+  {
+    id: 'W22 no sign but for a fee, the balance tells',
+    head: ['Betrag', 'Saldo'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '1.100,00', '4.900,00'],
+      ['out', '-3,50', '4.896,50'],
+    ],
+    staff: signed,
+  },
+];
+
+const swapped = (cells: Cell[] | Cell[][], id: string): Layout => ({
+  id,
+  head: ['Soll', 'Haben'],
+  rows: [
+    ['in', '', '1.000,00'],
+    ['out', '1.100,00', ''],
+    ['out', '', '1.200,00'],
+  ],
+  again: { before: 2, cells },
+  staff: { amount: 'Haben' },
+});
+const SECOND_TABLES: Layout[] = [
+  swapped(['31.12.2026', 'Zweck', 'Haben', 'Soll'], 'X01 with a date'),
+  swapped(['Wert', 'Text', 'Gutgeschrieben', 'Abgebucht'], 'X02 other words'),
+  swapped(['', '', 'Gutschrift', 'Abgebucht'], 'X03 only the amounts'),
+  swapped(
+    [
+      ['Tag der', 'Text', 'Betrag', 'Betrag'],
+      ['Wertstellung', '', 'Haben', 'Soll'],
+    ],
+    'X04 over two rows'
+  ),
+];
+
+describe('wrong answers and second tables', () => {
+  let through = 0;
+  it.each([...WRONG, ...SECOND_TABLES].map((l) => [l.id, l] as const))(
+    '%s',
+    async (id, l) => {
+      const r = await run(id.startsWith('X') ? { ...l, refused: 'file' } : l);
+      const shown = (i: number) =>
+        r.payments.some((p) => p.reference.includes(r.cases[i].text));
+      const bad = l.rows.filter(
+        ([kind], i) => kind === 'out' && (r.booked[i] || shown(i))
+      );
+      through += bad.length;
+      expect(bad).toEqual([]);
+      if (id.startsWith('X'))
+        expect(r.done).toMatchObject({
+          state: 'failed',
+          error: expect.stringContaining('more than one table'),
+        });
+    }
+  );
+
+  it('lets none through', () => {
+    expect(WRONG).toHaveLength(22);
+    expect(SECOND_TABLES).toHaveLength(4);
+    expect(through).toBe(0);
+  });
+});
+
+const FEE: Row = ['out', '-3,50'];
+const none = (header: string) => ({
+  ...signed,
+  meanings: { [header]: 'none' as const },
+});
+const wrong = (
+  id: string,
+  head: string[],
+  rows: Row[],
+  staff: Layout['staff'] = signed,
+  undated?: Layout['undated']
+): Layout => ({ id, head, rows, staff, undated });
+const IN: Row = ['in', '1.000,00'];
+const OUT: Row = ['out', '2.100,00'];
+/** Outgoing amounts have no sign, and staff say that they have. */
+const FIFTH: Layout[] = [
+  wrong('V01 a fee with a minus', ['Betrag'], [IN, OUT, FEE]),
+  wrong('V02 only -0,01', ['Betrag'], [IN, OUT, ['out', '-0,01']]),
+  wrong(
+    'V03 code A/E, and a fee',
+    ['Betrag', 'Code'],
+    [
+      ['in', '1.000,00', 'E'],
+      ['out', '2.100,00', 'A'],
+      ['out', '-3,50', 'A'],
+    ],
+    none('Code')
+  ),
+  wrong(
+    'V04 code with one value, and a fee',
+    ['Betrag', 'Code'],
+    [
+      ['in', '1.000,00', 'X'],
+      ['out', '2.100,00', 'X'],
+      ['out', '-3,50', 'X'],
+    ],
+    none('Code')
+  ),
+  wrong(
+    'V05 a text nobody is asked about, and a fee',
+    ['Betrag', 'Notiz'],
+    [
+      ['in', '1.000,00', 'Rente'],
+      ['out', '2.100,00', 'Ausz. Mandant'],
+      ['out', '-3,50', 'Entgelt'],
+    ]
+  ),
+  ...['SEPA-UEBERW.', 'Echtzeitzahlung'].map((text, i) =>
+    wrong(
+      `V0${6 + i} Buchungstext ${text}, and a fee`,
+      ['Betrag', 'Buchungstext'],
+      [
+        ['in', '1.000,00', 'Eingang'],
+        ['out', '2.100,00', text],
+        ['out', '-3,50', 'Entgelt'],
+      ],
+      none('Buchungstext')
+    )
+  ),
+  ...['Ausg.', 'Out'].map((h, i) =>
+    wrong(
+      `V0${8 + i} "${h}" repeats the outgoing amount, and a fee`,
+      ['Betrag', h],
+      [
+        ['in', '1.000,00', ''],
+        ['out', '2.100,00', '2.100,00'],
+        ['out', '-3,50', ''],
+      ]
+    )
+  ),
+  wrong(
+    'V10 Raus/Rein, one row fills both',
+    ['Raus', 'Rein'],
+    [
+      ['in', '', '1.000,00'],
+      ['out', '2.100,00', ''],
+      ['out', '-3,50', '3,50'],
+    ],
+    { amount: 'Raus', ...signed }
+  ),
+  wrong(
+    'V11 total without a date',
+    ['Betrag'],
+    [IN, OUT, ['out', '-2.100,00']],
+    signed,
+    { 2: 'Summe' }
+  ),
+  wrong(
+    'V12 balance without a date',
+    ['Betrag'],
+    [IN, OUT, ['out', '-100,00']],
+    signed,
+    { 2: 'Kontostand am 31.12.2026' }
+  ),
+  wrong(
+    'V13 "Endwert" below zero as the amount',
+    ['Umsatz', 'Endwert'],
+    [
+      ['in', '1.000,00', '-500,00'],
+      ['out', '-2.100,00', '300,00'],
+      ['out', '-3,50', '-700,00'],
+    ],
+    { amount: 'Endwert', ...signed }
+  ),
+  wrong('V14 a row of 0,00', ['Betrag'], [IN, OUT, ['out', '0,00']]),
+  wrong('V15 a row of -0,00', ['Betrag'], [IN, OUT, ['out', '-0,00']]),
+  wrong(
+    'V16 code A/E alone',
+    ['Betrag', 'Code'],
+    [
+      ['in', '1.000,00', 'E'],
+      ['out', '2.100,00', 'A'],
+    ],
+    none('Code')
+  ),
+  wrong(
+    'V17 a marker with one value',
+    ['Betrag', 'S/H'],
+    [
+      ['in', '1.000,00', 'X'],
+      ['out', '2.100,00', 'X'],
+    ],
+    none('S/H')
+  ),
+  ...(
+    [
+      { amount: 'Raus', incomingColumn: 'Raus' },
+      { amount: 'Rein', incomingColumn: 'Raus' },
+      { amount: 'Raus', ...signed },
+    ] as const
+  ).map((staff, i) =>
+    wrong(
+      `V${18 + i} Raus/Rein, wrong answer ${i + 1}`,
+      ['Raus', 'Rein'],
+      [
+        ['in', '', '1.000,00'],
+        ['out', '2.100,00', ''],
+      ],
+      staff
+    )
+  ),
+  wrong(
+    'V21 empty marker column',
+    ['Betrag', 'S/H'],
+    [
+      ['in', '1.000,00', ''],
+      ['out', '2.100,00', ''],
+    ],
+    none('S/H')
+  ),
+  wrong(
+    'V22 a row "Endsaldo"',
+    ['Betrag'],
+    [IN, OUT, ['out', '-100,00']],
+    signed,
+    { 2: 'Endsaldo' }
+  ),
+  wrong(
+    'V23 "Endwert" that does not add up',
+    ['Umsatz', 'Endwert'],
+    [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-2.100,00', '3.800,00'],
+    ],
+    { amount: 'Endwert', ...signed }
+  ),
+];
+const MORE_TABLES: Layout[] = [
+  swapped(['Datum', 'Text', 'Haben', 'Soll'], 'X05 swapped labels'),
+  swapped(['Valuta', 'Verwendungszweck', 'Haben', 'Soll'], 'X06 the same row'),
+  swapped(['', '', 'Eingang', 'Ausgang'], 'X07 Eingang, Ausgang'),
+  swapped(['Datum', 'Text', 'Rein', 'Raus'], 'X08 words nobody lists'),
+];
+
+it.each(['V11 total without a date', 'V12 balance without a date'])(
+  'also with the setting off a row without a date is no evidence: %s',
+  async (id) => {
+    const r = await run(FIFTH.find((l) => l.id === id)!);
+    expect(r.effect!.outgoing.count).toBe(0);
+    expect(r.refusedFirst).toContain('No row of this file would count');
+    expect(r.booked).toEqual([false, false, false]);
+  }
+);
+
+describe('every file is confirmed by a person', () => {
+  const seen = { files: 0, unconfirmed: 0, confirmed: 0 };
+  const tables = [...SECOND_TABLES, ...MORE_TABLES].map((l) => ({
+    ...l,
+    refused: 'file' as const,
+  }));
+  const right = new Set(LAYOUTS.map((l) => l.id));
+  it.each(
+    [...LAYOUTS, ...WRONG, ...FIFTH, ...tables].map((l) => [l.id, l] as const)
+  )('%s', async (id, l) => {
+    const r = await run(l, true);
+    seen.files++;
+    const nothing = l.rows.map(() => false);
+    seen.unconfirmed += [...r.before.booked, ...r.beforeConfirm].filter(
+      Boolean
+    ).length;
+    expect(r.before.booked).toEqual(nothing);
+    expect(r.beforeConfirm).toEqual(nothing);
+    if (l.refused === 'file') {
+      expect(r.done).toMatchObject({ state: 'failed', lines: [] });
+      expect(r.booked).toEqual(nothing);
+      return;
+    }
+    if (!r.summary) {
+      // A question is open: there is nothing to confirm.
+      expect(r.done.state).toBe('needs_columns');
+      expect(r.booked).toEqual(nothing);
+      return;
+    }
+    expect(r.summary.confirmBy).toBe('manager');
+    expect(r.said).toBeNull();
+    expect(r.done.state).toBe('done');
+    seen.confirmed++;
+    // Exactly the incoming rows of the summary were booked.
+    const booked = r.booked.filter(Boolean).length;
+    expect(r.effect!.incoming.count).toBe(booked);
+    if (right.has(id) && l.refused !== 'choice')
+      l.rows.forEach(([kind], i) =>
+        expect(r.booked[i], `row ${i + 1}`).toBe(kind === 'in')
+      );
+  });
+
+  it('books nothing before that', () => {
+    expect([LAYOUTS, WRONG, FIFTH, tables].map((x) => x.length)).toEqual([
+      60, 22, 23, 8,
+    ]);
+    expect(seen.files).toBe(113);
+    expect(seen.unconfirmed).toBe(0);
+    expect(seen.confirmed).toBeGreaterThan(80);
   });
 });

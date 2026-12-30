@@ -4,6 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import UploadZone from '../UploadZone';
+import { EmployersField } from '../EmployersField';
+import { employersUpdate } from '../form-state';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import {
   useClaimQuery,
@@ -140,6 +142,16 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
   const [previousSurname, setPreviousSurname] = useState(false);
   const [showNumberGuide, setShowNumberGuide] = useState(false);
 
+  // The late spouse's employers, optional. Null while the server does not
+  // know the list: then nothing is sent. As one text, so that loading the
+  // same claim again does not reset what was typed.
+  const [employers, setEmployers] = useState<string[] | null>(null);
+  const storedEmployers = claim?.employerNames?.join('\n');
+  useEffect(() => {
+    if (storedEmployers !== undefined)
+      setEmployers(storedEmployers.split('\n'));
+  }, [storedEmployers]);
+
   useEffect(() => {
     if (claim && !loaded) {
       const f = fromClaim(claim.lateSpouse);
@@ -260,6 +272,7 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
           birthName: previousSurname ? form.birthName : '',
           formerNames: previousSurname ? form.formerNames : '',
         }),
+        ...employersUpdate(employers),
       },
     });
     // A changed date of death rechecks the marriage certificate's issue
@@ -699,6 +712,13 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
             </span>
           )}
         </div>
+
+        <EmployersField
+          whose="lateSpouse"
+          value={employers ?? ['']}
+          onChange={setEmployers}
+          disabled={isSubmitting}
+        />
       </div>
     </ClaimsStepContainer>
   );

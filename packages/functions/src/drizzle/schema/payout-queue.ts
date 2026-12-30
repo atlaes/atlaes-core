@@ -59,7 +59,7 @@ export type StatementLineStatus = (typeof STATEMENT_LINE_STATUSES)[number];
 export const STATEMENT_IMPORT_STATES = [
   'not_stored', // storing it failed; the uploader was asked to try again
   'received', // stored, not processed yet (or the processing was cut off)
-  'needs_columns', // staff have to say which column is which
+  'needs_columns', // staff have to choose its columns or confirm it
   'failed', // could not be read or booked, see `error`
   'done', // every row is a statement line
 ] as const;
@@ -92,6 +92,10 @@ export const statementLayouts = claims.table('statement_layouts', {
   withdrawReason: text('withdraw_reason'),
   /** The right answer by the manager who withdrew it; only a suggestion. */
   correction: jsonb('correction'),
+  /** Facts about the files it was confirmed on (statement-import/gate.ts). */
+  profile: jsonb('profile').$type<string[]>(),
+  /** A manager vouched for the answer and for everything in `profile`. */
+  managerConfirmed: boolean('manager_confirmed').notNull().default(false),
 });
 
 export const statementImports = claims.table(
@@ -140,6 +144,19 @@ export const statementImports = claims.table(
       'rows' | 'file' | 'staff'
     >(),
     periodNote: text('period_note'),
+    // Migration 0096: a manager had the file booked although it was refused.
+    overrideReason: text('override_reason'),
+    overrideBy: uuid('override_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    overrideAt: timestamp('override_at', { withTimezone: true }),
+    /** The refusals and the figures the manager confirmed. */
+    overrideDetails: jsonb('override_details'),
+    // Who confirmed the summary it was booked with.
+    confirmedBy: uuid('confirmed_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   },
   (t) => ({

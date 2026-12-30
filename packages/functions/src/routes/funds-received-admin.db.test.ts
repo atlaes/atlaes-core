@@ -7,6 +7,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -31,7 +32,10 @@ import { FundsService } from '../services/payout-queue/funds';
 import { PayoutFlowService } from '../services/payout-flow';
 import { setInvoiceProviderForTests } from '../services/invoicing';
 import { StatementImportService } from '../services/statement-import';
-import { confirmLayout } from '../services/statement-import/test-layout';
+import {
+  confirmLayout,
+  trustFiles,
+} from '../services/statement-import/test-layout';
 import { statementMonitoring } from '../services/statement-import/overview';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -106,6 +110,7 @@ const sign = (claimId: string) =>
     .set({ status: 'signed', signedAt: new Date() })
     .where(eq(payoutReleases.claimId, claimId));
 
+beforeEach(trustFiles);
 beforeAll(async () => {
   setInvoiceProviderForTests({
     name: 'none',

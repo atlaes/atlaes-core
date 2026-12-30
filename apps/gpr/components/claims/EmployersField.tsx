@@ -11,6 +11,7 @@
 import { useEffect, useRef } from 'react';
 import { Plus, X } from 'lucide-react';
 import {
+  EMPLOYERS_COPY,
   MAX_EMPLOYERS,
   canAddRow,
   removeRow,
@@ -23,13 +24,17 @@ interface EmployersFieldProps {
   value: string[];
   onChange: (rows: string[]) => void;
   disabled?: boolean;
+  /** Whose employers: the wording only. */
+  whose?: keyof typeof EMPLOYERS_COPY;
 }
 
 export function EmployersField({
   value,
   onChange,
   disabled = false,
+  whose = 'own',
 }: EmployersFieldProps) {
+  const copy = EMPLOYERS_COPY[whose];
   const boxRef = useRef<HTMLDivElement>(null);
   // The row to type in after adding or removing one.
   const focusRow = useRef<number | null>(null);
@@ -43,9 +48,9 @@ export function EmployersField({
   }, [value.length]);
 
   return (
-    <div className="claims-form-group" role="group" aria-label="Employers">
+    <div className="claims-form-group" role="group" aria-label={copy.label}>
       <label htmlFor="employer-0" className="claims-label">
-        Employers in Germany (optional)
+        {copy.label} (optional)
       </label>
       <div className="gpr-employers" ref={boxRef}>
         {value.map((name, i) => (
@@ -92,9 +97,7 @@ export function EmployersField({
         </button>
       )}
       <span className="claims-help-text" id="employersHelp">
-        Start with your last employer. Choose a suggestion or type the name
-        yourself. If you worked through a staffing agency, enter the company
-        named on your payslip. You can also leave this empty.
+        {copy.help}
       </span>
     </div>
   );

@@ -36,6 +36,7 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
@@ -81,6 +82,7 @@ function SettingsContent() {
         <StaffTaskOwnersCard />
         <StaffTargetsCard />
         <StatementWarningCard />
+        <StatementConfirmCard />
         <LawFirmMonitorSettingsCard />
         <OfficeCallSettingsCard />
         <AbsenceCoverCard />

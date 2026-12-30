@@ -24,6 +24,7 @@ import {
   useCompleteStepMutation,
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { EMPLOYERS_COPY } from '@/lib/employer-list';
 import { issueDateError } from '@/lib/survivor';
 import { ClaimStepName } from '@/lib/claims-api';
 import { INTAKE_PROFILES } from '@/components/account/payout/intake-profiles';
@@ -317,6 +318,11 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                 'German pension insurance number',
                 ls?.svNummer || 'Not provided (optional)'
               )}
+              {employersAnswer(claim) !== null &&
+                reviewItem(
+                  EMPLOYERS_COPY.lateSpouse.label,
+                  employersAnswer(claim)
+                )}
               {reviewItem('Death certificate', fileValue('death_certificate'))}
               {reviewItem(
                 'Late spouse’s passport',
