@@ -12,7 +12,6 @@ import {
   LAW_FIRM_SUBMISSION_CHANNELS,
 } from '../drizzle/schema/claims';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
-import { AKTENZEICHEN_PATTERN } from '../services/law-firm-rules';
 import {
   portalClientIp,
   requirePortalSecurity,
@@ -205,12 +204,10 @@ for (const kind of ['package', 'copy'] as const) {
   );
 }
 
-// File number (Aktenzeichen, mandatory pattern 12345-YY)
+// File number (Aktenzeichen, in the firm's own format)
 const referenceSchema = z.object({
-  lawFirmRef: z
-    .string()
-    .trim()
-    .regex(AKTENZEICHEN_PATTERN, 'Aktenzeichen must match 12345-YY'),
+  // Checked by setFirmReference, which names the problem.
+  lawFirmRef: z.string(),
 });
 
 lawFirm.put(

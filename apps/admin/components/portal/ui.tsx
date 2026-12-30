@@ -1,7 +1,13 @@
 'use client';
 
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import type { LawFirmClaimCaseType } from '@/lib/law-firm-api';
+import {
+  useEffect,
+  useState,
+  type ButtonHTMLAttributes,
+  type InputHTMLAttributes,
+  type ReactNode,
+} from 'react';
+import { fmtDate, parseDotted } from '@/lib/portal/format';
 
 /**
  * Law-firm portal building blocks (Figma "Law-firm portal & payout",
@@ -10,6 +16,9 @@ import type { LawFirmClaimCaseType } from '@/lib/law-firm-api';
  *   navy #002691 · blue-light #d7e4f6 · accent #5e8cd9 · ink #181818
  *   body #4b4f58 · muted #8c8c8c · line #c6c6c6 · surface #f1f1f1
  *   good #dcecdf/#1f5f31 · warn #fbefc7/#6b4d00
+ *
+ * The portal is German only (launch handover, chapter 11). Formats, states
+ * and messages come from lib/portal; each screen holds its own wording.
  */
 
 const cx = (...c: (string | false | null | undefined)[]) =>
@@ -89,7 +98,7 @@ export function Note({
 // Chips & buttons
 // ---------------------------------------------------------------------------
 
-export type ChipTone = 'blue' | 'gray' | 'green';
+export type ChipTone = 'blue' | 'gray' | 'green' | 'warn' | 'stop';
 
 export function Chip({
   tone = 'blue',
@@ -104,7 +113,9 @@ export function Chip({
         'inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-1 text-[12px] font-semibold leading-[1.4]',
         tone === 'blue' && 'bg-[#d7e4f6] text-[#002691]',
         tone === 'gray' && 'bg-[#f1f1f1] text-[#4b4f58]',
-        tone === 'green' && 'bg-[#dcecdf] text-[#1f5f31]'
+        tone === 'green' && 'bg-[#dcecdf] text-[#1f5f31]',
+        tone === 'warn' && 'bg-[#fbefc7] text-[#6b4d00]',
+        tone === 'stop' && 'bg-[#fdecea] text-[#b42318]'
       )}
     >
       {children}
@@ -197,6 +208,85 @@ export function PortalField({
   );
 }
 
+/**
+ * Date as TT.MM.JJJJ. The browser's own date field follows the language
+ * of the browser, so the portal does not use it. `value` is YYYY-MM-DD;
+ * an unfinished or impossible date reports ''.
+ */
+export function DateInput({
+  value,
+  onChange,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
+  value: string;
+  onChange: (iso: string) => void;
+}) {
+  const [text, setText] = useState(value ? fmtDate(value) : '');
+  // Follow a value set from outside, not the person's own typing.
+  useEffect(() => {
+    setText((t) =>
+      (parseDotted(t) ?? '') === value ? t : value ? fmtDate(value) : ''
+    );
+  }, [value]);
+  return (
+    <input
+      {...props}
+      value={text}
+      placeholder="TT.MM.JJJJ"
+      inputMode="numeric"
+      maxLength={10}
+      autoComplete="off"
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parseDotted(e.target.value) ?? '');
+      }}
+    />
+  );
+}
+
+export function PortalPagination({
+  page,
+  limit,
+  total,
+  onPage,
+}: {
+  page: number;
+  limit: number;
+  total: number;
+  onPage: (p: number) => void;
+}) {
+  const pages = Math.max(1, Math.ceil(total / limit));
+  if (pages <= 1) return null;
+  return (
+    <nav
+      aria-label="Seiten"
+      className="flex items-center justify-between gap-3 text-[13px] text-[#4b4f58]"
+    >
+      <span className="tabular-nums">
+        {(page - 1) * limit + 1}–{Math.min(page * limit, total)} von {total}
+      </span>
+      <span className="flex gap-2">
+        <PillButton
+          variant="outline"
+          size="sm"
+          disabled={page <= 1}
+          onClick={() => onPage(page - 1)}
+        >
+          Zurück
+        </PillButton>
+        <PillButton
+          variant="outline"
+          size="sm"
+          disabled={page >= pages}
+          onClick={() => onPage(page + 1)}
+        >
+          Weiter
+        </PillButton>
+      </span>
+    </nav>
+  );
+}
+
 /** Label/value row of the read-only case data block (200px label column). */
 export function DataRow({ label, value }: { label: string; value: ReactNode }) {
   return (
@@ -216,94 +306,8 @@ export function DataRow({ label, value }: { label: string; value: ReactNode }) {
 }
 
 // ---------------------------------------------------------------------------
-// Labels & formatting
+// Clipboard
 // ---------------------------------------------------------------------------
-
-/** Brief Part 1: case type is "pension refund" or "company pension". */
-export function caseTypeChip(caseType: LawFirmClaimCaseType | undefined): {
-  label: string;
-  tone: ChipTone;
-} {
-  return caseType === 'bav_cashout'
-    ? { label: 'Company pension', tone: 'gray' }
-    : { label: 'Pension refund', tone: 'blue' };
-}
-
-/** "Case identifier (VSNR)" / "Case identifier (contract no.)". */
-export function caseIdentifierLabel(label: string | undefined): string {
-  if (!label || label === 'VSNR') return 'Case identifier (VSNR)';
-  return 'Case identifier (contract no.)';
-}
-
-const toDate = (v: string | Date | null | undefined): Date | null => {
-  if (!v) return null;
-  const d =
-    typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)
-      ? new Date(`${v}T12:00:00`)
-      : new Date(v);
-  return Number.isNaN(d.getTime()) ? null : d;
-};
-
-const MONTHS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
-
-/** "21 Sep 2026" (fixed three-letter months; en-GB would print "Sept"). */
-export function fmtDay(v: string | Date | null | undefined): string {
-  const d = toDate(v);
-  return d
-    ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`
-    : '—';
-}
-
-/** "22 Sep 2026, 09:12" */
-export function fmtDayTime(v: string | Date | null | undefined): string {
-  const d = toDate(v);
-  if (!d) return '—';
-  const time = d.toLocaleTimeString('en-GB', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-  return `${fmtDay(d)}, ${time}`;
-}
-
-/** "24.09.2026" */
-export function fmtDotted(v: string | Date | null | undefined): string {
-  const d = toDate(v);
-  if (!d) return '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getDate())}.${p(d.getMonth() + 1)}.${d.getFullYear()}`;
-}
-
-/**
- * Parses "DD.MM.YYYY" (also D.M.YYYY) into "YYYY-MM-DD"; null when the
- * text is not a real calendar date.
- */
-export function parseDotted(text: string): string | null {
-  const m = text.trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
-  if (!m) return null;
-  const [day, month, year] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const d = new Date(Date.UTC(year, month - 1, day));
-  if (
-    d.getUTCFullYear() !== year ||
-    d.getUTCMonth() !== month - 1 ||
-    d.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return d.toISOString().slice(0, 10);
-}
 
 /** Copies text; falls back to a hidden textarea where the API is blocked. */
 export async function copyText(text: string): Promise<boolean> {
@@ -329,17 +333,4 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-export function apiError(error: unknown, fallback: string): string {
-  const e = error as {
-    response?: { data?: { error?: string; issues?: { message: string }[] } };
-    message?: string;
-  };
-  return (
-    e?.response?.data?.issues?.[0]?.message ??
-    e?.response?.data?.error ??
-    e?.message ??
-    fallback
-  );
 }

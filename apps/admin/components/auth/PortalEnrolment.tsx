@@ -15,6 +15,8 @@ import {
   confirmEnrolment,
   startEnrolment,
 } from '@/lib/two-factor-api';
+import { copyText } from '@/components/portal/ui';
+import { twoFactorError } from '@/lib/portal/errors';
 
 /**
  * First-time set-up of two-factor sign-in. Not drawn in Figma: it reuses
@@ -59,7 +61,10 @@ export function EnrolmentCard({
           return;
         }
         setLoadError(
-          err instanceof Error ? err.message : 'Could not start the set-up.'
+          twoFactorError(
+            err,
+            'Die Einrichtung konnte nicht gestartet werden. Bitte laden Sie die Seite neu.'
+          )
         );
       });
     return () => {
@@ -72,7 +77,7 @@ export function EnrolmentCard({
   const submit = async (value = code) => {
     if (busy || expired) return;
     if (value.length !== 6) {
-      setError('Enter the 6-digit code.');
+      setError('Bitte geben Sie den sechsstelligen Code ein.');
       return;
     }
     setBusy(true);
@@ -84,13 +89,7 @@ export function EnrolmentCard({
       );
       onEnrolled(session, recoveryCodes);
     } catch (err) {
-      setError(
-        err instanceof TwoFactorApiError
-          ? err.attemptsLeft !== undefined
-            ? `${err.message} ${err.attemptsLeft} ${err.attemptsLeft === 1 ? 'attempt' : 'attempts'} left.`
-            : err.message
-          : 'Something went wrong. Please try again.'
-      );
+      setError(twoFactorError(err));
       setCode('');
       setBusy(false);
     }
@@ -100,21 +99,21 @@ export function EnrolmentCard({
 
   return (
     <StepCard
-      step="Step 2 of 2"
-      title="Set up two-factor sign-in"
-      intro="Scan the QR code with an authenticator app, then enter the 6-digit code it shows for Vividius Law-firm portal."
+      step="Schritt 2 von 2"
+      title="Authenticator-App einrichten"
+      intro="Scannen Sie den QR-Code mit Ihrer Authenticator-App. Geben Sie anschließend den angezeigten Code ein."
       labelledBy="portal-step-2"
     >
       <div className="flex w-full flex-col items-start gap-4 sm:flex-row sm:items-center">
         <div
           className="flex h-[168px] w-[168px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-[#c6c6c6] bg-white"
-          aria-label="QR code for your authenticator app"
+          aria-label="QR-Code für Ihre Authenticator-App"
         >
           {setup ? (
             // Server-generated SVG from our own encoder (no user content).
             <img
               src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qrSvg)}`}
-              alt="QR code for your authenticator app"
+              alt="QR-Code für Ihre Authenticator-App"
               width={160}
               height={160}
             />
@@ -124,13 +123,13 @@ export function EnrolmentCard({
         </div>
         <div className="flex min-w-0 flex-col gap-2">
           <p className="text-[13px] font-semibold leading-[1.4] text-[#181818]">
-            Can’t scan? Enter this key
+            Scannen nicht möglich? Geben Sie diesen Schlüssel ein
           </p>
           <code className="break-all rounded-[10px] bg-[#f1f1f1] px-3 py-2 font-mono text-[14px] leading-[1.5] tracking-[0.04em] text-[#181818]">
             {setup?.manualKey ?? '…'}
           </code>
           <p className="text-[13px] leading-[1.5] text-[#8c8c8c]">
-            Time-based, 6 digits, 30 seconds.
+            Zeitbasiert, 6 Ziffern, 30 Sekunden.
           </p>
         </div>
       </div>
@@ -161,10 +160,10 @@ export function EnrolmentCard({
           type="submit"
           disabled={!setup || expired || busy}
         >
-          {busy ? 'Verifying…' : 'Confirm and continue'}
+          {busy ? 'Wird geprüft …' : 'Weiter'}
         </PrimaryButton>
       </form>
-      <FootNote>Trouble signing in? Contact ATLAES support.</FootNote>
+      <FootNote>Probleme bei der Anmeldung? Bitte wenden Sie sich an ATLAES.</FootNote>
     </StepCard>
   );
 }
@@ -178,39 +177,32 @@ export function RecoveryCodesCard({
   onContinue: () => void;
 }) {
   const [saved, setSaved] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
   const text = codes.join('\n');
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
+  const copy = async () => setCopied(await copyText(text));
 
   const download = () => {
     const blob = new Blob(
-      [`Vividius Law-firm portal recovery codes\n\n${text}\n`],
+      [`Vividius Kanzleiportal – Wiederherstellungscodes\n\n${text}\n`],
       { type: 'text/plain' }
     );
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'law-firm-portal-recovery-codes.txt';
+    a.download = 'Kanzleiportal-Wiederherstellungscodes.txt';
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
     <StepCard
-      step="Set-up complete"
-      title="Save your recovery codes"
-      intro="If you lose access to your authenticator app, each of these codes lets you sign in once. They are shown only now."
+      step="Einrichtung abgeschlossen"
+      title="Wiederherstellungscodes speichern"
+      intro="Falls Sie keinen Zugriff mehr auf Ihre Authenticator-App haben, können Sie sich mit jedem dieser Codes einmal anmelden. Die Codes werden nur jetzt angezeigt."
       labelledBy="portal-recovery"
     >
-      <ul className="grid w-full grid-cols-2 gap-2" aria-label="Recovery codes">
+      <ul className="grid w-full grid-cols-2 gap-2" aria-label="Wiederherstellungscodes">
         {codes.map((c) => (
           <li
             key={c}
@@ -222,12 +214,17 @@ export function RecoveryCodesCard({
       </ul>
       <div className="flex w-full flex-wrap gap-3">
         <SecondaryButton type="button" onClick={copy}>
-          {copied ? 'Copied' : 'Copy codes'}
+          {copied ? 'Kopiert' : 'Codes kopieren'}
         </SecondaryButton>
         <SecondaryButton type="button" onClick={download}>
-          Download
+          Herunterladen
         </SecondaryButton>
       </div>
+      {copied === false && (
+        <FootNote tone="error" role="alert">
+          Kopieren fehlgeschlagen. Bitte kopieren Sie den Wert manuell.
+        </FootNote>
+      )}
       <label className="flex items-start gap-3 text-[15px] leading-[1.5] text-[#4b4f58]">
         <input
           type="checkbox"
@@ -235,10 +232,10 @@ export function RecoveryCodesCard({
           onChange={(e) => setSaved(e.target.checked)}
           className="mt-1 h-4 w-4 accent-[#002691]"
         />
-        I have stored these codes in a safe place.
+        Ich habe die Codes an einem sicheren Ort gespeichert.
       </label>
       <PrimaryButton type="button" disabled={!saved} onClick={onContinue}>
-        Continue to the portal
+        Weiter zum Kanzleiportal
       </PrimaryButton>
     </StepCard>
   );

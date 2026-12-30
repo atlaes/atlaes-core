@@ -18,7 +18,7 @@ export function CodeInput({
   disabled,
   invalid,
   autoFocus,
-  label = 'Six-digit code',
+  label = 'Bestätigungscode',
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -71,7 +71,7 @@ export function CodeInput({
           autoComplete={i === 0 ? 'one-time-code' : 'off'}
           pattern="[0-9]*"
           maxLength={i === 0 ? 6 : 1}
-          aria-label={`Digit ${i + 1}`}
+          aria-label={`Ziffer ${i + 1}`}
           aria-invalid={invalid || undefined}
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => {

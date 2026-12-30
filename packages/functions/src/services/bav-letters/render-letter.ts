@@ -191,7 +191,9 @@ export async function renderLetterPages(
       drawLine(safe, useFont, size);
       continue;
     }
-    for (const wrapped of wrapText(safe, useFont, size, maxWidth)) {
+    for (const wrapped of wrapText(safe, useFont, size, maxWidth, {
+      breakWords: true,
+    })) {
       drawLine(wrapped, useFont, size);
     }
   }

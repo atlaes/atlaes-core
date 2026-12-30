@@ -3,7 +3,8 @@
  * message 21 Sep 2026). No database access, so everything here is unit
  * tested without Postgres; `LawFirmService` applies these on the rows.
  *
- *  - Aktenzeichen (AZ) is mandatory and has the pattern 12345-YY
+ *  - Aktenzeichen (AZ) is mandatory; the firm uses its own format
+ *    (launch handover ch. 11: punctuation and leading zeros are kept)
  *  - the pack is generated at download time and frozen on the case
  *  - the firm sees a case only while it is released and not yet submitted;
  *    saving the submission date hides it 24 hours later (re-download of
@@ -13,7 +14,10 @@
  *  - ops can re-release a submitted case for 24 hours
  */
 
-export const AKTENZEICHEN_PATTERN = /^\d{5}-\d{2}$/;
+import { toPdfText } from '../utils/pdf-text';
+
+/** Length of claims.law_firm_ref. */
+export const AKTENZEICHEN_MAX_LENGTH = 100;
 
 export const OVERDUE_SUBMISSION_DAYS = 7;
 export const RERELEASE_HOURS = 24;
@@ -23,12 +27,41 @@ export const REDOWNLOAD_HOURS = 24;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
-/** Trims and validates; returns null when the value is not a valid AZ. */
+export type AktenzeichenProblem = 'blank' | 'too_long' | 'characters';
+
+/**
+ * The AZ as the firm typed it, without spaces around it and with single
+ * spaces inside. Refused: a blank or too long one, line breaks and other
+ * control characters, invisible characters (zero-width, bidi marks), and
+ * characters the font of the cover letter cannot print, which would come
+ * out as "?" or not at all.
+ */
+export function checkAktenzeichen(
+  value: string | null | undefined
+): { ok: true; value: string } | { ok: false; problem: AktenzeichenProblem } {
+  const typed = (value ?? '').trim().normalize('NFC');
+  if (!typed) return { ok: false, problem: 'blank' };
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(typed))
+    return { ok: false, problem: 'characters' };
+  const v = typed.replace(/\s+/g, ' ');
+  if (toPdfText(v) !== v) return { ok: false, problem: 'characters' };
+  if (v.length > AKTENZEICHEN_MAX_LENGTH)
+    return { ok: false, problem: 'too_long' };
+  return { ok: true, value: v };
+}
+
+export const AKTENZEICHEN_PROBLEM_TEXT: Record<AktenzeichenProblem, string> = {
+  blank: 'enter an Aktenzeichen',
+  too_long: `the Aktenzeichen is longer than ${AKTENZEICHEN_MAX_LENGTH} characters`,
+  characters:
+    'the Aktenzeichen holds invisible characters or characters that cannot be printed',
+};
+
 export function normalizeAktenzeichen(
   value: string | null | undefined
 ): string | null {
-  const v = (value ?? '').trim();
-  return AKTENZEICHEN_PATTERN.test(v) ? v : null;
+  const r = checkAktenzeichen(value);
+  return r.ok ? r.value : null;
 }
 
 export function isValidAktenzeichen(value: string | null | undefined): boolean {
@@ -108,7 +141,7 @@ export function downloadGate(
   if (!isValidAktenzeichen(input.lawFirmRef)) {
     return {
       ok: false,
-      reason: 'Enter and save the Aktenzeichen (format 12345-YY) first',
+      reason: 'Enter and save the Aktenzeichen first',
     };
   }
   return { ok: true };
@@ -159,7 +192,7 @@ export function submissionPackFileName(
       .replace(/[^\w-]+/g, '_')
       .replace(/^_+|_+$/g, '');
   return (
-    ['Einreichung', az, clean(lastName), clean(firstName)]
+    ['Einreichung', clean(az), clean(lastName), clean(firstName)]
       .filter(Boolean)
       .join('_') + '.pdf'
   );

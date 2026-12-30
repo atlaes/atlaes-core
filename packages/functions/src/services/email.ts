@@ -643,7 +643,23 @@ interface BrandedEmail {
   signature?: string;
   /** Where the recipient's reply goes; default: no Reply-To header. */
   replyTo?: string | null;
+  /** 'de' for the law firm's portal mails; default English. */
+  lang?: 'en' | 'de';
 }
+
+/** Fixed words both layouts add around the text. */
+const BRANDED_CHROME = {
+  en: {
+    linkHelp:
+      'If the button does not work, copy and paste this link into your browser:',
+    operatedBy: 'CompanyPension is operated by ATLAES GmbH.',
+  },
+  de: {
+    linkHelp:
+      'Falls die Schaltfläche nicht funktioniert, kopieren Sie bitte diesen Link in Ihren Browser:',
+    operatedBy: 'CompanyPension wird von der ATLAES GmbH betrieben.',
+  },
+};
 
 /** A BrandedEmail in the GPR e-mail layout (shared with the payout mails). */
 export function gprBrandedEmail(email: BrandedEmail): PayoutEmailContent {
@@ -657,7 +673,7 @@ export function gprBrandedEmail(email: BrandedEmail): PayoutEmailContent {
       { kind: 'button', label: email.cta.label, url: email.cta.url },
       {
         kind: 'p',
-        text: `If the button does not work, copy and paste this link into your browser:\n${email.cta.url}`,
+        text: `${BRANDED_CHROME[email.lang ?? 'en'].linkHelp}\n${email.cta.url}`,
       }
     );
   }
@@ -668,6 +684,7 @@ export function gprBrandedEmail(email: BrandedEmail): PayoutEmailContent {
     blocks,
     closing: '',
     signature: email.signature ?? '',
+    ...(email.lang ? { lang: email.lang } : {}),
   };
 }
 
@@ -684,6 +701,7 @@ function escapeHtml(value: string): string {
  * notifications look like the rest of the platform's mail.
  */
 function renderBrandedEmailHtml(email: BrandedEmail): string {
+  const chrome = BRANDED_CHROME[email.lang ?? 'en'];
   const frontendUrl = env.FRONTEND_URL.replace(/\/$/, '');
   const logoUrl = `${frontendUrl}/companypension-cashouts-refunds.svg`;
   const paragraphs = email.paragraphs
@@ -700,7 +718,7 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
                   </td>
                 </tr>
               </table>
-              <p style="margin:0 0 8px;font-size:13px;color:#a1a1aa;">If the button does not work, copy and paste this link into your browser:</p>
+              <p style="margin:0 0 8px;font-size:13px;color:#a1a1aa;">${chrome.linkHelp}</p>
               <p style="margin:0;font-size:13px;color:#9FE870;word-break:break-all;">${email.cta.url}</p>`
     : '';
   const footnote = email.footnote
@@ -708,7 +726,7 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
     : '';
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="${email.lang ?? 'en'}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -734,7 +752,7 @@ function renderBrandedEmailHtml(email: BrandedEmail): string {
           <tr>
             <td style="background-color:#fafafa;padding:24px 32px;border-radius:0 0 12px 12px;border-top:1px solid #e4e4e7;">
               ${footnote}
-              <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">CompanyPension is operated by ATLAES GmbH.</p>
+              <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">${chrome.operatedBy}</p>
               <p style="margin:0;font-size:12px;color:#a1a1aa;">&copy; ATLAES GmbH</p>
             </td>
           </tr>
@@ -754,7 +772,7 @@ function renderBrandedEmailText(email: BrandedEmail): string {
   ];
   if (email.cta) lines.push(`${email.cta.label}: ${email.cta.url}`, '');
   if (email.footnote) lines.push(email.footnote, '');
-  lines.push('CompanyPension is operated by ATLAES GmbH.', '© ATLAES GmbH');
+  lines.push(BRANDED_CHROME[email.lang ?? 'en'].operatedBy, '© ATLAES GmbH');
   return lines.join('\n');
 }
 
@@ -916,21 +934,21 @@ export async function sendLawFirmInviteEmail(
   details: { firmName: string; magicLinkUrl: string; brand?: MailBrand }
 ): Promise<boolean> {
   const brand = details.brand ?? defaultMailBrand();
-  const name = MAIL_BRANDS[brand].name;
   return sendBrandedEmail(
     to,
     {
       brand,
+      lang: 'de',
       signature: MAIL_BRANDS[brand].team,
-      subject: `Your ${name} partner portal access (${details.firmName})`,
-      heading: `Welcome to the ${name} partner portal`,
+      subject: `Ihr Zugang zum Kanzleiportal (${details.firmName})`,
+      heading: 'Willkommen im Kanzleiportal',
       paragraphs: [
-        `You have been invited to the ${name} partner portal for ${details.firmName}. The portal lists the cases routed to your firm, lets you download the letter package and record what you sent, and takes uploads of the provider's replies.`,
-        'Sign in with the button below. Future sign-ins work the same way: enter your email address on the portal and we send you a fresh link.',
+        `Sie wurden zum Kanzleiportal für ${details.firmName} eingeladen. Dort finden Sie die für Ihre Kanzlei freigegebenen Mandate, laden die Antragsunterlagen herunter, tragen das Versanddatum ein und laden eingegangene Schreiben hoch.`,
+        'Bitte melden Sie sich über die Schaltfläche an. Auch künftig geben Sie auf der Anmeldeseite nur Ihre E-Mail-Adresse ein und erhalten einen neuen Anmeldelink.',
       ],
-      cta: { label: 'Open the partner portal', url: details.magicLinkUrl },
+      cta: { label: 'Kanzleiportal öffnen', url: details.magicLinkUrl },
       footnote:
-        'This sign-in link expires in 15 minutes; request a new one from the portal login page if needed.',
+        'Dieser Anmeldelink ist 15 Minuten gültig. Einen neuen Link können Sie jederzeit auf der Anmeldeseite des Portals anfordern.',
     },
     'law-firm invite'
   );
@@ -947,24 +965,24 @@ export async function sendPortalSignInEmail(
   details: { magicLinkUrl: string; brand?: MailBrand }
 ): Promise<boolean> {
   const brand = details.brand ?? defaultMailBrand();
-  const name = MAIL_BRANDS[brand].name;
   return sendBrandedEmail(
     to,
     {
       brand,
+      lang: 'de',
       signature: MAIL_BRANDS[brand].team,
-      subject: `Your ${name} partner portal sign-in link`,
-      heading: 'Sign in to the partner portal',
+      subject: 'Ihr Anmeldelink für das Kanzleiportal',
+      heading: 'Anmeldung im Kanzleiportal',
       paragraphs: [
-        'Use the button below to sign in to the partner portal. After the link opens, enter the 6-digit code from your authenticator app.',
-        'If you did not ask for this link, you can ignore this e-mail.',
+        'Bitte melden Sie sich über die Schaltfläche im Kanzleiportal an. Geben Sie anschließend den Code aus Ihrer Authenticator-App ein.',
+        'Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren.',
       ],
       cta: {
-        label: 'Sign in to the partner portal',
+        label: 'Im Kanzleiportal anmelden',
         url: details.magicLinkUrl,
       },
       footnote:
-        'This sign-in link expires in 15 minutes; request a new one from the portal login page if needed.',
+        'Dieser Anmeldelink ist 15 Minuten gültig. Einen neuen Link können Sie jederzeit auf der Anmeldeseite des Portals anfordern.',
     },
     'portal sign-in'
   );

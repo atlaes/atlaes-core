@@ -459,7 +459,7 @@ export async function renderZahlungserklaerung(
     }
   };
   const put = (t: string, f: PDFFont, size: number) => {
-    for (const line of wrapText(t, f, size, maxWidth)) {
+    for (const line of wrapText(t, f, size, maxWidth, { breakWords: true })) {
       ensure(ZE.lh);
       page.drawText(line, { x: ZE.margin, y: y - size, size, font: f });
       y -= ZE.lh;

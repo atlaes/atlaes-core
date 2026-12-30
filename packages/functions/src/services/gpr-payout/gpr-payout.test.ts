@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it, vi } from 'vitest';
+import { PDFDocument, PDFPage } from 'pdf-lib';
 import { payoutNotification, pickPayoutNotification } from './notifications';
 import {
   buildZahlungserklaerungText,
@@ -244,6 +244,25 @@ describe('buildZahlungserklaerungText', () => {
 });
 
 describe('renderZahlungserklaerung', () => {
+  it('keeps a long Aktenzeichen inside the margins, in full', async () => {
+    const draw = vi.spyOn(PDFPage.prototype, 'drawText');
+    try {
+      const aktenzeichen = '1234567890'.repeat(10);
+      const doc = await PDFDocument.create();
+      await renderZahlungserklaerung(doc, { ...base, aktenzeichen });
+      let all = '';
+      for (const [text, o] of draw.mock.calls) {
+        all += text;
+        expect(
+          o!.x! + o!.font!.widthOfTextAtSize(text, o!.size!)
+        ).toBeLessThanOrEqual(595.28 - 52);
+      }
+      expect(all.split(aktenzeichen)).toHaveLength(3); // German + English
+    } finally {
+      draw.mockRestore();
+    }
+  });
+
   it('renders German then English with the translation label', async () => {
     const doc = await PDFDocument.create();
     await renderZahlungserklaerung(doc, base);

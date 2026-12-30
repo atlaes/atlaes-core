@@ -1,5 +1,5 @@
-import { PDFDocument, PDFName } from 'pdf-lib';
-import { describe, expect, it } from 'vitest';
+import { PDFDocument, PDFName, PDFPage } from 'pdf-lib';
+import { describe, expect, it, vi } from 'vitest';
 import { buildBavLetterPlan } from './context';
 import {
   MUSTER_2_DIRECT_VESTED_EXPECTED,
@@ -31,6 +31,24 @@ describe('renderLetterPdf', () => {
     const { width, height } = doc.getPage(0).getSize();
     expect(Math.round(width)).toBe(595);
     expect(Math.round(height)).toBe(842);
+  });
+
+  it('keeps a long Aktenzeichen inside the margins, in full', async () => {
+    const draw = vi.spyOn(PDFPage.prototype, 'drawText');
+    try {
+      const az = 'W'.repeat(100);
+      await renderLetterPdf({ text: `Guten Tag\nUnser Zeichen: ${az}\nEnde` });
+      let all = '';
+      for (const [text, o] of draw.mock.calls) {
+        all += text;
+        expect(
+          o!.x! + o!.font!.widthOfTextAtSize(text, o!.size!)
+        ).toBeLessThanOrEqual(595.28 - 50);
+      }
+      expect(all.replace(/\s/g, '')).toContain(az);
+    } finally {
+      draw.mockRestore();
+    }
   });
 
   it('refuses a signature slot without a signature', async () => {

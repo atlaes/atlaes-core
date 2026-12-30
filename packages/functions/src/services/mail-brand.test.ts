@@ -130,6 +130,28 @@ describe('GPR law-firm and ops mails', () => {
     );
     expect(text).toContain('Best regards,\nGermany Pension Refund Team');
   });
+
+  it('writes the fixed words in German for the law-firm portal mails', () => {
+    const mail = gprBrandedEmail({
+      lang: 'de',
+      subject: 'Ihr Anmeldelink für das Kanzleiportal',
+      heading: 'Anmeldung im Kanzleiportal',
+      paragraphs: ['Bitte melden Sie sich an.'],
+      cta: { label: 'Im Kanzleiportal anmelden', url: 'https://a.example' },
+      signature: MAIL_BRANDS.gpr.team,
+    });
+    const html = renderPayoutEmailHtml(mail);
+    const text = renderPayoutEmailText(mail);
+    expect(html).toContain('<html lang="de"');
+    expect(text).toContain(
+      'Mit freundlichen Grüßen\nGermany Pension Refund Team'
+    );
+    for (const body of [html, text]) {
+      expect(body).toContain('Falls die Schaltfläche nicht funktioniert');
+      expect(body).toContain('wird von der ATLAES GmbH betrieben.');
+      expect(body).not.toMatch(/Best regards|is operated by|If the button/);
+    }
+  });
 });
 
 describe('withdrawal declaration', () => {

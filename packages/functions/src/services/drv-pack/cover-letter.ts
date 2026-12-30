@@ -88,6 +88,8 @@ export const COVER = {
   windowTop: 138,
   refColumnX: 360,
   refTop: 150,
+  /** Font sizes of "Unser Zeichen", the first that leaves room. */
+  refSizes: [11, 9, 8],
   subjectTop: 300,
   bodyTop: 348,
   letterhead: { width: 150, top: 42 },
@@ -161,18 +163,39 @@ export function buildCoverLetterPlan(
 
   // Reference block (right column).
   let ry = COVER.refTop;
-  const refLine = (text: string, b = false) => {
+  const refLine = (text: string, b = false, size: number = fontSize) => {
     ops.push({
       kind: 'text',
       text,
       x: COVER.refColumnX,
       yTop: ry,
-      size: fontSize,
+      size,
       bold: b,
     });
-    ry += lineHeight;
+    ry += (lineHeight * size) / fontSize;
   };
-  refLine(`Unser Zeichen: ${input.ourRef}`);
+  // The firm chooses its own format: a long one goes on the next line,
+  // also in the middle of a word, and smaller when the block would reach
+  // the subject line.
+  const refWidth = A4.width - COVER.refColumnX - COVER.marginRight;
+  const below = (isVs ? 4 : 1) * lineHeight;
+  for (const size of COVER.refSizes) {
+    const lines = wrapText(
+      `Unser Zeichen: ${input.ourRef}`,
+      font,
+      size,
+      refWidth,
+      { breakWords: true }
+    );
+    const height = (lines.length * lineHeight * size) / fontSize;
+    if (
+      size !== COVER.refSizes[COVER.refSizes.length - 1] &&
+      ry + height + below > COVER.subjectTop
+    )
+      continue;
+    for (const l of lines) refLine(l, false, size);
+    break;
+  }
   refLine(`${VIVIDIUS.city}, den ${formatGermanDateLong(input.date)}`);
   if (isVs) {
     ry += lineHeight;

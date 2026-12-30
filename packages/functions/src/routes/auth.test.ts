@@ -182,6 +182,43 @@ describe('Auth Routes', () => {
       expect(data.magicLink).toContain('token=');
     });
 
+    it('a law-firm member always lands on the portal, staff as before', async () => {
+      const { env } = await import('../utils/env');
+      const admin = new URL(env.ADMIN_URL).origin;
+      const linkFor = async (
+        role: string,
+        redirectUrl?: string,
+        callbackUrl: string | undefined = admin
+      ) => {
+        const { user } = await createTestUserWithToken();
+        createdSessionEmails.push(user.email);
+        await testClient`
+          UPDATE shared.users SET role = ${role} WHERE id = ${user.id}::uuid
+        `;
+        const res = await request('POST', '/api/auth/magic-link/request', {
+          email: user.email,
+          redirectUrl,
+          callbackUrl,
+        });
+        expect(res.status).toBe(200);
+        const link = new URL(((await res.json()) as any).magicLink);
+        expect(link.origin).toBe(callbackUrl);
+        return link.searchParams.get('redirect');
+      };
+      expect(await linkFor('law_firm')).toBe('/portal');
+      expect(await linkFor('law_firm', '/claims')).toBe('/portal');
+      expect(await linkFor('law_firm', '/portal/letters')).toBe(
+        '/portal/letters'
+      );
+      expect(await linkFor('admin')).toBeNull();
+      expect(await linkFor('admin', '/claims')).toBe('/claims');
+      // The VBL and GPR sites have no /portal page.
+      for (const site of ['http://localhost:3000', 'http://localhost:3002']) {
+        expect(await linkFor('law_firm', undefined, site)).toBeNull();
+        expect(await linkFor('law_firm', '/account', site)).toBe('/account');
+      }
+    });
+
     it('saves GPR session data when provided', async () => {
       const email = uniqueEmail();
       createdSessionEmails.push(email);

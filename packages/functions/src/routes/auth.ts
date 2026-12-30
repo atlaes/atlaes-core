@@ -634,8 +634,19 @@ auth.post(
           ? callbackUrl
           : env.FRONTEND_URL;
       const baseMagicLinkUrl = AuthService.generateMagicLinkUrl(token, baseUrl);
-      const magicLinkUrl = redirectUrl
-        ? `${baseMagicLinkUrl}&redirect=${encodeURIComponent(redirectUrl)}`
+      // On the admin site a law-firm member always lands on the (German)
+      // portal pages, also from the staff login. The client sites have no
+      // /portal: their links stay as asked for.
+      const firmMember =
+        (await UserService.findByEmail(email))?.role === 'law_firm';
+      const redirect =
+        firmMember &&
+        baseUrl === env.ADMIN_URL.replace(/\/$/, '') &&
+        !redirectUrl?.startsWith('/portal')
+          ? '/portal'
+          : redirectUrl;
+      const magicLinkUrl = redirect
+        ? `${baseMagicLinkUrl}&redirect=${encodeURIComponent(redirect)}`
         : baseMagicLinkUrl;
 
       // Send magic link email (skips in local dev, sends via SES in prod).
@@ -645,10 +656,7 @@ auth.post(
       // a law-firm member anywhere) get the portal mail, not the client
       // "continue your claim" one.
       if (!isE2e) {
-        if (
-          redirectUrl?.startsWith('/portal') ||
-          (await UserService.findByEmail(email))?.role === 'law_firm'
-        ) {
+        if (firmMember || redirect?.startsWith('/portal')) {
           await sendPortalSignInEmail(email, { magicLinkUrl });
         } else {
           await sendMagicLinkEmail(

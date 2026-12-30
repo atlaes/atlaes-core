@@ -25,9 +25,9 @@ import {
 import { qrSvg } from './qr';
 import { isValidCidr } from './ip-allowlist';
 
-/** Name shown in the authenticator app (Figma 01: "Vividius Law-firm portal"). */
+/** Name shown in the authenticator app ("Vividius Kanzleiportal"). */
 export const TOTP_ISSUER =
-  process.env.PORTAL_TOTP_ISSUER || 'Vividius Law-firm portal';
+  process.env.PORTAL_TOTP_ISSUER || 'Vividius Kanzleiportal';
 
 /** Roles that must pass TOTP before a portal session is issued. */
 export const TWO_FACTOR_ROLES = ['law_firm', 'admin'] as const;

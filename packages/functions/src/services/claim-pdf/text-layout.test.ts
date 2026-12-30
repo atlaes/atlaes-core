@@ -15,6 +15,16 @@ describe('wrapText', () => {
     }
     expect(lines.join(' ')).toBe(text);
   });
+  it('splits a word wider than the line only when asked to', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const text = `AZ ${'W'.repeat(30)} und weiter`;
+    const lines = wrapText(text, font, 11, 100, { breakWords: true });
+    for (const line of lines)
+      expect(font.widthOfTextAtSize(line, 11)).toBeLessThanOrEqual(100);
+    expect(lines.join('').replace(/ /g, '')).toBe(text.replace(/ /g, ''));
+    expect(wrapText(text, font, 11, 100)).toContain('W'.repeat(30));
+  });
   it('keeps explicit newlines', async () => {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
