@@ -44,6 +44,8 @@ export function newPapers(
   correction: Pick<IdentityCorrection, 'at'>,
   key: string
 ): EvidenceFile[] {
+  // Signed online only.
+  if (key === 'direct_forms') return [];
   return files.filter(
     (f) =>
       !!f.addedAt &&

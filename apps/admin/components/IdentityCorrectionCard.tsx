@@ -407,7 +407,9 @@ function PaperRow({
           </div>
         ) : (
           <p className="text-xs">
-            Request the paper or add the file to the claim first.
+            {paper.key === 'direct_forms'
+              ? 'The client has to sign the corrected forms online again.'
+              : 'Request the paper or add the file to the claim first.'}
           </p>
         ))}
       {save.isError && (

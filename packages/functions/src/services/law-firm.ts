@@ -125,7 +125,7 @@ import {
   openCorrectionHold,
   refusePostingDuringHold,
 } from './correction-hold-state';
-import { signaturesMissing } from './identity-correction-state';
+import { renewedPapers, signaturesMissing } from './identity-correction-state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -2228,6 +2228,7 @@ export class LawFirmService {
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
       const signature = await this.loadClientSignature(claim.signatureId);
+      const renewed = await this.loadRenewedPapers(claim.id);
       const pack = await buildSubmissionPack({
         aktenzeichen: opts.aktenzeichen,
         date: opts.date,
@@ -2240,13 +2241,48 @@ export class LawFirmService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
-        certifiedA1002Pdf: docs.certifiedA1002,
+        certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
+        renewed: renewed.papers,
       });
       bytes = pack.pdf;
       manifest = pack.manifest;
     }
 
     return { bytes, manifest };
+  }
+
+  /**
+   * Papers signed again after an identity correction. Throws when a file
+   * cannot be read: the pack must not fall back to the old signature.
+   */
+  private static async loadRenewedPapers(claimId: string) {
+    const files = await renewedPapers(claimId);
+    const papers: Partial<Record<'a1310' | 'poa', Uint8Array | null>> = {};
+    for (const key of ['a1310', 'poa'] as const) {
+      const documentId = files.get(key);
+      if (documentId === undefined) continue;
+      if (documentId === null) {
+        papers[key] = null;
+        continue;
+      }
+      const [row] = await db
+        .select({ s3Key: documents.s3Key, fileType: documents.fileType })
+        .from(documents)
+        .where(eq(documents.id, documentId))
+        .limit(1);
+      const pdf =
+        row &&
+        (await attachmentAsPdf(
+          new Uint8Array(await downloadFile(row.s3Key)),
+          row.fileType
+        ));
+      if (!pdf)
+        throw new Error(
+          'Invalid download: a newly signed paper of the client is not readable'
+        );
+      papers[key] = pdf;
+    }
+    return { papers, a1002Missing: files.get('a1002') === null };
   }
 
   /**

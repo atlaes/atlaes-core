@@ -52,6 +52,7 @@ import {
   type IdentityField,
 } from './identity-correction-rules';
 import { LawFirmService } from './law-firm';
+import { attachmentUsable } from './law-firm-pack';
 import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
@@ -211,6 +212,7 @@ function changesOf(claim: ClaimRow, input: CorrectionInput): IdentityChange[] {
 interface ClaimFile {
   documentId: string;
   fileName: string;
+  fileType: string;
   addedAt: Date | null;
   role: string | null;
   checked: boolean;
@@ -221,6 +223,7 @@ async function filesOf(claimId: string, exec: any = db): Promise<ClaimFile[]> {
   const file = {
     documentId: documents.id,
     fileName: documents.fileName,
+    fileType: documents.fileType,
     addedAt: documents.createdAt,
     uncheckedReason: documents.uncheckedReason,
     checkedAt: documents.checkedAt,
@@ -245,6 +248,7 @@ async function filesOf(claimId: string, exec: any = db): Promise<ClaimFile[]> {
     byId.set(f.documentId, {
       documentId: f.documentId,
       fileName: f.fileName,
+      fileType: f.fileType,
       addedAt: f.addedAt,
       role: f.role ?? null,
       checked: !f.uncheckedReason || !!f.checkedAt,
@@ -581,34 +585,53 @@ export class IdentityCorrectionsService {
       );
       if (!file.addedAt || file.addedAt <= row.createdAt)
         throw invalid('This file is older than the correction');
+      if (doc.key === 'direct_forms')
+        throw conflict(
+          'The client has to sign the corrected forms online again; a file cannot replace them.',
+          'online_signature_needed'
+        );
+      if (!attachmentUsable(file.fileType))
+        throw invalid('The pack takes PDF, JPG and PNG files only');
       if (doc.key === 'a1002' && file.role !== 'certified_id_form')
         throw invalid('Choose the new certified A1002 of this claim');
-      const signedDocuments = row.signedDocuments.map((d) =>
-        d.key === doc.key
-          ? {
-              ...d,
-              settledAt: new Date().toISOString(),
-              settledBy: actor.id,
-              evidenceDocumentId: file.documentId,
-              note: input.note?.trim() || null,
-            }
-          : d
-      );
-      await tx
-        .update(table)
-        .set({ signedDocuments })
-        .where(eq(table.id, row.id));
+      const now = new Date().toISOString();
+      // The new paper also answers earlier corrections of this claim.
+      const rows: IdentityCorrectionRow[] = await tx
+        .select()
+        .from(table)
+        .where(eq(table.claimId, claimId));
+      for (const r of rows) {
+        // Compared here: the database keeps microseconds, a Date does not.
+        if (r.createdAt > row.createdAt) continue;
+        if (!r.signedDocuments.some((d) => d.key === doc.key && !d.settledAt))
+          continue;
+        const signedDocuments = r.signedDocuments.map((d) =>
+          d.key === doc.key && !d.settledAt
+            ? {
+                ...d,
+                settledAt: now,
+                settledBy: actor.id,
+                evidenceDocumentId: file.documentId,
+                note: input.note?.trim() || null,
+              }
+            : d
+        );
+        await tx
+          .update(table)
+          .set({ signedDocuments })
+          .where(eq(table.id, r.id));
+        if (signedDocuments.every((d) => d.settledAt))
+          await closeForSource(
+            tx,
+            { dedupeKeys: [signaturesKey(r.id)] },
+            { actorId: actor.id, reason: 'The new papers are on file' }
+          );
+      }
       await this.record(tx, claim, actor.id, 'client_identity_paper_renewed', {
         correctionId: row.id,
         paper: doc.key,
         evidenceDocumentId: file.documentId,
       });
-      if (signedDocuments.every((d) => d.settledAt))
-        await closeForSource(
-          tx,
-          { dedupeKeys: [signaturesKey(row.id)] },
-          { actorId: actor.id, reason: 'The new papers are on file' }
-        );
     });
     return this.state(claimId, actor);
   }

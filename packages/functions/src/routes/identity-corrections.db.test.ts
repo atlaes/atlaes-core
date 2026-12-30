@@ -41,6 +41,9 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
 import { DirectSubmissionService } from '../services/direct-submission';
+import * as drvPack from '../services/drv-pack/pack';
+import { signaturesMissing } from '../services/identity-correction-state';
+import { LawFirmService } from '../services/law-firm';
 import files from './files';
 import lawFirm from './law-firm';
 import correctionHolds from './correction-holds-admin';
@@ -263,10 +266,13 @@ const openTasks = async (id: string) =>
     .map((t) => t.title);
 const waiting = { lawFirmReleasedAt: null } as const;
 
+/** One transparent pixel. */
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 async function sign() {
   const [row] = await db
     .insert(signatures)
-    .values({ userId: clientId, signatureData: 'data:image/png;base64,AA==' })
+    .values({ userId: clientId, signatureData: PNG })
     .returning();
   return row.id;
 }
@@ -416,6 +422,46 @@ describe('preview', () => {
 });
 
 describe('new signatures', () => {
+  it('the pack never puts the old signature under the new data', async () => {
+    const build = vi.spyOn(drvPack, 'buildSubmissionPack');
+    const id = await makeClaim({ signatureId: await sign() });
+    await addFile(id, 'certified_id_form');
+    const { history } = await saved(id);
+    const preview = async () => {
+      await LawFirmService.buildPack(await claimOf(id), managerId, {
+        aktenzeichen: 'AZ-1',
+        date: new Date(),
+        preview: true,
+      });
+      return build.mock.lastCall![0];
+    };
+    const before = await preview();
+    // Only the power of attorney shows the birth date.
+    expect(before.renewed).toEqual({ poa: null });
+    expect(before.certifiedA1002Pdf).toBeNull();
+    for (const [key, role] of [
+      ['poa', 'other'],
+      ['a1002', 'certified_id_form'],
+    ] as const) {
+      const r = await admin(id, `/${history[0].id}/papers`, {
+        key,
+        evidenceDocumentId: await addFile(id, role),
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    }
+    const after = await preview();
+    expect(after.renewed?.poa).toBeInstanceOf(Uint8Array);
+    expect(after.certifiedA1002Pdf).not.toBeNull();
+  });
+
+  it('a later online signature covers its papers, not the A1002', async () => {
+    const id = await makeClaim({ ...waiting, signatureId: await sign() });
+    await saved(id);
+    expect(await signaturesMissing(id)).toBe(true);
+    await patch(id, { signatureId: await sign() });
+    expect(await signaturesMissing(id)).toBe(false);
+  });
+
   it('block the release until each new paper is on file', async () => {
     const id = await makeClaim({ ...waiting, signatureId: await sign() });
     await addFile(id, 'certified_id_form');

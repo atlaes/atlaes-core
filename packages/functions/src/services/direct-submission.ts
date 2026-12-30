@@ -42,7 +42,7 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../drizzle/schema/claims';
-import { signaturesMissing } from './identity-correction-state';
+import { renewedPapers, signaturesMissing } from './identity-correction-state';
 import {
   drvDirectPackClientFromClaim,
   submissionPackKey,
@@ -514,9 +514,11 @@ export class DirectSubmissionService {
     // this module's callers.
     const { LawFirmService } = await import('./law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
-    const signature = await LawFirmService.loadClientSignature(
-      claim.signatureId
-    );
+    // A signature from before an identity correction is not used again.
+    const renewed = await renewedPapers(claim.id);
+    const signature = renewed.has('direct_forms')
+      ? null
+      : await LawFirmService.loadClientSignature(claim.signatureId);
     const generatedAt = new Date();
     let pack;
     try {
@@ -533,7 +535,8 @@ export class DirectSubmissionService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
-        certifiedA1002Pdf: docs.certifiedA1002,
+        certifiedA1002Pdf:
+          renewed.get('a1002') === null ? null : docs.certifiedA1002,
       });
     } catch (error) {
       if (error instanceof DirectPackIncompleteError)
