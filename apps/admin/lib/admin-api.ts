@@ -776,8 +776,8 @@ export interface AbmeldungAttachResult {
     'germanStreet' | 'germanPostalCode' | 'germanCity' | 'moveOutDate'
   >;
   packNote: string | null;
-  /** Whether the paid service still lacks its charge. */
-  charge: DeregistrationCharge;
+  /** Whether the paid service still lacks its charge; null: not known. */
+  charge: DeregistrationCharge | null;
 }
 
 /**

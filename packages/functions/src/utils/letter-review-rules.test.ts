@@ -7,8 +7,10 @@ import {
   currentValue,
   evidenceOf,
   factText,
+  isFreshLink,
   KIND_LABELS,
   openItems,
+  otherReading,
   originalNotice,
   pdfPage,
   PERSON_LABELS,
@@ -152,9 +154,10 @@ describe('what is open', () => {
 });
 
 describe('notices', () => {
-  const notice = (status: any, outcome?: any) =>
+  const notice = (status: any, outcome?: any, checkRequired = true) =>
     originalNotice({
-      translation: { status } as any,
+      translation: { status, checkRequired } as any,
+      pages: [{}] as any,
       original: outcome ? ({ outcome } as any) : null,
     }).text;
   it('says what stops the letter', () => {
@@ -165,6 +168,16 @@ describe('notices', () => {
     expect(notice('off', 'checked')).toMatch(/checked the original/);
     expect(notice('failed', 'legible_copy')).toMatch(/legible copy/);
     expect(notice(null)).toMatch(/before translations/);
+    // While the rule is not active for the letter nothing is held up.
+    for (const status of ['off', 'failed', 'incomplete', 'running'])
+      expect(notice(status, undefined, false)).not.toMatch(/closed/);
+    expect(
+      originalNotice({
+        translation: { status: 'failed', checkRequired: false } as any,
+        original: null,
+        pages: [],
+      }).text
+    ).toBe('The platform could not read this letter. Read the original.');
   });
 
   it('marks a deadline nobody confirmed', () => {
@@ -194,7 +207,23 @@ describe('notices', () => {
   });
 });
 
+it('shows a new reading beside a confirmed value', () => {
+  expect(otherReading(fact('kind', 'refund_decision'), date)).toBeNull();
+  expect(otherReading(fact('kind', 'refund_decision', 'rejection'), date)).toBe(
+    'Refund decision'
+  );
+  expect(otherReading(fact('deadline', null, '2027-01-15'), date)).toBe(
+    'Not in the letter'
+  );
+  expect(otherReading(fact('kind', 'other', 'other'), date)).toBeNull();
+  expect(otherReading(fact('reply_date', null, '2027-01-15'), date)).toBeNull();
+});
+
 describe('pages', () => {
+  it('asks for a new link before the old one runs out after five minutes', () => {
+    expect(isFreshLink(0, 3 * 60_000)).toBe(true);
+    expect(isFreshLink(0, 4 * 60_000)).toBe(false);
+  });
   it('opens the PDF at the page without thumbnails', () => {
     expect(pdfPage('https://files.example/a.pdf?sig=1#page=9', 2)).toBe(
       'https://files.example/a.pdf?sig=1#page=2&view=Fit&pagemode=none'

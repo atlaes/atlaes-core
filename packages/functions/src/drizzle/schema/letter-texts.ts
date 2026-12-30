@@ -58,6 +58,15 @@ export const letterTexts = claims.table(
     pages: jsonb('pages').$type<LetterTextPage[]>(),
     /** Suggestions of the reading rules; never acted on by themselves. */
     reading: jsonb('reading').$type<LetterReading>(),
+    /** Readings begun while there was no text yet: they are limited. */
+    readAttempts: integer('read_attempts').notNull().default(0),
+    /** Not read again by itself before this. */
+    readAfter: timestamp('read_after', { withTimezone: true }),
+    /**
+     * The check of the original was already the rule when the letter came
+     * in. Never set afterwards: older letters are not held up by it.
+     */
+    checkRequired: boolean('check_required').notNull().default(false),
     translationStatus: varchar('translation_status', { length: 20 })
       .notNull()
       .default('waiting')

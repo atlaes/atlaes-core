@@ -17,7 +17,7 @@ import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { uploadFile } from '../utils/s3';
-import { logger } from '../utils/logger';
+import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, documents } from '../drizzle/schema/shared';
 import {
   claimsTable,
@@ -70,8 +70,8 @@ export interface AbmeldungAttachResult {
   filled: PackField[];
   /** Why the pack data was left alone, if it was. */
   packNote: string | null;
-  /** Whether the paid service still lacks its charge. */
-  charge: DeregistrationCharge;
+  /** Whether the paid service still lacks its charge; null: not known. */
+  charge: DeregistrationCharge | null;
 }
 
 export class AbmeldungAdminService {
@@ -215,7 +215,14 @@ export class AbmeldungAdminService {
       read,
       filled,
       packNote,
-      charge: await deregistrationChargeOf(claimId),
+      // The certificate is saved: a problem here is no failed upload.
+      charge: await deregistrationChargeOf(claimId).catch((error) => {
+        logger.error('Deregistration charge not checked', {
+          claimId,
+          ...toErrorMeta(error),
+        });
+        return null;
+      }),
     };
   }
 }

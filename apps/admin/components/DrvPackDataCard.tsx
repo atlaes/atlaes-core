@@ -106,13 +106,17 @@ function AbmeldungUpload({
   const fileRef = useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
   const charge = useDeregistrationCharge(claimId);
-  // Untouched: yes when the client ordered it and it is not charged yet.
-  const [obtained, setObtained] = useState<boolean | null>(null);
-  const paidService = obtained ?? charge.data === 'ordered_not_charged';
+  // Never preset, also when the client ordered the service: the certificate
+  // can be one the client sent. Only a person knows who obtained it.
+  const [paidService, setPaidService] = useState(false);
   const upload = useMutation({
     mutationFn: (file: File) => uploadAbmeldung(claimId, file, paidService),
     onSuccess: (result) => {
-      queryClient.setQueryData(chargeKey(claimId), result.charge);
+      setPaidService(false);
+      // Null: the upload is saved, only the check of the charge failed.
+      if (result.charge)
+        queryClient.setQueryData(chargeKey(claimId), result.charge);
+      else queryClient.invalidateQueries({ queryKey: chargeKey(claimId) });
       if (fileRef.current) fileRef.current.value = '';
       onUploaded();
     },
@@ -136,7 +140,7 @@ function AbmeldungUpload({
           className="mt-0.5"
           checked={paidService}
           disabled={upload.isPending}
-          onChange={(e) => setObtained(e.target.checked)}
+          onChange={(e) => setPaidService(e.target.checked)}
         />
         We obtained it as the paid deregistration service (€50)
       </label>

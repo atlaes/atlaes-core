@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CHANNEL_LABELS, letterActions } from '@/lib/letter-queue-rules';
@@ -11,6 +11,8 @@ import {
   currentValue,
   factOf,
   factText,
+  isFreshLink,
+  LINK_FRESH_MS,
   openItems,
   originalNotice,
   pdfPage,
@@ -320,13 +322,36 @@ function Panes({
 }) {
   const [pane, setPane] = useState<Pane>('both');
   const file = useQuery({
-    // Not the key of the letters page: that one asks for a new link after
-    // some minutes, which would load the file again and lose the place.
     queryKey: ['admin-letter-file', l.id, 'review'],
     queryFn: () => getLetterFile(l.id),
-    staleTime: Infinity,
+    staleTime: LINK_FRESH_MS,
+    refetchInterval: LINK_FRESH_MS,
     gcTime: 0,
   });
+  const link = file.data?.url;
+  const { dataUpdatedAt, refetch } = file;
+  // The link of the page on screen stays: a new one would load the file again
+  // and lose the place. Another page gets a link that still works.
+  const [shown, setShown] = useState<{ page: number; url: string } | null>(
+    null
+  );
+  useEffect(() => {
+    if (!link || shown?.page === page) return;
+    if (isFreshLink(dataUpdatedAt, Date.now())) setShown({ page, url: link });
+    else refetch();
+  }, [link, dataUpdatedAt, page, shown, refetch]);
+  const url = shown?.page === page ? shown.url : undefined;
+  /** After a pause (sleeping computer) the link is first renewed. */
+  const openOriginal = (e: MouseEvent) => {
+    if (isFreshLink(dataUpdatedAt, Date.now())) return;
+    e.preventDefault();
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
+    refetch().then(({ data, isError }) => {
+      if (data?.url && !isError) tab?.location.replace(data.url);
+      else tab?.close();
+    });
+  };
   const box = useRef<HTMLDivElement>(null);
   const mark = () => {
     const marked = selectedPassage(window.getSelection(), box.current);
@@ -334,7 +359,6 @@ function Panes({
   };
   const count = review.pages.length;
   const current = review.pages[page - 1];
-  const url = file.data?.url;
   const side = (key: 'original' | 'translation') =>
     pane === 'both' || pane === key;
   const frame = 'h-[75vh] w-full rounded border border-gray-200';
@@ -363,9 +387,10 @@ function Panes({
         >
           Next page
         </Button>
-        {url && (
+        {link && (
           <a
-            href={url}
+            href={link}
+            onClick={openOriginal}
             target="_blank"
             rel="noreferrer"
             className="font-medium text-brand-dark hover:underline"
@@ -383,10 +408,15 @@ function Panes({
             </h2>
             {widen('original')}
           </div>
-          {file.isLoading ? (
+          {!url && !file.isError && (link || !file.data) ? (
             <Spinner />
           ) : !url ? (
-            <p className="text-sm text-gray-500">File preview unavailable</p>
+            <div className="space-y-2 text-sm text-gray-500">
+              <p>File preview unavailable</p>
+              <Button size="sm" onClick={() => refetch()}>
+                Try again
+              </Button>
+            </div>
           ) : l.fileType === 'application/pdf' ? (
             // A new frame per page: some viewers ignore a changed fragment.
             <iframe
@@ -421,9 +451,11 @@ function Panes({
           >
             {current?.translation ?? (
               <span className="text-gray-500">
-                {current && !current.readable
-                  ? 'This page could not be read. Look at the original.'
-                  : 'No translation of this page.'}
+                {current?.blank
+                  ? 'No text was found on this page: it looks blank. Compare it with the original.'
+                  : current && !current.readable
+                    ? 'This page could not be read. Look at the original.'
+                    : 'No translation of this page.'}
               </span>
             )}
           </div>
@@ -473,7 +505,10 @@ function OriginalCheck({
     onSuccess: done,
   });
   const n = originalNotice(review);
-  const needed = open && !!l.reading?.original;
+  // Not read at all: a person can say that they read it, rule or not.
+  const unread = review.translation.status === 'failed' && !review.pages.length;
+  const needed =
+    open && (!!l.reading?.original || (unread && !review.original));
   const ready = note.trim().length >= 3 && !check.isPending;
   return (
     <section
@@ -616,7 +651,7 @@ function TechnicalDetails({
           <div key={i}>
             <p className="font-medium">
               {p.page ? `Page ${p.page}` : 'All pages'}
-              {p.readable ? '' : ' (not readable)'}
+              {p.blank ? ' (blank)' : p.readable ? '' : ' (not readable)'}
             </p>
             <pre className="whitespace-pre-wrap break-words">{p.original}</pre>
           </div>

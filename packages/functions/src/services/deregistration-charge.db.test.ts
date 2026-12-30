@@ -18,9 +18,12 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { letterWorld } from '../test/letters';
 import {
   deregistrationCharge,
+  deregistrationChargeOf,
   type DeregistrationFacts,
 } from './deregistration-charge';
 import { chargeNotice } from '../../../../apps/admin/lib/deregistration-charge-rules';
+
+vi.mock('./deregistration-charge', { spy: true });
 
 vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
 vi.spyOn(s3, 'getPresignedUrl').mockResolvedValue('https://s3.example/file');
@@ -112,6 +115,16 @@ describe('on the claim', () => {
     const c = await w.newCase();
     expect((await attach(c.id)).body.charge).toBe('ok');
     expect(await chargeOf(c.id)).toBe('ok');
+  });
+
+  it('a certificate that is saved is no failed upload', async () => {
+    const c = await w.newCase();
+    vi.mocked(deregistrationChargeOf).mockRejectedValueOnce(
+      new Error('Database away')
+    );
+    const r = await attach(c.id, true);
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ success: true, charge: null });
   });
 
   it('after the lock: absorbed, and nothing about the payout changes', async () => {

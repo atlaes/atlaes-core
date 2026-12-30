@@ -1,6 +1,6 @@
 /** Reading rules for DRV letters; every letter here is invented. */
 import { describe, expect, it } from 'vitest';
-import { readLetterFacts, sentencesOf } from './read-facts';
+import { readLetterFacts, sentencesOf, isBlank } from './read-facts';
 
 const head = (office = 'Bund') =>
   `Deutsche\nRentenversicherung\n${office}\n\nFrau\nMei Beispiel\n\nVersicherungsnummer: 11 010190 Q 501\nDatum: 01.12.2026\n\nSehr geehrte Frau Beispiel,\n\n`;
@@ -165,10 +165,11 @@ describe('forms, blank and unreadable pages', () => {
     });
   });
 
-  it('names pages without text', () => {
+  it('names unreadable pages, not the blank back of a scan', () => {
     expect(
       readLetterFacts([head(), '![img-0.jpeg](img-0.jpeg)', '']).unreadablePages
-    ).toEqual([2, 3]);
+    ).toEqual([2]);
+    expect(isBlank('?')).toBe(false);
   });
 
   it('does not split a sentence at a date or a line break', () => {

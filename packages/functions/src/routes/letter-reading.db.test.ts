@@ -4,7 +4,15 @@
  * reading, the storage and the translator are replaced; letters are made up.
  *   pnpm vitest run src/routes/letter-reading.db.test.ts
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimsTable } from '../drizzle/schema/claims';
@@ -14,6 +22,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { letterFacts, letterTexts } from '../drizzle/schema/letter-texts';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
+import { deps } from '../services/drv-letters/filing';
 import { readingDone } from '../services/drv-letters/intake';
 import { sweepLetterReading } from '../services/drv-letters/reading-sweep';
 import {
@@ -29,6 +38,8 @@ const { call, one, taskOf, newCase, clientLetter } = w;
 
 const realTranslate = translator.translate;
 const sent: string[] = [];
+/** The rule is active, with the translation still off. */
+const readers = () => setting({ german_readers: [w.ids.manager] });
 /** Repeats the page: every date and number is still there. */
 const good = async (text: string) => {
   sent.push(text);
@@ -65,7 +76,7 @@ const longAgo = new Date(Date.now() - 3 * 3600_000);
 const age = (id: string, set: object = {}) =>
   db
     .update(letterTexts)
-    .set({ ...set, updatedAt: longAgo })
+    .set({ readAfter: longAgo, ...set, updatedAt: longAgo })
     .where(eq(letterTexts.letterId, id));
 
 beforeAll(async () => {
@@ -84,8 +95,67 @@ afterAll(async () => {
   await w.stop();
 });
 
-describe('translation turned off (default)', () => {
+describe('neither translation nor a German reader (default)', () => {
+  it('a letter is handled as before: no task, no block, nothing sent', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    expect(await textRow(l.id)).toMatchObject({
+      translationStatus: 'off',
+      checkRequired: false,
+    });
+    expect(await original(l.id)).toBeUndefined();
+    const { review } = (
+      await call('case_manager', 'GET', `/admin/letters/${l.id}/review`)
+    ).body;
+    expect(review.translation.checkRequired).toBe(false);
+    await age(l.id);
+    await sweepLetterReading();
+    expect(await original(l.id)).toBeUndefined();
+    expect((await complete(l.id, 'case_manager')).status).toBe(200);
+    expect(sent).toEqual([]);
+  });
+
+  it('a letter from before the rule is never held up by it', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const failing = await clientLetter(c, `${c.letter} Zweiter Brief.`);
+    await readers();
+    await age(l.id);
+    await sweepLetterReading();
+    expect(await original(l.id)).toBeUndefined();
+    expect((await complete(l.id, 'case_manager')).status).toBe(200);
+    // Nor when its translation fails later.
+    translator.translate = async () => {
+      throw new Error('Service away');
+    };
+    await setting({ enabled: true });
+    await sweepLetterReading();
+    expect((await textRow(failing.id)).translationStatus).toBe('failed');
+    expect(await original(failing.id)).toBeUndefined();
+    expect((await complete(failing.id, 'case_manager')).status).toBe(200);
+  });
+
+  it('one named reader starts it for new letters, none ends it', async () => {
+    await readers();
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    expect((await original(l.id)).status).toBe('open');
+    expect((await complete(l.id, 'case_manager')).status).toBe(409);
+    await setting({});
+    await sweepLetterReading();
+    expect((await original(l.id)).status).toBe('cancelled');
+    await readers();
+    await age(l.id);
+    await sweepLetterReading();
+    expect((await original(l.id)).status).toBe('open');
+    await setting({});
+    expect((await complete(l.id, 'case_manager')).status).toBe(200);
+  });
+});
+
+describe('translation turned off, a German reader named', () => {
   it('sends nothing, and a German reader has to check the original', async () => {
+    await readers();
     expect((await OpsSettingsService.letterTranslation()).enabled).toBe(false);
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
@@ -117,12 +187,15 @@ describe('translation turned off (default)', () => {
   });
 
   it('only a manager or a named German reader confirms; callers see nothing', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     const refused = await check('case_manager', l.id);
     expect(refused.status).toBe(403);
     expect(refused.body.code).toBe('german_reader_only');
-    await setting({ german_readers: [w.ids.case_manager, w.ids.caller] });
+    await setting({
+      german_readers: [w.ids.case_manager, w.ids.caller],
+    });
     // A caller on the list still has no access to letters.
     const path = `/admin/letters/${l.id}`;
     for (const who of ['caller', 'client', 'firm'] as const) {
@@ -140,6 +213,7 @@ describe('translation turned off (default)', () => {
   });
 
   it('asks for a legible copy: only the client can be told', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     await check('manager', l.id, 'legible_copy');
@@ -161,6 +235,7 @@ describe('translation turned off (default)', () => {
   });
 
   it('can be translated on request once it is turned on', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     const path = `/admin/letters/${l.id}/translate`;
@@ -277,7 +352,7 @@ describe('translation turned on', () => {
   it('stops sending when it is turned off in between', async () => {
     await setting({ enabled: true });
     translator.translate = async (text) => {
-      await setting({ enabled: false });
+      await setting({ enabled: false, german_readers: [w.ids.manager] });
       return good(text);
     };
     const c = await newCase();
@@ -302,6 +377,97 @@ describe('translation turned on', () => {
   });
 });
 
+describe('letters that waited for the translation', () => {
+  it('are translated when it is turned on, open GPR letters only', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const closed = await clientLetter(c, `${c.letter} Erledigter Brief.`);
+    await complete(closed.id);
+    await setting({ enabled: true });
+    await sweepLetterReading();
+    expect((await textRow(l.id)).translationStatus).toBe('done');
+    expect((await textRow(closed.id)).translationStatus).toBe('off');
+    const times = () => sent.filter((t) => t === c.letter).length;
+    expect(times()).toBe(1);
+    expect(sent.join()).not.toContain('Erledigter Brief');
+    await sweepLetterReading();
+    expect(times()).toBe(1);
+  });
+
+  it('a blank back of a scan needs no reader and is not sent', async () => {
+    await setting({ enabled: true });
+    const c = await newCase();
+    const l = await clientLetter(c, [c.letter, ' \n', '- 3 -']);
+    expect((await textRow(l.id)).translationStatus).toBe('done');
+    expect(sent).toEqual([c.letter]);
+    expect(await original(l.id)).toBeUndefined();
+    const { review } = (
+      await call('case_manager', 'GET', `/admin/letters/${l.id}/review`)
+    ).body;
+    expect(review.pages.map((p: any) => p.blank)).toEqual([false, true, true]);
+  });
+});
+
+describe('a letter that cannot be stored', () => {
+  it('is read three times with a growing wait, then one task is open', async () => {
+    const c = await newCase();
+    const ocr = vi.fn(async () => 'Text mit \0 darin');
+    const real = deps.ocr;
+    // PostgreSQL stores no NUL: the reading fails after the paid OCR.
+    deps.ocr = ocr;
+    try {
+      const l = await clientLetter(c, c.letter);
+      const minutes = async () => {
+        const { readAfter, updatedAt } = await textRow(l.id);
+        return Math.round((+readAfter - +updatedAt) / 60_000);
+      };
+      expect(await textRow(l.id)).toMatchObject({ pages: null });
+      expect(ocr).toHaveBeenCalledTimes(1);
+      expect(await minutes()).toBe(15);
+      await sweepLetterReading();
+      expect(ocr).toHaveBeenCalledTimes(1);
+
+      const later = () =>
+        sweepLetterReading(new Date(Date.now() + 16 * 60_000));
+      await later();
+      expect(ocr).toHaveBeenCalledTimes(2);
+      expect(await minutes()).toBe(60);
+      await later();
+      expect(ocr).toHaveBeenCalledTimes(2);
+
+      for (let i = 0; i < 3; i++) {
+        await age(l.id);
+        await sweepLetterReading();
+      }
+      expect(ocr).toHaveBeenCalledTimes(3);
+      expect(await textRow(l.id)).toMatchObject({
+        readAttempts: 3,
+        translationStatus: 'failed',
+        translationError: 'The letter could not be read',
+      });
+      expect(
+        await one(lawFirmLetters, eq(lawFirmLetters.id, l.id))
+      ).toMatchObject({ ocrStatus: 'failed', matchReason: 'ocr_failed' });
+      const task = await original(l.id);
+      expect(task).toMatchObject({ status: 'open' });
+      expect(task.detail).toContain('could not be read');
+
+      // Staff try again, and it works: the task goes.
+      deps.ocr = real;
+      const again = await call(
+        'case_manager',
+        'POST',
+        `/admin/letters/${l.id}/read`
+      );
+      expect(again.status).toBe(200);
+      expect((await textRow(l.id)).pages).toHaveLength(1);
+      expect((await original(l.id)).status).toBe('cancelled');
+    } finally {
+      deps.ocr = real;
+    }
+  });
+});
+
 describe('stuck letters', () => {
   it('takes up a run that broke off, without the pages it has', async () => {
     const c = await newCase();
@@ -314,7 +480,8 @@ describe('stuck letters', () => {
       translation: [{ page: 1, text: 'EN one', problems: [] }],
     });
     expect((await sweepLetterReading()).translated).toBeGreaterThan(0);
-    expect(sent).toEqual(['Zweite Seite mit Text dazu.']);
+    expect(sent).toContain('Zweite Seite mit Text dazu.');
+    expect(sent).not.toContain(c.letter);
     expect(await textRow(l.id)).toMatchObject({
       translationStatus: 'done',
       translationAttempts: 2,
@@ -322,6 +489,7 @@ describe('stuck letters', () => {
   });
 
   it('gives up when both tries are used, and leaves one that still works', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     const busy = {
@@ -342,6 +510,7 @@ describe('stuck letters', () => {
   });
 
   it('reads a letter that was never read, and opens a missing task', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     await db
@@ -355,6 +524,23 @@ describe('stuck letters', () => {
     await sweepLetterReading();
     await readingDone();
     expect((await textRow(l.id)).pages).toHaveLength(1);
+  });
+});
+
+describe('the sweep', () => {
+  it('neither repeats nor counts letters of other services', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const bav = await newCase({ caseType: 'bav_cashout' });
+    await db
+      .update(lawFirmLetters)
+      .set({ claimId: bav.id })
+      .where(eq(lawFirmLetters.id, l.id));
+    await readers();
+    await age(l.id, { checkRequired: true });
+    await sweepLetterReading();
+    expect((await sweepLetterReading()).tasks).toBe(0);
+    expect(await original(l.id)).toBeUndefined();
   });
 });
 
@@ -380,6 +566,7 @@ describe('what stays as it was', () => {
   });
 
   it('a letter on a claim of another service needs no check', async () => {
+    await readers();
     const c = await newCase();
     // Only the firm's letters can belong to another service.
     const form = new FormData();
@@ -404,6 +591,7 @@ describe('what stays as it was', () => {
   });
 
   it('dismissing closes the task and needs no check', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, 'Ohne Bezug, nur Werbung für Sie.');
     expect(l.status).toBe('needs_review');
@@ -425,6 +613,7 @@ describe('values read from the letter', () => {
   ];
 
   it('shows the deadline in the queue before a case is assigned', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, [
       'Allgemeines Schreiben ohne Namen.',
@@ -532,6 +721,43 @@ describe('values read from the letter', () => {
     expect(await type()).toBe('rejection');
   });
 
+  it('reading again keeps what a person confirmed', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, [
+      'Bescheid über die Erstattung von Beiträgen. Ihrem Antrag wird entsprochen.',
+      'Bitte antworten Sie bis zum 15.01.2027.',
+    ]);
+    expect(l.status).toBe('needs_review');
+    expect(l.letterType).toBe('refund_decision');
+    await fact(l.id, { field: 'kind', value: 'rejection', note: 'Page 1' });
+    await fact(l.id, { field: 'deadline', value: '2027-01-20' });
+    const again = await call(
+      'case_manager',
+      'POST',
+      `/admin/letters/${l.id}/read`
+    );
+    expect(again.status).toBe(200);
+    expect(
+      (await one(lawFirmLetters, eq(lawFirmLetters.id, l.id))).letterType
+    ).toBe('rejection');
+    expect((await taskOf(`drv_letter:${l.id}`)).hardDeadline).toBe(
+      '2027-01-20'
+    );
+    const { review } = (
+      await call('case_manager', 'GET', `/admin/letters/${l.id}/review`)
+    ).body;
+    const of = (field: string) =>
+      review.facts.find((f: any) => f.field === field);
+    expect(of('kind')).toMatchObject({
+      suggested: 'refund_decision',
+      decided: { value: 'rejection' },
+    });
+    expect(of('deadline')).toMatchObject({
+      suggested: '2027-01-15',
+      decided: { value: '2027-01-20' },
+    });
+  });
+
   it('confirms the case apart from the kind, and only the one it is on', async () => {
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
@@ -548,6 +774,7 @@ describe('values read from the letter', () => {
   });
 
   it('refuses unknown values, and changes on a closed letter', async () => {
+    await readers();
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
     for (const body of [

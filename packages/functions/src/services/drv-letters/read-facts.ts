@@ -104,7 +104,7 @@ export interface LetterReading {
   /** "V0900", with the month of the form version where it is printed. */
   forms: { number: string; version: string | null; page: number }[];
   requests: ReadRequest[];
-  /** Pages without readable text. */
+  /** Pages where something stands that could not be read. */
   unreadablePages: number[];
 }
 
@@ -118,6 +118,12 @@ export const plainText = (page: string) =>
 /** At least one word or number: anything less was not read. */
 export const isReadable = (page: string) =>
   /[\p{L}\d]{2}/u.test(plainText(page));
+
+/**
+ * Nothing on the page, or only its number: the empty back of a scan. A page
+ * where the reading found a picture and no text is unreadable, not blank.
+ */
+export const isBlank = (page: string) => /^[\s\-–—.]*\d?[\s\-–—.]*$/.test(page);
 
 /**
  * Sentences and list lines of a page. A line break inside a sentence does
@@ -464,6 +470,8 @@ export function readLetterFacts(pages: string[]): LetterReading {
     // The answer on a form is not a request.
     requests:
       state === 'completed_response' || state === 'blank_form' ? [] : requests,
-    unreadablePages: read.filter((p) => !isReadable(p.text)).map((p) => p.page),
+    unreadablePages: pages.flatMap((text, i) =>
+      isReadable(text) || isBlank(text) ? [] : [i + 1]
+    ),
   };
 }

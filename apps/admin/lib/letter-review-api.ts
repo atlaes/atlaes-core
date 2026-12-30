@@ -70,6 +70,8 @@ export interface ReviewPage {
   page: number | null;
   original: string;
   readable: boolean;
+  /** Nothing on it: needs no translation. */
+  blank: boolean;
   translation: string | null;
   problems: string[];
 }
@@ -94,6 +96,8 @@ export interface LetterReview {
     attempts: number;
     error: string | null;
     enabled: boolean;
+    /** The check of the original is the rule for this letter. */
+    checkRequired: boolean;
     mayRequest: boolean;
   };
   original: {

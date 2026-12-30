@@ -8,6 +8,7 @@ import {
   FACT_LABELS,
   factText,
   KIND_LABELS,
+  otherReading,
   PERSON_LABELS,
   readingHints,
   STATE_LABELS,
@@ -133,6 +134,7 @@ function FactRow({
   const save = useDecideFact(letterId);
   const value = currentValue(fact);
   const last = fact.history[0];
+  const other = otherReading(fact, date);
   return (
     <li className="space-y-1.5 py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -159,6 +161,12 @@ function FactRow({
       ) : (
         <p className="font-medium text-gray-900">
           {factText(field, value, date)}
+        </p>
+      )}
+      {other && (
+        <p className="text-xs text-gray-600">
+          The platform reads: {other}. The confirmed value stays until you
+          correct it.
         </p>
       )}
       {evidenceOf(field, review.reading).map((e, i) => (

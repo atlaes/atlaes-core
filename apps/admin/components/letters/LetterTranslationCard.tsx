@@ -46,6 +46,16 @@ export function LetterTranslationCard() {
         </div>
       ) : (
         <div className="mt-3 max-w-md space-y-4 text-sm text-gray-900">
+          {!value.enabled && value.german_readers.length === 0 && (
+            <p
+              role="status"
+              className="rounded-md bg-amber-50 px-3 py-2 text-amber-900"
+            >
+              The reading check is not active yet: letters are closed without a
+              German reader. It starts with the first letter that comes in after
+              you turn on the translation or name a German reader.
+            </p>
+          )}
           <label className="flex items-start gap-2">
             <input
               type="checkbox"
@@ -61,15 +71,17 @@ export function LetterTranslationCard() {
               <span className="mt-0.5 block text-xs text-gray-500">
                 Sends the full text of each new letter to the translation
                 service (Mistral). Turn it on only when data protection has
-                agreed. While it is off, a German reader checks every new
-                letter.
+                agreed. Open letters that came in while it was off are
+                translated too.
               </span>
             </span>
           </label>
           <fieldset disabled={save.isPending}>
             <legend className="font-medium">German readers</legend>
             <p className="mb-2 text-xs text-gray-500">
-              They may confirm a German original. Managers always may.
+              They may confirm a German original. Managers always may. Once one
+              is named, a new letter without a complete translation can only be
+              closed after that check. Letters already here are not held up.
             </p>
             {people.length === 0 && (
               <p className="text-gray-500">No case managers yet.</p>

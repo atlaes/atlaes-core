@@ -39,7 +39,6 @@ import {
   LawFirmLettersService,
   deps as letterDeps,
 } from '../services/law-firm-letters';
-import { recordOriginalCheck } from '../services/drv-letters/original-check';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { PayoutEmailService } from '../services/payout-emails';
 import { StaffRolesService } from '../services/staff-roles';
@@ -532,8 +531,7 @@ async function letterTask(letterId: string) {
   const rows = await db
     .select()
     .from(staffTasks)
-    // Not the check of the German original (letter-reading.db.test.ts).
-    .where(eq(staffTasks.dedupeKey, `drv_letter:${letterId}`));
+    .where(eq(staffTasks.sourceId, letterId));
   expect(rows).toHaveLength(1);
   return rows[0];
 }
@@ -707,11 +705,6 @@ describe('automatic: DRV letters', () => {
       title: 'Review DRV letter',
       status: 'open',
     });
-    await recordOriginalCheck(
-      id,
-      { outcome: 'checked', note: 'Read' },
-      ids.manager
-    );
     await LawFirmLettersService.complete(
       id,
       { action: 'mark_handled', note: 'Nothing to do' },
@@ -1093,10 +1086,7 @@ describe('work from before the tasks', () => {
               alert.id,
             ])
           )
-      )
-        // Not the check of the German original of these letters.
-        .filter((t: any) => t.type !== 'letter_original')
-        .sort((a: any, b: any) => a.dedupeKey.localeCompare(b.dedupeKey));
+      ).sort((a: any, b: any) => a.dedupeKey.localeCompare(b.dedupeKey));
 
     const dry = await call('manager', 'POST', '/backfill', {});
     expect(dry.status).toBe(200);

@@ -39,6 +39,7 @@ import { lockTask, updateFacts } from '../staff-tasks/store';
 import type { LetterRow } from './filing';
 import {
   covered,
+  isCheckRequired,
   isUnderstood,
   isWaiting,
   mayCheckOriginal,
@@ -46,6 +47,7 @@ import {
   textsOf,
 } from './original-check';
 import {
+  isBlank,
   isReadable,
   LETTER_KINDS,
   LETTER_STATES,
@@ -151,7 +153,11 @@ export async function letterBadges(
   letters: LetterRow[]
 ): Promise<Map<string, LetterBadge>> {
   const ids = letters.map((l) => l.id);
-  const [texts, facts] = await Promise.all([textsOf(ids), factsOf(ids)]);
+  const [texts, facts, setting] = await Promise.all([
+    textsOf(ids),
+    factsOf(ids),
+    OpsSettingsService.letterTranslation(),
+  ]);
   const out = new Map<string, LetterBadge>();
   for (const l of letters) {
     const text = texts.get(l.id);
@@ -161,6 +167,7 @@ export async function letterBadges(
     if (!text && !decided) continue;
     const held =
       !!text &&
+      isCheckRequired(text, setting) &&
       isOpen(l) &&
       l.status !== 'outside' &&
       !isUnderstood(text) &&
@@ -189,6 +196,8 @@ export interface ReviewPage {
   page: number | null;
   original: string;
   readable: boolean;
+  /** Nothing on it, e.g. the empty back of a scan: needs no translation. */
+  blank: boolean;
   translation: string | null;
   problems: string[];
 }
@@ -218,6 +227,8 @@ export interface LetterReview {
     attempts: number;
     error: string | null;
     enabled: boolean;
+    /** The check of the original is the rule for this letter. */
+    checkRequired: boolean;
     /** Turned on since: staff can ask for it. */
     mayRequest: boolean;
   };
@@ -256,6 +267,7 @@ function pagesOf(
             page: null,
             original: ocrText,
             readable: true,
+            blank: false,
             translation: null,
             problems: [],
           },
@@ -267,6 +279,7 @@ function pagesOf(
       page: p.page,
       original: p.text,
       readable: isReadable(p.text),
+      blank: isBlank(p.text),
       translation: t?.text || null,
       problems: t?.problems ?? [],
     };
@@ -336,6 +349,7 @@ export async function letterReview(
       attempts: text?.translationAttempts ?? 0,
       error: text?.translationError ?? null,
       enabled: setting.enabled,
+      checkRequired: !!text && isCheckRequired(text, setting),
       mayRequest: setting.enabled && text?.translationStatus === 'off',
     },
     original:

@@ -9,14 +9,18 @@
  *  - Off unless a manager turned it on under Settings: until then no text
  *    is sent anywhere for translation.
  *  - Without a complete translation the letter waits for a German reader
- *    (./original-check.ts): one task, and no closing before that.
+ *    (./original-check.ts): one task, and no closing before that, once that
+ *    rule is active.
+ *  - Reading is limited too: after MAX_READ_ATTEMPTS without a stored text
+ *    the letter counts as not readable and staff get a task.
  *
  * Letters from before migration 0099 have no text row and stay as they are.
  */
 
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, lte, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
+import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import {
   letterTexts,
   type LetterTextPage,
@@ -29,8 +33,13 @@ import { postMistralChat } from '../mistral-chat';
 import { OpsSettingsService } from '../ops-settings';
 import { guarded } from '../staff-tasks/guarded';
 import type { Executor } from '../staff-tasks/store';
-import { syncOriginalTask } from './original-check';
-import { isReadable, readLetterFacts } from './read-facts';
+import { whenTableExists } from '../../utils/missing-table';
+import {
+  isRuleActive,
+  MAX_READ_ATTEMPTS,
+  syncOriginalTask,
+} from './original-check';
+import { isBlank, isReadable, readLetterFacts } from './read-facts';
 
 /** The first try and one retry. */
 export const MAX_ATTEMPTS = 2;
@@ -97,7 +106,101 @@ export const translator = { translate: translateWithMistral };
 /** With the letter: its text is still to come. */
 export function expectText(exec: Executor, letterId: string): Promise<void> {
   return guarded(exec, 'letter text expected', { letterId }, async (tx) => {
-    await tx.insert(letterTexts).values({ letterId }).onConflictDoNothing();
+    const checkRequired = isRuleActive(
+      await OpsSettingsService.letterTranslation()
+    );
+    await tx
+      .insert(letterTexts)
+      .values({ letterId, checkRequired })
+      .onConflictDoNothing();
+  });
+}
+
+/** After the first try 15 minutes, then an hour. */
+const FIRST_WAIT = sql`interval '15 minutes'`;
+
+/** Due for another reading: not begun for a while, or the wait is over. */
+export const isReadingDue = (now: Date) =>
+  and(
+    eq(letterTexts.translationStatus, 'waiting'),
+    isNull(letterTexts.pages),
+    sql`coalesce(${letterTexts.readAfter}, ${letterTexts.updatedAt} + ${FIRST_WAIT}) <= ${now.toISOString()}::timestamptz`
+  );
+
+/**
+ * Counts a reading before it begins, so that one that takes the server down
+ * counts too. With `due` only when the letter is due and has a try left;
+ * false: it is not, or another run took it.
+ */
+export async function countReading(
+  letterId: string,
+  due?: Date
+): Promise<boolean> {
+  const rows = await whenTableExists<{ id: string }[]>(
+    () =>
+      db
+        .update(letterTexts)
+        .set({
+          readAttempts: sql`${letterTexts.readAttempts} + 1`,
+          readAfter: sql`now() + ${FIRST_WAIT} * power(4, least(${letterTexts.readAttempts}, 1))`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(letterTexts.letterId, letterId),
+            isNull(letterTexts.pages),
+            due
+              ? and(
+                  isReadingDue(due),
+                  lt(letterTexts.readAttempts, MAX_READ_ATTEMPTS)
+                )
+              : undefined
+          )
+        )
+        .returning({ id: letterTexts.letterId }),
+    []
+  );
+  return rows.length > 0;
+}
+
+const NOT_READ = 'The letter could not be read';
+
+/** The last try left no text: staff see it, and one task is open for it. */
+export async function giveUpReading(letterId: string): Promise<boolean> {
+  return db.transaction(async (tx: any) => {
+    const rows = await tx
+      .update(letterTexts)
+      .set({
+        translationStatus: 'failed',
+        translationError: NOT_READ,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(letterTexts.letterId, letterId),
+          eq(letterTexts.translationStatus, 'waiting'),
+          isNull(letterTexts.pages),
+          sql`${letterTexts.readAttempts} >= ${MAX_READ_ATTEMPTS}`
+        )
+      )
+      .returning({ id: letterTexts.letterId });
+    if (!rows.length) return false;
+    await tx
+      .update(lawFirmLetters)
+      .set({
+        ocrStatus: 'failed',
+        ocrError: NOT_READ,
+        matchReason: sql`case when ${lawFirmLetters.status} = 'needs_review' then 'ocr_failed' else ${lawFirmLetters.matchReason} end`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(lawFirmLetters.id, letterId),
+          eq(lawFirmLetters.ocrStatus, 'waiting')
+        )
+      );
+    await syncOriginalTask(tx, letterId, { actorId: null, reason: NOT_READ });
+    return true;
   });
 }
 
@@ -128,7 +231,7 @@ export function storeText(
           .update(letterTexts)
           .set({
             translationStatus: 'failed',
-            translationError: 'The letter could not be read',
+            translationError: NOT_READ,
             updatedAt: now,
           })
           .where(eq(letterTexts.letterId, letterId));
@@ -142,6 +245,7 @@ export function storeText(
       .set({
         pages: numbered,
         reading: readLetterFacts(pages),
+        readAfter: null,
         translationStatus: enabled ? 'waiting' : 'off',
         translationAttempts: 0,
         translation: null,
@@ -283,7 +387,10 @@ async function run(first: LetterTextRow): Promise<void> {
     }
   }
 
-  const unreadable = pages.filter((p) => !isReadable(p.text));
+  // The empty back of a scan is complete as it is.
+  const unreadable = pages.filter(
+    (p) => !isReadable(p.text) && !isBlank(p.text)
+  );
   const translated = list();
   const complete = pages.length > 0 && !unreadable.length && !todo().length;
   await finish(row, {

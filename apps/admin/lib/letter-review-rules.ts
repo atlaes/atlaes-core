@@ -92,6 +92,16 @@ export const factOf = (
 export const currentValue = (f: FactView | undefined): unknown =>
   f?.decided ? f.decided.value : (f?.suggested ?? null);
 
+/**
+ * What the platform reads, beside a confirmed value that differs from it;
+ * null: nothing to show. A person decides, the value does not change.
+ */
+export function otherReading(f: FactView, date: FormatDate): string | null {
+  if (!f.decided || f.field === 'reply_date' || f.field === 'case') return null;
+  const read = factText(f.field, f.suggested, date);
+  return read === factText(f.field, f.decided.value, date) ? null : read;
+}
+
 /** Where in the letter a read value stands. */
 export function evidenceOf(
   field: FactField,
@@ -136,7 +146,7 @@ export function readingHints(
 
 /** The state of the translation and of the check, for the banner. */
 export function originalNotice(
-  review: Pick<LetterReview, 'translation' | 'original'>
+  review: Pick<LetterReview, 'translation' | 'original' | 'pages'>
 ): { tone: Tone; text: string } {
   const { translation: t, original: o } = review;
   if (!t.status)
@@ -156,17 +166,26 @@ export function originalNotice(
       tone: 'bad',
       text: 'Part of the letter cannot be read. Ask the client for a legible copy.',
     };
+  const unread = !review.pages.length;
   if (t.status === 'waiting' || t.status === 'running')
     return {
       tone: 'wait',
-      text: 'The translation is being made. The letter cannot be closed before.',
+      text: `${
+        unread ? 'The letter is being read.' : 'The translation is being made.'
+      }${t.checkRequired ? ' The letter cannot be closed before.' : ''}`,
     };
-  const why =
-    t.status === 'off'
+  const why = unread
+    ? 'The platform could not read this letter.'
+    : t.status === 'off'
       ? 'There is no translation: it is turned off.'
       : t.status === 'incomplete'
         ? 'The translation is not complete.'
         : 'The letter could not be translated.';
+  if (!t.checkRequired)
+    return {
+      tone: unread ? 'wait' : 'neutral',
+      text: `${why} Read the original.`,
+    };
   return {
     tone: 'wait',
     text: `${why} A German reader has to check the original before the letter can be closed.`,
@@ -281,6 +300,11 @@ export function suggestedSteps(review: Pick<LetterReview, 'facts'>): string[] {
  */
 export const pdfPage = (url: string, page: number) =>
   `${url.split('#')[0]}#page=${page}&view=Fit&pagemode=none`;
+
+/** Links to the file work for five minutes; after four a new one is used. */
+export const LINK_FRESH_MS = 4 * 60_000;
+export const isFreshLink = (loadedAt: number, now: number) =>
+  now - loadedAt < LINK_FRESH_MS;
 
 export const clampPage = (page: number, count: number) =>
   Math.min(Math.max(1, page), Math.max(1, count));

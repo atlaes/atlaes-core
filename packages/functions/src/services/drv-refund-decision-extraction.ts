@@ -4,6 +4,7 @@ import {
   MistralTimeoutError,
   mistralFetch,
   postMistralChat,
+  providerRequestId,
   startMistralDeadline,
   type MistralDeadline,
 } from './mistral-chat';
@@ -261,8 +262,7 @@ async function requestMistralOcrPages({
   if (!response.ok) {
     logger.error('Mistral OCR failed (DRV refund decision)', {
       status: response.status,
-      fileName,
-      body: JSON.stringify(responseJson).slice(0, 1000),
+      requestId: providerRequestId(response),
     });
     throw new DrvRefundDecisionExtractionProviderError(
       'DRV refund decision OCR failed'
@@ -271,7 +271,10 @@ async function requestMistralOcrPages({
 
   const raw = Array.isArray(responseJson?.pages) ? responseJson.pages : [];
   const pages: string[] = raw.map((page: { markdown?: unknown }) =>
-    typeof page?.markdown === 'string' ? page.markdown : ''
+    // PostgreSQL stores no NUL and no half of a surrogate pair.
+    typeof page?.markdown === 'string'
+      ? page.markdown.replace(/[\0\p{Surrogate}]/gu, ' ')
+      : ''
   );
   if (!pages.join('').trim()) {
     throw new DrvRefundDecisionExtractionProviderError(
@@ -314,7 +317,7 @@ async function requestMistralExtraction({
   if (!response.ok) {
     logger.error('Mistral DRV refund decision extraction failed', {
       status: response.status,
-      body: JSON.stringify(responseJson).slice(0, 1000),
+      requestId: providerRequestId(response),
     });
     throw new DrvRefundDecisionExtractionProviderError(
       'DRV refund decision extraction failed'

@@ -22,6 +22,8 @@ import {
   type LetterChannel,
   type LetterSourceType,
 } from '../../drizzle/schema/law-firm-letters';
+import { letterFacts } from '../../drizzle/schema/letter-texts';
+import { whenTableExists } from '../../utils/missing-table';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   classifyLetter,
@@ -32,7 +34,12 @@ import { checkKnownCase } from './known-case';
 import { joinOcrPages } from '../drv-refund-decision-extraction';
 import { closeCertainCopies } from './decision-copies';
 import { syncOriginalTask } from './original-check';
-import { expectText, startTranslation, storeText } from './translation';
+import {
+  countReading,
+  expectText,
+  startTranslation,
+  storeText,
+} from './translation';
 import {
   CASE_COLUMNS,
   deps,
@@ -168,14 +175,42 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
   });
 }
 
+/** A person confirmed or corrected the kind of this letter. */
+const kindDecided = async (tx: any, letterId: string): Promise<boolean> =>
+  (
+    await whenTableExists<{ id: string }[]>(
+      // In a savepoint: before migration 0100 the reading goes on.
+      () =>
+        tx.transaction((t: any) =>
+          t
+            .select({ id: letterFacts.id })
+            .from(letterFacts)
+            .where(
+              and(
+                eq(letterFacts.letterId, letterId),
+                eq(letterFacts.field, 'kind')
+              )
+            )
+            .limit(1)
+        ),
+      []
+    )
+  ).length > 0;
+
 /**
  * Reads the letter and matches it, or tries that again (`actorId`: the
  * staff member who asked). Only a letter still under "Needs matching"
- * changes: whatever staff did meanwhile stays.
+ * changes: whatever staff did meanwhile stays, and so does the kind a
+ * person confirmed. A new reading is only shown beside it (./facts.ts).
  */
 export async function readLetter(
   letterId: string,
-  opts: { actorId?: string | null; bytes?: Buffer } = {}
+  opts: {
+    actorId?: string | null;
+    bytes?: Buffer;
+    /** The caller counted this try already. */
+    counted?: boolean;
+  } = {}
 ): Promise<void> {
   const [letter]: LetterRow[] = await db
     .select()
@@ -183,6 +218,7 @@ export async function readLetter(
     .where(eq(lawFirmLetters.id, letterId))
     .limit(1);
   if (!letter) return;
+  if (!opts.counted) await countReading(letterId);
 
   let text: string | null = null;
   let pages: string[] | null = null;
@@ -238,7 +274,10 @@ export async function readLetter(
         : { ocrStatus: 'failed', ocrError };
     const decision = now.channel === 'client_decision';
     const waiting = now.status === 'needs_review' && !now.claimId && !decision;
-    const letterType = text ? classifyLetter(text) : now.letterType;
+    const letterType =
+      text && !(await kindDecided(tx, letterId))
+        ? classifyLetter(text)
+        : now.letterType;
     const [row]: LetterRow[] = await tx
       .update(lawFirmLetters)
       .set({

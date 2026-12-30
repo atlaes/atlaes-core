@@ -1,9 +1,15 @@
 /**
  * When a letter has no complete translation, a German reader checks the
  * original (handover v1.2 ch. 05): one staff task per letter, and the
- * letter is not closed before. Letters without a text row (from before
- * migration 0099), letters on claims of other services and the client's
- * copy of a decision (checked on the claim) are not affected.
+ * letter is not closed before.
+ *
+ * The rule is active once translation is turned on or a German reader is
+ * named under Settings, and only for letters that came in since. Letters on
+ * claims of other services and the client's copy of a decision (checked on
+ * the claim) are not affected.
+ *
+ * A letter the platform gave up reading gets the same task in any case, so
+ * that somebody looks at it; without the rule it holds nothing up.
  */
 
 import { eq, inArray } from 'drizzle-orm';
@@ -21,7 +27,10 @@ import {
 } from '../../drizzle/schema/letter-texts';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { can, type StaffRole } from '../../utils/staff-roles';
-import { OpsSettingsService } from '../ops-settings';
+import {
+  OpsSettingsService,
+  type LetterTranslationSetting,
+} from '../ops-settings';
 import { guarded } from '../staff-tasks/guarded';
 import {
   lockTask,
@@ -42,6 +51,23 @@ type TextState = Pick<
 /** Understood: translated completely, or read by a German reader. */
 export const isUnderstood = (t: TextState) =>
   t.originalOutcome === 'checked' || t.translationStatus === 'done';
+
+export const isRuleActive = (s: LetterTranslationSetting) =>
+  s.enabled || s.german_readers.length > 0;
+
+/** The letter needs the check: by the rule now, and when it came in. */
+export const isCheckRequired = (
+  t: Pick<LetterTextRow, 'checkRequired'>,
+  s: LetterTranslationSetting
+) => t.checkRequired && isRuleActive(s);
+
+/** Readings without a text before a person has to look (./translation.ts). */
+export const MAX_READ_ATTEMPTS = 3;
+
+const isGivenUp = (t: LetterTextRow) =>
+  !t.pages &&
+  t.translationStatus === 'failed' &&
+  t.readAttempts >= MAX_READ_ATTEMPTS;
 
 export const isWaiting = (t: TextState) =>
   t.translationStatus === 'waiting' || t.translationStatus === 'running';
@@ -83,7 +109,11 @@ export async function originalBlock(
   action: LetterNextStep
 ): Promise<string | null> {
   const text = await textOf(db, letter.id);
-  return text && (await covered(letter)) ? closingBlock(text, action) : null;
+  if (!text) return null;
+  const setting = await OpsSettingsService.letterTranslation();
+  return isCheckRequired(text, setting) && (await covered(letter))
+    ? closingBlock(text, action)
+    : null;
 }
 
 /** The staff task follows the letter; safe to call at any time. */
@@ -109,7 +139,11 @@ export function syncOriginalTask(
       !!l && (l.status === 'needs_review' || l.nextStepStatus === 'pending');
     const inWork = open && l.status !== 'outside' && (await covered(l));
     const settled = !!text && (isUnderstood(text) || !!text.originalCheckedAt);
-    if (!text || !inWork || settled) {
+    const needed =
+      !!text &&
+      (isGivenUp(text) ||
+        isCheckRequired(text, await OpsSettingsService.letterTranslation()));
+    if (!text || !needed || !inWork || settled) {
       if (task?.status === 'open')
         await setClosed(
           tx,
@@ -132,7 +166,9 @@ export function syncOriginalTask(
       dedupeKey: originalKey(letterId),
       source: { type: 'letter_text', id: letterId },
       claimId,
-      detail: WHY[text.translationStatus] ?? null,
+      detail: isGivenUp(text)
+        ? 'The letter could not be read by the platform.'
+        : (WHY[text.translationStatus] ?? null),
       receivedAt: text.createdAt,
       rule: 'letter_without_translation',
       // One task per letter, and its clock never starts again.
