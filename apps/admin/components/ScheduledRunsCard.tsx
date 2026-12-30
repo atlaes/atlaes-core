@@ -13,6 +13,7 @@ import {
 
 const STATE: Record<ScheduledJob['state'], [Tone, string]> = {
   ok: ['good', 'OK'],
+  problems: ['wait', 'Finished with problems'],
   running: ['info', 'Running'],
   waiting: ['neutral', 'No run yet'],
   failed: ['bad', 'Failed'],
@@ -46,7 +47,7 @@ export function ScheduledRunsCard() {
       <h2 className="text-sm font-semibold text-gray-900">Scheduled runs</h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         Work the platform does by itself every day, for all services. Tell the
-        developers when one failed or did not run.
+        developers when one failed, had problems or did not run.
       </p>
       {jobs.isLoading ? (
         <Spinner />

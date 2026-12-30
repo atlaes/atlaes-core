@@ -1,7 +1,12 @@
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
-import { SCHEDULED_JOBS, jobState, lastPlannedRun } from './scheduled-jobs';
+import {
+  SCHEDULED_JOBS,
+  itemProblems,
+  jobState,
+  lastPlannedRun,
+} from './scheduled-jobs';
 
 const at = (iso: string) => new Date(`${iso}:00Z`);
 const run = (
@@ -58,6 +63,27 @@ describe('scheduled jobs', () => {
     const started = run('2027-01-12T06:30', 'running');
     expect(state(started, '2027-01-12T06:33')).toBe('running');
     expect(state(started, now)).toBe('unfinished');
+  });
+
+  it('finished, but not everything worked', () => {
+    expect(itemProblems('leads_reminders', { sent: 0, failed: 12 })).toBe(
+      '12 of 12 due reminders were not sent'
+    );
+    expect(
+      itemProblems('leads_reminders', { due: 5, sent: 5, failed: 0 })
+    ).toBeNull();
+    expect(
+      itemProblems('payout_emails', { invoices: { found: 3, missing: 1 } })
+    ).toBe('1 of 3 missing invoices still missing');
+    expect(itemProblems('payout_emails', { invoices: null })).toBeNull();
+    expect(itemProblems('client_updates', null)).toBeNull();
+    const last = run('2027-01-12T06:30', 'ok', '2 of 3 due');
+    expect(
+      jobState('client_updates', last, since, at('2027-01-12T07:05'))
+    ).toEqual({
+      state: 'problems',
+      warning: 'The last run finished with problems: 2 of 3 due.',
+    });
   });
 
   it('missing: no run at the last planned time, whatever came before', () => {

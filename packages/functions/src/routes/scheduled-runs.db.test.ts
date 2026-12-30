@@ -66,6 +66,18 @@ describe('scheduled runs', () => {
     expect(job.lastSuccessAt).toBe(job.lastRun!.startedAt);
   });
 
+  it('failed items: finished with problems, not a success', async () => {
+    const body = { ok: true, due: 12, sent: 0, failed: 12 };
+    const res = await recordRun(JOB, answer(200, body));
+    expect(res).toEqual({ statusCode: 200, body: JSON.stringify(body) });
+    expect(await jobNow()).toMatchObject({
+      state: 'problems',
+      warning:
+        'The last run finished with problems: 12 of 12 due reminders were not sent.',
+      lastSuccessAt: null,
+    });
+  });
+
   it('records a failed one: 500, a failed part, or an exception', async () => {
     await recordRun(JOB, answer(200, {}));
     const good = (await jobNow()).lastSuccessAt;

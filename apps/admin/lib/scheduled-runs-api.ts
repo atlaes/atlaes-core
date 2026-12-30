@@ -6,7 +6,14 @@ export interface ScheduledJob {
   label: string;
   /** Every day at this time, UTC, e.g. "06:30". */
   dailyAtUtc: string;
-  state: 'ok' | 'running' | 'waiting' | 'failed' | 'unfinished' | 'missing';
+  state:
+    | 'ok'
+    | 'problems'
+    | 'running'
+    | 'waiting'
+    | 'failed'
+    | 'unfinished'
+    | 'missing';
   warning: string | null;
   lastRun: {
     startedAt: string;

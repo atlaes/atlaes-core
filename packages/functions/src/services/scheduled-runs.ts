@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
@@ -19,6 +19,7 @@ import {
 import {
   SCHEDULED_JOBS,
   SCHEDULED_JOB_KEYS,
+  itemProblems,
   jobState,
   type JobState,
   type ScheduledJob,
@@ -87,7 +88,8 @@ export type NoteProblem = (what: string, error: unknown) => void;
 
 /**
  * Runs a job's handler and records it. Failed: it threw, answered 500 or
- * noted a problem. The answer and the error are passed on unchanged.
+ * noted a problem. Finished, but with items that failed: 'ok' with those in
+ * `error`. The answer and the error are passed on unchanged.
  */
 export async function recordRun<T extends { statusCode: number; body: string }>(
   job: ScheduledJob,
@@ -103,14 +105,18 @@ export async function recordRun<T extends { statusCode: number; body: string }>(
     error: null,
     result: null,
   };
-  const finish = (ok: boolean, result: Record<string, unknown> | null) =>
-    save({
+  const finish = (ok: boolean, result: Record<string, unknown> | null) => {
+    const items = itemProblems(job, result);
+    return save({
       ...run,
       finishedAt: new Date(),
       status: ok && !problems.length ? 'ok' : 'failed',
-      error: problems.join('; ').slice(0, 1000) || null,
+      error:
+        [...problems, ...(items ? [items] : [])].join('; ').slice(0, 1000) ||
+        null,
       result,
     });
+  };
   await save(run);
   let response: T;
   try {
@@ -153,7 +159,7 @@ export async function scheduledJobs(
 ): Promise<JobView[]> {
   const latest = async (
     job: string,
-    status?: string
+    success = false
   ): Promise<ScheduledRunRow | null> => {
     const [row] = await db
       .select()
@@ -161,7 +167,8 @@ export async function scheduledJobs(
       .where(
         and(
           eq(scheduledRuns.job, job),
-          status ? eq(scheduledRuns.status, status) : undefined
+          success ? eq(scheduledRuns.status, 'ok') : undefined,
+          success ? isNull(scheduledRuns.error) : undefined
         )
       )
       .orderBy(desc(scheduledRuns.startedAt))
@@ -173,7 +180,7 @@ export async function scheduledJobs(
     SCHEDULED_JOB_KEYS.map(async (job) => {
       const [last, success] = await Promise.all([
         latest(job),
-        latest(job, 'ok'),
+        latest(job, true),
       ]);
       return {
         job,

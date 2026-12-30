@@ -27,15 +27,42 @@ export const RUN_GRACE_MS = 30 * MINUTE;
 /** Clocks may differ a little. */
 const EARLY_MS = 5 * MINUTE;
 
+/**
+ * What a finished run could not do, from the counts it returned: single
+ * e-mails or cases that failed do not fail the run itself.
+ */
+export function itemProblems(
+  job: ScheduledJob,
+  result: Record<string, unknown> | null
+): string | null {
+  const count = (value: unknown) => (typeof value === 'number' ? value : 0);
+  if (job === 'leads_reminders') {
+    const failed = count(result?.failed);
+    const due = count(result?.due) || count(result?.sent) + failed;
+    return failed ? `${failed} of ${due} due reminders were not sent` : null;
+  }
+  if (job === 'payout_emails') {
+    const invoices = result?.invoices as Record<string, unknown> | null;
+    const missing = count(invoices?.missing);
+    return missing
+      ? `${missing} of ${count(invoices?.found) || missing} missing invoices still missing`
+      : null;
+  }
+  return null;
+}
+
 export interface RunTimes {
   startedAt: Date;
   finishedAt: Date | null;
   status: string;
+  /** With status 'ok': what the run could not do (itemProblems). */
   error: string | null;
 }
 
 export type JobState =
   | 'ok'
+  /** Finished, but some items failed. */
+  | 'problems'
   | 'running'
   /** Recording began after the last planned time. */
   | 'waiting'
@@ -85,7 +112,13 @@ function endOf(
   run: RunTimes,
   now: Date
 ): { state: JobState; warning: string | null } {
-  if (run.status === 'ok') return { state: 'ok', warning: null };
+  if (run.status === 'ok')
+    return run.error
+      ? {
+          state: 'problems',
+          warning: `The last run finished with problems: ${run.error}.`,
+        }
+      : { state: 'ok', warning: null };
   if (run.status === 'failed')
     return {
       state: 'failed',

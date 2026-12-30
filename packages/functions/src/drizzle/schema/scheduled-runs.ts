@@ -21,7 +21,7 @@ export const scheduledRuns = shared.table(
     startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
     status: varchar('status', { length: 10 }).notNull(), // running | ok | failed
-    // Short and without personal data.
+    // Short and without personal data. With 'ok': the items that failed.
     error: text('error'),
     // Counts only.
     result: jsonb('result').$type<Record<string, unknown>>(),
