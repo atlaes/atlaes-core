@@ -205,8 +205,10 @@ export type AwardBasis = 'additional' | 'cumulative';
 
 export interface EscrowDecision {
   decisionId: string;
-  /** False until the payout is matched: the client sees nothing of it. */
+  /** False until the payout is matched, or while `endedUndecided`. */
   openToClient: boolean;
+  /** Matched, but the claim ended and no manager decided to go on. */
+  endedUndecided: boolean;
   receivedAt: string;
   /** Review date requested from the client (separate from the deadline). */
   reviewBy: string;

@@ -36,7 +36,11 @@ import {
   OVERRIDE_REASON_MIN,
 } from '@/components/DecisionOverride';
 import { getClaimDetail } from '@/lib/admin-api';
-import { releaseStatus, waitsForInvoice } from '@/lib/release-status';
+import {
+  ENDED_CLIENT_TEXT,
+  releaseStatus,
+  waitsForInvoice,
+} from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
 import { ManagerOnly } from './ManagerOnly';
@@ -556,11 +560,13 @@ function DecisionDeadline({
           ? f.status === 'unverified'
             ? 'The client sees “Check the objection deadline in your decision now”.'
             : 'The client sees this date.'
-          : `The client sees nothing yet: the decision opens once it is matched to the funds${
-              f.status === 'unverified'
-                ? ', then with “Check the objection deadline in your decision now”.'
-                : ', then with this date.'
-            }`}{' '}
+          : decision.endedUndecided
+            ? ENDED_CLIENT_TEXT
+            : `The client sees nothing yet: the decision opens once it is matched to the funds${
+                f.status === 'unverified'
+                  ? ', then with “Check the objection deadline in your decision now”.'
+                  : ', then with this date.'
+              }`}{' '}
         {f.status === 'unverified' &&
           'Ask Vividius for both dates and enter them here. '}
         Review requested by {formatDate(decision.reviewBy)}
@@ -993,8 +999,10 @@ function ReleaseRow({
           {r.status === 'open' ? (
             <>
               <p className="text-xs">
-                The client can sign the payment instruction once Lexware has
-                created the invoice. Lexware assigns the number.
+                {r.readiness.endedCauses?.length
+                  ? ENDED_CLIENT_TEXT
+                  : 'The client can sign the payment instruction once Lexware has created the invoice.'}{' '}
+                Lexware assigns the number.
               </p>
               {!handTyped && (
                 <Button

@@ -161,6 +161,13 @@ describe('ended claim with a matched payout (db)', () => {
       const st = await PayoutFlowService.getClientState(c.userId);
       expect(st.tasks).toEqual([]);
       expect(st.release?.blockers).toEqual(['ended_claim']);
+      // Staff read the same: closed until a manager decides.
+      const staff = async () =>
+        (await PayoutEscrowService.adminView(c.claimId)).decision;
+      expect(await staff()).toMatchObject({
+        openToClient: false,
+        endedUndecided: true,
+      });
       await expect(sign(c, version!)).rejects.toMatchObject({
         status: 409,
         code: 'ended_claim',
@@ -174,6 +181,10 @@ describe('ended claim with a matched payout (db)', () => {
 
       await inviteAnyway(c);
       expect(await kinds(c)).toEqual(['release_refund']);
+      expect(await staff()).toMatchObject({
+        openToClient: true,
+        endedUndecided: false,
+      });
       expect((await sign(c, version!)).release.status).toBe('signed');
       expect((await lines(c)).length).toBeGreaterThan(0);
     }

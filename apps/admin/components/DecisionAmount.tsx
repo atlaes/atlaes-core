@@ -8,6 +8,7 @@ import {
   type EscrowDecision,
   type EscrowRelease,
 } from '@/lib/escrow-payout-api';
+import { ENDED_CLIENT_TEXT } from '@/lib/release-status';
 import {
   Button,
   ErrorText,
@@ -117,7 +118,9 @@ export function DecisionAmount({
           {euro.format(a.figures.totalEur)}.{' '}
           {decision.openToClient
             ? 'The client sees all three amounts.'
-            : 'The client sees nothing yet; once the payout is open, all three amounts.'}
+            : decision.endedUndecided
+              ? ENDED_CLIENT_TEXT
+              : 'The client sees nothing yet; once the payout is open, all three amounts.'}
         </p>
       )}
       {open ? (

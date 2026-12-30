@@ -41,3 +41,7 @@ export function releaseStatus(
     return { tone: 'bad', text: 'Waiting for the check of the payout details' };
   return { tone: 'wait', text: 'Waiting for the client to sign' };
 }
+
+/** Shown instead of what the client sees, on an ended claim. */
+export const ENDED_CLIENT_TEXT =
+  'The client is not asked to review or sign anything until a manager decides whether to invite them.';

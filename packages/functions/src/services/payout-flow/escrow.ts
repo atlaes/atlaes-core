@@ -1277,13 +1277,19 @@ export class PayoutEscrowService {
       decision: published
         ? {
             decisionId: published.id,
-            // GPR: closed to the client until matched (spec v1.5).
+            // GPR: closed to the client until matched (spec v1.5), and on
+            // an ended claim until a manager decided (as getClientState).
             openToClient:
               !gated ||
               releases.some(
                 (r) =>
-                  r.decisionId === published.id && releaseOpenToClient(gated, r)
+                  r.decisionId === published.id &&
+                  releaseOpenToClient(gated, r) &&
+                  !ended.get(r.id)?.length
               ),
+            endedUndecided: releases.some(
+              (r) => r.decisionId === published.id && !!ended.get(r.id)?.length
+            ),
             receivedAt: published.receivedAt,
             reviewBy: published.clientReviewBy,
             reviewOutcome: published.reviewOutcome ?? null,
