@@ -1,7 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquare, Clock, Scale, Inbox, FileText, Eye, Copy, Check, Mail } from 'lucide-react';
 import {
@@ -32,6 +32,8 @@ import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
+import { useScrollToHash } from '@/components/home/useScrollToHash';
+import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -140,9 +142,9 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Section({ id, title, action, children }: { id?: string; title: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="border-t border-gray-200 pt-4">
+    <section id={id} className="scroll-mt-24 border-t border-gray-200 pt-4">
       <div className="mb-2 flex items-center justify-between">
         <h2 className="text-base font-semibold text-gray-900">{title}</h2>
         {action}
@@ -205,6 +207,8 @@ export default function ClaimDetailPage() {
   const [editingRecipient, setEditingRecipient] = useState(false);
 
   const detailQuery = useQuery({ queryKey: ['admin-claim', id], queryFn: () => getClaimDetail(id), enabled: !!id });
+  // Links from Home name the section of the task.
+  useScrollToHash(!!detailQuery.data, `${id}:${useSearchParams().get('task')}`);
   const isLawFirmClaim = detailQuery.data?.claim.handlingRoute === 'law_firm';
   const exchangeQuery = useQuery({ queryKey: ['admin-claim-correspondence', id], queryFn: () => getClaimCorrespondence(id), enabled: !!id && isLawFirmClaim });
 
@@ -523,14 +527,20 @@ export default function ClaimDetailPage() {
           {isDrv && (
             <StaffTasksCard
               claimId={claim.id}
-              wrap={(body, action) => <Section title="Tasks" action={action}>{body}</Section>}
+              wrap={(body, action) => <Section id="tasks" title="Tasks" action={action}>{body}</Section>}
+            />
+          )}
+          {isDrv && (
+            <InternalReviewsCard
+              claimId={claim.id}
+              wrap={(body, action) => <div id="internal-reviews" className="scroll-mt-6"><Section title="Internal reviews" action={action}>{body}</Section></div>}
             />
           )}
 
           <ClaimReviewCard
             claimId={claim.id}
             claimName={name}
-            wrap={(body) => <Section title="ATLAES check before the law firm"><ClosedCaseLock control="review" note>{body}</ClosedCaseLock></Section>}
+            wrap={(body) => <Section id="review" title="ATLAES check before the law firm"><ClosedCaseLock control="review" note>{body}</ClosedCaseLock></Section>}
             onPreview={setViewer}
             onChanged={invalidate}
           />
@@ -539,7 +549,7 @@ export default function ClaimDetailPage() {
             claimId={claim.id}
             firstName={claim.firstName ?? userInfo?.firstName ?? null}
             onSent={invalidate}
-            wrap={(body, action) => <Section title="Client e-mails" action={action}>{body}</Section>}
+            wrap={(body, action) => <Section id="client-emails" title="Client e-mails" action={action}>{body}</Section>}
           />
 
           <Section
@@ -703,7 +713,7 @@ export default function ClaimDetailPage() {
           {!isBav && (
             <EscrowPayoutCard
               claimId={claim.id}
-              wrap={(body) => <Section title="Escrow payout">{body}</Section>}
+              wrap={(body) => <Section id="payout" title="Escrow payout">{body}</Section>}
             />
           )}
 

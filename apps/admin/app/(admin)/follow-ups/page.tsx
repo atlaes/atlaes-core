@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, CalendarClock } from 'lucide-react';
 import { useCan } from '@/contexts/AuthContext';
 import { CASE_TYPE_LABELS } from '@/lib/admin-api';
+import { keepTask } from '@/lib/staff-home-rules';
 import {
   FOLLOW_UP_COUNTS_KEY,
   getFollowUpCounts,
@@ -98,7 +99,9 @@ export default function FollowUpsPage() {
   const [owner, setOwner] = useState('');
 
   useEffect(() => {
-    router.replace(`/follow-ups?list=${list}&range=${range}`);
+    // The address may name a task from Home (components/home/QueueBar.tsx).
+    router.replace(`/follow-ups?${keepTask(params, { list, range })}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list, range, router]);
 
   const counts = useQuery({

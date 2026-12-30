@@ -96,6 +96,12 @@ const REQUESTS: Record<ClaimControl, string[]> = {
       'reopen',
     ].map((a) => `POST /api/admin/staff-tasks/t1/${a}`),
   ],
+  internalReviews: [
+    'POST /api/admin/internal-reviews/claims/c1/requests',
+    'POST /api/admin/internal-reviews/claims/c1/decisions',
+    'POST /api/admin/internal-reviews/r1/answer',
+    'POST /api/admin/internal-reviews/r1/corrections',
+  ],
   clientEmails: [
     `POST ${UPDATES}/claims/c1/messages`,
     `POST ${UPDATES}/claims/c1/promise-settled`,

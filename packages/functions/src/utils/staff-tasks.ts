@@ -11,6 +11,7 @@ import {
   businessDayOnOrAfter,
   type Closures,
 } from '../services/working-days';
+import { addDaysIso } from '../services/payout-flow/deadlines';
 import { berlinHolidays } from './berlin-holidays';
 import { can, type Capability, type StaffRole } from './staff-roles';
 
@@ -50,6 +51,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 0,
   },
+  // A question to a manager (services/staff-tasks/internal-reviews.ts).
+  // The handover gives no target: one day, as for the letter it may hold up.
+  internal_review: {
+    label: 'Internal review',
+    capability: 'internal_reviews.answer',
+    targetWorkingDays: 1,
+  },
   // Created by a person
   pension_office_call: {
     label: 'Call the pension office',
@@ -87,7 +95,8 @@ export type StaffTaskSource =
   | 'claim_review'
   | 'drv_letter'
   | 'lead'
-  | 'payout_task';
+  | 'payout_task'
+  | 'internal_review';
 
 export type StaffTaskAction =
   | 'created'
@@ -100,6 +109,8 @@ export type StaffTaskAction =
   | 'title_changed'
   | 'detail_changed'
   | 'claim_changed'
+  | 'overdue_alerted'
+  | 'answer_corrected'
   | 'closed'
   | 'reopened';
 
@@ -162,24 +173,55 @@ export function mayAssign(
   return can(viewer.role, 'cases.work') && mayChange(viewer, task);
 }
 
-/**
- * The day after receipt is day 1; 0 = the day itself, if a working day.
- * `closures`: what ops closed in Settings; Berlin's public holidays are
- * always added, for every year.
- */
-export function taskDueDate(
-  type: StaffTaskType,
-  receivedOn: IsoDate,
-  closures: Closures
-): IsoDate {
-  const n = STAFF_TASK_TYPES[type].targetWorkingDays ?? 0;
-  const year = Number(receivedOn.slice(0, 4));
-  const closed = new Set([
+/** `closures` and Berlin's public holidays of that year and the next. */
+export function berlinClosures(from: IsoDate, closures: Closures): Closures {
+  const year = Number(from.slice(0, 4));
+  return new Set([
     ...closures,
     ...berlinHolidays(year),
     ...berlinHolidays(year + 1),
   ]);
+}
+
+/**
+ * The day after receipt is day 1; 0 = the day itself, if a working day.
+ * `closures`: what ops closed in Settings; Berlin's public holidays are
+ * always added, for every year. `workingDays`: the target in Settings.
+ */
+export function taskDueDate(
+  type: StaffTaskType,
+  receivedOn: IsoDate,
+  closures: Closures,
+  workingDays: number | null = STAFF_TASK_TYPES[type].targetWorkingDays
+): IsoDate {
+  const n = workingDays ?? 0;
+  const closed = berlinClosures(receivedOn, closures);
   return n > 0
     ? businessDayN(receivedOn, n, closed)
     : businessDayOnOrAfter(receivedOn, closed);
+}
+
+/**
+ * The morning a manager is alerted: after `fullDays` whole working days on
+ * which the task was already overdue. Due Tuesday, overdue Wednesday, one
+ * day: Thursday.
+ */
+export function overdueAlertDay(
+  dueDate: IsoDate,
+  fullDays: number,
+  closures: Closures
+): IsoDate {
+  return businessDayN(dueDate, fullDays + 1, berlinClosures(dueDate, closures));
+}
+
+/** The latest due date a manager is alerted about on `today`. */
+export function lastAlertedDueDate(
+  today: IsoDate,
+  fullDays: number,
+  closures: Closures
+): IsoDate {
+  let day = addDaysIso(today, -1);
+  while (overdueAlertDay(day, fullDays, closures) > today)
+    day = addDaysIso(day, -1);
+  return day;
 }

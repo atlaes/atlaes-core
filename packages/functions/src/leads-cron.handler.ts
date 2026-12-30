@@ -2,9 +2,10 @@
 // resources/services/index.ts). Replaces checkV0900Reminders() /
 // checkGuideReminders() from the Apps Script.
 import { processDueReminders } from './services/leads';
+import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { logger, toErrorMeta } from './utils/logger';
 
-export const handler = async (_event: unknown) => {
+async function run(problem: NoteProblem) {
   const startedAt = new Date();
   try {
     const result = await processDueReminders(startedAt);
@@ -18,9 +19,12 @@ export const handler = async (_event: unknown) => {
     };
   } catch (error) {
     logger.error('Lead reminder cron failed', toErrorMeta(error));
+    problem('Reminders', error);
     return {
       statusCode: 500,
       body: JSON.stringify({ ok: false, ranAt: startedAt.toISOString() }),
     };
   }
-};
+}
+
+export const handler = (_event: unknown) => recordRun('leads_reminders', run);

@@ -402,10 +402,11 @@ export async function redactClaims(
 /** The claim a list entry is about. */
 function entryClaimId(value: { [key: string]: JsonValue }): string | null {
   if (typeof value.claimId === 'string') return value.claimId.toLowerCase();
-  const ref = value.case ?? null;
-  return isObject(ref) && typeof ref.id === 'string'
-    ? ref.id.toLowerCase()
-    : null;
+  // Letters name it `case`, staff tasks `claim`.
+  for (const ref of [value.case ?? null, value.claim ?? null])
+    if (isObject(ref) && typeof ref.id === 'string')
+      return ref.id.toLowerCase();
+  return null;
 }
 
 /** Lists over many claims: the entries of restricted ones. */

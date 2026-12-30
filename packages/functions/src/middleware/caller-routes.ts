@@ -41,8 +41,15 @@ const TASK_ROUTES: [method: string, path: RegExp][] = [
   ['POST', new RegExp(`^${TASKS}/([^/]+)/(?:close|due-date)$`)],
 ];
 
+/** Home: their own tasks only (services/staff-tasks/queue.ts). */
+const HOME_ROUTES = [
+  'GET /api/admin/staff-home/my-work',
+  'POST /api/admin/staff-home/visit',
+];
+
 export async function callerMayUse(c: Context): Promise<boolean> {
   const { method, path } = c.req;
+  if (HOME_ROUTES.includes(`${method} ${path}`)) return true;
   if (method === 'GET' && path === '/api/admin/follow-ups')
     return (c.req.query('list') ?? 'office') === 'office';
   if (method === 'GET' && path === '/api/admin/follow-ups/counts') return true;

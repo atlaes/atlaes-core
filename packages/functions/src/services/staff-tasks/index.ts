@@ -25,6 +25,7 @@ import {
   lte,
   not,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
@@ -56,10 +57,23 @@ import {
   type StaffTaskType,
   type TaskViewer,
 } from '../../utils/staff-tasks';
+import {
+  absentOf,
+  effectiveOwnerOf,
+  type Absent,
+  type CoverRules,
+} from '../../utils/staff-cover';
 import { endedState } from '../claim-ended';
 import { claimCase } from '../client-updates/case-columns';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
+import {
+  asCovered,
+  asCoveredToRead,
+  loadCover,
+  needsManager,
+  workOf,
+} from './cover';
 import { SOURCE_HINTS, StaffTaskSources, taskTypeLabel } from './sources';
 import {
   addEvents,
@@ -99,11 +113,17 @@ export interface StaffTaskView {
   status: StaffTaskStatus;
   priority: StaffTaskPriority;
   owner: TaskPerson | null;
+  /** The viewer covers for its owner today; the owner stays the owner. */
+  cover: { forUserId: string; forName: string } | null;
+  /** Open, the owner is away and nobody who may do it covers. */
+  uncovered: boolean;
   dueDate: IsoDate;
   hardDeadline: IsoDate | null;
   overdue: boolean;
   receivedAt: string;
   escalatedAt: string | null;
+  /** When it was shown to a manager as overdue. */
+  overdueAlertedAt: string | null;
   createdAt: string;
   createdBy: TaskPerson | null;
   /** The rule that created it; null when a person did. */
@@ -148,8 +168,13 @@ export interface StaffTaskHistoryEntry {
 }
 
 export interface StaffTaskFilters {
+  /** These tasks only. */
+  ids?: string[];
   claimId?: string;
-  /** A staff user id, or 'unassigned'. */
+  /**
+   * A staff user id: what they own. 'me': also what the viewer covers
+   * today. 'unassigned': for a manager also what nobody covers.
+   */
   owner?: string;
   types?: StaffTaskType[];
   status?: StaffTaskStatus | 'closed' | 'all';
@@ -160,6 +185,8 @@ export interface StaffTaskFilters {
   priority?: StaffTaskPriority;
   limit?: number;
   offset?: number;
+  /** A further condition, from this folder only; never from a request. */
+  where?: SQL;
 }
 
 const invalid = (message: string) => new StaffTaskError(message, 400);
@@ -171,7 +198,7 @@ function futureDate(value: string, label: string): IsoDate {
   return value;
 }
 
-async function people(
+export async function people(
   ids: (string | null)[]
 ): Promise<Map<string, TaskPerson>> {
   const wanted = [...new Set(ids.filter((id): id is string => !!id))];
@@ -217,9 +244,10 @@ const closedForCaller = sql`exists (select 1 from ${claimsTable} where ${claimsT
 async function visibleTo(
   executor: Pick<Executor, 'select'>,
   task: StaffTaskRow,
-  viewer: TaskViewer
+  viewer: TaskViewer,
+  cover: CoverRules
 ): Promise<boolean> {
-  if (!maySee(viewer, task)) return false;
+  if (!maySee(viewer, asCoveredToRead(task, viewer, cover))) return false;
   if (can(viewer.role, 'cases.work')) return true;
   const [open] = await executor
     .select({ id: staffTasks.id })
@@ -232,10 +260,11 @@ async function visibleTo(
 async function visible(
   tx: Executor,
   taskId: string,
-  actor: TaskViewer
+  actor: TaskViewer,
+  cover: CoverRules
 ): Promise<StaffTaskRow> {
   const task = await lockTask(tx, taskId);
-  if (!task || !(await visibleTo(tx, task, actor))) throw hidden();
+  if (!task || !(await visibleTo(tx, task, actor, cover))) throw hidden();
   return task;
 }
 
@@ -243,10 +272,11 @@ async function visible(
 async function changeable(
   tx: Executor,
   taskId: string,
-  actor: TaskViewer
+  actor: TaskViewer,
+  cover: CoverRules
 ): Promise<StaffTaskRow> {
-  const task = await visible(tx, taskId, actor);
-  if (!mayChange(actor, task)) throw notYours();
+  const task = await visible(tx, taskId, actor, cover);
+  if (!mayChange(actor, asCovered(task, actor, cover))) throw notYours();
   return task;
 }
 
@@ -277,9 +307,11 @@ export class StaffTasksService {
     const today = todayBerlin();
     const status = filters.status ?? 'open';
     const own = !can(viewer.role, 'cases.work');
+    const cover = await loadCover(today);
     const where = and(
-      // The caller: the calls assigned to them, nothing else.
-      own ? eq(staffTasks.ownerId, viewer.id) : undefined,
+      filters.where,
+      // The caller: the calls assigned to them or covered, nothing else.
+      own ? await workOf(viewer.id, cover) : undefined,
       own ? not(closedForCaller) : undefined,
       own
         ? inArray(
@@ -287,12 +319,17 @@ export class StaffTasksService {
             STAFF_TASK_TYPE_KEYS.filter((t) => mayOwn(viewer.role, t))
           )
         : undefined,
+      filters.ids ? inArray(staffTasks.id, filters.ids) : undefined,
       filters.claimId ? eq(staffTasks.claimId, filters.claimId) : undefined,
       filters.owner === 'unassigned'
-        ? isNull(staffTasks.ownerId)
-        : filters.owner
-          ? eq(staffTasks.ownerId, filters.owner)
-          : undefined,
+        ? can(viewer.role, 'tasks.manage')
+          ? await needsManager(cover)
+          : isNull(staffTasks.ownerId)
+        : filters.owner === 'me'
+          ? await workOf(viewer.id, cover)
+          : filters.owner
+            ? eq(staffTasks.ownerId, filters.owner)
+            : undefined,
       filters.types?.length
         ? inArray(staffTasks.type, filters.types)
         : undefined,
@@ -336,7 +373,7 @@ export class StaffTasksService {
       .limit(limit)
       .offset(Math.max(filters.offset ?? 0, 0));
     return {
-      tasks: await this.views(rows, viewer, today),
+      tasks: await this.views(rows, viewer, today, cover),
       total: Number(count?.n ?? 0),
     };
   }
@@ -350,15 +387,18 @@ export class StaffTasksService {
       .from(staffTasks)
       .where(eq(staffTasks.id, taskId))
       .limit(1);
-    if (!row || !(await visibleTo(db, row, viewer))) throw hidden();
-    const [task] = await this.views([row], viewer, todayBerlin());
+    const cover = await loadCover();
+    if (!row || !(await visibleTo(db, row, viewer, cover))) throw hidden();
+    const [task] = await this.views([row], viewer, todayBerlin(), cover);
     const events: StaffTaskEventRow[] = await db
       .select()
       .from(staffTaskEvents)
       .where(eq(staffTaskEvents.taskId, taskId))
       .orderBy(asc(staffTaskEvents.createdAt));
     const isOwnerChange = (e: StaffTaskEventRow) =>
-      ['assigned', 'reassigned', 'unassigned'].includes(e.action);
+      ['assigned', 'reassigned', 'unassigned', 'overdue_alerted'].includes(
+        e.action
+      );
     const who = await people(
       events.flatMap((e) => [
         e.actorId,
@@ -385,11 +425,19 @@ export class StaffTasksService {
   }
 
   /** Who can own a task of this type. */
-  static async assignees(type: StaffTaskType): Promise<TaskPerson[]> {
+  static async assignees(
+    type: StaffTaskType
+  ): Promise<(TaskPerson & { absent: Absent | null })[]> {
     const staff = await StaffRolesService.list();
+    const cover = await loadCover();
     return staff
       .filter((s) => mayOwn(s.role, type))
-      .map(({ id, name, email }) => ({ id, name, email }));
+      .map(({ id, name, email }) => ({
+        id,
+        name,
+        email,
+        absent: absentOf(cover, id),
+      }));
   }
 
   // ------------------------------------------------------------- writes
@@ -481,8 +529,9 @@ export class StaffTasksService {
     },
     actor: TaskViewer
   ): Promise<StaffTaskView> {
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await visible(tx, taskId, actor);
+      const task = await visible(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (
         input.expectedOwnerId !== undefined &&
@@ -493,7 +542,7 @@ export class StaffTasksService {
           409,
           'owner_changed'
         );
-      if (!mayAssign(actor, task)) throw notYours();
+      if (!mayAssign(actor, asCovered(task, actor, cover))) throw notYours();
       if (input.ownerId === task.ownerId) return;
       const reason = text(input.reason);
       if (task.ownerId && !reason)
@@ -528,8 +577,9 @@ export class StaffTasksService {
     const dueDate = futureDate(input.dueDate, 'Due date');
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for the new date');
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await changeable(tx, taskId, actor);
+      const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (task.dueDate === dueDate) return;
       await tx
@@ -553,8 +603,9 @@ export class StaffTasksService {
       throw invalid('Formal deadline: use YYYY-MM-DD');
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for the formal deadline');
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await changeable(tx, taskId, actor);
+      const task = await changeable(tx, taskId, actor, cover);
       mustBeOpen(task);
       await updateFacts(
         tx,
@@ -575,10 +626,11 @@ export class StaffTasksService {
   ): Promise<StaffTaskView> {
     const title = text(input.title);
     if (!title) throw invalid('Say what has to be done');
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await visible(tx, taskId, actor);
+      const task = await visible(tx, taskId, actor, cover);
       mustBeOpen(task);
-      if (!mayEdit(actor, task))
+      if (!mayEdit(actor, asCovered(task, actor, cover)))
         throw new StaffTaskError(
           'Only the owner or a manager can edit this task.',
           403,
@@ -617,12 +669,15 @@ export class StaffTasksService {
     input: { priority: StaffTaskPriority; reason?: string | null },
     actor: TaskViewer
   ): Promise<StaffTaskView> {
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await visible(tx, taskId, actor);
+      const task = await visible(tx, taskId, actor, cover);
       mustBeOpen(task);
       if (input.priority === task.priority) return;
       if (
-        input.priority === 'urgent' ? !mayRaise(actor) : !mayEdit(actor, task)
+        input.priority === 'urgent'
+          ? !mayRaise(actor)
+          : !mayEdit(actor, asCovered(task, actor, cover))
       )
         throw new StaffTaskError(
           'Only the owner or a manager can lower the priority.',
@@ -656,8 +711,9 @@ export class StaffTasksService {
       .limit(1);
     if (row?.sourceType && maySee(actor, row))
       await StaffTaskSources.refresh(db, row);
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await changeable(tx, taskId, actor);
+      const task = await changeable(tx, taskId, actor, cover);
       // Settled at its record by the check above: what was wanted.
       if (task.sourceType && task.status !== 'open' && row?.status === 'open')
         return;
@@ -680,8 +736,9 @@ export class StaffTasksService {
   ): Promise<StaffTaskView> {
     const reason = text(input.reason);
     if (!reason) throw invalid('Give the reason for reopening');
+    const cover = await loadCover();
     await db.transaction(async (tx: any) => {
-      const task = await changeable(tx, taskId, actor);
+      const task = await changeable(tx, taskId, actor, cover);
       if (task.status === 'open')
         throw new StaffTaskError('This task is already open', 409, 'open');
       if (task.sourceType)
@@ -708,7 +765,8 @@ export class StaffTasksService {
   private static async views(
     rows: StaffTaskRow[],
     viewer: TaskViewer,
-    today: IsoDate
+    today: IsoDate,
+    cover: CoverRules
   ): Promise<StaffTaskView[]> {
     const claimIds = [
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
@@ -759,7 +817,10 @@ export class StaffTasksService {
         ? (claims.get(r.claimId) as (typeof claimRows)[number] | undefined)
         : undefined;
       const open = r.status === 'open';
-      const change = mayChange(viewer, r);
+      const doer = effectiveOwnerOf(cover, r);
+      const owner = person(r.ownerId);
+      const seen = asCovered(r, viewer, cover);
+      const change = mayChange(viewer, seen);
       return {
         id: r.id,
         type: r.type,
@@ -768,12 +829,21 @@ export class StaffTasksService {
         detail: r.detail,
         status: r.status as StaffTaskStatus,
         priority: r.priority as StaffTaskPriority,
-        owner: person(r.ownerId),
+        owner,
+        cover:
+          open && r.ownerId && r.ownerId !== viewer.id && doer === viewer.id
+            ? {
+                forUserId: r.ownerId,
+                forName: owner?.name ?? owner?.email ?? '',
+              }
+            : null,
+        uncovered: open && !!r.ownerId && doer === null,
         dueDate: r.dueDate,
         hardDeadline: r.hardDeadline,
         overdue: open && r.dueDate < today,
         receivedAt: r.receivedAt.toISOString(),
         escalatedAt: r.escalatedAt?.toISOString() ?? null,
+        overdueAlertedAt: r.overdueAlertedAt?.toISOString() ?? null,
         createdAt: r.createdAt.toISOString(),
         createdBy: person(r.createdBy),
         createdByRule: r.createdByRule,
@@ -801,11 +871,11 @@ export class StaffTasksService {
             ),
         allowed: {
           change: open && change,
-          assign: open && mayAssign(viewer, r),
+          assign: open && mayAssign(viewer, seen),
           close: open && change && !r.sourceType,
           raise: open && r.priority === 'normal' && mayRaise(viewer),
-          lower: open && r.priority === 'urgent' && mayEdit(viewer, r),
-          edit: open && !r.sourceType && mayEdit(viewer, r),
+          lower: open && r.priority === 'urgent' && mayEdit(viewer, seen),
+          edit: open && !r.sourceType && mayEdit(viewer, seen),
           reopen:
             !open && change && !r.sourceType && can(viewer.role, 'cases.work'),
         },

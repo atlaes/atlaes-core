@@ -135,12 +135,19 @@ describe('history', () => {
     expect(line('hard_deadline_changed', 'a', null)).toBe(
       'Formal deadline <a> removed'
     );
+    expect(line('answer_corrected', null, null)).toBe(
+      'The answer was corrected'
+    );
     expect(line('title_changed', 'A', 'B')).toBe(
       'Title changed from "A" to "B"'
     );
     expect(line('detail_changed', null, 'B')).toBe('Details added: "B"');
     expect(line('unassigned', 'Mei', null)).toBe(
       'Taken from Mei, now unassigned'
+    );
+    expect(line('overdue_alerted', null, 'Mei')).toBe('Overdue, shown to Mei');
+    expect(line('overdue_alerted', null, null)).toBe(
+      'Overdue, shown to the managers'
     );
     expect(line('closed', 'open', 'cancelled')).toBe(
       'Closed, not needed any more'

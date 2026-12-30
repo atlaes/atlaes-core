@@ -17,6 +17,7 @@ import {
   clientContactLog,
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
+import { internalReviews } from '../drizzle/schema/internal-reviews';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
@@ -44,6 +45,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/client-updates\/contacts\/([^/]+)/, clientContactLog],
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
+  [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
 ];
 
 /** Ids in lower case, as the database returns them. */
@@ -128,6 +130,9 @@ const FOLLOW_UP: RegExp[] = [
   // a general task on a closed claim can be added and worked.
   `POST /api/admin/staff-tasks`,
   `POST /api/admin/staff-tasks/${ID}/(assign|due-date|priority|hard-deadline|edit|close|reopen)`,
+  // Internal advice changes nothing on the claim.
+  `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
+  `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */

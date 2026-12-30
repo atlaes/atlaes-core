@@ -29,6 +29,7 @@ import {
   claimsTable,
   claimWorkflowStates,
   resolveCaseType,
+  type ClaimCaseType,
 } from '../../drizzle/schema/claims';
 import {
   lawFirmLetters,
@@ -48,6 +49,7 @@ import {
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
 import { isSurvivorClaim } from '../survivor-claim';
+import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   classifyLetter,
@@ -103,6 +105,8 @@ export interface UploadResult {
 }
 
 export interface AdminLetterView extends FirmLetterView {
+  /** The service of the claim it is filed to; null when it is not filed. */
+  caseType: ClaimCaseType | null;
   firm: { id: string; name: string };
   fileType: string;
   fileSize: number;
@@ -220,6 +224,24 @@ async function casesById(ids: string[]): Promise<Map<string, CaseRef>> {
     .where(inArray(claimsTable.id, ids));
   return new Map(
     rows.map((r: (typeof rows)[number]) => [r.claimId, caseRef(r)])
+  );
+}
+
+async function caseTypesById(
+  ids: string[]
+): Promise<Map<string, ClaimCaseType>> {
+  if (!ids.length) return new Map();
+  const rows = await db
+    .select({
+      id: claimsTable.id,
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+    })
+    .from(claimsTable)
+    .where(inArray(claimsTable.id, ids));
+  return new Map(
+    rows.map((r: (typeof rows)[number]) => [r.id, resolveCaseType(r)])
   );
 }
 
@@ -563,7 +585,10 @@ export class LawFirmLettersService {
       if (r.letter.claimId) caseIds.add(r.letter.claimId);
       for (const id of r.letter.candidateClaimIds ?? []) caseIds.add(id);
     }
-    const cases = await casesById([...caseIds]);
+    const [cases, caseTypes] = await Promise.all([
+      casesById([...caseIds]),
+      caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
+    ]);
     return (rows as Row[]).map((r) => ({
       id: r.letter.id,
       fileName: r.letter.fileName,
@@ -573,6 +598,9 @@ export class LawFirmLettersService {
       letterType: r.letter.letterType,
       matchReason: r.letter.matchReason,
       case: r.letter.claimId ? (cases.get(r.letter.claimId) ?? null) : null,
+      caseType: r.letter.claimId
+        ? (caseTypes.get(r.letter.claimId) ?? null)
+        : null,
       firm: { id: r.letter.lawFirmId, name: r.firmName },
       fileType: r.letter.fileType,
       fileSize: r.letter.fileSize,
@@ -727,6 +755,13 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: note ?? 'Filed to a claim',
       });
+      if (letter.claimId)
+        await InternalReviewsService.letterMoved(
+          tx,
+          letterId,
+          claimId,
+          actor.id
+        );
     });
     return this.getAdmin(letterId);
   }
