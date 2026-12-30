@@ -186,17 +186,18 @@ describe('statement → payout queue (DB)', () => {
     expect(c.invoiceNumber).toBe(inv.invoiceNumber);
   });
 
-  it('re-uploading the same statement marks lines as duplicates', async () => {
+  it('re-uploading the same statement is the same import', async () => {
     const again = await StatementImportService.importStatement({
       firmId: FIRM,
       userId: staffUserId,
       fileName: 'Kontoauszug.csv',
       buf: csv(),
     });
+    expect(again).toMatchObject({ id: importId, repeat: true });
     expect(again.lines.map((l) => l.status)).toEqual([
-      'duplicate',
+      'matched',
       'debit',
-      'duplicate',
+      'unmatched',
     ]);
     const receipts = await db
       .select()
@@ -204,19 +205,13 @@ describe('statement → payout queue (DB)', () => {
       .where(eq(fundsReceipts.claimId, claimIds[0]));
     expect(receipts).toHaveLength(1);
     const last = await StatementImportService.lastUpload(FIRM);
-    expect(last?.columnMap.reference).toBe('Verwendungszweck');
+    expect(last).toMatchObject({ importId, fileName: 'Kontoauszug.csv' });
   });
 
-  it('reconciliation: firm suggests, ATLAES assigns → E1 on that case (capped fee)', async () => {
+  it('reconciliation: ATLAES assigns → E1 on that case (capped fee)', async () => {
     const recon = await StatementImportService.listReconciliation(FIRM);
     const line = recon.find((l) => l.importId === importId)!;
-    expect(line.suggestions).toEqual([]); // firm never sees candidate cases
-    await StatementImportService.suggest({
-      firmId: FIRM,
-      lineId: line.id,
-      note: 'Okafor',
-      userId: staffUserId,
-    });
+    expect(line.disputed).toBe(false);
     await StatementImportService.assign({
       lineId: line.id,
       claimId: claimIds[1],

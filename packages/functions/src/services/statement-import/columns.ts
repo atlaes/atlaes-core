@@ -160,6 +160,38 @@ export function suggestColumnMap(
   return out;
 }
 
+/** A column that says debit or credit apart from an amount without a sign. */
+const SIGN_COLUMN = /^(soll|soll haben|s h|sh|.*kennzeichen)$/;
+
+/**
+ * The mapping to use without asking anybody: the one confirmed last time if
+ * the file still has those columns, else one where every label is exactly a
+ * known one. Null = staff have to choose the columns.
+ */
+export function certainColumnMap(
+  headers: string[],
+  last?: Partial<StatementColumnMap> | null
+): StatementColumnMap | null {
+  if (
+    isCompleteMap(last) &&
+    [last.valueDate, last.amount, last.reference, last.payer].every(
+      (h) => h == null || headers.includes(h)
+    )
+  )
+    return last;
+  if (headers.some((h) => SIGN_COLUMN.test(normalizeLabel(h)))) return null;
+  const map = suggestColumnMap(headers);
+  const exact = (field: StatementField) =>
+    map[field] != null &&
+    STATEMENT_COLUMN_CANDIDATES[field]
+      .map(normalizeLabel)
+      .includes(normalizeLabel(map[field]!));
+  if (!isCompleteMap(map)) return null;
+  if (!exact('valueDate') || !exact('amount') || !exact('reference'))
+    return null;
+  return { ...map, payer: exact('payer') ? map.payer : null };
+}
+
 export function isCompleteMap(
   m: Partial<StatementColumnMap> | null | undefined
 ): m is StatementColumnMap {
@@ -241,7 +273,13 @@ export function parseStatementDate(v: CellValue | undefined): string | null {
     const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     const mo = Number(m[2]);
     const d = Number(m[1]);
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    if (
+      mo < 1 ||
+      mo > 12 ||
+      d < 1 ||
+      d > new Date(Date.UTC(y, mo, 0)).getUTCDate()
+    )
+      return null;
     return `${y}-${pad2(mo)}-${pad2(d)}`;
   }
   return null;

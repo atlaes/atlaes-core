@@ -484,6 +484,20 @@
       "when": 1799001600000,
       "tag": "0074_internal_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1799002600000,
+      "tag": "0084_statement_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1799002700000,
+      "tag": "0085_small_refund_settlements",
+      "breakpoints": true
     }
   ]
 }

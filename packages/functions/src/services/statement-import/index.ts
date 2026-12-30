@@ -5,6 +5,9 @@
  * received" (amount and value date authoritative) via FundsService;
  * unmatched credits go to the ATLAES reconciliation queue.
  *
+ * Receiving a file (./receive.ts) comes before processing it: the uploader
+ * gets a receipt, and only ATLAES sees what became of the rows.
+ *
  * An import can stop at any point and be repeated: a line is 'matched'
  * only together with its booked funds (one transaction). Until then it
  * waits in the queue, and a repeated upload books it, but only while it is
@@ -20,6 +23,7 @@ import {
   asc,
   desc,
   eq,
+  exists,
   inArray,
   isNotNull,
   isNull,
@@ -28,18 +32,19 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
+import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { uploadFile } from '../../utils/s3';
+import { downloadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, isBavCashout } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   statementImports,
   statementLines,
   type StatementImportRow,
+  type StatementImportState,
   type StatementLineRow,
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
@@ -54,13 +59,17 @@ import {
 import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
 import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
+  certainColumnMap,
   extractRows,
   findHeaderRow,
   headerLabels,
   cellText,
   isCompleteMap,
+  normalizeLabel,
+  parseStatementDate,
   suggestColumnMap,
   type StatementColumnMap,
+  type StatementRow,
 } from './columns';
 import {
   matchStatementLine,
@@ -69,6 +78,13 @@ import {
   type MatchReason,
 } from './match';
 import { readStatementGrid, statementLineHash } from './parse';
+import { lockStatements, receiveStatement } from './receive';
+import { statedPeriod } from './coverage';
+import {
+  describeSimilar,
+  similarCredits,
+  type SimilarCredit,
+} from './duplicates';
 
 export * from './columns';
 export * from './match';
@@ -96,15 +112,23 @@ export interface StatementLineView {
   matchedCase: { claimId: string; name: string; vsnr: string | null } | null;
   firmSuggestion: string | null;
   resolutionNote: string | null;
+  /** As the bank booked it; not every export has the column. */
+  bookingDate: string | null;
 }
 
 export interface StatementImportResult {
   id: string;
+  state: StatementImportState;
+  /** Why it is not processed. */
+  error: string | null;
+  /** Uploaded before: nothing was imported again. */
+  repeat?: boolean;
   fileName: string;
   fileKind: string;
   createdAt: string | null;
   uploadedBy: string | null;
-  columnMap: StatementColumnMap;
+  /** Null until it is processed. */
+  columnMap: StatementColumnMap | null;
   matchedCount: number;
   unmatchedCount: number;
   matchedTotal: number;
@@ -116,7 +140,6 @@ export interface LastUpload {
   fileName: string;
   createdAt: string | null;
   uploadedBy: string | null;
-  columnMap: StatementColumnMap;
 }
 
 const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
@@ -128,8 +151,23 @@ const NOT_BOOKED =
 const POSSIBLE_DUPLICATE =
   'Possible duplicate: another credit with the same date, amount, reference and payer was already imported. Check whether two payments arrived before assigning or dismissing it.';
 
-/** What the firm reads instead: notes are written for ATLAES staff. */
-const FIRM_NOTE = 'ATLAES is checking this payment.';
+const similarNote = (credits: SimilarCredit[]) =>
+  `Possible duplicate: a credit with the same amount or reference came within 14 days (${describeSimilar(credits)}). A manager has to decide whether these are two payments.`;
+
+const BOOKING_DATE = ['Buchungstag', 'Buchungsdatum', 'Booking date'].map(
+  normalizeLabel
+);
+function bookingDateOf(raw: unknown): string | null {
+  const cell = Object.entries((raw ?? {}) as Record<string, string>).find(
+    ([label]) => BOOKING_DATE.includes(normalizeLabel(label))
+  );
+  return cell ? parseStatementDate(cell[1]) : null;
+}
+
+const usableMap = (map: unknown): StatementColumnMap | null =>
+  isCompleteMap(map as Partial<StatementColumnMap> | null)
+    ? (map as StatementColumnMap)
+    : null;
 
 interface HandRecord {
   claimId: string;
@@ -190,19 +228,38 @@ const reconciliationCase = (c: {
   lawFirmRef: c.lawFirmRef,
 });
 
+/** Rows of the file; null unless every one of them could be read. */
+export const reliableCount = (
+  imp: Pick<StatementImportResult, 'state' | 'lines'>
+): number | null =>
+  imp.state === 'done' &&
+  imp.lines.length > 0 &&
+  imp.lines.every((l) => l.valueDate != null && l.amount != null)
+    ? imp.lines.length
+    : null;
+
+const onlyCompanyPension = (cases: Parameters<typeof isBavCashout>[0][]) =>
+  cases.length > 0 && cases.every(isBavCashout);
+
 export class StatementImportService {
+  /** The firm's latest stored file, whatever became of it afterwards. */
   static async lastUpload(firmId: string): Promise<LastUpload | null> {
     const [row] = await db
       .select({
         importId: statementImports.id,
         fileName: statementImports.fileName,
         createdAt: statementImports.createdAt,
-        columnMap: statementImports.columnMap,
+        via: statementImports.uploadedVia,
         email: users.email,
       })
       .from(statementImports)
       .leftJoin(users, eq(users.id, statementImports.uploadedBy))
-      .where(eq(statementImports.lawFirmId, firmId))
+      .where(
+        and(
+          eq(statementImports.lawFirmId, firmId),
+          ne(statementImports.state, 'not_stored')
+        )
+      )
       .orderBy(desc(statementImports.createdAt))
       .limit(1);
     if (!row) return null;
@@ -210,9 +267,38 @@ export class StatementImportService {
       importId: row.importId,
       fileName: row.fileName,
       createdAt: row.createdAt?.toISOString() ?? null,
-      uploadedBy: row.email ?? null,
-      columnMap: row.columnMap as StatementColumnMap,
+      uploadedBy: row.via === 'staff' ? 'ATLAES' : (row.email ?? null),
     };
+  }
+
+  /** The columns of the firm's last processed statement. */
+  private static async lastColumns(
+    firmId: string,
+    tx: any = db
+  ): Promise<StatementColumnMap | null> {
+    const [row] = await tx
+      .select({ columnMap: statementImports.columnMap })
+      .from(statementImports)
+      .where(
+        and(
+          eq(statementImports.lawFirmId, firmId),
+          eq(statementImports.state, 'done')
+        )
+      )
+      .orderBy(desc(statementImports.createdAt))
+      .limit(1);
+    return usableMap(row?.columnMap);
+  }
+
+  /** The table of a stored file, for staff to choose its columns. */
+  static async previewImport(importId: string): Promise<StatementPreview> {
+    const row = await this.importRow(importId);
+    if (!row.s3Key) throw new Error('File not found');
+    return this.preview(
+      row.lawFirmId,
+      row.fileName,
+      await downloadFile(row.s3Key)
+    );
   }
 
   static async preview(
@@ -223,9 +309,7 @@ export class StatementImportService {
     const { kind, grid } = readStatementGrid(fileName, buf);
     const headerRowIndex = findHeaderRow(grid);
     const headers = headerLabels(grid[headerRowIndex] ?? []);
-    const last = await this.lastUpload(firmId);
-    const lastMap =
-      last && isCompleteMap(last.columnMap) ? last.columnMap : null;
+    const lastMap = await this.lastColumns(firmId);
     return {
       fileKind: kind,
       headers,
@@ -236,6 +320,18 @@ export class StatementImportService {
       suggestedMap: suggestColumnMap(headers, lastMap),
       lastMap,
     };
+  }
+
+  private static async importRow(
+    importId: string
+  ): Promise<StatementImportRow> {
+    const [row] = await db
+      .select()
+      .from(statementImports)
+      .where(eq(statementImports.id, importId))
+      .limit(1);
+    if (!row) throw new Error('Statement not found');
+    return row;
   }
 
   private static async candidates(firmId: string): Promise<MatchCandidate[]> {
@@ -254,70 +350,185 @@ export class StatementImportService {
     return rows;
   }
 
+  /** Stores the file and processes it; fails only if it is not stored. */
   static async importStatement(input: {
     firmId: string;
     userId: string;
     fileName: string;
     buf: Buffer;
+    via?: 'firm' | 'staff';
     columnMap?: Partial<StatementColumnMap> | null;
     ip?: string | null;
   }): Promise<StatementImportResult> {
-    const { kind, grid } = readStatementGrid(input.fileName, input.buf);
-    const headerRowIndex = findHeaderRow(grid);
-    const headers = headerLabels(grid[headerRowIndex] ?? []);
-    let map = input.columnMap ?? null;
-    if (!isCompleteMap(map)) {
-      const last = await this.lastUpload(input.firmId);
-      const suggested = suggestColumnMap(
-        headers,
-        last && isCompleteMap(last.columnMap) ? last.columnMap : null
-      );
-      map = { ...suggested, ...(map ?? {}) } as Partial<StatementColumnMap>;
-    }
-    if (!isCompleteMap(map)) {
-      throw new Error(
-        'Invalid column mapping: choose the columns for value date, amount and payment reference'
-      );
-    }
-    const columnMap: StatementColumnMap = {
-      valueDate: map.valueDate,
-      amount: map.amount,
-      reference: map.reference,
-      payer: map.payer ?? null,
-    };
-    const parsed = extractRows(grid, columnMap, headerRowIndex);
-    const candidates = await this.candidates(input.firmId);
+    const { row, repeat } = await receiveStatement({
+      ...input,
+      via: input.via ?? 'firm',
+    });
+    await db.insert(auditLogs).values({
+      userId: input.userId,
+      action: 'law_firm_statement_upload',
+      resource: 'law_firm',
+      resourceId: input.firmId,
+      details: {
+        importId: row.id,
+        fileName: input.fileName,
+        via: input.via ?? 'firm',
+        ...(repeat ? { repeatOf: row.createdAt?.toISOString() } : {}),
+      },
+      ipAddress: input.ip ?? null,
+    });
+    // The file is stored, and that is what the uploader is told. Nothing
+    // that happens from here on may turn it into an error.
+    await this.process(row.id, input.userId, {
+      buf: input.buf,
+      columnMap: input.columnMap,
+    }).catch((error: unknown) =>
+      logger.error('[Statement] processing failed', toErrorMeta(error))
+    );
+    return { ...(await this.getImport(input.firmId, row.id))!, repeat };
+  }
 
-    const hashes = parsed.rows.map((r) => statementLineHash(input.firmId, r));
-    const importId = randomUUID();
-    const safeName = input.fileName.replace(/[^\w.\-]+/g, '_').slice(-200);
-    let s3Key: string | null =
-      `law-firm/${input.firmId}/statements/${importId}/${safeName}`;
+  /**
+   * Turns a stored file into statement lines and books what is matched.
+   * Can be repeated at any time: the rows of a file are written once, a
+   * second run only finishes bookings that stopped halfway.
+   */
+  static async process(
+    importId: string,
+    actorId: string,
+    given: {
+      buf?: Buffer;
+      columnMap?: Partial<StatementColumnMap> | null;
+    } = {}
+  ): Promise<void> {
+    const imp = await this.importRow(importId);
+    if (imp.state === 'done') return this.finishImport(importId, actorId);
+    if (imp.state === 'not_stored')
+      throw new Error('Invalid state: this file was not stored');
+    const notDone = (state: 'failed' | 'needs_columns', error: string) =>
+      db
+        .update(statementImports)
+        .set({ state, error })
+        .where(
+          and(
+            eq(statementImports.id, importId),
+            // A parallel run may have done it meanwhile.
+            ne(statementImports.state, 'done')
+          )
+        );
     try {
-      await uploadFile(
-        s3Key,
-        input.buf,
-        kind === 'xlsx'
-          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : 'text/csv'
+      const buf = given.buf ?? (await downloadFile(imp.s3Key!));
+      const { kind, grid } = readStatementGrid(imp.fileName, buf);
+      const headerRowIndex = findHeaderRow(grid);
+      const headers = headerLabels(grid[headerRowIndex] ?? []);
+      const map = isCompleteMap(given.columnMap)
+        ? given.columnMap
+        : certainColumnMap(headers, await this.lastColumns(imp.lawFirmId));
+      if (!map) {
+        await notDone(
+          'needs_columns',
+          'The columns of this file are not known. Choose them to process it.'
+        );
+        return;
+      }
+      const columnMap: StatementColumnMap = {
+        valueDate: map.valueDate,
+        amount: map.amount,
+        reference: map.reference,
+        payer: map.payer ?? null,
+      };
+      const parsed = extractRows(grid, columnMap, headerRowIndex);
+      const head = grid
+        .slice(0, headerRowIndex)
+        .map((r) => (r ?? []).map(cellText).filter(Boolean).join(' '));
+      const { stored, earlier } = await this.storeLines(
+        imp,
+        { fileKind: kind, columnMap },
+        parsed.rows,
+        head
       );
+      for (const line of stored)
+        if (line.claimId) await this.bookLine(line, actorId);
+      // The same credits from an earlier upload that stopped halfway.
+      await this.finishEarlier(earlier, actorId);
+      await this.refreshCounts(importId);
     } catch (error) {
-      // The money matters more than the copy: import without it.
-      logger.error('[Statement] file upload failed', toErrorMeta(error));
-      s3Key = null;
-    }
-
-    const { stored, earlier } = await db.transaction(async (tx: any) => {
-      await tx.execute(
-        sql`select pg_advisory_xact_lock(hashtextextended(${`statement-import:${input.firmId}`}, 0))`
+      logger.error('[Statement] import failed', toErrorMeta(error));
+      const message = error instanceof Error ? error.message : '';
+      await notDone(
+        'failed',
+        /^Invalid/.test(message)
+          ? message
+          : 'The file could not be processed. Process it again; if that fails too, tell the developers.'
       );
+    }
+  }
+
+  /** A processed file came again: finish what stopped, repeat nothing. */
+  private static async finishImport(
+    importId: string,
+    actorId: string
+  ): Promise<void> {
+    const same = alias(statementLines, 'same_line');
+    const lines = await db
+      .select()
+      .from(statementLines)
+      .where(
+        exists(
+          db
+            .select({ id: same.id })
+            .from(same)
+            .where(
+              and(
+                eq(same.importId, importId),
+                eq(same.lawFirmId, statementLines.lawFirmId),
+                eq(same.dedupeHash, statementLines.dedupeHash)
+              )
+            )
+        )
+      );
+    await this.finishEarlier(lines.filter(isOwnCredit), actorId);
+  }
+
+  private static async storeLines(
+    imp: StatementImportRow,
+    file: { fileKind: string; columnMap: StatementColumnMap },
+    parsedRows: StatementRow[],
+    head: string[]
+  ): Promise<{ stored: StatementLineRow[]; earlier: StatementLineRow[] }> {
+    const importId = imp.id;
+    const firmId = imp.lawFirmId;
+    const candidates = await this.candidates(firmId);
+    const hashes = parsedRows.map((r) => statementLineHash(firmId, r));
+    const days = parsedRows
+      .map((r) => r.valueDate)
+      .filter((d): d is string => !!d)
+      .sort();
+    const rowPeriod = days.length
+      ? { from: days[0], to: days[days.length - 1] }
+      : null;
+    const stated = statedPeriod(head, rowPeriod);
+    const period = stated ?? rowPeriod;
+    const credits = parsedRows.reduce(
+      (cents, r) => cents + Math.max(0, Math.round((r.amount ?? 0) * 100)),
+      0
+    );
+
+    return db.transaction(async (tx: any) => {
+      await lockStatements(tx, firmId);
+      // Another run was faster: the rows of a file are written once.
+      const [current] = await tx
+        .select({ state: statementImports.state })
+        .from(statementImports)
+        .where(eq(statementImports.id, importId));
+      if (current?.state === 'done') return { stored: [], earlier: [] };
       const sameLines: StatementLineRow[] = hashes.length
         ? await tx
             .select()
             .from(statementLines)
             .where(
               and(
-                eq(statementLines.lawFirmId, input.firmId),
+                eq(statementLines.lawFirmId, firmId),
                 inArray(statementLines.dedupeHash, [...new Set(hashes)])
               )
             )
@@ -328,17 +539,7 @@ export class StatementImportService {
         seen.set(l.dedupeHash, (seen.get(l.dedupeHash) ?? 0) + 1);
       const inFile = new Map<string, number>();
 
-      await tx.insert(statementImports).values({
-        id: importId,
-        lawFirmId: input.firmId,
-        uploadedBy: input.userId,
-        fileName: input.fileName.slice(0, 255),
-        fileKind: kind,
-        s3Key,
-        columnMap,
-        lineCount: parsed.rows.length,
-      });
-      const values = parsed.rows.map((r, i) => {
+      const values = parsedRows.map((r, i) => {
         const hash = hashes[i];
         let status: StatementLineStatus;
         let match: ReturnType<typeof matchStatementLine> | null = null;
@@ -367,7 +568,7 @@ export class StatementImportService {
         }
         return {
           importId,
-          lawFirmId: input.firmId,
+          lawFirmId: firmId,
           lineNo: r.line,
           valueDate: r.valueDate,
           amount: r.amount == null ? null : r.amount.toFixed(2),
@@ -386,30 +587,24 @@ export class StatementImportService {
       const rows: StatementLineRow[] = values.length
         ? await tx.insert(statementLines).values(values).returning()
         : [];
+      await tx
+        .update(statementImports)
+        .set({
+          ...file,
+          state: 'done',
+          error: null,
+          processedAt: new Date(),
+          lineCount: parsedRows.length,
+          fileRows: parsedRows.length,
+          fileTotal: (credits / 100).toFixed(2),
+          periodFrom: period?.from ?? null,
+          periodTo: period?.to ?? null,
+          periodSource: stated ? 'file' : period ? 'rows' : null,
+        })
+        .where(eq(statementImports.id, importId));
       await this.refreshCounts(importId, tx);
       return { stored: rows, earlier: known };
     });
-
-    for (const line of stored)
-      if (line.claimId) await this.bookLine(line, input.userId);
-    // The same credits from an earlier upload that stopped halfway.
-    await this.finishEarlier(earlier, input.userId);
-
-    await this.refreshCounts(importId);
-    await db.insert(auditLogs).values({
-      userId: input.userId,
-      action: 'law_firm_statement_upload',
-      resource: 'law_firm',
-      resourceId: input.firmId,
-      details: {
-        importId,
-        fileName: input.fileName,
-        lines: parsed.rows.length,
-        originalStored: !!s3Key,
-      },
-      ipAddress: input.ip ?? null,
-    });
-    return (await this.getImport(input.firmId, importId))!;
   }
 
   /**
@@ -450,6 +645,10 @@ export class StatementImportService {
           // The same rule as for staff: an upload never moves booked money.
           else if (await this.movedCredit(tx, line, line.claimId!))
             forStaff = `${MOVED_CREDIT} A manager has to decide which case it belongs to.`;
+          else {
+            const similar = await this.disputed(tx, line.id, line.claimId!);
+            if (similar.length) forStaff = similarNote(similar);
+          }
           if (forStaff) throw new PayoutFlowError(forStaff, 409);
         },
       });
@@ -563,6 +762,33 @@ export class StatementImportService {
     }));
   }
 
+  /** Credits this one may repeat; a rule for GPR cases only. */
+  private static async disputed(
+    tx: any,
+    lineId: string,
+    claimId: string
+  ): Promise<SimilarCredit[]> {
+    const [claim] = await tx
+      .select()
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (!claim || isBavCashout(claim)) return [];
+    // Refused by the booking itself, which says what to do first.
+    const [open] = await tx
+      .select({ id: payoutReleases.id })
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.claimId, claimId),
+          eq(payoutReleases.status, 'open')
+        )
+      )
+      .limit(1);
+    if (open) return [];
+    return (await similarCredits([lineId], tx)).get(lineId) ?? [];
+  }
+
   /** This credit is known from another case, or came back from one. */
   private static movedCredit(
     tx: any,
@@ -653,8 +879,7 @@ export class StatementImportService {
   }
 
   private static async viewLines(
-    lines: StatementLineRow[],
-    forFirm: boolean
+    lines: StatementLineRow[]
   ): Promise<StatementLineView[]> {
     const claimIds = [
       ...new Set(lines.map((l) => l.claimId).filter(Boolean)),
@@ -689,11 +914,8 @@ export class StatementImportService {
             ? { claimId: c.id, name: nameOf(c), vsnr: c.vsnr }
             : null,
           firmSuggestion: l.firmSuggestion,
-          resolutionNote: !forFirm
-            ? l.resolutionNote
-            : l.status === 'unmatched' && l.resolutionNote
-              ? FIRM_NOTE
-              : null,
+          resolutionNote: l.resolutionNote,
+          bookingDate: bookingDateOf(l.raw),
         };
       });
   }
@@ -727,24 +949,32 @@ export class StatementImportService {
       fileKind: row.fileKind,
       createdAt: row.createdAt?.toISOString() ?? null,
       uploadedBy: imp.email ?? null,
-      columnMap: row.columnMap as StatementColumnMap,
+      state: row.state,
+      error: row.error,
+      columnMap: usableMap(row.columnMap),
       matchedCount: row.matchedCount,
       unmatchedCount: row.unmatchedCount,
       matchedTotal: Number(row.matchedTotal),
-      lines: await this.viewLines(lines, !!firmId),
+      lines: await this.viewLines(lines),
     };
   }
 
-  /** Reconciliation queue: unmatched credits (firm-scoped or all for ATLAES). */
-  static async listReconciliation(firmId: string | null): Promise<
+  /**
+   * Reconciliation queue, for ATLAES only: credits without a case, and rows
+   * that could not be read (of files from after migration 0084).
+   */
+  static async listReconciliation(firmId: string | null = null): Promise<
     (StatementLineView & {
       importId: string;
       fileName: string;
-      /** ATLAES view only (firmId null): whose escrow account received it. */
-      firm: { id: string; name: string } | null;
+      /** Whose escrow account received it. */
+      firm: { id: string; name: string };
       suggestions: ReconciliationCase[];
-      /** ATLAES view only: only a manager may assign or dismiss it. */
-      bookedBefore?: boolean;
+      /** Only a manager may assign or dismiss it. */
+      bookedBefore: boolean;
+      /** Credits it may repeat; then a manager decides (`disputed`). */
+      similar: SimilarCredit[];
+      disputed: boolean;
     })[]
   > {
     const rows = await db
@@ -760,52 +990,46 @@ export class StatementImportService {
       )
       .leftJoin(lawFirms, eq(lawFirms.id, statementLines.lawFirmId))
       .where(
-        firmId
-          ? and(
-              eq(statementLines.status, 'unmatched'),
-              eq(statementLines.lawFirmId, firmId)
+        and(
+          or(
+            eq(statementLines.status, 'unmatched'),
+            and(
+              eq(statementLines.status, 'invalid'),
+              isNotNull(statementImports.fileRows)
             )
-          : eq(statementLines.status, 'unmatched')
+          ),
+          firmId ? eq(statementLines.lawFirmId, firmId) : undefined
+        )
       )
       .orderBy(desc(statementLines.createdAt));
-    const views = await this.viewLines(
-      rows.map((r) => r.line),
-      !!firmId
-    );
+    const views = await this.viewLines(rows.map((r) => r.line));
     const suggestionIds = [
       ...new Set(rows.flatMap((r) => r.line.suggestedClaimIds ?? [])),
     ];
-    const sugg =
-      suggestionIds.length && !firmId
-        ? await db
-            .select({
-              id: claimsTable.id,
-              firstName: claimsTable.firstName,
-              lastName: claimsTable.lastName,
-              vsnr: claimsTable.vsnr,
-              lawFirmRef: claimsTable.lawFirmRef,
-            })
-            .from(claimsTable)
-            .where(inArray(claimsTable.id, suggestionIds))
-        : [];
-    const booked = firmId
-      ? []
-      : await this.bookedBefore(views.map((v) => v.id));
+    const cases = suggestionIds.length
+      ? await db
+          .select()
+          .from(claimsTable)
+          .where(inArray(claimsTable.id, suggestionIds))
+      : [];
+    const ids = views.map((v) => v.id);
+    const booked = await this.bookedBefore(ids);
+    const similar = await similarCredits(ids);
     return views.map((v) => {
       const r = rows.find((x) => x.line.id === v.id)!;
+      const suggested = (r.line.suggestedClaimIds ?? []).flatMap((id) =>
+        cases.filter((s) => s.id === id)
+      );
+      const same = similar.get(v.id) ?? [];
       return {
         ...v,
-        ...(firmId ? {} : { bookedBefore: booked.includes(v.id) }),
         importId: r.line.importId,
         fileName: r.fileName,
-        firm: firmId
-          ? null
-          : { id: r.line.lawFirmId, name: r.firmName ?? 'Unknown firm' },
-        // Candidate cases are for ATLAES only; the firm never browses data.
-        suggestions: (r.line.suggestedClaimIds ?? [])
-          .map((id) => sugg.find((s) => s.id === id))
-          .filter(Boolean)
-          .map((s) => reconciliationCase(s!)),
+        firm: { id: r.line.lawFirmId, name: r.firmName ?? 'Unknown firm' },
+        bookedBefore: booked.includes(v.id),
+        similar: same,
+        disputed: same.length > 0 && !onlyCompanyPension(suggested),
+        suggestions: suggested.map(reconciliationCase),
       };
     });
   }
@@ -853,37 +1077,6 @@ export class StatementImportService {
     return rows.map(reconciliationCase);
   }
 
-  /** "Suggest a case" — the firm adds a hint; ATLAES decides. */
-  static async suggest(input: {
-    firmId: string;
-    lineId: string;
-    note: string;
-    userId: string;
-  }): Promise<void> {
-    const [line] = await db
-      .update(statementLines)
-      .set({
-        firmSuggestion: input.note.slice(0, 1000),
-        firmSuggestedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(statementLines.id, input.lineId),
-          eq(statementLines.lawFirmId, input.firmId),
-          eq(statementLines.status, 'unmatched')
-        )
-      )
-      .returning();
-    if (!line) throw new Error('Line not found');
-    await db.insert(auditLogs).values({
-      userId: input.userId,
-      action: 'statement_line_suggested',
-      resource: 'law_firm',
-      resourceId: input.firmId,
-      details: { lineId: line.id, note: input.note },
-    });
-  }
-
   /**
    * ATLAES assigns an unmatched receipt to a case → E1 on that case. Money
    * that looks recorded already is refused with a code, and booked only
@@ -893,9 +1086,11 @@ export class StatementImportService {
    *    → `confirmOtherCase` with `reassignmentReason`;
    *  - `funds_already_recorded`: recorded on this case → `separateReason`,
    *    why this is a second, separate payment;
+   *  - `possible_duplicate`: a credit with the same amount or reference
+   *    came within 14 days → `separateReason` and `duplicateEvidence`;
    *  - `second_payment_waits`: the first payout is not signed yet, so a
    *    second payment has to wait.
-   * Both confirmations are a manager's; anyone else is refused.
+   * All confirmations are a manager's; anyone else is refused.
    */
   static async assign(input: {
     lineId: string;
@@ -905,9 +1100,12 @@ export class StatementImportService {
     confirmOtherCase?: boolean;
     reassignmentReason?: string | null;
     separateReason?: string | null;
+    /** What shows that a possible duplicate is a payment of its own. */
+    duplicateEvidence?: string | null;
   }): Promise<void> {
     const reason = input.reassignmentReason?.trim() || null;
     const separate = input.separateReason?.trim() || null;
+    const evidence = input.duplicateEvidence?.trim() || null;
     const [line] = await db
       .select()
       .from(statementLines)
@@ -934,7 +1132,12 @@ export class StatementImportService {
       input.adminId,
       'money.reassign'
     );
+    const mayDecide = await StaffRolesService.staffCan(
+      input.adminId,
+      'money.approve_difference'
+    );
     let other: HandRecord[] = [];
+    let similar: SimilarCredit[] = [];
     // Where the money was booked before, each case once.
     let from: BookedElsewhere[] = [];
     const check = async (tx: any) => {
@@ -978,6 +1181,16 @@ export class StatementImportService {
             'reason_required'
           );
       }
+      similar = await this.disputed(tx, line.id, claim.id);
+      if (similar.length && !(separate && evidence)) {
+        const found = `Possible duplicate: ${describeSimilar(similar)}.`;
+        if (!mayDecide) throw notAllowed('money.approve_difference', found);
+        throw new PayoutFlowError(
+          `${found} If these are two payments, confirm it with the evidence and a reason; if not, dismiss this line`,
+          409,
+          'possible_duplicate'
+        );
+      }
     };
     try {
       await FundsService.recordFundsReceived({
@@ -998,6 +1211,7 @@ export class StatementImportService {
               [
                 input.note?.trim(),
                 separate && `Second, separate payment: ${separate}`,
+                evidence && `Evidence: ${evidence}`,
               ]
                 .filter(Boolean)
                 .join(' ') || null,
@@ -1029,6 +1243,8 @@ export class StatementImportService {
                 lineId: line.id,
                 amount: line.amount,
                 separatePaymentReason: separate,
+                evidence,
+                similarCredits: similar.map((c) => c.lineId),
                 recordedByHandElsewhere: other.map((r) => r.text),
               },
             });
@@ -1065,28 +1281,76 @@ export class StatementImportService {
     return rows.map((r) => r.id);
   }
 
-  /** ATLAES: not a refund receipt (e.g. fee refund, wrong booking). */
+  /**
+   * ATLAES: not a refund receipt (e.g. fee refund, wrong booking), or a row
+   * that could not be read and holds no credit. A possible duplicate is
+   * dismissed by a manager, with evidence.
+   */
   static async dismiss(input: {
     lineId: string;
     adminId: string;
     note: string;
+    duplicateEvidence?: string | null;
   }): Promise<void> {
-    const [line] = await db
-      .update(statementLines)
-      .set({
-        status: 'dismissed',
-        bookingStartedAt: null,
-        resolvedBy: input.adminId,
-        resolvedAt: new Date(),
-        resolutionNote: input.note,
-      })
-      .where(
-        and(
-          eq(statementLines.id, input.lineId),
-          eq(statementLines.status, 'unmatched')
+    const evidence = input.duplicateEvidence?.trim() || null;
+    const similar =
+      (await similarCredits([input.lineId])).get(input.lineId) ?? [];
+    if (similar.length) {
+      const [found] = await db
+        .select({ ids: statementLines.suggestedClaimIds })
+        .from(statementLines)
+        .where(eq(statementLines.id, input.lineId));
+      const cases = found?.ids?.length
+        ? await db
+            .select()
+            .from(claimsTable)
+            .where(inArray(claimsTable.id, found.ids))
+        : [];
+      if (!onlyCompanyPension(cases)) {
+        await assertMay(input.adminId, 'money.approve_difference');
+        if (!evidence)
+          throw new PayoutFlowError(
+            `Possible duplicate: ${describeSimilar(similar)}. Record what shows that it is the same payment`,
+            409,
+            'possible_duplicate'
+          );
+      }
+    }
+    const line = await db.transaction(async (tx: any) => {
+      const [row]: StatementLineRow[] = await tx
+        .update(statementLines)
+        .set({
+          status: 'dismissed',
+          bookingStartedAt: null,
+          resolvedBy: input.adminId,
+          resolvedAt: new Date(),
+          resolutionNote: [input.note, evidence && `Evidence: ${evidence}`]
+            .filter(Boolean)
+            .join(' '),
+        })
+        .where(
+          and(
+            eq(statementLines.id, input.lineId),
+            inArray(statementLines.status, ['unmatched', 'invalid'])
+          )
         )
-      )
-      .returning();
+        .returning();
+      if (row)
+        await tx.insert(auditLogs).values({
+          userId: input.adminId,
+          action: 'statement_line_dismissed',
+          resource: 'law_firm',
+          resourceId: row.lawFirmId,
+          details: {
+            lineId: row.id,
+            amount: row.amount,
+            reason: input.note,
+            evidence,
+            similarCredits: similar.map((c) => c.lineId),
+          },
+        });
+      return row;
+    });
     if (!line) throw new Error('Line not found');
     await this.refreshCounts(line.importId);
   }
