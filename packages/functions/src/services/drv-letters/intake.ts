@@ -13,7 +13,7 @@ import { createHash, randomUUID } from 'crypto';
 import { and, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { uploadFile } from '../../utils/s3';
+import { deleteFile, uploadFile } from '../../utils/s3';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutDecisions } from '../../drizzle/schema/payout';
@@ -58,6 +58,38 @@ export interface LetterIntake {
   correspondenceId?: string | null;
   /** Transfer of older letters: when it really came in. */
   createdAt?: Date;
+  /** Refuse the same file, by this way, for this case (AlreadyTaken). */
+  oncePerFile?: boolean;
+}
+
+class AlreadyTaken extends Error {
+  constructor(readonly letterId: string) {
+    super('This file is in the queue already');
+  }
+}
+
+/** A letter of this very file, handed in the same way for the same case. */
+async function sameUpload(
+  exec: any,
+  input: Pick<LetterIntake, 'channel' | 'claimId'>,
+  sha: string
+): Promise<string | null> {
+  const [same] = await exec
+    .select({ id: lawFirmLetters.id })
+    .from(lawFirmLetters)
+    .where(
+      and(
+        eq(lawFirmLetters.channel, input.channel),
+        eq(lawFirmLetters.fileSha256, sha),
+        ne(lawFirmLetters.status, 'dismissed'),
+        or(
+          eq(lawFirmLetters.knownClaimId, input.claimId),
+          eq(lawFirmLetters.claimId, input.claimId)
+        )
+      )
+    )
+    .limit(1);
+  return same?.id ?? null;
 }
 
 const sha256 = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
@@ -71,7 +103,16 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
   const bytes = input.bytes ?? (await deps.download(input.file.s3Key));
   // The decision is checked and published on the claim, not matched here.
   const decision = input.channel === 'client_decision';
+  const sha = sha256(Buffer.from(bytes));
   return db.transaction(async (tx: any) => {
+    if (input.oncePerFile) {
+      // Two clicks at once: the second waits here and finds the first.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`drv_letter:${input.claimId}:${sha}`}, 0))`
+      );
+      const same = await sameUpload(tx, input, sha);
+      if (same) throw new AlreadyTaken(same);
+    }
     const [row] = await tx
       .insert(lawFirmLetters)
       .values({
@@ -82,7 +123,7 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
         fileName: (input.file.name || 'letter').slice(0, 255),
         fileType: input.file.type,
         fileSize: input.file.size,
-        fileSha256: sha256(Buffer.from(bytes)),
+        fileSha256: sha,
         s3Key: input.file.s3Key,
         receivedDate: input.receivedDate ?? null,
         intakeNote: input.note?.trim() || null,
@@ -259,7 +300,7 @@ const reading = new Set<Promise<void>>();
 /**
  * Hook of the client's and the firm's uploads: never fails and does not
  * make them wait for the reading. What does not get in is found again by
- * the transfer (./transfer.ts).
+ * the transfer (./transfer.ts), for every channel that uses this.
  */
 export async function letterArrived(input: LetterIntake): Promise<void> {
   try {
@@ -307,31 +348,19 @@ export async function uploadForStaff(
   actorId: string
 ): Promise<{ letterId: string; duplicate: boolean }> {
   const buf = Buffer.from(await input.file.arrayBuffer());
-  const [same] = await db
-    .select({ id: lawFirmLetters.id })
-    .from(lawFirmLetters)
-    .where(
-      and(
-        eq(lawFirmLetters.channel, 'staff_email'),
-        eq(lawFirmLetters.fileSha256, sha256(buf)),
-        ne(lawFirmLetters.status, 'dismissed'),
-        or(
-          eq(lawFirmLetters.knownClaimId, input.claimId),
-          eq(lawFirmLetters.claimId, input.claimId)
-        )
-      )
-    )
-    .limit(1);
-  if (same) {
+  const way = { channel: 'staff_email' as const, claimId: input.claimId };
+  const duplicate = async (letterId: string) => {
     await db.insert(auditLogs).values({
       userId: actorId,
       action: 'drv_letter_duplicate',
       resource: 'law_firm_letter',
-      resourceId: same.id,
+      resourceId: letterId,
       details: { claimId: input.claimId, fileName: input.file.name },
     });
-    return { letterId: same.id, duplicate: true };
-  }
+    return { letterId, duplicate: true };
+  };
+  const same = await sameUpload(db, way, sha256(buf));
+  if (same) return duplicate(same);
   const name = (input.file.name || 'letter').slice(0, 255);
   const ext = name.split('.').pop()?.toLowerCase() || 'bin';
   const s3Key = `claims/${input.claimId}/drv-letters/${randomUUID()}.${ext}`;
@@ -349,17 +378,26 @@ export async function uploadForStaff(
       status: 'completed',
     })
     .returning({ id: documents.id });
-  const letterId = await takeIn({
-    channel: 'staff_email',
-    claimId: input.claimId,
-    documentId: doc.id,
-    uploadedBy: actorId,
-    file: { name, type: input.file.type, size: input.file.size, s3Key },
-    bytes: buf,
-    receivedDate: input.receivedDate,
-    emailFrom: input.emailFrom,
-    note: input.note,
-  });
+  let letterId: string | null;
+  try {
+    letterId = await takeIn({
+      ...way,
+      oncePerFile: true,
+      documentId: doc.id,
+      uploadedBy: actorId,
+      file: { name, type: input.file.type, size: input.file.size, s3Key },
+      bytes: buf,
+      receivedDate: input.receivedDate,
+      emailFrom: input.emailFrom,
+      note: input.note,
+    });
+  } catch (error) {
+    if (!(error instanceof AlreadyTaken)) throw error;
+    // The other click was faster: its file stays, this copy goes.
+    await db.delete(documents).where(eq(documents.id, doc.id));
+    await deleteFile(s3Key).catch(() => undefined);
+    return duplicate(error.letterId);
+  }
   if (!letterId) throw new Error('The letter was not taken into the queue');
   await readLetter(letterId, { bytes: buf });
   return { letterId, duplicate: false };
@@ -373,26 +411,47 @@ export const decisionWaiting = () =>
   );
 
 /**
- * After a client's decision was published or rejected on the claim: its
- * letter is handled. One piece of work, one place to do it.
+ * Another decision of the claim was published after this upload: the upload
+ * is a copy of what the client has by now, and nobody has to check it.
+ */
+export const decisionReplaced = () =>
+  sql`exists (
+    select 1 from claims.payout_decisions p
+    where p.claim_id = ${payoutDecisions.claimId}
+      and p.id <> ${payoutDecisions.id}
+      and p.published_at > ${payoutDecisions.createdAt}
+  )`;
+
+/**
+ * After a client's decision was published or rejected on the claim, or
+ * another copy was published: its letter is handled. One piece of work, one
+ * place to do it.
  */
 export async function decisionLettersSettled(
   claimId: string,
   actorId: string | null
 ): Promise<void> {
-  const rows: { id: string; published: Date | null }[] = await db
-    .select({ id: lawFirmLetters.id, published: payoutDecisions.publishedAt })
-    .from(lawFirmLetters)
-    .innerJoin(payoutDecisions, eq(payoutDecisions.id, lawFirmLetters.sourceId))
-    .where(
-      and(
-        eq(lawFirmLetters.claimId, claimId),
-        eq(lawFirmLetters.sourceType, 'payout_decision'),
-        eq(lawFirmLetters.nextStepStatus, 'pending'),
-        sql`not (${decisionWaiting()})`
+  const rows: { id: string; published: Date | null; waiting: boolean }[] =
+    await db
+      .select({
+        id: lawFirmLetters.id,
+        published: payoutDecisions.publishedAt,
+        waiting: sql<boolean>`(${decisionWaiting()})`,
+      })
+      .from(lawFirmLetters)
+      .innerJoin(
+        payoutDecisions,
+        eq(payoutDecisions.id, lawFirmLetters.sourceId)
       )
-    );
-  for (const { id, published } of rows)
+      .where(
+        and(
+          eq(lawFirmLetters.claimId, claimId),
+          eq(lawFirmLetters.sourceType, 'payout_decision'),
+          eq(lawFirmLetters.nextStepStatus, 'pending'),
+          or(sql`not (${decisionWaiting()})`, decisionReplaced())
+        )
+      );
+  for (const { id, published, waiting } of rows)
     await db
       .update(lawFirmLetters)
       .set({
@@ -402,7 +461,9 @@ export async function decisionLettersSettled(
         handledAt: new Date(),
         handledNote: published
           ? 'Verified and published on the claim'
-          : 'Upload rejected on the claim',
+          : waiting
+            ? 'Duplicate of the decision published on the claim'
+            : 'Upload rejected on the claim',
         updatedAt: new Date(),
       })
       .where(

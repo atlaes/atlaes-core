@@ -536,6 +536,8 @@ const contactSchema = z.object({
   newOffice: z.string().max(255).nullable().optional(),
   details: stringMap.nullable().optional(),
   loggedByName: z.string().max(100).nullable().optional(),
+  // Documents forwarded: the returned files it was about.
+  forwardedFileIds: z.array(z.string().uuid()).max(100).optional(),
 });
 
 router.get('/claims/:id/contacts', validateUuidParams('id'), async (c) => {

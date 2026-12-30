@@ -324,6 +324,11 @@ export interface ContactInput {
   /** Free e-mail variables for the draft (dates as ISO; formatted on render). */
   details?: Record<string, string | null> | null;
   loggedByName?: string | null;
+  /**
+   * Documents forwarded: which of the returned files (ids of the claim's
+   * client files). They count as checked; the others keep their task.
+   */
+  forwardedFileIds?: string[];
 }
 
 export interface Actor {
@@ -1489,7 +1494,12 @@ export class ClientUpdatesService {
       returned.source !== 'review'
     ) {
       const { ClientFilesService } = await import('../client-files');
-      await ClientFilesService.requestForwarded(claimId, returned.id, actor.id);
+      await ClientFilesService.requestForwarded(
+        claimId,
+        returned.id,
+        input.forwardedFileIds ?? [],
+        actor.id
+      );
     }
 
     let taskId: string | null = null;
@@ -2745,7 +2755,12 @@ export class ClientUpdatesService {
         .innerJoin(documents, eq(documents.id, clientLetters.documentId))
         .where(eq(clientLetters.claimId, row.id)),
       db
-        .select({ doc: clientTaskDocuments, document: documents })
+        // Not the whole row: its newer columns may not exist yet right
+        // after a deploy, and this is the client's own account.
+        .select({
+          doc: { createdAt: clientTaskDocuments.createdAt },
+          document: documents,
+        })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(eq(clientTaskDocuments.claimId, row.id)),
@@ -3116,12 +3131,18 @@ export class ClientUpdatesService {
         status: 'completed',
       })
       .returning();
-    await db.insert(clientTaskDocuments).values({
-      claimId: row.id,
-      customerTaskId,
-      documentId: doc.id,
-      uploadedBy: userId,
-    });
+    const { documentReturned } = await import('../returned-documents');
+    await documentReturned(
+      db,
+      {
+        claimId: row.id,
+        requestId: customerTaskId,
+        documentId: doc.id,
+        uploadedBy: userId,
+      },
+      // A correction of the ATLAES check has its own task (below).
+      { check: task.source !== 'review' }
+    );
     await this.patchCase(row.id, {
       openCustomerTask: {
         ...task,
@@ -3151,11 +3172,6 @@ export class ClientUpdatesService {
         ],
         claimUrl: adminCaseUrl(row.id),
       }).catch(() => false);
-      const { StaffTaskSources } = await import('../staff-tasks/sources');
-      await StaffTaskSources.returnedDocuments(db, row.id, customerTaskId, {
-        actorId: null,
-        reason: 'Document uploaded',
-      });
     }
     await this.audit(
       { id: userId, email: '' },

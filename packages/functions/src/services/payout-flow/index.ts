@@ -975,7 +975,9 @@ export class PayoutFlowService {
         and(
           eq(payoutDecisions.claimId, claimId),
           eq(payoutDecisions.source, 'client_upload'),
-          isNull(payoutDecisions.publishedAt)
+          isNull(payoutDecisions.publishedAt),
+          // Another copy was published since: nothing left to verify.
+          sql`not exists (select 1 from claims.payout_decisions p where p.claim_id = ${claimId} and p.published_at > ${payoutDecisions.createdAt})`
         )
       )
       .orderBy(desc(payoutDecisions.createdAt))
@@ -2141,6 +2143,8 @@ export class PayoutFlowService {
       });
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
+    // A copy the client uploaded before is a duplicate from here on.
+    await this.settleUploadTask(claimId, actor);
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
       claimId,

@@ -29,12 +29,28 @@ const check = (
 };
 
 describe('a letter handed in for a case', () => {
-  it('is confirmed by one more detail of that case', () => {
-    expect(check('refundDecision', 'sharma').ok).toBe(true);
+  it('needs two details of that case in the letter', () => {
+    expect(check('refundDecision', 'sharma')).toMatchObject({ ok: true });
     expect(check('nameOnly', 'sharma')).toMatchObject({
-      ok: true,
-      method: 'known_case',
+      ok: false,
+      reason: 'name_only',
     });
+    const numberOnly = checkKnownCase(
+      `Versicherungsnummer: ${sharma.vsnr}`,
+      extractLetterFields(`Versicherungsnummer: ${sharma.vsnr}`),
+      'sharma',
+      [sharma, okafor]
+    );
+    expect(numberOnly.ok).toBe(false);
+  });
+
+  it('is not confirmed by a name two clients share', () => {
+    const namesake = {
+      ...sharma,
+      claimId: 'namesake',
+      vsnr: '11 010190 S 999',
+    };
+    expect(check('nameOnly', 'sharma', [sharma, namesake]).ok).toBe(false);
   });
 
   it('is not confirmed by a letter that names nobody', () => {

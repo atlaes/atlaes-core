@@ -73,7 +73,7 @@ export const LETTER_MATCH_METHODS = [
   'az_name',
   'az_vsnr',
   'az', // the Aktenzeichen alone: letters filed before 30 Dec 2026 only
-  'known_case', // handed in for this case, and one detail confirms it
+  'known_case', // the client's copy of the decision: checked on this case
   'admin',
 ] as const;
 export type LetterMatchMethod = (typeof LETTER_MATCH_METHODS)[number];
@@ -91,7 +91,7 @@ export const LETTER_MATCH_REASONS = [
   'conflict', // AZ and VSNR contradict each other or the case
   'none', // nothing found
   'ocr_failed', // the file could not be read
-  'known_case', // handed in for this case, and one detail confirms it
+  'known_case', // the client's copy of the decision: checked on this case
   'known_case_unconfirmed', // handed in for a case, nothing confirms it
 ] as const;
 export type LetterMatchReason = (typeof LETTER_MATCH_REASONS)[number];

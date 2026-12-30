@@ -3,7 +3,8 @@
 -- and staff have no firm, and each letter keeps how it came in, its receipt
 -- date, the case it was handed in for and the record it was made from.
 -- Rows that exist keep their meaning (channel 'firm_bulk'); no date, owner
--- or state changes. Also: when a document a client returned was checked.
+-- or state changes. Also: when a document a client returned was checked,
+-- and one log entry for when the queue started (the transfer reads it).
 -- Idempotent.
 ALTER TABLE "claims"."law_firm_letters" ALTER COLUMN "law_firm_id" DROP NOT NULL;
 --> statement-breakpoint
@@ -42,3 +43,7 @@ DO $$ BEGIN
 EXCEPTION
  WHEN duplicate_object THEN null;
 END $$;
+--> statement-breakpoint
+INSERT INTO "shared"."audit_logs" ("action", "resource")
+SELECT 'drv_letter_queue_started', 'law_firm_letter'
+WHERE NOT EXISTS (SELECT 1 FROM "shared"."audit_logs" WHERE "action" = 'drv_letter_queue_started');

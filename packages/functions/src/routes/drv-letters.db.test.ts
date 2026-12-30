@@ -8,7 +8,11 @@ import { randomUUID } from 'crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { documents, users } from '../drizzle/schema/shared';
-import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
+import {
+  claimCorrespondence,
+  claimsTable,
+  claimWorkflowStates,
+} from '../drizzle/schema/claims';
 import {
   clientLetters,
   clientTaskDocuments,
@@ -20,6 +24,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { readingDone, uploadForStaff } from '../services/drv-letters/intake';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { ClientUpdatesService } from '../services/client-updates';
+import { documentReturned } from '../services/returned-documents';
 import { LawFirmService } from '../services/law-firm';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
 import { PayoutFlowService } from '../services/payout-flow';
@@ -59,6 +64,33 @@ describe('one queue for every route', () => {
     expect(
       await one(claimCorrespondence, eq(claimCorrespondence.claimId, c.id))
     ).toBeUndefined();
+  });
+
+  it('does not trust a name alone, and shows the client nothing', async () => {
+    const c = await newCase();
+    await newCase({ lastName: c.lastName });
+    const l = await clientLetter(c, `Frau\nMei ${c.lastName}\nIhre Rente`);
+    expect(l).toMatchObject({
+      status: 'needs_review',
+      claimId: null,
+      knownClaimId: c.id,
+    });
+    const file = pdf(`Frau\nMei ${c.lastName}\nIhre Rente`);
+    const { letterId } = await uploadForStaff(
+      { claimId: c.id, file, receivedDate: today, emailFrom: 'x@example.com' },
+      w.ids.case_manager
+    );
+    expect(
+      await one(lawFirmLetters, eq(lawFirmLetters.id, letterId))
+    ).toMatchObject({ status: 'needs_review', claimId: null });
+    const seen = await ClientUpdatesService.getAccountCase(c.userId);
+    expect(JSON.stringify(seen)).not.toContain(file.name);
+    // Nor on the history of the claim.
+    const states = await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, c.id));
+    expect(JSON.stringify(states)).not.toContain(letterId);
   });
 
   it('keeps a contradicting letter unmatched, with its context', async () => {
@@ -232,7 +264,78 @@ describe('the client’s copy of the decision', () => {
   });
 });
 
+describe('a decision published by staff', () => {
+  it('closes the client’s copy as a duplicate', async () => {
+    const c = await newCase();
+    const { decisionId } = await PayoutEscrowService.clientUploadDecision(
+      c.userId,
+      [pdf(c.letter)]
+    );
+    await readingDone();
+    await PayoutFlowService.recordDecision(
+      c.id,
+      {
+        file: pdf(c.letter),
+        receivedAt: today,
+        refundAmountEur: 1000,
+        runExtraction: false,
+        confirmRefundDecision: true,
+      },
+      { id: w.ids.manager }
+    );
+    expect(await letterOf(decisionId)).toMatchObject({
+      nextStepStatus: 'done',
+      handledNote: 'Duplicate of the decision published on the claim',
+    });
+    const alert = await one(
+      payoutTasks,
+      and(
+        eq(payoutTasks.claimId, c.id),
+        eq(payoutTasks.kind, 'decision_upload')
+      )
+    );
+    expect(alert.status).not.toBe('open');
+    // The upload is not called rejected, and the next one is not blocked.
+    const d = await one(payoutDecisions, eq(payoutDecisions.id, decisionId));
+    expect(d.source).toBe('client_upload');
+    expect(await PayoutFlowService.pendingClientUpload(c.id)).toBeNull();
+  });
+});
+
 describe('letters from before the queue', () => {
+  it('include a firm’s letter that missed the queue, once', async () => {
+    const add = async () => {
+      const c = await newCase();
+      const item = await LawFirmService.addCorrespondence(
+        w.firmId(),
+        c.id,
+        w.ids.firm,
+        pdf(c.letter),
+        { receivedDate: today }
+      );
+      await readingDone();
+      const l = await letterOf(item.id);
+      await db.delete(staffTasks).where(eq(staffTasks.sourceId, l.id));
+      await db.delete(lawFirmLetters).where(eq(lawFirmLetters.id, l.id));
+      return { c, item };
+    };
+    const missed = await add();
+    const old = await add();
+    await db
+      .update(claimCorrespondence)
+      .set({ createdAt: new Date('2026-01-05') })
+      .where(eq(claimCorrespondence.id, old.item.id));
+    const path = '/admin/letters/transfer';
+    expect((await call('manager', 'POST', path)).body.moved).toBe(1);
+    expect(await letterOf(missed.item.id)).toMatchObject({
+      channel: 'firm_case',
+      knownClaimId: missed.c.id,
+      correspondenceId: missed.item.id,
+    });
+    expect(await letterOf(old.item.id)).toBeUndefined();
+    expect((await call('manager', 'POST', path)).body.moved).toBe(0);
+  });
+
   it('come in once, when a manager starts it', async () => {
     const c = await newCase();
     const l = await clientLetter(c, c.letter);
@@ -309,6 +412,29 @@ describe('Upload DRV letter', () => {
     expect(files.body.files[0]).toMatchObject({ kind: 'email_letter' });
   });
 
+  it('makes one letter of two clicks', async () => {
+    const c = await newCase();
+    const file = pdf(c.letter);
+    const upload = () =>
+      uploadForStaff(
+        {
+          claimId: c.id,
+          file,
+          receivedDate: today,
+          emailFrom: 'x@example.com',
+        },
+        w.ids.case_manager
+      );
+    const both = await Promise.all([upload(), upload()]);
+    expect(both.map((r) => r.duplicate).sort()).toEqual([false, true]);
+    expect(both[0].letterId).toBe(both[1].letterId);
+    const docs = await db
+      .select()
+      .from(documents)
+      .where(eq(documents.fileName, file.name));
+    expect(docs).toHaveLength(1);
+  });
+
   it('refuses incomplete, future and unsuitable uploads', async () => {
     const c = await newCase();
     for (const res of [
@@ -377,7 +503,11 @@ describe('what the client uploads', () => {
       .from(clientTaskDocuments)
       .where(eq(clientTaskDocuments.claimId, c.id));
     expect(rows.filter((r) => r.reviewedAt)).toHaveLength(1);
-    // Sending them on to the pension office ends the check.
+    // Only the files that were sent on count as checked.
+    await upload();
+    const unchecked = async () =>
+      (await list(c.id)).filter((f: any) => !f.reviewedAt);
+    const [sent, left] = await unchecked();
     await ClientUpdatesService.logContact(
       c.id,
       {
@@ -385,10 +515,118 @@ describe('what the client uploads', () => {
         channel: 'written',
         type: 'documents_forwarded',
         outcome: 'Sent on',
+        forwardedFileIds: [sent.id],
       },
       { id: w.ids.case_manager, email: 'cm@example.com' }
     );
+    expect((await unchecked()).map((f: any) => f.id)).toEqual([left.id]);
+    expect((await taskOf(key)).status).toBe('open');
+    await call(
+      'case_manager',
+      'POST',
+      `/admin/claims/${c.id}/client-files/${left.id}/reviewed`
+    );
     expect((await taskOf(key)).status).toBe('done');
+  });
+
+  const askFor = async (claimId: string) => {
+    const request = { id: randomUUID(), title: 'x', createdAt: today };
+    await db.execute(
+      sql`update claims.claims set open_customer_task = ${JSON.stringify(request)}::text::jsonb where id = ${claimId}`
+    );
+    return request.id;
+  };
+
+  it('is stored before the migrations ran', async () => {
+    const c = await newCase();
+    const requestId = await askFor(c.id);
+    await db.execute(
+      sql`alter table claims.client_task_documents rename column reviewed_at to reviewed_at_later`
+    );
+    await db.execute(
+      sql`alter table claims.client_task_documents rename column reviewed_by to reviewed_by_later`
+    );
+    try {
+      const { documentId } = await ClientUpdatesService.uploadTaskDocument(
+        c.userId,
+        requestId,
+        pdf(null)
+      );
+      const stored = await db.execute(
+        sql`select document_id from claims.client_task_documents where claim_id = ${c.id}`
+      );
+      expect(JSON.stringify(stored)).toContain(documentId);
+      expect(await ClientUpdatesService.getAccountCase(c.userId)).toBeTruthy();
+    } finally {
+      await db.execute(
+        sql`alter table claims.client_task_documents rename column reviewed_at_later to reviewed_at`
+      );
+      await db.execute(
+        sql`alter table claims.client_task_documents rename column reviewed_by_later to reviewed_by`
+      );
+    }
+    // Its task comes with the catch-up.
+    const { StaffTaskSources } = await import('../services/staff-tasks');
+    await StaffTaskSources.backfill(false, w.ids.manager);
+    expect((await taskOf(`returned_document:${requestId}`))?.status).toBe(
+      'open'
+    );
+  });
+
+  it('opens one task per upload, and none next to the request’s own', async () => {
+    const c = await newCase();
+    const upload = async (requestId: string) => {
+      const file = pdf(null);
+      const [doc] = await db
+        .insert(documents)
+        .values({
+          userId: c.userId,
+          fileName: file.name,
+          fileType: file.type,
+          fileSize: file.size,
+          s3Key: `test/${file.name}`,
+          documentType: 'task_document',
+          status: 'completed',
+        })
+        .returning();
+      return {
+        claimId: c.id,
+        requestId,
+        documentId: doc.id,
+        uploadedBy: c.userId,
+      };
+    };
+    const first = await upload(randomUUID());
+    await documentReturned(db, first);
+    const [file] = await list(c.id);
+    await call(
+      'case_manager',
+      'POST',
+      `/admin/claims/${c.id}/client-files/${file.id}/reviewed`
+    );
+    // The same upload again: still one row, still checked.
+    await documentReturned(db, first);
+    expect(await list(c.id)).toHaveLength(1);
+    expect((await taskOf(`returned_document:${first.requestId}`)).status).toBe(
+      'done'
+    );
+    const other = await upload(randomUUID());
+    await db.insert(staffTasks).values({
+      claimId: c.id,
+      type: 'correction_review',
+      title: 'Check what the client sent',
+      status: 'open',
+      dueDate: today,
+      receivedAt: new Date(),
+      sourceType: 'client_task',
+      sourceId: other.requestId,
+      dedupeKey: `correction_review:${other.requestId}`,
+    } as never);
+    await documentReturned(db, other);
+    expect(await list(c.id)).toHaveLength(2);
+    expect(
+      await taskOf(`returned_document:${other.requestId}`)
+    ).toBeUndefined();
   });
 
   it('is found by the catch-up of staff tasks', async () => {

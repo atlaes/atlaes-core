@@ -683,7 +683,7 @@ export const MATCH_REASON_LABELS: Record<LetterMatchReason, string> = {
   conflict: 'The letter carries a number that does not belong to this case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
-  known_case: 'Handed in for this case, and the letter confirms it',
+  known_case: 'Handed in as the decision of this case; checked there',
   known_case_unconfirmed:
     'Handed in for this case, but nothing in the letter confirms it',
 };

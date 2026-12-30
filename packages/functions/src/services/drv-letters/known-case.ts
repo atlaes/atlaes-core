@@ -3,8 +3,9 @@
  * by the firm or by staff on the claim). Handover v1.2 ch. 05: "Retain the
  * supplied case context and check for contradictions"; missing or uncertain
  * evidence and conflicting identity stay in Needs matching. The case it was
- * handed in for counts as one detail, so one more from the letter (VSNR,
- * Aktenzeichen or name) is enough, as long as nothing contradicts it. Pure.
+ * handed in for is no evidence of its own: as on every route, two of
+ * Aktenzeichen, VSNR and name have to fit this case and no other one. With
+ * less, staff confirm the case, which is suggested to them first. Pure.
  */
 
 import type {
@@ -68,12 +69,8 @@ export function checkKnownCase(
   );
   if (vsnr.length ? foreign.length : foreign.length > 1)
     return no('conflict', match.candidates);
-  if (alone.reason === 'none')
-    return no('known_case_unconfirmed', match.candidates);
-  return {
-    ok: true,
-    method: 'known_case',
-    reason: 'known_case',
-    candidates: [],
-  };
+  return no(
+    match.reason === 'none' ? 'known_case_unconfirmed' : match.reason,
+    match.candidates
+  );
 }

@@ -254,12 +254,17 @@ export class ClientFilesService {
     });
   }
 
-  /** "Documents forwarded" was logged: they were checked before that. */
+  /**
+   * "Documents forwarded" was logged with the files it was about: those were
+   * checked before. All others stay to be checked, with their task.
+   */
   static async requestForwarded(
     claimId: string,
     customerTaskId: string,
+    fileIds: string[],
     actorId: string | null
   ): Promise<void> {
+    if (!fileIds.length) return;
     await db
       .update(clientTaskDocuments)
       .set({ reviewedAt: new Date(), reviewedBy: actorId })
@@ -267,6 +272,7 @@ export class ClientFilesService {
         and(
           eq(clientTaskDocuments.claimId, claimId),
           eq(clientTaskDocuments.customerTaskId, customerTaskId),
+          inArray(clientTaskDocuments.id, fileIds),
           isNull(clientTaskDocuments.reviewedAt)
         )
       );
