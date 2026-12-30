@@ -13,7 +13,7 @@ import {
   TextLink,
 } from './primitives';
 import { Stepper } from './Stepper';
-import { headline, payoutTodo, type TodoItem } from './home-state';
+import { headline, isStopped, payoutTodo, type TodoItem } from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -195,7 +195,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
   const latest = data.latest.slice(0, LATEST_LIMIT);
   const task = data.openCustomerTask;
 
-  if (data.stopped) {
+  if (isStopped(data, payout)) {
     return (
       <Column>
         <PageTitle lead={lead}>{title}</PageTitle>

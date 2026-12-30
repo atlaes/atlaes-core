@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeAccountCase } from '@/lib/account-api';
 import type { PayoutTask } from '@/lib/payout-api';
-import { HEADLINE_COPY, headline, payoutTodo } from './home-state';
+import { HEADLINE_COPY, headline, isStopped, payoutTodo } from './home-state';
 
 const task = (kind: PayoutTask['kind']): PayoutTask => ({
   kind,
@@ -67,6 +67,15 @@ describe('overview headline', () => {
     const h = headline(home({ stage: 'preparing', stopped: true }), payout());
     expect(h.title).toBe('Your application has been stopped');
     expect(h.lead).not.toMatch(/prepar|hear from us|update/i);
+  });
+
+  it('stopped, but invited to the payout all the same: the payout comes first', () => {
+    const data = home({ stage: 'preparing', stopped: true });
+    const invited = payout(task('release_refund'));
+    expect(isStopped(data, undefined)).toBe(true);
+    expect(isStopped(data, payout())).toBe(true);
+    expect(isStopped(data, invited)).toBe(false);
+    expect(headline(data, invited).title).toBe(HEADLINE_COPY.releaseRefund);
   });
 });
 

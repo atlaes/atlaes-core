@@ -42,6 +42,17 @@ export function payoutButton(task: PayoutTask, payout: Payout): string {
     : PAYOUT_BUTTON[task.kind];
 }
 
+/**
+ * The client ended the application and nothing is open. A payout they were
+ * invited to all the same comes first.
+ */
+export function isStopped(
+  data: Pick<AccountCase, 'stopped'>,
+  payout: Payout | undefined
+): boolean {
+  return !!data.stopped && payoutTodo(payout).length === 0;
+}
+
 export function headline(
   data: Pick<
     AccountCase,
@@ -49,7 +60,7 @@ export function headline(
   >,
   payout: Payout | undefined
 ): { title: string; lead?: string } {
-  if (data.stopped)
+  if (isStopped(data, payout))
     return { title: HEADLINE_COPY.stopped, lead: HEADLINE_COPY.stoppedLead };
   const open = (kind: PayoutTask['kind']) =>
     payout?.tasks.some((t) => t.kind === kind);
