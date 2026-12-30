@@ -19,7 +19,6 @@ import {
   isNotNull,
   isNull,
   lt,
-  ne,
   notInArray,
   or,
   sql,
