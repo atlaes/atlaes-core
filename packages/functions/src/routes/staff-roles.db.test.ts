@@ -42,6 +42,7 @@ import { PayoutFlowService } from '../services/payout-flow';
 import * as extraction from '../services/drv-refund-decision-extraction';
 import { deps as letterDeps } from '../services/law-firm-letters';
 import { StaffRolesService } from '../services/staff-roles';
+import { StatementImportService } from '../services/statement-import';
 import type { StaffRole } from '../utils/staff-roles';
 import admin from './admin';
 import auth from './auth';
@@ -474,6 +475,11 @@ describe('case manager', () => {
     const funds = (who: Who, claim: string, body: object) =>
       call(who, 'POST', `/admin/payout/claims/${claim}/funds`, body);
 
+    const bookedBefore = async () =>
+      (await StatementImportService.listReconciliation(null)).find(
+        (l) => l.id === line.id
+      )?.bookedBefore;
+    expect(await bookedBefore()).toBe(false);
     const first = await reconcile('case_manager', 'assign', { claimId: a });
     expect(first.status).toBe(200);
     const [release] = await db
@@ -483,6 +489,8 @@ describe('case manager', () => {
     const cancel = `/admin/payout/releases/${release.id}/cancel`;
     const reason = { reason: 'Wrong case' };
     expect((await call('manager', 'POST', cancel, reason)).status).toBe(200);
+    // The list tells the screen that only a manager may go on.
+    expect(await bookedBefore()).toBe(true);
 
     const refused = [
       await reconcile('case_manager', 'assign', { claimId: b }),

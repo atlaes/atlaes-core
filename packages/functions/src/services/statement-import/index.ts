@@ -743,6 +743,8 @@ export class StatementImportService {
       /** ATLAES view only (firmId null): whose escrow account received it. */
       firm: { id: string; name: string } | null;
       suggestions: ReconciliationCase[];
+      /** ATLAES view only: only a manager may assign or dismiss it. */
+      bookedBefore?: boolean;
     })[]
   > {
     const rows = await db
@@ -786,10 +788,14 @@ export class StatementImportService {
             .from(claimsTable)
             .where(inArray(claimsTable.id, suggestionIds))
         : [];
+    const booked = firmId
+      ? []
+      : await this.bookedBefore(views.map((v) => v.id));
     return views.map((v) => {
       const r = rows.find((x) => x.line.id === v.id)!;
       return {
         ...v,
+        ...(firmId ? {} : { bookedBefore: booked.includes(v.id) }),
         importId: r.line.importId,
         fileName: r.fileName,
         firm: firmId
@@ -1042,17 +1048,21 @@ export class StatementImportService {
    * the line itself keeps no trace).
    */
   static async wasBookedBefore(lineId: string): Promise<boolean> {
-    const [row] = await db
-      .select({ id: auditLogs.id })
-      .from(auditLogs)
+    return (await this.bookedBefore([lineId])).length > 0;
+  }
+
+  private static async bookedBefore(lineIds: string[]): Promise<string[]> {
+    if (!lineIds.length) return [];
+    const rows = await db
+      .select({ id: statementLines.id })
+      .from(statementLines)
       .where(
         and(
-          eq(auditLogs.action, 'payout_release_cancelled'),
-          sql`${auditLogs.details}->'statementLinesReopened' @> ${JSON.stringify([lineId])}::jsonb`
+          inArray(statementLines.id, lineIds),
+          sql`exists (select 1 from ${auditLogs} where ${auditLogs.action} = 'payout_release_cancelled' and ${auditLogs.details}->'statementLinesReopened' @> to_jsonb(array[${statementLines.id}::text]))`
         )
-      )
-      .limit(1);
-    return !!row;
+      );
+    return rows.map((r) => r.id);
   }
 
   /** ATLAES: not a refund receipt (e.g. fee refund, wrong booking). */
