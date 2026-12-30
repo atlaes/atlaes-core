@@ -45,6 +45,7 @@ import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
+import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
@@ -653,6 +654,16 @@ export default function ClaimDetailPage() {
               wrap={(body) => <Section title="Client details"><ClosedCaseLock control="clientDetails" note>{body}</ClosedCaseLock></Section>}
               onChanged={invalidate}
             />
+
+            {isDrv && claim.status !== 'draft' && (
+              <IdentityCorrectionCard
+                claimId={claim.id}
+                clientName={name}
+                claimRef={claim.id.slice(0, 8)}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="identity" title="Correct client details"><ClosedCaseLock control="identity" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
 
             <PartnerAttributionCard
               claimId={claim.id}

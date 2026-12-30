@@ -1,0 +1,584 @@
+/**
+ * Staff correct name, birth date and passport details, against PostgreSQL
+ * (launch handover v1.2 ch. 03): who may, what is recorded, and what a
+ * correction does before the release, at the law firm and after posting.
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { Hono } from 'hono';
+import { eq, inArray } from 'drizzle-orm';
+import { PDFDocument } from 'pdf-lib';
+import { db } from '../utils/db';
+import * as s3 from '../utils/s3';
+import * as mail from '../services/email';
+import { AuthService } from '../utils/auth';
+import { currentFileAudience, fileLinkUrl } from '../utils/file-link';
+import {
+  auditLogs,
+  documents,
+  lawFirmMembers,
+  lawFirms,
+  signatures,
+  users,
+} from '../drizzle/schema/shared';
+import {
+  claimDocuments,
+  claimWorkflowStates,
+  claimsTable,
+  type ClaimDocumentRole,
+} from '../drizzle/schema/claims';
+import { identityCorrections } from '../drizzle/schema/identity-corrections';
+import { submissionPackVersions } from '../drizzle/schema/submission-packs';
+import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClaimReviewService } from '../services/claim-review';
+import { DirectSubmissionService } from '../services/direct-submission';
+import files from './files';
+import lawFirm from './law-firm';
+import correctionHolds from './correction-holds-admin';
+import identityCorrectionsRoutes from './identity-corrections-admin';
+
+const tag = `ic${Math.random().toString(36).slice(2, 8)}`;
+const app = new Hono();
+app.route('/api/law-firm', lawFirm);
+app.route('/api/admin/correction-holds', correctionHolds);
+app.route('/api/admin/identity-corrections', identityCorrectionsRoutes);
+app.route('/api/files', files);
+
+const userIds: string[] = [];
+const claimIds: string[] = [];
+const docIds: string[] = [];
+let firmId = '';
+let clientId = '';
+let token = '';
+let managerToken = '';
+let managerId = '';
+let caseToken = '';
+let callerToken = '';
+let pdf: Buffer;
+/** Keys written and removed in storage. */
+let stored: Set<string>;
+/** The passport on file, by claim. */
+const evidence = new Map<string, string>();
+
+async function makeUser(name: string, role: string) {
+  const [u] = await db
+    .insert(users)
+    .values({
+      email: `${tag}-${name}@example.com`,
+      emailVerified: true,
+      authProvider: 'magic_link',
+      role,
+    })
+    .returning();
+  userIds.push(u.id);
+  return {
+    id: u.id,
+    token: AuthService.generateTokens({
+      userId: u.id,
+      email: u.email,
+      emailVerified: true,
+      role,
+      mfa: Math.floor(Date.now() / 1000),
+    }).accessToken,
+  };
+}
+
+async function makeClaim(
+  extra: Partial<typeof claimsTable.$inferInsert> = {}
+): Promise<string> {
+  const [claim] = await db
+    .insert(claimsTable)
+    .values({
+      userId: clientId,
+      caseType: 'drv_refund',
+      status: 'processing',
+      firstName: 'Asha',
+      lastName: 'Specimen',
+      dateOfBirth: '1990-03-12',
+      nationality: 'IN',
+      passportNumber: 'X0000000',
+      placeOfBirth: 'Pune',
+      currentAddressLine1: '1 Example Road',
+      currentCity: 'Pune',
+      currentPostalCode: '411001',
+      currentCountry: 'IN',
+      germanStreet: 'Musterstraße 1',
+      germanPostalCode: '10115',
+      germanCity: 'Berlin',
+      moveOutDate: '2023-01-31',
+      vsnr: '65120390S512',
+      sex: 'female',
+      germanContributionMonths: 38,
+      handlingRoute: 'law_firm',
+      lawFirmId: firmId,
+      lawFirmRef: 'AZ-1',
+      reviewStatus: 'approved',
+      lawFirmAssignedAt: new Date(),
+      lawFirmReleasedAt: new Date(),
+      submittedAt: new Date(),
+      ...extra,
+    })
+    .returning();
+  claimIds.push(claim.id);
+  const [d] = await db
+    .insert(documents)
+    .values({
+      userId: clientId,
+      fileName: 'passport.pdf',
+      fileType: 'application/pdf',
+      fileSize: 100,
+      s3Key: `test/${claim.id}/passport.pdf`,
+      documentType: 'passport',
+    })
+    .returning();
+  docIds.push(d.id);
+  await db
+    .insert(claimDocuments)
+    .values({ claimId: claim.id, documentId: d.id, documentRole: 'passport' });
+  evidence.set(claim.id, d.id);
+  return claim.id;
+}
+
+async function call(path: string, init: RequestInit = {}, as = token) {
+  const res = await app.request(path, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${as}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+beforeAll(async () => {
+  const doc = await PDFDocument.create();
+  doc.addPage([400, 300]).drawText('Specimen');
+  pdf = Buffer.from(await doc.save());
+  const [f] = await db
+    .insert(lawFirms)
+    .values({ name: `Firm ${tag}`, active: true })
+    .returning();
+  firmId = f.id;
+  clientId = (await makeUser('client', 'user')).id;
+  const member = await makeUser('firm', 'law_firm');
+  token = member.token;
+  const manager = await makeUser('manager', 'admin');
+  managerId = manager.id;
+  managerToken = manager.token;
+  const caseManager = await makeUser('case', 'admin');
+  caseToken = caseManager.token;
+  const caller = await makeUser('caller', 'admin');
+  callerToken = caller.token;
+  await db.insert(staffRoles).values([
+    { userId: caseManager.id, role: 'case_manager' },
+    { userId: caller.id, role: 'caller' },
+  ]);
+  await db
+    .insert(lawFirmMembers)
+    .values({ lawFirmId: firmId, userId: member.id });
+});
+
+beforeEach(() => {
+  stored = new Set();
+  vi.spyOn(mail, 'sendOpsLawFirmActivityEmail').mockResolvedValue(true);
+  vi.spyOn(s3, 'uploadFile').mockImplementation(async (key) => {
+    stored.add(key);
+  });
+  vi.spyOn(s3, 'deleteFile').mockImplementation(async (key) => {
+    stored.delete(key);
+  });
+  vi.spyOn(s3, 'downloadFile').mockImplementation(async () => pdf);
+  vi.spyOn(s3, 'getPresignedUrl').mockImplementation(
+    async (key, expiresIn = 3600, name) =>
+      fileLinkUrl(currentFileAudience()!, key, expiresIn, name)
+  );
+  vi.spyOn(s3, 'openFile').mockImplementation(async () => ({
+    stream: new Blob(['%PDF']).stream() as ReadableStream,
+    size: 4,
+    contentType: 'application/pdf',
+  }));
+});
+afterEach(() => vi.restoreAllMocks());
+
+afterAll(async () => {
+  await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.delete(documents).where(inArray(documents.id, docIds));
+  await db.delete(signatures).where(inArray(signatures.userId, userIds));
+  await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
+  await db.delete(lawFirmMembers).where(eq(lawFirmMembers.lawFirmId, firmId));
+  await db.delete(lawFirms).where(eq(lawFirms.id, firmId));
+  await db.delete(users).where(inArray(users.id, userIds));
+});
+
+const claimOf = async (id: string) =>
+  (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0];
+const patch = (id: string, set: Partial<typeof claimsTable.$inferInsert>) =>
+  db.update(claimsTable).set(set).where(eq(claimsTable.id, id));
+const firm = (id: string, path = '', init: RequestInit = {}) =>
+  call(`/api/law-firm/claims/${id}${path}`, init);
+const admin = (id: string, path = '', body?: object, as = caseToken) =>
+  call(
+    `/api/admin/identity-corrections/claims/${id}${path}`,
+    body ? { method: 'POST', body: JSON.stringify(body) } : {},
+    as
+  );
+const birth = {
+  person: 'applicant',
+  values: { dateOfBirth: '1990-03-21' },
+  shown: { dateOfBirth: '1990-03-12' },
+};
+const correct = (id: string, change: object = birth, as = caseToken) =>
+  admin(
+    id,
+    '',
+    {
+      reason: 'The passport shows the 21st',
+      evidenceDocumentId: evidence.get(id),
+      ...change,
+    },
+    as
+  );
+const saved = async (id: string, change: object = birth) => {
+  const r = await correct(id, change);
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return r.body.identity;
+};
+const rowsOf = (id: string) =>
+  db
+    .select()
+    .from(identityCorrections)
+    .where(eq(identityCorrections.claimId, id));
+const openTasks = async (id: string) =>
+  (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id)))
+    .filter((t) => t.status === 'open')
+    .map((t) => t.title);
+const waiting = { lawFirmReleasedAt: null } as const;
+
+async function sign() {
+  const [row] = await db
+    .insert(signatures)
+    .values({ userId: clientId, signatureData: 'data:image/png;base64,AA==' })
+    .returning();
+  return row.id;
+}
+async function addFile(
+  id: string,
+  role: ClaimDocumentRole,
+  extra: Partial<typeof documents.$inferInsert> = {}
+) {
+  const [d] = await db
+    .insert(documents)
+    .values({
+      userId: clientId,
+      fileName: `${role}.pdf`,
+      fileType: 'application/pdf',
+      fileSize: 100,
+      s3Key: `test/${id}/${role}-${docIds.length}.pdf`,
+      ...extra,
+    })
+    .returning();
+  docIds.push(d.id);
+  await db
+    .insert(claimDocuments)
+    .values({ claimId: id, documentId: d.id, documentRole: role });
+  return d.id;
+}
+
+describe('before the release', () => {
+  it('changes the claim, starts the check again and records who and why', async () => {
+    const id = await makeClaim(waiting);
+    const other = await makeClaim(waiting);
+    const state = await saved(id);
+
+    expect(await claimOf(id)).toMatchObject({
+      dateOfBirth: '1990-03-21',
+      reviewStatus: 'pending',
+      lawFirmStoppedAt: null,
+    });
+    // Another claim of the same client keeps its data.
+    expect(await claimOf(other)).toMatchObject({
+      dateOfBirth: '1990-03-12',
+      reviewStatus: 'approved',
+    });
+    expect(state.history).toHaveLength(1);
+    expect(state.history[0]).toMatchObject({
+      person: 'applicant',
+      changes: [
+        { field: 'dateOfBirth', before: '1990-03-12', after: '1990-03-21' },
+      ],
+      reason: 'The passport shows the 21st',
+      evidence: { documentId: evidence.get(id) },
+      stage: 'before_release',
+      by: { email: `${tag}-case@example.com` },
+    });
+  });
+
+  it('keeps the values out of the timeline and the audit log', async () => {
+    const id = await makeClaim(waiting);
+    await saved(id);
+    const audit = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, id));
+    const timeline = await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, id));
+    expect(audit.map((a) => a.action)).toContain('client_identity_corrected');
+    const text = JSON.stringify([
+      audit.map((a) => a.details),
+      timeline.map((t) => t.metadata),
+    ]);
+    expect(text).toContain('dateOfBirth');
+    expect(text).not.toMatch(/1990-03|passport shows/);
+  });
+
+  it('refuses stale, empty, impossible and unproven changes', async () => {
+    const id = await makeClaim(waiting);
+    const stale = await correct(id, {
+      ...birth,
+      shown: { dateOfBirth: '1980-01-01' },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe('changed');
+    for (const change of [
+      { values: { dateOfBirth: '1990-03-12' } },
+      { values: { dateOfBirth: null } },
+      { values: { dateOfBirth: '1990-02-30' } },
+      { values: { dateOfBirth: '2999-01-01' } },
+      { reason: ' ' },
+      { evidenceDocumentId: undefined },
+      { evidenceDocumentId: crypto.randomUUID() },
+      { person: 'deceased' },
+      { values: { accountHolderName: 'X' } },
+    ])
+      expect((await correct(id, { ...birth, ...change })).status).toBe(400);
+    const unread = await addFile(id, 'payslip', {
+      uncheckedReason: 'partly_read',
+    });
+    expect(
+      (await correct(id, { ...birth, evidenceDocumentId: unread })).status
+    ).toBe(409);
+    expect((await claimOf(id)).dateOfBirth).toBe('1990-03-12');
+    expect(await rowsOf(id)).toHaveLength(0);
+  });
+
+  it('only one of two people at once is saved', async () => {
+    const id = await makeClaim(waiting);
+    const both = await Promise.all([
+      correct(id),
+      correct(id, { ...birth, values: { dateOfBirth: '1990-03-22' } }),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await rowsOf(id)).toHaveLength(1);
+  });
+
+  it('is for managers and case managers, GPR claims, after submission', async () => {
+    const id = await makeClaim(waiting);
+    expect((await correct(id, birth, callerToken)).status).toBe(403);
+    expect((await admin(id, '', undefined, token)).status).toBe(403);
+    expect((await correct(id, birth, managerToken)).status).toBe(200);
+    const draft = await makeClaim({ ...waiting, status: 'draft' });
+    expect((await correct(draft)).status).toBe(409);
+    const bav = await makeClaim({ ...waiting, caseType: 'bav_cashout' });
+    expect((await correct(bav)).status).toBe(400);
+  });
+});
+
+describe('preview', () => {
+  it('names the papers and the next step and changes nothing', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await addFile(id, 'certified_id_form');
+    const r = await admin(id, '/preview', birth);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.identity).toMatchObject({
+      stage: 'with_firm',
+      rebuilt: ['Cover letter', 'V0901 application'],
+      signed: [
+        'Power of attorney',
+        'A1002 certificate of life and nationality',
+      ],
+      nextStep: expect.stringMatching(/held at once/),
+      warnings: [expect.stringMatching(/VSNR/)],
+    });
+    expect((await claimOf(id)).dateOfBirth).toBe('1990-03-12');
+    expect(await rowsOf(id)).toHaveLength(0);
+  });
+});
+
+describe('new signatures', () => {
+  it('block the release until each new paper is on file', async () => {
+    const id = await makeClaim({ ...waiting, signatureId: await sign() });
+    await addFile(id, 'certified_id_form');
+    const { history } = await saved(id);
+    const correctionId = history[0].id;
+    expect(await openTasks(id)).toContain(
+      'Get new signatures after the correction'
+    );
+    const approved = await ClaimReviewService.approve(id, managerId, {
+      checklist: {},
+    });
+    expect(approved).toEqual({ released: false, block: 'signatures_missing' });
+
+    const paper = (key: string, evidenceDocumentId?: string) =>
+      admin(id, `/${correctionId}/papers`, { key, evidenceDocumentId });
+    // The old file is no proof, and an A1002 is the certified form only.
+    expect((await paper('poa', evidence.get(id))).status).toBe(400);
+    const poa = await addFile(id, 'other');
+    expect((await paper('a1002', poa)).status).toBe(400);
+    expect((await paper('poa', poa)).status).toBe(200);
+    expect((await paper('poa', poa)).status).toBe(409);
+    expect((await paper('a1310', poa)).status).toBe(404);
+    const form = await addFile(id, 'certified_id_form');
+    expect((await paper('a1002', form)).status).toBe(200);
+    expect(await openTasks(id)).not.toContain(
+      'Get new signatures after the correction'
+    );
+    await ClaimReviewService.runDaily();
+    expect((await claimOf(id)).lawFirmReleasedAt).not.toBeNull();
+  });
+
+  it('block the direct route too', async () => {
+    const id = await makeClaim({
+      ...waiting,
+      handlingRoute: 'direct',
+      signatureId: await sign(),
+    });
+    await saved(id);
+    await expect(
+      DirectSubmissionService.release(id, { id: managerId } as never)
+    ).rejects.toThrow(/newly signed or certified paper/);
+  });
+});
+
+describe('with the law firm', () => {
+  it('holds the case; the firm gets a new version, the old one stays', async () => {
+    const id = await makeClaim();
+    expect((await firm(id, '/package')).status).toBe(200);
+    const state = await saved(id);
+    expect(state.stage).toBe('with_firm');
+    expect(state.history[0].supersededVersion).toBe(1);
+    const [row] = await rowsOf(id);
+    expect(row.holdId).not.toBeNull();
+    expect((await firm(id, '/package')).status).toBe(400);
+
+    // A second correction uses the same hold.
+    await saved(id, {
+      person: 'applicant',
+      values: { passportNumber: 'X1111111' },
+      shown: { passportNumber: 'X0000000' },
+    });
+    const holdId = (await rowsOf(id)).map((r) => r.holdId);
+    expect(new Set(holdId).size).toBe(1);
+
+    const holds = (path: string, body: object) =>
+      call(
+        `/api/admin/correction-holds/claims/${id}/${path}`,
+        { method: 'POST', body: JSON.stringify(body) },
+        caseToken
+      );
+    await holds('answer', {
+      holdId: row.holdId,
+      answer: 'not_posted',
+      copiesSetAside: true,
+      note: 'By phone',
+    });
+    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    const resumed = await holds('resume', { holdId: row.holdId });
+    expect(resumed.status, JSON.stringify(resumed.body)).toBe(200);
+    expect((await firm(id)).body.claim.dataCorrected).toBe(true);
+    expect((await firm(id, '/package')).status).toBe(200);
+    const versions = await db
+      .select()
+      .from(submissionPackVersions)
+      .where(eq(submissionPackVersions.claimId, id))
+      .orderBy(submissionPackVersions.version);
+    expect(versions.map((v) => [v.version, !!v.supersededAt])).toEqual([
+      [1, true],
+      [2, false],
+    ]);
+    expect(stored.has(versions[0].s3Key!)).toBe(true);
+  });
+
+  it('a posted application keeps pack, date and approval', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    const at = new Date('2026-09-10T00:00:00Z');
+    await patch(id, { lawFirmSubmittedAt: at });
+    const before = await claimOf(id);
+    const state = await saved(id);
+    expect(state.history[0]).toMatchObject({ stage: 'posted', signed: [] });
+    expect(await claimOf(id)).toMatchObject({
+      dateOfBirth: '1990-03-21',
+      lawFirmSubmittedAt: at,
+      submissionPackS3Key: before.submissionPackS3Key,
+      reviewStatus: 'approved',
+      lawFirmStoppedAt: null,
+    });
+    expect(await openTasks(id)).toContain(
+      'Posted before the correction: decide how to correct it'
+    );
+  });
+});
+
+it('a new name leaves the payout alone and opens a task', async () => {
+  const id = await makeClaim({
+    ...waiting,
+    accountHolderName: 'Asha Specimen',
+  });
+  await saved(id, {
+    person: 'applicant',
+    values: { lastName: 'Example' },
+    shown: { lastName: 'Specimen' },
+  });
+  expect(await claimOf(id)).toMatchObject({
+    lastName: 'Example',
+    accountHolderName: 'Asha Specimen',
+  });
+  expect(await openTasks(id)).toContain(
+    'Name corrected: check the payout details'
+  );
+});
+
+it('keeps the applicant and the late spouse apart', async () => {
+  const id = await makeClaim({
+    ...waiting,
+    claimType: 'surviving_spouse',
+    lateSpouse: {
+      firstName: 'Ravi',
+      lastName: 'Specimen',
+      dateOfBirth: '1985-01-02',
+    } as never,
+  });
+  const state = await saved(id, {
+    person: 'deceased',
+    values: { dateOfBirth: '1985-02-01' },
+    shown: { dateOfBirth: '1985-01-02' },
+  });
+  expect(state.persons.map((p: { person: string }) => p.person)).toEqual([
+    'applicant',
+    'deceased',
+  ]);
+  const now = await claimOf(id);
+  expect(now.dateOfBirth).toBe('1990-03-12');
+  expect(now.lateSpouse).toEqual({
+    firstName: 'Ravi',
+    lastName: 'Specimen',
+    dateOfBirth: '1985-02-01',
+  });
+  const passport = await correct(id, {
+    person: 'deceased',
+    values: { passportNumber: 'X2' },
+    shown: { passportNumber: null },
+  });
+  expect(passport.status).toBe(400);
+});

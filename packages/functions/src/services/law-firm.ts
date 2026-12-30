@@ -125,6 +125,7 @@ import {
   openCorrectionHold,
   refusePostingDuringHold,
 } from './correction-hold-state';
+import { signaturesMissing } from './identity-correction-state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -490,6 +491,7 @@ export async function releaseBlockOf(
   });
   if (block) return block;
   if (await hasEffectiveWithdrawal(claim.id)) return 'ended';
+  if (await signaturesMissing(claim.id)) return 'signatures_missing';
   return !opts.duringCorrection && (await openCorrectionHold(claim.id))
     ? 'correction_hold'
     : null;

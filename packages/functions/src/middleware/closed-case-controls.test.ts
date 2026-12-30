@@ -48,6 +48,9 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     ),
   ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
+  identity: ['', '/preview', '/k1/papers'].map(
+    (p) => `POST /api/admin/identity-corrections/claims/c1${p}`
+  ),
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
   directSubmission: [

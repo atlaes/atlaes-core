@@ -48,6 +48,8 @@ export async function addFirmTask(
     key: string;
     actorId: string | null;
     urgent?: boolean;
+    /** What opened it; the stop itself without one. */
+    rule?: string;
   }
 ): Promise<void> {
   const { closures } = await OpsSettingsService.forStaffTasks(tx);
@@ -61,7 +63,7 @@ export async function addFirmTask(
     dueDate: taskDueDate('general', addDaysIso(todayBerlin(), 1), closures),
     dedupeKey: t.key,
     createdBy: t.actorId,
-    rule: 'firm_pack_stopped',
+    rule: t.rule ?? 'firm_pack_stopped',
   });
 }
 

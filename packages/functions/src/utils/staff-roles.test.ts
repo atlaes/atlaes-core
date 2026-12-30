@@ -19,6 +19,7 @@ describe('staff role capabilities', () => {
     expect([...ROLE_CAPABILITIES.case_manager].sort()).toEqual([
       'calls.work',
       'cases.work',
+      'client_identity.correct',
       'correction_holds.manage',
       'customer.contact',
       'employers.edit',

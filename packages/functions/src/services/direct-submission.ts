@@ -42,6 +42,7 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../drizzle/schema/claims';
+import { signaturesMissing } from './identity-correction-state';
 import {
   drvDirectPackClientFromClaim,
   submissionPackKey,
@@ -706,6 +707,11 @@ export class DirectSubmissionService {
     if (waiting)
       throw new DirectSubmissionError(
         `This claim waits for eligibility until ${waiting}.`,
+        409
+      );
+    if (await signaturesMissing(claim.id))
+      throw new DirectSubmissionError(
+        'The client’s details were corrected and a newly signed or certified paper is still missing.',
         409
       );
     const blockers = directReleaseBlockers(

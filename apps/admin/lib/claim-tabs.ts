@@ -25,6 +25,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   dates: 'overview',
   'internal-reviews': 'overview',
   privacy: 'client',
+  identity: 'client',
   eligibility: 'documents',
   order: 'documents',
   review: 'documents',
