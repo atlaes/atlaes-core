@@ -98,16 +98,28 @@ export function containsRef(normRef: string, ref: string | null | undefined) {
   return normRef.includes(norm);
 }
 
-/** "10704", "20.12.2026", "2026-12-20", "12/2026": see the rules above. */
+/**
+ * An Aktenzeichen that turns up in payment references by chance: at most
+ * five digits ("10704", "D-10704", "10704 Berlin") or a date ("20.12.2026",
+ * "20261220", "12/2026"), whatever punctuation or words come with it. Reads
+ * the same normalised form the matcher compares.
+ */
 export function isWeakRef(ref: string | null | undefined): boolean {
-  const r = (ref ?? '').trim();
+  const numbers = normalizeText(ref ?? '').match(/\d+/g);
+  if (!numbers) return false;
+  if (numbers.join('').length <= 5) return true;
   const day = '(0?[1-9]|[12]\\d|3[01])';
   const month = '(0?[1-9]|1[0-2])';
-  const year = '(19|20)\\d{2}';
-  const s = '\\s*[./ -]\\s*';
-  return new RegExp(
-    `^(\\d{1,5}|${day}${s}${month}${s}${year}|${year}${s}${month}${s}${day}|${month}${s}${year})$`
-  ).test(r);
+  const year = '(199\\d|20\\d{2})';
+  const dates = [
+    `${day} ${month} ${year}`,
+    `${year} ${month} ${day}`,
+    `${month} ${year}`,
+    // Written without separators, one number.
+    `(0[1-9]|[12]\\d|3[01])(0[1-9]|1[0-2])${year}`,
+    `${year}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])`,
+  ];
+  return new RegExp(`^(${dates.join('|')})$`).test(numbers.join(' '));
 }
 
 export function matchStatementLine(

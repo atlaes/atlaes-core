@@ -15,7 +15,12 @@ import {
   suggestColumnMap,
   isCompleteMap,
 } from './columns';
-import { matchStatementLine, type MatchCandidate } from './match';
+import {
+  isWeakRef,
+  matchStatementLine,
+  normalizeText,
+  type MatchCandidate,
+} from './match';
 import { readStatementGrid, statementLineHash, detectFileKind } from './parse';
 import { makeXlsx } from './test-zip';
 
@@ -424,6 +429,79 @@ describe('matching', () => {
         claimId: 'ref',
         reason: 'az',
       });
+  });
+
+  it('punctuation, a letter or a word does not make a weak AZ sure', () => {
+    const withAz = (lawFirmRef: string) => [
+      {
+        claimId: 'ref',
+        firstName: 'Ana',
+        lastName: 'Silva',
+        vsnr: null,
+        lawFirmRef,
+      },
+    ];
+    for (const az of [
+      '10704/',
+      '(10704)',
+      '#10704',
+      'D-10704',
+      'D10704',
+      '10704 Berlin',
+      '20,12,2026',
+      '20–12–2026',
+      '20122026',
+      '20261220',
+      'vom 20.12.2026',
+    ]) {
+      const text = `Zahlung ${az} Miete`;
+      expect(matchStatementLine(text, withAz(az)), az).toEqual({
+        claimId: null,
+        reason: 'az_only',
+        suggestions: ['ref'],
+      });
+      expect(
+        matchStatementLine(`${text} Ana Silva`, withAz(az)),
+        az
+      ).toMatchObject({ claimId: 'ref', reason: 'az+name' });
+    }
+    // Eight digits that are no date, and the firm's longer formats.
+    for (const az of ['20261320', '32122026', '18991231', '2026/0815-KC'])
+      expect(matchStatementLine(`Zahlung ${az}`, withAz(az)), az).toMatchObject(
+        { claimId: 'ref', reason: 'az' }
+      );
+  });
+
+  it('12345-YY numbers match exactly as before the weak rule', () => {
+    // The rule for a file number before short numbers counted as weak.
+    const before = (text: string, az: string) =>
+      normalizeText(text).includes(normalizeText(az));
+    const pad = (n: number) => String(n).padStart(5, '0');
+    for (let n = 1; n < 100_000; n += 997)
+      for (const yy of ['19', '26', '99']) {
+        const az = `${pad(n)}-${yy}`;
+        expect(isWeakRef(az), az).toBe(false);
+        for (const text of [
+          `Zahlung ${az}`,
+          `000000000000000000-${az} DRV`,
+          `AZ:${pad(n)}/${yy}`,
+          `1${az}`,
+          `${az}1`,
+          `Zahlung ${pad(n)}`,
+        ])
+          expect(
+            matchStatementLine(text, [
+              {
+                claimId: 'ref',
+                firstName: 'Ana',
+                lastName: 'Silva',
+                vsnr: null,
+                lawFirmRef: az,
+              },
+            ]).claimId,
+            `${text} / ${az}`
+          ).toBe(before(text, az) ? 'ref' : null);
+      }
   });
 
   it('one AZ on two cases matches neither', () => {
