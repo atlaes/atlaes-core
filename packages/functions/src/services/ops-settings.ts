@@ -280,6 +280,7 @@ const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
   correction_review: taskOwner,
+  upload_check: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   payout_alert: taskOwner,
@@ -304,6 +305,7 @@ const taskTarget = (
 export const staffTaskTargetsSettingSchema = z.object({
   application_review: taskTarget('application_review'),
   correction_review: taskTarget('correction_review'),
+  upload_check: taskTarget('upload_check'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),

@@ -22,6 +22,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { approvalStop } from '@/lib/order-rules';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
 const BLOCK_HINT: Record<string, string> = {
@@ -30,6 +31,10 @@ const BLOCK_HINT: Record<string, string> = {
   survivor_pack:
     'Checked. The paperwork for a surviving-spouse claim is prepared by hand; the claim is not released to the firm.',
   hold: 'Resolve the hold first; the case goes to the firm once it is cleared.',
+  papers_missing:
+    'Waiting for the certified A1002. The check starts with the upload.',
+  unchecked_upload:
+    'An upload needs a look first: see “Order and uploads” on this page.',
   file_from: 'Checked. It goes to the firm on its earliest filing date.',
 };
 
@@ -183,6 +188,7 @@ export function ClaimReviewCard({
       : s.status === 'changes_requested'
         ? 'wait'
         : 'info';
+  const stop = approvalStop(s);
   const allTicked = s.checklist.every((i) => ticked[i.key]);
   const pickReplacement = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -305,8 +311,8 @@ export function ClaimReviewCard({
         <div className="flex flex-wrap gap-2">
           <Button
             variant="primary"
-            disabled={busy || !allTicked}
-            title={allTicked ? undefined : 'Tick every check first'}
+            disabled={busy || !allTicked || !!stop}
+            title={stop ?? (allTicked ? undefined : 'Tick every check first')}
             onClick={() => approve.mutate()}
           >
             {approve.isPending

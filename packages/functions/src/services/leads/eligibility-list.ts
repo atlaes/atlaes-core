@@ -4,6 +4,8 @@ import { db } from '../../utils/db';
 import { leads } from '../../drizzle/schema/leads';
 import { users } from '../../drizzle/schema/shared';
 import { partnerDef } from '../partner-attribution';
+import { orderedCondition } from '../orders';
+import { reviewFollowUps, type ReviewFollowUp } from './review-follow-up';
 import {
   GPR_ELIG_LEAD_TYPES,
   GPR_ELIG_REVIEW_STATUSES,
@@ -33,7 +35,7 @@ const KINDS = Object.keys(GPR_ELIG_LEAD_TYPES) as GprEligLeadKind[];
 /** Status filter per tab. */
 export const LEAD_STATUS_FILTERS: Record<GprEligLeadKind, readonly string[]> = {
   review: GPR_ELIG_REVIEW_STATUSES,
-  reminder: ['waiting', 'sent'],
+  reminder: ['waiting', 'sent', 'stopped'],
   signup: SIGNUP_STATUSES,
 };
 
@@ -137,9 +139,7 @@ export function sourceLabel(key: string): string {
  * stopped before an order; one started after the sign-up before an older
  * one; an order before a draft; then the most recently used.
  *
- * `ordered` is the order boundary. Today the order is placed by submitting
- * the application (submitted_at, with the terms accepted); when ordering
- * moves ahead of the identity step, change it here.
+ * `ordered` is the order boundary (services/orders.ts).
  */
 const signupClaim = sql`lateral (
   select x.*, case
@@ -151,8 +151,8 @@ const signupClaim = sql`lateral (
     select c.id, c.status, c.claim_type, c.completed_steps, c.first_name,
            c.last_name, c.law_firm_ref, c.created_at,
            c.last_customer_activity_at,
-           (c.submitted_at is not null
-             or c.status in ('submitted', 'processing', 'completed')) as ordered
+           c.order_flow,
+           ${orderedCondition(sql.raw('c'))} as ordered
       from claims.claims c
      where c.user_id = ${users.id} and c.case_type = 'drv_refund'
   ) x
@@ -183,7 +183,7 @@ const signupState = (now: Date) => sql<SignupState>`case
 const statusOf = (kind: GprEligLeadKind, now: Date): SQL<string> => {
   if (kind === 'review') return sql<string>`coalesce(${leads.status}, 'open')`;
   if (kind === 'reminder')
-    return sql<string>`case when ${leads.reminderSentAt} is null then 'waiting' else 'sent' end`;
+    return sql<string>`case when ${leads.reminderSentAt} is not null then 'sent' when ${leads.reminderStoppedAt} is not null then 'stopped' else 'waiting' end`;
   return signupState(now);
 };
 
@@ -204,6 +204,8 @@ export interface EligibilityLeadListItem extends AdminEligibilityLead {
   source: { key: string; label: string };
   /** Sign-ups only. */
   signup: SignupInfo | null;
+  /** Free reviews only: the staff task of the enquiry, and who replied. */
+  followUp: ReviewFollowUp | null;
 }
 
 export interface EligibilityLeadList {
@@ -325,6 +327,7 @@ export async function listEligibilityLeads(
         >`coalesce(s.last_customer_activity_at, s.created_at, ${users.createdAt})`,
         claimId: sql<string | null>`s.id`,
         claimType: sql<string | null>`s.claim_type`,
+        orderFlow: sql<string | null>`s.order_flow`,
         completedSteps: sql<string | null>`s.completed_steps::text`,
         claimRef: sql<string | null>`s.law_firm_ref`,
         claimName: sql<
@@ -349,13 +352,15 @@ export async function listEligibilityLeads(
         lastActivityAt: isoOf(r.lastActivityAt),
         lastStep: lastCompletedStep(
           r.claimType,
-          r.completedSteps ? JSON.parse(r.completedSteps) : null
+          r.completedSteps ? JSON.parse(r.completedSteps) : null,
+          r.orderFlow
         ),
         claimId: r.claimId,
         claimRef: r.claimRef,
         claimName: r.claimName,
         accountEmail: r.accountEmail,
       },
+      followUp: null,
     }));
   } else {
     const rows = await db
@@ -365,10 +370,15 @@ export async function listEligibilityLeads(
       .orderBy(...order)
       .limit(q.limit)
       .offset(offset);
+    const followUps =
+      q.type === 'review'
+        ? await reviewFollowUps(rows.map((r: (typeof rows)[number]) => r.lead))
+        : null;
     items = rows.map((r: (typeof rows)[number]) => ({
       ...toAdminEligibilityLead(r.lead),
       source: { key: r.source, label: sourceLabel(r.source) },
       signup: null,
+      followUp: followUps?.get(r.lead.id) ?? null,
     }));
   }
 

@@ -90,10 +90,83 @@ describe('documents route', () => {
     expect(body).toMatchObject({
       success: false,
       error: 'Uploaded file is not a passport or national ID',
+      code: 'not_recognised',
     });
     expect(mocks.extractPassportData).toHaveBeenCalledOnce();
     expect(mocks.uploadFile).not.toHaveBeenCalled();
     expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it('keeps a refused file for our team when the client continues with manual verification', async () => {
+    mocks.selectRows.mockResolvedValue([{ id: 'claim' }]);
+    mocks.extractPassportData.mockResolvedValue({
+      success: false,
+      reason: 'not_identity_document',
+      error: 'Uploaded file is not a passport or national ID',
+    });
+
+    const formData = new FormData();
+    formData.append(
+      'file',
+      new File(['not a passport'], 'NewZealand.pdf', {
+        type: 'application/pdf',
+      })
+    );
+    formData.append('documentType', 'passport');
+    formData.append('manualVerification', 'true');
+    formData.append('claimId', '00000000-0000-4000-8000-000000000001');
+
+    const res = await app.fetch(
+      new Request('http://localhost/api/documents/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${createToken()}`,
+        },
+        body: formData,
+      })
+    );
+
+    expect(res.status).toBe(200);
+    expect(mocks.uploadFile).toHaveBeenCalledOnce();
+    expect(mocks.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ocrData: null,
+        uncheckedReason: 'not_recognised',
+      })
+    );
+  });
+
+  it("manual verification is refused on a claim that is not the client's own GPR claim", async () => {
+    mocks.selectRows.mockResolvedValue([]);
+    mocks.extractPassportData.mockResolvedValue({
+      success: false,
+      reason: 'not_identity_document',
+      error: 'Uploaded file is not a passport or national ID',
+    });
+
+    const formData = new FormData();
+    formData.append(
+      'file',
+      new File(['not a passport'], 'NewZealand.pdf', {
+        type: 'application/pdf',
+      })
+    );
+    formData.append('documentType', 'passport');
+    formData.append('manualVerification', 'true');
+    formData.append('claimId', '00000000-0000-4000-8000-000000000001');
+
+    const res = await app.fetch(
+      new Request('http://localhost/api/documents/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${createToken()}`,
+        },
+        body: formData,
+      })
+    );
+
+    expect(res.status).toBe(400);
+    expect(mocks.uploadFile).not.toHaveBeenCalled();
   });
 
   it('saves a passport document only after OCR succeeds and persists extracted data', async () => {

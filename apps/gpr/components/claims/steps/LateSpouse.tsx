@@ -193,11 +193,12 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
     }
   };
 
-  const uploadCertificate = async (file: File) => {
+  const uploadCertificate = async (file: File, manualVerification: boolean) => {
     const result = await uploadMutation.mutateAsync({
       claimId,
       file,
       role: 'death_certificate',
+      manualVerification,
     });
     const read = result.deathCertificateOcr;
     if (read) {
@@ -222,11 +223,12 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
     afterUpload('passport');
   };
 
-  const uploadPassport = async (file: File) => {
+  const uploadPassport = async (file: File, manualVerification: boolean) => {
     const result = await uploadMutation.mutateAsync({
       claimId,
       file,
       role: 'deceased_passport',
+      manualVerification,
     });
     const read = result.ocr;
     if (read) {
@@ -357,6 +359,7 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
         onContinue={() => setSubStep(replacing ? 'details' : 'passport')}
       >
         <UploadZone
+          document="the death certificate"
           buttonText="Upload death certificate"
           uploading={isUploading}
           onFile={uploadCertificate}
@@ -378,6 +381,7 @@ export default function LateSpouse({ claimId }: { claimId: string }) {
         continueText="Continue to my late spouse’s details"
       >
         <UploadZone
+          document="your late spouse’s passport"
           buttonText="Upload passport"
           uploading={isUploading}
           onFile={uploadPassport}

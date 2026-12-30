@@ -137,6 +137,23 @@ export interface TodoItem {
   label: string;
 }
 
+/** Everything the client has to do; the identity step comes first. */
+export function clientTodo(
+  data: Pick<AccountCase, 'caseId' | 'identityStep'>,
+  payout: Payout | undefined
+): TodoItem[] {
+  const identity = data.identityStep
+    ? [
+        {
+          text: 'Before your claim can be filed, your identity must be confirmed.',
+          href: `/claims/${data.caseId}`,
+          label: 'Confirm your identity',
+        },
+      ]
+    : [];
+  return [...identity, ...payoutTodo(payout)];
+}
+
 /** The payout steps the client has to take, as the banners show them. */
 export function payoutTodo(payout: Payout | undefined): TodoItem[] {
   if (!payout) return [];

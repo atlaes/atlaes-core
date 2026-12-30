@@ -8,6 +8,8 @@
  *   application_review  GPR claim up for the ATLAES check → approved, sent
  *                       back for a correction, or no longer checked
  *   correction_review   client uploaded a requested correction → same
+ *   upload_check        file the automatic check could not confirm → verified
+ *                       or replaced (services/unchecked-uploads.ts)
  *   drv_letter          letter uploaded by the firm → handled or dismissed
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -705,6 +707,11 @@ export class StaffTaskSources {
     switch (sourceType) {
       case 'claim_review':
         return this.reviewChanged(exec, sourceId, by);
+      case 'claim_upload': {
+        // Loaded on use: that file imports this one.
+        const { syncUploadTask } = await import('../unchecked-uploads');
+        return syncUploadTask(exec, sourceId, by);
+      }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
       case 'lead': {
@@ -815,6 +822,8 @@ export class StaffTaskSources {
 export const SOURCE_HINTS: Record<string, string> = {
   claim_review:
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
+  claim_upload:
+    'It closes when the file is marked as verified or replaced in the ATLAES check.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',

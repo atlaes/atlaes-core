@@ -54,6 +54,7 @@ export const claimCase = claimsSchema.table('claims', {
   // Migration 0041 (claim-review.ts): shown on the client's account while
   // the application is being prepared.
   reviewStatus: varchar('review_status', { length: 20 }),
+  orderFlow: varchar('order_flow', { length: 20 }),
   fileFrom: date('file_from'),
 
   // Migration 0017

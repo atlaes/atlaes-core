@@ -677,6 +677,10 @@ export const claimsTable = claims.table(
       withTimezone: true,
     }),
 
+    // GPR step order (migration 0082): 'order_first' = ordered before the
+    // certified A1002 is uploaded; NULL = the old order (services/orders).
+    orderFlow: varchar('order_flow', { length: 20 }),
+
     // Submission
     submittedAt: timestamp('submitted_at', { withTimezone: true }),
     pdfS3Key: varchar('pdf_s3_key', { length: 500 }),

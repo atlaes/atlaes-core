@@ -60,6 +60,17 @@ import {
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
+import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
+import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
+import {
+  openUncheckedUploads,
+  syncUploadTask,
+  UNCHECKED_REASON_LABELS,
+} from './unchecked-uploads';
+
+const roleLabel = (role: string): string =>
+  DOCUMENT_ROLE_LABELS[role as ReplaceableDocumentRole] ?? role;
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Actor = {
@@ -109,6 +120,17 @@ export interface ReviewState {
   canResetPack: boolean;
   /** Surviving-spouse claim: no automatic pack, never released by itself. */
   packByHand: boolean;
+  /** The order (services/orders.ts); null for other services. */
+  order: { placedAt: Date; earlyStart: boolean | null } | null;
+  /** Papers still to come after the order: no check, no release. */
+  papersMissing: { role: string; label: string }[];
+  /** Uploads staff have to look at before approval and release. */
+  uncheckedUploads: {
+    documentId: string;
+    label: string;
+    fileName: string;
+    reason: string;
+  }[];
   replaceableRoles: { role: ReplaceableDocumentRole; label: string }[];
 }
 
@@ -214,6 +236,8 @@ export class ClaimReviewService {
       approvedBy = u?.email ?? null;
     }
     const status = (row.reviewStatus ?? null) as ClaimReviewStatus | null;
+    const order = caseType === 'drv_refund' ? await getOrder(claimId) : null;
+    const uploads = await openUncheckedUploads(row);
     return {
       claimId: row.id,
       applicable: routeOf(row) === 'law_firm' && row.status !== 'draft',
@@ -250,6 +274,19 @@ export class ClaimReviewService {
       },
       canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
       packByHand: survivor,
+      order: order
+        ? { placedAt: order.placedAt, earlyStart: order.earlyStart }
+        : null,
+      papersMissing: (row.status === 'draft'
+        ? []
+        : await missingPapersOf(row)
+      ).map((role) => ({ role, label: roleLabel(role) })),
+      uncheckedUploads: uploads.map((u) => ({
+        documentId: u.documentId,
+        label: roleLabel(u.role),
+        fileName: u.fileName,
+        reason: UNCHECKED_REASON_LABELS[u.reason],
+      })),
       replaceableRoles: replaceableRolesFor(survivor).map((role) => ({
         role,
         label: DOCUMENT_ROLE_LABELS[role],
@@ -264,6 +301,10 @@ export class ClaimReviewService {
    * when it has none yet, and tells ops. For a DRV refund the earliest
    * filing date is taken from the eligibility check the client attested
    * to (gpr-elig-signup lead, PROCEED_FROM_DATE) unless one is set.
+   *
+   * An order whose certified A1002 is still to come (services/orders.ts)
+   * only gets its filing date: there is nothing to check yet, so no task
+   * and no mail. startWhenComplete starts the check with the upload.
    */
   static async startReview(claimId: string, actor: Actor): Promise<void> {
     const row = await this.row(claimId);
@@ -274,6 +315,16 @@ export class ClaimReviewService {
         ? await this.fileFromLead(row.userId)
         : null);
     const now = new Date();
+    if ((await missingPapersOf(row)).length > 0) {
+      if (fileFrom && !row.fileFrom)
+        await db
+          .update(claimsTable)
+          .set({ fileFrom, updatedAt: now })
+          .where(
+            and(eq(claimsTable.id, claimId), isNull(claimsTable.fileFrom))
+          );
+      return;
+    }
     const updated = await db.transaction(async (tx: any) => {
       const [u] = await tx
         .update(claimsTable)
@@ -313,6 +364,28 @@ export class ClaimReviewService {
       claimUrl: adminClaimUrl(claimId),
       brand: mailBrandForClaim(row),
     }).catch(() => false);
+  }
+
+  /**
+   * The papers of an ordered claim may be complete now: starts the check,
+   * or opens the staff task of one that was waiting for them. No-op while
+   * something is missing and for claims that need no check.
+   */
+  static async startWhenComplete(claimId: string, actor: Actor): Promise<void> {
+    const row = await this.row(claimId);
+    if (
+      !isOrderFirst(row) ||
+      routeOf(row) !== 'law_firm' ||
+      !OPEN_STATUSES.includes(row.status ?? '') ||
+      (await missingPapersOf(row)).length > 0 ||
+      (await hasEffectiveWithdrawal(claimId))
+    )
+      return;
+    if (!row.reviewStatus) return this.startReview(claimId, actor);
+    await StaffTaskSources.reviewChanged(db, claimId, {
+      actorId: actor.triggeredBy === 'admin' ? actor.userId : null,
+      reason: 'The missing papers arrived',
+    });
   }
 
   /**
@@ -371,6 +444,20 @@ export class ClaimReviewService {
     }
     if (row.reviewStatus === 'approved') {
       throw new Error('Invalid review: the claim is already approved');
+    }
+    const missing = await missingPapersOf(row);
+    if (missing.length > 0) {
+      throw new Error(
+        `Invalid review: still missing: ${missing.map(roleLabel).join(', ')}`
+      );
+    }
+    const unchecked = await openUncheckedUploads(row);
+    if (unchecked.length > 0) {
+      throw new Error(
+        `Invalid review: verify these uploads first: ${unchecked
+          .map((u) => roleLabel(u.role))
+          .join(', ')}`
+      );
     }
     const checked = cleanChecklist(
       resolveCaseType(row),
@@ -564,6 +651,7 @@ export class ClaimReviewService {
         await tx
           .insert(claimDocuments)
           .values({ claimId, documentId, documentRole: role });
+        await markOrderPaperStep(tx, row, role);
       }
       // Conditional in SQL: an approval made meanwhile is not undone.
       await tx
@@ -583,6 +671,11 @@ export class ClaimReviewService {
         { taskId: task.id, documentId, documentRole: role, fileName }
       );
       await StaffTaskSources.correctionReceived(tx, claimId, task.id);
+      if (role)
+        await syncUploadTask(tx, claimId, {
+          actorId: null,
+          reason: 'Replaced by the client',
+        });
     });
     await sendOpsClaimAttentionEmail({
       subject: `Correction received: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
@@ -597,6 +690,7 @@ export class ClaimReviewService {
       claimUrl: adminClaimUrl(claimId),
       brand: mailBrandForClaim(row),
     }).catch(() => false);
+    if (role) await startCheckIfComplete(claimId, 'user', userId);
   }
 
   /** Ops close a correction task without an upload (e.g. sorted by phone). */
@@ -627,7 +721,10 @@ export class ClaimReviewService {
         { taskId: task.id }
       );
       // Nothing left to check of an upload: the application itself again.
-      if (row.reviewStatus === 'changes_requested')
+      if (
+        row.reviewStatus === 'changes_requested' &&
+        (await missingPapersOf(row, tx)).length === 0
+      )
         await StaffTaskSources.reviewStarted(tx, claimId, adminUserId);
     });
   }
@@ -730,6 +827,7 @@ export class ClaimReviewService {
       await tx
         .insert(claimDocuments)
         .values({ claimId, documentId: doc.id, documentRole: role });
+      await markOrderPaperStep(tx, row, role);
       await tx
         .update(claimsTable)
         .set({ updatedAt: new Date() })
@@ -741,8 +839,13 @@ export class ClaimReviewService {
         'review_document_replaced',
         { documentRole: role, documentId: doc.id, fileName: file.name }
       );
+      await syncUploadTask(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Replaced by staff',
+      });
       return doc.id as string;
     });
+    await startCheckIfComplete(claimId, 'admin', adminUserId);
     // bAV: the stored letter package encloses the uploads; rebuild it so
     // the preview shows the new file (the firm's download rebuilds anyway).
     if (resolveCaseType(row) === 'bav_cashout' && row.status !== 'draft') {
@@ -830,6 +933,20 @@ export class ClaimReviewService {
     confirmationsSent: number;
   }> {
     const today = isoToday(now);
+    // Papers complete, but the check did not start with the upload.
+    const waitingForCheck = await db
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(
+        and(
+          eq(claimsTable.orderFlow, ORDER_FIRST),
+          inArray(claimsTable.status, OPEN_STATUSES),
+          isNull(claimsTable.reviewStatus)
+        )
+      );
+    for (const { id } of waitingForCheck)
+      await startCheckIfComplete(id, 'system', null);
+
     const due = await db
       .select({ id: claimsTable.id })
       .from(claimsTable)

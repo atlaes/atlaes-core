@@ -62,6 +62,8 @@ import {
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import { missingPapersOf } from './orders';
+import { openUncheckedUploads } from './unchecked-uploads';
 import { endedState, type EndedState } from './claim-ended';
 import { claimCase } from './client-updates/case-columns';
 import { UserService } from './user';
@@ -98,8 +100,8 @@ import {
 } from './drv-pack/pack';
 import {
   isoToday,
-  releaseBlock,
   releaseBlockMessage,
+  releaseBlockWithPapers,
   type ReleaseBlock,
   type ReleaseGateInput,
 } from './claim-review-rules';
@@ -464,10 +466,16 @@ export function gateInputOf(
 
 /** The release gate, with the client's withdrawal from the contract. */
 export async function releaseBlockOf(
-  claim: Parameters<typeof gateInputOf>[0] & { id: string },
+  claim: Parameters<typeof gateInputOf>[0] & {
+    id: string;
+    orderFlow?: string | null;
+  },
   now = new Date()
 ): Promise<ReleaseBlock | null> {
-  const block = releaseBlock(gateInputOf(claim, now));
+  const block = releaseBlockWithPapers(gateInputOf(claim, now), {
+    missing: (await missingPapersOf(claim)).length,
+    unchecked: (await openUncheckedUploads(claim)).length,
+  });
   if (block) return block;
   return (await hasEffectiveWithdrawal(claim.id)) ? 'ended' : null;
 }

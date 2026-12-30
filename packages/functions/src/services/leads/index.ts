@@ -32,6 +32,7 @@ import { sendVblReminderDue, VBL_REMINDER_TYPE } from './vbl-reminder';
 import {
   GPR_ELIG_REMINDER_TYPE,
   sendEligibilityReminderDue,
+  stopReminderIfOrdered,
 } from './gpr-eligibility';
 
 export interface CreateLeadInput {
@@ -312,6 +313,8 @@ export interface ReminderRunResult {
   due: number;
   sent: number;
   failed: number;
+  /** Not sent: the person has ordered in the meantime. */
+  stopped: number;
 }
 
 /**
@@ -340,13 +343,28 @@ export async function processDueReminders(
         ]),
         eq(leads.reminderOptIn, true),
         isNull(leads.reminderSentAt),
+        isNull(leads.reminderStoppedAt),
         isNotNull(leads.reminderDueOn),
         lte(leads.reminderDueOn, today)
       )
     );
 
-  const result: ReminderRunResult = { due: due.length, sent: 0, failed: 0 };
+  const result: ReminderRunResult = {
+    due: due.length,
+    sent: 0,
+    failed: 0,
+    stopped: 0,
+  };
   for (const lead of due) {
+    // Checked right before the mail goes out. The row and its attribution
+    // stay; a reminder already sent stays sent.
+    if (
+      lead.type === GPR_ELIG_REMINDER_TYPE &&
+      (await stopReminderIfOrdered(lead, now))
+    ) {
+      result.stopped += 1;
+      continue;
+    }
     const ok =
       lead.type === VBL_REMINDER_TYPE
         ? await sendVblReminderDue(lead)

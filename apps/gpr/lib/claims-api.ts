@@ -141,6 +141,14 @@ export interface Claim {
   /** The state `/account` shows; absent on drafts (see claim-status.ts). */
   accountStatus?: AccountStatus;
   workflowState: ClaimWorkflowState;
+  /**
+   * 'order_first': the client orders first and confirms their identity
+   * afterwards. Null on claims started before that: the certified form
+   * comes before the submission.
+   */
+  orderFlow?: string | null;
+  /** Ordered, and the certified form is still to come (the server's view). */
+  identityStep?: boolean;
   completedSteps: Record<ClaimStepName, boolean>;
 
   // Claim Type
@@ -334,6 +342,15 @@ export interface UploadDocumentResult {
   marriageCertificateOcr?: MarriageCertificateOCRData | null;
   /** Set when the file was saved but OCR could not read it. */
   ocrError?: string;
+}
+
+/** What the client chose and saw on "Confirm your order". */
+export interface OrderChoices {
+  /** "Start work before the 14-day withdrawal period ends". */
+  earlyStart: boolean;
+  /** Version ids of the wording shown (components/claims/order-copy.ts). */
+  termsTextVersion: string;
+  consequencesTextVersion: string;
 }
 
 export interface CreateClaimRequest {
@@ -584,12 +601,18 @@ export const claimsApi = {
   async uploadDocument(
     claimId: string,
     file: File,
-    role: ClaimDocumentRole
+    role: ClaimDocumentRole,
+    /** Keep a file the check did not recognise; our team looks at it. */
+    manualVerification = false
   ): Promise<UploadDocumentResult> {
     // Step 1: Upload file to documents service
     const formData = new FormData();
     formData.append('file', file);
     formData.append('documentType', role);
+    if (manualVerification) {
+      formData.append('manualVerification', 'true');
+      formData.append('claimId', claimId);
+    }
 
     const uploadResponse = await apiClient.post('/documents/upload', formData, {
       headers: {
@@ -717,11 +740,16 @@ export const claimsApi = {
 
   // Submit claim. The submit step says "By submitting, you agree to our
   // Terms & Conditions": the version shown is stored with the claim.
-  async submitClaim(claimId: string, termsVersion?: string): Promise<Claim> {
-    const response = await apiClient.post(
-      `/claims/${claimId}/submit`,
-      termsVersion ? { termsVersion } : {}
-    );
+  // On an order-first claim this is the order; a repeat returns it.
+  async submitClaim(
+    claimId: string,
+    termsVersion?: string,
+    order?: OrderChoices
+  ): Promise<Claim> {
+    const response = await apiClient.post(`/claims/${claimId}/submit`, {
+      termsVersion,
+      ...order,
+    });
     return transformClaimResponse(response.data.claim);
   },
 };

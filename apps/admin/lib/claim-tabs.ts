@@ -25,6 +25,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   'internal-reviews': 'overview',
   privacy: 'client',
   eligibility: 'documents',
+  order: 'documents',
   review: 'documents',
   'pack-versions': 'documents',
   'bav-recipient-editor': 'documents',

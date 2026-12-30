@@ -41,6 +41,8 @@ const eventsOf = (userId: string): Promise<any[]> =>
     .where(eq(serviceEvents.userId, userId))
     .orderBy(asc(serviceEvents.createdAt));
 
+// A GPR claim is only ordered with the Service Terms (services/orders.ts).
+const TERMS = { version: 'test', ip: null };
 const service = ClaimsApplicationService as any;
 function stubSubmission() {
   vi.spyOn(service, 'validateForSubmission').mockResolvedValue({
@@ -186,8 +188,10 @@ describe('events of a claim', () => {
     stubSubmission();
     const userId = await newUser();
     const claim = await service.createClaim(userId, undefined, 'drv_refund');
-    await service.submitClaim(claim.id, userId);
-    await expect(service.submitClaim(claim.id, userId)).rejects.toThrow();
+    await service.submitClaim(claim.id, userId, TERMS);
+    // A second click gives back the same order and records nothing.
+    const again = await service.submitClaim(claim.id, userId, TERMS);
+    expect(again.id).toBe(claim.id);
     await service.updateClaimStatus(claim.id, 'processing', userId);
     await service.updateClaimStatus(claim.id, 'completed', userId);
     const rows = await eventsOf(userId);
@@ -218,7 +222,7 @@ describe('events of a claim', () => {
         null,
         entry
       );
-      await service.submitClaim(claim.id, userId);
+      await service.submitClaim(claim.id, userId, TERMS);
       expect((await eventsOf(userId)).map((r) => [r.event, r.route])).toEqual([
         ['service_requested', entry],
         ['service_agreed', entry],
@@ -244,7 +248,7 @@ describe('events of a claim', () => {
     const userId = await newUser();
     const claim = await service.createClaim(userId, undefined, 'drv_refund');
     await db.delete(serviceEvents).where(eq(serviceEvents.userId, userId));
-    await service.submitClaim(claim.id, userId);
+    await service.submitClaim(claim.id, userId, TERMS);
     expect(await eventsOf(userId)).toMatchObject([
       { event: 'service_agreed', route: 'unknown' },
     ]);
@@ -257,7 +261,7 @@ describe('events of a claim', () => {
       service.createClaim(userId, undefined, caseType);
     const gpr = await start('drv_refund');
     const early = await start('vbl_refund');
-    await service.submitClaim(gpr.id, userId);
+    await service.submitClaim(gpr.id, userId, TERMS);
     const second = await start('vbl_refund');
     const rows = await eventsOf(userId);
     const of = (id: string) => rows.find((r) => r.claimId === id);

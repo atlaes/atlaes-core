@@ -14,7 +14,7 @@ import {
 } from './primitives';
 import { AccountError, AccountLoading } from './AccountStates';
 import { Stepper } from './Stepper';
-import { endedView, headline, payoutTodo, type TodoItem } from './home-state';
+import { endedView, headline, clientTodo, type TodoItem } from './home-state';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -287,7 +287,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
 
           <TaskCard
             task={task}
-            payout={payoutTodo(payout)}
+            payout={clientTodo(data, payout)}
             uploadedAt={payout?.decisionRequest.uploadedAt ?? null}
             loaded={!!payout}
           />

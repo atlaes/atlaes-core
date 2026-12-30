@@ -79,6 +79,8 @@ import {
   type StageBenefit,
 } from './provider-refund/providers';
 import { ClaimHoldService } from './claim-holds';
+import { missingPapersOf } from './orders';
+import { openUncheckedUploads } from './unchecked-uploads';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 
 export const DISPATCH_METHODS = [
@@ -219,7 +221,11 @@ const PROVIDER_QUEUE_HOLD = 'manual_submission_required';
 /** Release checks, pure over the claim row and the current data mapping. */
 export function directReleaseBlockers(
   claim: ClaimRow,
-  missing: string[]
+  missing: string[],
+  documents: { missing: number; unchecked: number } = {
+    missing: 0,
+    unchecked: 0,
+  }
 ): string[] {
   const out: string[] = [];
   const na = notApplicableReason(claim);
@@ -235,6 +241,12 @@ export function directReleaseBlockers(
   )
     out.push(`The case is on hold (${claim.submissionHold}).`);
   if (missing.length) out.push(`Case data missing: ${missing.join(', ')}.`);
+  if (documents.missing)
+    out.push('The certified A1002 has not been uploaded yet.');
+  if (documents.unchecked)
+    out.push(
+      'An upload the automatic check could not confirm has not been verified yet.'
+    );
   const m = directManifest(claim);
   if (!claim.submissionPackS3Key || !m) {
     out.push('Generate the direct pack first.');
@@ -255,6 +267,14 @@ export function directReleaseBlockers(
   if (claim.submissionDispatchedAt)
     out.push('The dispatch is already recorded.');
   return out;
+}
+
+/** Papers to come after the order and uploads staff have to look at. */
+async function openDocuments(claim: ClaimRow) {
+  return {
+    missing: (await missingPapersOf(claim)).length,
+    unchecked: (await openUncheckedUploads(claim)).length,
+  };
 }
 
 export class DirectSubmissionService {
@@ -426,7 +446,11 @@ export class DirectSubmissionService {
       paymentConfirmedAt: claim.submissionDispatchedAt
         ? await this.paymentConfirmedAt(claim.id)
         : null,
-      releaseBlockers: directReleaseBlockers(claim, missing),
+      releaseBlockers: directReleaseBlockers(
+        claim,
+        missing,
+        await openDocuments(claim)
+      ),
       submittedToDrv: submittedToDrv(claim),
       postalAgent: await OpsSettingsService.postalAgent(),
       defaultSender: operator?.name ?? null,
@@ -684,7 +708,11 @@ export class DirectSubmissionService {
         `This claim waits for eligibility until ${waiting}.`,
         409
       );
-    const blockers = directReleaseBlockers(claim, caseMissing(claim));
+    const blockers = directReleaseBlockers(
+      claim,
+      caseMissing(claim),
+      await openDocuments(claim)
+    );
     if (blockers.length)
       throw new DirectSubmissionError(
         `The pack cannot be released: ${blockers.join(' ')}`,

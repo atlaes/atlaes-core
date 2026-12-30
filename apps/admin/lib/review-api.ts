@@ -11,6 +11,8 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'papers_missing'
+  | 'unchecked_upload'
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
@@ -50,6 +52,17 @@ export interface ReviewState {
   canResetPack: boolean;
   /** Surviving-spouse claim: no automatic pack, never released by itself. */
   packByHand: boolean;
+  /** GPR: the order with obligation to pay; null = none on record. */
+  order: { placedAt: string; earlyStart: boolean | null } | null;
+  /** Papers the client may send after the order. */
+  papersMissing: { role: string; label: string }[];
+  /** Uploads the automatic check could not confirm. */
+  uncheckedUploads: {
+    documentId: string;
+    label: string;
+    fileName: string;
+    reason: string;
+  }[];
   replaceableRoles: { role: string; label: string }[];
 }
 
@@ -88,6 +101,17 @@ export async function requestCorrection(
     input
   );
   return data;
+}
+
+/** Staff looked at a file the automatic check could not confirm. */
+export async function verifyUpload(
+  claimId: string,
+  documentId: string
+): Promise<ReviewState> {
+  const { data } = await apiClient.post(
+    `${base(claimId)}/documents/${documentId}/verify`
+  );
+  return data.review;
 }
 
 export async function closeCorrection(claimId: string): Promise<ReviewState> {

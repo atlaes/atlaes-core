@@ -42,6 +42,13 @@ function stubSubmission() {
   vi.spyOn(ClaimReviewService, 'startReview').mockResolvedValue(undefined);
 }
 
+/** A draft from before "order first" (orders.db.test.ts has the new ones). */
+const oldFlow = (claimId: string) =>
+  db
+    .update(claimsTable)
+    .set({ orderFlow: null })
+    .where(eq(claimsTable.id, claimId));
+
 async function claimRow(claimId: string) {
   const [r] = await db
     .select()
@@ -124,6 +131,7 @@ describe('terms acceptance', () => {
       { version: '2026-12-17', ip: null }
     );
 
+    await oldFlow(created.id);
     stubSubmission();
     const submitted = await ClaimsApplicationService.submitClaim(
       created.id,
@@ -144,6 +152,7 @@ describe('terms acceptance', () => {
       undefined,
       'drv_refund'
     );
+    await oldFlow(created.id);
     stubSubmission();
     await ClaimsApplicationService.submitClaim(created.id, userId, {
       version: '2026-12-17',

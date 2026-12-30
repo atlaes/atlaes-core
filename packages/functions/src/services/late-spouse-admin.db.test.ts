@@ -34,7 +34,8 @@ async function newClaim(fields: Record<string, unknown>) {
   claimIds.push(claim.id);
   await db
     .update(claimsTable)
-    .set(fields as any)
+    // Certified A1002 not part of these cases (services/orders.ts).
+    .set({ orderFlow: null, ...fields } as any)
     .where(eq(claimsTable.id, claim.id));
   return { claimId: claim.id, userId: u.id };
 }
