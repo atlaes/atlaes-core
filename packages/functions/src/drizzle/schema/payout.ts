@@ -300,6 +300,14 @@ export const payoutReleases = claims.table(
       precision: 12,
       scale: 2,
     }).notNull(),
+    // Migration 0111: lost on returned payments and not covered by ATLAES;
+    // what the client gets is clientAmountEur minus this (payout-flow/due.ts).
+    returnShortfallEur: decimal('return_shortfall_eur', {
+      precision: 12,
+      scale: 2,
+    })
+      .notNull()
+      .default('0'),
     // Deregistration surcharge included in fee/ATLAES share (migration 0028).
     deregistrationSurchargeEur: decimal('deregistration_surcharge_eur', {
       precision: 12,

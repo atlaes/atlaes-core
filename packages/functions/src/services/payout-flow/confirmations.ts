@@ -20,6 +20,7 @@ import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { round2 } from '../drv-pack/fee';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
+import { clientDueEur } from './due';
 import { normaliseCurrency } from './currency-routing';
 
 export type ConfirmationRow = typeof payoutConfirmations.$inferSelect;
@@ -90,14 +91,15 @@ export function transferRecord(
     | 'onwardAmount'
     | 'onwardCurrency'
     | 'onwardTransferDate'
-  >,
+  > &
+    Partial<Pick<ReleaseRow, 'returnShortfallEur'>>,
   transfer: ClientTransfer | null,
   part: number
 ): TransferFactsRecord {
   if (r.route === 'B')
     return {
       converted: true,
-      amountEur: Number(r.clientAmountEur),
+      amountEur: clientDueEur(r),
       amount: r.onwardAmount === null ? null : Number(r.onwardAmount),
       currency: r.onwardCurrency ?? null,
       date: r.onwardTransferDate ?? null,

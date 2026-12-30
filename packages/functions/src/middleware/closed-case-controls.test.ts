@@ -79,6 +79,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'PUT /api/admin/payouts/releases/r1/priority',
     'POST /api/admin/payouts/releases/r1/transfer-plan',
     `PUT ${RELEASE}/delay`,
+    `POST ${RELEASE}/returned`,
+    `POST ${RELEASE}/returned/check`,
+    `POST ${RELEASE}/returned/authorise`,
+    `POST ${RELEASE}/returned/close`,
   ],
   payoutTransfer: [
     `POST ${RELEASE}/onward`,

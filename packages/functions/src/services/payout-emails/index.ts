@@ -176,12 +176,14 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
+  payment_returned: 'Payment came back: check it before it is sent again',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
   'bank_change_hold',
   'transfer_reported',
+  'payment_returned',
 ];
 
 /** Open while the state of the case calls for them (retireStateTasks). */
@@ -469,7 +471,8 @@ export class PayoutEmailService {
         : new Map<string, string>();
 
     const holds = await openHolds(
-      releases.filter((r) => r.heldAt).map((r) => r.id)
+      releases.filter((r) => r.heldAt).map((r) => r.id),
+      'bank_change'
     );
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
       const hold = holds.get(r.id);
@@ -527,7 +530,10 @@ export class PayoutEmailService {
               ),
               since: todayBerlin(hold.placedAt),
             }
-          : null,
+          : r.heldAt
+            ? // A returned payment has its own task (returned-payments.ts).
+              { step: null, since: todayBerlin(r.heldAt) }
+            : null,
       };
     });
 

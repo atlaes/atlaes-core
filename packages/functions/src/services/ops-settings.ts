@@ -806,6 +806,17 @@ export class OpsSettingsService {
     }
   }
 
+  /** Who gets a new automatic staff task, per type. */
+  static async staffTaskOwners(): Promise<StaffTaskOwnersSetting> {
+    try {
+      return view('staff_task_owners', await load())
+        .value as StaffTaskOwnersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_STAFF_TASK_OWNERS;
+    }
+  }
+
   static async summitFxStall(): Promise<SummitFxStallSetting> {
     try {
       return view('summitfx_stall', await load()).value as SummitFxStallSetting;

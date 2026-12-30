@@ -19,6 +19,11 @@
  *                                    a replaced transfer's record back
  *   POST  …/bank-change/lift       { note, seen: { holdId,
  *                                    instructionVersion } } — managers
+ *   GET   /claims/:id/returned-payments       per release (ch. 09)
+ *   POST  /claims/:id/releases/:releaseId/returned { reason, lineId? }
+ *   POST  …/returned/check      where the money is, how much came back
+ *   POST  …/returned/authorise  managers: it may be sent again
+ *   POST  …/returned/close      managers: not sent, a mistake, sent again
  */
 
 import { Hono, type Context } from 'hono';
@@ -27,6 +32,7 @@ import { requireCapability } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { BankChangeService } from '../services/payout-flow/bank-change';
 import { PayoutReleaseDetailService } from '../services/payout-flow/release-detail';
+import { ReturnedPaymentService } from '../services/payout-flow/returned-payments';
 import { TransferReportService } from '../services/payout-flow/transfer-reports';
 import { payoutFail, pid } from './payout';
 
@@ -260,6 +266,125 @@ router.post(
       return c.json({ success: true, ...result });
     } catch (error) {
       return payoutFail(c, error, 'Admin bank change lift');
+    }
+  }
+);
+
+// ------------------------------------------------ returned payments (ch. 09)
+
+router.get(
+  '/claims/:id/returned-payments',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      return c.json({
+        success: true,
+        releases: await ReturnedPaymentService.views(pid(c, 'id')),
+      });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin returned payments');
+    }
+  }
+);
+
+router.post(`${RELEASE}/returned`, ids, async (c) => {
+  const parsed = z
+    .object({ reason: note, lineId: z.string().uuid().nullish() })
+    .safeParse(await body(c));
+  if (!parsed.success) return bad(c, parsed.error.flatten());
+  try {
+    const result = await ReturnedPaymentService.record(
+      pid(c, 'id'),
+      pid(c, 'releaseId'),
+      parsed.data,
+      actorOf(c)
+    );
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin returned payment');
+  }
+});
+
+router.post(`${RELEASE}/returned/check`, ids, async (c) => {
+  const parsed = z
+    .object({
+      location: z.enum(['law_firm', 'summitfx', 'unknown']),
+      returnedAmount: z.number().positive().max(10_000_000_000).nullable(),
+      returnedCurrency: z.string().trim().length(3).nullish(),
+      returnedOn: isoDate.nullable(),
+      evidence: note,
+      atlaesError: z.boolean(),
+    })
+    .safeParse(await body(c));
+  if (!parsed.success) return bad(c, parsed.error.flatten());
+  try {
+    await ReturnedPaymentService.check(
+      pid(c, 'id'),
+      pid(c, 'releaseId'),
+      parsed.data,
+      actorOf(c)
+    );
+    return c.json({ success: true });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin returned payment check');
+  }
+});
+
+router.post(
+  `${RELEASE}/returned/authorise`,
+  ids,
+  requireCapability('payout_hold.release'),
+  async (c) => {
+    const parsed = z
+      .object({
+        note,
+        bankDetailsChecked: z.literal(true),
+        coverOn: isoDate.nullish(),
+        seen: z.object({
+          returnId: z.string().uuid(),
+          instructionVersion: z.number().int().positive(),
+          retryEur: z.number().positive(),
+        }),
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await ReturnedPaymentService.authorise(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin returned payment authority');
+    }
+  }
+);
+
+router.post(
+  `${RELEASE}/returned/close`,
+  ids,
+  requireCapability('payout_hold.release'),
+  async (c) => {
+    const parsed = z
+      .object({
+        outcome: z.enum(['not_sent', 'mistake', 'sent_again']),
+        note,
+        seen: z.object({ returnId: z.string().uuid() }),
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await ReturnedPaymentService.close(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin returned payment end');
     }
   }
 );

@@ -26,6 +26,7 @@ import { OpsSettingsService } from '../ops-settings';
 import { businessDaysElapsed, type Closures } from '../working-days';
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { COMPLETION_LABELS } from './completion';
+import { clientDueEur } from './due';
 import { payoutMethodName } from './method-names';
 import { readinessGated } from './readiness';
 import { replacedSent } from './release-holds';
@@ -296,7 +297,16 @@ export class PayoutOverviewService {
             .filter((k) => k.urgent)
             .map((k) => PAYOUT_TASK_LABELS[k.kind as PayoutTaskKind] ?? k.kind),
           ...(c.payoutHoldAt ? ['Payout hold'] : []),
-          ...(hold ? ['Bank change'] : []),
+          ...(holds.some(
+            (h) => h.releaseId === r.id && h.kind === 'bank_change'
+          )
+            ? ['Bank change']
+            : []),
+          ...(holds.some(
+            (h) => h.releaseId === r.id && h.kind === 'returned_payment'
+          )
+            ? ['Returned payment']
+            : []),
           ...(stalled ? [stalled] : []),
           ...(summary === 'failed' ? ['Payment summary failed'] : []),
           ...(status === 'not_received' &&
@@ -336,7 +346,7 @@ export class PayoutOverviewService {
         outstandingEur:
           Math.max(
             0,
-            Math.round(Number(r.clientAmountEur) * 100) -
+            Math.round(clientDueEur(r) * 100) -
               Math.round((t?.sent ?? 0) * 100) -
               (replaced.get(r.id) ?? 0)
           ) / 100,

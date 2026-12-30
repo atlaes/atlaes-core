@@ -3,11 +3,12 @@
  * Reading only, so the queue, the e-mails and the overview can use it.
  */
 
-import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   payoutReleaseHolds,
   payoutTransferReports,
+  type PayoutHoldKind,
   type PayoutReleaseHold,
   type PayoutTransferReport,
   type RemovedPayoutLine,
@@ -46,7 +47,8 @@ export function holdStep(
 
 /** The oldest hold in force per release. */
 export async function openHolds(
-  releaseIds: string[]
+  releaseIds: string[],
+  kind?: PayoutHoldKind
 ): Promise<Map<string, PayoutReleaseHold>> {
   if (!releaseIds.length) return new Map();
   const rows = await db
@@ -55,7 +57,8 @@ export async function openHolds(
     .where(
       and(
         inArray(payoutReleaseHolds.releaseId, releaseIds),
-        isNull(payoutReleaseHolds.liftedAt)
+        isNull(payoutReleaseHolds.liftedAt),
+        kind ? eq(payoutReleaseHolds.kind, kind) : undefined
       )
     )
     .orderBy(payoutReleaseHolds.placedAt);

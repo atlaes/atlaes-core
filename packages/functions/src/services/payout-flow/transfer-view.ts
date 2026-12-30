@@ -24,6 +24,7 @@ import {
   type PayoutDelay,
 } from './confirmations';
 import { todayBerlin, type IsoDate } from './deadlines';
+import { clientDueEur } from './due';
 import { PayoutSummaryService } from './summary';
 import type { PayoutRouteCode } from './providers';
 
@@ -188,7 +189,7 @@ export async function clientTransferView(
       : !!r.onwardReceiptDocumentId,
     receiptStatus: r.receiptStatus ?? null,
     signedAt: r.signedAt ? r.signedAt.toISOString() : null,
-    amountEur: Number(r.clientAmountEur),
+    amountEur: clientDueEur(r),
     bank: r.account?.bank || null,
     accountEnding: accountEnding(r.account ?? null),
     fundedOn: route === 'B' ? paidOn : null,

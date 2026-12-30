@@ -13,6 +13,7 @@ import {
 import { payoutAnchor, payoutDone } from '@/lib/payout-detail-rules';
 import { PAYOUT_OVERVIEW_KEY } from '@/lib/payouts-overview-api';
 import { BankChangePanel } from '@/components/BankChangePanel';
+import { ReturnedPaymentPanel } from '@/components/ReturnedPaymentPanel';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
@@ -156,6 +157,7 @@ function Body({
         </p>
       )}
       <ClosedCaseLock control="payoutRelease">
+        <ReturnedPaymentPanel detail={d} today={today} onDone={onDone} />
         <BankChangePanel detail={d} today={today} onDone={onDone} />
       </ClosedCaseLock>
       <History title="Investigation">
