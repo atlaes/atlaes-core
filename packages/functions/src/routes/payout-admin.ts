@@ -77,6 +77,7 @@ import { FundsService } from '../services/payout-queue/funds';
 import {
   auditReassignment,
   bookedElsewhere,
+  type BookedElsewhere,
 } from '../services/payout-queue/booked-elsewhere';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
@@ -252,6 +253,13 @@ const fundsSchema = z.object({
   reassignmentReason: z.string().trim().max(1000).nullish(),
 });
 
+/** Undoes the booking of a credit that is known from another case. */
+class KnownElsewhere extends Error {
+  constructor(readonly known: BookedElsewhere) {
+    super('Credit known from another case');
+  }
+}
+
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = fundsSchema.safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
@@ -260,40 +268,16 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
     const denied = await denyWithout(c, 'money.approve_difference');
     if (denied) return denied;
   }
+  const credit = {
+    amountEur: parsed.data.amountEur,
+    valueDate: parsed.data.valueDate,
+    reference: parsed.data.reference ?? null,
+  };
+  const { confirmReassignment, reassignmentReason } = parsed.data;
+  let known: BookedElsewhere | null = null;
+  // Asked for before the booking: nothing else may run inside it.
+  const mayNotMove = await denyWithout(c, 'money.reassign');
   try {
-    const known = await bookedElsewhere({
-      claimId: pid(c, 'id'),
-      amountEur: parsed.data.amountEur,
-      valueDate: parsed.data.valueDate,
-      reference: parsed.data.reference,
-    });
-    if (known) {
-      const reason =
-        known.kind === 'returned_line'
-          ? 'This credit was already booked once and came back when its release was cancelled.'
-          : 'A credit of this amount with the same reference or value date is already recorded on another case.';
-      const denied = await denyWithout(c, 'money.reassign', reason);
-      if (denied) return denied;
-      if (!parsed.data.confirmReassignment)
-        return c.json(
-          {
-            success: false,
-            error: `${reason} Confirm the reassignment, with a reason, to record it on this case.`,
-            code: 'confirm_reassignment',
-            otherClaimId: known.claimId,
-          },
-          409
-        );
-      if (!parsed.data.reassignmentReason)
-        return c.json(
-          {
-            success: false,
-            error: 'Give the reason for moving this credit to another case.',
-            code: 'reason_required',
-          },
-          400
-        );
-    }
     // Through P3's FundsService: funds receipt + this flow's hook; the
     // invoice follows the match with the decision.
     const result = await FundsService.recordFundsReceived({
@@ -303,18 +287,30 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       statementReference: parsed.data.reference ?? null,
       actorId: actorOf(c).id,
       confirmAdditionalPayment: parsed.data.confirmAdditionalPayment,
+      beforeBooking: async (tx) => {
+        known = await bookedElsewhere(tx, {
+          claimId: pid(c, 'id'),
+          ...credit,
+          typed: true,
+        });
+        if (
+          known &&
+          (mayNotMove || !confirmReassignment || !reassignmentReason)
+        )
+          throw new KnownElsewhere(known);
+      },
+      onBooked: async (tx, releaseId) => {
+        if (known)
+          await auditReassignment(tx, {
+            from: known,
+            toClaimId: pid(c, 'id'),
+            toReleaseId: releaseId,
+            ...credit,
+            reason: reassignmentReason!,
+            actorId: actorOf(c).id,
+          });
+      },
     });
-    if (known && parsed.data.reassignmentReason)
-      await auditReassignment({
-        from: known,
-        toClaimId: pid(c, 'id'),
-        toReleaseId: result.payoutReleaseId,
-        amountEur: parsed.data.amountEur,
-        valueDate: parsed.data.valueDate,
-        reference: parsed.data.reference ?? null,
-        reason: parsed.data.reassignmentReason,
-        actorId: actorOf(c).id,
-      });
     return c.json(
       {
         success: true,
@@ -326,6 +322,32 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       201
     );
   } catch (error) {
+    if (error instanceof KnownElsewhere) {
+      const reason =
+        error.known.kind === 'returned_line'
+          ? 'This credit was already booked once and came back when its release was cancelled.'
+          : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
+      if (mayNotMove)
+        return (await denyWithout(c, 'money.reassign', reason)) ?? mayNotMove;
+      if (!confirmReassignment)
+        return c.json(
+          {
+            success: false,
+            error: `${reason} Confirm the reassignment, with a reason, to record it on this case.`,
+            code: 'confirm_reassignment',
+            otherClaimId: error.known.claimId,
+          },
+          409
+        );
+      return c.json(
+        {
+          success: false,
+          error: 'Give the reason for moving this credit to another case.',
+          code: 'reason_required',
+        },
+        400
+      );
+    }
     return payoutFail(c, error, 'Admin payout funds');
   }
 });

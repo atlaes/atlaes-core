@@ -19,7 +19,7 @@
  *     goes onto the claim and the release before the client can sign.
  */
 
-import { and, desc, eq, inArray, isNotNull, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs } from '../../drizzle/schema/shared';
@@ -76,6 +76,14 @@ export interface RecordFundsInput {
    * it carries the reference of one already recorded (statement import).
    */
   confirmSeparatePayment?: boolean;
+  /**
+   * Run in the transaction of the booking; a throw undoes it. While they
+   * run nobody else books the same amount for the firm, so what
+   * `beforeBooking` finds still holds when the funds are written. Only `tx`
+   * may be used inside, never the global connection or an outside service.
+   */
+  beforeBooking?: (tx: any) => Promise<void>;
+  onBooked?: (tx: any, releaseId: string) => Promise<void>;
 }
 
 export interface RecordFundsResult {
@@ -95,6 +103,7 @@ export class FundsService {
       .select({
         id: claimsTable.id,
         deregistrationSurcharge: claimsTable.deregistrationSurcharge,
+        lawFirmId: claimsTable.lawFirmId,
         handlingRoute: claimsTable.handlingRoute,
         caseType: claimsTable.caseType,
         pensionType: claimsTable.pensionType,
@@ -151,6 +160,11 @@ export class FundsService {
       confirmSeparatePayment: input.confirmSeparatePayment ?? false,
       fromStatement: !!input.statementLineId,
       beforeBooking: async (tx) => {
+        const key = `funds:${claim.lawFirmId ?? ''}:${split.amountReceived.toFixed(2)}`;
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`
+        );
+        await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(
             tx,
@@ -182,6 +196,7 @@ export class FundsService {
           })
           .returning();
         booked = row;
+        await input.onBooked?.(tx, releaseId);
       },
     });
     if (!booked) throw new Error('Funds receipt was not written');

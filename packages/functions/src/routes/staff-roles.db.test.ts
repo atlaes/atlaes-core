@@ -704,6 +704,105 @@ describe('case manager', () => {
     expect(await right()).toBe(true);
   });
 
+  it('a booked statement line cannot be typed on another case', async () => {
+    const [a, b] = [await makeClaim('LineA'), await makeClaim('LineB')];
+    const [line] = await db
+      .insert(statementLines)
+      .values({
+        importId,
+        lawFirmId: firmId,
+        lineNo: 3,
+        dedupeHash: `${tag}-3`,
+        amount: '1618.03',
+        valueDate: '2026-12-07',
+        reference: `DRV ${tag} 79`,
+        status: 'unmatched',
+      })
+      .returning();
+    expect(
+      (
+        await call(
+          'case_manager',
+          'POST',
+          `/admin/payouts/reconciliation/${line.id}/assign`,
+          { claimId: a }
+        )
+      ).status
+    ).toBe(200);
+    const type = (who: Who, body: object) =>
+      call(who, 'POST', `/admin/payout/claims/${b}/funds`, {
+        amountEur: 1618.03,
+        ...body,
+      });
+    const nextDay = { valueDate: '2026-12-08', reference: null };
+    for (const body of [
+      nextDay,
+      { valueDate: '2026-12-07', reference: 'something else' },
+    ]) {
+      const res = await type('case_manager', body);
+      expect(res.status).toBe(403);
+      expect((await json(res)).capability).toBe('money.reassign');
+    }
+    const ask = await type('manager', nextDay);
+    expect(ask.status).toBe(409);
+    expect((await json(ask)).otherClaimId).toBe(a);
+
+    // Booking and its record are one: without the record, no booking.
+    const move = { ...nextDay, confirmReassignment: true };
+    const broken = await type('manager', {
+      ...move,
+      reassignmentReason: 'not\u0000storable',
+    });
+    expect(broken.status).toBeGreaterThanOrEqual(400);
+    const booked = () =>
+      db.select().from(payoutReleases).where(eq(payoutReleases.claimId, b));
+    expect(await booked()).toHaveLength(0);
+    expect(
+      (await type('manager', { ...move, reassignmentReason: 'Wrong client' }))
+        .status
+    ).toBe(201);
+    expect(await booked()).toHaveLength(1);
+    expect(await reassignments([a, b])).toHaveLength(2);
+  });
+
+  it('typed on two cases at the same moment: one is booked', async () => {
+    for (let i = 0; i < 10; i++) {
+      const pair = [await makeClaim(`RaceA${i}`), await makeClaim(`RaceB${i}`)];
+      const res = await Promise.all(
+        pair.map((claim, n) =>
+          call('case_manager', 'POST', `/admin/payout/claims/${claim}/funds`, {
+            amountEur: 7001 + i,
+            valueDate: '2026-12-10',
+            reference: `RACE ${tag} ${i} ${n}`,
+          })
+        )
+      );
+      expect(res.map((r) => r.status).sort()).toEqual([201, 403]);
+    }
+  });
+
+  it('fifteen bookings at once, more than there are connections', async () => {
+    const cases: string[] = [];
+    for (let i = 0; i < 30; i++) cases.push(await makeClaim(`Pool${i}`));
+    const book = (claim: string, amountEur: number, n: number) =>
+      call('case_manager', 'POST', `/admin/payout/claims/${claim}/funds`, {
+        amountEur,
+        valueDate: '2026-12-10',
+        reference: `POOL ${tag} ${n}`,
+      });
+    const own = await Promise.all(
+      cases.slice(0, 15).map((c, n) => book(c, 8100 + n, n))
+    );
+    expect(own.map((r) => r.status)).toEqual(Array(15).fill(201));
+    const same = await Promise.all(
+      cases.slice(15).map((c, n) => book(c, 8200, 100 + n))
+    );
+    expect(same.map((r) => r.status).sort()).toEqual([
+      201,
+      ...Array(14).fill(403),
+    ]);
+  });
+
   it('books equal credits of different clients', async () => {
     const [a, b, c, d] = [
       await makeClaim('EqualA'),
@@ -719,8 +818,22 @@ describe('case manager', () => {
         ...body,
       });
     expect((await book(a, {})).status).toBe(201);
-    // Same amount and day, but its own reference.
-    expect((await book(b, { reference: `REF B ${tag}` })).status).toBe(201);
+    // Typed by hand, neither another reference nor another day tells two
+    // credits apart: a manager decides.
+    for (const other of [
+      { reference: `REF B ${tag}` },
+      { reference: null, valueDate: '2026-12-11' },
+      { reference: `REF B ${tag}`, valueDate: '2027-02-08' },
+    ]) {
+      const res = await book(b, other);
+      expect(res.status).toBe(403);
+      expect((await json(res)).capability).toBe('money.reassign');
+    }
+    // More than 60 days apart.
+    expect(
+      (await book(b, { reference: `REF B ${tag}`, valueDate: '2027-02-09' }))
+        .status
+    ).toBe(201);
     // A generic reference with another amount.
     expect((await book(c, { amountEur: 10.5 })).status).toBe(201);
     // Without a reference the amount and the day are all there is.
@@ -742,7 +855,7 @@ describe('case manager', () => {
     expect((await book(d, retyped)).status).toBe(403);
     expect(
       (await book(d, { ...retyped, valueDate: '2026-12-11' })).status
-    ).toBe(201);
+    ).toBe(403);
   });
 });
 

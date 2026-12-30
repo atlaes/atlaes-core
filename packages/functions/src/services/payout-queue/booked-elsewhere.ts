@@ -10,13 +10,23 @@
  * are two credits, however equal they look, but only while the other
  * booking stands: money that was returned or cancelled is looking for its
  * case, and a reference typed by hand does not make it another credit.
+ *
+ * For an entry typed by hand (`typed`) neither the reference nor the day
+ * separates two credits: the same amount at the same firm around the same
+ * time is one, whatever was typed. Two lines of a statement stay two.
+ *
+ * Called in the transaction that books, under the lock of firm and amount
+ * (FundsService), so two people cannot book one credit on two cases.
  */
 
-import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
-import { db } from '../../utils/db';
+import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { auditLogs } from '../../drizzle/schema/shared';
+import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { statementLines } from '../../drizzle/schema/payout-queue';
+
+/** How far apart the dates of a hand record and its statement line may be. */
+export const HAND_RECORD_DAYS = 60;
 
 export interface BookedElsewhere {
   kind: 'returned_line' | 'other_case';
@@ -27,12 +37,17 @@ export interface BookedElsewhere {
   statementLineId: string | null;
 }
 
-export async function bookedElsewhere(input: {
-  claimId: string;
-  amountEur: number;
-  valueDate: string;
-  reference?: string | null;
-}): Promise<BookedElsewhere | null> {
+export async function bookedElsewhere(
+  tx: any,
+  input: {
+    claimId: string;
+    amountEur: number;
+    valueDate: string;
+    reference?: string | null;
+    /** Entered by staff, not a line of a statement. */
+    typed?: boolean;
+  }
+): Promise<BookedElsewhere | null> {
   const amount = input.amountEur.toFixed(2);
   const reference = (input.reference ?? '')
     .trim()
@@ -49,7 +64,19 @@ export async function bookedElsewhere(input: {
       : sql`${valueDate} = ${input.valueDate}`;
   };
 
-  const [line] = await db
+  const [firm] = input.typed
+    ? await tx
+        .select({ id: claimsTable.lawFirmId })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, input.claimId))
+        .limit(1)
+    : [];
+  const near = (valueDate: unknown, firmId: unknown) =>
+    input.typed
+      ? sql`(${firmId} is not distinct from ${firm?.id ?? null}::uuid and abs(${valueDate} - ${input.valueDate}::date) <= ${HAND_RECORD_DAYS})`
+      : undefined;
+
+  const [line] = await tx
     .select({
       id: statementLines.id,
       claimId: auditLogs.resourceId,
@@ -66,10 +93,13 @@ export async function bookedElsewhere(input: {
     .where(
       and(
         eq(statementLines.amount, amount),
-        sameCredit(
-          statementLines.valueDate,
-          statementLines.reference,
-          sql`true`
+        or(
+          sameCredit(
+            statementLines.valueDate,
+            statementLines.reference,
+            sql`true`
+          ),
+          near(statementLines.valueDate, statementLines.lawFirmId)
         ),
         // Assigned again meanwhile: that case's release is found below.
         isNull(statementLines.claimId)
@@ -86,17 +116,21 @@ export async function bookedElsewhere(input: {
     };
 
   // Cancelled releases count too: that money was booked to the other case.
-  const [release] = await db
+  const [release] = await tx
     .select({ id: payoutReleases.id, claimId: payoutReleases.claimId })
     .from(payoutReleases)
+    .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
     .where(
       and(
         ne(payoutReleases.claimId, input.claimId),
         eq(payoutReleases.amountReceivedEur, amount),
-        sameCredit(
-          payoutReleases.valueDate,
-          payoutReleases.statementReference,
-          sql`${payoutReleases.status} = 'cancelled'`
+        or(
+          sameCredit(
+            payoutReleases.valueDate,
+            payoutReleases.statementReference,
+            sql`${payoutReleases.status} = 'cancelled'`
+          ),
+          near(payoutReleases.valueDate, claimsTable.lawFirmId)
         )
       )
     )
@@ -112,17 +146,23 @@ export async function bookedElsewhere(input: {
     : null;
 }
 
-/** On both cases: who moved which credit from where to where, and why. */
-export async function auditReassignment(input: {
-  from: BookedElsewhere;
-  toClaimId: string;
-  toReleaseId: string | null;
-  amountEur: number;
-  valueDate: string;
-  reference?: string | null;
-  reason: string;
-  actorId: string;
-}): Promise<void> {
+/**
+ * On both cases: who moved which credit from where to where, and why.
+ * Written in the transaction of the booking.
+ */
+export async function auditReassignment(
+  tx: any,
+  input: {
+    from: BookedElsewhere;
+    toClaimId: string;
+    toReleaseId: string | null;
+    amountEur: number;
+    valueDate: string;
+    reference?: string | null;
+    reason: string;
+    actorId: string;
+  }
+): Promise<void> {
   const { from, toClaimId, toReleaseId, actorId, ...rest } = input;
   const details = {
     ...rest,
@@ -136,7 +176,7 @@ export async function auditReassignment(input: {
   // A returned line can go back to its own case.
   if (from.claimId !== toClaimId)
     sides.push({ resourceId: from.claimId, otherClaimId: toClaimId });
-  await db.insert(auditLogs).values(
+  await tx.insert(auditLogs).values(
     sides.map(({ resourceId, otherClaimId }) => ({
       userId: actorId,
       action: 'payout_funds_reassigned',
