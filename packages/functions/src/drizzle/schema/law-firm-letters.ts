@@ -14,14 +14,22 @@
  *
  * "Needs attention" in the admin = needs_review, or filed with the next
  * step still pending.
+ *
+ * Since migration 0079 this is the queue for DRV letters of every route
+ * (handover v1.2 ch. 05), see `channel`: a letter of a client or of staff
+ * has no firm. services/drv-letters takes those in and lists the queue.
+ * Status 'outside': someone outside the platform handles it (0080,
+ * outside_handoffs); open until acknowledged (next step 'pending').
  */
 
 import {
+  date,
   index,
   integer,
   jsonb,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
@@ -33,8 +41,24 @@ export const LETTER_STATUSES = [
   'needs_review',
   'resolved',
   'dismissed',
+  'outside', // handled outside the platform
 ] as const;
 export type LetterStatus = (typeof LETTER_STATUSES)[number];
+
+export const LETTER_CHANNELS = [
+  'firm_bulk', // the firm's letter upload, without a case
+  'firm_case', // the firm, on a case (also claim correspondence)
+  'client_letter', // the client, in the account
+  'client_decision', // the client's copy of the decision (payout step)
+  'staff_email', // arrived by e-mail, uploaded by staff on the claim
+] as const;
+export type LetterChannel = (typeof LETTER_CHANNELS)[number];
+
+/** The record a letter was made from; one letter per record. */
+export type LetterSourceType =
+  | 'client_letter'
+  | 'claim_correspondence'
+  | 'payout_decision';
 
 export const LETTER_TYPES = [
   'refund_decision', // Bescheid über Beitragserstattung
@@ -49,6 +73,7 @@ export const LETTER_MATCH_METHODS = [
   'az_name',
   'az_vsnr',
   'az', // the Aktenzeichen alone: letters filed before 30 Dec 2026 only
+  'known_case', // handed in for this case, and one detail confirms it
   'admin',
 ] as const;
 export type LetterMatchMethod = (typeof LETTER_MATCH_METHODS)[number];
@@ -66,6 +91,8 @@ export const LETTER_MATCH_REASONS = [
   'conflict', // AZ and VSNR contradict each other or the case
   'none', // nothing found
   'ocr_failed', // the file could not be read
+  'known_case', // handed in for this case, and one detail confirms it
+  'known_case_unconfirmed', // handed in for a case, nothing confirms it
 ] as const;
 export type LetterMatchReason = (typeof LETTER_MATCH_REASONS)[number];
 
@@ -87,9 +114,26 @@ export const lawFirmLetters = claims.table(
   'law_firm_letters',
   {
     id: uuid('id').defaultRandom().primaryKey(),
-    lawFirmId: uuid('law_firm_id')
+    /** Null: not from a law firm. */
+    lawFirmId: uuid('law_firm_id').references(() => lawFirms.id),
+    channel: varchar('channel', { length: 20 })
       .notNull()
-      .references(() => lawFirms.id),
+      .default('firm_bulk')
+      .$type<LetterChannel>(),
+    /** As given by who handed it in: the client, the firm or staff. */
+    receivedDate: date('received_date'),
+    /** The case it was handed in for; kept when it is filed elsewhere. */
+    knownClaimId: uuid('known_claim_id').references(() => claimsTable.id, {
+      onDelete: 'set null',
+    }),
+    sourceType: varchar('source_type', {
+      length: 30,
+    }).$type<LetterSourceType>(),
+    sourceId: uuid('source_id'),
+    /** Channel 'staff_email': who sent the e-mail. */
+    emailFrom: varchar('email_from', { length: 255 }),
+    /** What the uploader wrote with it. */
+    intakeNote: text('intake_note'),
     uploadedBy: uuid('uploaded_by').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -102,7 +146,7 @@ export const lawFirmLetters = claims.table(
     fileSha256: varchar('file_sha256', { length: 64 }).notNull(),
     s3Key: varchar('s3_key', { length: 500 }).notNull(),
     status: varchar('status', { length: 20 }).notNull().$type<LetterStatus>(),
-    ocrStatus: varchar('ocr_status', { length: 20 }).notNull(), // 'done' | 'failed'
+    ocrStatus: varchar('ocr_status', { length: 20 }).notNull(), // 'done' | 'failed' | 'waiting'
     ocrError: text('ocr_error'),
     ocrText: text('ocr_text'),
     extracted: jsonb('extracted').$type<LetterExtraction>(),
@@ -147,6 +191,12 @@ export const lawFirmLetters = claims.table(
       t.nextStepStatus
     ),
     claimIdx: index('law_firm_letters_claim_idx').on(t.claimId),
+    sourceUq: uniqueIndex('law_firm_letters_source_uq').on(
+      t.sourceType,
+      t.sourceId
+    ),
+    knownClaimIdx: index('law_firm_letters_known_claim_idx').on(t.knownClaimId),
+    shaIdx: index('law_firm_letters_sha_idx').on(t.fileSha256),
     hashIdx: index('law_firm_letters_hash_idx').on(t.lawFirmId, t.fileSha256),
   })
 );

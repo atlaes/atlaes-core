@@ -19,5 +19,6 @@ export * from './scheduled-runs';
 export * from './internal-reviews';
 export * from './closed-case-access';
 export * from './law-firm-letters';
+export * from './outside-handoffs';
 export * from './blog';
 export * from './payout-emails';

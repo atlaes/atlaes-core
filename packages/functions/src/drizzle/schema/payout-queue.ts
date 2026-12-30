@@ -45,6 +45,9 @@ export const STATEMENT_LINE_STATUSES = [
   'unmatched',
   'assigned', // unmatched credit later assigned by ATLAES, funds booked
   'dismissed', // ATLAES decided it is not a refund receipt
+  // Belongs to a case outside the platform (claims.outside_handoffs):
+  // never matched or booked, but still known when it is uploaded again.
+  'outside',
   'debit', // outgoing / zero line, ignored
   'duplicate', // already imported from an earlier statement
   'invalid', // no parsable amount or date
