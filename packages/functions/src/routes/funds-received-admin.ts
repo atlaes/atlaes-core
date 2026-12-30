@@ -12,7 +12,14 @@
  *   GET  /statements/:id          with every row
  *   GET  /statements/:id/original the file itself (managers), logged
  *   GET  /statements/:id/columns  its table, to choose the columns
+ *   POST /statements/:id/columns  the same for a choice of columns, with what
+ *                                 it would do to the whole file
  *   POST /statements/:id/process  process it (again)
+ *   GET  /statements/:id/bookings what an undo would reach (managers)
+ *   POST /statements/:id/undo     undo all its bookings (managers)
+ *   GET  /layouts                 saved answers about columns (managers)
+ *   GET  /layouts/:id/bookings    money booked with one
+ *   POST /layouts/:id/withdraw    the next file waits again
  *   PUT  /statements/:id/period   period read on the statement
  *   GET  /small-refunds           yearly settlement (managers), also .csv
  *   POST /small-refunds/settle    on an invoice of the firm
@@ -42,6 +49,13 @@ import {
   smallRefundsCsv,
 } from '../services/small-refunds';
 import { StatementImportService } from '../services/statement-import';
+import { bookingsOf, undoUpload } from '../services/statement-import/bookings';
+import {
+  layoutBookings,
+  listLayouts,
+  withdrawLayout,
+} from '../services/statement-import/layouts';
+import { syncDuplicateTasks } from '../services/statement-import/duplicate-tasks';
 import { COLUMN_MEANINGS } from '../services/statement-import/direction';
 import {
   amountDifferences,
@@ -67,6 +81,8 @@ const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
 const work = requireCapability('cases.work');
 const finance = requireCapability('finance.view');
+// The same right as undoing one booking on its case.
+const undo = requireCapability('money.reassign');
 
 function fail(c: Context, error: unknown, fallback: string) {
   if (error instanceof StatementUploadError || error instanceof SettlementError)
@@ -320,15 +336,118 @@ router.get('/statements/:id/columns', work, id, async (c) => {
   }
 });
 
+router.post('/statements/:id/columns', work, id, async (c) => {
+  try {
+    const { columnMap } = await body(
+      c,
+      z.object({ columnMap: columnMapSchema })
+    );
+    const preview = await StatementImportService.previewImport(idOf(c), {
+      ...columnMap,
+      payer: columnMap.payer ?? null,
+    });
+    return c.json({ success: true, preview });
+  } catch (error) {
+    return fail(c, error, 'Could not read the statement');
+  }
+});
+
+const reason = z.string().trim().min(3).max(500);
+
+router.get('/statements/:id/bookings', undo, id, async (c) => {
+  try {
+    return c.json({ success: true, bookings: await bookingsOf([idOf(c)]) });
+  } catch (error) {
+    return fail(c, error, 'Could not load the bookings');
+  }
+});
+
+router.post('/statements/:id/undo', undo, id, async (c) => {
+  try {
+    const input = await body(
+      c,
+      z.object({ reason, leaveBlocked: z.boolean().optional() })
+    );
+    const actorId = c.get('user').id;
+    const result = await undoUpload({
+      ...input,
+      importId: idOf(c),
+      actorId,
+      ip: clientIp(c),
+    });
+    if (!result.undone.length)
+      return c.json(
+        {
+          success: false,
+          error:
+            'Nothing was undone: some bookings cannot be undone here. Handle them on the case, or undo only the others.',
+          code: 'blocked',
+          ...result,
+        },
+        409
+      );
+    await StatementImportService.refreshCounts(idOf(c));
+    await syncDuplicateTasks(actorId);
+    return c.json({ success: true, ...result });
+  } catch (error) {
+    return fail(c, error, 'Could not undo the bookings');
+  }
+});
+
+router.get('/layouts', undo, async (c) => {
+  try {
+    return c.json({ success: true, layouts: await listLayouts() });
+  } catch (error) {
+    return fail(c, error, 'Could not load the saved answers');
+  }
+});
+
+router.get('/layouts/:id/bookings', undo, id, async (c) => {
+  try {
+    return c.json({ success: true, bookings: await layoutBookings(idOf(c)) });
+  } catch (error) {
+    return fail(c, error, 'Could not load the bookings');
+  }
+});
+
+router.post('/layouts/:id/withdraw', undo, id, async (c) => {
+  try {
+    const { correction, ...input } = await body(
+      c,
+      z.object({ reason, correction: columnMapSchema.optional() })
+    );
+    const bookings = await withdrawLayout({
+      ...input,
+      layoutId: idOf(c),
+      correction: correction && {
+        ...correction,
+        payer: correction.payer ?? null,
+      },
+      actorId: c.get('user').id,
+      ip: clientIp(c),
+    });
+    return c.json({ success: true, bookings });
+  } catch (error) {
+    return fail(c, error, 'Could not withdraw the answer');
+  }
+});
+
 router.post('/statements/:id/process', work, id, async (c) => {
   try {
     const { columnMap } = await body(
       c,
       z.object({ columnMap: columnMapSchema.optional() })
     );
-    await StatementImportService.process(idOf(c), c.get('user').id, {
-      columnMap: columnMap && { ...columnMap, payer: columnMap.payer ?? null },
-    });
+    const refused = await StatementImportService.process(
+      idOf(c),
+      c.get('user').id,
+      {
+        columnMap: columnMap && {
+          ...columnMap,
+          payer: columnMap.payer ?? null,
+        },
+      }
+    );
     const [statement] = await listStatements({
       id: idOf(c),
       withTotals: false,
@@ -338,9 +457,19 @@ router.post('/statements/:id/process', work, id, async (c) => {
       action: 'statement_processed',
       resource: 'law_firm',
       resourceId: statement.firm.id,
-      details: { importId: idOf(c), columnMap, state: statement.state },
+      details: {
+        importId: idOf(c),
+        columnMap,
+        state: statement.state,
+        refused,
+      },
       ipAddress: clientIp(c),
     });
+    if (refused)
+      return c.json(
+        { success: false, error: refused, code: 'implausible' },
+        409
+      );
     return c.json({ success: true, statement });
   } catch (error) {
     return fail(c, error, 'Could not process the statement');

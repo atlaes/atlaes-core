@@ -125,6 +125,61 @@ export interface ColumnPreview {
   suggestedMap: Partial<ColumnMap>;
   /** What staff have to say about the direction for this choice. */
   questions: ColumnQuestion[];
+  /** Why the server will not accept this choice. */
+  refusals: string[];
+  /** What it does to the whole file; null while a question is open. */
+  effect: ColumnEffect | null;
+}
+
+export interface EffectGroup {
+  count: number;
+  /** Not for unclear rows. */
+  total?: number;
+  rows: {
+    line: number;
+    valueDate: string | null;
+    amount: number | null;
+    reference: string;
+    payer: string;
+    reason: string | null;
+  }[];
+}
+export interface ColumnEffect {
+  incoming: EffectGroup;
+  outgoing: EffectGroup;
+  unclear: EffectGroup;
+}
+
+/** Money booked from a bank statement. */
+export interface StatementBooking {
+  lineId: string;
+  importId: string;
+  fileName: string;
+  lineNo: number;
+  valueDate: string;
+  amount: number;
+  reference: string;
+  claimId: string;
+  name: string;
+  /** Why it cannot be undone with its upload. */
+  blocked: string | null;
+}
+
+export interface SavedLayout {
+  id: string;
+  firm: { id: string; name: string };
+  headers: string[];
+  columnMap: ColumnMap;
+  confirmedBy: string | null;
+  confirmedAt: string;
+  withdrawn: {
+    at: string;
+    by: string | null;
+    reason: string | null;
+    correction: ColumnMap | null;
+  } | null;
+  files: number;
+  bookings: number;
 }
 
 export interface SmallRefund {
@@ -207,15 +262,52 @@ export async function uploadStatement(
   return data;
 }
 
-export async function getColumns(
+export async function getColumns(id: string): Promise<ColumnPreview> {
+  const { data } = await apiClient.get(`${BASE}/statements/${id}/columns`);
+  return data.preview;
+}
+
+/** The same for these columns and answers. */
+export async function tryColumns(
   id: string,
-  chosen: Partial<ColumnMap>
+  columnMap: ColumnMap
 ): Promise<ColumnPreview> {
-  const { valueDate, amount, reference, payer } = chosen;
-  const { data } = await apiClient.get(`${BASE}/statements/${id}/columns`, {
-    params: { valueDate, amount, reference, payer: payer || undefined },
+  const { data } = await apiClient.post(`${BASE}/statements/${id}/columns`, {
+    columnMap,
   });
   return data.preview;
+}
+
+export async function getBookings(id: string): Promise<StatementBooking[]> {
+  const { data } = await apiClient.get(`${BASE}/statements/${id}/bookings`);
+  return data.bookings;
+}
+
+export async function undoStatement(
+  id: string,
+  input: { reason: string; leaveBlocked: boolean }
+): Promise<{ undone: StatementBooking[]; blocked: StatementBooking[] }> {
+  const { data } = await apiClient.post(`${BASE}/statements/${id}/undo`, input);
+  return data;
+}
+
+export async function getLayouts(): Promise<SavedLayout[]> {
+  const { data } = await apiClient.get(`${BASE}/layouts`);
+  return data.layouts;
+}
+
+export async function getLayoutBookings(
+  id: string
+): Promise<StatementBooking[]> {
+  const { data } = await apiClient.get(`${BASE}/layouts/${id}/bookings`);
+  return data.bookings;
+}
+
+export async function withdrawLayout(
+  id: string,
+  input: { reason: string; correction?: ColumnMap }
+): Promise<void> {
+  await apiClient.post(`${BASE}/layouts/${id}/withdraw`, input);
 }
 
 export async function processStatement(

@@ -28,6 +28,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { SavedLayouts } from './SavedLayouts';
 import { StatementDetail } from './StatementDetail';
 
 export function StatementsTab({ initial }: { initial: string | null }) {
@@ -61,6 +62,7 @@ export function StatementsTab({ initial }: { initial: string | null }) {
       {!!firms.data?.length && (
         <UploadForm firms={firms.data} onUploaded={setOpen} />
       )}
+      <SavedLayouts onOpenFile={setOpen} />
       {list.isLoading && <Spinner />}
       {list.isError && (
         <ErrorText

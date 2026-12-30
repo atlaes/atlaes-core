@@ -10,6 +10,7 @@
 
 import {
   directionReader,
+  isKnownHeading,
   type Direction,
   type DirectionAnswers,
   type DirectionQuestion,
@@ -144,6 +145,41 @@ export function tableHeaders(
     for (let i = row.length; i < (r?.length ?? 0); i++)
       if (cellText(r[i])) while (row.length <= i) row.push(null);
   return headerLabels(row);
+}
+
+/**
+ * A row below the header that is a heading again: a second table, perhaps
+ * with its columns in another order. Reading it with the first heading would
+ * swap Soll and Haben, so such a file is refused as a whole.
+ */
+export function refuseSecondTable(
+  grid: CellValue[][],
+  headerRowIndex: number
+): void {
+  const own = new Set(
+    [
+      ...(grid[headerRowIndex] ?? []).map(cellText),
+      ...Object.values(STATEMENT_COLUMN_CANDIDATES).flat(),
+    ]
+      .map(normalizeLabel)
+      .filter(Boolean)
+  );
+  for (let r = headerRowIndex + 1; r < grid.length; r++) {
+    const cells = (grid[r] ?? []).filter((c) => cellText(c));
+    // A payment has a date and an amount, a heading has neither.
+    if (cells.some((c) => parseStatementDate(c) || parseAmount(c) != null))
+      continue;
+    const labels = new Set(
+      cells
+        .map(cellText)
+        .filter((c) => own.has(normalizeLabel(c)) || isKnownHeading(c))
+        .map((c) => normalizeLabel(c) || c)
+    );
+    if (labels.size >= 2)
+      throw new Error(
+        `Invalid file: it holds more than one table. Row ${r + 1} is a heading again (${cells.map(cellText).join(', ')}). Nothing was booked. Upload each table as a file of its own.`
+      );
+  }
 }
 
 export function suggestColumnMap(

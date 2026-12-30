@@ -5,6 +5,7 @@
  */
 import type {
   BankStatement,
+  ColumnEffect,
   ColumnMap,
   ColumnQuestion,
   FirmMonitoring,
@@ -195,3 +196,47 @@ export const questionsToAsk = (
   questions.some((q) => q.kind === 'column' && meanings?.[q.header] === 'marks')
     ? questions.filter((q) => q.kind !== 'signed')
     : questions;
+
+/** What confirming would do, in the order staff should check it. */
+export const effectGroups = (e: ColumnEffect) => [
+  {
+    key: 'incoming' as const,
+    label: `Incoming: ${e.incoming.count}, ${eur(e.incoming.total ?? 0)}`,
+    ...e.incoming,
+  },
+  {
+    key: 'outgoing' as const,
+    label: `Outgoing, not booked: ${e.outgoing.count}, ${eur(e.outgoing.total ?? 0)}`,
+    ...e.outgoing,
+  },
+  {
+    key: 'unclear' as const,
+    label: `Unclear, waits under Needs attention: ${e.unclear.count}`,
+    ...e.unclear,
+  },
+];
+
+/** Often right, but also what a wrong answer looks like. */
+export const effectWarning = (e: ColumnEffect): string | null =>
+  e.incoming.count > 0 && e.outgoing.count === 0
+    ? 'No row would count as outgoing. Check on the bank statement that the file really holds incoming payments only.'
+    : null;
+
+/** A saved answer in sentences. */
+export function layoutText(m: ColumnMap): string[] {
+  return [
+    `Value date: ${m.valueDate}. Amount: ${m.amount}. Reference: ${m.reference}.${m.payer ? ` Payer: ${m.payer}.` : ''}`,
+    ...(m.amountSigned === undefined
+      ? []
+      : [
+          m.amountSigned
+            ? 'Outgoing amounts have a minus; every other amount came in.'
+            : 'The file does not show outgoing payments; every row waits.',
+        ]),
+    ...Object.entries(m.meanings ?? {}).map(([header, meaning]) =>
+      meaning === 'marks'
+        ? `"${header}" says whether the payment came in or went out.`
+        : `"${header}" says nothing about the direction.`
+    ),
+  ];
+}

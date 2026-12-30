@@ -59,19 +59,41 @@ const CREDIT_MARKS = words(
   'h haben c cr crdt credit gutschrift gutgeschrieben eingang eingehend einzahlung zahlungseingang zugang einnahme incoming in deposit habenbuchung plus +'
 );
 const DEBIT_LABELS = words(
-  's soll d dr debit debits belastung belastungen lastschrift lastschriften abbuchung abbuchungen ausgang ausgange ausgehend ausgaben auszahlung auszahlungen zahlungsausgang zahlungsausgange abgang abgange outgoing withdrawal withdrawals'
+  's soll d dr debit debits belastung belastungen lastschrift lastschriften abbuchung abbuchungen ausgang ausgange ausgehend ausgaben auszahlung auszahlungen zahlungsausgang zahlungsausgange abgang abgange outgoing withdrawal withdrawals lasten payments paid'
 );
 const CREDIT_LABELS = words(
-  'h haben c cr credit credits gutschrift gutschriften eingang eingange eingehend einnahmen einzahlung einzahlungen zahlungseingang zahlungseingange zugang zugange incoming deposit deposits'
+  'h haben c cr credit credits gutschrift gutschriften eingang eingange eingehend einnahmen einzahlung einzahlungen zahlungseingang zahlungseingange zugang zugange incoming deposit deposits gunsten receipts received'
 );
 /** Words that say nothing about the direction ("Betrag Soll (EUR)"). */
-const NEUTRAL = words('betrag umsatz amount in eur euro');
+const NEUTRAL = words('betrag umsatz amount in eur euro zu');
 const IN_OUT = /^(paid|money|payments?|amount) (in|out)$/;
 const MARK_LABEL =
   /(^|\s|haben|soll)(kennzeichen|kz|vorzeichen|richtung|direction|indicator)$|kennzeichen$/;
 const OTHER_MARK = /wahrung|currency|storno|steuer|lander|bank/;
 const BALANCE = /saldo|balance|kontostand|guthaben/;
 const NO_LABEL = /^Column \d+$/;
+
+/** Also "Lastschriftbetrag"; not "Debitor". */
+const LOOSE_DEBIT =
+  /soll|lasten|lastschrift|debit(?!or)|belast|abbuch|ausgang|ausgehend|auszahl|ausgabe|outgoing|withdraw/;
+const LOOSE_CREDIT =
+  /haben|gunsten|gutschrift|credit|eingang|eingehend|einzahl|einnahme|incoming|deposit/;
+
+/** A running balance by its heading ("Saldo"). */
+export const isBalanceHeading = (header: string): boolean =>
+  BALANCE.test(plain(header));
+
+/** The heading says that the column holds outgoing amounts ("Zu Lasten"). */
+export function isDebitHeading(header: string): boolean {
+  const kind = kindOfLabel(header);
+  if (kind) return kind === 'debit';
+  const label = plain(header);
+  return LOOSE_DEBIT.test(label) && !LOOSE_CREDIT.test(label);
+}
+
+/** One of the labels this file knows: Soll, Haben, S/H, Saldo. */
+export const isKnownHeading = (label: string): boolean =>
+  kindOfLabel(label) !== null || isBalanceHeading(label);
 
 /** Columns that often tell the direction in words nobody can list fully. */
 const TELLING_LABEL =

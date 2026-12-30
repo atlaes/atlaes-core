@@ -62,6 +62,35 @@ export const STATEMENT_IMPORT_STATES = [
 ] as const;
 export type StatementImportState = (typeof STATEMENT_IMPORT_STATES)[number];
 
+/**
+ * What staff confirmed about the columns of a file, per firm and heading row
+ * (migration 0095). At most one per layout is not withdrawn (unique index in
+ * the migration).
+ */
+export const statementLayouts = claims.table('statement_layouts', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  lawFirmId: uuid('law_firm_id')
+    .notNull()
+    .references(() => lawFirms.id),
+  /** The headings as JSON; `layoutHash` is the md5 of it. */
+  layout: text('layout').notNull(),
+  layoutHash: varchar('layout_hash', { length: 32 }).notNull(),
+  columnMap: jsonb('column_map').notNull(),
+  confirmedBy: uuid('confirmed_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  confirmedAt: timestamp('confirmed_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  withdrawnBy: uuid('withdrawn_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+  withdrawReason: text('withdraw_reason'),
+  /** The right answer by the manager who withdrew it; only a suggestion. */
+  correction: jsonb('correction'),
+});
+
 export const statementImports = claims.table(
   'statement_imports',
   {
@@ -75,6 +104,10 @@ export const statementImports = claims.table(
     // The original file; null when storing it failed (or before Dec 2026).
     s3Key: varchar('s3_key', { length: 500 }),
     columnMap: jsonb('column_map').notNull(),
+    // The saved answer it was read with (migration 0095).
+    layoutId: uuid('layout_id').references(() => statementLayouts.id, {
+      onDelete: 'set null',
+    }),
     lineCount: integer('line_count').notNull().default(0),
     matchedCount: integer('matched_count').notNull().default(0),
     unmatchedCount: integer('unmatched_count').notNull().default(0),
@@ -402,6 +435,7 @@ export const smallRefundSettlements = claims.table(
 );
 
 export type StatementImportRow = typeof statementImports.$inferSelect;
+export type StatementLayoutRow = typeof statementLayouts.$inferSelect;
 export type StatementLineRow = typeof statementLines.$inferSelect;
 export type FundsReceiptRow = typeof fundsReceipts.$inferSelect;
 export type InvoiceRow = typeof invoices.$inferSelect;
