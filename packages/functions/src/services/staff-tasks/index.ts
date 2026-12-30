@@ -171,7 +171,7 @@ function futureDate(value: string, label: string): IsoDate {
   return value;
 }
 
-async function people(
+export async function people(
   ids: (string | null)[]
 ): Promise<Map<string, TaskPerson>> {
   const wanted = [...new Set(ids.filter((id): id is string => !!id))];

@@ -48,6 +48,7 @@ import {
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
 import { isSurvivorClaim } from '../survivor-claim';
+import { InternalReviewsService } from '../staff-tasks/internal-reviews';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   classifyLetter,
@@ -727,6 +728,13 @@ export class LawFirmLettersService {
         actorId: actor.id,
         reason: note ?? 'Filed to a claim',
       });
+      if (letter.claimId)
+        await InternalReviewsService.letterMoved(
+          tx,
+          letterId,
+          claimId,
+          actor.id
+        );
     });
     return this.getAdmin(letterId);
   }

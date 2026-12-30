@@ -463,6 +463,13 @@
       "when": 1799001300000,
       "tag": "0071_claim_customer_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1799001600000,
+      "tag": "0074_internal_reviews",
+      "breakpoints": true
     }
   ]
 }

@@ -272,6 +272,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   payout_alert: taskOwner,
+  /** Reviewer when the person asking chooses nobody; a manager. */
+  internal_review: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
