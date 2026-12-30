@@ -25,6 +25,17 @@ import {
 import { approvalStop } from '@/lib/order-rules';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
+interface CorrectionItem {
+  message: string;
+  documentRole: string;
+  part: string;
+}
+const emptyItem = (): CorrectionItem => ({
+  message: '',
+  documentRole: '',
+  part: '',
+});
+
 const BLOCK_HINT: Record<string, string> = {
   ended:
     'The claim is rejected, completed or withdrawn. It is not released to the firm.',
@@ -67,8 +78,7 @@ export function ClaimReviewCard({
 
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
   const [correction, setCorrection] = useState<{
-    message: string;
-    documentRole: string;
+    items: CorrectionItem[];
     dueDate: string;
   } | null>(null);
   const [replaceRole, setReplaceRole] = useState('');
@@ -84,6 +94,7 @@ export function ClaimReviewCard({
   const done = (data: ReviewState, message?: string) => {
     queryClient.setQueryData(key, data);
     setNotice(message ?? null);
+    queryClient.invalidateQueries({ queryKey: ['client-requests', claimId] });
     onChanged?.();
   };
   const approve = useMutation({
@@ -103,8 +114,11 @@ export function ClaimReviewCard({
   const ask = useMutation({
     mutationFn: (input: NonNullable<typeof correction>) =>
       requestCorrection(claimId, {
-        message: input.message.trim(),
-        documentRole: input.documentRole || null,
+        items: input.items.map((i) => ({
+          message: i.message.trim(),
+          documentRole: i.documentRole || null,
+          part: (i.documentRole && i.part.trim()) || null,
+        })),
         dueDate: input.dueDate || null,
       }),
     onSuccess: (r) => {
@@ -112,13 +126,15 @@ export function ClaimReviewCard({
       done(
         r.review,
         [
-          r.channel === 'email'
-            ? r.emailed
-              ? 'The client was e-mailed and asked to reply with the document. Add it here with “Replace a document”, then approve.'
-              : 'The e-mail was not sent: contact the client another way.'
-            : r.emailed
-              ? 'The client was e-mailed and has a task in their account.'
-              : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
+          r.emailedBefore
+            ? 'The client was asked for exactly this already. No second e-mail was sent.'
+            : r.channel === 'email'
+              ? r.emailed
+                ? 'The client was e-mailed and asked to reply with the document. Add it here with “Replace a document”, then approve.'
+                : 'The e-mail was not sent: contact the client another way.'
+              : r.emailed
+                ? 'The client was e-mailed and has a task in their account.'
+                : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
           r.withdrawn
             ? 'The case was taken back from the firm and the firm was told not to send it.'
             : null,
@@ -252,36 +268,45 @@ export function ClaimReviewCard({
         )}
       </div>
 
-      {s.correction && (
-        <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
-          <p className="font-medium text-amber-900">
-            Asked of the client
-            {s.correction.documentLabel
-              ? ` (${s.correction.documentLabel})`
-              : ''}
-            {s.correction.dueDate
-              ? `, due ${formatDate(s.correction.dueDate)}`
-              : ''}
-          </p>
-          <p className="mt-1 whitespace-pre-line text-amber-900">
-            {s.correction.text}
-          </p>
-          <p className="mt-1 text-xs text-amber-800">
-            {s.correction.receivedAt
-              ? `Upload received ${formatDate(s.correction.receivedAt, true)}: check it below, then approve or ask again.`
-              : s.correction.channel === 'email'
-                ? 'Waiting for the client’s e-mail reply. Add the document with “Replace a document”, then approve.'
-                : 'Waiting for the client’s upload.'}
-          </p>
+      {!!s.corrections.length && (
+        <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">
+          {s.corrections.map((c) => (
+            <div key={c.taskId}>
+              <p className="font-medium text-amber-900">
+                Asked of the client
+                {c.documentLabel
+                  ? ` (${c.documentLabel}${c.part ? `, only ${c.part}` : ''})`
+                  : ''}
+                {c.dueDate ? `, due ${formatDate(c.dueDate)}` : ''}
+              </p>
+              <p className="mt-1 whitespace-pre-line text-amber-900">
+                {c.text}
+              </p>
+              <p className="mt-1 text-xs text-amber-800">
+                {c.receivedAt
+                  ? `Answer received ${formatDate(c.receivedAt, true)}: check it, then approve or ask again.`
+                  : c.channel === 'email'
+                    ? 'Waiting for the client’s e-mail reply. Add the document with “Replace a document”, then approve.'
+                    : 'Waiting for the client.'}
+              </p>
+            </div>
+          ))}
+          {s.severalCorrections && (
+            <p className="text-xs text-amber-800">
+              Accept, close or ask again for each one under “Requests to the
+              client”. Approving the application settles all of them.
+            </p>
+          )}
           <Button
             size="sm"
             variant="ghost"
-            className="mt-2"
             disabled={busy}
             onClick={() => close.mutate()}
             title="Sorted another way (e-mail, phone): close the client task"
           >
-            Close the request
+            {s.corrections.length > 1
+              ? 'Close all of these requests'
+              : 'Close the request'}
           </Button>
         </div>
       )}
@@ -323,9 +348,7 @@ export function ClaimReviewCard({
           </Button>
           <Button
             disabled={busy || sent}
-            onClick={() =>
-              setCorrection({ message: '', documentRole: '', dueDate: '' })
-            }
+            onClick={() => setCorrection({ items: [emptyItem()], dueDate: '' })}
           >
             Ask the client for a correction
           </Button>
@@ -335,9 +358,7 @@ export function ClaimReviewCard({
         <Button
           size="sm"
           disabled={busy}
-          onClick={() =>
-            setCorrection({ message: '', documentRole: '', dueDate: '' })
-          }
+          onClick={() => setCorrection({ items: [emptyItem()], dueDate: '' })}
         >
           Ask the client for a correction
         </Button>
@@ -345,40 +366,100 @@ export function ClaimReviewCard({
 
       {correction && (
         <div className="space-y-3 rounded-md border border-gray-200 bg-white p-3">
-          <Field
-            label="What needs correcting (the client reads this)"
-            htmlFor="review-correction"
-          >
-            <textarea
-              id="review-correction"
-              rows={4}
-              className={inputClass}
-              value={correction.message}
-              onChange={(e) =>
-                setCorrection({ ...correction, message: e.target.value })
+          {correction.items.map((item, n) => {
+            const setItem = (patch: Partial<CorrectionItem>) =>
+              setCorrection({
+                ...correction,
+                items: correction.items.map((i, at) =>
+                  at === n ? { ...i, ...patch } : i
+                ),
+              });
+            return (
+              <div key={n} className="space-y-3 border-b border-gray-100 pb-3">
+                <Field
+                  label="What needs correcting (the client reads this)"
+                  htmlFor={`review-correction-${n}`}
+                >
+                  <textarea
+                    id={`review-correction-${n}`}
+                    rows={4}
+                    className={inputClass}
+                    value={item.message}
+                    onChange={(e) => setItem({ message: e.target.value })}
+                    placeholder="e.g. Section A3 of the A1002 is not signed. Please sign and date it, have it certified again, and upload a scan of all pages."
+                    autoFocus
+                  />
+                </Field>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="The upload replaces (optional)"
+                    htmlFor={`review-role-${n}`}
+                  >
+                    <select
+                      id={`review-role-${n}`}
+                      className={inputClass}
+                      value={item.documentRole}
+                      onChange={(e) =>
+                        setItem({ documentRole: e.target.value })
+                      }
+                    >
+                      <option value="">
+                        Nothing (kept as a task document)
+                      </option>
+                      {s.replaceableRoles.map((r) => (
+                        <option key={r.role} value={r.role}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {s.severalCorrections && item.documentRole && (
+                    <Field
+                      label="Only this page or field (optional)"
+                      htmlFor={`review-part-${n}`}
+                      hint="The document stays; you decide when you accept the page."
+                    >
+                      <input
+                        id={`review-part-${n}`}
+                        maxLength={200}
+                        className={inputClass}
+                        value={item.part}
+                        onChange={(e) => setItem({ part: e.target.value })}
+                      />
+                    </Field>
+                  )}
+                </div>
+                {correction.items.length > 1 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setCorrection({
+                        ...correction,
+                        items: correction.items.filter((_, at) => at !== n),
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+            );
+          })}
+          {s.severalCorrections && correction.items.length < 10 && (
+            <Button
+              size="sm"
+              onClick={() =>
+                setCorrection({
+                  ...correction,
+                  items: [...correction.items, emptyItem()],
+                })
               }
-              placeholder="e.g. Section A3 of the A1002 is not signed. Please sign and date it, have it certified again, and upload a scan of all pages."
-              autoFocus
-            />
-          </Field>
+            >
+              Add another correction to the same e-mail
+            </Button>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="The upload replaces (optional)" htmlFor="review-role">
-              <select
-                id="review-role"
-                className={inputClass}
-                value={correction.documentRole}
-                onChange={(e) =>
-                  setCorrection({ ...correction, documentRole: e.target.value })
-                }
-              >
-                <option value="">Nothing (kept as a task document)</option>
-                {s.replaceableRoles.map((r) => (
-                  <option key={r.role} value={r.role}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-            </Field>
             <Field label="Due (optional)" htmlFor="review-due">
               <input
                 id="review-due"
@@ -400,7 +481,7 @@ export function ClaimReviewCard({
           <div className="flex gap-2">
             <Button
               variant="primary"
-              disabled={busy || !correction.message.trim()}
+              disabled={busy || correction.items.some((i) => !i.message.trim())}
               onClick={() => ask.mutate(correction)}
             >
               {ask.isPending ? 'Sending…' : 'Send to the client'}

@@ -109,6 +109,9 @@ describe('links', () => {
   it('lead to the section of the work', () => {
     const source = (type: string) => ({ source: { type, id: 's1' } });
     expect(open(source('claim_review'))).toBe(`/claims/c1?${back}#review`);
+    expect(open(source('client_request'))).toBe(
+      `/claims/c1?${back}#client-requests`
+    );
     expect(open(source('payout_task'))).toBe(`/claims/c1?${back}#payout`);
     expect(open(source('drv_letter'))).toBe(`/letters?letter=s1&${back}`);
     expect(open({ ...source('lead'), claim: null })).toBe(

@@ -20,7 +20,6 @@ import { uploadFile } from '../utils/s3';
 import { logger } from '../utils/logger';
 import { auditLogs, documents } from '../drizzle/schema/shared';
 import {
-  claimDocuments,
   claimsTable,
   claimWorkflowStates,
   resolveCaseType,
@@ -30,6 +29,8 @@ import {
   extractAbmeldungData,
   type AbmeldungOcrData,
 } from './abmeldung-ocr';
+import { putCurrentDocument } from './claim-document-versions';
+import { syncUploadTask } from './unchecked-uploads';
 import { frozenReason } from './drv-pack-data-admin';
 
 export const ABMELDUNG_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
@@ -135,9 +136,17 @@ export class AbmeldungAdminService {
           ocrData,
         })
         .returning();
-      await tx
-        .insert(claimDocuments)
-        .values({ claimId, documentId: doc.id, documentRole: 'abmeldung' });
+      await putCurrentDocument(tx, {
+        claimId,
+        role: 'abmeldung',
+        documentId: doc.id,
+        by: adminUserId,
+        reason: 'Replaced by ATLAES',
+      });
+      await syncUploadTask(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Replaced by ATLAES',
+      });
       await tx
         .update(claimsTable)
         .set({

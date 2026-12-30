@@ -219,6 +219,7 @@ describe('targets', () => {
       payout_alert: 0,
       internal_review: 1,
       senior_review: 1,
+      client_request: 0,
     });
     expect((await letter()).dueDate).toBe('2027-01-14');
     expect((await rowOf(before.id)).dueDate).toBe('2027-01-12');

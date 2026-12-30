@@ -91,7 +91,7 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'customer_updates',
     label: 'Customer updates',
-    types: ['customer_update'],
+    types: ['customer_update', 'client_request'],
   },
   {
     key: 'documents',

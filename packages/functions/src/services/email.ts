@@ -1051,6 +1051,10 @@ export async function sendClaimCorrectionRequestEmail(
   details: {
     firstName: string | null;
     message: string;
+    /** Several corrections in one e-mail, instead of `message`. */
+    items?: string[];
+    /** Only a written answer is wanted, no document. */
+    answerOnly?: boolean;
     documentLabel: string | null;
     dueDate: string | null; // YYYY-MM-DD
     /** Account task page; null = the client replies with the document. */
@@ -1061,7 +1065,12 @@ export async function sendClaimCorrectionRequestEmail(
 ): Promise<boolean> {
   const brand = details.brand ?? defaultMailBrand();
   const name = MAIL_BRANDS[brand].name;
-  const verb = details.taskUrl ? 'upload it' : 'send it to us';
+  const several = !!details.items?.length;
+  const verb = details.answerOnly
+    ? 'answer'
+    : `${details.taskUrl ? 'upload' : 'send'} ${several ? 'them' : 'it'}${
+        details.taskUrl ? '' : ' to us'
+      }`;
   const due = details.dueDate
     ? `Please ${verb} by ${formatReminderDate(details.dueDate)}.`
     : `Please ${verb} as soon as you can.`;
@@ -1077,15 +1086,28 @@ export async function sendClaimCorrectionRequestEmail(
       heading: 'We need a correction before we can file your application',
       paragraphs: [
         `Hello${details.firstName ? ` ${details.firstName}` : ''},`,
-        'we checked the documents for your application. Before it goes to our partner law firm, one thing needs to be corrected:',
-        details.message,
+        `we checked the documents for your application. Before it goes to our partner law firm, ${
+          several ? 'these things need' : 'one thing needs'
+        } to be corrected:`,
+        ...(details.items ?? [details.message]).map((text, i) =>
+          several ? `${i + 1}. ${text}` : text
+        ),
         due,
         details.taskUrl
           ? 'You can reply to this e-mail if anything is unclear.'
           : 'Simply reply to this e-mail with the document attached (a clear scan or photo of every page). You can also reply if anything is unclear.',
       ],
       ...(details.taskUrl
-        ? { cta: { label: 'Upload the document', url: details.taskUrl } }
+        ? {
+            cta: {
+              label: details.answerOnly
+                ? 'Answer in your account'
+                : several
+                  ? 'Open your account'
+                  : 'Upload the document',
+              url: details.taskUrl,
+            },
+          }
         : {}),
     },
     'claim correction request'

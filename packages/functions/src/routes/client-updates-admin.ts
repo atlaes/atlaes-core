@@ -335,18 +335,6 @@ const caseFieldsSchema = z.object({
   reviewer: reviewerSchema.optional(),
   caseManagerSignature: z.string().max(2000).nullable().optional(),
   submissionDate: isoDate.nullable().optional(),
-  openCustomerTask: z
-    .object({
-      id: z.string().uuid(),
-      text: z.string().min(1).max(2000),
-      dueDate: isoDate.nullable(),
-      button: z.string().max(60),
-      contactLogId: z.string().uuid().nullable(),
-      createdAt: z.string(),
-      documentsReceivedAt: z.string().nullable().optional(),
-    })
-    .nullable()
-    .optional(),
 });
 
 /** PATCH /claims/:id — case fields (owner, office, reviewer, signature, posting date). */

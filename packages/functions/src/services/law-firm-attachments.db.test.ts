@@ -4,7 +4,8 @@
  * which replaces the pre-filled download in the pack.
  */
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'crypto';
+import { asc, desc, eq, inArray } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 
 // A PDF per S3 key whose page count tells the files apart.
@@ -13,7 +14,9 @@ const s3 = vi.hoisted(() => ({
   uploadFile: vi.fn(async () => undefined),
   downloadFile: vi.fn(async (key: string) => {
     const doc = await PDFDocument.create();
-    for (let i = 0; i < (pages[key] ?? 1); i++) doc.addPage([400, 300]);
+    // The width names the file, for the order of the pages.
+    for (let i = 0; i < (pages[key] ?? 1); i++)
+      doc.addPage([400 + (pages[key] ?? 1), 300]);
     return Buffer.from(await doc.save());
   }),
   getPresignedUrl: vi.fn(async (key: string) => `https://s3.test/${key}`),
@@ -22,7 +25,9 @@ const s3 = vi.hoisted(() => ({
 
 import { db } from '../utils/db';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { clientTaskDocuments } from '../drizzle/schema/client-updates';
 import { documents, users } from '../drizzle/schema/shared';
+import { putCurrentDocument } from './claim-document-versions';
 
 // isolate: false, so load law-firm fresh with the S3 stub (see
 // law-firm-vbl-pack.db.test.ts).
@@ -64,6 +69,7 @@ async function attach(role: string, pageCount: number, createdAt: Date) {
     documentRole: role,
     createdAt,
   });
+  return d.id;
 }
 
 describe('LawFirmService.loadClaimAttachments', () => {
@@ -84,6 +90,27 @@ describe('LawFirmService.loadClaimAttachments', () => {
     await attach('certified_id_form', 2, new Date('2026-12-02T10:00:00Z'));
     await attach('certified_id_form', 3, new Date('2026-12-03T10:00:00Z'));
 
+    // Two pages the client sent one by one for the same request, beside an
+    // older file nobody replaced.
+    await attach('payslip', 4, new Date('2026-12-02T10:00:00Z'));
+    const customerTaskId = randomUUID();
+    for (const [n, round] of [
+      [5, 1],
+      [6, 2],
+      [7, 2],
+    ])
+      await db.insert(clientTaskDocuments).values({
+        claimId: claim.id,
+        customerTaskId,
+        documentId: await attach(
+          'payslip',
+          n,
+          new Date(`2026-12-0${n}T10:00:00Z`)
+        ),
+        uploadedBy: u.id,
+        round,
+      });
+
     const LawFirmService = await lawFirmWithS3Stub();
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
     vi.doUnmock('../utils/s3');
@@ -93,7 +120,58 @@ describe('LawFirmService.loadClaimAttachments', () => {
       b ? (await PDFDocument.load(b)).getPageCount() : 0;
     expect(await count(docs.passport)).toBe(1);
     expect(await count(docs.certifiedA1002)).toBe(3);
-    expect(docs.payslip).toBeNull();
+    expect(await count(docs.payslip)).toBe(6 + 7);
     expect(docs.abmeldung).toBeNull();
+  });
+
+  it('keeps the pages of an accepted request as the client sent them', async () => {
+    const claimId = ids.claim!;
+    await db.delete(claimDocuments).where(eq(claimDocuments.claimId, claimId));
+    const customerTaskId = randomUUID();
+    const sent: string[] = [];
+    for (const n of [1, 2, 3, 4]) {
+      const documentId = await attach('payslip', n, new Date());
+      sent.push(documentId);
+      await db.insert(clientTaskDocuments).values({
+        claimId,
+        customerTaskId,
+        documentId,
+        uploadedBy: ids.user!,
+        createdAt: new Date(Date.UTC(2026, 11, 10, 9, n)),
+      });
+    }
+    // Put in place in one go, as staff accept them.
+    await db.delete(claimDocuments).where(eq(claimDocuments.claimId, claimId));
+    await db.transaction(async (tx: any) => {
+      for (const documentId of sent)
+        await putCurrentDocument(tx, {
+          claimId,
+          role: 'payslip',
+          documentId,
+          by: null,
+          reason: 'test',
+          keep: sent,
+        });
+    });
+    // Every other list of the claim's documents goes by this time.
+    const inPlace = await db
+      .select({ id: claimDocuments.documentId })
+      .from(claimDocuments)
+      .where(eq(claimDocuments.claimId, claimId))
+      .orderBy(asc(claimDocuments.createdAt), desc(claimDocuments.id));
+    expect(inPlace.map((d: { id: string }) => d.id)).toEqual(sent);
+    const times = await db
+      .selectDistinct({ at: claimDocuments.createdAt })
+      .from(claimDocuments)
+      .where(eq(claimDocuments.claimId, claimId));
+    expect(times).toHaveLength(4);
+
+    const LawFirmService = await lawFirmWithS3Stub();
+    const { payslip } = await LawFirmService.loadClaimAttachments(claimId);
+    vi.doUnmock('../utils/s3');
+    vi.resetModules();
+    const pdf = await PDFDocument.load(payslip!);
+    const order = pdf.getPages().map((p) => p.getWidth() - 400);
+    expect(order).toEqual([1, 2, 2, 3, 3, 3, 4, 4, 4, 4]);
   });
 });

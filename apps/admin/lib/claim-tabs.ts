@@ -28,6 +28,7 @@ const SECTION_TABS: Record<string, ClaimTab> = {
   eligibility: 'documents',
   order: 'documents',
   review: 'documents',
+  'client-requests': 'documents',
   'pack-versions': 'documents',
   'bav-recipient-editor': 'documents',
   'claim-documents': 'documents',

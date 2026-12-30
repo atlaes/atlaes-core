@@ -29,6 +29,7 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffAbsences } from '../drizzle/schema/staff-cover';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { openRequest } from '../services/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
 import { claimCase } from '../services/client-updates/case-columns';
 import { clearOpsSettingsCache } from '../services/ops-settings';
@@ -732,19 +733,13 @@ describe('pension offices and contacts', () => {
 it('shows all dates of a case with the share of the six months', async () => {
   const claimId = await makeClaim();
   await ClientUpdatesService.onSubmitted(claimId, day(-40));
-  await db
-    .update(claimCase)
-    .set({
-      openCustomerTask: {
-        id: randomUUID(),
-        text: 'Passport copy',
-        dueDate: day(200),
-        button: 'Upload',
-        contactLogId: null,
-        createdAt: new Date().toISOString(),
-      } as any,
-    })
-    .where(eq(claimCase.id, claimId));
+  await db.transaction((tx: any) =>
+    openRequest(
+      tx,
+      { claimId, kind: 'evidence', text: 'Passport copy', dueDate: day(200) },
+      { actorId: null }
+    )
+  );
   const { body } = await call(
     'case_manager',
     'GET',

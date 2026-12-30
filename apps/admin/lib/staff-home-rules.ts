@@ -180,6 +180,8 @@ export function taskTarget(
     return { path, hash: 'review', label: 'Open check' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };
+  if (t.source?.type === 'client_request')
+    return { path, hash: 'client-requests', label: 'Open request' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.

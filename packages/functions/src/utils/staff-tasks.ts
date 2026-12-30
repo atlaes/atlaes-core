@@ -64,6 +64,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
+  // "I need help" and "I need more time" beside a request to the client.
+  client_request: {
+    label: 'Client needs help or more time',
+    capability: 'customer.contact',
+    targetWorkingDays: 0,
+  },
   // Six months without a decision (services/client-updates/senior-review.ts).
   senior_review: {
     label: 'Six-month review',
@@ -124,6 +130,7 @@ export type StaffTaskSource =
   | 'lead'
   | 'payout_task'
   | 'internal_review'
+  | 'client_request'
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'
@@ -234,6 +241,20 @@ export function taskDueDate(
   return n > 0
     ? businessDayN(receivedOn, n, closed)
     : businessDayOnOrAfter(receivedOn, closed);
+}
+
+/** This day, or the last Berlin working day before it. */
+export function taskDayOnOrBefore(day: IsoDate, closures: Closures): IsoDate {
+  const at = (back: number) => {
+    const d = new Date(`${day}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - back);
+    return d.toISOString().slice(0, 10);
+  };
+  for (let back = 0; back < 14; back++) {
+    const d = at(back);
+    if (businessDayOnOrAfter(d, berlinClosures(d, closures)) === d) return d;
+  }
+  return day;
 }
 
 /**

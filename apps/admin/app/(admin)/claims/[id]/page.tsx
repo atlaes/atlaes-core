@@ -44,6 +44,7 @@ import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
+import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -340,6 +341,7 @@ export default function ClaimDetailPage() {
           review_approved: 'Checked and approved by ATLAES',
           review_changes_requested: 'Correction requested from the client',
           review_correction_received: `Client uploaded the correction${meta.fileName ? `: ${meta.fileName}` : ''}`,
+          review_correction_accepted: 'Correction accepted',
           review_correction_closed: 'Correction request closed',
           review_file_from_set: meta.fileFrom ? `Earliest filing date set to ${formatDate(meta.fileFrom)}` : 'Earliest filing date removed',
           review_document_replaced: `Document replaced${meta.fileName ? `: ${meta.fileName}` : ''}`,
@@ -671,6 +673,7 @@ export default function ClaimDetailPage() {
               />
             )}
 
+            {isDrv && <ClientRequestsCard claimId={claim.id} wrap={(body, action) => <div id="client-requests" className="scroll-mt-6"><Section title="Requests to the client" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
             <ClaimReviewCard
               claimId={claim.id}

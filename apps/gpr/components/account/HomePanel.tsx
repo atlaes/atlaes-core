@@ -30,7 +30,16 @@ export const HOME_COPY = {
     received: (date: string) =>
       `Thank you, we received your file on ${date}. We're checking it and will let you know if we need anything else.`,
     yourRequest: 'What we asked for',
+    receivedAnswer: (date: string) =>
+      `Thank you, we received your answer on ${date}. We're checking it and will let you know if we need anything else.`,
     addAnother: 'Add another file',
+    missing: 'What is still missing',
+    onlyPart: (part: string) => `Only this is needed: ${part}`,
+    needHelp: 'I need help',
+    needTime: 'I need more time',
+    helpAsked: (date: string) =>
+      `You asked us for help on ${date}. We'll get back to you.`,
+    expected: (date: string) => `You told us you need until ${date}.`,
   },
   whatNext: {
     heading: 'What we are doing next',
@@ -61,6 +70,7 @@ export const HOME_COPY = {
   },
   buttons: {
     uploadDocuments: 'Upload requested documents',
+    answer: 'Answer',
     uploadLetter: 'Upload a letter',
     contact: 'Contact us',
     allClaims: 'See your claims',
@@ -74,6 +84,12 @@ export function taskButton(task: AccountOpenTask) {
       label: HOME_COPY.buttons.uploadDocuments,
     };
   }
+  if (task.button === 'answer') {
+    return {
+      href: '/account/tasks/' + encodeURIComponent(task.id),
+      label: HOME_COPY.buttons.answer,
+    };
+  }
   if (task.button === 'upload_letter') {
     return {
       href: '/account/letters/new',
@@ -84,12 +100,12 @@ export function taskButton(task: AccountOpenTask) {
 }
 
 function TaskCard({
-  task,
+  tasks,
   payout,
   uploadedAt,
   loaded,
 }: {
-  task: AccountOpenTask | null;
+  tasks: AccountOpenTask[];
   payout: TodoItem[];
   /** The client's copy of the decision, not checked yet. */
   uploadedAt: string | null;
@@ -108,14 +124,14 @@ function TaskCard({
             </div>
           ))}
         </Card>
-        {task ? (
-          <TaskCard task={task} payout={[]} uploadedAt={null} loaded />
-        ) : null}
+        {tasks.map((task) => (
+          <RequestCard key={task.id} task={task} />
+        ))}
       </>
     );
   }
   // Never "nothing" alongside an open task, nor before we know.
-  if (!task) {
+  if (!tasks.length) {
     if (!loaded) return null;
     return (
       <Card title={HOME_COPY.anythingToDo.heading}>
@@ -127,20 +143,34 @@ function TaskCard({
       </Card>
     );
   }
+  return (
+    <>
+      {tasks.map((task) => (
+        <RequestCard key={task.id} task={task} />
+      ))}
+    </>
+  );
+}
+
+/** One request to the client; each has its own card. */
+function RequestCard({ task }: { task: AccountOpenTask }) {
   const button = taskButton(task);
+  const copy = HOME_COPY.anythingToDo;
   if (task.receivedAt) {
-    // Uploaded already: ATLAES checks it, then closes the task or asks
-    // again (a new task). Don't ask the client a second time meanwhile.
+    // Answered already: ATLAES checks it, then closes the request or asks
+    // again. Don't ask the client a second time meanwhile.
     return (
       <Card title={HOME_COPY.anythingToDo.heading}>
         <span className="acc-chip acc-chip-ok">Received</span>
         <p>
-          {HOME_COPY.anythingToDo.received(formatLongDate(task.receivedAt))}
+          {(task.files.length || !task.answers.length
+            ? copy.received
+            : copy.receivedAnswer)(formatLongDate(task.receivedAt))}
         </p>
         <p className="acc-card-muted">
           {HOME_COPY.anythingToDo.yourRequest}: {task.text}
         </p>
-        {button ? (
+        {button && task.accepts !== 'text' ? (
           <div className="acc-actions">
             <TextLink href={button.href}>
               {HOME_COPY.anythingToDo.addAnother}
@@ -157,11 +187,35 @@ function TaskCard({
           Due by {formatShortDate(task.dueDate)}
         </span>
       ) : null}
+      {task.title ? <p className="acc-tl-title">{task.title}</p> : null}
       <p>{task.text}</p>
+      {task.reopenReason ? (
+        <p>
+          {copy.missing}: {task.reopenReason}
+        </p>
+      ) : null}
+      {task.part ? <p>{copy.onlyPart(task.part)}</p> : null}
+      {task.expectedDate ? (
+        <p className="acc-card-muted">
+          {copy.expected(formatLongDate(task.expectedDate))}
+        </p>
+      ) : null}
+      {task.helpAskedAt ? (
+        <p className="acc-card-muted">
+          {copy.helpAsked(formatLongDate(task.helpAskedAt))}
+        </p>
+      ) : null}
       {button ? (
         <div className="acc-actions">
           <LinkButton href={button.href}>{button.label}</LinkButton>
         </div>
+      ) : null}
+      {button?.href.startsWith('/account/tasks/') ? (
+        <p className="acc-card-muted">
+          <TextLink href={button.href + '#help'}>{copy.needHelp}</TextLink>
+          {' · '}
+          <TextLink href={button.href + '#more-time'}>{copy.needTime}</TextLink>
+        </p>
       ) : null}
     </Card>
   );
@@ -178,7 +232,7 @@ function TaskBanner({ task }: { task: AccountOpenTask }) {
             Due by {formatLongDate(task.dueDate)}
           </p>
         ) : null}
-        <p className="acc-banner-body">{task.text}</p>
+        <p className="acc-banner-body">{task.reopenReason ?? task.text}</p>
       </div>
       {button ? (
         <LinkButton href={button.href} size="sm">
@@ -207,7 +261,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
   const payout = query.data;
   const { title, lead } = headline(data, payout);
   const latest = data.latest.slice(0, LATEST_LIMIT);
-  const task = data.openCustomerTask;
+  const tasks = data.openTasks;
 
   const ended = endedView(data, {
     data: payout,
@@ -245,8 +299,8 @@ export function HomePanel({ data }: { data: AccountCase }) {
           </LinkButton>
         </div>
         {/* Only when staff still need something from the client. */}
-        {task ? (
-          <TaskCard task={task} payout={[]} uploadedAt={null} loaded />
+        {tasks.length ? (
+          <TaskCard tasks={tasks} payout={[]} uploadedAt={null} loaded />
         ) : null}
         {/* The office's letter may still go to the client. */}
         <LetterCard />
@@ -261,7 +315,11 @@ export function HomePanel({ data }: { data: AccountCase }) {
 
   return (
     <Column>
-      {task && !task.receivedAt ? <TaskBanner task={task} /> : null}
+      {tasks
+        .filter((task) => !task.receivedAt)
+        .map((task) => (
+          <TaskBanner key={task.id} task={task} />
+        ))}
       <PayoutTaskBanners />
 
       <PageTitle chip={<StageChip stage={data.stage} />} lead={lead}>
@@ -286,7 +344,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
           ) : null}
 
           <TaskCard
-            task={task}
+            tasks={tasks}
             payout={clientTodo(data, payout)}
             uploadedAt={payout?.decisionRequest.uploadedAt ?? null}
             loaded={!!payout}

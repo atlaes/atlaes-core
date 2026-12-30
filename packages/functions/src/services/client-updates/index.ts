@@ -57,6 +57,7 @@ import { readinessGated } from '../payout-flow/readiness';
 import {
   clientContactLog,
   clientLetters,
+  clientTaskDocumentColumns,
   clientTaskDocuments,
   clientUpdateTasks,
   type ClientUpdateTemplate,
@@ -66,7 +67,6 @@ import {
   type M4StatusParagraph,
   type NextOfficeAction,
   type OfficeActionType,
-  type OpenCustomerTask,
   type ClientUpdateTaskKind,
 } from '../../drizzle/schema/client-updates';
 import {
@@ -147,13 +147,26 @@ import {
   templateVariables,
   type TemplateVariables,
 } from './templates';
-import { ACCOUNT_COPY, BUTTON_UPLOAD, TEMPLATES } from './emails/templates';
+import { ACCOUNT_COPY, TEMPLATES } from './emails/templates';
 import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTasksService } from '../staff-tasks';
 import { clientReplyTo } from '../mail-brand';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
+import {
+  acceptRequest,
+  activeRequests,
+  activeRequestsOf,
+  clientHasSomethingToDo,
+  closeRequest,
+  openRequest,
+} from '../client-requests/store';
+import {
+  accountRequests,
+  uploadForRequest,
+  type AccountRequest,
+} from '../client-requests/client';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -248,12 +261,12 @@ function clientVariables(variables: TemplateVariables = {}): TemplateVariables {
 const SEND_INTERRUPTED_MS = 60 * 60_000;
 
 /** The draft as its template gives it from the values stored on it. */
-function renderStoredDraft(row: ClaimCaseRow, task: DraftRow) {
+function renderStoredDraft(task: DraftRow, customerTaskOpen: boolean) {
   return renderTemplate({
     template: task.templateKey as ClientUpdateTemplate,
     variables: task.variables ?? {},
     accountUrl: accountUrl(),
-    customerTaskOpen: !!customerTaskOf(row),
+    customerTaskOpen,
     statusParagraph:
       (task.variables?.__statusParagraph as M4StatusParagraph | null) ?? null,
     lastContactKind:
@@ -362,10 +375,6 @@ export function preparingNoteFor(
   }
 }
 
-function customerTaskOf(row: ClaimCaseRow): OpenCustomerTask | null {
-  return (row.openCustomerTask as OpenCustomerTask | null) ?? null;
-}
-
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -418,7 +427,10 @@ export interface AccountPanel {
   nextUpdate: { heading: string; text: string | null; date: IsoDate | null };
   anythingToDo: {
     heading: string;
-    task: (OpenCustomerTask & { uploadUrl: string }) | null;
+    /** The first of `tasks`, for older versions of the account. */
+    task: AccountRequest | null;
+    /** What the client has to do first, then what is being checked. */
+    tasks: AccountRequest[];
     text: string;
   };
   whatWeAreDoingNext: {
@@ -1034,7 +1046,10 @@ export class ClientUpdatesService {
         )} to ${formatLongDate(posted)}`;
         draftsToCheck += 1;
       } else {
-        const rendered = renderStoredDraft(row, { ...task, variables });
+        const rendered = renderStoredDraft(
+          { ...task, variables },
+          await clientHasSomethingToDo(claimId, tx)
+        );
         set.draftSubject = rendered.subject;
         set.draftBody = rendered.body;
         set.unresolvedPlaceholders = rendered.unresolved;
@@ -1102,10 +1117,16 @@ export class ClientUpdatesService {
         templateVariables(task.templateKey as ClientUpdateTemplate).includes(
           'submissionDate'
         );
-      const rendered = renderStoredDraft(row, task);
+      // Written while the client had something to do, or while not.
+      const asRendered = [true, false].some((todo) => {
+        const rendered = renderStoredDraft(task, todo);
+        return (
+          rendered.subject === task.draftSubject &&
+          rendered.body === task.draftBody
+        );
+      });
       const edited =
-        rendered.subject !== task.draftSubject ||
-        rendered.body !== task.draftBody ||
+        !asRendered ||
         (prints && task.variables?.submissionDate !== posted) ||
         (first && !firstDue.includes(task.variables?.date ?? ''));
       const typed =
@@ -1327,7 +1348,6 @@ export class ClientUpdatesService {
       caseManagerSignature?: string | null;
       /** Ops confirmation of the posting date when the firm did not save one. */
       submissionDate?: IsoDate | null;
-      openCustomerTask?: OpenCustomerTask | null;
     },
     actor: Actor
   ): Promise<ClaimCaseRow> {
@@ -1672,26 +1692,6 @@ export class ClientUpdatesService {
       else patch.nextOfficeAction = confirm;
     }
 
-    // Customer task (info request from the customer, or any action given).
-    const needsCustomer =
-      input.type === 'info_request' && input.infoRequestSource !== 'file';
-    if (
-      input.customerAction?.trim() &&
-      (needsCustomer || input.type !== 'info_request')
-    ) {
-      patch.openCustomerTask = {
-        id: randomUUID(),
-        text: input.customerAction.trim(),
-        dueDate: input.customerActionDue ?? null,
-        button: BUTTON_UPLOAD,
-        contactLogId: contact.id,
-        createdAt: new Date().toISOString(),
-      };
-    }
-    // Documents forwarded to the office close the customer's part.
-    if (input.type === 'documents_forwarded' && customerTaskOf(row)) {
-      patch.openCustomerTask = null;
-    }
     // E2B: the team answers from the file; the response is our next action.
     if (input.type === 'info_request' && input.infoRequestSource === 'file') {
       const due = input.details?.actionDate ?? addDays(input.contactDate, 7);
@@ -1707,6 +1707,7 @@ export class ClientUpdatesService {
     }
     if (Object.keys(patch).length)
       await this.patchCase(claimId, patch, actor.id);
+    await this.requestsOfContact(claimId, contact.id, input, actor);
 
     let taskId: string | null = null;
     if (template) {
@@ -1761,6 +1762,50 @@ export class ClientUpdatesService {
         )
       );
     return rows.some((r: (typeof rows)[number]) => dated(r) > dated(input));
+  }
+
+  /** What a contact asks of the client, or settles for them. */
+  private static async requestsOfContact(
+    claimId: string,
+    contactLogId: string,
+    input: ContactInput,
+    actor: Actor
+  ): Promise<void> {
+    const by = { actorId: actor.id };
+    const text = input.customerAction?.trim();
+    const needsCustomer =
+      input.type !== 'info_request' || input.infoRequestSource !== 'file';
+    const deadline = input.details?.officeDeadline;
+    if (text && needsCustomer)
+      await db.transaction((tx: any) =>
+        openRequest(
+          tx,
+          {
+            claimId,
+            kind: 'drv_request',
+            text,
+            dueDate: input.customerActionDue ?? null,
+            officeDeadline: deadline && isIsoDate(deadline) ? deadline : null,
+            contactLogId,
+          },
+          by
+        )
+      );
+    // Forwarded to the office: that closes what the client sent for it. A
+    // single request still open was answered another way (e-mail, post).
+    // Corrections of the ATLAES check are not the office's.
+    if (input.type === 'documents_forwarded') {
+      const asked = (await activeRequests(claimId)).filter(
+        (r) => r.kind === 'drv_request'
+      );
+      const back = asked.filter((r) => r.state === 'received');
+      const reason = 'Documents forwarded to the pension office';
+      await db.transaction(async (tx: any) => {
+        for (const r of back) await acceptRequest(tx, r.id, by, reason);
+        if (!back.length && asked.length === 1)
+          await closeRequest(tx, asked[0].id, by, reason);
+      });
+    }
   }
 
   /** Variables the contact supplies to its e-mail. */
@@ -1901,7 +1946,7 @@ export class ClientUpdatesService {
     input: DraftInput
   ): Promise<typeof clientUpdateTasks.$inferInsert> {
     const row = input.row;
-    const customerTaskOpen = !!customerTaskOf(row);
+    const customerTaskOpen = await clientHasSomethingToDo(row.id);
     const variables = {
       ...(await this.baseVariables(row)),
       ...input.variables,
@@ -2151,7 +2196,7 @@ export class ClientUpdatesService {
         template,
         variables,
         accountUrl: accountUrl(),
-        customerTaskOpen: !!customerTaskOf(row),
+        customerTaskOpen: await clientHasSomethingToDo(row.id),
         statusParagraph:
           patch.statusParagraph ??
           switched?.statusParagraph ??
@@ -2265,7 +2310,7 @@ export class ClientUpdatesService {
       throw new Error(
         `Invalid template: "${TEMPLATES[to].title}" does not fit, ${problem}`
       );
-    if (!replaceEdits && this.draftEdited(row, task))
+    if (!replaceEdits && this.draftEdited(task))
       throw new Error(
         'Changing the template needs your confirmation: this draft was edited, and its text will be replaced'
       );
@@ -2290,11 +2335,15 @@ export class ClientUpdatesService {
   }
 
   /** The text is not what the template gives: staff changed it. */
-  private static draftEdited(row: ClaimCaseRow, task: DraftRow): boolean {
-    const rendered = renderStoredDraft(row, task);
-    return (
-      rendered.subject !== task.draftSubject || rendered.body !== task.draftBody
-    );
+  private static draftEdited(task: DraftRow): boolean {
+    // Written while the client had something to do, or while not.
+    return ![true, false].some((todo) => {
+      const rendered = renderStoredDraft(task, todo);
+      return (
+        rendered.subject === task.draftSubject &&
+        rendered.body === task.draftBody
+      );
+    });
   }
 
   /**
@@ -2556,10 +2605,11 @@ export class ClientUpdatesService {
       };
 
     const { facts, contacts, tasks } = await this.templateFacts(row);
+    const customerTaskOpen = await clientHasSomethingToDo(row.id);
     const check = checkBeforeSend({
       subject: task.draftSubject ?? '',
       body: task.draftBody ?? '',
-      customerTaskOpen: !!customerTaskOf(row),
+      customerTaskOpen,
       statedContactDates: options.statedContactDates,
       loggedContactDates: contacts.map((c) => c.contactDate),
     });
@@ -2599,7 +2649,7 @@ export class ClientUpdatesService {
       expectedTo: options.expectedTo,
       clientName: { first: row.firstName, last: row.lastName },
       accountUrl: accountUrl(),
-      customerTaskOpen: !!customerTaskOf(row),
+      customerTaskOpen,
       decisionOnFile: facts.decisionOnFile,
       decisionWaiting: await decisionWaits(row),
       otherDrafts: tasks.filter(
@@ -3159,7 +3209,7 @@ export class ClientUpdatesService {
         .where(eq(clientLetters.claimId, claimId))
         .orderBy(desc(clientLetters.createdAt)),
       db
-        .select({ doc: clientTaskDocuments, document: documents })
+        .select({ doc: clientTaskDocumentColumns, document: documents })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(eq(clientTaskDocuments.claimId, claimId))
@@ -3196,7 +3246,6 @@ export class ClientUpdatesService {
         nextClientUpdateDue: updatesOff(row) ? null : row.nextClientUpdateDue,
         openPromise: openPromiseOf(row),
         lastClientUpdateSent: row.lastClientUpdateSent,
-        openCustomerTask: customerTaskOf(row),
         nextOfficeAction: visibleOfficeAction(row),
         decisionReceivedAt: row.decisionReceivedAt,
         fundsReceivedAt: row.fundsReceivedAt,
@@ -3217,7 +3266,7 @@ export class ClientUpdatesService {
         edited:
           t.status === 'open' &&
           t.kind === 'client_update_draft' &&
-          this.draftEdited(row, t),
+          this.draftEdited(t),
       })),
       letters: letters.map((l) => ({
         ...l.letter,
@@ -3262,9 +3311,13 @@ export class ClientUpdatesService {
         and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
       )
       .orderBy(desc(claimCase.updatedAt));
+    const asked =
+      rows.length > 1
+        ? await activeRequestsOf(rows.map((r) => r.id))
+        : new Map();
     const rank = (r: ClaimCaseRow) =>
       (isClientUpdateCase(r) ? 0 : 3) +
-      (isClosedCase(r) ? 2 : r.openCustomerTask ? 0 : 1);
+      (isClosedCase(r) ? 2 : asked.has(r.id) ? 0 : 1);
     // The sort is stable: the newest stays first within a rank.
     return rows.sort((a, b) => rank(a) - rank(b))[0] ?? null;
   }
@@ -3386,7 +3439,7 @@ export class ClientUpdatesService {
         .innerJoin(documents, eq(documents.id, clientLetters.documentId))
         .where(eq(clientLetters.claimId, row.id)),
       db
-        .select({ doc: clientTaskDocuments, document: documents })
+        .select({ doc: clientTaskDocumentColumns, document: documents })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(eq(clientTaskDocuments.claimId, row.id)),
@@ -3428,12 +3481,8 @@ export class ClientUpdatesService {
     const status = this.accountStatus(row, payoutVisible, ending);
     const stopped = status === 'stopped';
     const closed = status === 'closed' || status === 'ended';
-    const openTask = customerTaskOf(row);
-    // A correction asked in the check ends with a closed claim.
-    const task =
-      row.status === 'rejected' && openTask?.source === 'review'
-        ? null
-        : openTask;
+    const tasks = await accountRequests(row);
+    const task = tasks[0] ?? null;
     const action = visibleOfficeAction(row);
     const latestContact = contacts.find((c) => c.summaryEn) ?? null;
 
@@ -3597,15 +3646,16 @@ export class ClientUpdatesService {
       },
       anythingToDo: {
         heading: ACCOUNT_COPY.anythingToDo.heading,
-        task: task
-          ? { ...task, uploadUrl: `/api/account/tasks/${task.id}/documents` }
-          : null,
-        // Never "nothing" alongside an open task.
-        text: task
-          ? task.text
-          : identityOpen
-            ? IDENTITY_STEP_NOTE
-            : ACCOUNT_COPY.anythingToDo.nothing,
+        task,
+        tasks,
+        // Never "nothing" while anything is open; those come first. What
+        // staff are checking is no task for the client.
+        text:
+          task && !task.documentsReceivedAt
+            ? (task.reopenReason ?? task.text)
+            : identityOpen
+              ? IDENTITY_STEP_NOTE
+              : ACCOUNT_COPY.anythingToDo.nothing,
       },
       whatWeAreDoingNext: {
         heading: ACCOUNT_COPY.whatWeAreDoingNext.heading,
@@ -3719,86 +3769,14 @@ export class ClientUpdatesService {
     return { letterId: letter.id, documentId: doc.id };
   }
 
-  /** Documents for the open customer task (E2A / originals). */
+  /** Documents for one open request (services/client-requests). */
   static async uploadTaskDocument(
     userId: string,
     customerTaskId: string,
     file: File
   ): Promise<{ documentId: string; taskId: string }> {
-    // The claim that holds this task, whichever of the client's claims.
-    const [row] = await db
-      .select()
-      .from(claimCase)
-      .where(
-        and(
-          eq(claimCase.userId, userId),
-          sql`${claimCase.status} <> 'draft'`,
-          sql`${claimCase.openCustomerTask}->>'id' = ${customerTaskId}`
-        )
-      )
-      .limit(1);
-    if (!row) throw new Error('Task not found');
-    const task = customerTaskOf(row);
-    if (!task || task.id !== customerTaskId) throw new Error('Task not found');
     const invalid = this.validateUpload(file);
     if (invalid) throw new Error(invalid);
-    const ext = file.name.split('.').pop() || 'bin';
-    const s3Key = `claims/${row.id}/tasks/${customerTaskId}/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId,
-        fileName: file.name,
-        fileType: file.type,
-        fileSize: file.size,
-        s3Key,
-        documentType: 'task_document',
-        status: 'completed',
-      })
-      .returning();
-    await db.insert(clientTaskDocuments).values({
-      claimId: row.id,
-      customerTaskId,
-      documentId: doc.id,
-      uploadedBy: userId,
-    });
-    await this.patchCase(row.id, {
-      openCustomerTask: {
-        ...task,
-        documentsReceivedAt: new Date().toISOString(),
-      },
-      // Only the client gets here, for every kind of request.
-      lastCustomerActivityAt: new Date(),
-    });
-    if (task.source === 'review') {
-      // A correction asked in the ATLAES check: back up for the check
-      // (and, with a role, the upload replaces that claim document).
-      const { ClaimReviewService } = await import('../claim-review');
-      await ClaimReviewService.onCorrectionUploaded(
-        row.id,
-        task,
-        doc.id,
-        userId,
-        file.name
-      );
-    } else {
-      await sendOpsLawFirmActivityEmail({
-        brand: 'gpr',
-        subject: `Client uploaded requested documents: ${claimantName(row)}`,
-        summary: `${claimantName(row)} uploaded ${file.name} for "${task.text}".`,
-        detailLines: [
-          'Forward it to the office and log "documents forwarded" (E3) when done.',
-        ],
-        claimUrl: adminCaseUrl(row.id),
-      }).catch(() => false);
-    }
-    await this.audit(
-      { id: userId, email: '' },
-      'client_task_document_uploaded',
-      row.id,
-      { customerTaskId, documentId: doc.id }
-    );
-    return { documentId: doc.id, taskId: customerTaskId };
+    return uploadForRequest(userId, customerTaskId, file);
   }
 }

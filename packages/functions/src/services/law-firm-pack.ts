@@ -695,6 +695,20 @@ export function submissionPackKey(claimId: string, generatedAt: Date): string {
 export const attachmentUsable = (fileType: string): boolean =>
   /pdf|png|jpe?g/i.test(fileType);
 
+/** One PDF of several; null of none. */
+export async function joinPdfs(
+  parts: Uint8Array[]
+): Promise<Uint8Array | null> {
+  if (parts.length < 2) return parts[0] ?? null;
+  const out = await PDFDocument.create();
+  for (const part of parts) {
+    const doc = await PDFDocument.load(part);
+    const pages = await out.copyPages(doc, doc.getPageIndices());
+    pages.forEach((page) => out.addPage(page));
+  }
+  return out.save();
+}
+
 /** Wraps an uploaded image (passport photo, payslip scan) into a one-page A4 PDF; PDFs pass through. */
 export async function attachmentAsPdf(
   bytes: Uint8Array,

@@ -17,7 +17,8 @@ export type OpsSettingKey =
   | 'staff_overdue_alert'
   | 'law_firm_monitor'
   | 'retention_trial_runs'
-  | 'office_call_rules';
+  | 'office_call_rules'
+  | 'client_more_time';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -61,6 +62,8 @@ export interface StaffTaskOwnersSetting {
   senior_review: string | null;
   /** Calls to a pension office. */
   pension_office_call: string | null;
+  /** "I need help" and "I need more time" in the client's account. */
+  client_request: string | null;
 }
 
 /** Dates the call screen suggests (Berlin working days). */
@@ -85,6 +88,11 @@ export interface StaffOverdueAlertSetting {
   managerId: string | null;
   /** For tasks the first manager has. */
   otherManagerId: string | null;
+}
+
+/** "I need more time": days in all per request the client can add. */
+export interface ClientMoreTimeSetting {
+  maxDays: number;
 }
 
 /** Paused: no client can sign a payment instruction. */
@@ -237,6 +245,10 @@ export async function saveOpsSetting(
   value: OfficeCallRulesSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'client_more_time',
+  value: ClientMoreTimeSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -255,6 +267,7 @@ export async function saveOpsSetting(
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
+    | ClientMoreTimeSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

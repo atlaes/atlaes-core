@@ -25,6 +25,8 @@ import * as leadMail from './leads/emails/send';
 import { ClaimReviewService } from './claim-review';
 import { ClaimsApplicationService } from './claims-application';
 import { LawFirmService } from './law-firm';
+import { openRequest } from './client-requests';
+import { uploadForRequest } from './client-requests/client';
 import { ClientUpdatesService } from './client-updates';
 import { getOrder, personHasOrdered } from './orders';
 import { verifyUpload } from './unchecked-uploads';
@@ -358,28 +360,19 @@ it('the identity step is done whoever adds the form', async () => {
   // A correction request.
   const b = await readyToOrder();
   await order(b);
-  const [doc] = await db
-    .insert(documents)
-    .values({
-      userId: b.user.id,
-      fileName: 'a1002.pdf',
-      fileType: 'application/pdf',
-      fileSize: 8,
-      s3Key: `documents/${b.user.id}/a1002.pdf`,
-      status: 'completed',
-    })
-    .returning();
-  await ClaimReviewService.onCorrectionUploaded(
-    b.claimId,
-    {
-      id: '00000000-0000-4000-8000-000000000001',
-      text: 'Please upload your certificate',
-      documentRole: 'certified_id_form',
-    } as never,
-    doc.id,
-    b.user.id,
-    'a1002.pdf'
+  const { request } = await db.transaction((tx: any) =>
+    openRequest(
+      tx,
+      {
+        claimId: b.claimId,
+        kind: 'correction',
+        text: 'Please upload your certificate',
+        documentRole: 'certified_id_form',
+      },
+      { actorId: admin.id }
+    )
   );
+  await uploadForRequest(b.user.id, request.id, pdf('a1002.pdf'));
   const seenB = await claimSeenBy(b);
   expect(seenB.identityStep).toBe(false);
   expect(seenB.completedSteps.identityConfirmationForm).toBe(true);

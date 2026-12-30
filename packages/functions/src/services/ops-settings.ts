@@ -37,6 +37,7 @@
  *   type. Counts for tasks opened from then on.
  * - "retention_trial_runs": whether the daily job prepares the retention
  *   trial runs (services/privacy/retention.ts). Off by default.
+ * - "client_more_time": how many days a client can add to a request.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
  *
@@ -55,6 +56,7 @@ import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
+import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 
 const line = (max: number) =>
   z
@@ -300,6 +302,16 @@ export type PayoutCompletionSetting = z.output<
 export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
   payoutCompletionSettingSchema.parse({});
 
+export const clientMoreTimeSettingSchema = z.object({
+  /** In all per round of a request, from the first time the client asks. */
+  maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
+});
+export type ClientMoreTimeSetting = z.output<
+  typeof clientMoreTimeSettingSchema
+>;
+export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
+  clientMoreTimeSettingSchema.parse({});
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
@@ -317,6 +329,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   retention_review: taskOwner,
   /** Calls to the pension office: a caller, or anyone who works on cases. */
   pension_office_call: taskOwner,
+  /** "I need help" and "I need more time". */
+  client_request: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -339,6 +353,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   payout_alert: taskTarget('payout_alert'),
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
+  client_request: taskTarget('client_request'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
@@ -518,6 +533,11 @@ const SETTINGS = {
     label: 'Targets for automatic tasks',
     schema: staffTaskTargetsSettingSchema,
     fallback: DEFAULT_STAFF_TASK_TARGETS as unknown,
+  },
+  client_more_time: {
+    label: '“I need more time”: how long (GPR)',
+    schema: clientMoreTimeSettingSchema,
+    fallback: DEFAULT_CLIENT_MORE_TIME as unknown,
   },
   staff_overdue_alert: {
     label: 'Alert for overdue staff tasks',
@@ -762,6 +782,16 @@ export class OpsSettingsService {
   static async retentionTrialRuns(): Promise<RetentionTrialRunsSetting> {
     return view('retention_trial_runs', await load())
       .value as RetentionTrialRunsSetting;
+  }
+
+  static async clientMoreTime(): Promise<ClientMoreTimeSetting> {
+    try {
+      return view('client_more_time', await load())
+        .value as ClientMoreTimeSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_CLIENT_MORE_TIME;
+    }
   }
 
   /** Closed days for payout day counts and the transfer plan. */

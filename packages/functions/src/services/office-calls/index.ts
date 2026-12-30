@@ -31,6 +31,8 @@ import {
   isSequenceActive,
   nextScheduledOfficeAction,
 } from '../client-updates/schedule';
+import { chaseFrom } from '../client-requests/rules';
+import { activeRequests } from '../client-requests/store';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError, people } from '../staff-tasks';
@@ -301,7 +303,15 @@ export class OfficeCallsService {
       : row.clientUpdateStoppedAt
         ? null
         : row.nextClientUpdateDue;
-    const t = row.openCustomerTask;
+    // The request the client has to answer first, by the client's own date.
+    const asked = isClosedCase(row)
+      ? null
+      : (await activeRequests(row.id))
+          .flatMap((r) => {
+            const dueDate = chaseFrom(r);
+            return dueDate ? [{ text: r.text, dueDate }] : [];
+          })
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
     return {
       elapsed: isClientUpdateCase(row)
         ? elapsedOf(row.submissionDate, today)
@@ -332,10 +342,7 @@ export class OfficeCallsService {
         promise: promised
           ? { dueDate: promised, owner, lastSent: row.lastClientUpdateSent }
           : null,
-        clientTask:
-          t?.dueDate && !t.documentsReceivedAt && !isClosedCase(row)
-            ? { text: t.text, dueDate: t.dueDate }
-            : null,
+        clientTask: asked ?? null,
         deadlines: [
           ...(objection
             ? [

@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getClientUpdateCase } from '@/lib/client-emails-api';
+import { getClientRequests } from '@/lib/client-requests-api';
 import type { ClaimTab } from '@/lib/claim-tabs';
 import { stageNotice } from '@/lib/claim-stage-rules';
 import { ErrorText, Spinner, StatusDot, formatDate } from '@/components/ui';
@@ -45,9 +46,14 @@ export function ClaimStageCard({
     queryKey: ['admin-client-update-case', claimId],
     queryFn: () => getClientUpdateCase(claimId),
   });
+  // The same key as “Requests to the client”.
+  const requests = useQuery({
+    queryKey: ['client-requests', claimId],
+    queryFn: () => getClientRequests(claimId),
+    enabled: isDrv,
+  });
   const c = data?.case;
   const action = c?.nextOfficeAction;
-  const task = c?.openCustomerTask;
   const dates: [string, string | null | undefined][] = [
     ['Application received', submittedAt],
     ['Released to the law firm', releasedAt],
@@ -64,7 +70,12 @@ export function ClaimStageCard({
         ] as [string, string | null | undefined][])
       : []),
   ];
-  const next: { text: string; due: string | null; tab: ClaimTab }[] = [];
+  const next: {
+    key?: string;
+    text: string;
+    due: string | null;
+    tab: ClaimTab;
+  }[] = [];
   if (reviewStatus && REVIEW_LABELS[reviewStatus])
     next.push({
       text: REVIEW_LABELS[reviewStatus],
@@ -83,18 +94,20 @@ export function ClaimStageCard({
       due: c.nextClientUpdateDue,
       tab: 'communication',
     });
-  if (task)
+  for (const r of requests.data?.requests ?? []) {
+    if (r.state !== 'open' && r.state !== 'received') continue;
+    const back = r.state === 'received';
     next.push({
-      text: task.documentsReceivedAt
-        ? `The client sent: ${task.text}`
-        : `Waiting for the client: ${task.text}`,
-      due: task.documentsReceivedAt ? null : task.dueDate,
-      tab: 'communication',
+      key: r.id,
+      text: `${back ? 'The client answered' : 'Waiting for the client'}: ${r.text}`,
+      due: back ? null : (r.expectedDate ?? r.dueDate),
+      tab: 'documents',
     });
+  }
 
   const notice = stageNotice({
-    loaded: !!c,
-    failed: isError,
+    loaded: !!c && (!isDrv || !!requests.data),
+    failed: isError || requests.isError,
     items: next.length,
   });
 
@@ -116,7 +129,7 @@ export function ClaimStageCard({
         {next.length > 0 && (
           <ul className="space-y-1">
             {next.map((n) => (
-              <li key={n.text} className="flex flex-wrap gap-x-3">
+              <li key={n.key ?? n.text} className="flex flex-wrap gap-x-3">
                 <span className="text-gray-900">{n.text}</span>
                 {n.due && (
                   <span className="text-gray-500">by {formatDate(n.due)}</span>
@@ -134,7 +147,10 @@ export function ClaimStageCard({
         )}
         {notice === 'loading' && <Spinner />}
         {notice === 'error' && (
-          <ErrorText error={error} fallback="Could not load what comes next" />
+          <ErrorText
+            error={error ?? requests.error}
+            fallback="Could not load what comes next"
+          />
         )}
         {notice === 'empty' && (
           <p className="text-gray-400">Nothing is scheduled.</p>

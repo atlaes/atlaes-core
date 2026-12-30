@@ -18,13 +18,14 @@ import {
   boolean,
   date,
   index,
+  integer,
   jsonb,
   text,
   timestamp,
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { claims, claimsTable } from './claims';
 import { documents, users } from './shared';
 
@@ -101,23 +102,6 @@ export const CLIENT_UPDATE_TASK_STATUSES = [
 ] as const;
 export type ClientUpdateTaskStatus =
   (typeof CLIENT_UPDATE_TASK_STATUSES)[number];
-
-// Shape of claims.claims.open_customer_task (jsonb). Never shown next to
-// "Nothing at the moment".
-export interface OpenCustomerTask {
-  id: string;
-  text: string;
-  dueDate: string | null; // YYYY-MM-DD
-  button: string; // e.g. "Upload requested documents"
-  contactLogId: string | null;
-  createdAt: string;
-  documentsReceivedAt?: string | null;
-  // A correction asked in the ATLAES check (services/claim-review.ts):
-  // the upload goes back to review and, with a role, replaces that claim
-  // document (e.g. 'certified_id_form' for a new A1002).
-  source?: 'review';
-  documentRole?: string | null;
-}
 
 // Shape of claims.claims.next_office_action (jsonb).
 export const OFFICE_ACTION_TYPES = [
@@ -264,12 +248,16 @@ export const clientTaskDocuments = claims.table(
     claimId: uuid('claim_id')
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
-    customerTaskId: uuid('customer_task_id').notNull(), // OpenCustomerTask.id
+    customerTaskId: uuid('customer_task_id').notNull(), // client_requests.id
+    // The round of the request it answers (migration 0075).
+    round: integer('round').notNull().default(1),
     documentId: uuid('document_id')
       .notNull()
       .references(() => documents.id),
     uploadedBy: uuid('uploaded_by').references(() => users.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    // Staff took this file out of its round (migration 0075).
+    removedAt: timestamp('removed_at', { withTimezone: true }),
   },
   (table) => ({
     claimIdx: index('client_task_documents_claim_id_idx').on(table.claimId),
@@ -278,6 +266,20 @@ export const clientTaskDocuments = claims.table(
     ),
   })
 );
+
+/**
+ * The columns before and since migration 0075, for pages that must also
+ * work in the minutes between a deploy and its migrations.
+ */
+const taskDocument = sql.raw('to_jsonb("client_task_documents")');
+export const clientTaskDocumentColumns = {
+  id: clientTaskDocuments.id,
+  customerTaskId: clientTaskDocuments.customerTaskId,
+  documentId: clientTaskDocuments.documentId,
+  createdAt: clientTaskDocuments.createdAt,
+  round: sql<number>`coalesce((${taskDocument}->>'round')::int, 1)`,
+  removed: sql<boolean>`(${taskDocument}->>'removed_at') is not null`,
+};
 
 export const clientContactLogRelations = relations(
   clientContactLog,

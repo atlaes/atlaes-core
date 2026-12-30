@@ -10,6 +10,7 @@ import {
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { ClaimsApplicationService } from './claims-application';
 import { ClaimReviewService } from './claim-review';
+import { uploadForRequest } from './client-requests/client';
 import { getLateSpouse } from './late-spouse-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -231,37 +232,25 @@ describe('the ATLAES check of a surviving-spouse claim', () => {
       reviewStatus: 'changes_requested',
     });
     await attach(c, 'death_certificate', { lastName: 'Old' });
-    const [doc] = await db
-      .insert(documents)
-      .values({
-        userId: c.userId,
-        fileName: 'new.pdf',
-        fileType: 'application/pdf',
-        fileSize: 10,
-        s3Key: `documents/${tag}/new`,
-        status: 'completed',
-      })
-      .returning();
-    await ClaimReviewService.onCorrectionUploaded(
+    const { taskId } = await ClaimReviewService.requestCorrection(
       c.claimId,
-      {
-        id: 'task',
-        text: 'A clearer scan',
-        dueDate: null,
-        button: 'Upload',
-        contactLogId: null,
-        createdAt: new Date().toISOString(),
-        source: 'review',
-        documentRole: 'death_certificate',
-      },
-      doc.id,
       c.userId,
-      'new.pdf'
+      { message: 'A clearer scan', documentRole: 'death_certificate' }
+    );
+    await uploadForRequest(
+      c.userId,
+      taskId,
+      new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' })
     );
     const roles = await db
       .select({ id: claimDocuments.documentId })
       .from(claimDocuments)
       .where(eq(claimDocuments.claimId, c.claimId));
-    expect(roles).toEqual([{ id: doc.id }]);
+    expect(roles).toHaveLength(1);
+    const [current] = await db
+      .select({ name: documents.fileName })
+      .from(documents)
+      .where(eq(documents.id, roles[0].id));
+    expect(current.name).toBe('new.pdf');
   });
 });

@@ -15,6 +15,7 @@ export const CLAIM_CONTROLS = {
   postingDate: false,
   hold: false,
   review: false,
+  clientRequests: false,
   clientDetails: false,
   packData: false,
   v0901: false,

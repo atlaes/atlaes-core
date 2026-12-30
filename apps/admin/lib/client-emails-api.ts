@@ -80,11 +80,6 @@ export interface ClientUpdateCase {
       owner: string;
       status: 'open' | 'done' | 'rescheduled';
     } | null;
-    openCustomerTask: {
-      text: string;
-      dueDate: string | null;
-      documentsReceivedAt?: string | null;
-    } | null;
     sequenceStoppedAt: string | null;
     sequenceStopReason: string | null;
   };

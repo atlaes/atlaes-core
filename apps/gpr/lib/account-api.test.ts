@@ -26,4 +26,38 @@ describe('normalizeAccountCase: open customer task', () => {
     });
     expect(c.openCustomerTask?.receivedAt).toBe('2026-12-18');
   });
+
+  it('carries every open request, with what each one takes', () => {
+    const c = normalizeAccountCase({
+      anythingToDo: {
+        task,
+        tasks: [
+          { ...task, form: { fileName: 'form.pdf', url: null } },
+          {
+            id: 'b',
+            text: 'Where did you work?',
+            button: 'Answer',
+            accepts: 'text',
+            reopenReason: 'The year is missing',
+            expectedDate: '2027-01-20',
+            answers: [{ text: 'Berlin', at: '2026-12-20T08:00:00Z' }],
+          },
+          { text: 'no id' },
+        ],
+      },
+    });
+    expect(c.openTasks).toMatchObject([
+      { id: task.id, accepts: 'files', form: { fileName: 'form.pdf' } },
+      {
+        id: 'b',
+        button: 'answer',
+        accepts: 'text',
+        reopenReason: 'The year is missing',
+        expectedDate: '2027-01-20',
+        answers: ['Berlin'],
+      },
+    ]);
+    expect(c.openCustomerTask?.id).toBe(task.id);
+    expect(normalizeAccountCase({}).openTasks).toEqual([]);
+  });
 });

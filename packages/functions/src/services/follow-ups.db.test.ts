@@ -10,6 +10,7 @@ import { users } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
 import { claimCase } from './client-updates/case-columns';
 import { addDays, todayIso } from './client-updates/schedule';
+import { openRequest } from './client-requests';
 import { FollowUpsService } from './follow-ups';
 
 const tag = Math.random().toString(36).slice(2, 8);
@@ -65,15 +66,19 @@ beforeAll(async () => {
     communicationOwner: me,
     nextClientUpdateDue: today,
     nextOfficeAction: call(me, addDays(today, 3)),
-    openCustomerTask: {
-      id: 't1',
-      text: 'Upload the certified A1002',
-      dueDate: addDays(today, -1),
-      button: 'Upload',
-      contactLogId: null,
-      createdAt: today,
-    },
   });
+  await db.transaction((tx: any) =>
+    openRequest(
+      tx,
+      {
+        claimId: claimIds[0],
+        kind: 'evidence',
+        text: 'Upload the certified A1002',
+        dueDate: addDays(today, -1),
+      },
+      { actorId: null }
+    )
+  );
   await makeCase(`B-${tag}`, {
     submissionDate: addDays(today, -28),
     communicationOwner: other,

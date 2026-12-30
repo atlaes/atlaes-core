@@ -37,6 +37,13 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/review/claims/c1/documents/replace',
     'POST /api/admin/review/claims/c1/reset-pack',
   ],
+  clientRequests: [
+    'POST /api/admin/client-requests/claims/c1',
+    'POST /api/admin/client-requests/claims/c1/form',
+    ...['accept', 'close', 'reopen', 'dates', 'settle'].map(
+      (a) => `POST /api/admin/client-requests/r1/${a}`
+    ),
+  ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
