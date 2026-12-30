@@ -6,6 +6,7 @@
  * per upload in the portal, and the last mapping is remembered per firm.
  */
 
+import { directionReader, type Direction } from './direction';
 import type { CellValue } from './xlsx';
 
 export const STATEMENT_FIELDS = [
@@ -285,11 +286,24 @@ export function parseStatementDate(v: CellValue | undefined): string | null {
   return null;
 }
 
+/** The bank's booking date, whatever column was chosen as value date. */
+const BOOKING_DATE = ['Buchungstag', 'Buchungsdatum', 'Booking date'].map(
+  normalizeLabel
+);
+export function bookingDateOf(raw: unknown): string | null {
+  const cell = Object.entries((raw ?? {}) as Record<string, string>).find(
+    ([label]) => BOOKING_DATE.includes(normalizeLabel(label))
+  );
+  return cell ? parseStatementDate(cell[1]) : null;
+}
+
 export interface StatementRow {
   /** 1-based line number within the statement (data rows after the header). */
   line: number;
   valueDate: string | null;
+  /** Negative for a debit; without a sign while the direction is unknown. */
   amount: number | null;
+  direction: Direction;
   reference: string;
   payer: string;
   raw: Record<string, string>;
@@ -298,6 +312,8 @@ export interface StatementRow {
 export interface ParsedStatement {
   headers: string[];
   headerRowIndex: number;
+  /** Where the amounts are: the chosen column, then separate Soll/Haben. */
+  amountColumns: number[];
   rows: StatementRow[];
 }
 
@@ -326,6 +342,13 @@ export function extractRows(
       `Invalid column mapping: ${missing.map(([n]) => n).join(', ')} not found in the file`
     );
   }
+  const direction = directionReader(
+    headers,
+    grid.slice(headerRowIndex + 1).map((r) => (r ?? []).map(cellText)),
+    iAmount,
+    [iDate, iRef, iPayer],
+    parseAmount
+  );
   const rows: StatementRow[] = [];
   let line = 0;
   for (let r = headerRowIndex + 1; r < grid.length; r++) {
@@ -340,11 +363,16 @@ export function extractRows(
     rows.push({
       line,
       valueDate: parseStatementDate(cells[iDate]),
-      amount: parseAmount(cells[iAmount]),
+      ...direction.read(cells.map(cellText), parseAmount(cells[iAmount])),
       reference: cellText(cells[iRef]).replace(/\s+/g, ' '),
       payer: iPayer >= 0 ? cellText(cells[iPayer]).replace(/\s+/g, ' ') : '',
       raw,
     });
   }
-  return { headers, headerRowIndex, rows };
+  return {
+    headers,
+    headerRowIndex,
+    amountColumns: [iAmount, ...direction.amountColumns],
+    rows,
+  };
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { statedPeriod, statementCoverage, statementOverdue } from './coverage';
+import {
+  rowPeriod,
+  statedPeriod,
+  statementCoverage,
+  statementOverdue,
+} from './coverage';
 import { certainColumnMap, parseStatementDate } from './columns';
 
 const p = (from: string, to: string) => ({ from, to });
@@ -61,11 +66,49 @@ describe('period covered by the statements', () => {
 
   it('believes a stated period only if it holds all rows', () => {
     const head = ['Kontoauszug', 'Zeitraum: 01.12.2026 - 15.12.2026'];
-    expect(statedPeriod(head, p('2026-12-03', '2026-12-14'))).toEqual(
-      p('2026-12-01', '2026-12-15')
+    expect(
+      statedPeriod(head, p('2026-12-03', '2026-12-14'), '2026-12-30')
+    ).toEqual(p('2026-12-01', '2026-12-15'));
+    expect(
+      statedPeriod(head, p('2026-11-30', '2026-12-14'), '2026-12-30')
+    ).toBeNull();
+    expect(
+      statedPeriod(['Erstellt am 16.12.2026'], null, '2026-12-30')
+    ).toBeNull();
+  });
+});
+
+describe('days a file can cover', () => {
+  it('ends on the day of the upload, whatever the file states', () => {
+    const head = ['Zeitraum: 01.12.2026 - 31.12.2027'];
+    const rows = p('2026-12-03', '2026-12-14');
+    expect(statedPeriod(head, rows, '2026-12-30')).toEqual(
+      p('2026-12-01', '2026-12-30')
     );
-    expect(statedPeriod(head, p('2026-11-30', '2026-12-14'))).toBeNull();
-    expect(statedPeriod(['Erstellt am 16.12.2026'], null)).toBeNull();
+    expect(statedPeriod(head, null, '2026-11-30')).toBeNull();
+  });
+
+  it('goes by the booking dates, not by a backdated value date', () => {
+    const row = (bookingDate: string | null, valueDate: string | null) => ({
+      bookingDate,
+      valueDate,
+    });
+    const rows = [
+      row('2026-12-14', '2026-11-04'),
+      row('2026-12-15', '2026-12-15'),
+      row(null, '2026-10-01'),
+      row('2027-01-04', '2026-12-15'),
+    ];
+    expect(rowPeriod(rows, '2026-12-30')).toEqual(
+      p('2026-12-14', '2026-12-15')
+    );
+    expect(
+      rowPeriod(
+        rows.map((r) => ({ ...r, bookingDate: null })),
+        '2026-12-30'
+      )
+    ).toEqual(p('2026-10-01', '2026-12-15'));
+    expect(rowPeriod([row('2027-01-04', null)], '2026-12-30')).toBeNull();
   });
 });
 

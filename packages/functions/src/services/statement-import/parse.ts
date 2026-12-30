@@ -4,7 +4,7 @@
  */
 
 import { createHash } from 'crypto';
-import { parseCsv } from './csv';
+import { decodeText, detectDelimiter, parseCsv } from './csv';
 import { readXlsx, type CellValue } from './xlsx';
 
 export type StatementFileKind = 'xlsx' | 'csv';
@@ -28,15 +28,21 @@ export function detectFileKind(
 export function readStatementGrid(
   fileName: string,
   buf: Buffer
-): { kind: StatementFileKind; grid: CellValue[][] } {
+): {
+  kind: StatementFileKind;
+  grid: CellValue[][];
+  /** Of a CSV file; '' for .xlsx. */
+  delimiter: string;
+} {
   const kind = detectFileKind(fileName, buf);
-  const grid = kind === 'xlsx' ? readXlsx(buf) : parseCsv(buf);
+  const delimiter = kind === 'csv' ? detectDelimiter(decodeText(buf)) : '';
+  const grid = kind === 'xlsx' ? readXlsx(buf) : parseCsv(buf, delimiter);
   if (
     !grid.some((r) => r && r.some((c) => c != null && String(c).trim() !== ''))
   ) {
     throw new Error('Invalid file: the statement is empty');
   }
-  return { kind, grid };
+  return { kind, grid, delimiter };
 }
 
 /** Same booking in two overlapping statement exports → same hash. */

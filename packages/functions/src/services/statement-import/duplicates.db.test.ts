@@ -4,7 +4,7 @@
  * decides with evidence and a reason.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { staffRoles } from '../../drizzle/schema/staff-roles';
@@ -13,7 +13,9 @@ import {
   fundsReceipts,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { setInvoiceProviderForTests } from '../invoicing';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { StatementImportService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -223,6 +225,70 @@ describe('possible duplicates', () => {
       resolutionNote:
         'the same payment Evidence: the bank confirmed one credit',
     });
+  });
+
+  it('tells the managers with one task per case until it is decided', async () => {
+    const tasks = (id: string) =>
+      db
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.dedupeKey, `possible_duplicate:${id}`));
+    const [a, b] = [await newCase(), await newCase()];
+    await upload(a.row('1.700,00'));
+    const one = (await upload(b.row('1.700,00', '22.12.26'))).lines[0].id;
+    expect(await tasks(a.id)).toEqual([]);
+    const [task] = await tasks(b.id);
+    expect(task).toMatchObject({
+      type: 'possible_duplicate',
+      status: 'open',
+      claimId: b.id,
+      sourceId: b.id,
+    });
+    // Another one for the same case: still one task.
+    const two = (await upload(b.row('1.700,00', '23.12.26'))).lines[0].id;
+    expect(await tasks(b.id)).toHaveLength(1);
+
+    const dismiss = (lineId: string) =>
+      StatementImportService.dismiss({
+        lineId,
+        adminId: manager,
+        note: 'the same payment',
+        duplicateEvidence: 'seen at the bank',
+      });
+    await dismiss(one);
+    expect((await tasks(b.id))[0].status).toBe('open');
+    await dismiss(two);
+    expect((await tasks(b.id))[0]).toMatchObject({
+      status: 'done',
+      closedBy: manager,
+    });
+    // Later there is another one: the same task, open again.
+    await upload(b.row('1.700,00', '24.12.26'));
+    expect(await tasks(b.id)).toMatchObject([{ id: task.id, status: 'open' }]);
+
+    // Lost for whatever reason: the daily check and the backfill find it.
+    await db.delete(staffTasks).where(eq(staffTasks.id, task.id));
+    const missing = await StaffTaskSources.missing(['possible_duplicate']);
+    expect(missing.length).toBeGreaterThan(0);
+    for (const m of missing) await m.open();
+    expect((await tasks(b.id))[0].status).toBe('open');
+  });
+
+  it('a credit without a known case has a task of its own', async () => {
+    const r = await upload(
+      `21.12.26;DRITTE ${tag};X;1.900,00`,
+      `21.12.26;VIERTE ${tag};X;1.900,00`
+    );
+    const rows = await db
+      .select()
+      .from(staffTasks)
+      .where(
+        inArray(
+          staffTasks.sourceId,
+          r.lines.map((l) => l.id)
+        )
+      );
+    expect(rows).toMatchObject([{ sourceId: r.lines[1].id, claimId: null }]);
   });
 
   it('CompanyPension credits are booked as before', async () => {

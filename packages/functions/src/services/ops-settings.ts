@@ -279,6 +279,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   payout_alert: taskOwner,
+  /** Only a manager may decide. */
+  possible_duplicate: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
 });
@@ -296,6 +298,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),
+  possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
 });
 export type StaffTaskTargetsSetting = z.output<

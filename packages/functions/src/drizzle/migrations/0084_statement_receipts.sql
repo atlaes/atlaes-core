@@ -30,12 +30,40 @@ ALTER TABLE "claims"."statement_imports" ADD COLUMN IF NOT EXISTS "period_note" 
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "statement_imports_firm_file_uq" ON "claims"."statement_imports" ("law_firm_id","file_hash") WHERE "file_hash" IS NOT NULL;
 --> statement-breakpoint
+-- By the booking dates in the kept rows, else the value dates; no day after
+-- the upload. make_date() + days never fails on a day like 30.02.
 UPDATE "claims"."statement_imports" i
-SET "period_from" = l.first_day, "period_to" = l.last_day, "period_source" = 'rows'
+SET "period_from" = p.first_day, "period_to" = p.last_day, "period_source" = p.source
 FROM (
-	SELECT "import_id", min("value_date") AS first_day, max("value_date") AS last_day
-	FROM "claims"."statement_lines"
-	WHERE "value_date" IS NOT NULL
+	SELECT "import_id",
+		coalesce(min(booked), min("value_date") FILTER (WHERE NOT has_booking)) AS first_day,
+		coalesce(max(booked), max("value_date") FILTER (WHERE NOT has_booking)) AS last_day,
+		CASE WHEN bool_or(has_booking) THEN 'rows' ELSE 'value_days' END AS source
+	FROM (
+		SELECT d."import_id", d.has_booking,
+			CASE WHEN d.booked <= d.uploaded THEN d.booked END AS booked,
+			CASE WHEN d."value_date" <= d.uploaded THEN d."value_date" END AS "value_date"
+		FROM (
+			SELECT l."import_id", l."value_date", b.booked,
+				(u."created_at" AT TIME ZONE 'Europe/Berlin')::date AS uploaded,
+				bool_or(b.booked IS NOT NULL) OVER (PARTITION BY l."import_id") AS has_booking
+			FROM "claims"."statement_lines" l
+			JOIN "claims"."statement_imports" u ON u."id" = l."import_id"
+			LEFT JOIN LATERAL (
+				SELECT max(CASE
+					WHEN de IS NOT NULL THEN make_date(CASE WHEN length(de[3]) = 2 THEN 2000 ELSE 0 END + de[3]::int, de[2]::int, 1) + (de[1]::int - 1)
+					ELSE make_date(iso[1]::int, iso[2]::int, 1) + (iso[3]::int - 1)
+				END) AS booked
+				FROM (
+					SELECT regexp_match(trim(e.value), '^(0?[1-9]|[12]\d|3[01])[./](0?[1-9]|1[0-2])[./](\d{2}|20\d{2})$') AS de,
+						regexp_match(trim(e.value), '^(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])') AS iso
+					FROM jsonb_each_text(CASE WHEN jsonb_typeof(l."raw") = 'object' THEN l."raw" ELSE '{}'::jsonb END) e
+					WHERE lower(trim(e.key)) IN ('buchungstag', 'buchungsdatum', 'booking date')
+				) m
+				WHERE de IS NOT NULL OR iso IS NOT NULL
+			) b ON true
+		) d
+	) r
 	GROUP BY "import_id"
-) l
-WHERE l."import_id" = i."id" AND i."period_source" IS NULL AND i."file_hash" IS NULL;
+) p
+WHERE p."import_id" = i."id" AND p.first_day IS NOT NULL AND i."period_source" IS NULL AND i."file_hash" IS NULL;

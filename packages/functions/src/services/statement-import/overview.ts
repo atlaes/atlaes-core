@@ -20,9 +20,12 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { bookingDateOf } from './columns';
 import {
+  rowPeriod,
   statementCoverage,
   statementOverdue,
+  untilUpload,
   type Coverage,
   type Period,
 } from './coverage';
@@ -36,7 +39,11 @@ export interface StatementCheck {
   reasons: string[];
 }
 
-/** Every row of the file is a line, readable or dismissed, and adds up. */
+/**
+ * Every row of the file is a line, readable or dismissed, and the amounts add
+ * up (without their sign). The file is counted apart from the parser, see
+ * ./file-check.ts.
+ */
 export function statementCheck(input: {
   state: StatementImportState;
   fileRows: number | null;
@@ -51,13 +58,18 @@ export function statementCheck(input: {
     return { complete: null, reasons: [] };
   const reasons: string[] = [];
   const missing = input.fileRows - input.lines;
-  if (missing) reasons.push(`${Math.abs(missing)} of its rows do not match.`);
+  if (missing)
+    reasons.push(
+      missing > 0
+        ? `${missing} ${missing === 1 ? 'row' : 'rows'} of the file ${missing === 1 ? 'is' : 'are'} missing here.`
+        : `${-missing} more ${missing === -1 ? 'row' : 'rows'} here than in the file.`
+    );
   if (input.unreadable)
     reasons.push(
       `${input.unreadable} ${input.unreadable === 1 ? 'row' : 'rows'} could not be read.`
     );
   if (input.fileCents !== input.lineCents)
-    reasons.push('The credits do not add up to the total of the file.');
+    reasons.push('The amounts of the rows do not add up to those in the file.');
   return { complete: reasons.length === 0, reasons };
 }
 
@@ -102,6 +114,7 @@ export async function listStatements(opts: {
       status: statementLines.status,
       n: sql<number>`count(*)::int`,
       credits: sql<string>`coalesce(sum(${statementLines.amount}) filter (where ${statementLines.amount} > 0), 0)`,
+      amounts: sql<string>`coalesce(sum(abs(${statementLines.amount})), 0)`,
     })
     .from(statementLines)
     .where(
@@ -150,7 +163,7 @@ export async function listStatements(opts: {
         fileRows: row.fileRows,
         fileCents: row.fileTotal == null ? null : cents(row.fileTotal),
         lines,
-        lineCents,
+        lineCents: own.reduce((n, s) => n + cents(s.amounts), 0),
         unreadable: counts.invalid,
       }),
       ...(opts.withTotals
@@ -220,7 +233,10 @@ export async function statementMonitoring(
       coverage: statementCoverage(
         own.flatMap((i) =>
           i.state === 'done' && i.periodFrom && i.periodTo
-            ? [{ from: i.periodFrom, to: i.periodTo }]
+            ? (untilUpload(
+                { from: i.periodFrom, to: i.periodTo },
+                todayBerlin(i.createdAt ?? now)
+              ) ?? [])
             : []
         )
       ),
@@ -245,24 +261,31 @@ export async function confirmPeriod(input: {
     if (!row) throw new Error('Statement not found');
     if (row.state !== 'done')
       throw new Error('Invalid state: process the statement first');
-    const [rows] = await tx
-      .select({
-        from: sql<string | null>`min(${statementLines.valueDate})::text`,
-        to: sql<string | null>`max(${statementLines.valueDate})::text`,
-      })
+    const lines = await tx
+      .select({ raw: statementLines.raw, valueDate: statementLines.valueDate })
       .from(statementLines)
       .where(eq(statementLines.importId, row.id));
+    const uploadDay = todayBerlin(row.createdAt ?? new Date());
+    const rows = rowPeriod(
+      lines.map((l: { raw: unknown; valueDate: string | null }) => ({
+        bookingDate: bookingDateOf(l.raw),
+        valueDate: l.valueDate,
+      })),
+      uploadDay
+    );
     if (
       input.from > input.to ||
-      (rows?.from && (input.from > rows.from || input.to < rows.to))
+      (rows && (input.from > rows.from || input.to < rows.to))
     )
       throw new Error(
-        rows?.from
+        rows
           ? `Invalid period: it has to contain every booking (${rows.from} to ${rows.to})`
           : 'Invalid period'
       );
-    if (input.to > todayBerlin())
-      throw new Error('Invalid period: it cannot end in the future');
+    if (input.to > uploadDay)
+      throw new Error(
+        `Invalid period: it cannot end after the upload (${uploadDay})`
+      );
     await tx
       .update(statementImports)
       .set({

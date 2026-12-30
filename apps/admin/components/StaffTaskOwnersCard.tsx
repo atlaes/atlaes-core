@@ -17,6 +17,7 @@ const ROWS: [Row, string][] = [
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter from the law firm'],
   ['payout_alert', 'Payment check'],
+  ['possible_duplicate', 'Possible duplicate payment: a manager'],
   ['internal_review', 'Internal review: preselected manager'],
 ];
 
@@ -24,7 +25,7 @@ const ROWS: [Row, string][] = [
 export function StaffTaskOwnersCard() {
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
-  // All of these need the same right, so one list of people is enough.
+  // All but the last two need the same right: one list of people for them.
   const people = useQuery({
     queryKey: ['staff-task-assignees', 'application_review'],
     queryFn: () => getTaskAssignees('application_review'),
@@ -32,6 +33,10 @@ export function StaffTaskOwnersCard() {
   const reviewers = useQuery({
     queryKey: ['staff-task-assignees', 'internal_review'],
     queryFn: () => getTaskAssignees('internal_review'),
+  });
+  const deciders = useQuery({
+    queryKey: ['staff-task-assignees', 'possible_duplicate'],
+    queryFn: () => getTaskAssignees('possible_duplicate'),
   });
   const value = settings.data?.find((s) => s.key === 'staff_task_owners')
     ?.value as StaffTaskOwnersSetting | undefined;
@@ -49,12 +54,20 @@ export function StaffTaskOwnersCard() {
         The platform creates these tasks on its own. A change applies to new
         tasks; open ones keep their owner.
       </p>
-      {settings.isLoading || people.isLoading || reviewers.isLoading ? (
+      {settings.isLoading ||
+      people.isLoading ||
+      reviewers.isLoading ||
+      deciders.isLoading ? (
         <Spinner />
-      ) : !value || !people.data || !reviewers.data ? (
+      ) : !value || !people.data || !reviewers.data || !deciders.data ? (
         <div className="mt-3">
           <ErrorText
-            error={settings.error ?? people.error ?? reviewers.error}
+            error={
+              settings.error ??
+              people.error ??
+              reviewers.error ??
+              deciders.error
+            }
             fallback="Could not load the settings"
           />
         </div>
@@ -64,7 +77,11 @@ export function StaffTaskOwnersCard() {
             const current = value[key];
             // Asked by a person, answered by a manager only.
             const review = key === 'internal_review';
-            const choices = review ? reviewers.data : people.data;
+            const choices = review
+              ? reviewers.data
+              : key === 'possible_duplicate'
+                ? deciders.data
+                : people.data;
             const known = choices.some((p) => p.id === current);
             return (
               <Field key={key} label={label} htmlFor={`task-owner-${key}`}>

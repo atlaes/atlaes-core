@@ -40,6 +40,8 @@ export interface StaffTaskOwnersSetting {
   eligibility_review: string | null;
   drv_letter: string | null;
   payout_alert: string | null;
+  /** A manager. */
+  possible_duplicate: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
 }

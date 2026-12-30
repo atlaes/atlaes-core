@@ -100,7 +100,11 @@ const TYPE_FILTERS: TypeFilter[] = [
     types: ['application_review', 'eligibility_review'],
   },
   { key: 'drv_letters', label: 'DRV letters', types: ['drv_letter'] },
-  { key: 'payments', label: 'Payments', types: ['payout_alert'] },
+  {
+    key: 'payments',
+    label: 'Payments',
+    types: ['payout_alert', 'possible_duplicate'],
+  },
   {
     key: 'internal_reviews',
     label: 'Internal reviews',

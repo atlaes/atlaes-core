@@ -7,7 +7,9 @@
  * an old file uploaded today covers no new day. A gap is one or more Berlin
  * working days between two statements that no statement covers. Without a
  * stated period a file covers its first to its last booking, so a quiet day
- * at its edge looks like a gap until staff confirm the period.
+ * at its edge looks like a gap until staff confirm the period. No file covers
+ * a day after its upload, and a value date is no day of activity: a payment
+ * booked today can be valued weeks ago.
  */
 
 import { berlinHolidays } from '../../utils/berlin-holidays';
@@ -93,6 +95,32 @@ export function statementOverdue(
   return { days: since, overdue: since >= days };
 }
 
+/** The period without the days after the upload; null if nothing is left. */
+export const untilUpload = (
+  p: Period | null,
+  uploadDay: string
+): Period | null =>
+  p && p.from <= uploadDay
+    ? { from: p.from, to: p.to < uploadDay ? p.to : uploadDay }
+    : null;
+
+/**
+ * First to last booking of a file. By the booking dates; by the value dates
+ * only when the file has no booking dates at all.
+ */
+export function rowPeriod(
+  rows: { bookingDate: string | null; valueDate: string | null }[],
+  uploadDay: string
+): Period | null {
+  const known = (days: (string | null)[]) =>
+    days.filter((d): d is string => !!d);
+  const booked = known(rows.map((r) => r.bookingDate));
+  const days = (booked.length ? booked : known(rows.map((r) => r.valueDate)))
+    .filter((d) => d <= uploadDay)
+    .sort();
+  return days.length ? { from: days[0], to: days[days.length - 1] } : null;
+}
+
 const DATE = String.raw`(\d{1,2})\.(\d{1,2})\.(\d{4})`;
 const STATED = new RegExp(
   String.raw`(?:zeitraum|period|vom|von)\b.*?${DATE}\D+?${DATE}`,
@@ -101,11 +129,13 @@ const STATED = new RegExp(
 
 /**
  * The period a file states above its table ("Zeitraum: 01.12.2026 -
- * 15.12.2026"). Only believed when it holds every row.
+ * 15.12.2026"). Only believed when it holds every row, and only up to the day
+ * of the upload.
  */
 export function statedPeriod(
   head: string[],
-  rows: Period | null
+  rows: Period | null,
+  uploadDay: string
 ): Period | null {
   for (const text of head) {
     const m = STATED.exec(text);
@@ -116,7 +146,7 @@ export function statedPeriod(
     if (Number.isNaN(Date.parse(p.from)) || Number.isNaN(Date.parse(p.to)))
       continue;
     if (p.from <= p.to && (!rows || (p.from <= rows.from && rows.to <= p.to)))
-      return p;
+      return untilUpload(p, uploadDay);
   }
   return null;
 }

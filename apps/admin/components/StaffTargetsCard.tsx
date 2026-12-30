@@ -20,6 +20,7 @@ const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],
   ['payout_alert', 'Payment check'],
+  ['possible_duplicate', 'Possible duplicate payment: decide'],
   ['internal_review', 'Internal review: answer'],
 ];
 

@@ -216,6 +216,7 @@ describe('targets', () => {
       eligibility_review: 1,
       drv_letter: 3,
       payout_alert: 0,
+      possible_duplicate: 1,
       internal_review: 1,
     });
     expect((await letter()).dueDate).toBe('2027-01-14');

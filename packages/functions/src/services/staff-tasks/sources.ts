@@ -11,6 +11,8 @@
  *   drv_letter          letter uploaded by the firm → handled or dismissed
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
+ *   possible_duplicate  credit that may be a duplicate → a manager decided
+ *                       (statement-import/duplicate-tasks.ts)
  *
  * GPR only. Work from before the feature gets its task when something
  * happens to it, or when a manager runs the backfill. Every hook runs in the event's transaction, in a
@@ -54,6 +56,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
+import { guarded } from './guarded';
 import { alertOverdue } from './overdue';
 import {
   closeForSource,
@@ -74,12 +77,14 @@ export type AutomaticTaskType =
   | (typeof REVIEW_TYPES)[number]
   | 'eligibility_review'
   | 'drv_letter'
-  | 'payout_alert';
+  | 'payout_alert'
+  | 'possible_duplicate';
 const AUTOMATIC_TASK_TYPES: readonly AutomaticTaskType[] = [
   ...REVIEW_TYPES,
   'eligibility_review',
   'drv_letter',
   'payout_alert',
+  'possible_duplicate',
 ];
 
 export interface BackfillResult {
@@ -96,21 +101,7 @@ export interface By {
   reason: string;
 }
 
-export async function guarded(
-  exec: Executor,
-  what: string,
-  meta: Record<string, unknown>,
-  fn: (tx: Executor) => Promise<void>
-): Promise<void> {
-  try {
-    await exec.transaction((tx: any) => fn(tx));
-  } catch (error) {
-    logger.error(`Staff task not updated: ${what}`, {
-      ...meta,
-      ...toErrorMeta(error),
-    });
-  }
-}
+export { guarded };
 
 async function isGprClaim(tx: Executor, claimId: string): Promise<boolean> {
   const [row] = await tx
@@ -659,6 +650,20 @@ export class StaffTaskSources {
         });
       }
     }
+    if (wanted('possible_duplicate')) {
+      // Loaded on use: the statement import uses this folder.
+      const { duplicateKey, openDuplicates, syncDuplicateTasks } =
+        await import('../statement-import/duplicate-tasks');
+      for (const d of await openDuplicates()) {
+        if (since && d.since < since) continue;
+        const task = await taskByKey(db, duplicateKey(d.id));
+        if (task?.status !== 'open')
+          found.push({
+            type: 'possible_duplicate',
+            open: () => syncDuplicateTasks(null),
+          });
+      }
+    }
     return found;
   }
 
@@ -730,6 +735,11 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
         });
       }
+      case 'possible_duplicate': {
+        const { syncDuplicateTasks } =
+          await import('../statement-import/duplicate-tasks');
+        return syncDuplicateTasks(null, exec);
+      }
     }
   }
 
@@ -763,7 +773,7 @@ export class StaffTaskSources {
 
   /**
    * The daily check: closes stale tasks, releases owners who lost the right
-   * to a task, and opens a missing task of the two sources that write it
+   * to a task, and opens a missing task of the sources that write it
    * after their own record. Only for work newer than the first task there
    * is: older work is the manager's decision (`backfill`). Last, tasks
    * overdue too long are shown to a manager; `alerted` is null when only
@@ -797,7 +807,10 @@ export class StaffTaskSources {
         .orderBy(staffTasks.createdAt)
         .limit(1);
       const missing = first
-        ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
+        ? await this.missing(
+            ['eligibility_review', 'payout_alert', 'possible_duplicate'],
+            first.at
+          )
         : [];
       for (const m of missing) await m.open();
       return missing.length;
@@ -818,6 +831,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
+  possible_duplicate:
+    'It closes when a manager books or dismisses the payment under Funds received.',
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
 };

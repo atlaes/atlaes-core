@@ -59,14 +59,13 @@ import {
 import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
 import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
+  bookingDateOf,
   certainColumnMap,
   extractRows,
   findHeaderRow,
   headerLabels,
   cellText,
   isCompleteMap,
-  normalizeLabel,
-  parseStatementDate,
   suggestColumnMap,
   type StatementColumnMap,
   type StatementRow,
@@ -79,7 +78,10 @@ import {
 } from './match';
 import { readStatementGrid, statementLineHash } from './parse';
 import { lockStatements, receiveStatement } from './receive';
-import { statedPeriod } from './coverage';
+import { rowPeriod, statedPeriod } from './coverage';
+import { countFile, type FileCount } from './file-check';
+import { syncDuplicateTasks } from './duplicate-tasks';
+import { todayBerlin } from '../payout-flow/deadlines';
 import {
   describeSimilar,
   similarCredits,
@@ -154,15 +156,8 @@ const POSSIBLE_DUPLICATE =
 const similarNote = (credits: SimilarCredit[]) =>
   `Possible duplicate: a credit with the same amount or reference came within 14 days (${describeSimilar(credits)}). A manager has to decide whether these are two payments.`;
 
-const BOOKING_DATE = ['Buchungstag', 'Buchungsdatum', 'Booking date'].map(
-  normalizeLabel
-);
-function bookingDateOf(raw: unknown): string | null {
-  const cell = Object.entries((raw ?? {}) as Record<string, string>).find(
-    ([label]) => BOOKING_DATE.includes(normalizeLabel(label))
-  );
-  return cell ? parseStatementDate(cell[1]) : null;
-}
+const directionNote = (amount: number) =>
+  `The file does not say for certain whether these EUR ${amount.toFixed(2)} came in or went out, so nothing was booked. Compare it with the bank statement: record it on the case by hand if it came in, dismiss this row if it went out.`;
 
 const usableMap = (map: unknown): StatementColumnMap | null =>
   isCompleteMap(map as Partial<StatementColumnMap> | null)
@@ -418,7 +413,7 @@ export class StatementImportService {
         );
     try {
       const buf = given.buf ?? (await downloadFile(imp.s3Key!));
-      const { kind, grid } = readStatementGrid(imp.fileName, buf);
+      const { kind, grid, delimiter } = readStatementGrid(imp.fileName, buf);
       const headerRowIndex = findHeaderRow(grid);
       const headers = headerLabels(grid[headerRowIndex] ?? []);
       const map = isCompleteMap(given.columnMap)
@@ -445,13 +440,20 @@ export class StatementImportService {
         imp,
         { fileKind: kind, columnMap },
         parsed.rows,
-        head
+        head,
+        countFile(
+          { kind, buf, delimiter },
+          grid,
+          headerRowIndex,
+          parsed.amountColumns
+        )
       );
       for (const line of stored)
         if (line.claimId) await this.bookLine(line, actorId);
       // The same credits from an earlier upload that stopped halfway.
       await this.finishEarlier(earlier, actorId);
       await this.refreshCounts(importId);
+      await syncDuplicateTasks(actorId);
     } catch (error) {
       logger.error('[Statement] import failed', toErrorMeta(error));
       const message = error instanceof Error ? error.message : '';
@@ -488,29 +490,35 @@ export class StatementImportService {
         )
       );
     await this.finishEarlier(lines.filter(isOwnCredit), actorId);
+    await syncDuplicateTasks(actorId);
   }
 
   private static async storeLines(
     imp: StatementImportRow,
     file: { fileKind: string; columnMap: StatementColumnMap },
     parsedRows: StatementRow[],
-    head: string[]
+    head: string[],
+    inFileItself: FileCount
   ): Promise<{ stored: StatementLineRow[]; earlier: StatementLineRow[] }> {
     const importId = imp.id;
     const firmId = imp.lawFirmId;
     const candidates = await this.candidates(firmId);
     const hashes = parsedRows.map((r) => statementLineHash(firmId, r));
-    const days = parsedRows
-      .map((r) => r.valueDate)
-      .filter((d): d is string => !!d)
-      .sort();
-    const rowPeriod = days.length
-      ? { from: days[0], to: days[days.length - 1] }
-      : null;
-    const stated = statedPeriod(head, rowPeriod);
-    const period = stated ?? rowPeriod;
-    const credits = parsedRows.reduce(
-      (cents, r) => cents + Math.max(0, Math.round((r.amount ?? 0) * 100)),
+    const uploadDay = todayBerlin(imp.createdAt ?? new Date());
+    const booked = rowPeriod(
+      parsedRows.map((r) => ({
+        bookingDate: bookingDateOf(r.raw),
+        valueDate: r.valueDate,
+      })),
+      uploadDay
+    );
+    const stated = statedPeriod(head, booked, uploadDay);
+    const period = stated ?? booked;
+    // Rows of unknown direction are stored without an amount.
+    const undecided = parsedRows.reduce(
+      (cents, r) =>
+        cents +
+        (r.direction === 'unknown' ? Math.round((r.amount ?? 0) * 100) : 0),
       0
     );
 
@@ -546,8 +554,12 @@ export class StatementImportService {
         let claimId: string | null = null;
         let suggestions: string[] = [];
         let note: string | null = null;
-        if (r.amount == null || r.valueDate == null) status = 'invalid';
-        else if (r.amount <= 0) status = 'debit';
+        const undecidedRow = r.direction === 'unknown' && r.amount != null;
+        if (undecidedRow) {
+          status = 'invalid';
+          note = directionNote(r.amount!);
+        } else if (r.amount == null || r.valueDate == null) status = 'invalid';
+        else if (r.direction === 'debit' || r.amount <= 0) status = 'debit';
         else {
           // Identical lines in one file are separate payments. As many of
           // them as were imported before are those same payments again.
@@ -571,7 +583,7 @@ export class StatementImportService {
           lawFirmId: firmId,
           lineNo: r.line,
           valueDate: r.valueDate,
-          amount: r.amount == null ? null : r.amount.toFixed(2),
+          amount: r.amount == null || undecidedRow ? null : r.amount.toFixed(2),
           reference: r.reference,
           payer: r.payer.slice(0, 255) || null,
           raw: r.raw,
@@ -595,11 +607,17 @@ export class StatementImportService {
           error: null,
           processedAt: new Date(),
           lineCount: parsedRows.length,
-          fileRows: parsedRows.length,
-          fileTotal: (credits / 100).toFixed(2),
+          fileRows: inFileItself.rows,
+          fileTotal: ((inFileItself.cents - undecided) / 100).toFixed(2),
           periodFrom: period?.from ?? null,
           periodTo: period?.to ?? null,
-          periodSource: stated ? 'file' : period ? 'rows' : null,
+          periodSource: stated
+            ? 'file'
+            : !period
+              ? null
+              : parsedRows.some((r) => bookingDateOf(r.raw))
+                ? 'rows'
+                : 'value_days',
         })
         .where(eq(statementImports.id, importId));
       await this.refreshCounts(importId, tx);
@@ -1256,6 +1274,7 @@ export class StatementImportService {
       throw error;
     }
     await this.refreshCounts(line.importId);
+    await syncDuplicateTasks(input.adminId);
   }
 
   /**
@@ -1353,5 +1372,6 @@ export class StatementImportService {
     });
     if (!line) throw new Error('Line not found');
     await this.refreshCounts(line.importId);
+    await syncDuplicateTasks(input.adminId);
   }
 }
