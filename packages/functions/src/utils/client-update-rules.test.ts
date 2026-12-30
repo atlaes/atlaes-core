@@ -5,6 +5,7 @@ import {
   reviewMissing,
   switchNeedsConfirm,
   templateChoices,
+  templateHint,
 } from '../../../../apps/admin/lib/client-update-rules';
 
 it('offers the own template and what the case supports', () => {
@@ -51,4 +52,9 @@ it('a review needs person, name, role and reason', () => {
   );
   expect(reviewMissing({ ...form, reason: '' }, people)).toContain('reason');
   expect(reviewMissing({ ...form, reason: '' }, people, false)).toBeNull();
+});
+
+it('says why templates are held back', () => {
+  expect(templateHint('A decision waits.')).toBe('A decision waits.');
+  expect(templateHint(null)).toContain('what is on file');
 });

@@ -117,6 +117,7 @@ import {
   supportedScheduled,
   switchVariables,
   templateProblem,
+  WAITING_HELD,
   type TemplateFacts,
 } from './applicable-templates';
 import { EVIDENCE_CHECKED, dispatchProblems } from './send-checks';
@@ -545,6 +546,7 @@ export class ClientUpdatesService {
       submissionDate: row.submissionDate,
       handedOver: !!(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
       decisionOnFile: !!row.decisionReceivedAt,
+      decisionWaiting: await decisionWaits(row),
       contacts,
       // Reviews finished before 30 Dec 2026 did not record the outcome.
       review: review
@@ -2501,7 +2503,7 @@ export class ClientUpdatesService {
       accountUrl: accountUrl(),
       customerTaskOpen: !!customerTaskOf(row),
       decisionOnFile: facts.decisionOnFile,
-      decisionWaiting: await decisionWaits(row),
+      decisionWaiting: facts.decisionWaiting,
       otherDrafts: tasks.filter(
         (t) =>
           t.id !== task.id &&
@@ -2681,6 +2683,8 @@ export class ClientUpdatesService {
       !facts.decisionOnFile &&
       !templateProblem(template, {
         ...facts,
+        // The draft is written and held until the decision is checked.
+        decisionWaiting: false,
         review: { complaintFiled: outcome.complaintFiled },
       });
     // The complaint contact usually drafted M6A already.
@@ -3045,6 +3049,8 @@ export class ClientUpdatesService {
     return {
       /** Templates staff may switch a draft to (what is on file). */
       applicableTemplates: applicableTemplates(facts),
+      /** Why the "still waiting" texts are missing from that list. */
+      templatesHeldReason: facts.decisionWaiting ? WAITING_HELD : null,
       case: {
         claimId: row.id,
         claimant: claimantName(row),
@@ -3422,8 +3428,12 @@ export class ClientUpdatesService {
         url: await withUrl(d.document.s3Key),
       });
 
+    // A date that passed without an update is staff's to settle (it stays on
+    // the case as overdue); the client is not shown it.
     const nextUpdateDate =
-      row.clientUpdateStoppedAt || updatesOff(row)
+      row.clientUpdateStoppedAt ||
+      updatesOff(row) ||
+      (row.nextClientUpdateDue ?? '') < todayBerlin()
         ? null
         : row.nextClientUpdateDue;
     return {

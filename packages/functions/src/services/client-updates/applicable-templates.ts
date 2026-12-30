@@ -33,6 +33,8 @@ export interface TemplateFacts {
   /** Released or assigned to the law firm. */
   handedOver: boolean;
   decisionOnFile: boolean;
+  /** A decision nobody has verified yet (internal). */
+  decisionWaiting: boolean;
   /** Newest first, as listContacts gives them. */
   contacts: ContactEvidence[];
   /** The last finished six-month review; null: none yet. */
@@ -113,6 +115,13 @@ export const WAITING: ClientUpdateTemplate[] = [
   'M6_ONWARD',
 ];
 
+/** M5 and M6A tell about an event, but also say no decision has come. */
+const SAYS_WAITING: ClientUpdateTemplate[] = [...WAITING, 'M5', 'M6A'];
+
+/** For staff, next to the list of templates. */
+export const WAITING_HELD =
+  'A refund decision waits to be checked: texts that say we are still waiting are not offered until it is published or rejected.';
+
 /** Why this template does not fit the case; null: it may be used. */
 export function templateProblem(
   template: ClientUpdateTemplate,
@@ -120,6 +129,8 @@ export function templateProblem(
 ): string | null {
   if (WAITING.includes(template) && f.decisionOnFile)
     return 'a decision is on file, and this text says we are waiting for one';
+  if (f.decisionWaiting && SAYS_WAITING.includes(template))
+    return 'a refund decision waits to be checked; publish or reject it first';
   const sixMonths =
     !!f.submissionDate && isFortnightlyPhase(f.submissionDate, f.today);
   switch (template) {
@@ -182,28 +193,34 @@ export function templateProblem(
  * choice of a template: with a decision on file the promised update still
  * goes out (payout spec v1.5: until the payout invitation), with a text
  * staff corrected (send-checks refuses the "still waiting" sentences); and
- * an M0 written late may still be sent.
+ * an M0 written late may still be sent. A decision nobody checked holds the
+ * draft in send-checks, with its own reason.
  */
 export function draftProblem(
   template: ClientUpdateTemplate,
   f: TemplateFacts
 ): string | null {
   if (f.decisionOnFile && WAITING.includes(template)) return null;
+  const facts = { ...f, decisionWaiting: false };
   if (template === 'M0' && f.submissionDate)
-    return templateProblem(template, { ...f, today: f.submissionDate });
-  return templateProblem(template, f);
+    return templateProblem(template, { ...facts, today: f.submissionDate });
+  return templateProblem(template, facts);
 }
 
 export function applicableTemplates(f: TemplateFacts): ClientUpdateTemplate[] {
   return CLIENT_UPDATE_TEMPLATES.filter((t) => !templateProblem(t, f));
 }
 
-/** The scheduled choice, or the general no-news text where it is untrue. */
+/**
+ * The scheduled choice, or the general no-news text where it is untrue. A
+ * decision nobody checked does not change it: the draft is held, not sent.
+ */
 export function supportedScheduled(
   chosen: ClientUpdateTemplate,
   f: TemplateFacts
 ): ClientUpdateTemplate {
-  return templateProblem(chosen, f) && !templateProblem('M3_ONWARD', f)
+  const facts = { ...f, decisionWaiting: false };
+  return templateProblem(chosen, facts) && !templateProblem('M3_ONWARD', facts)
     ? 'M3_ONWARD'
     : chosen;
 }
