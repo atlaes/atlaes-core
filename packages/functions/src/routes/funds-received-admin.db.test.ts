@@ -31,6 +31,7 @@ import { FundsService } from '../services/payout-queue/funds';
 import { PayoutFlowService } from '../services/payout-flow';
 import { setInvoiceProviderForTests } from '../services/invoicing';
 import { StatementImportService } from '../services/statement-import';
+import { confirmLayout } from '../services/statement-import/test-layout';
 import { statementMonitoring } from '../services/statement-import/overview';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -119,6 +120,7 @@ beforeAll(async () => {
     .values({ name: `Funds ${tag}`, active: true })
     .returning();
   firmId = f.id;
+  await confirmLayout(firmId, HEAD);
   for (const who of ['manager', 'case_manager', 'caller'] as const) {
     const [u] = await db
       .insert(users)
@@ -255,12 +257,26 @@ describe('bank statements', () => {
       Buffer.from(`Tag;Zweck;Wert\n01.11.26;A${tag};5,00`)
     );
     const path = `/statements/${res.id}`;
-    expect(
-      (await get('case_manager', `${path}/columns`)).preview.headers
-    ).toEqual(['Tag', 'Zweck', 'Wert']);
+    const columnMap = { valueDate: 'Tag', amount: 'Wert', reference: 'Zweck' };
+    const { preview } = await get(
+      'case_manager',
+      `${path}/columns?${new URLSearchParams(columnMap)}`
+    );
+    expect(preview).toMatchObject({
+      headers: ['Tag', 'Zweck', 'Wert'],
+      questions: [{ kind: 'signed' }],
+    });
+    // Without the answer it goes on waiting.
+    const open = (await (
+      await call('case_manager', 'POST', `${path}/process`, { columnMap })
+    ).json()) as any;
+    expect(open.statement).toMatchObject({
+      state: 'needs_columns',
+      error: expect.stringContaining('Say how it shows outgoing payments.'),
+    });
     const done = (await (
       await call('case_manager', 'POST', `${path}/process`, {
-        columnMap: { valueDate: 'Tag', amount: 'Wert', reference: 'Zweck' },
+        columnMap: { ...columnMap, amountSigned: true },
       })
     ).json()) as any;
     expect(done.statement).toMatchObject({
@@ -323,6 +339,7 @@ describe('bank statements', () => {
       (await statementMonitoring(now)).find((m) => m.firm.id === f.id)!;
     // Never uploaded: information, no warning.
     expect(await mine()).toMatchObject({ lastUpload: null, overdue: false });
+    await confirmLayout(f.id, HEAD);
     const up = async (name: string, ...rows: string[]) =>
       ((await (await send('manager', name, file(...rows), f.id)).json()) as any)
         .id as string;
@@ -367,6 +384,7 @@ describe('what a statement covers', () => {
       .insert(lawFirms)
       .values({ name: `${name} ${tag}`, active: true })
       .returning();
+    await confirmLayout(f.id, HEAD);
     return f.id;
   };
   const coverageOf = async (id: string) =>

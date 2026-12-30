@@ -108,12 +108,24 @@ export interface ColumnMap {
   amount: string;
   reference: string;
   payer: string | null;
+  /** true: outgoing amounts have a minus. false: the file does not show it. */
+  amountSigned?: boolean;
+  /** Per column nobody could explain: debit/credit marks, or nothing. */
+  meanings?: Record<string, ColumnMeaning>;
 }
+
+export type ColumnMeaning = 'marks' | 'none';
+
+export type ColumnQuestion =
+  | { kind: 'signed' }
+  | { kind: 'column'; header: string; values: string[] };
 
 export interface ColumnPreview {
   headers: string[];
   sampleRows: string[][];
   suggestedMap: Partial<ColumnMap>;
+  /** What staff have to say about the direction for this choice. */
+  questions: ColumnQuestion[];
 }
 
 export interface SmallRefund {
@@ -196,8 +208,14 @@ export async function uploadStatement(
   return data;
 }
 
-export async function getColumns(id: string): Promise<ColumnPreview> {
-  const { data } = await apiClient.get(`${BASE}/statements/${id}/columns`);
+export async function getColumns(
+  id: string,
+  chosen: Partial<ColumnMap>
+): Promise<ColumnPreview> {
+  const { valueDate, amount, reference, payer } = chosen;
+  const { data } = await apiClient.get(`${BASE}/statements/${id}/columns`, {
+    params: { valueDate, amount, reference, payer: payer || undefined },
+  });
   return data.preview;
 }
 

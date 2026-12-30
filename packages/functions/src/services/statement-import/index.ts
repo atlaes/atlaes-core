@@ -61,13 +61,13 @@ import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
 import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
   bookingDateOf,
-  certainColumnMap,
   extractRows,
   findHeaderRow,
-  headerLabels,
+  layoutKey,
   cellText,
   isCompleteMap,
   suggestColumnMap,
+  tableHeaders,
   type StatementColumnMap,
   type StatementRow,
 } from './columns';
@@ -77,6 +77,7 @@ import {
   type MatchCandidate,
   type MatchReason,
 } from './match';
+import type { DirectionQuestion } from './direction';
 import { readStatementGrid, statementLineHash } from './parse';
 import { lockStatements, receiveStatement } from './receive';
 import { rowPeriod, statedPeriod } from './coverage';
@@ -99,7 +100,8 @@ export interface StatementPreview {
   headerRowIndex: number;
   sampleRows: string[][];
   suggestedMap: Partial<StatementColumnMap>;
-  lastMap: StatementColumnMap | null;
+  /** For this choice of columns (default: the suggested one). */
+  questions: DirectionQuestion[];
 }
 
 export interface StatementLineView {
@@ -157,8 +159,19 @@ const POSSIBLE_DUPLICATE =
 const similarNote = (credits: SimilarCredit[]) =>
   `Possible duplicate: a credit with the same amount or reference came within 14 days (${describeSimilar(credits)}). A manager has to decide whether these are two payments.`;
 
-const directionNote = (amount: number) =>
-  `The file does not say for certain whether these EUR ${amount.toFixed(2)} came in or went out, so nothing was booked. Compare it with the bank statement: record it on the case by hand if it came in, dismiss this row if it went out.`;
+const directionNote = (amount: number, reason: string | null) =>
+  `The file does not say for certain whether these EUR ${amount.toFixed(2)} came in or went out, so nothing was booked. ${reason ?? ''} Compare it with the bank statement: record it on the case by hand if it came in, dismiss this row if it went out.`;
+
+/** Why the file waits until staff have looked at its columns. */
+const waitsFor = (questions: DirectionQuestion[]) =>
+  [
+    'Nothing was booked: this file does not say clearly which payments came in and which went out.',
+    ...questions.map((q) =>
+      q.kind === 'signed'
+        ? 'Say how it shows outgoing payments.'
+        : `Say what the column "${q.header}" means (${q.values.join(', ')}).`
+    ),
+  ].join(' ');
 
 const usableMap = (map: unknown): StatementColumnMap | null =>
   isCompleteMap(map as Partial<StatementColumnMap> | null)
@@ -270,45 +283,54 @@ export class StatementImportService {
     };
   }
 
-  /** The columns of the firm's last processed statement. */
-  private static async lastColumns(
+  /** What staff confirmed for a file of this firm with the same columns. */
+  private static async confirmedColumns(
     firmId: string,
-    tx: any = db
+    headers: string[]
   ): Promise<StatementColumnMap | null> {
-    const [row] = await tx
+    const [row] = await db
       .select({ columnMap: statementImports.columnMap })
       .from(statementImports)
       .where(
         and(
           eq(statementImports.lawFirmId, firmId),
-          eq(statementImports.state, 'done')
+          eq(statementImports.state, 'done'),
+          sql`${statementImports.columnMap} ->> 'layout' = ${layoutKey(headers)}`
         )
       )
-      .orderBy(desc(statementImports.createdAt))
+      .orderBy(desc(statementImports.processedAt))
       .limit(1);
     return usableMap(row?.columnMap);
   }
 
   /** The table of a stored file, for staff to choose its columns. */
-  static async previewImport(importId: string): Promise<StatementPreview> {
+  static async previewImport(
+    importId: string,
+    chosen?: Partial<StatementColumnMap>
+  ): Promise<StatementPreview> {
     const row = await this.importRow(importId);
     if (!row.s3Key) throw new Error('File not found');
     return this.preview(
       row.lawFirmId,
       row.fileName,
-      await downloadFile(row.s3Key)
+      await downloadFile(row.s3Key),
+      chosen
     );
   }
 
   static async preview(
     firmId: string,
     fileName: string,
-    buf: Buffer
+    buf: Buffer,
+    chosen?: Partial<StatementColumnMap>
   ): Promise<StatementPreview> {
     const { kind, grid } = readStatementGrid(fileName, buf);
     const headerRowIndex = findHeaderRow(grid);
-    const headers = headerLabels(grid[headerRowIndex] ?? []);
-    const lastMap = await this.lastColumns(firmId);
+    const headers = tableHeaders(grid, headerRowIndex);
+    const confirmed = await this.confirmedColumns(firmId, headers);
+    const suggestedMap = confirmed ?? suggestColumnMap(headers);
+    const map = isCompleteMap(chosen) ? chosen : suggestedMap;
+    const named = [map.valueDate, map.amount, map.reference];
     return {
       fileKind: kind,
       headers,
@@ -316,8 +338,16 @@ export class StatementImportService {
       sampleRows: grid
         .slice(headerRowIndex + 1, headerRowIndex + 6)
         .map((r) => headers.map((_, i) => cellText(r?.[i]))),
-      suggestedMap: suggestColumnMap(headers, lastMap),
-      lastMap,
+      suggestedMap,
+      // Open whatever was answered: the form shows every question.
+      questions:
+        isCompleteMap(map) && named.every((h) => headers.includes(h!))
+          ? extractRows(
+              grid,
+              { ...map, amountSigned: undefined, meanings: undefined },
+              headerRowIndex
+            ).questions
+          : [],
     };
   }
 
@@ -419,14 +449,14 @@ export class StatementImportService {
       const buf = given.buf ?? (await downloadFile(imp.s3Key!));
       const { kind, grid, delimiter } = readStatementGrid(imp.fileName, buf);
       const headerRowIndex = findHeaderRow(grid);
-      const headers = headerLabels(grid[headerRowIndex] ?? []);
+      const headers = tableHeaders(grid, headerRowIndex);
       const map = isCompleteMap(given.columnMap)
         ? given.columnMap
-        : certainColumnMap(headers, await this.lastColumns(imp.lawFirmId));
+        : await this.confirmedColumns(imp.lawFirmId, headers);
       if (!map) {
         await notDone(
           'needs_columns',
-          'The columns of this file are not known. Choose them to process it.'
+          'The columns of this file were not confirmed yet. Choose them to process it.'
         );
         return;
       }
@@ -435,8 +465,15 @@ export class StatementImportService {
         amount: map.amount,
         reference: map.reference,
         payer: map.payer ?? null,
+        amountSigned: map.amountSigned,
+        meanings: map.meanings,
+        layout: layoutKey(headers),
       };
       const parsed = extractRows(grid, columnMap, headerRowIndex);
+      if (parsed.questions.length) {
+        await notDone('needs_columns', waitsFor(parsed.questions));
+        return;
+      }
       const head = grid
         .slice(0, headerRowIndex)
         .map((r) => (r ?? []).map(cellText).filter(Boolean).join(' '));
@@ -561,9 +598,11 @@ export class StatementImportService {
         const undecidedRow = r.direction === 'unknown' && r.amount != null;
         if (undecidedRow) {
           status = 'invalid';
-          note = directionNote(r.amount!);
-        } else if (r.amount == null || r.valueDate == null) status = 'invalid';
-        else if (r.direction === 'debit' || r.amount <= 0) status = 'debit';
+          note = directionNote(r.amount!, r.reason);
+        } else if (r.amount == null || r.valueDate == null) {
+          status = 'invalid';
+          note = r.reason ?? 'The value date could not be read.';
+        } else if (r.direction === 'debit' || r.amount <= 0) status = 'debit';
         else {
           // Identical lines in one file are separate payments. As many of
           // them as were imported before are those same payments again.

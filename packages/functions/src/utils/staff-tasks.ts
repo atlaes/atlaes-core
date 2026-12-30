@@ -131,6 +131,9 @@ export const MANUAL_TASK_TYPES = STAFF_TASK_TYPE_KEYS.filter(
 export const isManualTaskType = (t: string) =>
   (MANUAL_TASK_TYPES as string[]).includes(t);
 
+/** Without an owner these are in the My Work of every manager. */
+export const MANAGER_POOL_TYPES: StaffTaskType[] = ['possible_duplicate'];
+
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
 export type StaffTaskStatus = (typeof STAFF_TASK_STATUSES)[number];
 export const STAFF_TASK_PRIORITIES = ['normal', 'urgent'] as const;

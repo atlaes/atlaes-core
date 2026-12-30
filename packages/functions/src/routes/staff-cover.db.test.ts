@@ -107,8 +107,12 @@ const alertsOf = async (id: string) =>
         eq(staffTaskEvents.action, 'overdue_alerted')
       )
     );
+// Without duplicates nobody owns: every manager has those, also the ones that
+// other test files leave in this database.
 const idsOf = (res: { body: any }): string[] =>
-  res.body.tasks.map((t: any) => t.id);
+  res.body.tasks
+    .filter((t: any) => t.type !== 'possible_duplicate' || t.ownerId)
+    .map((t: any) => t.id);
 const mine = (who: Who) => call(who, 'GET', '/staff-tasks?owner=me&limit=200');
 const away = (who: Who, substitute: Who | null, over: object = {}) =>
   call('manager', 'POST', '/staff-cover/absences', {

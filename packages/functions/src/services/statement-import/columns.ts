@@ -2,11 +2,19 @@
  * Account-statement column mapping. The firm's export layout is not known
  * yet (platform brief Part 2, E1), so the four fields we need — value
  * date, amount, payment reference, payer — are mapped to header labels:
- * auto-suggested from `STATEMENT_COLUMN_CANDIDATES`, confirmed or changed
- * per upload in the portal, and the last mapping is remembered per firm.
+ * auto-suggested from `STATEMENT_COLUMN_CANDIDATES`, confirmed or changed by
+ * staff together with how the file shows outgoing payments (./direction.ts),
+ * and remembered per firm and layout. Nothing is booked from a layout that
+ * was never confirmed.
  */
 
-import { directionReader, type Direction } from './direction';
+import {
+  directionReader,
+  type Direction,
+  type DirectionAnswers,
+  type DirectionQuestion,
+  type DirectionRule,
+} from './direction';
 import type { CellValue } from './xlsx';
 
 export const STATEMENT_FIELDS = [
@@ -18,11 +26,13 @@ export const STATEMENT_FIELDS = [
 export type StatementField = (typeof STATEMENT_FIELDS)[number];
 
 /** Header label per field; `payer` may be left unmapped. */
-export interface StatementColumnMap {
+export interface StatementColumnMap extends DirectionAnswers {
   valueDate: string;
   amount: string;
   reference: string;
   payer: string | null;
+  /** `layoutKey` of the file staff confirmed it for; set by the server. */
+  layout?: string;
 }
 
 /**
@@ -121,6 +131,21 @@ export function headerLabels(row: CellValue[]): string[] {
   });
 }
 
+/**
+ * The labels of the whole table: a column with values but without a heading
+ * cell counts too, else nobody would see that it is there.
+ */
+export function tableHeaders(
+  grid: CellValue[][],
+  headerRowIndex: number
+): string[] {
+  const row = [...(grid[headerRowIndex] ?? [])];
+  for (const r of grid.slice(headerRowIndex + 1))
+    for (let i = row.length; i < (r?.length ?? 0); i++)
+      if (cellText(r[i])) while (row.length <= i) row.push(null);
+  return headerLabels(row);
+}
+
 export function suggestColumnMap(
   headers: string[],
   preferred?: Partial<StatementColumnMap> | null
@@ -161,37 +186,8 @@ export function suggestColumnMap(
   return out;
 }
 
-/** A column that says debit or credit apart from an amount without a sign. */
-const SIGN_COLUMN = /^(soll|soll haben|s h|sh|.*kennzeichen)$/;
-
-/**
- * The mapping to use without asking anybody: the one confirmed last time if
- * the file still has those columns, else one where every label is exactly a
- * known one. Null = staff have to choose the columns.
- */
-export function certainColumnMap(
-  headers: string[],
-  last?: Partial<StatementColumnMap> | null
-): StatementColumnMap | null {
-  if (
-    isCompleteMap(last) &&
-    [last.valueDate, last.amount, last.reference, last.payer].every(
-      (h) => h == null || headers.includes(h)
-    )
-  )
-    return last;
-  if (headers.some((h) => SIGN_COLUMN.test(normalizeLabel(h)))) return null;
-  const map = suggestColumnMap(headers);
-  const exact = (field: StatementField) =>
-    map[field] != null &&
-    STATEMENT_COLUMN_CANDIDATES[field]
-      .map(normalizeLabel)
-      .includes(normalizeLabel(map[field]!));
-  if (!isCompleteMap(map)) return null;
-  if (!exact('valueDate') || !exact('amount') || !exact('reference'))
-    return null;
-  return { ...map, payer: exact('payer') ? map.payer : null };
-}
+/** The columns of a table; a saved choice counts only for the very same. */
+export const layoutKey = (headers: string[]): string => JSON.stringify(headers);
 
 export function isCompleteMap(
   m: Partial<StatementColumnMap> | null | undefined
@@ -209,6 +205,7 @@ export function parseAmount(v: CellValue | undefined): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   if (typeof v !== 'string') return null;
   let s = v.trim().replace(/ /g, ' ');
+  // A minus is a minus, however often it is written.
   let sign = 1;
   if (/\s*(S|Soll|D|DR|DBIT)$/i.test(s)) {
     sign = -1;
@@ -216,15 +213,15 @@ export function parseAmount(v: CellValue | undefined): number | null {
   } else s = s.replace(/\s*(H|Haben|C|CR|CRDT)$/i, '');
   s = s.replace(/EUR|€/gi, '').replace(/\s+/g, '');
   if (/^\(.*\)$/.test(s)) {
-    sign = -sign;
+    sign = -1;
     s = s.slice(1, -1);
   }
   if (s.endsWith('-')) {
-    sign = -sign;
+    sign = -1;
     s = s.slice(0, -1);
   }
   if (s.startsWith('-')) {
-    sign = -sign;
+    sign = -1;
     s = s.slice(1);
   } else if (s.startsWith('+')) s = s.slice(1);
   if (!/^[\d.,']+$/.test(s)) return null;
@@ -304,6 +301,10 @@ export interface StatementRow {
   /** Negative for a debit; without a sign while the direction is unknown. */
   amount: number | null;
   direction: Direction;
+  /** What makes it incoming or outgoing; null while that is unknown. */
+  rule: DirectionRule | null;
+  /** Why the direction is unknown; for staff. */
+  reason: string | null;
   reference: string;
   payer: string;
   raw: Record<string, string>;
@@ -314,6 +315,8 @@ export interface ParsedStatement {
   headerRowIndex: number;
   /** Where the amounts are: the chosen column, then separate Soll/Haben. */
   amountColumns: number[];
+  /** Staff have to answer these before any row counts. */
+  questions: DirectionQuestion[];
   rows: StatementRow[];
 }
 
@@ -323,7 +326,7 @@ export function extractRows(
   map: StatementColumnMap,
   headerRowIndex = findHeaderRow(grid)
 ): ParsedStatement {
-  const headers = headerLabels(grid[headerRowIndex] ?? []);
+  const headers = tableHeaders(grid, headerRowIndex);
   const idx = (label: string | null) =>
     label == null ? -1 : headers.indexOf(label);
   const iDate = idx(map.valueDate);
@@ -344,9 +347,10 @@ export function extractRows(
   }
   const direction = directionReader(
     headers,
-    grid.slice(headerRowIndex + 1).map((r) => (r ?? []).map(cellText)),
+    grid.slice(headerRowIndex + 1),
     iAmount,
-    [iDate, iRef, iPayer],
+    { date: iDate, reference: iRef, payer: iPayer },
+    map,
     parseAmount
   );
   const rows: StatementRow[] = [];
@@ -363,7 +367,7 @@ export function extractRows(
     rows.push({
       line,
       valueDate: parseStatementDate(cells[iDate]),
-      ...direction.read(cells.map(cellText), parseAmount(cells[iAmount])),
+      ...direction.read(cells),
       reference: cellText(cells[iRef]).replace(/\s+/g, ' '),
       payer: iPayer >= 0 ? cellText(cells[iPayer]).replace(/\s+/g, ' ') : '',
       raw,
@@ -372,7 +376,8 @@ export function extractRows(
   return {
     headers,
     headerRowIndex,
-    amountColumns: [iAmount, ...direction.amountColumns],
+    amountColumns: direction.amountColumns,
+    questions: direction.questions,
     rows,
   };
 }

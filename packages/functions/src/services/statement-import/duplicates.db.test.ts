@@ -16,6 +16,8 @@ import {
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { StaffTasksService } from '../staff-tasks';
+import { confirmLayout } from './test-layout';
 import { StatementImportService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -56,6 +58,7 @@ const upload = (...rows: string[]) =>
       ['Valuta;Verwendungszweck;Zahler;Betrag', ...rows].join('\n')
     ),
   });
+const NIL = '00000000-0000-4000-8000-000000000000';
 const statuses = (r: { lines: { status: string }[] }) =>
   r.lines.map((l) => l.status);
 const receipts = (claimId: string) =>
@@ -83,6 +86,7 @@ beforeAll(async () => {
     .values({ name: `Duplicates ${tag}`, active: true })
     .returning();
   firmId = f.id;
+  await confirmLayout(firmId, 'Valuta;Verwendungszweck;Zahler;Betrag');
   for (const role of ['manager', 'case_manager'] as const) {
     const [u] = await db
       .insert(users)
@@ -244,6 +248,23 @@ describe('possible duplicates', () => {
       claimId: b.id,
       sourceId: b.id,
     });
+    // Nobody is chosen in Settings: it is in every manager's My Work, and
+    // in no case manager's.
+    expect(task.ownerId).toBeNull();
+    const mine = async (id: string, role: 'manager' | 'case_manager') =>
+      (
+        await StaffTasksService.list({ owner: 'me', limit: 200 }, { id, role })
+      ).tasks.some((t) => t.id === task.id);
+    expect(await mine(manager, 'manager')).toBe(true);
+    expect(await mine(NIL, 'manager')).toBe(true);
+    expect(await mine(caseManager, 'case_manager')).toBe(false);
+    // With an owner it is theirs alone.
+    const own = (ownerId: string | null) =>
+      db.update(staffTasks).set({ ownerId }).where(eq(staffTasks.id, task.id));
+    await own(manager);
+    expect(await mine(manager, 'manager')).toBe(true);
+    expect(await mine(NIL, 'manager')).toBe(false);
+    await own(null);
     // Another one for the same case: still one task.
     const two = (await upload(b.row('1.700,00', '23.12.26'))).lines[0].id;
     expect(await tasks(b.id)).toHaveLength(1);

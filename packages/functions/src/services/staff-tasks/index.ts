@@ -44,6 +44,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { can } from '../../utils/staff-roles';
 import {
+  MANAGER_POOL_TYPES,
   STAFF_TASK_TYPE_KEYS,
   isManualTaskType,
   mayAssign,
@@ -338,7 +339,15 @@ export class StaffTasksService {
           ? await needsManager(cover)
           : isNull(staffTasks.ownerId)
         : filters.owner === 'me'
-          ? await workOf(viewer.id, cover)
+          ? or(
+              await workOf(viewer.id, cover),
+              can(viewer.role, 'tasks.manage')
+                ? and(
+                    isNull(staffTasks.ownerId),
+                    inArray(staffTasks.type, MANAGER_POOL_TYPES)
+                  )
+                : undefined
+            )
           : filters.owner
             ? eq(staffTasks.ownerId, filters.owner)
             : undefined,

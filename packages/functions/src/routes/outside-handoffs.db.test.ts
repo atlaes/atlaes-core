@@ -180,6 +180,7 @@ describe('payments', () => {
         amount: 'Betrag',
         reference: 'Verwendungszweck',
         payer: 'Beguenstigter/Zahlungspflichtiger',
+        amountSigned: true,
       },
     });
   const lineOf = (id: string) => one(statementLines, eq(statementLines.id, id));

@@ -107,7 +107,9 @@ export function StaffTaskOwnersCard() {
                   <option value="">
                     {review
                       ? 'Nobody (the person asking chooses)'
-                      : 'Nobody (unassigned)'}
+                      : key === 'possible_duplicate'
+                        ? 'Every manager'
+                        : 'Nobody (unassigned)'}
                   </option>
                   {current && !known && (
                     <option value={current}>
