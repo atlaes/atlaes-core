@@ -41,7 +41,12 @@ const letter = {
   case: { claimId: 'c1' },
   knownCase: null,
   matchMethod: 'vsnr_name',
-  reading: { deadline: null, deadlineConfirmed: false, original: null },
+  reading: {
+    deadline: null,
+    deadlineConfirmed: false,
+    original: null,
+    blankPages: [] as number[],
+  },
 };
 const reading = readLetterFacts([
   'Bitte senden Sie uns Ihren Reisepass bis zum 15.01.2027.',
@@ -141,6 +146,10 @@ describe('what is open', () => {
       []
     );
     expect(openItems({ ...waiting, status: 'outside' }, review)).toEqual([]);
+    const noText = { ...letter.reading, blankPages: [2] };
+    expect(openItems({ ...letter, reading: noText }, review)).toContain(
+      'Look at page 2: no text was found on it'
+    );
   });
 
   it('suggests a step by the kind a person confirmed', () => {
@@ -181,7 +190,11 @@ describe('notices', () => {
   });
 
   it('marks a deadline nobody confirmed', () => {
-    const b = { deadline: '2027-01-15', original: 'needed' as const };
+    const b = {
+      deadline: '2027-01-15',
+      original: 'needed' as const,
+      blankPages: [],
+    };
     expect(
       badges({ ...b, deadlineConfirmed: false }, true, date).map((x) => x.text)
     ).toEqual([

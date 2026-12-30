@@ -639,7 +639,12 @@ export interface Actor {
 }
 
 const CACHE_MS = 30_000;
-let cache: { at: number; rows: Map<string, OpsSettingView> } | null = null;
+let cache: {
+  at: number;
+  rows: Map<string, OpsSettingView>;
+  /** Saved, but not in a form this version knows. */
+  invalid: Set<string>;
+} | null = null;
 
 /** Tests only (and after every change). */
 export function clearOpsSettingsCache(): void {
@@ -658,11 +663,15 @@ async function load(): Promise<Map<string, OpsSettingView>> {
     .from(opsSettings)
     .leftJoin(users, eq(users.id, opsSettings.updatedBy));
   const map = new Map<string, OpsSettingView>();
+  const invalid = new Set<string>();
   for (const r of rows) {
     if (!(r.key in SETTINGS)) continue;
     const key = r.key as OpsSettingKey;
     const parsed = SETTINGS[key].schema.safeParse(r.value);
-    if (!parsed.success) continue;
+    if (!parsed.success) {
+      invalid.add(key);
+      continue;
+    }
     map.set(key, {
       key,
       label: SETTINGS[key].label,
@@ -672,7 +681,7 @@ async function load(): Promise<Map<string, OpsSettingView>> {
       updatedByEmail: r.updatedByEmail ?? null,
     });
   }
-  cache = { at: Date.now(), rows: map };
+  cache = { at: Date.now(), rows: map, invalid };
   return map;
 }
 
@@ -865,13 +874,22 @@ export class OpsSettingsService {
   }
 
   /** When the setting cannot be read, nothing is sent for translation. */
+  /** Unknown counts as off: then no letter is sent anywhere. */
   static async letterTranslation(): Promise<LetterTranslationSetting> {
+    return (
+      (await this.letterTranslationIfKnown()) ?? DEFAULT_LETTER_TRANSLATION
+    );
+  }
+
+  /** Null: it could not be loaded. For rules that must not be lifted by that. */
+  static async letterTranslationIfKnown(): Promise<LetterTranslationSetting | null> {
     try {
-      return view('letter_translation', await load())
-        .value as LetterTranslationSetting;
+      const rows = await load();
+      if (cache?.invalid.has('letter_translation')) return null;
+      return view('letter_translation', rows).value as LetterTranslationSetting;
     } catch (error) {
       logger.error('Ops setting load failed', toErrorMeta(error));
-      return DEFAULT_LETTER_TRANSLATION;
+      return null;
     }
   }
 

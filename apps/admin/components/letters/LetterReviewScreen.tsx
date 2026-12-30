@@ -452,7 +452,7 @@ function Panes({
             {current?.translation ?? (
               <span className="text-gray-500">
                 {current?.blank
-                  ? 'No text was found on this page: it looks blank. Compare it with the original.'
+                  ? 'No text was found on this page. Look at the scan: it can be blank, or too faint to read.'
                   : current && !current.readable
                     ? 'This page could not be read. Look at the original.'
                     : 'No translation of this page.'}
@@ -508,7 +508,10 @@ function OriginalCheck({
   // Not read at all: a person can say that they read it, rule or not.
   const unread = review.translation.status === 'failed' && !review.pages.length;
   const needed =
-    open && (!!l.reading?.original || (unread && !review.original));
+    open &&
+    (!!l.reading?.original ||
+      !!l.reading?.blankPages.length ||
+      (unread && !review.original));
   const ready = note.trim().length >= 3 && !check.isPending;
   return (
     <section
@@ -651,7 +654,11 @@ function TechnicalDetails({
           <div key={i}>
             <p className="font-medium">
               {p.page ? `Page ${p.page}` : 'All pages'}
-              {p.blank ? ' (blank)' : p.readable ? '' : ' (not readable)'}
+              {p.blank
+                ? ' (no text found)'
+                : p.readable
+                  ? ''
+                  : ' (not readable)'}
             </p>
             <pre className="whitespace-pre-wrap break-words">{p.original}</pre>
           </div>

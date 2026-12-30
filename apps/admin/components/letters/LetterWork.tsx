@@ -349,15 +349,16 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
   const [due, setDue] = useState('');
   const [source, setSource] = useState<'customer' | 'file'>('customer');
   const [note, setNote] = useState('');
+  const [blank, setBlank] = useState<number[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [override, setOverride] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
 
   const complete = useMutation({
     mutationFn: () =>
-      completeLetter(
-        l.id,
-        action === 'record_decision'
+      completeLetter(l.id, {
+        blankPages: blank,
+        ...(action === 'record_decision'
           ? {
               action,
               receivedAt,
@@ -375,8 +376,8 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
                 infoRequestSource: source,
                 note: note.trim() || null,
               }
-            : { action, note: note.trim() }
-      ),
+            : { action, note: note.trim() }),
+      }),
     onSuccess: refresh,
   });
   // Not a decision by default: a rejection, or the extraction said so. Any
@@ -389,7 +390,8 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
   const mustConfirm =
     l.letterType !== 'refund_decision' ||
     needsDecisionConfirmation(complete.error);
-  const ready =
+  const noText = l.reading?.blankPages ?? [];
+  const filled =
     action === 'record_decision'
       ? (!blocked || overridden) &&
         !!receivedAt &&
@@ -398,6 +400,7 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
       : action === 'notify_client'
         ? !!customerAction.trim()
         : !!note.trim();
+  const ready = filled && noText.every((p) => blank.includes(p));
 
   const options = [
     ['record_decision', 'Record decision'],
@@ -570,6 +573,35 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
           className={inputClass}
         />
       </Field>
+      {noText.map((page) => (
+        <div
+          key={page}
+          className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-gray-800"
+        >
+          <p>
+            No text was found on page {page}: look at the scan. If something
+            stands there, have a German reader check the original in the{' '}
+            <Link href={`/letters/${l.id}`} className="font-medium underline">
+              full-screen review
+            </Link>
+            .
+          </p>
+          <label className="mt-2 flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={blank.includes(page)}
+              onChange={(e) =>
+                setBlank(
+                  e.target.checked
+                    ? [...blank, page]
+                    : blank.filter((p) => p !== page)
+                )
+              }
+            />
+            Page {page} is blank
+          </label>
+        </div>
+      ))}
       <Button
         variant="primary"
         disabled={!ready || complete.isPending}

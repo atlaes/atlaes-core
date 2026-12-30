@@ -120,8 +120,10 @@ export const isReadable = (page: string) =>
   /[\p{L}\d]{2}/u.test(plainText(page));
 
 /**
- * Nothing on the page, or only its number: the empty back of a scan. A page
- * where the reading found a picture and no text is unreadable, not blank.
+ * No text was found on the page, or only its number: probably the empty back
+ * of a scan, but it can also be too faint to read. So the person who closes
+ * the letter confirms it (./original-check.ts). A page where the reading
+ * found a picture and no text is unreadable, not blank.
  */
 export const isBlank = (page: string) => /^[\s\-–—.]*\d?[\s\-–—.]*$/.test(page);
 

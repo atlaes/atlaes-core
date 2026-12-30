@@ -43,6 +43,8 @@ import {
   isUnderstood,
   isWaiting,
   mayCheckOriginal,
+  needsLegibleCopy,
+  pagesToConfirm,
   textOf,
   textsOf,
 } from './original-check';
@@ -147,6 +149,8 @@ export interface LetterBadge {
   deadlineConfirmed: boolean;
   /** Null: nothing holds the letter up. */
   original: 'needed' | 'legible_copy' | 'translating' | null;
+  /** No text was found on them: to confirm as blank before closing. */
+  blankPages: number[];
 }
 
 export async function letterBadges(
@@ -156,7 +160,7 @@ export async function letterBadges(
   const [texts, facts, setting] = await Promise.all([
     textsOf(ids),
     factsOf(ids),
-    OpsSettingsService.letterTranslation(),
+    OpsSettingsService.letterTranslationIfKnown(),
   ]);
   const out = new Map<string, LetterBadge>();
   for (const l of letters) {
@@ -165,13 +169,13 @@ export async function letterBadges(
       .filter((f) => f.letterId === l.id && f.field === 'deadline')
       .at(-1);
     if (!text && !decided) continue;
-    const held =
+    const ruled =
       !!text &&
       isCheckRequired(text, setting) &&
       isOpen(l) &&
       l.status !== 'outside' &&
-      !isUnderstood(text) &&
       (await covered(l));
+    const held = ruled && (!isUnderstood(text) || needsLegibleCopy(text));
     out.set(l.id, {
       deadline: decided
         ? (decided.value as string | null)
@@ -184,6 +188,7 @@ export async function letterBadges(
           : isWaiting(text)
             ? 'translating'
             : 'needed',
+      blankPages: ruled ? pagesToConfirm(text) : [],
     });
   }
   return out;
@@ -196,7 +201,7 @@ export interface ReviewPage {
   page: number | null;
   original: string;
   readable: boolean;
-  /** Nothing on it, e.g. the empty back of a scan: needs no translation. */
+  /** No text was found on it, e.g. the empty back of a scan. */
   blank: boolean;
   translation: string | null;
   problems: string[];
@@ -294,7 +299,7 @@ export async function letterReview(
   const [text, facts, setting, mayCheck, claim] = await Promise.all([
     textOf(db, letter.id),
     factsOf([letter.id]),
-    OpsSettingsService.letterTranslation(),
+    OpsSettingsService.letterTranslationIfKnown(),
     mayCheckOriginal(viewer.id, viewer.role),
     claimId
       ? db
@@ -348,9 +353,9 @@ export async function letterReview(
       status: text?.translationStatus ?? null,
       attempts: text?.translationAttempts ?? 0,
       error: text?.translationError ?? null,
-      enabled: setting.enabled,
+      enabled: !!setting?.enabled,
       checkRequired: !!text && isCheckRequired(text, setting),
-      mayRequest: setting.enabled && text?.translationStatus === 'off',
+      mayRequest: !!setting?.enabled && text?.translationStatus === 'off',
     },
     original:
       text?.originalOutcome && text.originalCheckedAt

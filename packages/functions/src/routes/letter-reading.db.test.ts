@@ -30,7 +30,10 @@ import {
   translationsDone,
   translator,
 } from '../services/drv-letters/translation';
-import { OpsSettingsService } from '../services/ops-settings';
+import {
+  clearOpsSettingsCache,
+  OpsSettingsService,
+} from '../services/ops-settings';
 import { letterWorld } from '../test/letters';
 
 const w = letterWorld();
@@ -394,7 +397,7 @@ describe('letters that waited for the translation', () => {
     expect(times()).toBe(1);
   });
 
-  it('a blank back of a scan needs no reader and is not sent', async () => {
+  it('a page without text needs no reader and is not sent', async () => {
     await setting({ enabled: true });
     const c = await newCase();
     const l = await clientLetter(c, [c.letter, ' \n', '- 3 -']);
@@ -405,6 +408,113 @@ describe('letters that waited for the translation', () => {
       await call('case_manager', 'GET', `/admin/letters/${l.id}/review`)
     ).body;
     expect(review.pages.map((p: any) => p.blank)).toEqual([false, true, true]);
+  });
+});
+
+describe('a page where no text was found', () => {
+  const close = (id: string, blankPages?: number[]) =>
+    call('case_manager', 'POST', `/admin/letters/${id}/complete`, {
+      action: 'mark_handled',
+      note: 'Nothing to do',
+      blankPages,
+    });
+  const card = async (id: string) =>
+    (await w.queue('&tab=to_review')).letters.find((x: any) => x.id === id);
+
+  it('is confirmed as blank by whoever closes the letter', async () => {
+    await setting({ enabled: true });
+    const c = await newCase();
+    const l = await clientLetter(c, [c.letter, '', '- 3 -']);
+    expect((await textRow(l.id)).translationStatus).toBe('done');
+    expect((await card(l.id)).reading).toMatchObject({
+      original: null,
+      blankPages: [2, 3],
+    });
+    for (const pages of [undefined, [2], [1, 3]]) {
+      const r = await close(l.id, pages);
+      expect(r.status).toBe(409);
+      expect(r.body.code).toBe('blank_pages_unconfirmed');
+    }
+    expect((await close(l.id, [2])).body.error).toContain(
+      'No text was found on page 3: look at the scan'
+    );
+    expect((await close(l.id, [2, 3])).status).toBe(200);
+  });
+
+  it('that has text after all: the German reader decides', async () => {
+    await setting({ enabled: true });
+    const c = await newCase();
+    const l = await clientLetter(c, [c.letter, '']);
+    await check('manager', l.id, 'legible_copy');
+    const r = await close(l.id, [2]);
+    expect(r.status).toBe(409);
+    expect(r.body.error).toContain('legible copy');
+    expect((await card(l.id)).reading.original).toBe('legible_copy');
+    await check('manager', l.id);
+    expect((await close(l.id)).status).toBe(200);
+  });
+
+  it('holds nothing up while the rule is not active', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, [c.letter, '']);
+    expect((await card(l.id)).reading.blankPages).toEqual([]);
+    expect((await close(l.id)).status).toBe(200);
+  });
+});
+
+describe('the setting cannot be loaded', () => {
+  /** Only the query of the settings fails. */
+  async function withoutSettings(fn: () => Promise<void>) {
+    const select = db.select.bind(db) as any;
+    const spy = vi.spyOn(db, 'select').mockImplementation(((fields: any) => {
+      if (fields?.updatedByEmail) throw new Error('Database away');
+      return select(fields);
+    }) as any);
+    clearOpsSettingsCache();
+    try {
+      await fn();
+    } finally {
+      spy.mockRestore();
+      clearOpsSettingsCache();
+    }
+  }
+
+  it('the block and its task stay, and the message says why', async () => {
+    await readers();
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    await withoutSettings(async () => {
+      await age(l.id);
+      await sweepLetterReading();
+      expect((await original(l.id)).status).toBe('open');
+      const r = await complete(l.id);
+      expect(r.status).toBe(409);
+      expect(r.body.error).toContain('could not be loaded');
+      expect((await original(l.id)).status).toBe('open');
+      expect(sent).toEqual([]);
+    });
+    await setting({});
+    expect((await complete(l.id)).status).toBe(200);
+  });
+
+  it('a saved value nobody can read counts as not loaded', async () => {
+    await readers();
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    await db
+      .update(opsSettings)
+      .set({ value: { enabled: 'maybe' } })
+      .where(eq(opsSettings.key, 'letter_translation'));
+    clearOpsSettingsCache();
+    expect((await complete(l.id)).status).toBe(409);
+  });
+
+  it('a letter without the rule is not held up by it', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    await withoutSettings(async () => {
+      expect((await complete(l.id)).status).toBe(200);
+    });
   });
 });
 
@@ -627,6 +737,7 @@ describe('values read from the letter', () => {
       deadline: '2027-01-15',
       deadlineConfirmed: false,
       original: 'needed',
+      blankPages: [],
     });
     expect((await taskOf(`drv_letter:${l.id}`)).hardDeadline).toBeNull();
   });

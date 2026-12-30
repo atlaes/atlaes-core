@@ -115,7 +115,9 @@ export async function sweepLetterReading(
     }
   );
 
-  const setting = await OpsSettingsService.letterTranslation();
+  // Null: not known now. Then no task opens or closes by the rule.
+  const setting = await OpsSettingsService.letterTranslationIfKnown();
+  const active = !!setting && isRuleActive(setting);
   const open = and(
     ne(lawFirmLetters.status, 'outside'),
     or(
@@ -126,7 +128,7 @@ export async function sweepLetterReading(
   );
 
   // Came in while the translation was turned off.
-  if (setting.enabled)
+  if (setting?.enabled)
     await each(
       await db
         .select({ id: letterTexts.letterId })
@@ -185,9 +187,7 @@ export async function sweepLetterReading(
     isNull(letterTexts.pages),
     gte(letterTexts.readAttempts, MAX_READ_ATTEMPTS)
   );
-  const required = isRuleActive(setting)
-    ? eq(letterTexts.checkRequired, true)
-    : undefined;
+  const required = active ? eq(letterTexts.checkRequired, true) : undefined;
   await each(
     await db
       .select({ id: letterTexts.letterId })
@@ -216,7 +216,7 @@ export async function sweepLetterReading(
   );
 
   // The rule is turned off: its open tasks go.
-  if (!isRuleActive(setting))
+  if (setting && !active)
     await each(
       await db
         .select({ id: letterTexts.letterId })

@@ -230,6 +230,7 @@ adminLetters.post('/:id/dismiss', validateUuidParams('id'), async (c) => {
   }
 });
 
+const blankPages = z.array(z.number().int().min(1)).max(500).optional();
 const completeSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('record_decision'),
@@ -238,6 +239,7 @@ const completeSchema = z.discriminatedUnion('action', [
     objectionDeadline: isoDate.nullable().optional(),
     confirmRefundDecision: z.boolean().optional(),
     decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
+    blankPages,
     note: note.nullable().optional(),
   }),
   z.object({
@@ -245,9 +247,14 @@ const completeSchema = z.discriminatedUnion('action', [
     customerAction: z.string().trim().min(1).max(1000),
     customerActionDue: isoDate.nullable().optional(),
     infoRequestSource: z.enum(['customer', 'file']),
+    blankPages,
     note: note.nullable().optional(),
   }),
-  z.object({ action: z.literal('mark_handled'), note: note.min(1) }),
+  z.object({
+    action: z.literal('mark_handled'),
+    note: note.min(1),
+    blankPages,
+  }),
 ]);
 
 adminLetters.post('/:id/complete', validateUuidParams('id'), async (c) => {

@@ -9,6 +9,8 @@ export interface LetterBadge {
   deadlineConfirmed: boolean;
   /** Null: nothing holds the letter up. */
   original: 'needed' | 'legible_copy' | 'translating' | null;
+  /** No text was found on them: to confirm as blank before closing. */
+  blankPages: number[];
 }
 
 export interface Evidence {
@@ -70,7 +72,7 @@ export interface ReviewPage {
   page: number | null;
   original: string;
   readable: boolean;
-  /** Nothing on it: needs no translation. */
+  /** No text was found on it: blank, or too faint to read. */
   blank: boolean;
   translation: string | null;
   problems: string[];

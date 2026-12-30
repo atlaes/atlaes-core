@@ -298,7 +298,10 @@ export function isNotADecision(error: unknown): boolean {
   return e?.response?.data?.code === 'not_a_refund_decision';
 }
 
-export type CompleteInput =
+export type CompleteInput = {
+  /** Pages without text, seen on the scan and confirmed as blank. */
+  blankPages?: number[];
+} & (
   | {
       action: 'record_decision';
       receivedAt?: string | null;
@@ -318,7 +321,8 @@ export type CompleteInput =
       infoRequestSource: 'customer' | 'file';
       note?: string | null;
     }
-  | { action: 'mark_handled'; note: string };
+  | { action: 'mark_handled'; note: string }
+);
 
 export async function completeLetter(
   id: string,

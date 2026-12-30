@@ -259,6 +259,8 @@ export function openItems(
     out.push('Ask for a legible copy');
   if (l.reading?.original === 'translating')
     out.push('Wait for the translation');
+  for (const page of l.reading?.blankPages ?? [])
+    out.push(`Look at page ${page}: no text was found on it`);
   const undecided = (field: FactField) => !factOf(review, field)?.decided;
   if (undecided('kind')) out.push('Confirm the kind of letter');
   if (review.reading?.deadlines.length && undecided('deadline'))

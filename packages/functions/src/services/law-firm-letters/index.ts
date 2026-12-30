@@ -838,7 +838,7 @@ export class LawFirmLettersService {
    */
   static async complete(
     letterId: string,
-    input:
+    input: (
       | {
           action: 'record_decision';
           receivedAt?: string | null;
@@ -857,7 +857,11 @@ export class LawFirmLettersService {
           infoRequestSource: 'customer' | 'file';
           note?: string | null;
         }
-      | { action: 'mark_handled'; note: string },
+      | { action: 'mark_handled'; note: string }
+    ) & {
+      /** Pages without text, seen on the scan and confirmed as blank. */
+      blankPages?: number[];
+    },
     actor: Actor
   ): Promise<{ letter: AdminLetterView; result: Record<string, unknown> }> {
     const letter = await loadLetter(letterId);
@@ -868,8 +872,8 @@ export class LawFirmLettersService {
     if (letter.nextStepStatus !== 'pending') {
       throw new LetterError('Invalid: the next step was already released', 409);
     }
-    const block = await originalBlock(letter, input.action);
-    if (block) throw new LetterError(block, 409, 'original_unchecked');
+    const block = await originalBlock(letter, input.action, input.blankPages);
+    if (block) throw new LetterError(block.message, 409, block.code);
     const claimId = letter.claimId;
     let result: Record<string, unknown> = {};
 
@@ -961,7 +965,13 @@ export class LawFirmLettersService {
         action: 'drv_letter_next_step',
         resource: 'claim',
         resourceId: claimId,
-        details: { letterId, action: input.action, note, ...result },
+        details: {
+          letterId,
+          action: input.action,
+          note,
+          ...(input.blankPages?.length ? { blankPages: input.blankPages } : {}),
+          ...result,
+        },
       });
       await StaffTaskSources.letterChanged(tx, letterId, {
         actorId: actor.id,

@@ -8,6 +8,11 @@
  * claims of other services and the client's copy of a decision (checked on
  * the claim) are not affected.
  *
+ * Under the same rule the person who closes a letter confirms each page
+ * without text as blank: the machine cannot tell blank from too faint.
+ *
+ * A setting that cannot be loaded lifts nothing: the check stays.
+ *
  * A letter the platform gave up reading gets the same task in any case, so
  * that somebody looks at it; without the rule it holds nothing up.
  */
@@ -40,6 +45,7 @@ import {
   type Executor,
 } from '../staff-tasks/store';
 import { gprClaims, type LetterRow } from './filing';
+import { isBlank } from './read-facts';
 
 export const originalKey = (letterId: string) => `letter_original:${letterId}`;
 
@@ -58,8 +64,9 @@ export const isRuleActive = (s: LetterTranslationSetting) =>
 /** The letter needs the check: by the rule now, and when it came in. */
 export const isCheckRequired = (
   t: Pick<LetterTextRow, 'checkRequired'>,
-  s: LetterTranslationSetting
-) => t.checkRequired && isRuleActive(s);
+  /** Null: not known now, so the check stays. */
+  s: LetterTranslationSetting | null
+) => t.checkRequired && (!s || isRuleActive(s));
 
 /** Readings without a text before a person has to look (./translation.ts). */
 export const MAX_READ_ATTEMPTS = 3;
@@ -72,6 +79,9 @@ const isGivenUp = (t: LetterTextRow) =>
 export const isWaiting = (t: TextState) =>
   t.translationStatus === 'waiting' || t.translationStatus === 'running';
 
+const LEGIBLE_COPY =
+  'Part of this letter could not be read, so a legible copy is needed. Ask the client for it, or have a German reader check the original again.';
+
 /** Why a next step cannot close the letter; null: it can. */
 export function closingBlock(
   t: TextState,
@@ -79,12 +89,52 @@ export function closingBlock(
 ): string | null {
   if (isUnderstood(t)) return null;
   if (t.originalOutcome === 'legible_copy')
-    return action === 'notify_client'
-      ? null
-      : 'Part of this letter could not be read, so a legible copy is needed. Ask the client for it, or have a German reader check the original again.';
+    return action === 'notify_client' ? null : LEGIBLE_COPY;
   return isWaiting(t)
     ? 'The translation of this letter is not finished yet. Wait for it, or have a German reader check the original.'
     : 'This letter has no complete translation. A German reader has to check the original before it can be closed.';
+}
+
+/** Pages without text that nobody has judged by the original yet. */
+export const pagesToConfirm = (
+  t: Pick<LetterTextRow, 'pages' | 'originalOutcome'>
+): number[] =>
+  t.originalOutcome
+    ? []
+    : (t.pages ?? []).filter((p) => isBlank(p.text)).map((p) => p.page);
+
+/** "A legible copy is needed", also when all the text there is, is translated. */
+export const needsLegibleCopy = (
+  t: Pick<
+    LetterTextRow,
+    'pages' | 'originalOutcome' | 'translationStatus' | 'originalCheckedAt'
+  >
+) =>
+  t.originalOutcome === 'legible_copy' &&
+  (!isUnderstood(t) || (t.pages ?? []).some((p) => isBlank(p.text)));
+
+export interface Block {
+  message: string;
+  code: string;
+}
+
+/** The pages without text, after the check of the text itself. */
+function blankBlock(
+  t: LetterTextRow,
+  action: LetterNextStep,
+  confirmed: readonly number[]
+): Block | null {
+  if (needsLegibleCopy(t))
+    return action === 'notify_client'
+      ? null
+      : { message: LEGIBLE_COPY, code: 'original_unchecked' };
+  const missing = pagesToConfirm(t).filter((p) => !confirmed.includes(p));
+  if (!missing.length) return null;
+  const pages = `page${missing.length > 1 ? 's' : ''} ${missing.join(', ')}`;
+  return {
+    message: `No text was found on ${pages}: look at the scan and confirm that ${missing.length > 1 ? 'they are' : 'it is'} blank. If something stands there, have a German reader check the original.`,
+    code: 'blank_pages_unconfirmed',
+  };
 }
 
 export const textOf = (exec: Pick<typeof db, 'select'>, letterId: string) =>
@@ -106,14 +156,24 @@ export async function covered(
 /** For the next steps of a letter; null: nothing holds it up. */
 export async function originalBlock(
   letter: LetterRow,
-  action: LetterNextStep
-): Promise<string | null> {
+  action: LetterNextStep,
+  /** Pages this person says are blank. */
+  blankPages: readonly number[] = []
+): Promise<Block | null> {
   const text = await textOf(db, letter.id);
   if (!text) return null;
-  const setting = await OpsSettingsService.letterTranslation();
-  return isCheckRequired(text, setting) && (await covered(letter))
-    ? closingBlock(text, action)
-    : null;
+  const setting = await OpsSettingsService.letterTranslationIfKnown();
+  if (!isCheckRequired(text, setting) || !(await covered(letter))) return null;
+  const unchecked = closingBlock(text, action);
+  const block = unchecked
+    ? { message: unchecked, code: 'original_unchecked' }
+    : blankBlock(text, action, blankPages);
+  return block && !setting
+    ? {
+        message: `${block.message} The setting for this check could not be loaded, so the check stays on. If it is turned off under Settings, try again in a minute.`,
+        code: block.code,
+      }
+    : block;
 }
 
 /** The staff task follows the letter; safe to call at any time. */
@@ -139,10 +199,12 @@ export function syncOriginalTask(
       !!l && (l.status === 'needs_review' || l.nextStepStatus === 'pending');
     const inWork = open && l.status !== 'outside' && (await covered(l));
     const settled = !!text && (isUnderstood(text) || !!text.originalCheckedAt);
-    const needed =
-      !!text &&
-      (isGivenUp(text) ||
-        isCheckRequired(text, await OpsSettingsService.letterTranslation()));
+    const setting = await OpsSettingsService.letterTranslationIfKnown();
+    const givenUp = !!text && isGivenUp(text);
+    // Not known whether the rule is on: the task stays as it is.
+    if (!setting && text?.checkRequired && !givenUp && inWork && !settled)
+      return;
+    const needed = !!text && (givenUp || isCheckRequired(text, setting));
     if (!text || !needed || !inWork || settled) {
       if (task?.status === 'open')
         await setClosed(

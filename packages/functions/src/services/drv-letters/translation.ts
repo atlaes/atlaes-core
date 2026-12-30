@@ -106,9 +106,9 @@ export const translator = { translate: translateWithMistral };
 /** With the letter: its text is still to come. */
 export function expectText(exec: Executor, letterId: string): Promise<void> {
   return guarded(exec, 'letter text expected', { letterId }, async (tx) => {
-    const checkRequired = isRuleActive(
-      await OpsSettingsService.letterTranslation()
-    );
+    // Not known now: the letter falls under the rule, if there is one.
+    const setting = await OpsSettingsService.letterTranslationIfKnown();
+    const checkRequired = !setting || isRuleActive(setting);
     await tx
       .insert(letterTexts)
       .values({ letterId, checkRequired })
@@ -387,7 +387,7 @@ async function run(first: LetterTextRow): Promise<void> {
     }
   }
 
-  // The empty back of a scan is complete as it is.
+  // No text, no translation: a person confirms that the page is blank.
   const unreadable = pages.filter(
     (p) => !isReadable(p.text) && !isBlank(p.text)
   );
