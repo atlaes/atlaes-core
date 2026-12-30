@@ -7,8 +7,8 @@
  *  - Counted from the due date, so opening, assigning or covering the task
  *    changes nothing.
  *  - Once per task: moving the due date afterwards takes the task off the
- *    managers' list until the new date is missed as well, and does not
- *    alert again. Only reopening the task starts over.
+ *    managers' list until the new date is missed by as many working days,
+ *    and does not alert again. Only reopening the task starts over.
  *  - Who gets it is decided at that moment and kept in the history. When
  *    that person is away or no manager any more, their stand-in sees it, or
  *    else every manager.
@@ -19,7 +19,7 @@ import {
   asc,
   eq,
   isNull,
-  lt,
+  lte,
   not,
   inArray,
   sql,
@@ -36,7 +36,7 @@ import {
   managerOnDuty,
   type CoverRules,
 } from '../../utils/staff-cover';
-import { overdueAlertDay } from '../../utils/staff-tasks';
+import { lastAlertedDueDate } from '../../utils/staff-tasks';
 import {
   OpsSettingsService,
   type StaffOverdueAlertSetting,
@@ -45,6 +45,10 @@ import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
 import { loadCover } from './cover';
 import { addEvents, type Executor } from './store';
+
+type StaffTaskSettings = Awaited<
+  ReturnType<typeof OpsSettingsService.forStaffTasks>
+>;
 
 async function managers(): Promise<string[]> {
   const staff = await StaffRolesService.list();
@@ -74,14 +78,23 @@ export function alertRecipient(
   return rest.length === 1 ? rest[0] : null;
 }
 
-/** Open tasks to alert about today, the longest overdue first. */
+/** Overdue long enough on `today` for a manager to see it. */
+const overdueTooLong = (
+  today: IsoDate,
+  { overdueAlert, closures }: StaffTaskSettings
+) =>
+  lte(
+    staffTasks.dueDate,
+    lastAlertedDueDate(today, overdueAlert.afterWorkingDays, closures)
+  );
+
+/** Open tasks to alert about today; locked by id, like everywhere else. */
 async function due(
   exec: Executor,
   today: IsoDate,
   lock: boolean
 ): Promise<{ tasks: StaffTaskRow[]; setting: StaffOverdueAlertSetting }> {
-  const { overdueAlert, closures } =
-    await OpsSettingsService.forStaffTasks(exec);
+  const settings = await OpsSettingsService.forStaffTasks(exec);
   const query = exec
     .select()
     .from(staffTasks)
@@ -89,18 +102,13 @@ async function due(
       and(
         eq(staffTasks.status, 'open'),
         isNull(staffTasks.overdueAlertedAt),
-        lt(staffTasks.dueDate, today)
+        overdueTooLong(today, settings)
       )
     )
-    .orderBy(asc(staffTasks.dueDate), asc(staffTasks.id));
-  const rows: StaffTaskRow[] = await (lock ? query.for('update') : query);
+    .orderBy(asc(staffTasks.id));
   return {
-    setting: overdueAlert,
-    tasks: rows.filter(
-      (t) =>
-        overdueAlertDay(t.dueDate, overdueAlert.afterWorkingDays, closures) <=
-        today
-    ),
+    setting: settings.overdueAlert,
+    tasks: await (lock ? query.for('update') : query),
   };
 }
 
@@ -149,7 +157,11 @@ export async function teamAlertsFor(
   managerId: string,
   today: IsoDate = todayBerlin()
 ): Promise<SQL | undefined> {
-  const [cover, managerIds] = await Promise.all([loadCover(today), managers()]);
+  const [cover, managerIds, settings] = await Promise.all([
+    loadCover(today),
+    managers(),
+    OpsSettingsService.forStaffTasks(db),
+  ]);
   const elsewhere = managerIds.filter((id) => {
     const onDuty = managerOnDuty(cover, id);
     return id !== managerId && onDuty !== null && onDuty !== managerId;
@@ -157,7 +169,7 @@ export async function teamAlertsFor(
   const recipient = sql`(select ${staffTaskEvents.toValue} from ${staffTaskEvents} where ${staffTaskEvents.taskId} = ${staffTasks.id} and ${staffTaskEvents.action} = 'overdue_alerted' order by ${staffTaskEvents.createdAt} desc limit 1)`;
   return and(
     sql`${staffTasks.overdueAlertedAt} is not null`,
-    lt(staffTasks.dueDate, today),
+    overdueTooLong(today, settings),
     elsewhere.length
       ? not(inArray(sql`coalesce(${recipient}, '')`, elsewhere))
       : undefined

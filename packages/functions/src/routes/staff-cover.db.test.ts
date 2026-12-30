@@ -3,7 +3,15 @@
  * against PostgreSQL. The record of the scheduled runs:
  * scheduled-runs.db.test.ts.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { randomUUID } from 'crypto';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -19,7 +27,11 @@ import { clearOpsSettingsCache } from '../services/ops-settings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { StaffTaskSources } from '../services/staff-tasks';
 import { effectiveOwnerSql } from '../services/staff-tasks/cover';
-import { alertOverdue, overdueToAlert } from '../services/staff-tasks/overdue';
+import {
+  alertOverdue,
+  overdueToAlert,
+  teamAlertsFor,
+} from '../services/staff-tasks/overdue';
 import {
   insertTask,
   lockTask,
@@ -325,12 +337,23 @@ describe('the overdue alert', () => {
     );
     expect(moved.body.task.overdueAlertedAt).not.toBeNull();
     expect(await teamAlerts('manager')).toEqual([]);
+    // Moved to Tuesday 12 January: back on Thursday, like a first alert.
     await db
       .update(staffTasks)
-      .set({ dueDate: addDaysIso(today, -1) })
+      .set({ dueDate: '2027-01-12' })
       .where(eq(staffTasks.id, id));
-    await alertOverdue();
-    expect(await teamAlerts('manager')).toEqual([id]);
+    const listed = async (day: string) => {
+      await alertOverdue(day);
+      const rows = await db
+        .select({ id: staffTasks.id })
+        .from(staffTasks)
+        .where(
+          and(eq(staffTasks.id, id), await teamAlertsFor(ids.manager, day))
+        );
+      return rows.length === 1;
+    };
+    expect(await listed('2027-01-13')).toBe(false);
+    expect(await listed('2027-01-14')).toBe(true);
     expect(await alertsOf(id)).toHaveLength(1);
   });
 
@@ -377,6 +400,23 @@ describe('the overdue alert', () => {
       );
     expect(events).toHaveLength(60);
     expect(await teamAlerts('manager')).toEqual(expect.arrayContaining(many));
+  });
+
+  it('runs also when an earlier step of the daily check failed', async () => {
+    for (const step of ['closeStale', 'missing'] as const) {
+      const id = await task('case_manager', { dueDate: longAgo });
+      const broken = vi
+        .spyOn(StaffTaskSources, step)
+        .mockRejectedValueOnce(new Error(`${step} is down`));
+      try {
+        await expect(StaffTaskSources.daily()).rejects.toThrow(
+          `${step} is down`
+        );
+      } finally {
+        broken.mockRestore();
+      }
+      expect((await rowOf(id)).overdueAlertedAt, step).not.toBeNull();
+    }
   });
 
   it('is part of the daily check', async () => {
@@ -437,6 +477,31 @@ describe('absence and cover', () => {
     });
     expect((await act(left, 'close', { note: 'x' })).status).toBe(403);
     expect((await rowOf(done)).status).toBe('done');
+  });
+
+  it('cover does not reach finished work, except to read it', async () => {
+    const finished = await task('case_manager');
+    const phone = await task('caller', { type: 'pension_office_call' });
+    const close = (who: Who, id: string) =>
+      call(who, 'POST', `/staff-tasks/${id}/close`, { note: 'Done' });
+    const reopen = (who: Who, id: string) =>
+      call(who, 'POST', `/staff-tasks/${id}/reopen`, { reason: 'Again' });
+    expect((await close('case_manager', finished)).status).toBe(200);
+    await away('case_manager', 'colleague');
+    await away('caller', 'second_caller');
+    const seen = await call('colleague', 'GET', `/staff-tasks/${finished}`);
+    expect(seen.status).toBe(200);
+    expect(seen.body.task.allowed.reopen).toBe(false);
+    expect((await reopen('colleague', finished)).status).toBe(403);
+    expect((await rowOf(finished)).status).toBe('done');
+    // A caller sees a closed call only through the cover.
+    expect((await close('second_caller', phone)).status).toBe(200);
+    const read = await call('second_caller', 'GET', `/staff-tasks/${phone}`);
+    expect(read.status).toBe(200);
+    expect((await reopen('second_caller', phone)).status).toBe(403);
+    // The owner and a manager still can.
+    expect((await reopen('case_manager', finished)).status).toBe(200);
+    expect((await reopen('manager', phone)).status).toBe(200);
   });
 
   it('counts from the first to the last day', async () => {

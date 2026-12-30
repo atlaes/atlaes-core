@@ -67,7 +67,13 @@ import { endedState } from '../claim-ended';
 import { claimCase } from '../client-updates/case-columns';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffRolesService } from '../staff-roles';
-import { asCovered, loadCover, needsManager, workOf } from './cover';
+import {
+  asCovered,
+  asCoveredToRead,
+  loadCover,
+  needsManager,
+  workOf,
+} from './cover';
 import { SOURCE_HINTS, StaffTaskSources, taskTypeLabel } from './sources';
 import {
   addEvents,
@@ -239,7 +245,7 @@ async function visibleTo(
   viewer: TaskViewer,
   cover: CoverRules
 ): Promise<boolean> {
-  if (!maySee(viewer, asCovered(task, viewer, cover))) return false;
+  if (!maySee(viewer, asCoveredToRead(task, viewer, cover))) return false;
   if (can(viewer.role, 'cases.work')) return true;
   const [open] = await executor
     .select({ id: staffTasks.id })

@@ -11,6 +11,7 @@ import {
   businessDayOnOrAfter,
   type Closures,
 } from '../services/working-days';
+import { addDaysIso } from '../services/payout-flow/deadlines';
 import { berlinHolidays } from './berlin-holidays';
 import { can, type Capability, type StaffRole } from './staff-roles';
 
@@ -202,4 +203,16 @@ export function overdueAlertDay(
   closures: Closures
 ): IsoDate {
   return businessDayN(dueDate, fullDays + 1, berlinClosures(dueDate, closures));
+}
+
+/** The latest due date a manager is alerted about on `today`. */
+export function lastAlertedDueDate(
+  today: IsoDate,
+  fullDays: number,
+  closures: Closures
+): IsoDate {
+  let day = addDaysIso(today, -1);
+  while (overdueAlertDay(day, fullDays, closures) > today)
+    day = addDaysIso(day, -1);
+  return day;
 }

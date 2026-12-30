@@ -766,8 +766,9 @@ export class StaffTaskSources {
    * to a task, and opens a missing task of the two sources that write it
    * after their own record. Only for work newer than the first task there
    * is: older work is the manager's decision (`backfill`). Last, tasks
-   * overdue too long are shown to a manager; `alerted` is null when that
-   * failed.
+   * overdue too long are shown to a manager; `alerted` is null when only
+   * that failed. Every step runs, whatever became of the ones before; then
+   * the first error is thrown.
    */
   static async daily(): Promise<{
     closed: number;
@@ -775,25 +776,38 @@ export class StaffTaskSources {
     opened: number;
     alerted: number | null;
   }> {
-    const closed = await this.closeStale();
-    let released = 0;
-    await guarded(db, 'owners', {}, async (tx) => {
-      released = await releaseOwners(tx, null);
+    const errors: unknown[] = [];
+    const step = async (what: string, run: () => Promise<number>) => {
+      try {
+        return await run();
+      } catch (error) {
+        logger.error(`Staff task check: ${what} failed`, toErrorMeta(error));
+        errors.push(error);
+        return 0;
+      }
+    };
+    const closed = await step('stale tasks', () => this.closeStale());
+    const released = await step('owners', () =>
+      db.transaction((tx: any) => releaseOwners(tx, null))
+    );
+    const opened = await step('missing tasks', async () => {
+      const [first] = await db
+        .select({ at: staffTasks.createdAt })
+        .from(staffTasks)
+        .orderBy(staffTasks.createdAt)
+        .limit(1);
+      const missing = first
+        ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
+        : [];
+      for (const m of missing) await m.open();
+      return missing.length;
     });
-    const [first] = await db
-      .select({ at: staffTasks.createdAt })
-      .from(staffTasks)
-      .orderBy(staffTasks.createdAt)
-      .limit(1);
-    const missing = first
-      ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
-      : [];
-    for (const m of missing) await m.open();
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
     });
-    return { closed, released, opened: missing.length, alerted };
+    if (errors.length) throw errors[0];
+    return { closed, released, opened, alerted };
   }
 }
 

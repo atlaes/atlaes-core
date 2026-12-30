@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORKING_CALENDAR } from '../services/ops-settings';
+import { addDaysIso } from '../services/payout-flow/deadlines';
 import { berlinHolidays } from './berlin-holidays';
 import { can, type StaffRole } from './staff-roles';
 import {
@@ -9,6 +10,7 @@ import {
   mayEdit,
   mayOwn,
   mayRaise,
+  lastAlertedDueDate,
   maySee,
   overdueAlertDay,
   taskDueDate,
@@ -91,6 +93,23 @@ describe('the alert for an overdue task', () => {
     expect(overdueAlertDay('2027-01-16', 1, none)).toBe('2027-01-19');
     expect(overdueAlertDay('2027-01-12', 0, none)).toBe('2027-01-13');
     expect(overdueAlertDay('2027-01-12', 3, none)).toBe('2027-01-18');
+  });
+
+  it('knows the latest due date for a day', () => {
+    // The mirror of overdueAlertDay, over holidays and weekends.
+    for (const fullDays of [0, 1, 3, 30])
+      for (
+        let day = '2027-03-01';
+        day < '2027-04-10';
+        day = addDaysIso(day, 1)
+      ) {
+        const last = lastAlertedDueDate(day, fullDays, none);
+        expect(overdueAlertDay(last, fullDays, none) <= day).toBe(true);
+        expect(
+          overdueAlertDay(addDaysIso(last, 1), fullDays, none) > day ||
+            addDaysIso(last, 1) === day
+        ).toBe(true);
+      }
   });
 
   it('does not count holidays and closed days', () => {

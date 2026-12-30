@@ -145,9 +145,19 @@ export async function needsManager(
 
 /**
  * The task as the rules on rights see it: whoever covers acts as its owner,
- * with their own role. For checks only, never to be saved.
+ * with their own role. Finished work stays as it is: cover does not reach
+ * it. For checks only, never to be saved.
  */
 export function asCovered(
+  task: StaffTaskRow,
+  viewer: TaskViewer,
+  cover: CoverRules
+): StaffTaskRow {
+  return task.status === 'open' ? asCoveredToRead(task, viewer, cover) : task;
+}
+
+/** Whoever covers may still read a closed task, e.g. the one just closed. */
+export function asCoveredToRead(
   task: StaffTaskRow,
   viewer: TaskViewer,
   cover: CoverRules
