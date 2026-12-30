@@ -209,6 +209,8 @@ export interface ClaimDocument {
   documentId: string;
   documentRole: string;
   createdAt: string;
+  /** Closed case: not open to the signed-in case manager. */
+  restricted?: boolean;
   document?: {
     id: string;
     fileName: string;
@@ -249,6 +251,15 @@ export interface ClaimDetailResponse {
     lastName: string | null;
   } | null;
   withdrawal?: ClaimWithdrawal | null;
+  /** Null while the case is open. */
+  closedCase?: ClosedCase | null;
+}
+
+/** A closed case is restricted for case managers. */
+export interface ClosedCase {
+  reason: 'completed' | 'rejected' | 'withdrawn';
+  /** A manager gave the ordinary access back for this case. */
+  access: { at: string; by: string | null; reason: string } | null;
 }
 
 /** The client's withdrawal from the contract (Widerruf). */
@@ -451,6 +462,18 @@ export async function markWithdrawalNotEffective(
   await apiClient.post(`/admin/claims/${id}/withdrawal/not-effective`, {
     reason,
   });
+}
+
+/** Managers only: ordinary access for case managers to one closed case. */
+export async function restoreClosedCaseAccess(
+  id: string,
+  reason: string
+): Promise<void> {
+  await apiClient.post(`/admin/claims/${id}/closed-access`, { reason });
+}
+
+export async function endClosedCaseAccess(id: string): Promise<void> {
+  await apiClient.delete(`/admin/claims/${id}/closed-access`);
 }
 
 export async function addNote(id: string, note: string): Promise<void> {
