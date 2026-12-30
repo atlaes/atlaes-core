@@ -733,6 +733,9 @@ export const claimsTable = claims.table(
     lawFirmOverdueWarnedAt: timestamp('law_firm_overdue_warned_at', {
       withTimezone: true,
     }),
+    // Stopped by ATLAES after the firm downloaded the pack (migration 0089,
+    // services/firm-stop.ts); empty again once released.
+    lawFirmStoppedAt: timestamp('law_firm_stopped_at', { withTimezone: true }),
 
     // DRV refund pack data (V0901/A1310/A1002) not covered by the intake
     // fields above; collected in the account flow before release.

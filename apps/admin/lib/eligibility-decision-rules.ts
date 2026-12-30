@@ -43,7 +43,7 @@ export function filingWarning(state: FilingState): string | null {
   if (state === 'posted')
     return 'The application was already posted to the pension office. Closing the claim does not take it back.';
   if (state === 'downloaded')
-    return 'The law firm has already downloaded the pack. It cannot be recalled here: contact the firm yourself.';
+    return 'The law firm has already downloaded the pack. It cannot be recalled: the portal shows “Versand gesperrt”, but nobody writes to the firm. Contact it yourself.';
   if (state === 'released')
     return 'The law firm can see this case. It is taken back, but nobody writes to the firm.';
   return null;
@@ -66,7 +66,12 @@ export function decisionBody(
   if (!reason) return null;
   if (form.outcome === 'eligible_later')
     return form.date > today
-      ? { outcome: form.outcome, reason, earliestFilingDate: form.date }
+      ? {
+          outcome: form.outcome,
+          reason,
+          earliestFilingDate: form.date,
+          filingState,
+        }
       : null;
   if (isClosing(form.outcome))
     return form.confirmed

@@ -1,7 +1,8 @@
 -- Eligibility after the order (launch handover v1.2 ch. 03): who asked for a
 -- review, what a manager decided, why a claim was closed and why it was
 -- opened again. Rows are only added. The status of a claim stays where it
--- is; existing claims get no row. New table only. Idempotent.
+-- is; existing claims get no row. One new table and one new
+-- column on claims. Idempotent.
 CREATE TABLE IF NOT EXISTS "claims"."eligibility_decisions" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"claim_id" uuid NOT NULL,
@@ -41,3 +42,8 @@ EXCEPTION
 END $$;
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "eligibility_decisions_claim_idx" ON "claims"."eligibility_decisions" ("claim_id","created_at");
+--> statement-breakpoint
+-- A case ATLAES stopped after the firm downloaded the pack: it stays in the
+-- portal as "Versand gesperrt" until released again (services/firm-stop.ts).
+-- Empty for every existing claim.
+ALTER TABLE "claims"."claims" ADD COLUMN IF NOT EXISTS "law_firm_stopped_at" timestamp with time zone;

@@ -290,7 +290,8 @@ export function preparingNoteFor(
     case 'changes_requested':
       return 'We need a correction from you before we can continue. Please see "Anything for you to do".';
     case 'approved':
-      if (row.lawFirmReleasedAt)
+      // A released claim only has a later date while it is stopped.
+      if (row.lawFirmReleasedAt && !(row.fileFrom && row.fileFrom > today))
         return 'Your documents are checked and with our partner law firm, who will send your application to the pension office.';
       if (row.fileFrom && row.fileFrom > today)
         return `Your documents are checked. We'll file your application from ${formatDate(row.fileFrom)}, the first possible date. About two months before, we'll ask you to confirm that nothing has changed.`;

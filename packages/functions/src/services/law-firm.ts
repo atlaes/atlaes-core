@@ -110,7 +110,9 @@ import { isSurvivorClaim } from './survivor-claim';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
+import { endStop, isStopped, postedWhileStopped } from './firm-stop';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -1041,7 +1043,13 @@ export class LawFirmService {
       const after = await this.getClaimRow(claimId);
       return { released: !!after?.lawFirmReleasedAt, block: null };
     }
-    if (row.lawFirmReleasedAt) return { released: false, block: null };
+    if (row.lawFirmReleasedAt)
+      return {
+        released:
+          isStopped(row) &&
+          (await db.transaction((tx: any) => endStop(tx, claimId, actorId))),
+        block: null,
+      };
     try {
       const r = await this.releaseToFirm(claimId, actorId, asOf, {
         onlyIfUnreleased: true,
@@ -1077,7 +1085,6 @@ export class LawFirmService {
       await this.assignClaimToDefaultFirm(claimId, actorId);
       return;
     }
-    if (claim.lawFirmReleasedAt) return;
     await this.releaseIfReady(claimId, actorId);
   }
 
@@ -1265,6 +1272,7 @@ export class LawFirmService {
         lawFirmRereleasedUntil: claimsTable.lawFirmRereleasedUntil,
         submissionPackS3Key: claimsTable.submissionPackS3Key,
         submissionHold: claimsTable.submissionHold,
+        lawFirmStoppedAt: claimsTable.lawFirmStoppedAt,
         // Nested, or the select drops the table names inside.
         ended: sql<EndedState | null>`${endedState}`,
       })
@@ -1290,7 +1298,7 @@ export class LawFirmService {
         submittedAt: r.submittedAt,
         packageReady: !!r.pdfS3Key,
         blocked: firmBlock(r.ended, r.lawFirmSubmittedAt),
-        onHold: !!r.submissionHold && !r.lawFirmSubmittedAt,
+        onHold: (!!r.submissionHold && !r.lawFirmSubmittedAt) || isStopped(r),
         releasedAt: r.lawFirmReleasedAt,
         downloadedAt: r.lawFirmDownloadedAt,
         packFrozen: !!r.submissionPackS3Key,
@@ -1360,7 +1368,8 @@ export class LawFirmService {
    * available for its 24 hours. Asked again on every use of a link.
    */
   private static holdStop(claim: ClaimRow): string | null {
-    return claim.submissionHold && !claim.lawFirmSubmittedAt
+    return (claim.submissionHold && !claim.lawFirmSubmittedAt) ||
+      isStopped(claim)
       ? `${FIRM_BLOCK_TEXT} ATLAES has put this case on hold.`
       : null;
   }
@@ -1501,7 +1510,11 @@ export class LawFirmService {
         ),
         blocked: firmBlock(ended, claim.lawFirmSubmittedAt),
         packStopped: !!stop,
-        onHold: !!claim.submissionHold && !claim.lawFirmSubmittedAt,
+        onHold:
+          (!!claim.submissionHold && !claim.lawFirmSubmittedAt) ||
+          isStopped(claim),
+        /** On hold after a download; a posting can still be recorded. */
+        dataCheck: isStopped(claim),
         download: refused
           ? { allowed: false as const, reason: refused }
           : gate.ok
@@ -1806,6 +1819,7 @@ export class LawFirmService {
       );
     }
     if (claim.submissionPackS3Key) return claim.submissionPackS3Key;
+    this.refuseNewPackIfPosted(claim);
     if (resolveCaseType(claim) === 'drv_refund') {
       const { missing } = drvPackClientFromClaim(claim);
       if (missing.length) {
@@ -1886,6 +1900,7 @@ export class LawFirmService {
       this.holdStop(now);
     if (stop) throw new Error(`Invalid download: ${stop}`);
     if (now.submissionPackS3Key) return now.submissionPackS3Key;
+    this.refuseNewPackIfPosted(now);
     await tx
       .update(claimsTable)
       .set({
@@ -1910,6 +1925,14 @@ export class LawFirmService {
       generatedBy: userId,
     });
     return pack.key;
+  }
+
+  /** What was posted is fixed: no other pack for it (handover, ch. 03). */
+  private static refuseNewPackIfPosted(claim: ClaimRow): void {
+    if (claim.lawFirmSubmittedAt && resolveCaseType(claim) === 'drv_refund')
+      throw new Error(
+        'Invalid download: the application was already posted and its pack is not on file; please contact ATLAES'
+      );
   }
 
   /** A pack nobody ever got: its file is not kept. */
@@ -2368,6 +2391,7 @@ export class LawFirmService {
           lawFirmReleasedAt: now,
           lawFirmReleasedBy: adminUserId,
           lawFirmRereleasedUntil: null,
+          lawFirmStoppedAt: null,
           updatedAt: now,
         })
         .where(
@@ -2452,6 +2476,8 @@ export class LawFirmService {
     const alreadySent =
       'Invalid change: the firm already sent this case to the provider';
     if (claim.lawFirmSubmittedAt) throw new Error(alreadySent);
+    // The firm has the pack and sees the stop: that stays (firm-stop.ts).
+    if (isStopped(claim)) return { withdrawn: false };
     if (!claim.lawFirmReleasedAt && !claim.submissionPackS3Key) {
       return { withdrawn: false };
     }
@@ -2628,9 +2654,9 @@ export class LawFirmService {
    * throws. The firm itself is not e-mailed: only an admin contacts it,
    * which matters when the firm already holds a download.
    */
-  private static async notifyOpsOfCaseUpdate(
+  static async notifyOpsOfCaseUpdate(
     claim: ClaimRow,
-    kind: 'paused' | 'pack_updated'
+    kind: 'paused' | 'stopped' | 'pack_updated'
   ): Promise<void> {
     if (!claim.lawFirmId) return;
     const firm = await this.getFirm(claim.lawFirmId);
@@ -2644,10 +2670,14 @@ export class LawFirmService {
       brand: mailBrandForClaim(claim),
       subject: paused
         ? `Withdrawn from ${firm.name}: ${name}`
-        : `Submission pack reset: ${name}`,
+        : kind === 'stopped'
+          ? `Stopped at ${firm.name}: ${name}`
+          : `Submission pack reset: ${name}`,
       summary: paused
         ? `The case of ${name} was taken out of the portal of ${firm.name}.`
-        : `The submission pack of ${name} was reset; the next download builds a new one.`,
+        : kind === 'stopped'
+          ? `The case of ${name} stays in the portal of ${firm.name}, marked “Versand gesperrt”. The firm can still record a posting.`
+          : `The submission pack of ${name} was reset; the next download builds a new one.`,
       detailLines: [
         downloaded,
         `${firm.name} has not been e-mailed. If it must not send the earlier pack, an admin tells it.`,
@@ -2748,6 +2778,7 @@ export class LawFirmService {
           packKey: claimsTable.submissionPackS3Key,
           packGeneratedAt: claimsTable.submissionPackGeneratedAt,
           hold: claimsTable.submissionHold,
+          stoppedAt: claimsTable.lawFirmStoppedAt,
         })
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
@@ -2764,7 +2795,7 @@ export class LawFirmService {
           'Invalid reference: this case has ended, so the Aktenzeichen cannot be changed; please contact ATLAES'
         );
       }
-      if (now?.hold) {
+      if (now?.hold || (now?.stoppedAt && !now.submittedAt)) {
         throw new Error(
           'Invalid reference: ATLAES has put this case on hold, so the Aktenzeichen cannot be changed; please contact ATLAES'
         );
@@ -2860,7 +2891,8 @@ export class LawFirmService {
    *
    * A claim that ended is not offered for posting. If the firm already has
    * the pack it can still record that it posted it, also while ATLAES holds
-   * the claim: what was sent is a fact, and ops are told.
+   * the claim: what was sent is a fact, and ops are told. The same for a
+   * case stopped after the download (firm-stop.ts).
    */
   static async recordCaseEvent(
     firmId: string,
@@ -2910,7 +2942,8 @@ export class LawFirmService {
     if (dated && input.date && input.date > todayBerlin()) {
       throw new Error(`Invalid event: the ${dated} cannot be in the future`);
     }
-    const postedAnyway = !!ended && !!claim.lawFirmDownloadedAt;
+    const stopped = isStopped(claim);
+    const postedAnyway = (!!ended || stopped) && !!claim.lawFirmDownloadedAt;
     if (input.event === 'submitted' && claim.submissionHold && !postedAnyway) {
       throw new Error(
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
@@ -2962,14 +2995,18 @@ export class LawFirmService {
 
     const recorded = await db.transaction(async (tx: any) => {
       // A withdrawal or a new status waits for this lock, or is seen here.
-      await tx
-        .select({ id: claimsTable.id })
+      const [now] = await tx
+        .select({
+          lawFirmStoppedAt: claimsTable.lawFirmStoppedAt,
+          lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        })
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
         .for('update');
       if (
         input.event === 'submitted' &&
-        (await this.endedStateOf(claimId, tx)) !== ended
+        (isStopped(now) !== stopped ||
+          (await this.endedStateOf(claimId, tx)) !== ended)
       )
         return false;
       const posted =
@@ -3002,7 +3039,14 @@ export class LawFirmService {
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
-      if (posted) await PackVersionsService.markPosted(tx, posted);
+      if (posted) await this.keepPosted(tx, claimId, posted);
+      if (input.event === 'submitted' && stopped)
+        await postedWhileStopped(
+          tx,
+          claim,
+          input.date!,
+          posted?.version ?? null
+        );
       // The posting date alone; a client who withdrew gets no updates.
       if (input.event === 'submitted' && ended === 'withdrawn')
         await tx
@@ -3025,6 +3069,7 @@ export class LawFirmService {
           channel: input.channel ?? null,
           note: input.note ?? null,
           ...(input.event === 'submitted' && ended ? { ended } : {}),
+          ...(input.event === 'submitted' && stopped ? { stopped } : {}),
           ...(posted ? { packVersion: posted.version } : {}),
           userId,
           firmId,
@@ -3043,6 +3088,7 @@ export class LawFirmService {
           channel: input.channel ?? null,
           note: input.note ?? null,
           ...(input.event === 'submitted' && ended ? { ended } : {}),
+          ...(input.event === 'submitted' && stopped ? { stopped } : {}),
           ...(posted
             ? { packVersion: posted.version, s3Key: posted.s3Key }
             : {}),
@@ -3061,14 +3107,15 @@ export class LawFirmService {
 
     if (input.event !== 'downloaded') {
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
-      const although = input.event === 'submitted' && ended;
+      const although =
+        input.event === 'submitted' && (ended ?? (stopped ? 'stopped' : null));
       await sendOpsLawFirmActivityEmail({
         brand: mailBrandForClaim(claim),
         subject: although
-          ? `Posted although ended: ${name}`
+          ? `Posted although ${ended ? 'ended' : 'stopped'}: ${name}`
           : `Law firm: ${input.event.replace('_', ' ')} on ${name}`,
         summary: although
-          ? `The law firm recorded that it posted the application of ${name}, although the claim is ${ended}.`
+          ? `The law firm recorded that it posted the application of ${name}, although the claim is ${although}.`
           : `The law firm recorded "${input.event.replace('_', ' ')}" on ${name}`,
         detailLines: [
           although
@@ -3087,6 +3134,31 @@ export class LawFirmService {
       await this.startClientUpdates(claimId, input.date);
     }
     return { caseState: next };
+  }
+
+  /**
+   * The posted version is the claim's pack from now on, also when it had
+   * been replaced or taken back: the firm gets no other one any more.
+   */
+  private static async keepPosted(
+    tx: any,
+    claimId: string,
+    posted: PackVersionRow
+  ): Promise<void> {
+    await PackVersionsService.markPosted(tx, posted);
+    await PackVersionsService.supersede(tx, claimId, {
+      reason: 'pack_reset',
+      note: `Version ${posted.version} was posted`,
+      actorId: null,
+    });
+    await tx
+      .update(claimsTable)
+      .set({
+        submissionPackS3Key: posted.s3Key,
+        submissionPackGeneratedAt: posted.generatedAt,
+        submissionPackManifest: posted.manifest,
+      })
+      .where(eq(claimsTable.id, claimId));
   }
 
   /**

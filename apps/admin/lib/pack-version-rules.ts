@@ -4,7 +4,7 @@ import type { PackSupersedeReason, PackVersion } from './pack-versions-api';
 const REASONS: Record<PackSupersedeReason, string> = {
   reference_changed: 'the Aktenzeichen changed',
   pack_reset: 'the case data or a document changed',
-  release_withdrawn: 'the case was taken back from the firm',
+  release_withdrawn: 'the case was stopped or taken back from the firm',
   route_changed: 'the handling route changed',
 };
 

@@ -42,6 +42,7 @@ import {
 } from './email';
 import { mailBrandForClaim } from './mail-brand';
 import { adminClaimUrl } from './claim-holds';
+import { isStopped } from './firm-stop';
 import {
   cleanChecklist,
   DOCUMENT_ROLE_LABELS,
@@ -99,6 +100,8 @@ export interface ReviewState {
     releasedAt: Date | null;
     downloadedAt: Date | null;
     firmSubmittedAt: Date | null;
+    /** The firm sees “Versand gesperrt” since then; null: no stop. */
+    stoppedAt: Date | null;
     block: ReleaseBlock | null;
     blockMessage: string | null;
   };
@@ -241,6 +244,7 @@ export class ClaimReviewService {
         releasedAt: row.lawFirmReleasedAt ?? null,
         downloadedAt: row.lawFirmDownloadedAt ?? null,
         firmSubmittedAt: row.lawFirmSubmittedAt ?? null,
+        stoppedAt: isStopped(row) ? row.lawFirmStoppedAt : null,
         block,
         blockMessage: block ? releaseBlockMessage(block, gate) : null,
       },
@@ -640,7 +644,12 @@ export class ClaimReviewService {
     if (fileFrom !== null && !/^\d{4}-\d{2}-\d{2}$/.test(fileFrom)) {
       throw new Error('Invalid date: use YYYY-MM-DD');
     }
-    if (row.lawFirmReleasedAt && fileFrom && fileFrom > isoToday()) {
+    if (
+      row.lawFirmReleasedAt &&
+      !isStopped(row) &&
+      fileFrom &&
+      fileFrom > isoToday()
+    ) {
       throw new Error(
         'Invalid date: the case is already with the firm; ask the client for a correction first if it must wait'
       );
@@ -828,7 +837,11 @@ export class ClaimReviewService {
         and(
           eq(claimsTable.reviewStatus, 'approved'),
           inArray(claimsTable.status, OPEN_STATUSES),
-          isNull(claimsTable.lawFirmReleasedAt),
+          // Stopped after the download: released again by the same rules.
+          or(
+            isNull(claimsTable.lawFirmReleasedAt),
+            isNotNull(claimsTable.lawFirmStoppedAt)
+          ),
           isNull(claimsTable.lawFirmSubmittedAt),
           isNull(claimsTable.submissionHold),
           or(isNull(claimsTable.fileFrom), lte(claimsTable.fileFrom, today))
@@ -858,7 +871,11 @@ export class ClaimReviewService {
           eq(claimsTable.reviewStatus, 'approved'),
           isNotNull(claimsTable.fileFrom),
           isNull(claimsTable.fileFromConfirmSentAt),
-          isNull(claimsTable.lawFirmReleasedAt),
+          isNull(claimsTable.lawFirmSubmittedAt),
+          or(
+            isNull(claimsTable.lawFirmReleasedAt),
+            isNotNull(claimsTable.lawFirmStoppedAt)
+          ),
           sql`${claimsTable.fileFrom} > ${today}`
         )
       );

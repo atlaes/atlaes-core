@@ -31,6 +31,7 @@ import {
   portalInputClass,
 } from '@/components/portal/ui';
 import {
+  DATA_CHECK,
   DO_NOT_SEND,
   caseState,
   referenceChanged,
@@ -431,7 +432,9 @@ export default function PortalCasePage() {
           <p className="text-[14px]">
             {blocked
               ? 'Falls Sie den Antrag bereits versandt haben, tragen Sie bitte unten das Versanddatum ein.'
-              : 'Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'}
+              : claim.dataCheck
+                ? DATA_CHECK
+                : 'Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'}
           </p>
         </div>
       )}

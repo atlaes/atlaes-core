@@ -15,7 +15,10 @@ import { eligibilityDecisions } from '../drizzle/schema/eligibility-decisions';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { DirectSubmissionService } from '../services/direct-submission';
+import { ClaimReviewService } from '../services/claim-review';
 import { EligibilityDecisionsService } from '../services/eligibility-decisions';
+import { StaffTaskSources } from '../services/staff-tasks/sources';
+import { claimCase } from '../services/client-updates/case-columns';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
 import {
@@ -239,7 +242,11 @@ describe('decide', () => {
 
   it('eligible later: stays open, waits for the date, is taken back from the firm', async () => {
     const id = await makeClaim(
-      released({ fileFrom: today, fileFromConfirmSentAt: new Date() })
+      released({
+        submissionPackS3Key: null,
+        fileFrom: today,
+        fileFromConfirmSentAt: new Date(),
+      })
     );
     for (const earliestFilingDate of [undefined, today, 'soon'])
       expect(
@@ -266,6 +273,65 @@ describe('decide', () => {
       submissionPackS3Key: null,
     });
     nothingSent();
+  });
+
+  it('eligible later: an outdated page is refused, like a closing', async () => {
+    const id = await makeClaim(released({ lawFirmDownloadedAt: new Date() }));
+    const wait = { outcome: 'eligible_later', earliestFilingDate: later };
+    expect(
+      await decide('manager', id, { ...wait, filingState: 'released' })
+    ).toMatchObject({ status: 409, body: { code: 'filing_state_changed' } });
+    expect((await row(id)).fileFrom).toBeNull();
+    expect((await state(id)).entries).toEqual([]);
+    expect(
+      (await decide('manager', id, { ...wait, filingState: 'downloaded' }))
+        .status
+    ).toBe(200);
+  });
+
+  it('eligible later: decision, date and release are saved together or not at all', async () => {
+    const id = await makeClaim(released());
+    const wait = { outcome: 'eligible_later', earliestFilingDate: later };
+    // The date used to be a save of its own, after the decision.
+    const date = vi
+      .spyOn(ClaimReviewService, 'setFileFrom')
+      .mockRejectedValue(new Error('down'));
+    const last = vi
+      .spyOn(StaffTaskSources, 'reviewChanged')
+      .mockRejectedValueOnce(new Error('down'));
+    expect((await decide('manager', id, wait)).status).toBe(500);
+    expect(await row(id)).toMatchObject({
+      fileFrom: null,
+      reviewStatus: 'approved',
+      lawFirmReleasedAt: expect.any(Date),
+      submissionPackS3Key: expect.any(String),
+    });
+    expect((await state(id)).entries).toEqual([]);
+    expect((await decide('manager', id, wait)).status).toBe(200);
+    expect((await row(id)).fileFrom).toBe(later);
+    date.mockRestore();
+    last.mockRestore();
+  });
+
+  it('eligible later: on the date it is released only after a new check', async () => {
+    const id = await makeClaim(released({ submissionPackS3Key: null }));
+    await decide('manager', id, {
+      outcome: 'eligible_later',
+      earliestFilingDate: later,
+    });
+    expect((await row(id)).reviewStatus).toBe('pending');
+    expect(
+      (await tasks(id)).filter((t) => t.type === 'application_review')
+    ).toMatchObject([{ status: 'open' }]);
+    const theDay = new Date(`${addDaysIso(later, 1)}T12:00:00Z`);
+    await ClaimReviewService.runDaily(theDay);
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+    expect(await ClaimReviewService.approve(id, ids.manager)).toMatchObject({
+      released: false,
+      block: 'file_from',
+    });
+    await ClaimReviewService.runDaily(theDay);
+    expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
   });
 
   it('eligible later: no direct pack goes out before the date', async () => {
@@ -398,8 +464,10 @@ describe('reopen', () => {
     await reopen('manager', id);
     expect(await row(id)).toMatchObject({
       status: 'processing',
-      lawFirmReleasedAt: null,
+      lawFirmReleasedAt: expect.any(Date),
+      lawFirmStoppedAt: expect.any(Date),
       submissionPackS3Key: null,
+      reviewStatus: 'pending',
     });
   });
 
@@ -430,6 +498,39 @@ describe('reopen', () => {
     expect((await state(id)).label).toBe('Withdrawn by customer');
     expect((await reopen('manager', id)).status).toBe(409);
     expect((await row(id)).status).toBe('rejected');
+  });
+
+  it('a claim the client stopped stays closed after staff edited it', async () => {
+    for (const by of ['workflow row', 'stop reason']) {
+      const id = await makeClaim({
+        status: 'rejected',
+        workflowState: 'rejected',
+      });
+      if (by === 'workflow row')
+        await db.insert(claimWorkflowStates).values({
+          claimId: id,
+          state: 'rejected',
+          previousState: 'submitted',
+          triggeredBy: 'user',
+          metadata: { action: 'confirm_stop' },
+          createdAt: new Date(Date.now() - 60_000),
+        });
+      else
+        await db
+          .update(claimCase)
+          .set({ clientUpdateStopReason: 'client_stopped' })
+          .where(eq(claimCase.id, id));
+      await db.insert(claimWorkflowStates).values({
+        claimId: id,
+        state: 'rejected',
+        previousState: 'rejected',
+        triggeredBy: 'admin',
+        metadata: { action: 'admin_client_details_update' },
+      });
+      expect((await state(id)).label, by).toBe('Withdrawn by customer');
+      expect((await reopen('manager', id)).status, by).toBe(409);
+      expect((await row(id)).status).toBe('rejected');
+    }
   });
 
   it('a claim closed before this existed can be reopened', async () => {
@@ -476,7 +577,7 @@ describe('form on the claim page', () => {
     ).toBeNull();
     expect(
       decisionBody({ ...wait, date: later }, 'released', today)
-    ).toMatchObject({ earliestFilingDate: later });
+    ).toMatchObject({ earliestFilingDate: later, filingState: 'released' });
     expect(filingWarning('not_released')).toBeNull();
     expect(filingWarning('downloaded')).toContain('cannot be recalled');
   });

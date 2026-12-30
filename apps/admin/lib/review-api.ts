@@ -42,6 +42,8 @@ export interface ReviewState {
     releasedAt: string | null;
     downloadedAt: string | null;
     firmSubmittedAt: string | null;
+    /** The firm sees “Versand gesperrt” since then. */
+    stoppedAt: string | null;
     block: ReleaseBlock | null;
     blockMessage: string | null;
   };

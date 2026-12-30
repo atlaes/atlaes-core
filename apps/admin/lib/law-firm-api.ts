@@ -201,6 +201,8 @@ export interface FirmCaseDetail {
     /** End of the firm's access: re-download window or re-release. */
     availableUntil?: string | null;
     onHold?: boolean;
+    /** On hold after a download; a posting can still be recorded. */
+    dataCheck?: boolean;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
     blocked?: FirmBlock | null;

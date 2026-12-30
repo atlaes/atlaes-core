@@ -37,20 +37,25 @@ import {
 } from '../drizzle/schema/claims';
 import { submissionPackVersions } from '../drizzle/schema/submission-packs';
 import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import {
   firmHoldsOldPack,
   packVersionLines,
 } from '../../../../apps/admin/lib/pack-version-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
+import { ClaimReviewService } from '../services/claim-review';
 import { LawFirmService } from '../services/law-firm';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import files from './files';
 import lawFirm from './law-firm';
 import packVersions from './pack-versions-admin';
+import eligibility from './eligibility-decisions-admin';
 
 const tag = `pv${Math.random().toString(36).slice(2, 8)}`;
 const app = new Hono();
 app.route('/api/law-firm', lawFirm);
 app.route('/api/admin/pack-versions', packVersions);
+app.route('/api/admin/eligibility-decisions', eligibility);
 app.route('/api/files', files);
 
 const userIds: string[] = [];
@@ -411,6 +416,211 @@ describe('versions', () => {
     expect((await post(id)).status).toBe(200);
     const [row] = await rowsOf(id);
     expect(row.postedRecordedAt).not.toBeNull();
+  });
+});
+
+describe('stopped after the download', () => {
+  const later = addDaysIso(todayBerlin(), 200);
+  const decide = (id: string, path: string, body: object) =>
+    call(
+      `/api/admin/eligibility-decisions/claims/${id}/${path}`,
+      { method: 'POST', body: JSON.stringify({ reason: 'Checked', ...body }) },
+      managerToken
+    );
+  const wait = (id: string) =>
+    decide(id, 'decisions', {
+      outcome: 'eligible_later',
+      earliestFilingDate: later,
+    });
+  const close = (id: string) =>
+    decide(id, 'decisions', { outcome: 'closed_ineligible', confirmed: true });
+  const reopen = (id: string) =>
+    decide(id, 'reopen', { nextAction: 'Check the record' });
+  const openTasks = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.status === 'open');
+  const ASK = 'Ask the law firm whether it posted the pack';
+
+  const ways: [string, (id: string) => Promise<void>][] = [
+    [
+      'eligible later',
+      async (id) => {
+        expect((await wait(id)).status).toBe(200);
+      },
+    ],
+    [
+      'closed and opened again',
+      async (id) => {
+        expect((await close(id)).status).toBe(200);
+        expect((await reopen(id)).status).toBe(200);
+      },
+    ],
+  ];
+
+  it.each(ways)(
+    '%s: the firm keeps the case with the stop and can record a posting',
+    async (_, stop) => {
+      const id = await makeClaim();
+      const link = await download(id);
+      const releasedAt = (await claimOf(id)).lawFirmReleasedAt;
+      await stop(id);
+
+      const { claims } = (await call('/api/law-firm/claims?limit=100')).body;
+      expect(claims.find((c: any) => c.id === id)).toMatchObject({
+        onHold: true,
+      });
+      const { claim } = (await firm(id)).body;
+      expect(claim).toMatchObject({
+        onHold: true,
+        dataCheck: true,
+        blocked: null,
+        download: { allowed: false },
+      });
+      expect((await firm(id, '/package')).body.error).toMatch(
+        /Versand gesperrt/
+      );
+      expect(await opened(link)).toBe(403);
+      expect((await saveAz(id, 'AZ-2')).status).toBe(400);
+      expect((await openTasks(id)).map((t) => t.title)).toContain(ASK);
+
+      expect((await post(id)).status).toBe(200);
+      const [v1, ...more] = await rowsOf(id);
+      expect(more).toEqual([]);
+      expect(v1.postedRecordedAt).not.toBeNull();
+      expect(await claimOf(id)).toMatchObject({
+        lawFirmReleasedAt: releasedAt,
+        submissionPackS3Key: v1.s3Key,
+        lawFirmSubmittedAt: new Date('2026-09-10T12:00:00Z'),
+      });
+      const titles = (await openTasks(id)).map((t) => t.title);
+      expect(titles).not.toContain(ASK);
+      expect(titles).toContain('Posted although stopped: decide how to go on');
+      // What it sent, never a new one.
+      expect(await opened(await download(id))).toBe(200);
+      expect(await rowsOf(id)).toHaveLength(1);
+    }
+  );
+
+  it('ends only by the check and on the date, with a new download', async () => {
+    const id = await makeClaim();
+    await download(id);
+    const releasedAt = (await claimOf(id)).lawFirmReleasedAt;
+    await wait(id);
+    const theDay = new Date(`${addDaysIso(later, 1)}T12:00:00Z`);
+    await ClaimReviewService.runDaily(theDay);
+    expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
+    await ClaimReviewService.approve(id, managerId);
+    expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
+    expect((await firm(id)).body.claim.onHold).toBe(true);
+    await ClaimReviewService.runDaily(theDay);
+    expect(await claimOf(id)).toMatchObject({
+      lawFirmStoppedAt: null,
+      lawFirmReleasedAt: releasedAt,
+      lawFirmRef: 'AZ-1',
+    });
+    expect((await post(id)).status).toBe(400);
+    await download(id);
+    expect((await post(id, 2)).status).toBe(200);
+  });
+
+  it('a correction asked while stopped does not hide the case', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await wait(id);
+    await LawFirmService.withdrawRelease(id, managerId, 'correction asked');
+    expect((await firm(id)).body.claim.onHold).toBe(true);
+  });
+
+  it('a pack that was replaced counts as well: the firm still has it', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await LawFirmService.resetSubmissionPack(id, managerId, 'new passport');
+    await wait(id);
+    expect((await firm(id)).body.claim.onHold).toBe(true);
+  });
+
+  it('never downloaded: the case leaves the portal', async () => {
+    const id = await makeClaim();
+    await wait(id);
+    expect((await firm(id)).status).toBe(404);
+  });
+
+  /** Something else happens right before the next transaction starts. */
+  const meanwhile = (run: () => Promise<unknown>) => {
+    const original = db.transaction.bind(db);
+    const spy = vi.spyOn(db, 'transaction');
+    spy.mockImplementationOnce((async (...args: any[]) => {
+      spy.mockRestore();
+      await run();
+      return (original as any)(...args);
+    }) as any);
+  };
+  const postings = async (id: string) =>
+    (
+      await db
+        .select()
+        .from(auditLogs)
+        .where(
+          sql`${auditLogs.resourceId} = ${id} and ${auditLogs.action} = 'law_firm_case_submitted'`
+        )
+    ).length;
+
+  it('posted at the same moment: a clean conflict and one posting', async () => {
+    const id = await makeClaim();
+    await download(id);
+    meanwhile(() => post(id));
+    expect(await wait(id)).toMatchObject({
+      status: 409,
+      body: { code: 'filing_state_changed' },
+    });
+    const claim = await claimOf(id);
+    expect(claim).toMatchObject({ fileFrom: null, lawFirmStoppedAt: null });
+    expect(claim.lawFirmSubmittedAt).not.toBeNull();
+    expect(await postings(id)).toBe(1);
+
+    const closed = await makeClaim();
+    await download(closed);
+    await close(closed);
+    meanwhile(() => post(closed));
+    expect((await reopen(closed)).status).toBe(409);
+    expect((await claimOf(closed)).status).toBe('rejected');
+    expect(await postings(closed)).toBe(1);
+  });
+
+  it('another Aktenzeichen by staff while the firm posts: the posted pack stays', async () => {
+    const id = await makeClaim();
+    await download(id);
+    meanwhile(() => post(id));
+    await ClaimsApplicationService.setHandlingRoute(id, managerId, {
+      handlingRoute: 'law_firm',
+      lawFirmRef: 'AZ-9',
+    });
+    const [v1] = await rowsOf(id);
+    expect(v1.supersededAt).toBeNull();
+    expect((await claimOf(id)).submissionPackS3Key).toBe(v1.s3Key);
+  });
+
+  it('a posted claim never gets a new pack', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await saveAz(id, 'AZ-2');
+    await close(id);
+    expect((await post(id)).status).toBe(200);
+    await LawFirmService.rereleaseToFirm(id, managerId);
+    await download(id);
+    const rows = await rowsOf(id);
+    expect(rows).toHaveLength(1);
+    expect((await claimOf(id)).submissionPackS3Key).toBe(rows[0].s3Key);
+
+    // Posted, and no pack on file: refused.
+    const lost = await makeClaim({
+      lawFirmDownloadedAt: new Date(),
+      lawFirmSubmittedAt: new Date(),
+      lawFirmSubmissionSavedAt: new Date(),
+    });
+    expect((await firm(lost, '/package')).status).toBe(400);
+    expect(await rowsOf(lost)).toEqual([]);
   });
 });
 

@@ -11,7 +11,7 @@
  * another thing (services/contract-withdrawal.ts).
  */
 
-import { and, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
   claimWorkflowStates,
@@ -26,9 +26,11 @@ import { internalReviews } from '../drizzle/schema/internal-reviews';
 import { auditLogs } from '../drizzle/schema/shared';
 import { can, forbiddenMessage } from '../utils/staff-roles';
 import { taskDueDate, type TaskViewer } from '../utils/staff-tasks';
-import { ClaimReviewService } from './claim-review';
 import { ClaimsApplicationService } from './claims-application';
+import { claimCase } from './client-updates/case-columns';
+import { claimEndings } from './client-updates/ended-by';
 import { ClosedCasesService } from './closed-cases';
+import { holdBackFromFirm } from './firm-stop';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import {
@@ -38,6 +40,7 @@ import {
   type IsoDate,
 } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
+import { StaffTaskSources } from './staff-tasks/sources';
 import { InternalReviewsService } from './staff-tasks/internal-reviews';
 import { eligibleOwner, insertTask } from './staff-tasks/store';
 
@@ -127,28 +130,51 @@ function mustBeOpen(claim: ClaimRow): void {
     throw conflict('This claim is not open. Reload the page.', 'not_open');
 }
 
-/** The client's own stop on the confirmation page (stopClaimFromConfirm). */
-async function stoppedByClient(claimId: string): Promise<boolean> {
-  const [last] = await db
+/**
+ * The client ended it: the stored stop reason, a withdrawal, or the row of
+ * the closing itself. Later rows with the state 'rejected' are only edits of
+ * the closed claim and say nothing about who closed it.
+ */
+async function stoppedByClient(claim: ClaimRow): Promise<boolean> {
+  const [row] = await db
+    .select()
+    .from(claimCase)
+    .where(eq(claimCase.id, claim.id))
+    .limit(1);
+  if (row && (await claimEndings([row])).get(claim.id) === 'stopped')
+    return true;
+  const [closing] = await db
     .select({ metadata: claimWorkflowStates.metadata })
     .from(claimWorkflowStates)
     .where(
       and(
-        eq(claimWorkflowStates.claimId, claimId),
-        eq(claimWorkflowStates.state, 'rejected')
+        eq(claimWorkflowStates.claimId, claim.id),
+        eq(claimWorkflowStates.state, 'rejected'),
+        sql`${claimWorkflowStates.previousState} is distinct from 'rejected'`
       )
     )
     .orderBy(desc(claimWorkflowStates.createdAt))
     .limit(1);
   return (
-    (last?.metadata as { action?: string } | null)?.action === 'confirm_stop'
+    (closing?.metadata as { action?: string } | null)?.action === 'confirm_stop'
   );
 }
 
-/** The claim as it was read; nobody decided anything meanwhile. */
+/** What the person decided on is no longer true. */
+function refuseStale(shown: FilingState, now: FilingState): void {
+  if (shown === now || !cannotRecall(now)) return;
+  throw conflict(
+    now === 'posted'
+      ? 'The application was posted in the meantime. Reload and check again.'
+      : 'The law firm downloaded the pack in the meantime. Reload and check again.',
+    'filing_state_changed'
+  );
+}
+
+/** Locks the claim; nobody decided, downloaded or posted since it was read. */
 async function lockUnchanged(tx: any, claim: ClaimRow): Promise<void> {
-  const [now] = await tx
-    .select({ status: claimsTable.status })
+  const [now]: ClaimRow[] = await tx
+    .select()
     .from(claimsTable)
     .where(eq(claimsTable.id, claim.id))
     .for('update');
@@ -156,6 +182,19 @@ async function lockUnchanged(tx: any, claim: ClaimRow): Promise<void> {
     throw conflict(
       'The claim changed at the same moment. Reload the page.',
       'changed'
+    );
+  refuseStale(filingStateOf(claim), filingStateOf(now));
+}
+
+/** After the save: tells ATLAES, never the firm. */
+async function tellOps(
+  claim: ClaimRow,
+  held: Awaited<ReturnType<typeof holdBackFromFirm>>
+): Promise<void> {
+  if (held !== 'none' && claim.lawFirmReleasedAt)
+    await LawFirmService.notifyOpsOfCaseUpdate(
+      claim,
+      held === 'stopped' ? 'stopped' : 'paused'
     );
 }
 
@@ -190,10 +229,13 @@ export class EligibilityDecisionsService {
       (await LawFirmService.endedStates([claimId])).get(claimId) ?? null;
     const open = OPEN.includes(claim.status ?? '') && !ended;
     const decided = entries.find((e) => e.kind !== 'requested');
-    const waiting = open && !!(await this.waitingUntilDate(claim));
+    const waiting =
+      open &&
+      filingStateOf(claim) !== 'posted' &&
+      !!(await this.waitingUntilDate(claim));
     const byClient =
       ended === 'withdrawn' ||
-      (claim.status === 'rejected' && (await stoppedByClient(claimId)));
+      (claim.status === 'rejected' && (await stoppedByClient(claim)));
     const label = byClient
       ? 'Withdrawn by customer'
       : claim.status === 'rejected' && decided?.kind === 'closed_ineligible'
@@ -311,6 +353,8 @@ export class EligibilityDecisionsService {
       throw conflict('The client has withdrawn this claim.', 'withdrawn');
     const reason = needed(input.reason, 'Write the reason');
     const filingState = filingStateOf(claim);
+    if (input.outcome !== 'eligible' && input.filingState)
+      refuseStale(input.filingState, filingState);
     if (input.outcome === 'eligible') {
       await db.transaction(async (tx: any) => {
         await lockUnchanged(tx, claim);
@@ -322,17 +366,6 @@ export class EligibilityDecisionsService {
     } else {
       if (!input.confirmed)
         throw invalid('Confirm that the claim is closed', 'not_confirmed');
-      if (
-        input.filingState &&
-        input.filingState !== filingState &&
-        cannotRecall(filingState)
-      )
-        throw conflict(
-          filingState === 'posted'
-            ? 'The application was posted in the meantime. Reload and check again.'
-            : 'The law firm downloaded the pack in the meantime. Reload and check again.',
-          'filing_state_changed'
-        );
       if (
         input.outcome === 'closed_office_rejection' &&
         filingState !== 'posted'
@@ -388,31 +421,51 @@ export class EligibilityDecisionsService {
         'The application was already posted, so it cannot wait any more.',
         'posted'
       );
-    // The firm must not send it now. ATLAES is told when it already has a
-    // pack; nobody writes to the firm.
-    if (claim.lawFirmReleasedAt)
-      await LawFirmService.withdrawRelease(
-        claim.id,
-        actor.id,
-        'waiting for eligibility'
-      );
-    await db.transaction(async (tx: any) => {
+    const held = await db.transaction(async (tx: any) => {
       await lockUnchanged(tx, claim);
-      if (claim.directPackReleasedAt)
-        await tx
-          .update(claimsTable)
-          .set({ directPackReleasedAt: null, directPackReleasedBy: null })
-          .where(
-            and(
-              eq(claimsTable.id, claim.id),
-              isNull(claimsTable.submissionDispatchedAt)
-            )
-          );
+      const result = await holdBackFromFirm(tx, claim.id, {
+        reason: 'waiting for eligibility',
+        actorId: actor.id,
+      });
+      const now = new Date();
+      await tx
+        .update(claimsTable)
+        .set({
+          fileFrom: date,
+          // "Anything changed?" is asked again before the new date.
+          fileFromConfirmSentAt: null,
+          directPackReleasedAt: null,
+          directPackReleasedBy: null,
+          // On the date it is released like any other claim: only after a
+          // new ATLAES check.
+          ...(claim.handlingRoute !== 'direct' &&
+          claim.reviewStatus === 'approved'
+            ? {
+                reviewStatus: 'pending',
+                reviewStatusAt: now,
+                reviewApprovedBy: null,
+              }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claim.id));
+      await tx.insert(claimWorkflowStates).values({
+        claimId: claim.id,
+        state: claim.workflowState ?? claim.status ?? 'submitted',
+        previousState: claim.workflowState ?? claim.status ?? 'submitted',
+        triggeredBy: 'admin',
+        metadata: {
+          action: 'review_file_from_set',
+          fileFrom: date,
+          previous: claim.fileFrom ?? null,
+        },
+      });
       await this.record(tx, actor, {
         claimId: claim.id,
         kind: 'eligible_later',
         reason,
         earliestFilingDate: date,
+        filingState: filingStateOf(claim),
       });
       await this.settleReviews(
         tx,
@@ -421,10 +474,13 @@ export class EligibilityDecisionsService {
         reason,
         actor
       );
+      await StaffTaskSources.reviewChanged(tx, claim.id, {
+        actorId: actor.id,
+        reason: 'Checked again before the filing date',
+      });
+      return result;
     });
-    // Also forgets that the "anything changed?" question went out: it is
-    // asked again before the new date.
-    await ClaimReviewService.setFileFrom(claim.id, actor.id, date);
+    await tellOps(claim, held);
   }
 
   /**
@@ -455,14 +511,7 @@ export class EligibilityDecisionsService {
       .orderBy(desc(decisions.createdAt))
       .limit(1);
     const posted = filingStateOf(claim) === 'posted';
-    // The firm still sees it as blocked when it had the pack: that pack
-    // must not become sendable by the reopening.
-    if (claim.lawFirmReleasedAt && !posted)
-      await LawFirmService.withdrawRelease(
-        claimId,
-        actor.id,
-        'claim opened again; checked first'
-      );
+    let held: Awaited<ReturnType<typeof holdBackFromFirm>> = 'none';
     const { closures } = await OpsSettingsService.forStaffTasks(db);
     await ClaimsApplicationService.updateClaimStatus(
       claimId,
@@ -474,6 +523,12 @@ export class EligibilityDecisionsService {
         metadata: { reopened: true, nextAction },
         before: async (tx: any) => {
           await lockUnchanged(tx, claim);
+          // A firm that has the pack goes on seeing "Versand gesperrt".
+          if (!posted)
+            held = await holdBackFromFirm(tx, claimId, {
+              reason: 'claim opened again; checked first',
+              actorId: actor.id,
+            });
           if (!posted)
             await tx
               .update(claimsTable)
@@ -513,6 +568,7 @@ export class EligibilityDecisionsService {
         },
       }
     );
+    await tellOps(claim, held);
     await ClosedCasesService.endIfActive(claimId, { id: actor.id });
     return this.state(claimId, actor);
   }
