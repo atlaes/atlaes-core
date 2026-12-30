@@ -1,0 +1,78 @@
+import apiClient from './api';
+
+// Client for /api/admin/law-firm-monitor: GPR work at the law firm, for
+// managers (backend services/law-firm-monitor.ts).
+
+export type MonitorList =
+  | 'released'
+  | 'submitted'
+  | 'awaiting'
+  | 'overdue'
+  | 'letters'
+  | 'statements';
+
+export interface MonitorThresholds {
+  postingDays: number;
+  lettersDays: number;
+  statementsDays: number;
+}
+
+export interface UploadAge {
+  lastOn: string | null;
+  days: number | null;
+  late: boolean;
+}
+
+export interface MonitorOverview {
+  firm: { id: string; name: string };
+  today: string;
+  thresholds: MonitorThresholds;
+  counts: Record<'released' | 'submitted' | 'awaiting' | 'overdue', number>;
+  letters: UploadAge;
+  statements: UploadAge & { coveredThrough: string | null };
+}
+
+export interface MonitorCase {
+  claimId: string;
+  claimant: string;
+  lawFirmRef: string | null;
+  releasedOn: string;
+  downloadedOn: string | null;
+  postedOn: string | null;
+  days: number;
+  onHold: boolean;
+  ended: 'withdrawn' | 'rejected' | 'completed' | null;
+  overdue: boolean;
+}
+
+export interface MonitorUpload {
+  id: string;
+  fileName: string;
+  uploadedAt: string;
+  uploadedBy: string | null;
+  claimId: string | null;
+  lines: number | null;
+  coveredThrough: string | null;
+}
+
+export interface MonitorRecords {
+  firm: string | null;
+  today: string;
+  thresholds: MonitorThresholds;
+  cases: MonitorCase[];
+  uploads: MonitorUpload[];
+}
+
+export const LAW_FIRM_MONITOR_KEY = ['law-firm-monitor'];
+
+export async function getLawFirmMonitor(): Promise<MonitorOverview | null> {
+  const { data } = await apiClient.get('/admin/law-firm-monitor');
+  return data.overview;
+}
+
+export async function getMonitorRecords(
+  list: MonitorList
+): Promise<MonitorRecords> {
+  const { data } = await apiClient.get(`/admin/law-firm-monitor/${list}`);
+  return data;
+}

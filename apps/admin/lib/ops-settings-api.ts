@@ -13,7 +13,15 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'law_firm_monitor';
+
+/** Calendar days until the law firm overview warns, each on its own. */
+export interface LawFirmMonitorSetting {
+  postingDays: number;
+  lettersDays: number;
+  statementsDays: number;
+}
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -191,6 +199,10 @@ export async function saveOpsSetting(
   value: StaffOverdueAlertSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'law_firm_monitor',
+  value: LawFirmMonitorSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -206,6 +218,7 @@ export async function saveOpsSetting(
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
+    | LawFirmMonitorSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

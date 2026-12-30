@@ -34,6 +34,7 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
+import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -74,6 +75,7 @@ function SettingsContent() {
         <StaffRolesCard />
         <StaffTaskOwnersCard />
         <StaffTargetsCard />
+        <LawFirmMonitorSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">

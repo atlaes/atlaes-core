@@ -5,6 +5,7 @@ import { getInterventions } from '@/lib/staff-home-api';
 import type { QueueContext } from '@/lib/staff-home-rules';
 import { ErrorText, Spinner } from '@/components/ui';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
+import { LawFirmMonitorCard } from './LawFirmMonitorCard';
 import { OverviewPanel } from './OverviewPanel';
 import { TaskQueue } from './TaskQueue';
 
@@ -41,6 +42,7 @@ export function ManagementPanel({ ctx }: { ctx: QueueContext }) {
           <ErrorText error={list.error} fallback="Could not load the list" />
         )}
       </section>
+      <LawFirmMonitorCard />
       <section>
         <h2 className="mb-3 text-base font-semibold text-gray-900">
           All services
