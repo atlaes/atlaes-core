@@ -16,7 +16,10 @@ CREATE TABLE IF NOT EXISTS "shared"."retention_closures" (
 	"closed_on" date NOT NULL,
 	"evidence" text NOT NULL,
 	"recorded_by" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"withdrawn_at" timestamp with time zone,
+	"withdrawn_by" uuid,
+	"withdraw_reason" text
 );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "shared"."retention_holds" (
@@ -83,6 +86,12 @@ END $$;
 --> statement-breakpoint
 DO $$ BEGIN
  ALTER TABLE "shared"."retention_closures" ADD CONSTRAINT "retention_closures_recorded_by_users_id_fk" FOREIGN KEY ("recorded_by") REFERENCES "shared"."users"("id") ON DELETE set null ON UPDATE no action;
+EXCEPTION
+ WHEN duplicate_object THEN null;
+END $$;
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "shared"."retention_closures" ADD CONSTRAINT "retention_closures_withdrawn_by_users_id_fk" FOREIGN KEY ("withdrawn_by") REFERENCES "shared"."users"("id") ON DELETE set null ON UPDATE no action;
 EXCEPTION
  WHEN duplicate_object THEN null;
 END $$;
@@ -176,3 +185,8 @@ CREATE INDEX IF NOT EXISTS "retention_holds_lead_idx" ON "shared"."retention_hol
 INSERT INTO "shared"."account_sign_ins" ("user_id")
 SELECT "id" FROM "shared"."users" WHERE coalesce("role", 'user') = 'user'
 ON CONFLICT ("user_id") DO NOTHING;
+--> statement-breakpoint
+-- The job is new: it is only "missing" for planned times after this.
+INSERT INTO "shared"."scheduled_runs" ("id", "job", "started_at", "finished_at", "status")
+SELECT gen_random_uuid(), '_recording_began:retention', now(), now(), 'ok'
+WHERE NOT EXISTS (SELECT 1 FROM "shared"."scheduled_runs" WHERE "job" = '_recording_began:retention');

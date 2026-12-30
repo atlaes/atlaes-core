@@ -20,6 +20,7 @@
  *   POST /retention/batches/:id/(approve|dismiss|recheck)
  *   POST /retention/items/:id/set-aside    { reason }, null puts it back
  *   GET  /retention/claims/:id, POST …/:id/closures
+ *   POST /retention/closures/:id/withdraw  { reason }
  *   POST /retention/holds, /retention/holds/:id/release
  */
 
@@ -363,6 +364,14 @@ router.post('/retention/claims/:id/closures', managers, uuid, (c) =>
     }),
     (data, viewer) => RetentionService.recordClosure(id(c), data, viewer),
     201
+  )
+);
+router.post('/retention/closures/:id/withdraw', managers, uuid, (c) =>
+  answer(
+    c,
+    z.object({ reason: required('Say why this entry is withdrawn', 1000) }),
+    ({ reason }, viewer) =>
+      RetentionService.withdrawClosure(id(c), reason, viewer)
   )
 );
 router.post('/retention/holds', managers, (c) =>

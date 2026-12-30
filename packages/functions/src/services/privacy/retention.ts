@@ -9,7 +9,9 @@
  * (utils/retention-rules.test.ts checks this file).
  *
  * The deletion itself is a later part: it has to call `recheck` right
- * before it runs and take only the items that pass.
+ * before it runs and take only the items that pass. Rows of a claim go with
+ * the claim row (cascade): it must not remove a claim row while an item of
+ * that claim was set aside or skipped.
  */
 
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -33,8 +35,10 @@ import {
   type RetentionClass,
 } from '../../utils/privacy-periods';
 import {
+  CLOSURE_PROBLEMS,
   cadencesDue,
   classesOf,
+  closureProblem,
   evaluate,
   periodKey,
   recheckItem,
@@ -56,6 +60,7 @@ import {
   insertTask,
   type Executor,
 } from '../staff-tasks/store';
+import { closureFacts } from './closure-proof';
 import { PrivacyPeriodsService } from './periods';
 import { loadCandidates, type Reader } from './retention-candidates';
 
@@ -661,7 +666,10 @@ export class RetentionService {
 
   // ----------------------------------------------------- closures and holds
 
-  /** A further entry replaces the date; earlier ones stay in the list. */
+  /**
+   * Only for a claim that ended, and only what the claim itself shows. A
+   * further entry replaces the date; earlier ones stay in the list.
+   */
   static async recordClosure(
     claimId: string,
     input: { kind: ClosureKind; closedOn: IsoDate; evidence: string },
@@ -674,6 +682,9 @@ export class RetentionService {
     if (!evidence) throw invalid('Say what shows that the contract ended');
     await db.transaction(async (tx: any) => {
       await mustBeGprClaim(tx, claimId);
+      const facts = (await closureFacts(tx, [claimId])).get(claimId)!;
+      const problem = closureProblem(input, facts);
+      if (problem) throw conflict(CLOSURE_PROBLEMS[problem], problem);
       const [row] = await tx
         .insert(retentionClosures)
         .values({
@@ -689,6 +700,47 @@ export class RetentionService {
         kind: input.kind,
         closedOn: input.closedOn,
       });
+    });
+    return this.ofClaim(claimId);
+  }
+
+  /**
+   * Takes back an entry made by mistake; it stays in the list. No earlier
+   * entry counts again: without a new one no end is recorded.
+   */
+  static async withdrawClosure(
+    closureId: string,
+    reason: string,
+    actor: TaskViewer
+  ): Promise<ClaimRetentionView> {
+    const text = reason.trim();
+    if (!text) throw invalid('Say why this entry is withdrawn');
+    const claimId: string = await db.transaction(async (tx: any) => {
+      const [row] = await tx
+        .update(retentionClosures)
+        .set({
+          withdrawnAt: new Date(),
+          withdrawnBy: actor.id,
+          withdrawReason: text,
+        })
+        .where(
+          and(
+            eq(retentionClosures.id, closureId),
+            isNull(retentionClosures.withdrawnAt)
+          )
+        )
+        .returning();
+      if (!row)
+        throw new StaffTaskError('Entry not found or already withdrawn', 404);
+      await audit(
+        tx,
+        actor,
+        'retention_closure_withdrawn',
+        'claim',
+        row.claimId,
+        { closureId, kind: row.kind, closedOn: row.closedOn, reason: text }
+      );
+      return row.claimId;
     });
     return this.ofClaim(claimId);
   }
@@ -790,8 +842,17 @@ export class RetentionService {
       .from(retentionHolds)
       .where(eq(retentionHolds.claimId, claimId))
       .orderBy(desc(retentionHolds.placedAt), asc(retentionHolds.id));
-    const who = await people(closures.map((c) => c.recordedBy));
+    const who = await people(
+      closures.flatMap((c) => [c.recordedBy, c.withdrawnBy])
+    );
+    const facts = (await closureFacts(db, [claimId])).get(claimId);
+    const newest = closures[0];
+    const problem =
+      facts && newest && !newest.withdrawnAt
+        ? closureProblem(newest, facts)
+        : null;
     return {
+      problem: problem && CLOSURE_PROBLEMS[problem],
       closures: closures.map((c) => ({
         id: c.id,
         kind: c.kind as ClosureKind,
@@ -799,6 +860,13 @@ export class RetentionService {
         evidence: c.evidence,
         by: (c.recordedBy && who.get(c.recordedBy)) || null,
         at: c.createdAt.toISOString(),
+        withdrawn: c.withdrawnAt
+          ? {
+              at: c.withdrawnAt.toISOString(),
+              by: (c.withdrawnBy && who.get(c.withdrawnBy)) || null,
+              reason: c.withdrawReason ?? '',
+            }
+          : null,
       })),
       holds: await holdViews(holds),
     };
@@ -817,7 +885,9 @@ export interface HoldView {
 }
 
 export interface ClaimRetentionView {
-  /** Newest first; the first one counts. */
+  /** Why the newest entry does not count; null: it does, or there is none. */
+  problem: string | null;
+  /** Newest first; only the first one can count, unless it is withdrawn. */
   closures: {
     id: string;
     kind: ClosureKind;
@@ -825,6 +895,7 @@ export interface ClaimRetentionView {
     evidence: string;
     by: TaskPerson | null;
     at: string;
+    withdrawn: { at: string; by: TaskPerson | null; reason: string } | null;
   }[];
   holds: HoldView[];
 }

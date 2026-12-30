@@ -170,6 +170,8 @@ export interface HoldView {
 }
 
 export interface ClaimRetention {
+  /** Why the newest entry does not count. */
+  problem: string | null;
   closures: {
     id: string;
     kind: ClosureKind;
@@ -177,6 +179,7 @@ export interface ClaimRetention {
     evidence: string;
     by: TaskPerson | null;
     at: string;
+    withdrawn: { at: string; by: TaskPerson | null; reason: string } | null;
   }[];
   holds: HoldView[];
 }
@@ -295,6 +298,12 @@ export const recordClosure = (
   input: { kind: ClosureKind; closedOn: string; evidence: string }
 ): Promise<ClaimRetention> =>
   post(`/retention/claims/${claimId}/closures`, input);
+
+export const withdrawClosure = (
+  id: string,
+  reason: string
+): Promise<ClaimRetention> =>
+  post(`/retention/closures/${id}/withdraw`, { reason });
 
 export const placeHold = async (input: {
   subject: { type: 'claim' | 'user' | 'lead'; id: string };

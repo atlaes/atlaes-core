@@ -14,6 +14,7 @@ import {
   placeHold,
   recordClosure,
   releaseHold,
+  withdrawClosure,
   type ClosureKind,
   type HoldKind,
   type HoldView,
@@ -397,7 +398,7 @@ export function CreatePrivacyRequest({
 
 function ClaimRetentionFields({ claimId }: { claimId: string }) {
   const refresh = useRefreshPrivacy();
-  const [form, setForm] = useState<'end' | 'hold' | null>(null);
+  const [form, setForm] = useState<'end' | 'withdraw' | 'hold' | null>(null);
   const [kind, setKind] = useState('');
   const [text, setText] = useState('');
   const [closedOn, setClosedOn] = useState('');
@@ -405,6 +406,7 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
     queryKey: [...PRIVACY_KEY, 'claim-retention', claimId],
     queryFn: () => getClaimRetention(claimId),
   });
+  const newest = facts.data?.closures[0];
   const open = (next: typeof form) => {
     setForm(next);
     setKind('');
@@ -413,17 +415,19 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
   };
   const save = useMutation<unknown>({
     mutationFn: () =>
-      form === 'end'
-        ? recordClosure(claimId, {
-            kind: kind as ClosureKind,
-            closedOn,
-            evidence: text.trim(),
-          })
-        : placeHold({
-            subject: { type: 'claim', id: claimId },
-            kind: kind as HoldKind,
-            reason: text.trim(),
-          }),
+      form === 'withdraw'
+        ? withdrawClosure(newest!.id, text.trim())
+        : form === 'end'
+          ? recordClosure(claimId, {
+              kind: kind as ClosureKind,
+              closedOn,
+              evidence: text.trim(),
+            })
+          : placeHold({
+              subject: { type: 'claim', id: claimId },
+              kind: kind as HoldKind,
+              reason: text.trim(),
+            }),
     onSuccess: () => {
       open(null);
       refresh();
@@ -433,7 +437,8 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
     return facts.isError ? (
       <ErrorText error={facts.error} fallback="Could not load the dates" />
     ) : null;
-  const [end, ...earlier] = facts.data.closures;
+  const end = newest && !newest.withdrawn ? newest : null;
+  const earlier = facts.data.closures.filter((c) => c !== end);
   const holds = facts.data.holds.filter((h) => !h.released);
   const id = (field: string) => `retention-${claimId}-${field}`;
   return (
@@ -449,10 +454,20 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
       {end && (
         <p className="whitespace-pre-wrap break-words text-xs text-gray-500">
           {end.evidence} · {nameOf(end.by)}, {formatDate(end.at, true)}
-          {earlier.length > 0 &&
-            ` · Earlier entries: ${earlier.map((c) => formatDate(c.closedOn)).join(', ')}`}
         </p>
       )}
+      {facts.data.problem && (
+        <p role="alert" className="text-sm text-red-700">
+          This entry does not count. {facts.data.problem}
+        </p>
+      )}
+      {earlier.map((c) => (
+        <p key={c.id} className="break-words text-xs text-gray-500">
+          Earlier entry: {formatDate(c.closedOn)}, {CLOSURE_KINDS[c.kind]}
+          {c.withdrawn &&
+            `. Withdrawn by ${nameOf(c.withdrawn.by)}, ${formatDate(c.withdrawn.at, true)}: ${c.withdrawn.reason}`}
+        </p>
+      ))}
       {holds.map((h) => (
         <HoldRow key={h.id} hold={h} />
       ))}
@@ -461,6 +476,11 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
           <Button size="sm" onClick={() => open('end')}>
             Record end of contract
           </Button>
+          {end && (
+            <Button size="sm" onClick={() => open('withdraw')}>
+              Withdraw this entry
+            </Button>
+          )}
           <Button size="sm" onClick={() => open('hold')}>
             Place hold
           </Button>
@@ -473,21 +493,23 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
             save.mutate();
           }}
         >
-          <Field
-            label={form === 'end' ? 'How it ended' : 'Reason for the hold'}
-            htmlFor={id('kind')}
-          >
-            <select
-              id={id('kind')}
-              required
-              className={inputClass}
-              value={kind}
-              onChange={(e) => setKind(e.target.value)}
+          {form !== 'withdraw' && (
+            <Field
+              label={form === 'end' ? 'How it ended' : 'Reason for the hold'}
+              htmlFor={id('kind')}
             >
-              <option value="">Choose</option>
-              <Options of={form === 'end' ? CLOSURE_KINDS : HOLD_KINDS} />
-            </select>
-          </Field>
+              <select
+                id={id('kind')}
+                required
+                className={inputClass}
+                value={kind}
+                onChange={(e) => setKind(e.target.value)}
+              >
+                <option value="">Choose</option>
+                <Options of={form === 'end' ? CLOSURE_KINDS : HOLD_KINDS} />
+              </select>
+            </Field>
+          )}
           {form === 'end' && (
             <Field
               label="Ended on"
@@ -506,7 +528,13 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
             </Field>
           )}
           <Field
-            label={form === 'end' ? 'What shows it' : 'Details'}
+            label={
+              form === 'end'
+                ? 'What shows it'
+                : form === 'withdraw'
+                  ? 'Why the entry is withdrawn'
+                  : 'Details'
+            }
             htmlFor={id('text')}
           >
             <textarea
@@ -523,7 +551,9 @@ function ClaimRetentionFields({ claimId }: { claimId: string }) {
             <Button
               variant="primary"
               type="submit"
-              disabled={save.isPending || !kind || !text.trim()}
+              disabled={
+                save.isPending || (form !== 'withdraw' && !kind) || !text.trim()
+              }
             >
               Save
             </Button>

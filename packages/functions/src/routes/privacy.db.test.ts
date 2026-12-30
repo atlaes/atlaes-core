@@ -36,12 +36,18 @@ import {
 import { leads } from '../drizzle/schema/leads';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { payoutLines, invoices } from '../drizzle/schema/payout-queue';
-import { payoutReleases } from '../drizzle/schema/payout';
+import { applications as gprApplications } from '../drizzle/schema/gpr';
+import {
+  payoutConfirmations,
+  payoutReleases,
+  payoutSummaries,
+} from '../drizzle/schema/payout';
 import { scheduledRuns } from '../drizzle/schema/scheduled-runs';
 import {
   auditLogs,
   documents,
   profiles,
+  signatures,
   users,
 } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
@@ -53,6 +59,7 @@ import {
   addOneMonth,
   todayBerlin,
 } from '../services/payout-flow/deadlines';
+import { loadCandidates } from '../services/privacy/retention-candidates';
 import { RetentionService, readOnly } from '../services/privacy/retention';
 import { recordSignIn } from '../services/privacy/sign-ins';
 import type { StaffRole } from '../utils/staff-roles';
@@ -260,6 +267,10 @@ afterAll(async () => {
   }
   if (leadIds.length) await db.delete(leads).where(inArray(leads.id, leadIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
+  await db
+    .delete(gprApplications)
+    .where(inArray(gprApplications.userId, userIds));
+  await db.delete(signatures).where(inArray(signatures.userId, userIds));
   await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(profiles).where(inArray(profiles.userId, userIds));
   await db.delete(users).where(inArray(users.id, userIds));
@@ -1099,6 +1110,300 @@ describe('trial runs', () => {
     expect((await task()).status).toBe('done');
     await call('manager', 'PUT', '/privacy/retention', { automatic: false });
     expect(await run()).toEqual({ on: false, prepared: 0 });
+  });
+
+  it('each record kind is in the class the handover gives it', async () => {
+    const [signature] = await db
+      .insert(signatures)
+      .values({ userId: ids.client, signatureData: 'x', createdAt: old })
+      .returning();
+    const [application] = await db
+      .insert(gprApplications)
+      .values({ userId: ids.client } as any)
+      .returning();
+    const claimId = await makeClaim({
+      status: 'completed',
+      signatureId: signature.id,
+      applicationId: application.id,
+    });
+    const file: Record<string, string> = {};
+    for (const role of [
+      'passport',
+      'certified_id_form',
+      'deceased_passport',
+      'payslip',
+      'abmeldung',
+      'drv_refund_decision',
+      'zahlungserklaerung',
+      'proof_of_payment',
+      'onward_receipt',
+      'summary',
+      'letter',
+    ])
+      file[role] = await upload(claimId, role);
+    // Files that hang on a record, not on the claim.
+    for (const role of [
+      'proof_of_payment',
+      'onward_receipt',
+      'summary',
+      'letter',
+    ])
+      await db
+        .delete(claimDocuments)
+        .where(eq(claimDocuments.documentId, file[role]));
+    const [release] = await db
+      .insert(payoutReleases)
+      .values({
+        claimId,
+        status: 'signed',
+        amountReceivedEur: '100.00',
+        valueDate: '2016-01-05',
+        feeEur: '10.00',
+        lawFirmFeeEur: '1.00',
+        atlaesShareEur: '9.00',
+        clientAmountEur: '90.00',
+        signedAt: new Date('2016-02-01T10:00:00Z'),
+        zeDocumentId: file.zahlungserklaerung,
+        onwardReceiptDocumentId: file.onward_receipt,
+      } as any)
+      .returning();
+    await db.insert(payoutConfirmations).values({
+      releaseId: release.id,
+      documentId: file.proof_of_payment,
+      sha256: 'x',
+      amount: '90.00',
+      currency: 'EUR',
+      reference: 'test',
+      transferDate: '2017-01-03',
+    });
+    await db.insert(payoutSummaries).values({
+      releaseId: release.id,
+      version: 1,
+      kind: 'payment',
+      dispatchedOn: '2017-01-04',
+      documentId: file.summary,
+      fileName: 'summary.pdf',
+    });
+    await db.insert(payoutLines).values({
+      claimId,
+      payoutReleaseId: release.id,
+      kind: 'client',
+      part: 1,
+      parts: 1,
+      recipient: 'Mei Tanaka',
+      amount: '90.00',
+      account: 'test',
+      transferMethod: 'SEPA',
+      reference: 'test',
+      status: 'paid',
+      paidOn: '2016-03-01',
+    } as any);
+    const [bill] = await db
+      .insert(invoices)
+      .values({
+        claimId,
+        provider: 'none',
+        status: 'paid',
+        voucherDate: '2016-01-10',
+        grossAmount: '1.00',
+        taxRatePercent: '19.00',
+      } as any)
+      .returning();
+    const [correspondence] = await db
+      .insert(claimCorrespondence)
+      .values({
+        claimId,
+        direction: 'firm_to_atlaes',
+        source: 'admin',
+        receivedDate: '2016-02-02',
+        documentId: file.letter,
+      })
+      .returning();
+
+    const mine = (await readOnly(loadCandidates)).filter(
+      (c) => c.subjectId === claimId
+    );
+    const where = (table: string, id?: string) =>
+      mine
+        .filter((c) =>
+          c.records.some(
+            (r) => r.table === table && (!id || r.ids.includes(id))
+          )
+        )
+        .map((c) => [c.class, c.part].filter(Boolean).join(':'));
+    const doc = (role: string) => where('shared.documents', file[role]);
+
+    // Invoices and payment evidence: 8 years, by their own year.
+    expect(where('claims.invoices', bill.id)).toEqual(['accounting:2016']);
+    expect(where('claims.payout_releases')).toEqual(['accounting:2016']);
+    expect(where('claims.payout_lines')).toEqual(['accounting:2016']);
+    expect(where('claims.payout_confirmations')).toEqual(['accounting:2017']);
+    expect(where('claims.payout_summaries')).toEqual(['accounting:2017']);
+    expect(doc('zahlungserklaerung')).toEqual(['accounting:2016']);
+    expect(doc('onward_receipt')).toEqual(['accounting:2016']);
+    expect(doc('proof_of_payment')).toEqual(['accounting:2017']);
+    expect(doc('summary')).toEqual(['accounting:2017']);
+    // Contract and correspondence: 6 years.
+    expect(where('claims.claims', claimId)).toEqual([
+      'contract_correspondence',
+    ]);
+    // The mandate: signed with this signature, its file named on the claim.
+    expect(where('shared.signatures', signature.id)).toEqual([
+      'contract_correspondence',
+    ]);
+    expect(where('claims.claim_correspondence', correspondence.id)).toEqual([
+      'contract_correspondence',
+    ]);
+    expect(doc('letter')).toEqual(['contract_correspondence']);
+    // Application, decision and ordinary documents: 3 years.
+    expect(where('gpr.applications', application.id)).toEqual([
+      'contract_case',
+    ]);
+    for (const role of ['payslip', 'abmeldung', 'drv_refund_decision'])
+      expect(doc(role), role).toEqual(['contract_case']);
+    // Identity copies: 12 months.
+    for (const role of ['passport', 'certified_id_form', 'deceased_passport'])
+      expect(doc(role), role).toEqual(['contract_identity']);
+    // No file row is left without its class.
+    expect(
+      mine.flatMap((c) =>
+        c.records
+          .filter((r) => r.table === 'claims.claim_documents')
+          .flatMap((r) => r.ids)
+      )
+    ).toHaveLength(7);
+    // Rows go with the claim and the release: these must not go first.
+    const keeps = (part: string) =>
+      mine
+        .find((c) => c.class === 'accounting' && c.part === part)!
+        .needs!.flatMap((r) => r.ids)
+        .sort();
+    expect(keeps('2016')).toEqual([claimId, release.id].sort());
+    expect(keeps('2017')).toEqual([claimId, release.id].sort());
+  });
+
+  it('a file that is a letter and the decision is kept as a letter', async () => {
+    const claimId = await makeClaim({ status: 'rejected' });
+    const shared = await upload(claimId, 'drv_refund_decision');
+    const plain = await upload(claimId, 'payslip');
+    await db.insert(claimCorrespondence).values({
+      claimId,
+      direction: 'firm_to_atlaes',
+      source: 'admin',
+      receivedDate: '2015-06-01',
+      documentId: shared,
+    });
+    await db.insert(retentionClosures).values({
+      claimId,
+      kind: 'rejection_final',
+      closedOn: '2015-08-01',
+      evidence: 'x',
+    });
+    // As in January 2019: three years are over, six are not.
+    const files = async (asOf: string) => {
+      const id = (await RetentionService.prepare(
+        'annual',
+        { id: ids.manager, role: 'manager' } as any,
+        asOf
+      ))!;
+      return Object.fromEntries(
+        [...(await itemsOf(id, [claimId]))].map(([key, i]) => [
+          key.split(':')[0],
+          i.records.find((r: any) => r.table === 'shared.documents')?.ids ?? [],
+        ])
+      );
+    };
+    expect(await files('2019-01-10')).toEqual({ contract_case: [plain] });
+    expect(await files('2022-01-10')).toEqual({
+      contract_case: [plain],
+      contract_correspondence: [shared],
+    });
+  });
+
+  it('an end counts only as far as the claim shows it, and can be withdrawn', async () => {
+    const claimId = await makeClaim();
+    await upload(claimId, 'passport');
+    const url = `/privacy/retention/claims/${claimId}/closures`;
+    const end = {
+      kind: 'rejection_final',
+      closedOn: '2016-05-01',
+      evidence: 'Waiver',
+    };
+    const item = async () =>
+      (await itemsOf((await prepare('quarterly')).id, [claimId])).get(
+        `contract_identity:claim:${claimId}`
+      );
+    const setStatus = (status: string) =>
+      db.update(claimsTable).set({ status }).where(eq(claimsTable.id, claimId));
+    expect(await call('manager', 'POST', url, end)).toMatchObject({
+      status: 409,
+      body: { code: 'claim_running' },
+    });
+    // Also one that is in the table already starts no clock.
+    await db.insert(retentionClosures).values({ claimId, ...end });
+    expect(await item()).toBeUndefined();
+    const { body: seen } = await call(
+      'manager',
+      'GET',
+      `/privacy/retention/claims/${claimId}`
+    );
+    expect(seen.problem).toMatch('still running');
+
+    // Completed: the end is the last payment, and there is none.
+    await setStatus('completed');
+    expect(await item()).toMatchObject({
+      state: 'excluded',
+      reasons: ['closure_unproven'],
+    });
+    expect(
+      (await call('manager', 'POST', url, { ...end, kind: 'refund_paid' })).body
+        .code
+    ).toBe('needs_payment');
+
+    await setStatus('rejected');
+    expect(await item()).toMatchObject({
+      state: 'eligible',
+      clockOn: '2016-05-01',
+    });
+    const { body } = await call('manager', 'POST', url, {
+      ...end,
+      closedOn: '2016-06-01',
+    });
+    expect(body.problem).toBeNull();
+    const withdraw = (who: Who, reason = 'Wrong claim') =>
+      call(
+        who,
+        'POST',
+        `/privacy/retention/closures/${body.closures[0].id}/withdraw`,
+        { reason }
+      );
+    expect((await withdraw('case_manager')).status).toBe(403);
+    expect((await withdraw('manager', ' ')).status).toBe(400);
+    const done = await withdraw('manager');
+    expect(done.body.closures[0]).toMatchObject({
+      closedOn: '2016-06-01',
+      withdrawn: { reason: 'Wrong claim', by: { id: ids.manager } },
+    });
+    expect((await withdraw('manager')).status).toBe(404);
+    // The entry before it does not come back.
+    expect(await item()).toMatchObject({
+      state: 'excluded',
+      reasons: ['closure_missing'],
+    });
+    const logged = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.action, 'retention_closure_withdrawn'),
+          eq(auditLogs.resourceId, claimId)
+        )
+      );
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatchObject({
+      userId: ids.manager,
+      details: { closedOn: '2016-06-01', reason: 'Wrong claim' },
+    });
   });
 
   it('the end of a contract needs evidence and a GPR claim', async () => {

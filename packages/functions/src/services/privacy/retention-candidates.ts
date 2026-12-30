@@ -26,14 +26,11 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { leads } from '../../drizzle/schema/leads';
 import {
   payoutConfirmations,
-  payoutCustomerInputs,
   payoutDecisions,
   payoutReleases,
+  payoutSummaries,
 } from '../../drizzle/schema/payout';
-import {
-  payoutEmailLog,
-  payoutTasks,
-} from '../../drizzle/schema/payout-emails';
+import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import {
   fundsReceipts,
   invoices,
@@ -55,21 +52,28 @@ import {
 } from '../../drizzle/schema/shared';
 import { applications as vblApplications } from '../../drizzle/schema/vbl';
 import type { RetentionClass } from '../../utils/privacy-periods';
-import type {
-  Candidate,
-  Exclusion,
-  Records,
+import {
+  closureProblem,
+  hasEnded,
+  type Candidate,
+  type Exclusion,
+  type Records,
 } from '../../utils/retention-rules';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { closureFacts } from './closure-proof';
 
 export type Reader = Pick<typeof db, 'select'>;
 
-/** Copies of identity documents; every other upload is an ordinary one. */
+/**
+ * Copies of identity documents. The signed payment instruction is payment
+ * evidence; every other upload is an ordinary document.
+ */
 const IDENTITY_ROLES = new Set([
   'passport',
   'certified_id_form',
   'deceased_passport',
 ]);
+const PAYMENT_ROLE = 'zahlungserklaerung';
 /** An order was placed (cf. services/leads/eligibility-list.ts). */
 const ORDERED = new Set(['submitted', 'processing', 'completed', 'rejected']);
 
@@ -142,13 +146,16 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       submissionHold: claimsTable.submissionHold,
     })
     .from(claimsTable);
-  const withdrawn = new Set(
+  const withdrawn = new Map(
     (
       await tx
-        .select({ claimId: contractWithdrawals.claimId })
+        .select({
+          id: contractWithdrawals.id,
+          claimId: contractWithdrawals.claimId,
+        })
         .from(contractWithdrawals)
         .where(isNull(contractWithdrawals.notEffectiveAt))
-    ).map((r: { claimId: string }) => r.claimId)
+    ).map((r: { id: string; claimId: string }) => [r.claimId, r.id])
   );
   type ClaimRow = (typeof allClaims)[number];
   const isOrder = (c: ClaimRow) =>
@@ -411,6 +418,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         claimId: claimDocuments.claimId,
         documentId: claimDocuments.documentId,
         role: claimDocuments.documentRole,
+        createdAt: claimDocuments.createdAt,
       })
       .from(claimDocuments)
       .where(inArray(claimDocuments.claimId, claimIds))
@@ -505,9 +513,13 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       .select({
         id: payoutReleases.id,
         claimId: payoutReleases.claimId,
-        status: payoutReleases.status,
         valueDate: payoutReleases.valueDate,
         onwardOn: payoutReleases.onwardTransferDate,
+        signedAt: payoutReleases.signedAt,
+        createdAt: payoutReleases.createdAt,
+        instructionId: payoutReleases.zeDocumentId,
+        receiptId: payoutReleases.onwardReceiptDocumentId,
+        matchEvidenceId: payoutReleases.matchEvidenceDocumentId,
       })
       .from(payoutReleases)
       .where(inArray(payoutReleases.claimId, claimIds))
@@ -517,8 +529,9 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       .select({
         id: payoutConfirmations.id,
         claimId: payoutReleases.claimId,
+        releaseId: payoutConfirmations.releaseId,
+        documentId: payoutConfirmations.documentId,
         on: payoutConfirmations.transferDate,
-        withdrawnAt: payoutConfirmations.withdrawnAt,
       })
       .from(payoutConfirmations)
       .innerJoin(
@@ -527,13 +540,28 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       )
       .where(inArray(payoutReleases.claimId, claimIds))
   );
+  const summaries = await byClaim(
+    tx
+      .select({
+        id: payoutSummaries.id,
+        claimId: payoutReleases.claimId,
+        releaseId: payoutSummaries.releaseId,
+        documentId: payoutSummaries.documentId,
+        on: payoutSummaries.dispatchedOn,
+      })
+      .from(payoutSummaries)
+      .innerJoin(
+        payoutReleases,
+        eq(payoutReleases.id, payoutSummaries.releaseId)
+      )
+      .where(inArray(payoutReleases.claimId, claimIds))
+  );
   const lines = await byClaim(
     tx
       .select({
         id: payoutLines.id,
         claimId: payoutLines.claimId,
-        kind: payoutLines.kind,
-        status: payoutLines.status,
+        releaseId: payoutLines.payoutReleaseId,
         paidOn: payoutLines.paidOn,
         createdAt: payoutLines.createdAt,
       })
@@ -546,7 +574,6 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         id: fundsReceipts.id,
         claimId: fundsReceipts.claimId,
         on: fundsReceipts.valueDate,
-        releasedAt: fundsReceipts.releasedAt,
       })
       .from(fundsReceipts)
       .where(inArray(fundsReceipts.claimId, claimIds))
@@ -572,18 +599,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       .from(statementLines)
       .where(inArray(statementLines.claimId, claimIds))
   );
-  const openWork = new Set<string>(
-    [
-      ...(await tx
-        .select({ claimId: payoutTasks.claimId })
-        .from(payoutTasks)
-        .where(eq(payoutTasks.status, 'open'))),
-      ...(await tx
-        .select({ claimId: payoutCustomerInputs.claimId })
-        .from(payoutCustomerInputs)
-        .where(eq(payoutCustomerInputs.status, 'open'))),
-    ].map((r) => r.claimId)
-  );
+  const facts = await closureFacts(tx, claimIds);
   const closures = await byClaim(
     tx
       .select()
@@ -596,15 +612,11 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     const paid = lines.get(c.id) ?? [];
     const rel = releases.get(c.id) ?? [];
     const got = receipts.get(c.id) ?? [];
-    const paymentOpen =
-      openWork.has(c.id) ||
-      paid.some((l) => l.status !== 'paid') ||
-      rel.some((r) => r.status === 'open') ||
-      got.some((r) => !r.releasedAt);
+    const fact = facts.get(c.id)!;
     const common: Exclusion[] = [
       ...(c.payoutHoldAt ? (['payout_hold'] as const) : []),
       ...(c.submissionHold ? (['submission_hold'] as const) : []),
-      ...(paymentOpen ? (['payment_open'] as const) : []),
+      ...(fact.paymentOpen ? (['payment_open'] as const) : []),
     ];
     const owner = userById.get(c.userId);
     const protect = (cls: RetentionClass): Exclusion[] => [
@@ -624,16 +636,47 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     for (const r of bills.get(c.id) ?? [])
       money.add(yearOf(r.on), 'claims.invoices', r.id);
     for (const r of got) money.add(yearOf(r.on), 'claims.funds_receipts', r.id);
-    for (const r of paid)
-      money.add(yearOf(r.paidOn, r.createdAt), 'claims.payout_lines', r.id);
-    for (const r of rel)
-      money.add(
-        yearOf(latest([r.valueDate, r.onwardOn])),
-        'claims.payout_releases',
-        r.id
+    const uploads = files.get(c.id) ?? [];
+    const file = (year: string, id: string | null) => {
+      if (id) money.add(year, 'shared.documents', id);
+    };
+    // The release has to stay as long as what refers to it.
+    const releaseOf = new Map<string, string[]>();
+    for (const r of rel) {
+      const signed = r.signedAt && day(r.signedAt);
+      const year = yearOf(
+        latest([r.valueDate, r.onwardOn, signed]),
+        r.createdAt
       );
-    for (const r of confirmations.get(c.id) ?? [])
-      money.add(yearOf(r.on), 'claims.payout_confirmations', r.id);
+      money.add(year, 'claims.payout_releases', r.id);
+      file(yearOf(signed, r.createdAt), r.instructionId);
+      file(year, r.receiptId);
+      file(year, r.matchEvidenceId);
+    }
+    for (const [table, rows] of [
+      ['claims.payout_confirmations', confirmations.get(c.id)],
+      ['claims.payout_summaries', summaries.get(c.id)],
+    ] as const)
+      for (const r of rows ?? []) {
+        const year = yearOf(r.on);
+        money.add(year, table, r.id);
+        file(year, r.documentId);
+        releaseOf.set(year, [...(releaseOf.get(year) ?? []), r.releaseId]);
+      }
+    for (const r of paid) {
+      const year = yearOf(r.paidOn, r.createdAt);
+      money.add(year, 'claims.payout_lines', r.id);
+      releaseOf.set(year, [...(releaseOf.get(year) ?? []), r.releaseId]);
+    }
+    for (const f of uploads.filter((u) => u.role === PAYMENT_ROLE)) {
+      const signed = rel.find((r) => r.instructionId === f.documentId);
+      const year = yearOf(
+        signed?.signedAt ? day(signed.signedAt) : null,
+        f.createdAt
+      );
+      money.add(year, 'claims.claim_documents', f.id);
+      file(year, f.documentId);
+    }
     for (const r of bankLines.get(c.id) ?? [])
       money.add(yearOf(r.on, r.createdAt), 'claims.statement_lines', r.id);
     for (const [year, found] of money.entries())
@@ -644,45 +687,46 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         clockBasis: 'own_year',
         clockOn: year ? `${year}-12-31` : null,
         records: found,
+        needs: records(
+          ['claims.claims', [c.id]],
+          ['claims.payout_releases', releaseOf.get(year) ?? []]
+        ),
         exclusions: protect('accounting'),
       });
 
-    // Never from a letter, a hold or an open objection: only a date a
-    // manager recorded, or the last payment of a completed refund.
-    const recorded = closures.get(c.id)?.at(-1)?.closedOn ?? null;
-    const lastPaid = latest([
-      ...paid.filter((l) => l.kind === 'client').map((l) => l.paidOn),
-      ...rel.filter((r) => r.status !== 'cancelled').map((r) => r.onwardOn),
-      ...(confirmations.get(c.id) ?? [])
-        .filter((x) => !x.withdrawnAt)
-        .map((x) => x.on),
-    ]);
-    const ended =
-      withdrawn.has(c.id) || ['completed', 'rejected'].includes(c.status ?? '');
-    if (!recorded && !ended) continue;
-    const closedOn = recorded
-      ? latest([recorded, lastPaid])
-      : c.status === 'completed' && !withdrawn.has(c.id)
-        ? lastPaid
+    // Never from a letter, a hold or an open objection: only the last
+    // payment of a completed refund, or an end that a manager recorded and
+    // the claim itself shows. A claim that still runs starts no clock.
+    if (!hasEnded(fact)) continue;
+    const newest = closures.get(c.id)?.at(-1);
+    const recorded = newest && !newest.withdrawnAt ? newest : null;
+    const proven = recorded && !closureProblem(recorded, fact);
+    const closedOn = proven
+      ? latest([recorded.closedOn, fact.lastPaid])
+      : !recorded && c.status === 'completed' && !fact.withdrawnOn
+        ? fact.lastPaid
         : null;
     const clock = closedOn
       ? {
           clockOn: closedOn,
           clockBasis:
-            closedOn === recorded
+            closedOn === recorded?.closedOn
               ? ('closure_recorded' as const)
               : ('last_payout' as const),
         }
       : {
           clockOn: null,
           clockBasis: 'missing' as const,
-          missing: 'closure_missing' as const,
+          missing: recorded
+            ? ('closure_unproven' as const)
+            : ('closure_missing' as const),
           notBefore: c.createdAt ? day(c.createdAt) : null,
         };
 
-    const uploads = files.get(c.id) ?? [];
     const identity = uploads.filter((f) => IDENTITY_ROLES.has(f.role));
-    const ordinary = uploads.filter((f) => !IDENTITY_ROLES.has(f.role));
+    const ordinary = uploads.filter(
+      (f) => !IDENTITY_ROLES.has(f.role) && f.role !== PAYMENT_ROLE
+    );
     const decided = decisions.get(c.id) ?? [];
     const docs = (rows: { documentId: string | null }[]) =>
       rows.flatMap((r) => (r.documentId ? [r.documentId] : []));
@@ -695,6 +739,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
           ['claims.claim_documents', idsOf(identity)],
           ['shared.documents', docs(identity)]
         ),
+        needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_identity'),
       },
       {
@@ -702,12 +747,12 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         ...clock,
         class: 'contract_case',
         records: records(
-          ['claims.claims', [c.id]],
           ['gpr.applications', c.applicationId ? [c.applicationId] : []],
           ['claims.claim_documents', idsOf(ordinary)],
           ['claims.payout_decisions', idsOf(decided)],
           ['shared.documents', [...docs(ordinary), ...docs(decided)]]
         ),
+        needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_case'),
       }
     );
@@ -750,7 +795,12 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         if (endYear && year > endYear) later.add(year, table, id);
         else within.set(table, [...(within.get(table) ?? []), id]);
     }
+    // The contract: the claim row (terms, mandate and pack are named on it),
+    // the client's signature, and the withdrawal from it.
+    within.set('claims.claims', [c.id]);
     if (c.signatureId) within.set('shared.signatures', [c.signatureId]);
+    const withdrawal = withdrawn.get(c.id);
+    if (withdrawal) within.set('claims.contract_withdrawals', [withdrawal]);
     out.push({
       ...subject,
       ...clock,
@@ -766,6 +816,7 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
         clockBasis: 'later_correspondence',
         clockOn: `${year}-12-31`,
         records: found,
+        needs: records(['claims.claims', [c.id]]),
         exclusions: protect('contract_correspondence'),
       });
   }

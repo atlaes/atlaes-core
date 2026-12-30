@@ -11,11 +11,13 @@ import {
   addMonthsIso,
   cadenceOf,
   cadencesDue,
+  closureProblem,
   evaluate,
   keepUntil,
   periodKey,
   recheckItem,
   type Candidate,
+  type ClosureFacts,
   type Periods,
 } from './retention-rules';
 
@@ -158,6 +160,128 @@ describe('what a trial run lists', () => {
         now
       ).reasons
     ).toEqual(['records_changed']);
+  });
+});
+
+describe('a record in two groups', () => {
+  const file = [{ table: 'shared.documents', ids: ['d1'] }];
+  const decision = candidate({
+    class: 'contract_case',
+    clockOn: '2015-06-01',
+    records: file,
+  });
+  const letter = candidate({
+    class: 'contract_correspondence',
+    clockOn: '2015-06-01',
+    records: file,
+  });
+  const listed = (all: Candidate[], asOf: string) =>
+    (['quarterly', 'annual'] as const).flatMap((cadence) =>
+      evaluate(all, periods, cadence, asOf).map((i) => [
+        i.class,
+        i.keepUntil,
+        i.state,
+      ])
+    );
+
+  it('the longest period wins, in any order', () => {
+    for (const all of [
+      [decision, letter],
+      [letter, decision],
+    ]) {
+      expect(listed(all, '2019-02-01')).toEqual([]);
+      expect(listed(all, '2021-12-31')).toEqual([]);
+      expect(listed(all, '2022-01-01')).toEqual([
+        ['contract_correspondence', '2021-12-31', 'eligible'],
+      ]);
+    }
+  });
+
+  it('also a group of the other rhythm', () => {
+    const copy = candidate({ clockOn: '2015-06-01', records: file });
+    expect(listed([copy, letter], '2019-02-01')).toEqual([]);
+    expect(listed([copy], '2019-02-01')).toHaveLength(1);
+  });
+
+  it('a hold or a missing date on one group keeps the record', () => {
+    const held = { ...decision, exclusions: ['hold_tax' as const] };
+    expect(listed([letter, held], '2030-01-01')).toEqual([
+      ['contract_case', '2018-12-31', 'excluded'],
+    ]);
+    const undated = { ...decision, clockOn: null };
+    expect(listed([letter, undated], '2030-01-01')).toEqual([
+      ['contract_case', null, 'excluded'],
+    ]);
+  });
+
+  it('only the shared record is held back, and the check sees it', () => {
+    const two = {
+      ...decision,
+      records: [{ table: 'shared.documents', ids: ['d1', 'd2'] }],
+    };
+    const [before] = evaluate([two], periods, 'annual', '2019-02-01');
+    const [now] = evaluate([two, letter], periods, 'annual', '2019-02-01');
+    expect(now.records).toEqual([{ table: 'shared.documents', ids: ['d2'] }]);
+    expect(recheckItem(before, now).reasons).toEqual(['records_changed']);
+  });
+
+  it('a parent row stays as long as a record that hangs on it', () => {
+    const claim = candidate({
+      class: 'contract_correspondence',
+      clockOn: '2015-06-01',
+      records: [{ table: 'claims.claims', ids: ['c1'] }],
+    });
+    const money = candidate({
+      class: 'accounting',
+      clockOn: '2015-12-31',
+      records: [{ table: 'claims.payout_releases', ids: ['r1'] }],
+      needs: claim.records,
+    });
+    expect(listed([claim, money], '2022-01-01')).toEqual([]);
+    expect(listed([claim, money], '2024-01-01')).toHaveLength(2);
+  });
+});
+
+describe('when a recorded end counts', () => {
+  const facts = (over: Partial<ClosureFacts> = {}): ClosureFacts => ({
+    status: 'rejected',
+    withdrawnOn: null,
+    paymentOpen: false,
+    lastPaid: null,
+    ...over,
+  });
+  const check = (kind: string, over: Partial<ClosureFacts> = {}) =>
+    closureProblem({ kind, closedOn: '2026-03-01' }, facts(over));
+
+  it('never while the claim runs', () => {
+    for (const status of ['draft', 'ready', 'submitted', 'processing', null])
+      expect(check('incomplete', { status })).toBe('claim_running');
+  });
+
+  it('each kind needs what the claim shows', () => {
+    expect(check('incomplete')).toBeNull();
+    expect(check('rejection_final')).toBeNull();
+    expect(check('discontinued')).toBeNull();
+    expect(check('rejection_final', { paymentOpen: true })).toBe(
+      'payment_open'
+    );
+    expect(check('refund_paid')).toBe('not_completed');
+    expect(check('withdrawal')).toBe('needs_withdrawal');
+    const withdrawnOn = '2026-02-01';
+    expect(check('withdrawal', { withdrawnOn })).toBeNull();
+    expect(check('withdrawal', { withdrawnOn, status: 'submitted' })).toBe(
+      null
+    );
+    expect(check('withdrawal', { withdrawnOn: '2026-03-02' })).toBe(
+      'before_withdrawal'
+    );
+    expect(check('rejection_final', { withdrawnOn })).toBe('is_withdrawal');
+    const status = 'completed';
+    expect(check('refund_paid', { status })).toBe('needs_payment');
+    expect(check('refund_paid', { status, lastPaid: '2026-02-01' })).toBeNull();
+    expect(check('incomplete', { status, lastPaid: '2026-02-01' })).toBe(
+      'needs_payment'
+    );
   });
 });
 

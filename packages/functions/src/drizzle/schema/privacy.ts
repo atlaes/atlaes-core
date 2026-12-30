@@ -141,7 +141,10 @@ export const accountSignIns = shared.table('account_sign_ins', {
   recordedSince: at('recorded_since').notNull().defaultNow(),
 });
 
-/** Actual end of a contract, for retention. Append-only; the last counts. */
+/**
+ * Actual end of a contract, for retention. The newest entry counts, unless
+ * it was withdrawn or the claim does not show it.
+ */
 export const retentionClosures = shared.table(
   'retention_closures',
   {
@@ -154,6 +157,9 @@ export const retentionClosures = shared.table(
     evidence: text('evidence').notNull(),
     recordedBy: person('recorded_by'),
     createdAt: at('created_at').notNull().defaultNow(),
+    withdrawnAt: at('withdrawn_at'),
+    withdrawnBy: person('withdrawn_by'),
+    withdrawReason: text('withdraw_reason'),
   },
   (t) => ({
     claimIdx: index('retention_closures_claim_idx').on(t.claimId, t.createdAt),

@@ -70,6 +70,8 @@ export type JobState =
   | 'running'
   /** Recording began after the last planned time. */
   | 'waiting'
+  /** Turned off in the settings: the run does nothing. */
+  | 'off'
   | 'failed'
   /** Started and never finished: it crashed or ran out of time. */
   | 'unfinished'
@@ -93,7 +95,7 @@ export function lastPlannedRun(job: ScheduledJob, now: Date): Date {
 export function jobState(
   job: ScheduledJob,
   last: RunTimes | null,
-  /** When runs began to be recorded. */
+  /** When runs of this job began to be recorded. */
   since: Date | null,
   now: Date
 ): { state: JobState; warning: string | null } {

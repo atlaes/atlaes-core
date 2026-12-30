@@ -87,6 +87,8 @@ export const REASONS = {
     'The last sign-in is not known: it was not recorded before this release',
   date_missing: 'The record has no date',
   closure_missing: 'The actual end of the contract is not recorded',
+  closure_unproven:
+    'An end of the contract is recorded, but the claim does not show it',
   no_longer_due: 'No longer over its period',
   records_changed: 'The records changed since the approval',
   period_not_confirmed: 'The period is no longer confirmed',
