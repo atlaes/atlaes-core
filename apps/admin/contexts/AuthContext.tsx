@@ -69,6 +69,15 @@ export const useAuth = () => {
 };
 
 /**
+ * What the signed-in staff member may do (backend utils/staff-roles.ts).
+ * Unknown counts as allowed: the server decides, this only hides forms.
+ */
+export function useCan(): (capability: string) => boolean {
+  const { user } = useAuth();
+  return (capability) => user?.capabilities?.includes(capability) !== false;
+}
+
+/**
  * Redirect guard for role-gated pages. Sends anonymous users to the login
  * page and signed-in users of the wrong role to their own home.
  */

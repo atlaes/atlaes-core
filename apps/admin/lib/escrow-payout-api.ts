@@ -183,6 +183,15 @@ export interface EscrowRelease {
     managerNote?: string | null;
     /** Matched, but not invited: a manager has to decide. */
     endedCauses?: ('rejected' | 'withdrawn')[];
+    /** Matched by hand with a reason: who (e-mail) and why. */
+    approval?: { by: string | null; reason: string } | null;
+    /** "Invite anyway" by a manager, latest first. */
+    inviteDecisions?: {
+      at: string | null;
+      by: string | null;
+      reason: string;
+      causes: ('rejected' | 'withdrawn')[];
+    }[];
   };
 }
 
@@ -196,6 +205,8 @@ export type AwardBasis = 'additional' | 'cumulative';
 
 export interface EscrowDecision {
   decisionId: string;
+  /** False until the payout is matched: the client sees nothing of it. */
+  openToClient: boolean;
   receivedAt: string;
   /** Review date requested from the client (separate from the deadline). */
   reviewBy: string;

@@ -26,7 +26,7 @@ import {
   formatDate,
   type Tone,
 } from '@/components/ui';
-import { useAuth } from '@/contexts/AuthContext';
+import { useCan } from '@/contexts/AuthContext';
 import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
 
 /**
@@ -85,7 +85,7 @@ function answerValue(key: string, value: unknown): string {
 }
 
 export default function EligibilityLeadsPage() {
-  const { user } = useAuth();
+  const can = useCan();
   const [kind, setKind] = useState<EligibilityLeadKind>('review');
   const leads = useQuery({
     queryKey: ['admin-eligibility-leads', kind],
@@ -100,9 +100,7 @@ export default function EligibilityLeadsPage() {
         subtitle="Records from the GPR eligibility check. The check runs in the visitor's browser; these are the answers they gave when they asked for a review, a reminder or created an account."
       />
       {/* Country rules are managers only (settings.edit). */}
-      {user?.capabilities?.includes('settings.edit') !== false && (
-        <EligibilityExclusionsCard />
-      )}
+      {can('settings.edit') && <EligibilityExclusionsCard />}
       <div className="mb-4 flex gap-1 overflow-x-auto border-b border-gray-200">
         {TABS.map((t) => (
           <button

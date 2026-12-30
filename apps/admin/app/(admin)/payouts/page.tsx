@@ -68,9 +68,25 @@ const COLUMNS = [
   'Alert',
 ] as const;
 
-/** On screen the alert follows the client: the table is wider than most
- * screens. The CSV keeps the order above. */
-const TABLE_COLUMNS = ['Payout ID', 'Client', 'Alert', ...COLUMNS.slice(2, -1)];
+/** On screen related values share a cell, so the row fits a normal window
+ * down to the owner. The CSV keeps one column each, in the order above. */
+const TABLE_COLUMNS = [
+  'Payout',
+  'Alert',
+  'Net EUR',
+  'Destination',
+  'Dates',
+  'Status',
+  'Next action',
+  'Owner',
+];
+
+const dated = (label: string, date: string | null) =>
+  date ? (
+    <div key={label} className="whitespace-nowrap">
+      <span className="text-gray-500">{label}</span> {formatDate(date)}
+    </div>
+  ) : null;
 
 function csvOf(rows: PayoutOverviewRow[]): string {
   const cell = (v: string | number | null) => {
@@ -300,7 +316,7 @@ export default function PayoutsOverviewPage() {
               hint="Change the tab or the filters to see more."
             />
           ) : (
-            <Table>
+            <Table minWidth={640}>
               <TableHead>
                 {TABLE_COLUMNS.map((c) => (
                   <Th key={c}>{c}</Th>
@@ -309,50 +325,55 @@ export default function PayoutsOverviewPage() {
               <TableBody>
                 {rows.map((r) => (
                   <tr key={r.releaseId}>
-                    <Td>
+                    <Td nowrap={false}>
+                      <div>{r.clientName}</div>
                       <Link
                         href={`/claims/${r.claimId}`}
-                        className="font-mono text-blue-600 underline"
+                        className="whitespace-nowrap font-mono text-xs text-blue-600 underline"
                       >
                         {r.payoutId}
                       </Link>
                     </Td>
-                    <Td>{r.clientName}</Td>
-                    <Td className="text-red-700">
+                    <Td nowrap={false} className="text-red-700">
                       {r.alerts.join(', ') || '—'}
                     </Td>
-                    <Td align="right" className="tabular-nums">
-                      {euro(r.netEur)}
+                    <Td align="right">{euro(r.netEur)}</Td>
+                    <Td nowrap={false}>
+                      <div>{r.destination}</div>
+                      <div className="text-xs text-gray-500">
+                        {r.method === 'FX'
+                          ? `FX ${r.currency ?? ''}`.trim()
+                          : r.method}
+                      </div>
                     </Td>
-                    <Td>{formatDate(r.signedAt)}</Td>
-                    <Td>
-                      {r.method === 'FX'
-                        ? `FX ${r.currency ?? ''}`.trim()
-                        : r.method}
+                    <Td className="text-xs">
+                      {dated('ZE signed', r.signedAt)}
+                      {r.method === 'FX' && !r.sentOn
+                        ? dated('Funded', r.fundedOn)
+                        : null}
+                      {dated('Sent', r.sentOn)}
+                      {dated('Expected', r.expectedArrival)}
+                      {dated('Received', r.receivedOn)}
                     </Td>
-                    <Td>{r.destination}</Td>
-                    <Td>
-                      {r.method === 'FX' && r.fundedOn && !r.sentOn
-                        ? `Funded ${formatDate(r.fundedOn)}`
-                        : formatDate(r.sentOn)}
+                    <Td nowrap={false}>
+                      <StatusDot tone={tone(r)} wrap>
+                        {r.statusLabel}
+                      </StatusDot>
+                      {r.parts.total > 1 && (
+                        <div className="text-xs text-gray-500">
+                          {r.parts.sent} of {r.parts.total} parts
+                        </div>
+                      )}
                     </Td>
-                    <Td>{formatDate(r.expectedArrival)}</Td>
-                    <Td>{formatDate(r.receivedOn)}</Td>
-                    <Td>
-                      {r.parts.total > 1
-                        ? `${r.parts.sent} of ${r.parts.total}`
-                        : '—'}
-                    </Td>
-                    <Td>
-                      <StatusDot tone={tone(r)}>{r.statusLabel}</StatusDot>
-                    </Td>
-                    <Td>
+                    <Td nowrap={false}>
                       {r.nextAction}
                       {r.nextFollowUpOn
                         ? ` (by ${formatDate(r.nextFollowUpOn)})`
                         : ''}
                     </Td>
-                    <Td>{r.owner ?? '—'}</Td>
+                    <Td nowrap={false} className="break-words">
+                      {r.owner ?? '—'}
+                    </Td>
                   </tr>
                 ))}
               </TableBody>

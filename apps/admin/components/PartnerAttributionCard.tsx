@@ -9,6 +9,7 @@ import {
   type AttributionTouch,
   type PartnerDef,
 } from '@/lib/partners-api';
+import { ManagerOnly } from '@/components/ManagerOnly';
 import {
   Button,
   ErrorText,
@@ -306,9 +307,14 @@ export function PartnerAttributionCard({
   return wrap(
     body,
     !editing && (
-      <Button size="sm" onClick={open}>
-        Record introduction
-      </Button>
+      <ManagerOnly
+        capability="partners.manage"
+        text="Only a manager can change this."
+      >
+        <Button size="sm" onClick={open}>
+          Record introduction
+        </Button>
+      </ManagerOnly>
     )
   );
 }

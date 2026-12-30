@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCan } from '@/contexts/AuthContext';
 import {
   assignPayment,
   assignQuestion,
@@ -25,6 +26,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnly } from '@/components/ManagerOnly';
 
 /**
  * Reconciliation queue: escrow receipts from the firms' account statements
@@ -106,6 +108,7 @@ function PaymentCard({ line: l }: { line: UnmatchedPayment }) {
 }
 
 function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
+  const can = useCan();
   const qc = useQueryClient();
   const refresh = () =>
     qc.invalidateQueries({ queryKey: UNMATCHED_PAYMENTS_KEY });
@@ -184,145 +187,163 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         </p>
       )}
 
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
-          Assign to a case
-        </h3>
-        {l.suggestions.length > 0 && (
-          <div>
-            <p className="text-xs text-gray-500">
-              Cases that fit the reference
-            </p>
-            <ul className="divide-y divide-gray-100">
-              {l.suggestions.map(pick)}
-            </ul>
-          </div>
-        )}
-        <Field
-          label={`Search ${l.firm?.name ?? 'the firm'}'s cases`}
-          htmlFor={`q-${l.id}`}
+      {l.bookedBefore && !can('money.reassign') ? (
+        <ManagerOnly
+          capability="money.reassign"
+          text="This credit was booked before and came back when its release was cancelled. Only a manager can assign or dismiss it."
         >
-          <input
-            id={`q-${l.id}`}
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Name, VSNR or Aktenzeichen"
-            className={inputClass}
-          />
-        </Field>
-        {search.data && (
-          <ul className="divide-y divide-gray-100">
-            {search.data.length === 0 && (
-              <li className="py-2 text-sm text-gray-500">No case found.</li>
+          {null}
+        </ManagerOnly>
+      ) : (
+        <>
+          <section className="space-y-2">
+            <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              Assign to a case
+            </h3>
+            {l.suggestions.length > 0 && (
+              <div>
+                <p className="text-xs text-gray-500">
+                  Cases that fit the reference
+                </p>
+                <ul className="divide-y divide-gray-100">
+                  {l.suggestions.map(pick)}
+                </ul>
+              </div>
             )}
-            {search.data.map(pick)}
-          </ul>
-        )}
-        <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
-          <input
-            id={`note-${l.id}`}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g. AZ in the reference, checked against the Bescheid"
-            className={inputClass}
-          />
-        </Field>
-        {question === 'second_payment_waits' && (
-          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-            {assign.error?.response?.data?.error}
-          </p>
-        )}
-        {assign.isError && question !== 'second_payment_waits' && (
-          <ErrorText error={assign.error} fallback="Could not assign" />
-        )}
-        {question === 'recorded_on_other_case' && (
-          <div className="space-y-2">
             <Field
-              label="Why does this credit belong to this case?"
-              htmlFor={`moved-${l.id}`}
+              label={`Search ${l.firm?.name ?? 'the firm'}'s cases`}
+              htmlFor={`q-${l.id}`}
             >
               <input
-                id={`moved-${l.id}`}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="e.g. two credits on the bank statement, or typed on the wrong case"
+                id={`q-${l.id}`}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Name, VSNR or Aktenzeichen"
+                className={inputClass}
+              />
+            </Field>
+            {search.data && (
+              <ul className="divide-y divide-gray-100">
+                {search.data.length === 0 && (
+                  <li className="py-2 text-sm text-gray-500">No case found.</li>
+                )}
+                {search.data.map(pick)}
+              </ul>
+            )}
+            <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
+              <input
+                id={`note-${l.id}`}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="e.g. AZ in the reference, checked against the Bescheid"
+                className={inputClass}
+              />
+            </Field>
+            {question === 'second_payment_waits' && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                {assign.error?.response?.data?.error}
+              </p>
+            )}
+            {assign.isError && question !== 'second_payment_waits' && (
+              <ErrorText error={assign.error} fallback="Could not assign" />
+            )}
+            {question === 'recorded_on_other_case' && (
+              <ManagerOnly capability="money.reassign">
+                <div className="space-y-2">
+                  <Field
+                    label="Why does this credit belong to this case?"
+                    htmlFor={`moved-${l.id}`}
+                  >
+                    <input
+                      id={`moved-${l.id}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="e.g. two credits on the bank statement, or typed on the wrong case"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={reason.trim().length < 3 || assign.isPending}
+                    onClick={() => {
+                      confirm({
+                        confirmOtherCase: true,
+                        reassignmentReason: reason.trim(),
+                      });
+                      setReason('');
+                    }}
+                  >
+                    I checked: assign it to this case
+                  </Button>
+                </div>
+              </ManagerOnly>
+            )}
+            {question === 'funds_already_recorded' && (
+              <ManagerOnly
+                capability="money.approve_difference"
+                text="Only a manager can book it as a second, separate payment."
+              >
+                <div className="space-y-2">
+                  <Field
+                    label="Why is this a second, separate payment?"
+                    htmlFor={`separate-${l.id}`}
+                  >
+                    <input
+                      id={`separate-${l.id}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="e.g. two credits on the bank statement, confirmed by the firm"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={reason.trim().length < 3 || assign.isPending}
+                    onClick={() => confirm({ separateReason: reason.trim() })}
+                  >
+                    Book as a second, separate payment
+                  </Button>
+                </div>
+              </ManagerOnly>
+            )}
+          </section>
+
+          <section className="space-y-2 border-t border-gray-100 pt-3">
+            <Field
+              label="Not a refund? Dismiss with a note"
+              htmlFor={`dismiss-${l.id}`}
+            >
+              <input
+                id={`dismiss-${l.id}`}
+                value={dismissNote}
+                onChange={(e) => setDismissNote(e.target.value)}
+                placeholder="e.g. bank fee refund, wrong booking"
                 className={inputClass}
               />
             </Field>
             <Button
               size="sm"
               variant="danger"
-              disabled={reason.trim().length < 3 || assign.isPending}
+              disabled={!dismissNote.trim() || dismiss.isPending}
               onClick={() => {
-                confirm({
-                  confirmOtherCase: true,
-                  reassignmentReason: reason.trim(),
-                });
-                setReason('');
+                if (
+                  window.confirm(
+                    'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
+                  )
+                )
+                  dismiss.mutate();
               }}
             >
-              I checked: assign it to this case
+              Dismiss
             </Button>
-          </div>
-        )}
-        {question === 'funds_already_recorded' && (
-          <div className="space-y-2">
-            <Field
-              label="Why is this a second, separate payment?"
-              htmlFor={`separate-${l.id}`}
-            >
-              <input
-                id={`separate-${l.id}`}
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="e.g. two credits on the bank statement, confirmed by the firm"
-                className={inputClass}
-              />
-            </Field>
-            <Button
-              size="sm"
-              variant="danger"
-              disabled={reason.trim().length < 3 || assign.isPending}
-              onClick={() => confirm({ separateReason: reason.trim() })}
-            >
-              Book as a second, separate payment
-            </Button>
-          </div>
-        )}
-      </section>
-
-      <section className="space-y-2 border-t border-gray-100 pt-3">
-        <Field
-          label="Not a refund? Dismiss with a note"
-          htmlFor={`dismiss-${l.id}`}
-        >
-          <input
-            id={`dismiss-${l.id}`}
-            value={dismissNote}
-            onChange={(e) => setDismissNote(e.target.value)}
-            placeholder="e.g. bank fee refund, wrong booking"
-            className={inputClass}
-          />
-        </Field>
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={!dismissNote.trim() || dismiss.isPending}
-          onClick={() => {
-            if (
-              window.confirm(
-                'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
-              )
-            )
-              dismiss.mutate();
-          }}
-        >
-          Dismiss
-        </Button>
-        {dismiss.isError && (
-          <ErrorText error={dismiss.error} fallback="Could not dismiss" />
-        )}
-      </section>
+            {dismiss.isError && (
+              <ErrorText error={dismiss.error} fallback="Could not dismiss" />
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }

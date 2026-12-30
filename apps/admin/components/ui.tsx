@@ -116,13 +116,20 @@ const TONE_PILL: Record<Tone, string> = {
 /** Dot + word. The default way to show a state in a table row. */
 export function StatusDot({
   tone,
+  wrap = false,
   children,
 }: {
   tone: Tone;
+  /** Long text in a narrow column. */
+  wrap?: boolean;
   children: ReactNode;
 }) {
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm text-gray-800">
+    <span
+      className={`inline-flex items-center gap-1.5 text-sm text-gray-800 ${
+        wrap ? '' : 'whitespace-nowrap'
+      }`}
+    >
       <span className={`h-2 w-2 flex-none rounded-full ${TONE_DOT[tone]}`} />
       {children}
     </span>

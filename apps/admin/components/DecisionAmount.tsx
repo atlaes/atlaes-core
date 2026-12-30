@@ -114,7 +114,10 @@ export function DecisionAmount({
       {a?.figures && !open && (
         <p className="text-xs text-gray-600">
           Awarded before {euro.format(a.figures.priorEur)} · new total{' '}
-          {euro.format(a.figures.totalEur)}. The client sees all three amounts.
+          {euro.format(a.figures.totalEur)}.{' '}
+          {decision.openToClient
+            ? 'The client sees all three amounts.'
+            : 'The client sees nothing yet; once the payout is open, all three amounts.'}
         </p>
       )}
       {open ? (

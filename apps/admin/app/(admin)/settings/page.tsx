@@ -20,6 +20,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
@@ -36,6 +37,18 @@ const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
 };
 
 export default function SettingsPage() {
+  return (
+    <ManagerOnlyPage
+      capability="settings.edit"
+      title="Settings"
+      message="Only managers can open the settings"
+    >
+      <SettingsContent />
+    </ManagerOnlyPage>
+  );
+}
+
+function SettingsContent() {
   return (
     <div>
       <PageHeader

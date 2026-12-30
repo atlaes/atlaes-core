@@ -27,6 +27,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnlyPage } from '@/components/ManagerOnly';
 
 const RIGHTS: { key: LawFirmRight; label: string }[] = [
   { key: 'filing', label: 'Filing' },
@@ -37,6 +38,18 @@ const RIGHTS: { key: LawFirmRight; label: string }[] = [
 const INVITE_RIGHTS = { filing: true, letters: true, statements: true };
 
 export default function LawFirmsPage() {
+  return (
+    <ManagerOnlyPage
+      capability="law_firm_members.manage"
+      title="Law firms"
+      message="Only managers can manage the law firm accounts"
+    >
+      <LawFirmsContent />
+    </ManagerOnlyPage>
+  );
+}
+
+function LawFirmsContent() {
   const queryClient = useQueryClient();
   const [selectedFirmId, setSelectedFirmId] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -129,6 +142,8 @@ export default function LawFirmsPage() {
             </h2>
             {membersQuery.isLoading ? (
               <Spinner />
+            ) : membersQuery.isError || firmsQuery.isError ? (
+              <ErrorText error={membersQuery.error ?? firmsQuery.error} fallback="Could not load the portal users" />
             ) : active.length === 0 ? (
               <div className="border-t border-gray-200">
                 <EmptyState title="No portal users yet" hint="Invite a named person at the firm with the form." />

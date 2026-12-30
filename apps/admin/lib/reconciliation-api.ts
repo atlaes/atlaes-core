@@ -24,6 +24,8 @@ export interface UnmatchedPayment {
   firmSuggestion: string | null;
   /** Why it waits: possible duplicate, booking failed or interrupted. */
   resolutionNote: string | null;
+  /** Booked once and back after a cancelled release: managers only. */
+  bookedBefore?: boolean;
   importId: string;
   fileName: string;
   firm: { id: string; name: string } | null;

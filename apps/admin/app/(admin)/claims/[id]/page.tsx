@@ -339,9 +339,11 @@ export default function ClaimDetailPage() {
         ? rereleaseActive
           ? `re-released until ${formatDate(claim.lawFirmRereleasedUntil, true)}`
           : 'hidden (submitted by the firm)'
-        : 'visible to the firm';
+        : ['rejected', 'completed'].includes(claim.status) && !claim.lawFirmSubmittedAt
+          ? 'no, the claim ended before it was filed'
+          : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && !['draft', 'rejected', 'completed'].includes(claim.status) && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {

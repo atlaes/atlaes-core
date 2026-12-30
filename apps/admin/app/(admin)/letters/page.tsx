@@ -124,6 +124,10 @@ export default function LettersPage() {
   );
 }
 
+/** Rejection wording in a letter that is not filed as a rejection. */
+const unexpectedRejection = (l: AdminLetter) =>
+  l.rejectionWording && l.letterType !== 'rejection';
+
 function LetterCard({ letter: l }: { letter: AdminLetter }) {
   const [open, setOpen] = useState(false);
   const s = stateOf(l);
@@ -149,6 +153,7 @@ function LetterCard({ letter: l }: { letter: AdminLetter }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {unexpectedRejection(l) && <Pill tone="bad">Rejection wording</Pill>}
           <Pill tone={TYPE_TONE[l.letterType]}>
             {LETTER_TYPE_LABELS[l.letterType]}
           </Pill>
@@ -170,6 +175,12 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
   return (
     <div className="grid gap-5 border-t border-gray-100 px-4 py-4 lg:grid-cols-2">
       <div className="min-w-0 space-y-3">
+        {unexpectedRejection(l) && (
+          <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
+            This letter contains rejection wording. Open it and check what is
+            refused before you take the next step.
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3 text-sm">
           {file.data?.url ? (
             <a

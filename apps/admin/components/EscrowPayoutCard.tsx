@@ -36,8 +36,10 @@ import {
   OVERRIDE_REASON_MIN,
 } from '@/components/DecisionOverride';
 import { getClaimDetail } from '@/lib/admin-api';
+import { releaseStatus, waitsForInvoice } from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { ManagerOnly } from './ManagerOnly';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -138,18 +140,32 @@ export function EscrowPayoutCard({
               </Field>
             </div>
           )}
-          <Button
-            variant={s.hold ? 'secondary' : 'danger'}
-            disabled={act.isPending || (!s.hold && !holdReason.trim())}
-            onClick={() =>
-              act.mutate(async () => {
-                await setPayoutHold(claimId, s.hold ? null : holdReason);
-                setHoldReason('');
-              })
-            }
-          >
-            {s.hold ? 'Lift hold' : 'Put payout on hold'}
-          </Button>
+          {s.hold ? (
+            <ManagerOnly
+              capability="payout_hold.release"
+              text="Only a manager can lift the hold."
+            >
+              <Button
+                disabled={act.isPending}
+                onClick={() => act.mutate(() => setPayoutHold(claimId, null))}
+              >
+                Lift hold
+              </Button>
+            </ManagerOnly>
+          ) : (
+            <Button
+              variant="danger"
+              disabled={act.isPending || !holdReason.trim()}
+              onClick={() =>
+                act.mutate(async () => {
+                  await setPayoutHold(claimId, holdReason);
+                  setHoldReason('');
+                })
+              }
+            >
+              Put payout on hold
+            </Button>
+          )}
         </div>
       </div>
 
@@ -298,6 +314,7 @@ export function EscrowPayoutCard({
               claimId={claimId}
               today={s.today}
               r={r}
+              onHold={!!s.hold}
               transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
               onDone={refresh}
             />
@@ -535,9 +552,17 @@ function DecisionDeadline({
             : `Objection deadline ${formatDate(f.date)}`}
       </StatusDot>
       <p className="text-xs text-gray-600">
-        {f.status === 'unverified'
-          ? 'The client sees “Check the objection deadline in your decision now”. Ask Vividius for both dates and enter them here.'
-          : 'The client sees this date.'}{' '}
+        {decision.openToClient
+          ? f.status === 'unverified'
+            ? 'The client sees “Check the objection deadline in your decision now”.'
+            : 'The client sees this date.'
+          : `The client sees nothing yet: the decision opens once it is matched to the funds${
+              f.status === 'unverified'
+                ? ', then with “Check the objection deadline in your decision now”.'
+                : ', then with this date.'
+            }`}{' '}
+        {f.status === 'unverified' &&
+          'Ask Vividius for both dates and enter them here. '}
         Review requested by {formatDate(decision.reviewBy)}
         {decision.reviewOutcome === 'confirmed'
           ? ' · client confirmed the decision'
@@ -828,22 +853,27 @@ function OpenDocuments({
                   : 'Cancel the invoice'}
             </Button>
             {d.unconfirmed && (
-              <Button
-                variant="danger"
-                disabled={act.isPending}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      d.kind === 'cancellation'
-                        ? 'Did you look in Lexware, and is there no cancellation document for this invoice? A new one is created now.'
-                        : 'Did you look in Lexware, and is there no invoice for this client and amount? It is closed here without a cancellation document.'
-                    )
-                  )
-                    act.mutate(() => settleLexwareDocument(d, true));
-                }}
+              <ManagerOnly
+                capability="invoices.confirm_absent"
+                text="If it is not in Lexware, only a manager can confirm that."
               >
-                I checked: not in Lexware
-              </Button>
+                <Button
+                  variant="danger"
+                  disabled={act.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        d.kind === 'cancellation'
+                          ? 'Did you look in Lexware, and is there no cancellation document for this invoice? A new one is created now.'
+                          : 'Did you look in Lexware, and is there no invoice for this client and amount? It is closed here without a cancellation document.'
+                      )
+                    )
+                      act.mutate(() => settleLexwareDocument(d, true));
+                  }}
+                >
+                  I checked: not in Lexware
+                </Button>
+              </ManagerOnly>
             )}
           </div>
         </div>
@@ -871,12 +901,15 @@ function ReleaseRow({
   claimId,
   today,
   r,
+  onHold,
   transfer,
   onDone,
 }: {
   claimId: string;
   today: string;
   r: EscrowRelease;
+  /** Payout hold on the case. */
+  onHold: boolean;
   transfer: EscrowTransfer | undefined;
   onDone: () => void;
 }) {
@@ -897,6 +930,7 @@ function ReleaseRow({
   const handTyped = !issued && !!r.typedInvoiceNumber;
   const handNote =
     !issued && !r.readiness.gated && !handTyped ? r.invoiceNumber : null;
+  const status = releaseStatus(r, onHold);
   const waitsForMatch =
     r.status === 'open' && r.readiness.gated && !r.readiness.matchedAt;
   return (
@@ -909,11 +943,7 @@ function ReleaseRow({
           received {formatDate(r.valueDate)}
           {r.additional ? ' · additional refund' : ''}
         </span>
-        <StatusDot tone={r.status === 'signed' ? 'good' : 'wait'}>
-          {r.status === 'signed'
-            ? 'Payment instruction signed'
-            : 'Waiting for the client to sign'}
-        </StatusDot>
+        <StatusDot tone={status.tone}>{status.text}</StatusDot>
         <span className="text-gray-500">
           {issued
             ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
@@ -976,20 +1006,27 @@ function ReleaseRow({
                 </Button>
               )}
               {(inv?.unconfirmed || handTyped) && (
-                <Button
-                  variant="danger"
-                  disabled={act.isPending}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        'Did you look in Lexware, and is there no invoice for this client and amount? A new one is created now.'
-                      )
-                    )
-                      act.mutate(() => createReleaseInvoice(r.releaseId, true));
-                  }}
+                <ManagerOnly
+                  capability="invoices.confirm_absent"
+                  text="If it is not in Lexware, only a manager can create a new one."
                 >
-                  Not in Lexware: create it
-                </Button>
+                  <Button
+                    variant="danger"
+                    disabled={act.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Did you look in Lexware, and is there no invoice for this client and amount? A new one is created now.'
+                        )
+                      )
+                        act.mutate(() =>
+                          createReleaseInvoice(r.releaseId, true)
+                        );
+                    }}
+                  >
+                    Not in Lexware: create it
+                  </Button>
+                </ManagerOnly>
               )}
             </>
           ) : (
@@ -1013,6 +1050,7 @@ function ReleaseRow({
           }
         />
       )}
+      <StaffDecisions r={r} />
       <PayoutMethodLine
         r={r}
         busy={act.isPending}
@@ -1070,7 +1108,10 @@ function ReleaseRow({
         </p>
       )}
       {r.status === 'open' && (
-        <div>
+        <ManagerOnly
+          capability="money.reassign"
+          text="Only a manager can cancel this release."
+        >
           <Button
             disabled={act.isPending}
             onClick={() => {
@@ -1083,7 +1124,7 @@ function ReleaseRow({
           >
             Cancel release
           </Button>
-        </div>
+        </ManagerOnly>
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
@@ -1096,6 +1137,31 @@ const euro = (n: number) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(
     n
   );
+
+/** What staff decided by hand on this release: who and why. */
+function StaffDecisions({ r }: { r: EscrowRelease }) {
+  const { approval, matchedAt, inviteDecisions = [] } = r.readiness;
+  if (!approval && !inviteDecisions.length) return null;
+  return (
+    <div className="space-y-1 text-xs text-gray-700">
+      {approval && (
+        <p className="break-words">
+          Match approved {formatDate(matchedAt, true)} by{' '}
+          {approval.by ?? 'staff'}: “{approval.reason}”
+        </p>
+      )}
+      {inviteDecisions.map((d, i) => (
+        <p key={i} className="break-words">
+          Invited anyway{' '}
+          {d.causes.includes('rejected')
+            ? 'although the claim is rejected'
+            : 'although the client withdrew'}
+          , {formatDate(d.at, true)} by {d.by ?? 'staff'}: “{d.reason}”
+        </p>
+      ))}
+    </div>
+  );
+}
 
 /** The law firm's transfer to the client, and the priority request. */
 function TransferLine({
@@ -1287,33 +1353,39 @@ function Readiness({
           The payout is matched, but the client gets no invitation and no
           reminders. A manager can invite the client anyway.
         </p>
-        <Field
-          label="Why should the client be invited?"
-          htmlFor={`invite-note-${r.releaseId}`}
-        >
-          <textarea
-            id={`invite-note-${r.releaseId}`}
-            rows={2}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            className={inputClass}
-          />
-        </Field>
-        <Button
-          variant="primary"
-          disabled={busy || !note.trim()}
-          onClick={() => onInvite(note.trim())}
-        >
-          Invite anyway
-        </Button>
+        <ManagerOnly capability="money.approve_difference">
+          <Field
+            label="Why should the client be invited?"
+            htmlFor={`invite-note-${r.releaseId}`}
+          >
+            <textarea
+              id={`invite-note-${r.releaseId}`}
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Button
+            variant="primary"
+            disabled={busy || !note.trim()}
+            onClick={() => onInvite(note.trim())}
+          >
+            Invite anyway
+          </Button>
+        </ManagerOnly>
       </div>
     );
   if (x.matchedAt)
     return (
       <p className="text-xs text-gray-500">
         Decision matched {formatDate(x.matchedAt, true)}
-        {x.matchedBy ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})` : ''}. The
-        client can open the payout; the invitation goes out once.
+        {x.matchedBy
+          ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})`
+          : ''}.{' '}
+        {waitsForInvoice(r)
+          ? 'The client can open the payout; the invitation goes out once the invoice is there.'
+          : 'The client can open the payout; the invitation goes out once.'}
       </p>
     );
   const decision =
@@ -1331,13 +1403,34 @@ function Readiness({
               ? `The decision ${r.additional ? 'newly awards' : 'says'} ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
               : 'Waiting for staff to match the decision to these funds.';
   const canMatch = x.gap !== 'decision_missing' && x.gap !== 'award_unclear';
+  const match = (
+    <Button
+      variant="primary"
+      disabled={busy || (needsReason && !note.trim())}
+      onClick={() => {
+        if (needsReason) onMatch(note.trim(), evidence || null);
+        else if (
+          window.confirm(
+            'Match the latest published decision to these funds? The client is invited once.'
+          )
+        )
+          onMatch(null, null);
+      }}
+    >
+      Match decision to these funds
+    </Button>
+  );
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">Not open to the client yet</p>
       <p className="text-xs">{text}</p>
       {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
+      {canMatch && !needsReason && match}
       {canMatch && needsReason && (
-        <>
+        <ManagerOnly
+          capability="money.approve_difference"
+          text="Only a manager can approve this match."
+        >
           <Field
             label={
               x.gap === 'decision_paid'
@@ -1376,24 +1469,8 @@ function Readiness({
               </select>
             </Field>
           )}
-        </>
-      )}
-      {canMatch && (
-        <Button
-          variant="primary"
-          disabled={busy || (needsReason && !note.trim())}
-          onClick={() => {
-            if (needsReason) onMatch(note.trim(), evidence || null);
-            else if (
-              window.confirm(
-                'Match the latest published decision to these funds? The client is invited once.'
-              )
-            )
-              onMatch(null, null);
-          }}
-        >
-          Match decision to these funds
-        </Button>
+          {match}
+        </ManagerOnly>
       )}
     </div>
   );
