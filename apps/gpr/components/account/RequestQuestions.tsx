@@ -86,7 +86,7 @@ function NeedHelp({ task }: { task: AccountOpenTask }) {
 function NeedTime({ task }: { task: AccountOpenTask }) {
   const ask = useTaskQuestionMutation(task.id);
   const [date, setDate] = useState('');
-  const { min, max } = moreTimeRange(today());
+  const range = moreTimeRange(today(), task.moreTimeUntil);
   return (
     <div id="more-time">
       <Card title="I need more time" as="h3" size="sm">
@@ -102,36 +102,45 @@ function NeedTime({ task }: { task: AccountOpenTask }) {
               You told us you need until {formatLongDate(task.expectedDate)}.
             </p>
           ) : null}
-          <div className="acc-field">
-            <label htmlFor="more-time-date" className="acc-label">
-              When do you expect to have it?
-            </label>
-            <input
-              id="more-time-date"
-              type="date"
-              required
-              min={min}
-              max={max}
-              className="acc-input"
-              value={date}
-              disabled={ask.isPending}
-              onChange={(e) => setDate(e.target.value)}
-            />
-          </div>
-          {ask.isError ? (
-            <p role="alert" className="acc-error">
-              {apiErrorMessage(ask.error, FAILED)}
+          {range ? (
+            <>
+              <div className="acc-field">
+                <label htmlFor="more-time-date" className="acc-label">
+                  When do you expect to have it?
+                </label>
+                <input
+                  id="more-time-date"
+                  type="date"
+                  required
+                  min={range.min}
+                  max={range.max}
+                  className="acc-input"
+                  value={date}
+                  disabled={ask.isPending}
+                  onChange={(e) => setDate(e.target.value)}
+                />
+              </div>
+              {ask.isError ? (
+                <p role="alert" className="acc-error">
+                  {apiErrorMessage(ask.error, FAILED)}
+                </p>
+              ) : null}
+              <div className="acc-actions">
+                <Button
+                  type="submit"
+                  variant="secondary"
+                  disabled={ask.isPending || !date}
+                >
+                  {ask.isPending ? 'Saving…' : 'Save this date'}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <p>
+              A later date cannot be chosen here. Please use “I need help” and
+              tell us what is missing.
             </p>
-          ) : null}
-          <div className="acc-actions">
-            <Button
-              type="submit"
-              variant="secondary"
-              disabled={ask.isPending || !date}
-            >
-              {ask.isPending ? 'Saving…' : 'Save this date'}
-            </Button>
-          </div>
+          )}
         </form>
       </Card>
     </div>

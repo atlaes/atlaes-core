@@ -13,9 +13,14 @@ describe('answering a request', () => {
   });
 
   it('more time: from tomorrow, over the end of the year', () => {
-    expect(moreTimeRange('2026-12-31')).toEqual({
+    expect(moreTimeRange('2026-12-31', '2027-06-29')).toEqual({
       min: '2027-01-01',
       max: '2027-06-29',
     });
+  });
+
+  it('more time: nothing to choose once it is used up', () => {
+    expect(moreTimeRange('2026-12-31', '2026-12-31')).toBeNull();
+    expect(moreTimeRange('2026-12-31', null)).toBeNull();
   });
 });

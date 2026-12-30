@@ -16,17 +16,20 @@ export function answerProblem(
     : 'Please add a document or write your answer.';
 }
 
-/** As on the server, which decides (services/client-requests/rules.ts). */
-export const MORE_TIME_MAX_DAYS = 180;
-
 const plusDays = (day: string, days: number) => {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 };
 
-/** First and last day of the date field "I need more time". */
-export const moreTimeRange = (today: string) => ({
-  min: plusDays(today, 1),
-  max: plusDays(today, MORE_TIME_MAX_DAYS),
-});
+/**
+ * First and last day of the date field "I need more time". The server
+ * gives the last one and decides; null when there is no day left.
+ */
+export function moreTimeRange(
+  today: string,
+  until: string | null
+): { min: string; max: string } | null {
+  const min = plusDays(today, 1);
+  return until && until >= min ? { min, max: until } : null;
+}

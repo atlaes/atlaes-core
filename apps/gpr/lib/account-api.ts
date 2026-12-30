@@ -78,6 +78,8 @@ export interface AccountOpenTask {
   helpAskedAt: string | null;
   /** YYYY-MM-DD: the client asked for time until then. */
   expectedDate: string | null;
+  /** YYYY-MM-DD: the last day the client can choose; null: none left. */
+  moreTimeUntil: string | null;
   /** A form to download and fill in. */
   form: { fileName: string; url: string | null } | null;
   /** What the client sent for this request already. */
@@ -264,6 +266,7 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
     accepts: v.accepts === 'text' || v.accepts === 'both' ? v.accepts : 'files',
     helpAskedAt: isoDate(v.helpAskedAt),
     expectedDate: isoDate(v.expectedDate),
+    moreTimeUntil: isoDate(v.moreTimeUntil),
     form:
       isDict(v.form) && str(v.form.fileName)
         ? { fileName: str(v.form.fileName)!, url: str(v.form.url) }
