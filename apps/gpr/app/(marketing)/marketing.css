@@ -275,11 +275,23 @@
   align-items: center;
   gap: 12px;
 }
-.mk-nav-dd {
+/* "Rules by Country": link + chevron button. The button is 24px wide; the
+   -2px margin keeps the one-line navigation as wide as before. */
+.mk-nav-group {
   position: relative;
+  display: flex;
+  align-items: center;
+  margin-right: -2px;
+}
+.mk-nav-group > .mk-nav-link {
+  padding-right: 0;
 }
 .mk-nav-dd > summary {
   list-style: none;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 32px;
+  padding: 0;
 }
 .mk-nav-dd > summary::-webkit-details-marker {
   display: none;
@@ -363,6 +375,30 @@
   border-bottom: 1px solid var(--mk-surface);
   background: none;
 }
+/* phone: link and chevron share the first row, the shortcuts open below */
+.mk-nav-list-mobile .mk-nav-group {
+  display: grid;
+  margin-right: 0;
+}
+.mk-nav-list-mobile .mk-nav-group > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.mk-nav-list-mobile .mk-nav-group > .mk-nav-link {
+  align-self: start;
+  z-index: 1;
+  margin-right: 48px;
+  min-height: 48px;
+}
+.mk-nav-list-mobile .mk-nav-dd > summary {
+  width: 48px;
+  min-height: 48px;
+  margin-left: auto;
+  padding: 0;
+}
+.mk-nav-list-mobile .mk-nav-dd > summary .mk-nav-caret {
+  font-size: 12px;
+}
 .mk-nav-list-mobile .mk-nav-dd-list {
   padding: 4px 0 8px 12px;
 }
@@ -377,6 +413,18 @@
   }
   .mk-wordmark-arrows {
     font-size: 15px;
+  }
+}
+/* 320px phones: the menu button was cut off at the right edge */
+@media (max-width: 359px) {
+  .mk-header-row {
+    gap: 8px;
+  }
+  .mk-header-actions {
+    gap: 8px;
+  }
+  .mk-header-actions .mk-nav-cta {
+    padding: 0 10px;
   }
 }
 
@@ -1028,6 +1076,12 @@
   break-inside: avoid;
   margin: 0 0 12px;
 }
+.mk-footer-countries-all {
+  margin: 0 0 12px;
+}
+.mk-footer-countries-general {
+  margin: 0;
+}
 .mk-footer-link {
   color: #fff;
   text-decoration: none;
@@ -1038,12 +1092,6 @@
 .mk-footer-link.mk-dark {
   color: rgba(255, 255, 255, 0.6);
   text-decoration: none;
-}
-.mk-footer-fine {
-  font-size: 11px;
-  line-height: 1.4;
-  color: rgba(255, 255, 255, 0.8);
-  margin: 12px 0 0;
 }
 .mk-footer-disclaimer {
   font-size: 12px;

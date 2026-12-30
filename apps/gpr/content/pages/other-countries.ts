@@ -37,14 +37,17 @@ export const OTHER_COUNTRIES: RulesPageData = {
   meta: 'Country not listed? Citizens of other countries face no contribution-month limit on a German pension refund. Conditions, dual citizenship, office, payout.',
   crumbs: [
     { label: 'Home', href: '/' },
-    { label: 'Rules by country', href: '/other-countries' },
+    { label: 'Rules by Country', href: '/rules-by-country' },
     { label: 'Other countries', href: '/other-countries' },
   ],
   eyebrow: 'Country guide',
-  h1: '🌍 German Pension Refund Rules for Citizens of Other Countries',
+  h1: 'German Pension Refunds Without a 60-Month Limit',
   hero: [
+    p('Looking for your country? View all country guides (A–Z)', [
+      { k: 'a', x: 'View all country guides (A–Z)', href: '/rules-by-country' },
+    ]),
     p(
-      'If none of our country-specific nationality rules applies to you, there is no contribution-month limit on your German pension refund: 60, 100 or 200 German months remain refundable once the general conditions hold. This includes citizens of China, Mexico, Vietnam, Pakistan, Indonesia, Thailand, Egypt, Argentina, South Africa, New Zealand, Singapore, the United Arab Emirates, Russia, Ukraine — and of every other country outside the EU, the EEA, Switzerland and the United Kingdom whose citizens have no right to voluntary German pension insurance. The nationality rule is often simpler for this group. The claim itself still depends on getting the citizenship and residence analysis, filing date, insurance record, responsible office, certified documents and international payment route right — and that is the work we take on.',
+      'If no special citizenship rule applies to you and you meet the general conditions for residence and waiting periods, you may still qualify for a refund after 60 months or more of German pension contributions. This includes citizens of China, Mexico, Vietnam, Pakistan, Indonesia, Thailand, Egypt, Argentina, South Africa, New Zealand, Singapore, the United Arab Emirates, Russia, Ukraine — and of every other country outside the EU, the EEA, Switzerland and the United Kingdom whose citizens have no right to voluntary German pension insurance. The nationality rule is often simpler for this group. The claim itself still depends on getting the citizenship and residence analysis, filing date, insurance record, responsible office, certified documents and international payment route right — and that is the work we take on.',
       [
         { k: 'a', x: 'China', href: '/china' },
         { k: 'a', x: 'Mexico', href: '/mexico' },

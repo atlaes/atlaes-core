@@ -337,7 +337,7 @@ export const HUB_SECTIONS: HubSection[] = [
 
 /** Trust line in the service block (M-15/M-16 compact form, M-14). */
 export const HUB_TRUST: RichText = {
-  x: 'Über 4,9/5 auf ProvenExpert aus mehr als 1.300 Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als 22 Millionen Euro erstattete Beiträge seit November 2022. Der Start dauert weniger als eine Minute.',
+  x: '4,98/5 auf ProvenExpert aus mehr als 1.380 Bewertungen · Unsere aktuell dokumentierten Fälle belegen mehr als 22 Millionen Euro erstattete Beiträge seit November 2022. Der Start dauert weniger als eine Minute.',
   sp: [{ k: 'a', x: 'ProvenExpert', href: EXTERNAL.provenExpert }],
 };
 

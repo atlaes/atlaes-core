@@ -10,7 +10,11 @@
  */
 import type { Block, FaqItem, RichText, Span } from '@/content/types';
 import { FUNNEL_ENTRY } from '@/content/registries/links';
-import { countryHref, findCountry } from '@/content/registries/countries';
+import {
+  COUNTRY_DIRECTORY,
+  countryHref,
+  findCountry,
+} from '@/content/registries/countries';
 
 export const PATH = '/refund-calculator';
 
@@ -114,8 +118,23 @@ export const CALC_RULES = {
       blocks: [
         {
           t: 'p',
-          x: 'Citizens of most countries outside Europe can claim a refund of their pension contributions. Special rules apply for the contracting states — each has its own page: USA, India, Canada, Australia, Brazil, Japan, South Korea, the Philippines, Israel, Türkiye, Albania, Moldova, North Macedonia, Bosnia and Herzegovina, Kosovo, Montenegro, Serbia, Chile, Morocco, Tunisia and Uruguay.',
+          x: 'Your citizenship and where you live can affect whether you qualify. These guides explain the rules for each country.',
+        },
+        {
+          t: 'p',
+          x: 'USA, India, Canada, Australia, Brazil, Japan, South Korea, the Philippines, Israel, Türkiye, Albania, Moldova, North Macedonia, Bosnia and Herzegovina, Kosovo, Montenegro, Serbia, Chile, Morocco, Tunisia and Uruguay.',
           sp: countrySpans,
+        },
+        {
+          t: 'p',
+          x: 'View all country guides (A–Z)',
+          sp: [
+            {
+              k: 'a',
+              x: 'View all country guides (A–Z)',
+              href: COUNTRY_DIRECTORY.path,
+            },
+          ],
         },
         {
           t: 'p',
