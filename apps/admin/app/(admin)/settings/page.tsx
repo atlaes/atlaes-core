@@ -29,10 +29,12 @@ import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
+import { TeamAccessCard } from '@/components/TeamAccessCard';
 import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
+import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
@@ -69,9 +71,11 @@ function SettingsContent() {
         <WorkingCalendarCard />
         <RefundDocumentsCard />
         <LexwareCard />
+        <TeamAccessCard />
         <StaffRolesCard />
         <StaffTaskOwnersCard />
         <StaffTargetsCard />
+        <LawFirmMonitorSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">

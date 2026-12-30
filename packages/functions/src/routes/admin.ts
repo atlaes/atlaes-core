@@ -25,6 +25,7 @@ import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
+import { directFilingRefusal } from '../services/direct-filing';
 import {
   FOLLOW_UP_LISTS,
   FOLLOW_UP_RANGES,
@@ -716,7 +717,8 @@ admin.put('/claims/:id/v0901-answers', validateUuidParams('id'), async (c) => {
 // months, move-out date, last German address) until the pack is frozen.
 // Follow-up lists: dated actions pulled out of the cases. ?list=office
 // (pension office) | client (client updates and tasks); ?range=due
-// (overdue + today) | week | all.
+// (overdue + today) | week | all; ?owner=<key from `owners`>. `counts` are
+// the rows of both lists for that range and owner.
 admin.get('/follow-ups', async (c) => {
   const list = c.req.query('list') ?? 'office';
   const range = c.req.query('range') ?? 'due';
@@ -733,7 +735,10 @@ admin.get('/follow-ups', async (c) => {
         list as FollowUpList,
         range as FollowUpRange,
         new Date(),
-        { caller: !can(await staffRoleOf(c), 'cases.work') }
+        {
+          caller: !can(await staffRoleOf(c), 'cases.work'),
+          owner: c.req.query('owner') || undefined,
+        }
       )),
     });
   } catch (error) {
@@ -1143,6 +1148,8 @@ admin.put(
       const claimId = c.req.param('id');
       const input = c.req.valid('json');
 
+      const refused = await directFilingRefusal(claimId, input.handlingRoute);
+      if (refused) return c.json({ success: false, error: refused }, 409);
       const claim = await ClaimsApplicationService.setHandlingRoute(
         claimId,
         user.id,

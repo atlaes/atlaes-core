@@ -26,12 +26,20 @@ import type {
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
 import {
+  DEFAULT_COMMUNICATION_OWNER,
   claimCase,
   openPromiseOf,
   shownOfficeAction,
   updatesOff,
 } from './client-updates/case-columns';
 import { closedCases } from './closed-cases';
+import {
+  mergeByClaim,
+  ownerResolver,
+  ownersOf,
+  type FollowUpOwner,
+} from './follow-up-owners';
+import { StaffRolesService } from './staff-roles';
 import { reportedOffices } from './client-updates/office-reports';
 import { readinessGated } from './payout-flow/readiness';
 import {
@@ -71,7 +79,14 @@ export interface FollowUpItem {
   /** Days past the due date (0 = today, negative = still ahead). */
   overdueDays: number;
   owner: string | null;
+  /** Client list: everything due on the claim, this first (one row each). */
+  reasons?: FollowUpReason[];
 }
+
+export type FollowUpReason = Pick<
+  FollowUpItem,
+  'kind' | 'label' | 'dueDate' | 'overdueDays'
+>;
 
 /** The case columns the lists read. */
 export interface FollowUpCase {
@@ -290,7 +305,12 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       caseType: resolveCaseType(m ?? {}),
       lawFirmRef: m?.lawFirmRef ?? null,
       pensionOffice: r.pensionOffice,
-      communicationOwner: r.communicationOwner,
+      // As on the claim page: a GPR case without a name is the default's.
+      communicationOwner:
+        r.communicationOwner ||
+        (m && resolveCaseType(m) === 'drv_refund'
+          ? DEFAULT_COMMUNICATION_OWNER
+          : null),
       nextOfficeAction: kind
         ? shownOfficeAction({ ...r, ...kind }, r.nextOfficeAction)
         : r.nextOfficeAction,
@@ -322,18 +342,61 @@ async function callerCases(cases: FollowUpCase[]): Promise<FollowUpCase[]> {
   return cases.filter((c) => !c.rejected && !closed.has(c.id));
 }
 
+/** The rows of a list as shown, each with whose it is. */
+function rowsOf(
+  cases: FollowUpCase[],
+  list: FollowUpList,
+  range: FollowUpRange,
+  today: IsoDate,
+  ownerOf: (text: string | null) => FollowUpOwner,
+  caller = false
+): (FollowUpItem & { ownerRef: FollowUpOwner })[] {
+  // Client mails and the reported moves are not for the caller.
+  if (caller && list === 'client') return [];
+  const items = buildFollowUps(cases, list, range, today);
+  return (
+    list === 'client' ? mergeByClaim(items) : caller ? forCaller(items) : items
+  ).map((i) => ({ ...i, ownerRef: ownerOf(i.owner) }));
+}
+
 export class FollowUpsService {
+  /**
+   * `owners` are all owners of the list, whatever the range, so the filter
+   * keeps its entries. `counts` are the rows of both lists for the selected
+   * owner and range.
+   */
   static async list(
     list: FollowUpList,
     range: FollowUpRange,
     now: Date = new Date(),
-    opts: { caller?: boolean } = {}
-  ): Promise<{ today: IsoDate; items: FollowUpItem[] }> {
+    opts: { caller?: boolean; owner?: string } = {}
+  ): Promise<{
+    today: IsoDate;
+    items: (FollowUpItem & { ownerRef: FollowUpOwner })[];
+    owners: FollowUpOwner[];
+    counts: Record<FollowUpList, number>;
+  }> {
     const today = todayIso(now);
-    const loaded = await loadCases();
+    const [loaded, staff] = await Promise.all([
+      loadCases(),
+      StaffRolesService.list(),
+    ]);
     const cases = opts.caller ? await callerCases(loaded) : loaded;
-    const items = buildFollowUps(cases, list, range, today);
-    return { today, items: opts.caller ? forCaller(items) : items };
+    const ownerOf = ownerResolver(staff);
+    const rows = (l: FollowUpList, r: FollowUpRange) =>
+      rowsOf(cases, l, r, today, ownerOf, opts.caller);
+    const selected = (l: FollowUpList) =>
+      rows(l, range).filter(
+        (i) => !opts.owner || i.ownerRef.key === opts.owner
+      );
+    const office = selected('office');
+    const client = selected('client');
+    return {
+      today,
+      items: list === 'office' ? office : client,
+      owners: ownersOf(rows(list, 'all')),
+      counts: { office: office.length, client: client.length },
+    };
   }
 
   /** The claim has an entry on the caller's list, due or planned. */
@@ -343,19 +406,11 @@ export class FollowUpsService {
     return forCaller(items).length > 0;
   }
 
-  /** Items due today or overdue, per list (nav and tab badges). */
+  /** Rows due today or overdue, per list, everyone's (Home). */
   static async dueCounts(
     now: Date = new Date(),
     opts: { caller?: boolean } = {}
   ): Promise<Record<FollowUpList, number>> {
-    const today = todayIso(now);
-    const loaded = await loadCases();
-    const cases = opts.caller ? await callerCases(loaded) : loaded;
-    const office = buildFollowUps(cases, 'office', 'due', today);
-    if (opts.caller) return { office: forCaller(office).length, client: 0 };
-    return {
-      office: office.length,
-      client: buildFollowUps(cases, 'client', 'due', today).length,
-    };
+    return (await this.list('office', 'due', now, opts)).counts;
   }
 }

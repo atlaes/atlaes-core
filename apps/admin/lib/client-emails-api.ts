@@ -57,6 +57,20 @@ export interface ClientUpdateCase {
     /** Closed case: the client was still promised news by this date. */
     openPromise: string | null;
     lastClientUpdateSent: string | null;
+    submissionDate: string | null;
+    decisionReceivedAt: string | null;
+    fundsReceivedAt: string | null;
+    nextOfficeAction: {
+      label: string;
+      dueDate: string;
+      owner: string;
+      status: 'open' | 'done' | 'rescheduled';
+    } | null;
+    openCustomerTask: {
+      text: string;
+      dueDate: string | null;
+      documentsReceivedAt?: string | null;
+    } | null;
     sequenceStoppedAt: string | null;
     sequenceStopReason: string | null;
   };

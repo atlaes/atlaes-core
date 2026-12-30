@@ -1024,6 +1024,16 @@ router.get('/overview', async (c) => {
   }
 });
 
+/** The three counters alone: the menu asks for them every minute. */
+router.get('/overview/counts', async (c) => {
+  try {
+    const { counts } = await PayoutOverviewService.list();
+    return c.json({ success: true, counts });
+  } catch (error) {
+    return payoutFail(c, error, 'Admin payout counters');
+  }
+});
+
 router.get('/outstanding', async (c) => {
   try {
     return c.json({ success: true, ...(await RefundDocumentsService.list()) });

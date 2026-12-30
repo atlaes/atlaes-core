@@ -258,10 +258,11 @@ export const officeChangeLabel = (office: string) =>
 export function isPostingDateUnconfirmed(
   handoffDate: IsoDate | null,
   submissionDate: IsoDate | null,
-  today: IsoDate
+  today: IsoDate,
+  days = POSTING_DATE_WARNING_DAYS
 ): boolean {
   if (!handoffDate || submissionDate) return false;
-  return today >= addDays(handoffDate, POSTING_DATE_WARNING_DAYS);
+  return today >= addDays(handoffDate, days);
 }
 
 export function isCustomerUpdateOverdue(
@@ -312,13 +313,22 @@ export function isDecisionMissingAfterFunds(
  */
 export function computeWarnings(
   c: CaseForWarnings,
-  today: IsoDate
+  today: IsoDate,
+  /** Settings → law firm: days without a posting. */
+  postingDays = POSTING_DATE_WARNING_DAYS
 ): CaseWarning[] {
   const out: CaseWarning[] = [];
-  if (isPostingDateUnconfirmed(c.handoffDate, c.submissionDate, today)) {
+  if (
+    isPostingDateUnconfirmed(
+      c.handoffDate,
+      c.submissionDate,
+      today,
+      postingDays
+    )
+  ) {
     out.push({
       kind: 'posting_date_unconfirmed',
-      since: addDays(c.handoffDate!, POSTING_DATE_WARNING_DAYS),
+      since: addDays(c.handoffDate!, postingDays),
       detail: `Handed to the law firm on ${c.handoffDate}; no posting date confirmed.`,
     });
   }

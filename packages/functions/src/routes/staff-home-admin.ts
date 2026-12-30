@@ -11,7 +11,8 @@
  * Managers only (capability team.view):
  *   GET  /team          counts per staff member, unassigned, total
  *   GET  /team/tasks    ?owner=<id> | unassigned | former | all
- *   GET  /interventions unassigned, escalated overdue and urgent work
+ *   GET  /interventions unassigned, escalated overdue and urgent work, and
+ *                       under `firm` what is late at the law firm
  *
  * The caller role gets my-work and visit (middleware/caller-routes.ts).
  */
@@ -32,6 +33,7 @@ import {
   StaffHomeStateService,
   mayOpenTab,
 } from '../services/staff-tasks/home-state';
+import { LawFirmMonitorService } from '../services/law-firm-monitor';
 import { StaffQueueService } from '../services/staff-tasks/queue';
 import { forbiddenMessage } from '../utils/staff-roles';
 import type { TaskViewer } from '../utils/staff-tasks';
@@ -148,9 +150,13 @@ router.get('/team/tasks', managers, (c) =>
 );
 
 router.get('/interventions', managers, (c) =>
-  answer(c, z.object({}), {}, (_, viewer) =>
-    StaffQueueService.interventions(viewer)
-  )
+  answer(c, z.object({}), {}, async (_, viewer) => {
+    const [list, firm] = await Promise.all([
+      StaffQueueService.interventions(viewer),
+      LawFirmMonitorService.exceptions(),
+    ]);
+    return { ...list, firm };
+  })
 );
 
 export default router;

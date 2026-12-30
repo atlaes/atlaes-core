@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
 import {
@@ -9,6 +10,7 @@ import {
   getPayoutOverview,
   type PayoutOverviewRow,
 } from '@/lib/payouts-overview-api';
+import { payoutHref } from '@/lib/claim-tabs';
 import {
   Button,
   EmptyState,
@@ -162,6 +164,17 @@ export default function PayoutsOverviewPage() {
   const [search, setSearch] = useState('');
   const [method, setMethod] = useState<Method>('all');
   const [status, setStatus] = useState<string>('all');
+
+  // The badge in the menu opens exactly the payouts it counts.
+  const params = useSearchParams();
+  useEffect(() => {
+    if (params.get('focus') !== 'attention') return;
+    setTab('open');
+    setFocus('attention');
+    setSearch('');
+    setMethod('all');
+    setStatus('all');
+  }, [params]);
 
   const rows = useMemo(() => {
     if (!q.data) return [];
@@ -326,10 +339,15 @@ export default function PayoutsOverviewPage() {
                 {rows.map((r) => (
                   <tr key={r.releaseId}>
                     <Td nowrap={false}>
-                      <div>{r.clientName}</div>
                       <Link
                         href={`/claims/${r.claimId}`}
-                        className="whitespace-nowrap font-mono text-xs text-blue-600 underline"
+                        className="text-gray-900 hover:underline"
+                      >
+                        {r.clientName}
+                      </Link>
+                      <Link
+                        href={payoutHref(r.claimId, r.releaseId)}
+                        className="block whitespace-nowrap font-mono text-xs text-blue-600 underline"
                       >
                         {r.payoutId}
                       </Link>

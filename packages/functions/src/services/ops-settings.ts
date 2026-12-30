@@ -35,6 +35,10 @@
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
  *
+ * - "law_firm_monitor": after how many calendar days without a posting, a
+ *   DRV letter or an account statement of the law firm the overview for
+ *   managers warns (ch. 12). It sends nothing.
+ *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
  */
@@ -321,6 +325,22 @@ export type StaffOverdueAlertSetting = z.output<
 export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
   staffOverdueAlertSettingSchema.parse({});
 
+const monitorDays = z.coerce.number().int().min(1).max(90).default(7);
+/** Three separate warnings; calendar days, from that day on. */
+export const lawFirmMonitorSettingSchema = z.object({
+  /** Released to the firm, not posted. */
+  postingDays: monitorDays,
+  /** No DRV letter uploaded by the firm. */
+  lettersDays: monitorDays,
+  /** No account statement uploaded by the firm. */
+  statementsDays: monitorDays,
+});
+export type LawFirmMonitorSetting = z.output<
+  typeof lawFirmMonitorSettingSchema
+>;
+export const DEFAULT_LAW_FIRM_MONITOR: LawFirmMonitorSetting =
+  lawFirmMonitorSettingSchema.parse({});
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -438,6 +458,11 @@ const SETTINGS = {
     label: 'Alert for overdue staff tasks',
     schema: staffOverdueAlertSettingSchema,
     fallback: DEFAULT_STAFF_OVERDUE_ALERT as unknown,
+  },
+  law_firm_monitor: {
+    label: 'Law firm: when the overview warns',
+    schema: lawFirmMonitorSettingSchema,
+    fallback: DEFAULT_LAW_FIRM_MONITOR as unknown,
   },
 } as const;
 
@@ -579,6 +604,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_ELIGIBILITY_EXCLUSIONS;
+    }
+  }
+
+  static async lawFirmMonitor(): Promise<LawFirmMonitorSetting> {
+    try {
+      return view('law_firm_monitor', await load())
+        .value as LawFirmMonitorSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_LAW_FIRM_MONITOR;
     }
   }
 

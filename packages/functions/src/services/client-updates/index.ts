@@ -43,6 +43,7 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
+  resolveCaseType,
 } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { isDirectDrvRefund } from '../drv-pack/route';
@@ -407,6 +408,12 @@ export interface AccountPanel {
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
+
+/** The limit of the settings is for GPR; other services keep 7 days. */
+const postingLimit = (
+  row: Pick<ClaimCaseRow, 'caseType' | 'pensionType' | 'applicationId'>,
+  days: number
+) => (resolveCaseType(row) === 'drv_refund' ? days : undefined);
 
 export class ClientUpdatesService {
   // ---------------- case access ----------------
@@ -2307,6 +2314,9 @@ export class ClientUpdatesService {
     let seniorReviewsCreated = 0;
     const warnings: Array<CaseWarning & { claimId: string; claimant: string }> =
       [];
+    /** Shown to managers, not in the daily e-mail. */
+    const onDashboard = new Set<CaseWarning>();
+    const { postingDays } = await OpsSettingsService.lawFirmMonitor();
 
     for (const row of rows) {
       const stoppedAt = isoFromDate(row.clientUpdateStoppedAt);
@@ -2430,18 +2440,32 @@ export class ClientUpdatesService {
 
       for (const w of computeWarnings(
         warningInput(row, reported.get(row.id)),
-        today
+        today,
+        postingLimit(row, postingDays)
       )) {
-        warnings.push({ ...w, claimId: row.id, claimant: claimantName(row) });
+        const warning = {
+          ...w,
+          claimId: row.id,
+          claimant: claimantName(row),
+        };
+        warnings.push(warning);
+        // Repeated every day until the firm posts: for GPR the figures on
+        // Home → Management replace it (services/law-firm-monitor.ts).
+        if (
+          w.kind === 'posting_date_unconfirmed' &&
+          resolveCaseType(row) === 'drv_refund'
+        )
+          onDashboard.add(warning);
       }
     }
 
-    if (warnings.length && env.OPS_NOTIFICATION_EMAIL) {
+    const mailed = warnings.filter((w) => !onDashboard.has(w));
+    if (mailed.length && env.OPS_NOTIFICATION_EMAIL) {
       await sendOpsLawFirmActivityEmail({
         brand: 'gpr',
-        subject: `Client updates: ${warnings.length} warning${warnings.length === 1 ? '' : 's'} on ${today}`,
+        subject: `Client updates: ${mailed.length} warning${mailed.length === 1 ? '' : 's'} on ${today}`,
         summary: 'Cases needing attention in the client-update engine',
-        detailLines: warnings.map(
+        detailLines: mailed.map(
           (w) => `${w.claimant}: ${w.kind.replace(/_/g, ' ')} — ${w.detail}`
         ),
         claimUrl: `${env.ADMIN_URL.replace(/\/$/, '')}/home`,
@@ -2474,11 +2498,13 @@ export class ClientUpdatesService {
         sql`${claimCase.status} <> 'draft' and (${claimCase.submissionDate} is not null or ${claimCase.lawFirmReleasedAt} is not null or ${claimCase.fundsReceivedAt} is not null)`
       );
     const reported = await reportedOffices(rows);
+    const { postingDays } = await OpsSettingsService.lawFirmMonitor();
     const out: Array<CaseWarning & { claimId: string; claimant: string }> = [];
     for (const row of rows) {
       for (const w of computeWarnings(
         warningInput(row, reported.get(row.id)),
-        today
+        today,
+        postingLimit(row, postingDays)
       )) {
         out.push({ ...w, claimId: row.id, claimant: claimantName(row) });
       }
@@ -2527,9 +2553,11 @@ export class ClientUpdatesService {
         .where(eq(clientTaskDocuments.claimId, claimId))
         .orderBy(desc(clientTaskDocuments.createdAt)),
     ]);
+    const { postingDays } = await OpsSettingsService.lawFirmMonitor();
     const warnings = computeWarnings(
       warningInput(row, reported.get(row.id)),
-      today
+      today,
+      postingLimit(row, postingDays)
     );
     return {
       case: {

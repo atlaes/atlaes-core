@@ -361,7 +361,7 @@ export function ClientEmailsCard({
         />
       )}
       {lastSent && (
-        <p className="text-sm text-emerald-700">E-mail sent to {lastSent}. It is on the timeline.</p>
+        <p className="text-sm text-emerald-700">E-mail sent to {lastSent}. It is in the history.</p>
       )}
 
       {caseQuery.isError ? (

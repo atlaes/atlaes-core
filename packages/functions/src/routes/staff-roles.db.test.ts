@@ -346,6 +346,7 @@ describe('case manager', () => {
       '/admin/follow-ups?list=client',
       '/admin/payouts/reconciliation',
       '/admin/payout/overview',
+      '/admin/payout/overview/counts',
       `/admin/partners/claims/${claimId}/attribution`,
     ])
       expect((await call('case_manager', 'GET', path)).status, path).toBe(200);
@@ -1490,6 +1491,7 @@ describe('caller', () => {
       ['GET', '/admin/follow-ups?list=client'],
       ['GET', '/admin/payouts/reconciliation'],
       ['GET', '/admin/payout/overview'],
+      ['GET', '/admin/payout/overview/counts'],
       ['PUT', `/admin/payout/claims/${claimId}/hold`, { reason: 'x' }],
       ['GET', '/admin/client-updates/tasks'],
       ['POST', `/admin/client-updates/tasks/${NIL}/send`, {}],
