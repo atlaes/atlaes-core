@@ -83,6 +83,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     `POST ${RELEASE}/returned/check`,
     `POST ${RELEASE}/returned/authorise`,
     `POST ${RELEASE}/returned/close`,
+    `POST ${RELEASE}/refund-confirmation`,
   ],
   payoutTransfer: [
     `POST ${RELEASE}/onward`,

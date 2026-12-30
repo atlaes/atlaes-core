@@ -3,7 +3,7 @@
  * packages/functions/src/services/payout-emails/review-invitation-rules.test.ts,
  * so import types only.
  */
-import type { ReviewInvitationView } from './review-invitation-api';
+import type { ReviewInvitationView } from './after-payout-api';
 
 const DESTINATIONS = { google: 'Google', provenexpert: 'ProvenExpert' };
 

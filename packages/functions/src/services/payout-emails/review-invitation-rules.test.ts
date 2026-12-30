@@ -11,7 +11,7 @@ import {
 } from './review-invitation-text';
 import { reviewInvitationSettingSchema } from '../ops-settings';
 import { reviewInvitationText } from '../../../../../apps/admin/lib/review-invitation-text';
-import type { ReviewInvitationView } from '../../../../../apps/admin/lib/review-invitation-api';
+import type { ReviewInvitationView } from '../../../../../apps/admin/lib/after-payout-api';
 
 const release = (over: Partial<ReviewRelease> = {}): ReviewRelease => ({
   id: 'r1',

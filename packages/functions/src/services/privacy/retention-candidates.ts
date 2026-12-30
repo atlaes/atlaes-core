@@ -30,6 +30,7 @@ import {
   payoutReleases,
   payoutSummaries,
 } from '../../drizzle/schema/payout';
+import { refundConfirmations } from '../../drizzle/schema/after-payout';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import {
   fundsReceipts,
@@ -556,6 +557,18 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
       )
       .where(inArray(payoutReleases.claimId, claimIds))
   );
+  const refundDocs = await byClaim(
+    tx
+      .select({
+        id: refundConfirmations.id,
+        claimId: refundConfirmations.claimId,
+        releaseId: refundConfirmations.releaseId,
+        documentId: refundConfirmations.documentId,
+        at: refundConfirmations.createdAt,
+      })
+      .from(refundConfirmations)
+      .where(inArray(refundConfirmations.claimId, claimIds))
+  );
   const lines = await byClaim(
     tx
       .select({
@@ -656,6 +669,10 @@ export async function loadCandidates(tx: Reader): Promise<Candidate[]> {
     for (const [table, rows] of [
       ['claims.payout_confirmations', confirmations.get(c.id)],
       ['claims.payout_summaries', summaries.get(c.id)],
+      [
+        'claims.refund_confirmations',
+        refundDocs.get(c.id)?.map((r) => ({ ...r, on: day(r.at) })),
+      ],
     ] as const)
       for (const r of rows ?? []) {
         const year = yearOf(r.on);

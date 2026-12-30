@@ -260,6 +260,17 @@ export interface ZePreview {
   twoTransfers: boolean;
 }
 
+/** Handover ch. 08, "Your refund documents". */
+export type RefundDocumentKind =
+  | 'decision'
+  | 'instruction'
+  | 'summary'
+  | 'confirmation';
+export interface RefundDocument {
+  kind: RefundDocumentKind;
+  name: string;
+}
+
 const BASE = '/account/payout';
 
 export const payoutApi = {
@@ -415,6 +426,29 @@ export const payoutApi = {
       status,
       ...(status === 'not_received' ? report : {}),
     });
+  },
+  async refundDocuments(releaseId: string): Promise<RefundDocument[]> {
+    const { data } = await apiClient.get(
+      `${BASE}/release/${releaseId}/documents`
+    );
+    return data.documents as RefundDocument[];
+  },
+  async refundDocumentUrl(
+    releaseId: string,
+    kind: RefundDocumentKind
+  ): Promise<string | null> {
+    const { data } = await apiClient.get(
+      `${BASE}/release/${releaseId}/documents/${kind}`
+    );
+    return (data?.url as string | null) ?? null;
+  },
+  /** All documents of one payout as a ZIP. */
+  async refundDocumentsZip(releaseId: string): Promise<Blob> {
+    const res = await apiClient.get(
+      `${BASE}/release/${releaseId}/documents.zip`,
+      { responseType: 'blob' }
+    );
+    return res.data as Blob;
   },
   async transferReceiptUrl(
     releaseId: string,

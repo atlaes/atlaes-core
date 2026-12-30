@@ -2,10 +2,7 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  getReviewInvitation,
-  setReviewOptOut,
-} from '@/lib/review-invitation-api';
+import { getReviewInvitation, setReviewOptOut } from '@/lib/after-payout-api';
 import { reviewInvitationText } from '@/lib/review-invitation-text';
 import {
   Button,

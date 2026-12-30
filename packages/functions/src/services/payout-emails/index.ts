@@ -68,6 +68,7 @@ import {
   fullyConfirmed,
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
+import { RefundConfirmationService } from '../payout-flow/refund-confirmation';
 import { PayoutSummaryService } from '../payout-flow/summary';
 import { PayoutCompletionService } from '../payout-flow/completion';
 import {
@@ -178,10 +179,12 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
   payment_returned: 'Payment came back: check it before it is sent again',
+  confirmation_failed: 'Confirmation document not saved',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'confirmation_failed',
   'bank_change_hold',
   'transfer_reported',
   'payment_returned',
@@ -285,6 +288,7 @@ export class PayoutEmailService {
         }
       }
       await ReviewInvitationService.run(claimId, now);
+      await RefundConfirmationService.sync(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;

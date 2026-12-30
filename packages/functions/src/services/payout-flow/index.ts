@@ -1123,7 +1123,7 @@ export class PayoutFlowService {
     }
   }
 
-  private static async releaseForUser(
+  static async releaseForUser(
     userId: string,
     releaseId: string
   ): Promise<{ claim: ClaimRow; release: ReleaseRow }> {
