@@ -1221,11 +1221,18 @@ admin.post(
     try {
       const user = c.get('user');
       const id = c.req.param('id') as string;
-      // GPR: the answer says what is in the way, and that the client was
-      // asked for a new A1002 (services/firm-release.ts).
-      const result = (await isReleasedByPersonOnly(id))
-        ? await releaseByPerson(id, user.id)
-        : await LawFirmService.releaseToFirm(id, user.id);
+      if (await isReleasedByPersonOnly(id)) {
+        // GPR (services/firm-release.ts). The client is asked for a new
+        // A1002 only when the call says so.
+        const body = await c.req.json().catch(() => null);
+        const result = await releaseByPerson(id, user.id, new Date(), {
+          askClient: body?.askClient === true,
+        });
+        return result.released || result.asked
+          ? c.json({ success: true, ...result })
+          : c.json({ success: false, error: result.message, ...result }, 409);
+      }
+      const result = await LawFirmService.releaseToFirm(id, user.id);
       return c.json({ success: true, ...result });
     } catch (error) {
       const message =

@@ -111,6 +111,8 @@ async function lastApprovalAt(
 
 export interface A1002View extends A1002Age {
   certifiedOn: string | null;
+  /** The day the (last page of the) form reached us. */
+  receivedOn: string | null;
   /** Send it back with the date. */
   version: string;
   months: number;
@@ -170,11 +172,15 @@ export async function checksOf(
         validity,
       }),
       certifiedOn,
+      receivedOn: uploads[uploads.length - 1] ?? null,
       version,
       months: validity.months,
     },
-    changedSinceApproval:
-      !!approval && approval.documentVersion !== documentVersion,
+    // An approval from before the points were kept has no record of its
+    // files: there a ticked point whose file is newer says it.
+    changedSinceApproval: approval
+      ? approval.documentVersion !== documentVersion
+      : row.reviewStatus === 'approved' && states.some((s) => s.outdated),
   };
 }
 
@@ -267,6 +273,10 @@ export async function recordCertificationDate(
     if (!a1002.version)
       throw new Error('Invalid date: there is no certified A1002 yet');
     if (a1002.version !== input.seen) throw new Error(CHANGED);
+    if (date && a1002.receivedOn && date > a1002.receivedOn)
+      throw new Error(
+        `Invalid date: the form was uploaded on ${a1002.receivedOn}, so it cannot have been certified after that day`
+      );
     if (a1002.certifiedOn === date) return;
     await save(tx, {
       claimId,

@@ -6,6 +6,7 @@ import {
   checksOpen,
   releaseButton,
   releaseResultText,
+  stoppedText,
 } from '../../../../apps/admin/lib/review-check-rules';
 
 const day = (iso: string | null) => `[${iso}]`;
@@ -79,7 +80,16 @@ describe('release button', () => {
         ...state,
         release: { ...release, block: 'a1002_too_old', blockMessage: 'x' },
       })
-    ).toMatchObject({ label: 'Ask the client for a new A1002', stop: null });
+    ).toMatchObject({
+      label: 'Ask the client for a new A1002',
+      stop: null,
+      askClient: true,
+    });
+  });
+
+  it('names the step that ends the stop', () => {
+    expect(stoppedText(true)).toMatch(/^Release it again only when/);
+    expect(stoppedText(false)).toMatch(/^Approve only when/);
   });
 
   it('says what happened', () => {
@@ -90,12 +100,28 @@ describe('release button', () => {
       message: null,
       asked: null,
     };
-    expect(releaseResultText({ ...r, released: true })).toMatch(/^Released/);
-    expect(releaseResultText({ ...r, asked: { emailed: false } })).toMatch(
-      /no e-mail went out/
+    expect(releaseResultText({ ...r, released: true }, day)).toMatch(
+      /^Released/
     );
     expect(
-      releaseResultText({ ...r, released: true, alreadyReleased: true })
+      releaseResultText({ ...r, asked: { emailed: false, before: null } }, day)
+    ).toMatch(/no e-mail went out/);
+    expect(
+      releaseResultText(
+        {
+          ...r,
+          asked: {
+            emailed: false,
+            before: { at: '2026-12-30', by: 'a@example.com' },
+          },
+        },
+        day
+      )
+    ).toBe(
+      'The client was already asked for a new A1002 on [2026-12-30] by a@example.com. Nothing was sent now.'
+    );
+    expect(
+      releaseResultText({ ...r, released: true, alreadyReleased: true }, day)
     ).toMatch(/Nothing was changed/);
   });
 });

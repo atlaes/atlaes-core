@@ -4,13 +4,15 @@
  * date may create a readiness task"). It only reminds; the release is a
  * person's (services/firm-release.ts).
  *
- * Opened by the daily job. Closed by the release, and as soon as the claim
- * is no longer ready (a hold, a correction, a later date, the claim ended).
+ * Opened by the daily job (a1002-watch.ts), which also writes into it when
+ * the date on the A1002 is missing or too old: one task per case. Closed by
+ * the release, and as soon as the claim is no longer ready (a hold, a
+ * correction, a later date, the claim ended).
  */
 
 import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
-import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
 import { isoToday } from '../claim-review-rules';
 import { guarded } from './guarded';
@@ -18,10 +20,16 @@ import { closeForSource, openForSource, type Executor } from './store';
 
 const releaseKey = (claimId: string) => `firm_release:${claimId}`;
 
+/**
+ * GPR; without a case type only when it can be nothing else. Rows are
+ * compared once more with resolveCaseType where they are read.
+ */
+export const gprClaim = sql`(${claimsTable.caseType} = 'drv_refund' or (${claimsTable.caseType} is null and ${claimsTable.applicationId} is not null and ${claimsTable.pensionType} is distinct from 'private'))`;
+
 /** Approved, open, not with the firm, no hold, the date has come. */
 const ready = (today: string) =>
   and(
-    eq(claimsTable.caseType, 'drv_refund'),
+    gprClaim,
     eq(claimsTable.reviewStatus, 'approved'),
     inArray(claimsTable.status, ['submitted', 'processing']),
     or(
@@ -47,12 +55,7 @@ export function closeReleaseTask(
   status: 'done' | 'cancelled' = 'done'
 ): Promise<void> {
   return guarded(exec, 'release task', { claimId }, async (tx) => {
-    await closeForSource(
-      tx,
-      { dedupeKeys: [releaseKey(claimId)] },
-      by,
-      status
-    );
+    await closeForSource(tx, { dedupeKeys: [releaseKey(claimId)] }, by, status);
   });
 }
 
@@ -81,23 +84,51 @@ export function closeReleaseTaskUnlessReady(
   });
 }
 
-/** Daily: a task for every claim that is ready. Returns how many are. */
-export async function openReleaseTasks(now = new Date()): Promise<number> {
-  const claims: { id: string }[] = await db
+export async function releaseTaskOpen(
+  exec: Executor,
+  claimId: string
+): Promise<boolean> {
+  const [row] = await exec
+    .select({ id: staffTasks.id })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.dedupeKey, releaseKey(claimId)),
+        eq(staffTasks.status, 'open')
+      )
+    );
+  return !!row;
+}
+
+/** Has the release task, or gets it with the next daily job. */
+export async function readyToRelease(
+  exec: Executor,
+  claimId: string,
+  now = new Date()
+): Promise<boolean> {
+  const [row] = await exec
     .select({ id: claimsTable.id })
     .from(claimsTable)
-    .where(ready(isoToday(now)));
-  for (const { id } of claims)
-    await guarded(db, 'release task', { claimId: id }, (tx) =>
-      openForSource(tx, {
-        type: 'firm_release',
-        dedupeKey: releaseKey(id),
-        source: { type: 'firm_release', id },
-        claimId: id,
-        receivedAt: now,
-        rule: 'claim_ready_for_firm',
-        reopenReason: 'Ready to be released',
-      })
-    );
-  return claims.length;
+    .where(and(eq(claimsTable.id, claimId), ready(isoToday(now))));
+  return !!row;
+}
+
+/** Opens the task, or brings its text up to date. */
+export async function openReleaseTask(
+  tx: Executor,
+  claimId: string,
+  now: Date,
+  /** What else has to be done first; null = nothing. */
+  detail: string | null
+): Promise<void> {
+  await openForSource(tx, {
+    type: 'firm_release',
+    dedupeKey: releaseKey(claimId),
+    source: { type: 'firm_release', id: claimId },
+    claimId,
+    detail,
+    receivedAt: now,
+    rule: 'claim_ready_for_firm',
+    reopenReason: 'Ready to be released',
+  });
 }

@@ -62,11 +62,8 @@ import {
   type A1002View,
 } from './claim-checks';
 import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
-import { watchA1002 } from './a1002-watch';
-import {
-  closeReleaseTaskUnlessReady,
-  openReleaseTasks,
-} from './staff-tasks/release-ready';
+import { watchReleases } from './a1002-watch';
+import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
 import {
   cleanChecklist,
   DOCUMENT_ROLE_LABELS,
@@ -1253,8 +1250,7 @@ export class ClaimReviewService {
 
     let readyForRelease = 0;
     try {
-      readyForRelease = await openReleaseTasks(now);
-      await watchA1002(now);
+      readyForRelease = await watchReleases(now);
     } catch (error) {
       logger.error('Release tasks not opened', {
         error: error instanceof Error ? error.message : String(error),

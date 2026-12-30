@@ -13,7 +13,7 @@
  * Other services keep LawFirmService.releaseToFirm / releaseIfReady.
  */
 
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
@@ -21,7 +21,8 @@ import {
   claimWorkflowStates,
   resolveCaseType,
 } from '../drizzle/schema/claims';
-import { auditLogs } from '../drizzle/schema/shared';
+import { clientRequests } from '../drizzle/schema/client-requests';
+import { auditLogs, users } from '../drizzle/schema/shared';
 import type { A1002Age } from './claim-check-rules';
 import { checksOf, filesChanged, type ClaimChecks } from './claim-checks';
 import { releaseBlockMessage, type ReleaseBlock } from './claim-review-rules';
@@ -59,13 +60,19 @@ export interface GprGate {
   checks: ClaimChecks;
 }
 
+/**
+ * Everything that is checked before the firm gets a GPR case, for the first
+ * release and for resuming one that was stopped. Only reads: it releases
+ * nothing and changes no date. "Resume submission" after a correction asks
+ * it with `duringCorrection`, inside its transaction with `tx`.
+ */
 export async function gprGateOf(
   row: ClaimRow,
   asOf = new Date(),
-  exec: Executor = db
+  opts: { tx?: Executor; duringCorrection?: boolean } = {}
 ): Promise<GprGate> {
-  const checks = await checksOf(row, exec, asOf);
-  const ordinary = await releaseBlockOf(row, asOf, exec);
+  const checks = await checksOf(row, opts.tx ?? db, asOf);
+  const ordinary = await releaseBlockOf(row, asOf, opts);
   if (ordinary)
     return {
       block: ordinary,
@@ -92,7 +99,7 @@ export async function gprGateOf(
   if (!office.name || !office.address)
     return no(
       'office_unknown',
-      'the pension office or its mailing address is not known'
+      'the pension office or its mailing address is not known; correct or waive the insurance number, or check the nationality and the country of residence in the pack data'
     );
   if (!checks.a1002.basis)
     return no(
@@ -115,6 +122,12 @@ const newCertificateText = (a: A1002Age, months: number) =>
     ? `The certification on your A1002 form is dated ${a.date}. The form can only be sent to the pension office within ${months} months of that date. Please have a new A1002 form certified and upload all of its pages.`
     : `Your certified A1002 form reached us on ${a.date}. The form can only be sent to the pension office within ${months} months of its certification. Please have a new A1002 form certified and upload all of its pages.`;
 
+export interface A1002Request {
+  emailed: boolean;
+  /** The client had been asked before: nothing was sent now. */
+  before: { at: Date; by: string | null } | null;
+}
+
 export interface PersonRelease {
   released: boolean;
   /** The firm had it before: nothing was changed. */
@@ -122,19 +135,22 @@ export interface PersonRelease {
   releasedAt: Date | null;
   block: ReleaseBlock | null;
   message: string | null;
-  /** The A1002 is too old: what became of the request to the client. */
-  asked: { emailed: boolean } | null;
+  /** The request to the client for a new A1002, when it was asked for. */
+  asked: A1002Request | null;
 }
 
 /**
  * Release to the law firm, selected by a staff member (the route checks the
  * right `claims.release`). Never throws for a block: the answer says what
- * is in the way.
+ * is in the way. With `askClient` it never releases: it asks the client for
+ * a new A1002 when the one on the claim is too old. Without it nobody is
+ * written to.
  */
 export async function releaseByPerson(
   claimId: string,
   staffId: string,
-  asOf = new Date()
+  asOf = new Date(),
+  opts: { askClient?: boolean } = {}
 ): Promise<PersonRelease> {
   const { LawFirmService } = await import('./law-firm');
   const [before] = await db
@@ -144,6 +160,7 @@ export async function releaseByPerson(
   if (!before) throw new Error('Claim not found');
   if (!releasedByPersonOnly(before))
     throw new Error('Invalid release: only for German pension refunds');
+  if (opts.askClient) return askClient(before, staffId, asOf);
   if (!before.lawFirmId && !(await gprGateOf(before, asOf)).block)
     await LawFirmService.assignClaimToDefaultFirm(claimId, staffId);
 
@@ -170,7 +187,7 @@ export async function releaseByPerson(
           alreadyReleased: true,
           releasedAt: row.lawFirmReleasedAt,
         };
-      const gate = await gprGateOf(row, asOf, tx);
+      const gate = await gprGateOf(row, asOf, { tx });
       if (gate.block) {
         if (gate.block === 'files_changed')
           await filesChanged(tx, claimId, {
@@ -257,30 +274,71 @@ export async function releaseByPerson(
       });
     }
   }
-  if (answer.block === 'a1002_too_old')
-    answer.asked = await askForNewA1002(claimId, staffId, asOf);
   return answer;
 }
 
+/** The correction with the client that asks for a new certified form. */
+async function openA1002Request(
+  claimId: string
+): Promise<A1002Request['before']> {
+  const [row] = await db
+    .select({ at: clientRequests.createdAt, by: users.email })
+    .from(clientRequests)
+    .leftJoin(users, eq(users.id, clientRequests.requestedBy))
+    .where(
+      and(
+        eq(clientRequests.claimId, claimId),
+        eq(clientRequests.kind, 'correction'),
+        eq(clientRequests.documentRole, 'certified_id_form'),
+        eq(clientRequests.state, 'open')
+      )
+    )
+    .orderBy(desc(clientRequests.createdAt))
+    .limit(1);
+  return row ?? null;
+}
+
 /** The existing correction request: the case waits, nothing is rejected. */
-async function askForNewA1002(
-  claimId: string,
+async function askClient(
+  row: ClaimRow,
   staffId: string,
   asOf: Date
-): Promise<{ emailed: boolean }> {
-  const [row] = await db
-    .select()
-    .from(claimsTable)
-    .where(eq(claimsTable.id, claimId));
-  const { a1002 } = await checksOf(row, db, asOf);
+): Promise<PersonRelease> {
+  const gate = await gprGateOf(row, asOf);
+  const answer = {
+    released: false,
+    alreadyReleased: false,
+    releasedAt: null,
+    block: gate.block,
+    message: gate.message,
+    asked: null,
+  };
+  const before = await openA1002Request(row.id);
+  if (before && gate.block === 'review_changes_requested')
+    return { ...answer, asked: { emailed: false, before } };
+  if (withFirm(row) || gate.block !== 'a1002_too_old')
+    return {
+      ...answer,
+      message:
+        gate.message ??
+        'Invalid request: the A1002 is not too old any more; reload the claim',
+    };
+  const { a1002 } = gate.checks;
   const { ClaimReviewService } = await import('./claim-review');
-  const { emailed } = await ClaimReviewService.requestCorrection(
-    claimId,
+  const { emailed, emailedBefore } = await ClaimReviewService.requestCorrection(
+    row.id,
     staffId,
     {
       message: newCertificateText(a1002, a1002.months),
       documentRole: 'certified_id_form',
     }
   );
-  return { emailed };
+  return {
+    ...answer,
+    asked: {
+      emailed,
+      // A colleague pressed at the same moment.
+      before: emailedBefore ? await openA1002Request(row.id) : null,
+    },
+  };
 }

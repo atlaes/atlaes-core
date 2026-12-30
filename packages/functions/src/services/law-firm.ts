@@ -121,7 +121,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
-import { recheckA1002 } from './a1002-watch';
+import { A1002_RAN_OUT, a1002RanOut, recheckA1002 } from './a1002-watch';
 import {
   gprGateOf,
   releaseByPerson,
@@ -483,9 +483,14 @@ export async function releaseBlockOf(
     orderFlow?: string | null;
   },
   now = new Date(),
-  /** The caller's transaction. */
-  exec: any = db
+  opts: {
+    /** The caller's transaction; every query here has to use it. */
+    tx?: any;
+    /** Asked by "Resume submission" for a case held for a correction. */
+    duringCorrection?: boolean;
+  } = {}
 ): Promise<OrdinaryBlock | null> {
+  const exec = opts.tx ?? db;
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
     missing: (await missingPapersOf(claim, exec)).length,
     unchecked: (await openUncheckedUploads(claim, exec)).length,
@@ -1438,8 +1443,21 @@ export class LawFirmService {
     return (
       [claim.submissionPackS3Key, claim.copyPdfS3Key].includes(packKey) &&
       !this.holdStop(claim) &&
-      !this.downloadStop(claim, await this.endedStateOf(claimId))
+      !this.downloadStop(claim, await this.endedStateOf(claimId)) &&
+      (packKey !== claim.submissionPackS3Key || !(await a1002RanOut(claim)))
     );
+  }
+
+  /**
+   * "Recheck at actual dispatch, including after a delay" (launch handover
+   * v1.2): the pack of a case that is not posted is not handed out once the
+   * recorded certification date is too old. Staff get one task; nobody
+   * writes to the firm.
+   */
+  private static async oldA1002Stop(claim: ClaimRow): Promise<string | null> {
+    if (!(await a1002RanOut(claim))) return null;
+    await recheckA1002(claim.id);
+    return A1002_RAN_OUT;
   }
 
   /**
@@ -1464,7 +1482,8 @@ export class LawFirmService {
     });
     const ended = await this.endedStateOf(claimId);
     const stop = this.downloadStop(claim, ended);
-    const refused = stop ?? this.holdStop(claim);
+    const refused =
+      stop ?? this.holdStop(claim) ?? (await this.oldA1002Stop(claim));
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
     const drv =
@@ -1643,6 +1662,10 @@ export class LawFirmService {
       if (stop) throw new Error(`Invalid download: ${stop}`);
     };
     await refuseStopped(claim);
+    if (kind === 'package') {
+      const tooOld = await this.oldA1002Stop(claim);
+      if (tooOld) throw new Error(`Invalid download: ${tooOld}`);
+    }
 
     let key: string | null;
     let fileName: string;

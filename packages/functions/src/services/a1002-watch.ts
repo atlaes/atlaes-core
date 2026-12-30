@@ -3,24 +3,47 @@
  * "Compare the A1002 certification date with the planned filing date …
  * Refer unknown dates to staff. Recheck at actual dispatch, including after
  * a delay."). Daily for approved cases and for those with the firm that are
- * not posted, and once more when the firm records the posting. One task per
- * finding and certificate; it closes when the finding is gone. Nobody is
+ * not posted, when the firm asks for the pack and when it records the
+ * posting. One task per case; it closes when the finding is gone. Nobody is
  * written to and the case stays where it is.
  */
 
 import { createHash } from 'crypto';
-import { and, eq, inArray, isNull, like, notInArray } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../utils/db';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../utils/staff-tasks';
 import { logger } from '../utils/logger';
 import { checksOf, type A1002View } from './claim-checks';
+import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
 import { guarded } from './staff-tasks/guarded';
-import { closeForSource, insertTask, type Executor } from './staff-tasks/store';
+import {
+  gprClaim,
+  openReleaseTask,
+  readyToRelease,
+  releaseTaskOpen,
+} from './staff-tasks/release-ready';
+import {
+  closeForSource,
+  eligibleOwner,
+  insertTask,
+  setReopened,
+  type Executor,
+} from './staff-tasks/store';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -92,23 +115,59 @@ export function a1002Finding(
   return null;
 }
 
-/** Opens the task of the finding and closes those of earlier ones. */
+/** The firm must not post it: a recorded date that is too old by now. */
+export async function a1002RanOut(
+  claim: ClaimRow,
+  now = new Date()
+): Promise<boolean> {
+  if (resolveCaseType(claim) !== 'drv_refund' || claim.lawFirmSubmittedAt)
+    return false;
+  // Without a recorded date the case is only listed for staff: cases
+  // released before the date was asked for go on.
+  const { a1002 } = await checksOf(claim, db, now);
+  return a1002.basis === 'form' && a1002.tooOld;
+}
+
+/** English like every answer; the portal has the German text. */
+export const A1002_RAN_OUT =
+  'the certification of the A1002 is too old; ATLAES has been informed';
+
+/**
+ * One task per case: a case that can be released has "Release to the law
+ * firm", with the finding in it. Others get a task of the finding, for the
+ * owner and with the target of that one (Settings).
+ */
 async function settle(
   tx: Executor,
   claim: ClaimRow,
   now: Date,
-  postedOn?: string
-): Promise<boolean> {
+  opts: { postedOn?: string; daily?: boolean } = {}
+): Promise<{ ready: boolean }> {
+  const { postedOn } = opts;
   const withFirm = !!claim.lawFirmReleasedAt && !claim.lawFirmStoppedAt;
+  const [end] = await tx
+    .select({ state: sql<EndedState | null>`${endedState}` })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claim.id));
   // In the check, or waiting for the client: the review card shows it.
   const finding =
-    withFirm || claim.reviewStatus === 'approved'
+    !end?.state && (withFirm || claim.reviewStatus === 'approved')
       ? a1002Finding((await checksOf(claim, tx, now)).a1002, claim, {
           withFirm,
           today: todayIso(now),
           postedOn,
         })
       : null;
+  const ready = !postedOn && (await readyToRelease(tx, claim.id, now));
+  // Between the daily runs only a task that is there is brought up to date.
+  if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
+    await openReleaseTask(
+      tx,
+      claim.id,
+      now,
+      finding && `${finding.title}. ${finding.detail}`
+    );
+  const own = ready ? null : finding;
   const old: { key: string | null }[] = await tx
     .select({ key: staffTasks.dedupeKey })
     .from(staffTasks)
@@ -117,51 +176,82 @@ async function settle(
         eq(staffTasks.claimId, claim.id),
         eq(staffTasks.status, 'open'),
         like(staffTasks.dedupeKey, `${KEY}:%`),
-        finding ? notInArray(staffTasks.dedupeKey, [finding.key]) : undefined
+        own ? ne(staffTasks.dedupeKey, own.key) : undefined
       )
     );
   await closeForSource(
     tx,
     { dedupeKeys: old.map((o) => o.key!) },
-    { actorId: null, reason: 'The A1002 or its date changed' }
+    { actorId: null, reason: 'Settled, or moved to another task' }
   );
-  if (!finding) return false;
-  const { closures } = await OpsSettingsService.forStaffTasks(tx);
-  const task = await insertTask(tx, {
-    claimId: claim.id,
-    type: 'general',
-    title: finding.title,
-    detail: finding.detail,
-    ownerId: null,
-    dueDate: taskDueDate('general', todayBerlin(now), closures, 1),
-    dedupeKey: finding.key,
-    createdBy: null,
-    rule: RULE,
-  });
-  return !!task;
+  if (own) {
+    const { owners, targets, closures } =
+      await OpsSettingsService.forStaffTasks(tx);
+    const created = await insertTask(tx, {
+      claimId: claim.id,
+      type: 'general',
+      title: own.title,
+      detail: own.detail,
+      ownerId: await eligibleOwner(tx, 'firm_release', owners.firm_release),
+      dueDate: taskDueDate(
+        'general',
+        todayBerlin(now),
+        closures,
+        targets.firm_release
+      ),
+      dedupeKey: own.key,
+      createdBy: null,
+      rule: RULE,
+    });
+    if (!created) {
+      // Closed by this job and found again; what staff closed stays closed.
+      const [task] = await tx
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.dedupeKey, own.key));
+      if (task && task.status !== 'open' && !task.closedBy)
+        await setReopened(tx, task, null, own.title);
+    }
+  }
+  return { ready };
 }
 
-/** Daily job. Returns how many tasks were opened. */
-export async function watchA1002(now = new Date()): Promise<number> {
-  const claims = await db
+/**
+ * Daily job: the release tasks and the findings about the A1002. Returns
+ * how many claims wait for a person to release them.
+ */
+export async function watchReleases(now = new Date()): Promise<number> {
+  const claims: ClaimRow[] = await db
     .select()
     .from(claimsTable)
     .where(
       and(
-        eq(claimsTable.caseType, 'drv_refund'),
-        inArray(claimsTable.status, ['submitted', 'processing']),
-        isNull(claimsTable.lawFirmSubmittedAt)
+        gprClaim,
+        isNull(claimsTable.lawFirmSubmittedAt),
+        or(
+          and(
+            inArray(claimsTable.status, ['submitted', 'processing']),
+            or(
+              eq(claimsTable.reviewStatus, 'approved'),
+              isNotNull(claimsTable.lawFirmReleasedAt)
+            ),
+            sql`${endedState} is null`
+          ),
+          // Ended, or back in the check: its task goes.
+          sql`exists (select 1 from ${staffTasks} where ${staffTasks.claimId} = ${claimsTable.id} and ${staffTasks.status} = 'open' and ${staffTasks.dedupeKey} like ${`${KEY}:%`})`
+        )
       )
     );
-  let opened = 0;
+  let waiting = 0;
   for (const claim of claims) {
+    if (resolveCaseType(claim) !== 'drv_refund') continue;
     // Filed by ATLAES or the client, not through the firm.
     if (claim.handlingRoute && claim.handlingRoute !== 'law_firm') continue;
-    await guarded(db, 'A1002 date', { claimId: claim.id }, async (tx) => {
-      if (await settle(tx, claim, now)) opened += 1;
+    await guarded(db, 'release', { claimId: claim.id }, async (tx) => {
+      if ((await settle(tx, claim, now, { daily: true })).ready) waiting += 1;
     });
   }
-  return opened;
+  return waiting;
 }
 
 /** Staff recorded a date, or the firm a posting (`postedOn`). */
@@ -174,9 +264,9 @@ export async function recheckA1002(
       .select()
       .from(claimsTable)
       .where(eq(claimsTable.id, claimId));
-    if (claim?.caseType !== 'drv_refund') return;
+    if (!claim || resolveCaseType(claim) !== 'drv_refund') return;
     await guarded(db, 'A1002 date', { claimId }, async (tx) => {
-      await settle(tx, claim, new Date(), postedOn);
+      await settle(tx, claim, new Date(), { postedOn });
     });
   } catch (error) {
     logger.error('A1002 not rechecked', {
