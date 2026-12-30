@@ -418,8 +418,11 @@ describe('a closed case for the case manager', () => {
       expect(text).not.toContain('TEST0001234');
       expect(text).not.toContain('+81000000');
     }
-    const full = await call('manager', 'GET', `/payout/claims/${id}`);
-    expect(await full.text()).toContain(ACCOUNT_NO);
+    // Masked for a manager too: the full account comes only through "Show bank
+    // details", which is logged (payout-release-detail.db.test.ts).
+    const general = await call('manager', 'GET', `/payout/claims/${id}`);
+    expect(general.status).toBe(200);
+    expect(await general.text()).not.toContain(ACCOUNT_NO);
   });
 
   it('masks account numbers in free text, in lists only for closed ones', async () => {
