@@ -275,6 +275,22 @@ it('the check above notices a mail', async () => {
 });
 
 describe('asking', () => {
+  it('is due after the target in Settings', async () => {
+    const key = 'staff_task_targets';
+    await db.delete(opsSettings).where(eq(opsSettings.key, key));
+    await db.insert(opsSettings).values({ key, value: { internal_review: 4 } });
+    try {
+      const claimId = await makeClaim();
+      const { body } = await ask('case_manager', claimId);
+      const { closures } = await OpsSettingsService.forStaffTasks(db);
+      expect(body.review.dueDate).toBe(
+        taskDueDate('internal_review', today, closures, 4)
+      );
+    } finally {
+      await db.delete(opsSettings).where(eq(opsSettings.key, key));
+    }
+  });
+
   it('is one task of the reviewer; question and passage are kept', async () => {
     const claimId = await makeClaim();
     const res = await ask('case_manager', claimId, {

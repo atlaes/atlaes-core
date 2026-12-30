@@ -379,7 +379,8 @@ export class InternalReviewsService {
     const id = await db.transaction(async (tx: any) => {
       await mustBeGprClaim(tx, claimId);
       if (input.letterId) await checkLetter(tx, input.letterId, claimId);
-      const { owners, closures } = await OpsSettingsService.forStaffTasks(tx);
+      const { owners, targets, closures } =
+        await OpsSettingsService.forStaffTasks(tx);
       const reviewerId = await reviewerFor(
         tx,
         input.reviewerId ?? null,
@@ -403,7 +404,12 @@ export class InternalReviewsService {
         title: TASK_TITLE,
         detail: question,
         ownerId: reviewerId,
-        dueDate: taskDueDate('internal_review', todayBerlin(), closures),
+        dueDate: taskDueDate(
+          'internal_review',
+          todayBerlin(),
+          closures,
+          targets.internal_review
+        ),
         source: { type: 'internal_review', id: review.id },
         dedupeKey: taskKey(review.id),
         createdBy: actor.id,

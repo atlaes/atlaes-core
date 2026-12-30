@@ -294,6 +294,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),
+  internal_review: taskTarget('internal_review'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
