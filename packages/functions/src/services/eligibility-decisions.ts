@@ -35,6 +35,7 @@ import {
   identityWaitingUntil,
   windowForNewDate,
 } from './identity-window/state';
+import { syncSignatureTask } from './identity-signature-task';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import {
@@ -571,6 +572,7 @@ export class EligibilityDecisionsService {
             createdBy: actor.id,
             rule: 'claim_reopened',
           });
+          await syncSignatureTask(tx, claimId, actor.id);
         },
       }
     );

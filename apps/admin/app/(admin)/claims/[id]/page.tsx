@@ -46,6 +46,8 @@ import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
+import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
+import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
@@ -423,7 +425,7 @@ export default function ClaimDetailPage() {
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
   // GPR: “Release to the law firm” is in the ATLAES check below.
-  const canRelease = claim.caseType !== 'drv_refund' && currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  const canRelease = claim.caseType !== 'drv_refund' && currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && !claim.lawFirmStoppedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {
@@ -660,6 +662,16 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
+            {isDrv && claim.status !== 'draft' && (
+              <IdentityCorrectionCard
+                claimId={claim.id}
+                clientName={name}
+                claimRef={claim.id.slice(0, 8)}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="identity" title="Correct client details"><ClosedCaseLock control="identity" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
+
             <PartnerAttributionCard
               claimId={claim.id}
               wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
@@ -694,6 +706,14 @@ export default function ClaimDetailPage() {
               onPreview={setViewer}
               onChanged={invalidate}
             />
+
+            {isLawFirmClaim && isDrv && (
+              <CorrectionHoldCard
+                claimId={claim.id}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="correction-hold" title="Hold for a correction"><ClosedCaseLock control="correctionHold" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
 
             {isLawFirmClaim && (
               <PackVersionsCard

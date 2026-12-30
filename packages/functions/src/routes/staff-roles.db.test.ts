@@ -2070,6 +2070,8 @@ describe('/auth/me', () => {
         'calls.work',
         'customer.contact',
         'claims.release',
+        'client_identity.correct',
+        'correction_holds.manage',
         'employers.edit',
         'payout.bank_details',
       ],

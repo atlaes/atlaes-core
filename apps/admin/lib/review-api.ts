@@ -11,6 +11,8 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'signatures_missing'
+  | 'correction_hold'
   | 'papers_missing'
   | 'unchecked_upload'
   | 'identity_change_unchecked'

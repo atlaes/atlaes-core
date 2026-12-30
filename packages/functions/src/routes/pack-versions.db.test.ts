@@ -44,8 +44,8 @@ import {
 } from '../../../../apps/admin/lib/pack-version-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClaimReviewService } from '../services/claim-review';
-import { releaseByPerson } from '../services/firm-release';
 import { dateA1002, passChecks } from '../test/review-checks';
+import { CorrectionHoldsService } from '../services/correction-holds';
 import { LawFirmService } from '../services/law-firm';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import files from './files';
@@ -405,10 +405,13 @@ describe('versions', () => {
   it('the direct route closes the firm version', async () => {
     const id = await makeClaim();
     await download(id);
-    await ClaimsApplicationService.setHandlingRoute(id, managerId, {
-      handlingRoute: 'direct',
-    });
-    expect((await rowsOf(id))[0].supersededReason).toBe('route_changed');
+    // Refused until the firm's answer is recorded; the pack is stopped.
+    await expect(
+      ClaimsApplicationService.setHandlingRoute(id, managerId, {
+        handlingRoute: 'direct',
+      })
+    ).rejects.toThrow(/Record its answer/);
+    expect((await rowsOf(id))[0].supersededReason).toBe('release_withdrawn');
   });
 
   it('ended after a changed number: the version the firm had is the posted one', async () => {
@@ -505,7 +508,7 @@ describe('stopped after the download', () => {
     }
   );
 
-  it('ends only by the check, on the date and by a person, with a new download', async () => {
+  it('ends only by "Resume submission", with a new download', async () => {
     const id = await makeClaim();
     await download(id);
     const releasedAt = (await claimOf(id)).lawFirmReleasedAt;
@@ -519,7 +522,21 @@ describe('stopped after the download', () => {
     expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
     expect((await firm(id)).body.claim.onHold).toBe(true);
     await dateA1002(id, theDay);
-    expect((await releaseByPerson(id, managerId, theDay)).released).toBe(true);
+    // Not on the date either: the firm did not say whether it posted.
+    await ClaimReviewService.runDaily(theDay);
+    expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
+    const manager = { id: managerId, role: 'manager' } as never;
+    const holdId = (await CorrectionHoldsService.state(id, manager)).open!.id;
+    await CorrectionHoldsService.answer(
+      id,
+      { holdId, answer: 'not_posted', copiesSetAside: true, note: 'By phone' },
+      manager
+    );
+    const resume = () => CorrectionHoldsService.resume(id, { holdId }, manager);
+    await expect(resume()).rejects.toThrow(/can only be filed from/);
+    await patch(id, { fileFrom: todayBerlin() });
+    await dateA1002(id, new Date());
+    await resume();
     expect(await claimOf(id)).toMatchObject({
       lawFirmStoppedAt: null,
       lawFirmReleasedAt: releasedAt,

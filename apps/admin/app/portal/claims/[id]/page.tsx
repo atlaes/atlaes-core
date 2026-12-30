@@ -30,8 +30,8 @@ import {
   copyText,
   portalInputClass,
 } from '@/components/portal/ui';
+import { DATA_CHECK, DATA_CORRECTED } from '@/lib/portal/correction-texts';
 import {
-  DATA_CHECK,
   DO_NOT_SEND,
   caseState,
   referenceChanged,
@@ -223,7 +223,7 @@ export default function PortalCasePage() {
   const halted = !isSubmitted && (!!blocked || !!claim.onHold);
   const azLocked = stopped || halted;
   const showAzForm = !azLocked && (!azValid || azEditing);
-  const canPost = azValid && !showAzForm;
+  const canPost = azValid && !showAzForm && claim.postingOpen !== false;
   const downloadAllowed =
     !halted &&
     (claim.download ? claim.download.allowed : azValid && claim.packageReady) &&
@@ -609,16 +609,26 @@ export default function PortalCasePage() {
               </PortalCard>
 
               <PortalCard title="Antragsunterlagen">
-                {referenceChanged(stateInput, events) && !stopped && (
+                {claim.dataCorrected && !halted && !stopped && (
                   <p
                     role="status"
                     className="w-full rounded-[12px] bg-[#fbefc7] px-5 py-3.5 text-[14px] font-semibold leading-[1.5] text-[#6b4d00]"
                   >
-                    Das Aktenzeichen wurde geändert. Bitte laden Sie die
-                    Unterlagen erneut herunter und verwenden Sie nur die neue
-                    Fassung.
+                    {DATA_CORRECTED}
                   </p>
                 )}
+                {referenceChanged(stateInput, events) &&
+                  !stopped &&
+                  !claim.dataCorrected && (
+                    <p
+                      role="status"
+                      className="w-full rounded-[12px] bg-[#fbefc7] px-5 py-3.5 text-[14px] font-semibold leading-[1.5] text-[#6b4d00]"
+                    >
+                      Das Aktenzeichen wurde geändert. Bitte laden Sie die
+                      Unterlagen erneut herunter und verwenden Sie nur die neue
+                      Fassung.
+                    </p>
+                  )}
                 <div className="flex flex-col items-start gap-2">
                   <PillButton
                     disabled={!downloadAllowed}

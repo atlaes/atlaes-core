@@ -149,6 +149,12 @@ export interface PackInput {
    * certification and is enclosed only when no certified copy is on file.
    */
   certifiedA1002Pdf?: Uint8Array | null;
+  /**
+   * Papers signed again after a correction of the client's identity
+   * (services/identity-correction-state.ts). They replace the generated
+   * ones; null: not on file yet, enclosed without the old signature.
+   */
+  renewed?: Partial<Record<'a1310' | 'poa' | 'reply', Uint8Array | null>>;
   /** Deregistration certificate when on file. */
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
@@ -371,30 +377,40 @@ export async function buildSubmissionPack(
   const clientDate = c.signedAt ?? input.date;
 
   // 3 A1310
-  const a1310 = await fillA1310({
-    vsnr: c.vsnr,
-    lastName: c.lastName,
-    firstName: c.firstName,
-    street: c.street,
-    postalCodeCityCountry: `${c.postalCode} ${c.city}, ${c.countryLabel}`,
-    date: input.date,
-    clientDate,
-    clientSignaturePng: c.signaturePng,
-  });
-  await add('a1310', await appendDoc(out, a1310));
+  const signatureOn = (paper: 'a1310' | 'poa' | 'reply') =>
+    input.renewed && paper in input.renewed ? null : c.signaturePng;
+  if (input.renewed?.a1310) {
+    await add('a1310', await appendBytes(out, input.renewed.a1310));
+  } else {
+    const a1310 = await fillA1310({
+      vsnr: c.vsnr,
+      lastName: c.lastName,
+      firstName: c.firstName,
+      street: c.street,
+      postalCodeCityCountry: `${c.postalCode} ${c.city}, ${c.countryLabel}`,
+      date: input.date,
+      clientDate,
+      clientSignaturePng: signatureOn('a1310'),
+    });
+    await add('a1310', await appendDoc(out, a1310));
+  }
 
   // 4 PoA
-  const before = out.getPageCount();
-  await renderPoa(out, {
-    firstName: c.firstName,
-    lastName: c.lastName,
-    dateOfBirth: c.dateOfBirth,
-    passportNumber: c.passportNumber,
-    placeOfResidence: `${c.city}, ${c.countryLabel}`,
-    date: clientDate,
-    clientSignaturePng: c.signaturePng,
-  });
-  await add('poa', out.getPageCount() - before);
+  if (input.renewed?.poa) {
+    await add('poa', await appendBytes(out, input.renewed.poa));
+  } else {
+    const before = out.getPageCount();
+    await renderPoa(out, {
+      firstName: c.firstName,
+      lastName: c.lastName,
+      dateOfBirth: c.dateOfBirth,
+      passportNumber: c.passportNumber,
+      placeOfResidence: `${c.city}, ${c.countryLabel}`,
+      date: clientDate,
+      clientSignaturePng: signatureOn('poa'),
+    });
+    await add('poa', out.getPageCount() - before);
+  }
 
   // 5 A1002: the certified copy the client uploaded; the pre-filled
   // download only as a fallback, flagged, when none is on file.
@@ -422,13 +438,15 @@ export async function buildSubmissionPack(
   }
 
   // 6 Reply
-  if (replyType === 'rueckantwort') {
+  if (replyType !== 'none' && input.renewed?.reply) {
+    await add('reply', await appendBytes(out, input.renewed.reply));
+  } else if (replyType === 'rueckantwort') {
     const b = out.getPageCount();
     await appendRueckantwort(out, {
       vsnr: c.vsnr,
       city: c.city,
       date: clientDate,
-      clientSignaturePng: c.signaturePng,
+      clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);
   } else if (replyType === 'willenserklaerung') {
@@ -437,7 +455,7 @@ export async function buildSubmissionPack(
       vsnr: c.vsnr,
       city: c.city,
       date: clientDate,
-      clientSignaturePng: c.signaturePng,
+      clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);
   }

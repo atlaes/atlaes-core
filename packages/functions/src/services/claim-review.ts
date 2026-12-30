@@ -786,6 +786,12 @@ export class ClaimReviewService {
     claimId: string,
     adminUserId: string
   ): Promise<boolean> {
+    // A pack the firm has cannot be called back: held in its portal instead.
+    const { CorrectionHoldsService } = await import('./correction-holds');
+    if (
+      await CorrectionHoldsService.holdForClientCorrection(claimId, adminUserId)
+    )
+      return true;
     const { LawFirmService } = await import('./law-firm');
     const { withdrawn } = await LawFirmService.withdrawRelease(
       claimId,

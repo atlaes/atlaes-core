@@ -5,23 +5,26 @@
  * "Versand gesperrt", without a pack, and the firm can still record a posting
  * that really happened. Nobody writes to the firm.
  *
- * The stop (claims.law_firm_stopped_at) ends only through the ordinary
- * release gate: hold, ATLAES check and filing date (endStop).
- *
- * TODO(task 124): what the firm reads after a correction ("Die Mandantendaten
- * wurden korrigiert …"), and keeping the stop until it answered whether the
- * old pack was posted.
+ * The stop (claims.law_firm_stopped_at) of a pack the firm has opens a
+ * hold (correction-holds.ts), whatever caused it. An approval, a date or a
+ * daily run does not end it (endStop): staff record whether the firm posted
+ * the pack, then press "Resume submission".
  */
 
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { claimsTable } from '../drizzle/schema/claims';
+import {
+  correctionHolds,
+  type CorrectionHoldRow,
+} from '../drizzle/schema/correction-holds';
 import { auditLogs } from '../drizzle/schema/shared';
-import { taskDueDate } from '../utils/staff-tasks';
-import { OpsSettingsService } from './ops-settings';
+import { whenTableExists } from '../utils/missing-table';
+import { openCorrectionHold, waitsForFirm } from './correction-hold-state';
+import { syncSignatureTask } from './identity-signature-task';
 import { PackVersionsService } from './pack-versions';
-import { addDaysIso, todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError } from './staff-tasks';
-import { closeForSource, eligibleOwner, insertTask } from './staff-tasks/store';
+import { closeForSource } from './staff-tasks/store';
+import { addFirmTask } from './firm-task';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -30,7 +33,7 @@ export const isStopped = (
   c: Pick<ClaimRow, 'lawFirmStoppedAt' | 'lawFirmSubmittedAt'>
 ): boolean => !!c.lawFirmStoppedAt && !c.lawFirmSubmittedAt;
 
-const askKey = (claimId: string, since: Date) =>
+export const askKey = (claimId: string, since: Date) =>
   `firm_pack_stopped:${claimId}:${since.getTime()}`;
 
 const NO_PACK = {
@@ -40,32 +43,6 @@ const NO_PACK = {
   lawFirmRereleasedUntil: null,
 };
 
-async function addTask(
-  tx: any,
-  t: {
-    claimId: string;
-    title: string;
-    detail: string;
-    key: string;
-    actorId: string | null;
-    urgent?: boolean;
-  }
-): Promise<void> {
-  const { closures } = await OpsSettingsService.forStaffTasks(tx);
-  await insertTask(tx, {
-    claimId: t.claimId,
-    type: 'general',
-    title: t.title,
-    detail: t.detail,
-    priority: t.urgent ? 'urgent' : 'normal',
-    ownerId: await eligibleOwner(tx, 'general', t.actorId),
-    dueDate: taskDueDate('general', addDaysIso(todayBerlin(), 1), closures),
-    dedupeKey: t.key,
-    createdBy: t.actorId,
-    rule: 'firm_pack_stopped',
-  });
-}
-
 /**
  * Takes the case back or, when the firm has a pack, stops it. In the
  * caller's transaction; refused once a posting is recorded.
@@ -73,7 +50,15 @@ async function addTask(
 export async function holdBackFromFirm(
   tx: any,
   claimId: string,
-  why: { reason: string; actorId: string }
+  why: {
+    reason: string;
+    actorId: string;
+    /**
+     * A correction: the firm keeps the case, also without a download, and
+     * the caller records the hold.
+     */
+    keepInPortal?: boolean;
+  }
 ): Promise<'none' | 'taken_back' | 'stopped'> {
   await PackVersionsService.lockCurrent(tx, claimId);
   const [claim]: ClaimRow[] = await tx
@@ -95,12 +80,13 @@ export async function holdBackFromFirm(
         ?.firstDownloadedAt ??
       null)
     : null;
+  const stays = !!had || (!!why.keepInPortal && !!claim.lawFirmReleasedAt);
   const since = claim.lawFirmStoppedAt ?? now;
   await tx
     .update(claimsTable)
     .set({
       ...NO_PACK,
-      ...(had
+      ...(stays
         ? { lawFirmStoppedAt: since, lawFirmDownloadedAt: had }
         : {
             lawFirmReleasedAt: null,
@@ -119,7 +105,7 @@ export async function holdBackFromFirm(
   });
   await tx.insert(auditLogs).values({
     userId: why.actorId,
-    action: had ? 'law_firm_case_stopped' : 'law_firm_case_withdrawn',
+    action: stays ? 'law_firm_case_stopped' : 'law_firm_case_withdrawn',
     resource: 'claim',
     resourceId: claimId,
     details: {
@@ -128,15 +114,40 @@ export async function holdBackFromFirm(
       packDiscarded: !!claim.submissionPackS3Key,
     },
   });
-  if (!had) return 'taken_back';
-  await addTask(tx, {
+  if (!had) return stays ? 'stopped' : 'taken_back';
+  if (!why.keepInPortal) await holdStopped(tx, claimId, why);
+  await addFirmTask(tx, {
     claimId,
     title: 'Ask the law firm whether it posted the pack',
-    detail: `The firm downloaded the pack on ${had.toISOString().slice(0, 10)}. Its portal now shows “Versand gesperrt” (${why.reason}). Nobody has written to the firm.`,
+    detail: `The firm downloaded the pack on ${had.toISOString().slice(0, 10)}. Its portal now shows “Versand gesperrt” (${why.reason}). Nobody has written to the firm. Record its answer under “Hold for a correction”; the case goes back to it only after that.`,
     key: askKey(claimId, since),
     actorId: why.actorId,
   });
   return 'stopped';
+}
+
+/** The firm's answer is recorded on this row. Not when one is open already. */
+async function holdStopped(
+  tx: any,
+  claimId: string,
+  why: { reason: string; actorId: string }
+): Promise<void> {
+  if (await openCorrectionHold(claimId, tx)) return;
+  const last = await PackVersionsService.lastDownloaded(tx, claimId);
+  await whenTableExists(
+    () =>
+      tx.transaction(async (sub: any) => {
+        await sub.insert(correctionHolds).values({
+          claimId,
+          cause: 'stopped',
+          reason: why.reason,
+          filingState: 'downloaded',
+          downloadedVersion: last?.version ?? null,
+          openedBy: why.actorId,
+        });
+      }),
+    undefined
+  );
 }
 
 /**
@@ -148,6 +159,13 @@ export async function endStop(
   claimId: string,
   actorId: string | null
 ): Promise<boolean> {
+  // Opening a hold locks the claim, so it is seen here or waits.
+  await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
+  if (await waitsForFirm(claimId, tx)) return false;
   const now = new Date();
   const ended = await tx
     .update(claimsTable)
@@ -171,15 +189,40 @@ export async function endStop(
     resourceId: claimId,
     details: {},
   });
+  await syncSignatureTask(tx, claimId, actorId);
   return true;
 }
 
-/** The firm posted a stopped case: its question is answered, staff decide. */
+const postedKey = (holdId: string) => `correction_posted:${holdId}`;
+export const postedKeys = (hold: CorrectionHoldRow) => [postedKey(hold.id)];
+
+/** The old pack was posted: staff handle it at the pension office. */
+export const addPostedTask = (
+  tx: any,
+  hold: CorrectionHoldRow,
+  actorId: string | null,
+  version: number | null
+) =>
+  addFirmTask(tx, {
+    claimId: hold.claimId,
+    title:
+      hold.cause === 'stopped'
+        ? 'Posted although stopped: decide how to go on'
+        : 'Posted before the correction: decide how to correct it',
+    detail: `The law firm posted the application${version ? ` (pack version ${version})` : ''} ${hold.cause === 'stopped' ? 'although ATLAES had stopped the case' : 'before the correction was finished'}. The posted pack and its date stay as they are. A manager decides what goes to the pension office and records the outcome under “Hold for a correction”.`,
+    key: postedKey(hold.id),
+    actorId,
+    urgent: true,
+  });
+
+/** The firm recorded the posting of a stopped or held case itself. */
 export async function postedWhileStopped(
   tx: any,
   claim: ClaimRow,
+  hold: CorrectionHoldRow | null,
   date: string,
-  version: number | null
+  version: number | null,
+  firmUserId: string
 ): Promise<void> {
   const reason = `The firm recorded the posting on ${date}${version ? ` (pack version ${version})` : ''}`;
   await closeForSource(
@@ -187,12 +230,30 @@ export async function postedWhileStopped(
     { dedupeKeys: [askKey(claim.id, claim.lawFirmStoppedAt!)] },
     { actorId: null, reason }
   );
-  await addTask(tx, {
-    claimId: claim.id,
-    title: 'Posted although stopped: decide how to go on',
-    detail: `${reason}. The case was stopped by ATLAES. Decide whether the application has to be corrected or withdrawn at the pension office.`,
-    key: `posted_while_stopped:${claim.id}`,
-    actorId: null,
-    urgent: true,
-  });
+  await syncSignatureTask(tx, claim.id, null);
+  if (!hold) {
+    // Stopped before the holds existed.
+    await addFirmTask(tx, {
+      claimId: claim.id,
+      title: 'Posted although stopped: decide how to go on',
+      detail: `${reason}. The case was stopped by ATLAES. Decide whether the application has to be corrected or withdrawn at the pension office.`,
+      key: `posted_while_stopped:${claim.id}`,
+      actorId: null,
+      urgent: true,
+    });
+    return;
+  }
+  if (hold.firmAnswer !== 'posted')
+    await tx
+      .update(correctionHolds)
+      .set({
+        firmAnswer: 'posted',
+        copiesSetAside: false,
+        postedVersion: version,
+        firmAnswerNote: 'Recorded by the law firm in its portal',
+        firmAnsweredBy: firmUserId,
+        firmAnsweredAt: new Date(),
+      })
+      .where(eq(correctionHolds.id, hold.id));
+  await addPostedTask(tx, hold, null, version);
 }

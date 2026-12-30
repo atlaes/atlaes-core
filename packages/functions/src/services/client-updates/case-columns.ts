@@ -39,6 +39,8 @@ export const claimCase = claimsSchema.table('claims', {
   lawFirmRef: varchar('law_firm_ref', { length: 100 }),
   lawFirmReleasedAt: timestamp('law_firm_released_at', { withTimezone: true }),
   lawFirmAssignedAt: timestamp('law_firm_assigned_at', { withTimezone: true }),
+  // Migration 0089: taken back from the firm for now (firm-stop.ts).
+  lawFirmStoppedAt: timestamp('law_firm_stopped_at', { withTimezone: true }),
   lawFirmSubmittedAt: timestamp('law_firm_submitted_at', {
     withTimezone: true,
   }),

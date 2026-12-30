@@ -284,7 +284,7 @@ export function ClaimReviewCard({
         )}
         <span className="text-xs text-gray-500">
           {s.release.released
-            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. ${stoppedText(s.releasedByPerson)}` : ''}`
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. It goes back only with “Resume submission”, after the firm’s answer is recorded.` : ''}`
             : s.release.block && s.releasedByPerson && GPR_HINT[s.release.block]
               ? GPR_HINT[s.release.block]
               : s.releasedByPerson && s.status === 'approved'

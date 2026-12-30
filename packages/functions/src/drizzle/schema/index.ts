@@ -26,6 +26,8 @@ export * from './law-firm-letters';
 export * from './letter-texts';
 export * from './submission-packs';
 export * from './eligibility-decisions';
+export * from './correction-holds';
+export * from './identity-corrections';
 export * from './outside-handoffs';
 export * from './blog';
 export * from './payout-emails';

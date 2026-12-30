@@ -65,6 +65,8 @@ import identityWindowAdmin from './routes/identity-window-admin';
 import applicationReminders, {
   applicationRemindersAdmin,
 } from './routes/application-reminders';
+import correctionHoldsAdmin from './routes/correction-holds-admin';
+import identityCorrectionsAdmin from './routes/identity-corrections-admin';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
@@ -140,6 +142,8 @@ app.route('/api/admin/employers', employersAdmin);
 app.route('/api/admin/privacy', privacyAdmin);
 app.route('/api/admin/pack-versions', packVersionsAdmin);
 app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
+app.route('/api/admin/correction-holds', correctionHoldsAdmin);
+app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
