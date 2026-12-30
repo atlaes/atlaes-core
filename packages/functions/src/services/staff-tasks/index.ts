@@ -817,7 +817,7 @@ export class StaffTasksService {
         ? (claims.get(r.claimId) as (typeof claimRows)[number] | undefined)
         : undefined;
       const open = r.status === 'open';
-      const doer = effectiveOwnerOf(cover, r.ownerId, r.type);
+      const doer = effectiveOwnerOf(cover, r);
       const owner = person(r.ownerId);
       const seen = asCovered(r, viewer, cover);
       const change = mayChange(viewer, seen);

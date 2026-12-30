@@ -8,6 +8,7 @@
  *    never to the same person twice.
  *  - Cover adds no rights: a present substitute whose role does not cover
  *    the kind of task ends the search, and the task needs a manager.
+ *  - Nobody covers a question they asked themselves: they may not answer it.
  */
 
 import type { IsoDate } from '../services/client-updates/schedule';
@@ -60,7 +61,7 @@ function follow(
   rules: CoverRules,
   userId: string,
   calls: boolean,
-  eligible: (role: StaffRole) => boolean
+  eligible: (role: StaffRole, person: string) => boolean
 ): string | null {
   const seen = new Set<string>();
   let person = userId;
@@ -69,7 +70,7 @@ function follow(
     if (!absence) {
       if (person === userId) return person;
       const role = rules.roles.get(person);
-      return role && eligible(role) ? person : null;
+      return role && eligible(role, person) ? person : null;
     }
     seen.add(person);
     const next = absence.substituteId ?? rules.substitutes.get(person) ?? null;
@@ -78,18 +79,30 @@ function follow(
   }
 }
 
+/** What decides who does a task; a row of shared.staff_tasks has it all. */
+export interface CoveredTask {
+  ownerId: string | null;
+  type: string;
+  /** On an internal review: who asked the question. */
+  createdBy: string | null;
+}
+
 /**
- * Who does an open task of this owner today: the owner, whoever covers for
- * them, or null when it needs a manager (nobody owns it, or nobody who may
- * do it covers).
+ * Who does an open task today: its owner, whoever covers for them, or null
+ * when it needs a manager (nobody owns it, or nobody who may do it covers).
  */
 export function effectiveOwnerOf(
   rules: CoverRules,
-  ownerId: string | null,
-  type: string
+  { ownerId, type, createdBy }: CoveredTask
 ): string | null {
   if (!ownerId) return null;
-  return follow(rules, ownerId, isCallTask(type), (role) => mayOwn(role, type));
+  const asker = type === 'internal_review' ? createdBy : null;
+  return follow(
+    rules,
+    ownerId,
+    isCallTask(type),
+    (role, person) => mayOwn(role, type) && person !== asker
+  );
 }
 
 /** The manager who stands in for this manager today; null: nobody. */

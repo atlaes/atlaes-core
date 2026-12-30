@@ -152,6 +152,7 @@ interface OpenTask {
   id: string;
   type: string;
   ownerId: string | null;
+  createdBy: string | null;
   priority: string;
   dueDate: IsoDate;
   hardDeadline: IsoDate | null;
@@ -174,6 +175,7 @@ async function openTasks(
       id: staffTasks.id,
       type: staffTasks.type,
       ownerId: staffTasks.ownerId,
+      createdBy: staffTasks.createdBy,
       priority: staffTasks.priority,
       dueDate: staffTasks.dueDate,
       hardDeadline: staffTasks.hardDeadline,
@@ -182,7 +184,7 @@ async function openTasks(
     .from(staffTasks)
     .where(eq(staffTasks.status, 'open'));
   return rows.map((r) => {
-    const workerId = effectiveOwnerOf(rules, r.ownerId, r.type);
+    const workerId = effectiveOwnerOf(rules, r);
     return { ...r, workerId, cover: !!workerId && workerId !== r.ownerId };
   });
 }

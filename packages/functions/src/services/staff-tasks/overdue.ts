@@ -33,6 +33,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import {
   effectiveOwnerOf,
+  type CoveredTask,
   managerOnDuty,
   type CoverRules,
 } from '../../utils/staff-cover';
@@ -60,13 +61,13 @@ async function managers(): Promise<string[]> {
  * stand-in, but never whoever has the task. Null: every manager.
  */
 export function alertRecipient(
-  task: { ownerId: string | null; type: string },
+  task: CoveredTask,
   setting: Pick<StaffOverdueAlertSetting, 'managerId' | 'otherManagerId'>,
   managerIds: string[],
   cover: CoverRules
 ): string | null {
   if (!setting.managerId) return null;
-  const busy = [task.ownerId, effectiveOwnerOf(cover, task.ownerId, task.type)];
+  const busy = [task.ownerId, effectiveOwnerOf(cover, task)];
   const free = (id: string | null) => {
     const onDuty =
       id && managerIds.includes(id) ? managerOnDuty(cover, id) : null;

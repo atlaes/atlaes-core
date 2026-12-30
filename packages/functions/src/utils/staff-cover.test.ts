@@ -34,48 +34,63 @@ const rules = (
   roles: new Map(Object.entries(ROLES)),
 });
 
+const doerOf = (
+  r: CoverRules,
+  ownerId: string | null,
+  type: string,
+  createdBy: string | null = null
+) => effectiveOwnerOf(r, { ownerId, type, createdBy });
+
 describe('who a task is shown to', () => {
   it('the owner, unless away', () => {
-    expect(effectiveOwnerOf(rules([]), 'case', 'general')).toBe('case');
+    expect(doerOf(rules([]), 'case', 'general')).toBe('case');
     const r = rules([away('case')]);
-    expect(effectiveOwnerOf(r, 'case', 'general')).toBe('boss');
-    expect(effectiveOwnerOf(r, null, 'general')).toBeNull();
+    expect(doerOf(r, 'case', 'general')).toBe('boss');
+    expect(doerOf(r, null, 'general')).toBeNull();
   });
 
   it('the substitute of the absence counts before the usual one', () => {
     const r = rules([away('case', 'chief')]);
-    expect(effectiveOwnerOf(r, 'case', 'general')).toBe('chief');
+    expect(doerOf(r, 'case', 'general')).toBe('chief');
   });
 
   it('follows a chain, and stops at a loop', () => {
     const chain = rules([away('case'), away('boss')]);
-    expect(effectiveOwnerOf(chain, 'case', 'general')).toBe('chief');
+    expect(doerOf(chain, 'case', 'general')).toBe('chief');
     const all = rules([away('case'), away('boss'), away('chief')]);
-    expect(effectiveOwnerOf(all, 'case', 'general')).toBeNull();
-    expect(effectiveOwnerOf(all, 'boss', 'general')).toBeNull();
+    expect(doerOf(all, 'case', 'general')).toBeNull();
+    expect(doerOf(all, 'boss', 'general')).toBeNull();
   });
 
   it('nobody chosen, or someone who left: needs a manager', () => {
     const nobody = rules([away('case')], {});
-    expect(effectiveOwnerOf(nobody, 'case', 'general')).toBeNull();
+    expect(doerOf(nobody, 'case', 'general')).toBeNull();
     const gone = rules([away('case', 'gone')]);
-    expect(effectiveOwnerOf(gone, 'case', 'general')).toBeNull();
+    expect(doerOf(gone, 'case', 'general')).toBeNull();
   });
 
   it('adds no rights: a caller covers the calls only', () => {
     const r = rules([away('case', 'caller')]);
-    expect(effectiveOwnerOf(r, 'case', 'pension_office_call')).toBe('caller');
-    expect(effectiveOwnerOf(r, 'case', 'drv_letter')).toBeNull();
-    expect(effectiveOwnerOf(r, 'case', 'customer_update')).toBeNull();
+    expect(doerOf(r, 'case', 'pension_office_call')).toBe('caller');
+    expect(doerOf(r, 'case', 'drv_letter')).toBeNull();
+    expect(doerOf(r, 'case', 'customer_update')).toBeNull();
+  });
+
+  it('nobody covers a question they asked themselves', () => {
+    const r = rules([away('boss')]);
+    expect(doerOf(r, 'boss', 'internal_review', 'case')).toBe('chief');
+    expect(doerOf(r, 'boss', 'internal_review', 'chief')).toBeNull();
+    // Only the question: other work they created is covered as usual.
+    expect(doerOf(r, 'boss', 'general', 'chief')).toBe('chief');
   });
 
   it('call cover is for calls and counts before an absence', () => {
     const r = rules([away('case', 'boss', 'calls')], {});
-    expect(effectiveOwnerOf(r, 'case', 'pension_office_call')).toBe('boss');
-    expect(effectiveOwnerOf(r, 'case', 'general')).toBe('case');
+    expect(doerOf(r, 'case', 'pension_office_call')).toBe('boss');
+    expect(doerOf(r, 'case', 'general')).toBe('case');
     const both = rules([away('case', 'chief'), away('case', 'boss', 'calls')]);
-    expect(effectiveOwnerOf(both, 'case', 'pension_office_call')).toBe('boss');
-    expect(effectiveOwnerOf(both, 'case', 'general')).toBe('chief');
+    expect(doerOf(both, 'case', 'pension_office_call')).toBe('boss');
+    expect(doerOf(both, 'case', 'general')).toBe('chief');
     expect(absentOf(r, 'case')).toBeNull();
     expect(absentOf(both, 'case')).toEqual({
       until: '2027-01-31',

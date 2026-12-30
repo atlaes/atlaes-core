@@ -36,6 +36,7 @@ import {
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
+import { staffAbsences } from '../drizzle/schema/staff-cover';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
 import { sendClaimStoppedEmail } from '../services/email';
@@ -50,16 +51,19 @@ import { StaffRolesService } from '../services/staff-roles';
 import { taskDueDate } from '../utils/staff-tasks';
 import type { StaffRole } from '../utils/staff-roles';
 import internalReviewsAdmin from './internal-reviews-admin';
+import staffHomeAdmin from './staff-home-admin';
 import staffTasksAdmin from './staff-tasks-admin';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
 app.route('/api/admin/internal-reviews', internalReviewsAdmin);
 app.route('/api/admin/staff-tasks', staffTasksAdmin);
+app.route('/api/admin/staff-home', staffHomeAdmin);
 
 const WHO = {
   manager: 'manager',
   second_manager: 'manager',
+  third_manager: 'manager',
   case_manager: 'case_manager',
   second_case_manager: 'case_manager',
   caller: 'caller',
@@ -489,6 +493,81 @@ describe('answering', () => {
       answers: [{ by: { id: ids.second_manager } }],
     });
     expect((await answer('manager', randomUUID())).status).toBe(404);
+  });
+
+  it('is not covered by the manager who asked', async () => {
+    const claimId = await makeClaim();
+    const reviewerId = ids.second_manager;
+    const { id } = (await ask('manager', claimId, { reviewerId })).body.review;
+    const theirs = (await ask('case_manager', claimId, { reviewerId })).body
+      .review.id;
+    const taskOf = async (reviewId: string) =>
+      (await tasksOf(claimId)).find((t) => t.sourceId === reviewId).id;
+    const [own, other] = [await taskOf(id), await taskOf(theirs)];
+    await db.insert(staffAbsences).values({
+      userId: reviewerId,
+      substituteId: ids.manager,
+      scope: 'all',
+      startsOn: today,
+      endsOn: addDaysIso(today, 1),
+      createdBy: ids.manager,
+    });
+    // Of the two questions, in this order.
+    const shown = async (who: Who, path: string) => {
+      const { body } = await call(who, 'GET', path);
+      const found = body.tasks.map((t: any) => t.id);
+      return [found.includes(own), found.includes(other)];
+    };
+    try {
+      expect(await shown('manager', '/staff-home/my-work')).toEqual([
+        false,
+        true,
+      ]);
+      const team = '/staff-home/team/tasks?owner=';
+      expect(await shown('manager', team + ids.manager)).toEqual([false, true]);
+      expect(await shown('manager', `${team}unassigned`)).toEqual([
+        true,
+        false,
+      ]);
+      expect(
+        await shown('third_manager', '/staff-home/my-work?scope=unassigned')
+      ).toEqual([true, false]);
+      const { tasks } = (
+        await call('manager', 'GET', '/staff-home/interventions')
+      ).body;
+      expect(tasks.find((t: any) => t.id === own)).toMatchObject({
+        reasons: ['uncovered'],
+        uncovered: true,
+        cover: null,
+      });
+      // The question stays readable, and is still not theirs to answer.
+      expect((await call('manager', 'GET', `/staff-tasks/${own}`)).status).toBe(
+        200
+      );
+      expect(await answer('manager', id)).toMatchObject({
+        status: 403,
+        body: { code: 'own_question' },
+      });
+
+      const taken = await call(
+        'third_manager',
+        'POST',
+        `/staff-tasks/${own}/assign`,
+        { ownerId: ids.third_manager, reason: 'Nobody covers' }
+      );
+      expect(taken.status).toBe(200);
+      expect(await shown('third_manager', '/staff-home/my-work')).toEqual([
+        true,
+        false,
+      ]);
+      expect((await answer('third_manager', id)).body.review.state).toBe(
+        'answered'
+      );
+    } finally {
+      await db
+        .delete(staffAbsences)
+        .where(eq(staffAbsences.userId, reviewerId));
+    }
   });
 
   it('is not for the manager who asked', async () => {

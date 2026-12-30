@@ -105,14 +105,36 @@ export async function effectiveOwnerSql(
     (userId) => {
       const byPerson = new Map<string | null, string[]>();
       for (const type of STAFF_TASK_TYPE_KEYS) {
-        const to = effectiveOwnerOf(rules, userId, type);
+        const to = effectiveOwnerOf(rules, {
+          ownerId: userId,
+          type,
+          createdBy: null,
+        });
         if (to !== userId)
           byPerson.set(to, [...(byPerson.get(to) ?? []), type]);
       }
-      return [...byPerson].map(
-        ([to, types]) =>
-          sql`when ${staffTasks.ownerId} = ${sql.raw(uuidSql(userId))} and ${staffTasks.type} in (${sql.raw(types.map((t) => `'${t}'`).join(', '))}) then ${sql.raw(uuidSql(to))}`
-      );
+      const isTheirs = (types: string[]) =>
+        sql`${staffTasks.ownerId} = ${sql.raw(uuidSql(userId))} and ${staffTasks.type} in (${sql.raw(types.map((t) => `'${t}'`).join(', '))})`;
+      return [...byPerson].flatMap(([to, types]) => {
+        // Kinds this person does not cover when they created the task.
+        const notOwn = types.filter(
+          (type) =>
+            to !== null &&
+            effectiveOwnerOf(rules, {
+              ownerId: userId,
+              type,
+              createdBy: to,
+            }) === null
+        );
+        return [
+          ...(notOwn.length
+            ? [
+                sql`when ${isTheirs(notOwn)} and ${staffTasks.createdBy} = ${sql.raw(uuidSql(to))} then null::uuid`,
+              ]
+            : []),
+          sql`when ${isTheirs(types)} then ${sql.raw(uuidSql(to))}`,
+        ];
+      });
     }
   );
   return cases.length
@@ -162,7 +184,7 @@ export function asCoveredToRead(
   viewer: TaskViewer,
   cover: CoverRules
 ): StaffTaskRow {
-  return effectiveOwnerOf(cover, task.ownerId, task.type) === viewer.id
+  return effectiveOwnerOf(cover, task) === viewer.id
     ? { ...task, ownerId: viewer.id }
     : task;
 }
