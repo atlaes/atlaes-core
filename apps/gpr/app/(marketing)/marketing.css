@@ -415,6 +415,18 @@
     font-size: 15px;
   }
 }
+/* 320px phones: the menu button was cut off at the right edge */
+@media (max-width: 359px) {
+  .mk-header-row {
+    gap: 8px;
+  }
+  .mk-header-actions {
+    gap: 8px;
+  }
+  .mk-header-actions .mk-nav-cta {
+    padding: 0 10px;
+  }
+}
 
 @media (min-width: 1360px) {
   .mk-nav-desktop {

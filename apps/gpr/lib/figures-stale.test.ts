@@ -39,7 +39,7 @@ const STALE: string[] = [
   '1,252', 'more than 1,250', '1,250+', '1,256', '1,007', '245 submitted',
   // German formats on /rentenbeitragserstattung
   '76,3 %', '229 von 300', '11.571,66', '10.327,10', '93,3 %',
-  'rund 41 Tagen', '1.250 Bewertungen',
+  'rund 41 Tagen', '1.250 Bewertungen', '1.300 Bewertungen',
   // retired figures from passes before 2026-Q3
   '€12,634', '€14,478', '€10,542', '€18,500', '€16,771', '€20,719',
   '€178.50',

@@ -36,15 +36,22 @@
 }
 .mk-directory-note {
   font-size: 13px;
-  color: var(--mk-muted);
+  color: var(--mk-body);
 }
 @media (max-width: 767px) {
   /* the first country links stay in easy reach on a phone */
+  .mk-directory .mk-chero {
+    padding-top: 16px;
+    padding-bottom: 20px;
+  }
+  .mk-directory .mk-chero-rule {
+    display: none;
+  }
   .mk-directory #find-your-country {
-    padding-top: 32px;
+    padding-top: 24px;
   }
   .mk-directory #find-your-country .mk-h2 {
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
 }
 @media (min-width: 640px) {
