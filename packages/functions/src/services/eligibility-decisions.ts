@@ -31,6 +31,7 @@ import { claimCase } from './client-updates/case-columns';
 import { claimEndings } from './client-updates/ended-by';
 import { ClosedCasesService } from './closed-cases';
 import { holdBackFromFirm } from './firm-stop';
+import { syncSignatureTask } from './identity-signature-task';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import {
@@ -565,6 +566,7 @@ export class EligibilityDecisionsService {
             createdBy: actor.id,
             rule: 'claim_reopened',
           });
+          await syncSignatureTask(tx, claimId, actor.id);
         },
       }
     );

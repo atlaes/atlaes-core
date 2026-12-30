@@ -26,11 +26,11 @@ export function holdStatus(state: CorrectionHoldState): {
       text: 'The law firm says it posted the old pack',
       next: 'No new pack. The firm records the posting date in its portal; it can do that now.',
     };
-  if (h.downloadedVersion && !(h.firmAnswer && h.copiesSetAside))
+  if (h.filingState === 'downloaded' && !(h.firmAnswer && h.copiesSetAside))
     return {
       tone: 'warn',
       text: 'On hold: the law firm has to answer',
-      next: `The firm downloaded version ${h.downloadedVersion}. Ask it whether that was posted. Nobody writes to it automatically.`,
+      next: `The firm downloaded ${h.downloadedVersion ? `version ${h.downloadedVersion}` : 'a pack'}. Ask it whether that was posted and record the answer. An approval alone does not send the case back. Nobody writes to the firm automatically.`,
     };
   return {
     tone: 'warn',
@@ -38,6 +38,12 @@ export function holdStatus(state: CorrectionHoldState): {
     next: state.resumeBlock ?? 'Everything is ready. Resume the submission.',
   };
 }
+
+const ENDED = {
+  resumed: 'Resumed',
+  settled: 'Outcome recorded',
+  route_changed: 'Ended by the change to direct filing',
+};
 
 /** One line per event of a hold, oldest first. */
 export function holdLines(
@@ -53,7 +59,7 @@ export function holdLines(
     );
   if (h.endedAt)
     lines.push(
-      `${h.endKind === 'resumed' ? 'Resumed' : 'Outcome recorded'} ${date(h.endedAt)} by ${by(h.endedBy)}${h.endNote ? `. ${h.endNote}` : ''}`
+      `${ENDED[h.endKind ?? 'settled']} ${date(h.endedAt)} by ${by(h.endedBy)}${h.endNote ? `. ${h.endNote}` : ''}`
     );
   return lines;
 }

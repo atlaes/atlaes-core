@@ -11,7 +11,10 @@
  *   settle  the application was posted: a manager records what was done
  *
  * The approval, the daily run and a cleared hold on filing never end it;
- * only `resume` does. It clears nothing but itself. A posted application
+ * only `resume` does, or a change of the route after the firm confirmed that
+ * it did not post. A case stopped for another reason after the download has
+ * the same hold (cause `stopped`, opened by firm-stop.ts), but the firm can
+ * record a posting itself. It clears nothing but itself. A posted application
  * keeps its pack, its date and the DRV clock. Payouts and money are not
  * touched. Nobody writes to the law firm: staff get a task.
  */
@@ -28,6 +31,7 @@ import {
   correctionHolds as holds,
   type CorrectionHoldRow,
   type FirmAnswer,
+  type HoldCause,
   type HoldEnd,
   type HoldFilingState,
 } from '../drizzle/schema/correction-holds';
@@ -35,14 +39,16 @@ import { auditLogs } from '../drizzle/schema/shared';
 import { can, forbiddenMessage, type Capability } from '../utils/staff-roles';
 import type { TaskViewer } from '../utils/staff-tasks';
 import { releaseBlockMessage } from './claim-review-rules';
-import { openCorrectionHold } from './correction-hold-state';
+import { firmHasCopies, openCorrectionHold } from './correction-hold-state';
 import {
-  addFirmTask,
+  addPostedTask,
   askKey,
   endStop,
   holdBackFromFirm,
   isStopped,
+  postedKeys,
 } from './firm-stop';
+import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, LawFirmService, releaseBlockOf } from './law-firm';
 import { PackVersionsService } from './pack-versions';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
@@ -53,6 +59,7 @@ type ClaimRow = typeof claimsTable.$inferSelect;
 
 export interface CorrectionHoldView {
   id: string;
+  cause: HoldCause;
   reason: string;
   filingState: HoldFilingState;
   /** Pack version the firm had; null: none, so no copy can be posted. */
@@ -107,8 +114,6 @@ function mustBeAble(actor: TaskViewer, capability: Capability): void {
       'role_forbidden'
     );
 }
-
-const postedKey = (holdId: string) => `correction_posted:${holdId}`;
 
 /** With the firm and open, or already posted by it. */
 function holdable(claim: ClaimRow): boolean {
@@ -176,27 +181,11 @@ async function record(
   });
 }
 
-/** Staff handle the correction at the pension office themselves. */
-const postedTask = (
-  tx: any,
-  hold: CorrectionHoldRow,
-  actorId: string | null,
-  version: number | null
-) =>
-  addFirmTask(tx, {
-    claimId: hold.claimId,
-    title: 'Posted before the correction: decide how to correct it',
-    detail: `The law firm posted the application${version ? ` (pack version ${version})` : ''} before the correction was finished. The posted pack and its date stay as they are. A manager decides what goes to the pension office and records the outcome under “Hold for a correction”.`,
-    key: postedKey(hold.id),
-    actorId,
-    urgent: true,
-  });
-
 /** What the firm still has to answer before `resume`. */
 function answerBlock(hold: CorrectionHoldRow): string | null {
   if (hold.firmAnswer === 'posted')
     return 'The law firm posted the application; it records the posting date in its portal.';
-  if (!hold.downloadedVersion) return null;
+  if (hold.filingState !== 'downloaded') return null;
   if (!hold.firmAnswer)
     return 'Record first whether the law firm posted the pack it downloaded.';
   return hold.copiesSetAside
@@ -206,6 +195,7 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
 
 /** The same checks as before the first release. */
 async function gateBlock(claim: ClaimRow): Promise<string | null> {
+  // MERGE: call gprGateOf here
   const block = await releaseBlockOf(claim, new Date(), {
     duringCorrection: true,
   });
@@ -238,6 +228,7 @@ export class CorrectionHoldsService {
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const views = rows.map((r) => ({
       id: r.id,
+      cause: r.cause,
       reason: r.reason,
       filingState: r.filingState,
       downloadedVersion: r.downloadedVersion,
@@ -274,7 +265,7 @@ export class CorrectionHoldsService {
           !!current &&
           manage &&
           !posted &&
-          !!current.downloadedVersion &&
+          current.filingState === 'downloaded' &&
           current.firmAnswer !== 'posted',
         changeAnswer:
           !!current && settle && !posted && current.firmAnswer === 'posted',
@@ -330,7 +321,11 @@ export class CorrectionHoldsService {
       .values({
         claimId,
         reason,
-        filingState: posted ? 'posted' : version ? 'downloaded' : 'released',
+        filingState: posted
+          ? 'posted'
+          : version || claim.lawFirmDownloadedAt
+            ? 'downloaded'
+            : 'released',
         downloadedVersion: version?.version ?? null,
         ...(posted ? { postedVersion: version?.version ?? null } : {}),
         openedBy: actorId,
@@ -342,7 +337,7 @@ export class CorrectionHoldsService {
       downloadedVersion: hold.downloadedVersion,
     });
     if (posted) {
-      await postedTask(tx, hold, actorId, hold.postedVersion);
+      await addPostedTask(tx, hold, actorId, hold.postedVersion);
       return { hold, stopped: false };
     }
     if (claim.reviewStatus !== 'changes_requested') {
@@ -398,6 +393,33 @@ export class CorrectionHoldsService {
     return !!held;
   }
 
+  /**
+   * Staff move a case to direct filing while the firm has a pack: stopped
+   * in its portal first. False when it has none, or its answer is known.
+   */
+  static async stopForRouteChange(
+    claimId: string,
+    actorId: string
+  ): Promise<boolean> {
+    const stopped = await db.transaction(async (tx: any) => {
+      const claim = await gprClaim(claimId, tx, true);
+      if (
+        !holdable(claim) ||
+        claim.lawFirmSubmittedAt ||
+        (await openCorrectionHold(claimId, tx)) ||
+        !(await firmHasCopies(claimId, tx))
+      )
+        return null;
+      await holdBackFromFirm(tx, claimId, {
+        reason: 'change to direct filing',
+        actorId,
+      });
+      return claim;
+    });
+    if (stopped) await LawFirmService.notifyOpsOfCaseUpdate(stopped, 'stopped');
+    return !!stopped;
+  }
+
   /** What the firm told ATLAES about the copies it had. */
   static async answer(
     claimId: string,
@@ -422,7 +444,7 @@ export class CorrectionHoldsService {
           'The law firm recorded the posting in the meantime. Reload the page.',
           'filing_state_changed'
         );
-      if (!hold.downloadedVersion)
+      if (hold.filingState !== 'downloaded')
         throw conflict('The law firm never had a pack of this case.');
       if (hold.firmAnswer === 'posted')
         mustBeAble(actor, 'correction_holds.settle');
@@ -461,14 +483,15 @@ export class CorrectionHoldsService {
           { dedupeKeys: [askKey(claimId, claim.lawFirmStoppedAt)] },
           by
         );
-      if (posted) await postedTask(tx, hold, actor.id, version);
+      if (posted) await addPostedTask(tx, hold, actor.id, version);
       else
         await closeForSource(
           tx,
-          { dedupeKeys: [postedKey(hold.id)] },
+          { dedupeKeys: postedKeys(hold) },
           { actorId: actor.id, reason: 'Not posted after all' },
           'cancelled'
         );
+      await syncSignatureTask(tx, claimId, actor.id);
     });
     return this.state(claimId, actor);
   }
@@ -536,7 +559,7 @@ export class CorrectionHoldsService {
       await this.end(tx, hold, 'settled', outcome, actor.id);
       await closeForSource(
         tx,
-        { dedupeKeys: [postedKey(hold.id)] },
+        { dedupeKeys: postedKeys(hold) },
         { actorId: actor.id, reason: 'A manager recorded the outcome' }
       );
       await record(tx, claim, actor.id, 'correction_hold_settled', {

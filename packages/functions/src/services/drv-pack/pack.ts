@@ -154,7 +154,7 @@ export interface PackInput {
    * (services/identity-correction-state.ts). They replace the generated
    * ones; null: not on file yet, enclosed without the old signature.
    */
-  renewed?: Partial<Record<'a1310' | 'poa', Uint8Array | null>>;
+  renewed?: Partial<Record<'a1310' | 'poa' | 'reply', Uint8Array | null>>;
   /** Deregistration certificate when on file. */
   abmeldebestaetigungPdf?: Uint8Array | null;
   payslipPdf?: Uint8Array | null;
@@ -377,7 +377,7 @@ export async function buildSubmissionPack(
   const clientDate = c.signedAt ?? input.date;
 
   // 3 A1310
-  const signatureOn = (paper: 'a1310' | 'poa') =>
+  const signatureOn = (paper: 'a1310' | 'poa' | 'reply') =>
     input.renewed && paper in input.renewed ? null : c.signaturePng;
   if (input.renewed?.a1310) {
     await add('a1310', await appendBytes(out, input.renewed.a1310));
@@ -438,13 +438,15 @@ export async function buildSubmissionPack(
   }
 
   // 6 Reply
-  if (replyType === 'rueckantwort') {
+  if (replyType !== 'none' && input.renewed?.reply) {
+    await add('reply', await appendBytes(out, input.renewed.reply));
+  } else if (replyType === 'rueckantwort') {
     const b = out.getPageCount();
     await appendRueckantwort(out, {
       vsnr: c.vsnr,
       city: c.city,
       date: clientDate,
-      clientSignaturePng: c.signaturePng,
+      clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);
   } else if (replyType === 'willenserklaerung') {
@@ -453,7 +455,7 @@ export async function buildSubmissionPack(
       vsnr: c.vsnr,
       city: c.city,
       date: clientDate,
-      clientSignaturePng: c.signaturePng,
+      clientSignaturePng: signatureOn('reply'),
     });
     await add('reply', out.getPageCount() - b);
   }

@@ -408,7 +408,7 @@ function PaperRow({
         ) : (
           <p className="text-xs">
             {paper.key === 'direct_forms'
-              ? 'The client has to sign the corrected forms online again.'
+              ? 'The client cannot sign online again yet, so the direct pack stays blocked. Ask for the corrected forms signed on paper and upload the scan as proof; the open task says more.'
               : 'Request the paper or add the file to the claim first.'}
           </p>
         ))}

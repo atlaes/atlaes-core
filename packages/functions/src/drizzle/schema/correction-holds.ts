@@ -14,11 +14,18 @@ import { claims, claimsTable } from './claims';
 
 export type HoldFilingState = 'released' | 'downloaded' | 'posted';
 export type FirmAnswer = 'not_posted' | 'posted';
+export type HoldCause =
+  /** Set by staff, or with a correction of the client's data. */
+  | 'correction'
+  /** Stopped for another reason after the firm downloaded the pack. */
+  | 'stopped';
 export type HoldEnd =
   /** The firm may download a new pack and file. */
   | 'resumed'
   /** The application was posted; a manager recorded what was done. */
-  | 'settled';
+  | 'settled'
+  /** Not posted; the case left the law-firm route. */
+  | 'route_changed';
 
 const by = (name: string) =>
   uuid(name).references(() => users.id, { onDelete: 'set null' });
@@ -35,6 +42,10 @@ export const correctionHolds = claims.table(
     claimId: uuid('claim_id')
       .notNull()
       .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    cause: varchar('cause', { length: 20 })
+      .notNull()
+      .default('correction')
+      .$type<HoldCause>(),
     reason: text('reason').notNull(),
     // Where the case stood when the hold was set.
     filingState: varchar('filing_state', { length: 20 })

@@ -38,9 +38,13 @@ import { payoutReleases } from '../drizzle/schema/payout';
 import { auditLogs, documents } from '../drizzle/schema/shared';
 import { can, forbiddenMessage } from '../utils/staff-roles';
 import type { TaskViewer } from '../utils/staff-tasks';
+import {
+  correctionHolds,
+  type CorrectionHoldRow,
+} from '../drizzle/schema/correction-holds';
 import { openCorrectionHold } from './correction-hold-state';
 import { CorrectionHoldsService } from './correction-holds';
-import { addFirmTask } from './firm-stop';
+import { addFirmTask } from './firm-task';
 import {
   affectedPapers,
   cleanValue,
@@ -51,13 +55,17 @@ import {
   paperLabel,
   type IdentityField,
 } from './identity-correction-rules';
+import { papersToRenew } from './identity-correction-state';
+import {
+  DIRECT_FORMS_HELP,
+  syncSignatureTask,
+} from './identity-signature-task';
 import { LawFirmService } from './law-firm';
 import { attachmentUsable } from './law-firm-pack';
 import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { StaffTaskSources } from './staff-tasks/sources';
-import { closeForSource } from './staff-tasks/store';
 import { isSurvivorClaim } from './survivor-claim';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -131,7 +139,6 @@ function mustBeAble(actor: TaskViewer): void {
 
 const labelOf = (field: string) =>
   IDENTITY_FIELDS[field as IdentityField] ?? field;
-const signaturesKey = (id: string) => `identity_signatures:${id}`;
 
 async function gprClaim(
   claimId: string,
@@ -149,9 +156,15 @@ async function gprClaim(
   return claim;
 }
 
-function stageOf(c: ClaimRow): CorrectionStage {
+function stageOf(c: ClaimRow, hold: CorrectionHoldRow | null): CorrectionStage {
   if (!['submitted', 'processing'].includes(c.status ?? '')) return 'closed';
-  if (c.lawFirmSubmittedAt || c.submissionDispatchedAt) return 'posted';
+  // Also while the firm still has to enter the date.
+  if (
+    c.lawFirmSubmittedAt ||
+    c.submissionDispatchedAt ||
+    hold?.firmAnswer === 'posted'
+  )
+    return 'posted';
   return c.lawFirmReleasedAt ? 'with_firm' : 'before_release';
 }
 /** Nothing is built or signed again. */
@@ -266,21 +279,20 @@ function evidenceIn(files: ClaimFile[], documentId: string): ClaimFile {
 
 function papersOf(
   claim: ClaimRow,
+  stage: CorrectionStage,
   person: IdentityPerson,
   changes: IdentityChange[],
   files: ClaimFile[]
 ) {
-  const papers = affectedPapers(
-    changes.map((c) => c.field),
-    {
-      person,
-      survivor: isSurvivorClaim(claim),
-      direct: claim.handlingRoute === 'direct',
-      clientSigned: !!claim.signatureId,
-      certifiedA1002: files.some((f) => f.role === 'certified_id_form'),
-    }
-  );
-  return packStays(stageOf(claim)) ? { ...papers, signed: [] } : papers;
+  const papers = affectedPapers(changes, {
+    person,
+    survivor: isSurvivorClaim(claim),
+    direct: claim.handlingRoute === 'direct',
+    clientSigned: !!claim.signatureId,
+    certifiedA1002: files.some((f) => f.role === 'certified_id_form'),
+    contributionMonths: claim.germanContributionMonths,
+  });
+  return packStays(stage) ? { ...papers, signed: [] } : papers;
 }
 
 /** A recipient or a payout exists that may carry the old name. */
@@ -328,9 +340,16 @@ export class IdentityCorrectionsService {
       ? ['applicant', 'deceased']
       : ['applicant'];
     const blocked = blockedReason(claim);
+    const stage = stageOf(claim, await openCorrectionHold(claimId));
+    // What is missing now, on the route of today, under its correction.
+    const missing = packStays(stage)
+      ? []
+      : [...(await papersToRenew(claimId))].filter(
+          ([, p]) => !p.evidenceDocumentId
+        );
     return {
       claimId,
-      stage: claim.status === 'draft' ? 'draft' : stageOf(claim),
+      stage: claim.status === 'draft' ? 'draft' : stage,
       blocked,
       persons: persons.map((person) => ({
         person,
@@ -359,10 +378,12 @@ export class IdentityCorrectionsService {
             : null,
         stage: c.stage,
         affected: c.affectedDocuments.map(paperLabel),
-        signed: c.signedDocuments.map((d) => ({
-          ...d,
-          label: paperLabel(d.key),
-        })),
+        signed: [
+          ...c.signedDocuments.filter((d) => d.settledAt),
+          ...missing
+            .filter(([, p]) => p.correctionId === c.id)
+            .map(([key]) => unsettled(key)),
+        ].map((d) => ({ ...d, label: paperLabel(d.key) })),
         supersededVersion: c.supersededVersion,
         by: c.correctedBy ? (who.get(c.correctedBy) ?? null) : null,
         at: c.createdAt.toISOString(),
@@ -385,9 +406,9 @@ export class IdentityCorrectionsService {
     if (blocked) throw conflict(blocked, 'blocked');
     const changes = changesOf(claim, input);
     const files = await filesOf(claimId);
-    const papers = papersOf(claim, input.person, changes, files);
+    const stage = stageOf(claim, await openCorrectionHold(claimId));
+    const papers = papersOf(claim, stage, input.person, changes, files);
     const signed: string[] = papers.signed;
-    const stage = stageOf(claim);
     const ownVsnr = input.person === 'applicant' && !isSurvivorClaim(claim);
     return {
       stage,
@@ -419,13 +440,19 @@ export class IdentityCorrectionsService {
       const changes = changesOf(claim, input);
       const files = await filesOf(claimId, tx);
       const evidence = evidenceIn(files, input.evidenceDocumentId);
-      const stage = stageOf(claim);
-      const papers = papersOf(claim, input.person, changes, files);
+      const there = await openCorrectionHold(claimId, tx);
+      const stage = stageOf(claim, there);
+      const papers = papersOf(claim, stage, input.person, changes, files);
 
       const atFirm =
         claim.handlingRoute === 'law_firm' &&
         (stage === 'with_firm' || stage === 'posted');
-      const there = await openCorrectionHold(claimId, tx);
+      // Stopped for another reason: from now on a correction, too.
+      if (there?.cause === 'stopped' && stage === 'with_firm')
+        await tx
+          .update(correctionHolds)
+          .set({ cause: 'correction' })
+          .where(eq(correctionHolds.id, there.id));
       const opened =
         atFirm && !there
           ? await CorrectionHoldsService.openIn(
@@ -466,13 +493,7 @@ export class IdentityCorrectionsService {
           evidenceDocumentId: evidence.documentId,
           stage,
           affectedDocuments: papers.all,
-          signedDocuments: papers.signed.map((key) => ({
-            key,
-            settledAt: null,
-            settledBy: null,
-            evidenceDocumentId: null,
-            note: null,
-          })),
+          signedDocuments: papers.signed.map(unsettled),
           holdId,
           supersededVersion: old?.version ?? null,
           correctedBy: actor.id,
@@ -526,17 +547,7 @@ export class IdentityCorrectionsService {
     actorId: string
   ): Promise<void> {
     const base = { claimId: claim.id, actorId, rule: 'identity_corrected' };
-    if (row.signedDocuments.length)
-      await addFirmTask(tx, {
-        ...base,
-        title: 'Get new signatures after the correction',
-        detail: `Signed with the old details: ${row.signedDocuments
-          .map((d) => paperLabel(d.key))
-          .join(
-            ', '
-          )}. The claim is not released until the new papers are on file and confirmed under “Correct client details”.`,
-        key: signaturesKey(row.id),
-      });
+    if (!packStays(row.stage)) await syncSignatureTask(tx, claim.id, actorId);
     if (
       row.person === 'applicant' &&
       nameChanged(row.changes) &&
@@ -575,10 +586,24 @@ export class IdentityCorrectionsService {
         .select()
         .from(table)
         .where(and(eq(table.id, correctionId), eq(table.claimId, claimId)));
-      const doc = row?.signedDocuments.find((d) => d.key === input.key);
-      if (!row || !doc) throw new StaffTaskError('Correction not found', 404);
-      if (doc.settledAt)
+      if (!row) throw new StaffTaskError('Correction not found', 404);
+      // Asked again: the route may have changed since the correction.
+      const needed = [...(await papersToRenew(claimId, tx))].find(
+        ([key]) => key === input.key
+      );
+      if (!needed)
+        throw new StaffTaskError(
+          'This paper is not needed any more. Reload.',
+          404
+        );
+      if (needed[1].evidenceDocumentId)
         throw conflict('This paper is already confirmed. Reload.', 'changed');
+      const doc = { key: needed[0] };
+      if (needed[1].correctionId !== row.id)
+        throw conflict(
+          'The details were corrected again. Reload and confirm the paper there.',
+          'changed'
+        );
       const file = evidenceIn(
         await filesOf(claimId, tx),
         input.evidenceDocumentId
@@ -586,47 +611,27 @@ export class IdentityCorrectionsService {
       if (!file.addedAt || file.addedAt <= row.createdAt)
         throw invalid('This file is older than the correction');
       if (doc.key === 'direct_forms')
-        throw conflict(
-          'The client has to sign the corrected forms online again; a file cannot replace them.',
-          'online_signature_needed'
-        );
+        throw conflict(DIRECT_FORMS_HELP, 'online_signature_needed');
       if (!attachmentUsable(file.fileType))
         throw invalid('The pack takes PDF, JPG and PNG files only');
       if (doc.key === 'a1002' && file.role !== 'certified_id_form')
         throw invalid('Choose the new certified A1002 of this claim');
-      const now = new Date().toISOString();
-      // The new paper also answers earlier corrections of this claim.
-      const rows: IdentityCorrectionRow[] = await tx
-        .select()
-        .from(table)
-        .where(eq(table.claimId, claimId));
-      for (const r of rows) {
-        // Compared here: the database keeps microseconds, a Date does not.
-        if (r.createdAt > row.createdAt) continue;
-        if (!r.signedDocuments.some((d) => d.key === doc.key && !d.settledAt))
-          continue;
-        const signedDocuments = r.signedDocuments.map((d) =>
-          d.key === doc.key && !d.settledAt
-            ? {
-                ...d,
-                settledAt: now,
-                settledBy: actor.id,
-                evidenceDocumentId: file.documentId,
-                note: input.note?.trim() || null,
-              }
-            : d
-        );
-        await tx
-          .update(table)
-          .set({ signedDocuments })
-          .where(eq(table.id, r.id));
-        if (signedDocuments.every((d) => d.settledAt))
-          await closeForSource(
-            tx,
-            { dedupeKeys: [signaturesKey(r.id)] },
-            { actorId: actor.id, reason: 'The new papers are on file' }
-          );
-      }
+      await tx
+        .update(table)
+        .set({
+          signedDocuments: [
+            ...row.signedDocuments.filter((d) => d.key !== doc.key),
+            {
+              key: doc.key,
+              settledAt: new Date().toISOString(),
+              settledBy: actor.id,
+              evidenceDocumentId: file.documentId,
+              note: input.note?.trim() || null,
+            },
+          ],
+        })
+        .where(eq(table.id, row.id));
+      await syncSignatureTask(tx, claimId, actor.id);
       await this.record(tx, claim, actor.id, 'client_identity_paper_renewed', {
         correctionId: row.id,
         paper: doc.key,
@@ -661,6 +666,14 @@ export class IdentityCorrectionsService {
     });
   }
 }
+
+const unsettled = (key: SignedDocument['key']): SignedDocument => ({
+  key,
+  settledAt: null,
+  settledBy: null,
+  evidenceDocumentId: null,
+  note: null,
+});
 
 /** An emptied value leaves the late spouse's record; the rest stays. */
 const withoutEmpty = (record: Record<string, unknown>) =>

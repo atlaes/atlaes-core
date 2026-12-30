@@ -6,6 +6,7 @@ export type FirmAnswer = 'not_posted' | 'posted';
 
 export interface CorrectionHold {
   id: string;
+  cause: 'correction' | 'stopped';
   reason: string;
   filingState: 'released' | 'downloaded' | 'posted';
   downloadedVersion: number | null;
@@ -17,7 +18,7 @@ export interface CorrectionHold {
   firmAnswerNote: string | null;
   firmAnsweredBy: TaskPerson | null;
   firmAnsweredAt: string | null;
-  endKind: 'resumed' | 'settled' | null;
+  endKind: 'resumed' | 'settled' | 'route_changed' | null;
   endNote: string | null;
   endedBy: TaskPerson | null;
   endedAt: string | null;

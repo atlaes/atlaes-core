@@ -28,7 +28,7 @@ export interface IdentityChange {
 
 /** A paper the client signed with the old value. */
 export interface SignedDocument {
-  key: 'a1310' | 'poa' | 'a1002' | 'direct_forms';
+  key: 'a1310' | 'poa' | 'reply' | 'a1002' | 'direct_forms';
   /** The new paper is on file; null while it is missing. */
   settledAt: string | null;
   settledBy: string | null;

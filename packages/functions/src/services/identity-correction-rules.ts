@@ -9,6 +9,7 @@ import type {
   IdentityPerson,
   SignedDocument,
 } from '../drizzle/schema/identity-corrections';
+import { replyTypeFor } from './drv-pack/pack';
 import { countryIso } from './law-firm-pack';
 import { isIsoDate } from './payout-flow/deadlines';
 
@@ -101,38 +102,82 @@ const PAPER_LABELS: Record<string, string> = {
   v0901: 'V0901 application',
   a1310: 'A1310 payment form',
   poa: 'Power of attorney',
+  reply: 'Reply form (Rückantwort or Willenserklärung)',
   a1002: 'A1002 certificate of life and nationality',
   direct_forms: 'Signed application forms (direct route)',
   survivor_pack: 'Survivor pack (prepared by hand)',
 };
 export const paperLabel = (key: string): string => PAPER_LABELS[key] ?? key;
 
+export interface PaperContext {
+  direct: boolean;
+  /** The client signed the application online. */
+  clientSigned: boolean;
+  /** A certified A1002 from before the correction is on file. */
+  certifiedA1002: boolean;
+  contributionMonths: number | null;
+}
+
+const replyFor = (nationality: string | null, months: number | null) => {
+  const iso = countryIso(nationality);
+  return iso ? replyTypeFor(iso, months ?? 0) : 'none';
+};
+
 /**
- * The papers with a corrected field. Unsigned ones are built again; a
- * signed one is never reissued with new data under the old signature, and a
- * certified A1002 needs a new original.
+ * The corrected applicant now needs another reply form: a paper the client
+ * never saw. It prints no identity data itself, only its kind changes.
  */
+function replyChanged(
+  changes: IdentityChange[],
+  months: number | null
+): boolean {
+  const c = changes.find((x) => x.field === 'nationality');
+  if (!c) return false;
+  const now = replyFor(c.after, months);
+  return now !== 'none' && now !== replyFor(c.before, months);
+}
+
+const papersShowing = (changes: IdentityChange[], months: number | null) => [
+  ...Object.keys(SHOWS).filter((k) =>
+    SHOWS[k].some((f) => changes.some((c) => c.field === f))
+  ),
+  ...(replyChanged(changes, months) ? ['reply'] : []),
+];
+
+/**
+ * Papers that need a new signature or certification after a correction of
+ * the applicant, on the route the claim has now. The one rule for the
+ * preview, the release gates and the pack builders.
+ */
+export function signedPapers(
+  changes: IdentityChange[],
+  c: PaperContext
+): SignedDocument['key'][] {
+  const hit = papersShowing(changes, c.contributionMonths);
+  const online: SignedDocument['key'][] = c.direct
+    ? hit.length
+      ? ['direct_forms']
+      : []
+    : (['a1310', 'poa', 'reply'] as const).filter((k) => hit.includes(k));
+  return [
+    ...(c.clientSigned ? online : []),
+    ...(c.certifiedA1002 && hit.includes('a1002') ? (['a1002'] as const) : []),
+  ];
+}
+
+/** Does the application of this claim have a reply form at all? */
+export const hasReply = (nationality: string | null, months: number | null) =>
+  replyFor(nationality, months) !== 'none';
+
+/** All papers a correction changes, and the signed ones among them. */
 export function affectedPapers(
-  fields: string[],
-  claim: {
-    person: IdentityPerson;
-    survivor: boolean;
-    direct: boolean;
-    clientSigned: boolean;
-    certifiedA1002: boolean;
-  }
+  changes: IdentityChange[],
+  claim: PaperContext & { person: IdentityPerson; survivor: boolean }
 ): { all: string[]; signed: SignedDocument['key'][] } {
   if (claim.person === 'deceased')
     return { all: ['survivor_pack'], signed: [] };
-  const hit = Object.keys(SHOWS).filter((k) =>
-    SHOWS[k].some((f) => fields.includes(f))
-  );
-  const signed: SignedDocument['key'][] = [];
-  if (claim.clientSigned && claim.direct && hit.length)
-    signed.push('direct_forms');
-  if (claim.clientSigned && !claim.direct)
-    signed.push(...(['a1310', 'poa'] as const).filter((k) => hit.includes(k)));
-  if (claim.certifiedA1002 && hit.includes('a1002')) signed.push('a1002');
+  const hit = papersShowing(changes, claim.contributionMonths);
+  const signed = signedPapers(changes, claim);
   return {
     all: [
       ...(claim.survivor ? ['survivor_pack'] : []),
@@ -146,12 +191,24 @@ export function affectedPapers(
 export const nameChanged = (changes: IdentityChange[]): boolean =>
   changes.some((c) => NAMES.includes(c.field));
 
+/** Asked in the eligibility check. */
+const ELIGIBILITY = ['nationality', 'dateOfBirth'];
+
 /** Things staff should look at; none of them stops the correction. */
 export function correctionWarnings(
   changes: IdentityChange[],
   claim: { vsnr: string | null; payout: boolean }
 ): string[] {
   const out: string[] = [];
+  const used = changes.filter((c) => ELIGIBILITY.includes(c.field));
+  if (used.length)
+    out.push(
+      `The eligibility check used the old ${used
+        .map((c) => IDENTITY_FIELDS[c.field as IdentityField].toLowerCase())
+        .join(
+          ' and '
+        )}. Check again whether the client is eligible; the result is not changed here.`
+    );
   const birth = changes.find((c) => c.field === 'dateOfBirth')?.after;
   const inVsnr = /^\d{2}(\d{6})/.exec(
     claim.vsnr?.replace(/\s/g, '') ?? ''

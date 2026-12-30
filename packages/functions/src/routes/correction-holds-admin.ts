@@ -28,7 +28,7 @@ import {
 } from '../services/correction-holds';
 import { StaffTaskError } from '../services/staff-tasks';
 import type { TaskViewer } from '../utils/staff-tasks';
-import { logger, toErrorMeta } from '../utils/logger';
+import { logger } from '../utils/logger';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
@@ -67,7 +67,11 @@ async function answer<T extends z.ZodTypeAny>(
         { success: false, error: error.message, code: error.code },
         error.status
       );
-    logger.error('Correction hold request failed', toErrorMeta(error));
+    // The text of a query error can carry the reason or a note: only its kind.
+    logger.error('Correction hold request failed', {
+      name: error instanceof Error ? error.name : 'unknown',
+      code: (error as { code?: unknown })?.code,
+    });
     return c.json({ success: false, error: 'Request failed' }, 500);
   }
 }

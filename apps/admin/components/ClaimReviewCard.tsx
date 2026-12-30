@@ -226,7 +226,7 @@ export function ClaimReviewCard({
         )}
         <span className="text-xs text-gray-500">
           {s.release.released
-            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. Approve only when the firm has confirmed that it did not post the pack.` : ''}`
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. It goes back only with “Resume submission”, after the firm’s answer is recorded.` : ''}`
             : s.release.block && BLOCK_HINT[s.release.block]
               ? BLOCK_HINT[s.release.block]
               : 'Not visible to the law firm until approved.'}

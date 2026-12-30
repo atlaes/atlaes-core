@@ -123,9 +123,12 @@ import { endStop, isStopped, postedWhileStopped } from './firm-stop';
 import {
   mustDownloadAgain,
   openCorrectionHold,
+  postingRefused,
   refusePostingDuringHold,
+  waitsForFirm,
 } from './correction-hold-state';
-import { renewedPapers, signaturesMissing } from './identity-correction-state';
+import { papersToRenew, signaturesMissing } from './identity-correction-state';
+import { syncSignatureTask } from './identity-signature-task';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -475,6 +478,8 @@ export function gateInputOf(
   };
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 /** The release gate, with the client's withdrawal from the contract. */
 export async function releaseBlockOf(
   claim: Parameters<typeof gateInputOf>[0] & {
@@ -482,8 +487,12 @@ export async function releaseBlockOf(
     orderFlow?: string | null;
   },
   now = new Date(),
-  /** Asked by "Resume submission" itself (correction-holds.ts). */
-  opts: { duringCorrection?: boolean } = {}
+  opts: {
+    /** Reads the two blocks of a correction in this transaction. */
+    tx?: Tx;
+    /** Asked by "Resume submission" itself (correction-holds.ts). */
+    duringCorrection?: boolean;
+  } = {}
 ): Promise<ReleaseBlock | null> {
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
     missing: (await missingPapersOf(claim)).length,
@@ -491,8 +500,8 @@ export async function releaseBlockOf(
   });
   if (block) return block;
   if (await hasEffectiveWithdrawal(claim.id)) return 'ended';
-  if (await signaturesMissing(claim.id)) return 'signatures_missing';
-  return !opts.duringCorrection && (await openCorrectionHold(claim.id))
+  if (await signaturesMissing(claim.id, opts.tx)) return 'signatures_missing';
+  return !opts.duringCorrection && (await waitsForFirm(claim.id, opts.tx))
     ? 'correction_hold'
     : null;
 }
@@ -1541,7 +1550,7 @@ export class LawFirmService {
           isStopped(claim),
         /** On hold after a download; a posting can still be recorded. */
         dataCheck: isStopped(claim),
-        postingOpen: !isStopped(claim) || !hold || hold.firmAnswer === 'posted',
+        postingOpen: !postingRefused(hold, !!ended),
         /** Corrected after an earlier download: compare, download again. */
         dataCorrected:
           !isStopped(claim) &&
@@ -2227,8 +2236,7 @@ export class LawFirmService {
       const docs = await this.loadClaimAttachments(claim.id);
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
-      const signature = await this.loadClientSignature(claim.signatureId);
-      const renewed = await this.loadRenewedPapers(claim.id);
+      const { signature, renewed } = await this.loadPackSignatures(claim);
       const pack = await buildSubmissionPack({
         aktenzeichen: opts.aktenzeichen,
         date: opts.date,
@@ -2252,14 +2260,19 @@ export class LawFirmService {
   }
 
   /**
-   * Papers signed again after an identity correction. Throws when a file
-   * cannot be read: the pack must not fall back to the old signature.
+   * What may stand on the signature lines of a pack, on any route: the
+   * online signature, and the papers that must not carry it because the
+   * client's details were corrected since. Every pack builder takes both
+   * from here. Throws when a new paper cannot be read: the pack must not
+   * fall back to the old signature.
    */
-  private static async loadRenewedPapers(claimId: string) {
-    const files = await renewedPapers(claimId);
-    const papers: Partial<Record<'a1310' | 'poa', Uint8Array | null>> = {};
-    for (const key of ['a1310', 'poa'] as const) {
-      const documentId = files.get(key);
+  static async loadPackSignatures(claim: Pick<ClaimRow, 'id' | 'signatureId'>) {
+    const files = await papersToRenew(claim.id);
+    const papers: Partial<
+      Record<'a1310' | 'poa' | 'reply', Uint8Array | null>
+    > = {};
+    for (const key of ['a1310', 'poa', 'reply'] as const) {
+      const documentId = files.get(key)?.evidenceDocumentId;
       if (documentId === undefined) continue;
       if (documentId === null) {
         papers[key] = null;
@@ -2282,7 +2295,16 @@ export class LawFirmService {
         );
       papers[key] = pdf;
     }
-    return { papers, a1002Missing: files.get('a1002') === null };
+    return {
+      // On the direct route every form is signed online.
+      signature: files.has('direct_forms')
+        ? null
+        : await this.loadClientSignature(claim.signatureId),
+      renewed: {
+        papers,
+        a1002Missing: files.get('a1002')?.evidenceDocumentId === null,
+      },
+    };
   }
 
   /**
@@ -2492,6 +2514,14 @@ export class LawFirmService {
     if (block) throw new Error(releaseBlockMessage(block, gate));
     const now = new Date();
     const released = await db.transaction(async (tx: any) => {
+      // Held or stopped since the gate was checked.
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (await waitsForFirm(claimId, tx))
+        throw new Error(releaseBlockMessage('correction_hold', gate));
       const updated = await tx
         .update(claimsTable)
         .set({
@@ -2511,9 +2541,7 @@ export class LawFirmService {
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
-      // Held for a correction since the gate was checked.
-      if (await openCorrectionHold(claimId, tx))
-        throw new Error(releaseBlockMessage('correction_hold', gate));
+      await syncSignatureTask(tx, claimId, adminUserId);
       await tx.insert(auditLogs).values({
         userId: adminUserId,
         action: 'law_firm_case_released',
@@ -2661,6 +2689,27 @@ export class LawFirmService {
         return row?.lawFirmReleasedAt && !row.lawFirmSubmittedAt ? row : null;
       };
       let claim = await released();
+      // The pack was reset or the case resumed since: the firm had one.
+      if (
+        claim &&
+        !claim.lawFirmDownloadedAt &&
+        resolveCaseType(claim) === 'drv_refund'
+      ) {
+        const last = await PackVersionsService.lastDownloaded(db, claimId);
+        if (last) {
+          await db
+            .update(claimsTable)
+            .set({ lawFirmDownloadedAt: last.firstDownloadedAt })
+            .where(
+              and(
+                eq(claimsTable.id, claimId),
+                isNull(claimsTable.lawFirmDownloadedAt),
+                isNull(claimsTable.lawFirmSubmittedAt)
+              )
+            );
+          claim = await released();
+        }
+      }
       if (claim && !claim.lawFirmDownloadedAt) {
         const { withdrawn } = await this.withdrawRelease(
           claimId,
@@ -3057,7 +3106,7 @@ export class LawFirmService {
     const stopped = isStopped(claim);
     const postedAnyway = (!!ended || stopped) && !!claim.lawFirmDownloadedAt;
     if (input.event === 'submitted' && stopped)
-      refusePostingDuringHold(await openCorrectionHold(claimId));
+      refusePostingDuringHold(await openCorrectionHold(claimId), !!ended);
     if (input.event === 'submitted' && claim.submissionHold && !postedAnyway) {
       throw new Error(
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
@@ -3127,7 +3176,7 @@ export class LawFirmService {
         input.event === 'submitted' && stopped
           ? await openCorrectionHold(claimId, tx)
           : null;
-      refusePostingDuringHold(correction);
+      refusePostingDuringHold(correction, !!ended);
       const posted =
         input.event === 'submitted'
           ? await this.versionPosted(tx, claimId, postedAnyway, {
@@ -3162,13 +3211,14 @@ export class LawFirmService {
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
       if (posted) await this.keepPosted(tx, claimId, posted);
-      // A correction hold has its own task (correction-holds.ts).
-      if (input.event === 'submitted' && stopped && !correction)
+      if (input.event === 'submitted' && stopped)
         await postedWhileStopped(
           tx,
           claim,
+          correction,
           input.date!,
-          posted?.version ?? null
+          posted?.version ?? null,
+          userId
         );
       // The posting date alone; a client who withdrew gets no updates.
       if (input.event === 'submitted' && ended === 'withdrawn')

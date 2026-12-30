@@ -52,10 +52,10 @@ export const CAPABILITIES = {
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',
-  /** GPR: hold and resume after the release (services/correction-holds.ts). */
   /** GPR, after the client submitted (services/identity-corrections.ts). */
   'client_identity.correct':
     'correct the name, birth date or passport details of a client',
+  /** GPR: hold and resume after the release (services/correction-holds.ts). */
   'correction_holds.manage':
     'hold a released case for a correction or resume it',
   'correction_holds.settle': 'decide on a held case that was already posted',

@@ -99,7 +99,7 @@ const correctSchema = z.object({
   evidenceDocumentId: document,
 });
 const paperSchema = z.object({
-  key: z.enum(['a1310', 'poa', 'a1002', 'direct_forms']),
+  key: z.enum(['a1310', 'poa', 'reply', 'a1002', 'direct_forms']),
   evidenceDocumentId: document,
   note: z.string().max(2000).nullish(),
 });

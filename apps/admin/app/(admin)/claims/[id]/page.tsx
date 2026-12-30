@@ -418,7 +418,7 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && !claim.lawFirmStoppedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {

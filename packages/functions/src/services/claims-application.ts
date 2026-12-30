@@ -41,7 +41,8 @@ import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { PackVersionsService } from './pack-versions';
-import { refuseRouteChangeDuringHold } from './correction-hold-state';
+import { FIRM_HAS_PACK, guardRouteChange } from './correction-hold-state';
+import { syncSignatureTask } from './identity-signature-task';
 import {
   claimStartRoute,
   recordClaimEvent,
@@ -2766,6 +2767,16 @@ export class ClaimsApplicationService {
         );
       }
 
+      // The firm may still post the pack it has: its portal shows the stop
+      // at once, the route changes after its answer.
+      if (leavesLawFirm && claim.caseType === 'drv_refund') {
+        const { CorrectionHoldsService } = await import('./correction-holds');
+        if (
+          await CorrectionHoldsService.stopForRouteChange(claimId, adminUserId)
+        )
+          throw new Error(`Invalid routing change: ${FIRM_HAS_PACK}`);
+      }
+
       // Direct handling always pays the client and has no law-firm file.
       const payoutTarget =
         input.handlingRoute === 'law_firm'
@@ -2790,7 +2801,13 @@ export class ClaimsApplicationService {
           .for('update');
         if (routeChanged && submittedToDrv(locked))
           throw new Error(ROUTE_AFTER_POSTING);
-        if (routeChanged) await refuseRouteChangeDuringHold(tx, claimId);
+        if (routeChanged)
+          await guardRouteChange(
+            tx,
+            claimId,
+            leavesLawFirm && claim.caseType === 'drv_refund',
+            adminUserId
+          );
         newReference =
           !routeChanged &&
           !!locked.submissionPackS3Key &&
@@ -2853,6 +2870,8 @@ export class ClaimsApplicationService {
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
+        if (routeChanged && claim.caseType === 'drv_refund')
+          await syncSignatureTask(tx, claimId, adminUserId);
         if (leavesLawFirm) {
           // A correction asked in the check is no longer the client's task.
           await closeRequests(
