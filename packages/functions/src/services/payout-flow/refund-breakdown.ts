@@ -154,6 +154,11 @@ export function figureProblems(
     out.push(
       'This additional refund was recorded without the fees already paid. Cancel the release and record the funds again.'
     );
+  // Recorded before 30 Dec 2026: kept on every payout after a small one.
+  else if (f.prior && f.lawFirmFee > 0)
+    out.push(
+      `The law firm's ${eur(f.lawFirmFee)} is kept back a second time: the first payout of this case has settled it. Cancel the release and record the funds again; the amount for the client stays the same.`
+    );
   else if (f.amountReceived > 0) {
     const now = computeFeeSplit(f.amountReceived, cfg, {
       deregistrationSurchargeEur: f.deregistration,
@@ -164,7 +169,9 @@ export function figureProblems(
       !same(now.lawFirmFee, f.lawFirmFee) ||
       !same(now.clientAmount, f.clientAmount) ||
       now.capped !== f.capped ||
-      now.smallRefund !== f.smallRefund
+      // Further payouts recorded before 30 Dec 2026 may still say small; it
+      // changes no amount, and the annual settlement counts a case once.
+      (!f.prior && now.smallRefund !== f.smallRefund)
     )
       out.push(
         `The stored fees of ${eur(f.fee)} differ from the current fee rules (${eur(now.fee)}).`

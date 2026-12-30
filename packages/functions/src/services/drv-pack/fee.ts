@@ -8,6 +8,11 @@
  * ≤ 178.50 (amount ≤ 1,830.77) there is no law-firm line, ATLAES receives
  * the full fee and the case is flagged for the annual settlement.
  *
+ * The first payout settles the law firm's EUR 178.50 for the whole case,
+ * either way (handover v1.2 ch. 07): kept back from it, or, when that
+ * payout was small, invoiced by the firm once in the annual settlement. A
+ * later payout never keeps it again and is never a second small refund.
+ *
  * Deregistration surcharge (owner answer 9, 20 Oct 2026): when the client
  * cannot provide a German deregistration certificate (Abmeldebestätigung)
  * ATLAES adds EUR 50 including VAT to its gross service fee. It is added on
@@ -80,7 +85,8 @@ export interface FeeSplitOptions {
   /**
    * Additional refund on a case already paid out (spec v1.5): the cap
    * covers the whole case, and neither the law-firm fee nor the
-   * deregistration service is charged again.
+   * deregistration service is charged again. `lawFirmFee` 0 means that the
+   * first payout was small: the firm is paid in the annual settlement.
    */
   prior?: {
     percentageFee: number;
@@ -102,9 +108,8 @@ export function computeFeeSplit(
   const cap = Math.max(0, round2(cfg.capEur - (prior?.percentageFee ?? 0)));
   const capped = raw > cap;
   const percentageFee = capped ? cap : raw;
-  const lawFirmPaid = (prior?.lawFirmFee ?? 0) > 0;
-  const smallRefund = !lawFirmPaid && percentageFee <= cfg.lawFirmFeeEur;
-  const lawFirmFee = lawFirmPaid || smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
+  const smallRefund = !prior && percentageFee <= cfg.lawFirmFeeEur;
+  const lawFirmFee = prior || smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
   const deregistrationSurcharge = Math.max(
     0,
     Math.min(

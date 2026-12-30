@@ -85,14 +85,76 @@ describe('fees of an additional refund', () => {
     ).toMatchObject({ fee: 0, atlaesShare: 0, clientAmount: 3000 });
   });
 
-  it('retains the law-firm fee once if the first payout was small', () => {
+  // Handover v1.2 ch. 07: the first payout decides for the whole mandate.
+  it('never keeps the law-firm fee after a small first payout', () => {
+    const first = computeFeeSplit(1000);
+    expect(first).toMatchObject({
+      fee: 97.5,
+      lawFirmFee: 0,
+      atlaesShare: 97.5,
+      clientAmount: 902.5,
+      smallRefund: true,
+    });
     const prior = { percentageFee: 97.5, lawFirmFee: 0, deregistration: 0 };
+    // The client's amount is the one before this rule was corrected.
     expect(computeFeeSplit(4000, undefined, { prior })).toMatchObject({
       fee: 390,
-      lawFirmFee: 178.5,
-      atlaesShare: 211.5,
+      lawFirmFee: 0,
+      atlaesShare: 390,
+      clientAmount: 3610,
+      smallRefund: false,
     });
-    expect(computeFeeSplit(500, undefined, { prior }).smallRefund).toBe(true);
+    // Nor does a second small payout count again.
+    expect(computeFeeSplit(500, undefined, { prior })).toMatchObject({
+      lawFirmFee: 0,
+      clientAmount: 451.25,
+      smallRefund: false,
+    });
+  });
+
+  it('works out the further-award examples of the handover', () => {
+    const first = computeFeeSplit(10000);
+    expect(first).toMatchObject({ fee: 975, lawFirmFee: 178.5 });
+    const prior = { percentageFee: 975, lawFirmFee: 178.5, deregistration: 0 };
+    expect(computeFeeSplit(2000, undefined, { prior })).toMatchObject({
+      fee: 195,
+      lawFirmFee: 0,
+      atlaesShare: 195,
+      clientAmount: 1805,
+      smallRefund: false,
+    });
+    const used = { ...prior, percentageFee: 2500 };
+    expect(computeFeeSplit(2000, undefined, { prior: used })).toMatchObject({
+      fee: 0,
+      lawFirmFee: 0,
+      atlaesShare: 0,
+      clientAmount: 2000,
+      smallRefund: false,
+    });
+    // €15,000 awarded, €12,000 received first and €3,000 later.
+    expect(computeFeeSplit(12000).fee).toBe(1170);
+    expect(
+      computeFeeSplit(3000, undefined, {
+        prior: { ...prior, percentageFee: 1170 },
+      })
+    ).toMatchObject({ fee: 292.5, lawFirmFee: 0, clientAmount: 2707.5 });
+    // Documented interest is part of the amount received.
+    expect(computeFeeSplit(15350).fee).toBe(1496.63);
+  });
+
+  it('the first payout is small up to a fee of €178.50 exactly', () => {
+    expect(computeFeeSplit(1830.77)).toMatchObject({
+      percentageFee: 178.5,
+      smallRefund: true,
+      lawFirmFee: 0,
+      atlaesShare: 178.5,
+    });
+    expect(computeFeeSplit(1830.87)).toMatchObject({
+      percentageFee: 178.51,
+      smallRefund: false,
+      lawFirmFee: 178.5,
+      atlaesShare: 0.01,
+    });
   });
 });
 
@@ -248,8 +310,20 @@ describe('what the client sees and signs', () => {
       /fees already paid/
     );
     expect(
-      figureProblems({ ...figures(420), prior: { ...prior, lawFirmFee: 0 } })
-    ).not.toEqual([]);
+      figureProblems({
+        ...figures(4000),
+        lawFirmFee: 178.5,
+        atlaesShare: 211.5,
+        prior: { ...prior, lawFirmFee: 0 },
+      })
+    ).toEqual([expect.stringMatching(/€178\.50 is kept back a second time/)]);
+    // Recorded as small before the rule was corrected: no amount changes.
+    expect(
+      figureProblems({
+        ...figures(420, { ...prior, lawFirmFee: 0 }),
+        smallRefund: true,
+      })
+    ).toEqual([]);
   });
 
   const ze = (amount: number, priorFees: typeof prior | null) => {
