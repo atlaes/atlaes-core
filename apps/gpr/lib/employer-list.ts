@@ -7,6 +7,21 @@
 /** As many as the API accepts (MAX_CLAIM_EMPLOYERS). */
 export const MAX_EMPLOYERS = 20;
 
+/**
+ * Whose employers are asked for: the client's own, or on a surviving-spouse
+ * claim those of the late spouse, who paid the contributions.
+ */
+export const EMPLOYERS_COPY = {
+  own: {
+    label: 'Employers in Germany',
+    help: 'Start with your last employer. Choose a suggestion or type the name yourself. If you worked through a staffing agency, enter the company named on your payslip. You can also leave this empty.',
+  },
+  lateSpouse: {
+    label: 'Your late spouse’s employers in Germany',
+    help: 'Start with your late spouse’s last employer. Choose a suggestion or type the name yourself. If they worked through a staffing agency, enter the company named on their payslip. You can also leave this empty.',
+  },
+} as const;
+
 /** Rows for a stored claim; always one to type in. */
 export function employerRows(claim?: {
   employerNames?: string[];

@@ -82,8 +82,14 @@ const answers = (m: StatementColumnMap) =>
     m.reference,
     m.payer ?? null,
     m.amountSigned ?? null,
+    m.incomingColumn ?? null,
     Object.entries(m.meanings ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
   ]);
+
+export const sameAnswers = Object.assign(
+  (a: StatementColumnMap, b: StatementColumnMap) => answers(a) === answers(b),
+  { key: answers }
+);
 
 /** Within the transaction that stores the rows, under the firm's lock. */
 export async function saveLayout(
@@ -92,16 +98,48 @@ export async function saveLayout(
     firmId: string;
     headers: string[];
     columnMap: StatementColumnMap;
+    /** Of this file (./gate.ts); added to those confirmed before. */
+    profile: string[];
     actorId: string;
+    /** The actor vouches as a manager. */
+    manager: boolean;
     importId: string;
   }
 ): Promise<string> {
   const now = await activeLayout(input.firmId, input.headers, tx);
   if (
     now &&
-    answers(now.columnMap as StatementColumnMap) === answers(input.columnMap)
-  )
+    sameAnswers(now.columnMap as StatementColumnMap, input.columnMap)
+  ) {
+    // A manager vouches for this file, not for what others confirmed before.
+    const first = input.manager && !now.managerConfirmed;
+    const before = first ? [] : (now.profile ?? []);
+    const added = input.profile.filter((f) => !before.includes(f));
+    if (!added.length && !first) return now.id;
+    await tx
+      .update(statementLayouts)
+      .set({
+        profile: [...before, ...added],
+        managerConfirmed: input.manager,
+        ...(first
+          ? { confirmedBy: input.actorId, confirmedAt: new Date() }
+          : {}),
+      })
+      .where(eq(statementLayouts.id, now.id));
+    await tx.insert(auditLogs).values({
+      userId: input.actorId,
+      action: 'statement_layout_confirmed',
+      resource: 'law_firm',
+      resourceId: input.firmId,
+      details: {
+        layoutId: now.id,
+        importId: input.importId,
+        added,
+        manager: input.manager,
+      },
+    });
     return now.id;
+  }
   if (now)
     await tx
       .update(statementLayouts)
@@ -118,6 +156,8 @@ export async function saveLayout(
       layout: layoutKey(input.headers),
       layoutHash: layoutHash(input.headers),
       columnMap: input.columnMap,
+      profile: input.profile,
+      managerConfirmed: input.manager,
       confirmedBy: input.actorId,
     })
     .returning({ id: statementLayouts.id });
@@ -130,6 +170,7 @@ export async function saveLayout(
       layoutId: row.id,
       importId: input.importId,
       columnMap: input.columnMap,
+      manager: input.manager,
       replaces: now?.id ?? null,
     },
   });
@@ -241,6 +282,7 @@ export async function withdrawLayout(input: {
         c.amount,
         c.reference,
         ...(c.payer ? [c.payer] : []),
+        ...(c.incomingColumn ? [c.incomingColumn] : []),
         ...Object.keys(c.meanings ?? {}),
       ].find((h) => !headers.includes(h))
     : undefined;

@@ -14,7 +14,8 @@
  *   GET  /statements/:id/columns  its table, to choose the columns
  *   POST /statements/:id/columns  the same for a choice of columns, with what
  *                                 it would do to the whole file
- *   POST /statements/:id/process  process it (again)
+ *   POST /statements/:id/process  confirm the summary and book it; a refused
+ *                                 one only with the reason of a manager
  *   GET  /statements/:id/bookings what an undo would reach (managers)
  *   POST /statements/:id/undo     undo all its bookings (managers)
  *   GET  /layouts                 saved answers about columns (managers)
@@ -39,6 +40,7 @@ import {
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { auditLogs, lawFirms } from '../drizzle/schema/shared';
 import { statementImports } from '../drizzle/schema/payout-queue';
+import { PayoutFlowError } from '../services/payout-flow';
 import { isIsoDate } from '../services/payout-flow/deadlines';
 import {
   reopenSmallRefund,
@@ -75,7 +77,7 @@ import { readStatementUpload } from '../services/statement-import/upload';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { openFile } from '../utils/s3';
-import { can } from '../utils/staff-roles';
+import { can, forbiddenMessage } from '../utils/staff-roles';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
@@ -85,6 +87,11 @@ const finance = requireCapability('finance.view');
 const undo = requireCapability('money.reassign');
 
 function fail(c: Context, error: unknown, fallback: string) {
+  if (error instanceof PayoutFlowError && error.status === 403)
+    return c.json(
+      { success: false, error: error.message, code: error.code },
+      403
+    );
   if (error instanceof StatementUploadError || error instanceof SettlementError)
     return c.json(
       {
@@ -141,6 +148,7 @@ const columnMapSchema = z.object({
   /** How the file shows outgoing payments (statement-import/direction.ts). */
   amountSigned: z.boolean().optional(),
   meanings: z.record(z.string(), z.enum(COLUMN_MEANINGS)).optional(),
+  incomingColumn: z.string().min(1).optional(),
 });
 
 router.get('/monitoring', work, async (c) => {
@@ -434,10 +442,36 @@ router.post('/layouts/:id/withdraw', undo, id, async (c) => {
 
 router.post('/statements/:id/process', work, id, async (c) => {
   try {
-    const { columnMap } = await body(
+    const { columnMap, override, confirm } = await body(
       c,
-      z.object({ columnMap: columnMapSchema.optional() })
+      z.object({
+        columnMap: columnMapSchema.optional(),
+        /** A manager has the file booked although it is refused. */
+        override: z
+          .object({
+            reason,
+            incoming: z.object({
+              count: z.number().int().min(0),
+              total: z.number().min(0),
+            }),
+          })
+          .optional(),
+        /** The hash of the summary on the screen. */
+        confirm: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
+          .optional(),
+      })
     );
+    if (override && !can(await staffRoleOf(c), 'money.reassign'))
+      return c.json(
+        {
+          success: false,
+          error: forbiddenMessage('money.reassign'),
+          code: 'role_forbidden',
+        },
+        403
+      );
     const refused = await StatementImportService.process(
       idOf(c),
       c.get('user').id,
@@ -446,6 +480,8 @@ router.post('/statements/:id/process', work, id, async (c) => {
           ...columnMap,
           payer: columnMap.payer ?? null,
         },
+        override,
+        confirm,
       }
     );
     const [statement] = await listStatements({

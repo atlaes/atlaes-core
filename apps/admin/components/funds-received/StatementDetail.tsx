@@ -21,18 +21,24 @@ import {
   type ColumnEffect,
   type ColumnMap,
   type ColumnMeaning,
+  type EffectGroup,
+  type FileSummary,
   type StatementRow,
 } from '@/lib/funds-received-api';
 import {
+  allRowsShown,
+  balanceText,
   canProcess,
   day,
   effectGroups,
-  effectWarning,
+  effectPeriod,
   eur,
   LINE_STATES,
+  overrideText,
   PERIOD_SOURCES,
   periodText,
   questionsToAsk,
+  skippedReasons,
 } from '@/lib/funds-received-rules';
 import {
   Button,
@@ -47,7 +53,6 @@ import {
   Th,
   inputClass,
 } from '@/components/ui';
-
 import { UndoForm } from './UndoForm';
 
 /** One bank statement: what became of every row, and what staff can do. */
@@ -73,6 +78,22 @@ export function StatementDetail({ id }: { id: string }) {
       {problem && (
         <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           {problem}
+        </p>
+      )}
+      {s.override && (
+        <div className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>{overrideText(s.override.reason, s.override.by)}</p>
+          {s.override.refusals.map((text) => (
+            <p key={text} className="mt-1 text-xs">
+              {text}
+            </p>
+          ))}
+        </div>
+      )}
+      {s.confirmed && (
+        <p className="break-words text-sm text-gray-700">
+          Summary confirmed on {day(s.confirmed.at)}
+          {s.confirmed.by && ` by ${s.confirmed.by}`}.
         </p>
       )}
       <Original statement={s} />
@@ -132,19 +153,37 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
     retry: false,
   });
   const shown = suggested.data && (tried.data ?? suggested.data);
-  const ready =
-    !suggested.data ||
-    (chosen &&
-      !tried.isPlaceholderData &&
-      !!tried.data?.effect &&
-      !tried.data.refusals.length);
+  const checked = chosen && !tried.isPlaceholderData ? tried.data : undefined;
+  const effect = checked?.effect;
+  const refused = !!checked?.refusals.length;
   const setMeaning = (header: string, meaning: ColumnMeaning) =>
     setPicked((p) => ({
       ...p,
       meanings: { ...map.meanings, ...p.meanings, [header]: meaning },
     }));
+  const manager = useCan()('money.reassign');
+  const summary = checked?.summary;
+  const mayConfirm = summary?.confirmBy === 'staff' || manager;
+  const ready =
+    !suggested.data ||
+    (!!effect && allRowsShown(effect) && !!summary && mayConfirm);
+  const [reason, setReason] = useState('');
   const run = useMutation({
-    mutationFn: () => processStatement(s.id, shown ? answer : undefined),
+    mutationFn: () =>
+      processStatement(
+        s.id,
+        shown ? answer : undefined,
+        refused && effect
+          ? {
+              reason: reason.trim(),
+              incoming: {
+                count: effect.incoming.count,
+                total: effect.incoming.total ?? 0,
+              },
+            }
+          : undefined,
+        summary?.hash
+      ),
     onSettled: () => qc.invalidateQueries({ queryKey: [FUNDS_KEY] }),
   });
   if (suggested.isLoading || tried.isLoading) return <Spinner />;
@@ -187,6 +226,9 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               </Field>
             ))}
           </div>
+          <p className="text-xs text-gray-500">
+            The top of the file, to choose the columns:
+          </p>
           <Table minWidth={480}>
             <TableHead>
               {shown.headers.map((h, i) => (
@@ -237,6 +279,32 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
                   </option>
                 </select>
               </Field>
+            ) : q.kind === 'pair' ? (
+              <Field
+                key="pair"
+                label="Which column holds the incoming payments?"
+                htmlFor={`pair-${s.id}`}
+              >
+                <select
+                  id={`pair-${s.id}`}
+                  required
+                  className={inputClass}
+                  value={map.incomingColumn ?? ''}
+                  onChange={(e) =>
+                    setPicked((p) => ({
+                      ...p,
+                      incomingColumn: e.target.value || undefined,
+                    }))
+                  }
+                >
+                  <option value="">Choose</option>
+                  {q.headers.map((h) => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+              </Field>
             ) : (
               <Field
                 key={`column-${q.header}`}
@@ -269,7 +337,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               fallback="Could not check the columns"
             />
           )}
-          {tried.data?.refusals.map((text) => (
+          {checked?.refusals.map((text) => (
             <p
               key={text}
               role="alert"
@@ -278,8 +346,28 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               {text}
             </p>
           ))}
-          {chosen && tried.data?.effect && !tried.data.refusals.length && (
-            <Effect effect={tried.data.effect} />
+          {effect && summary && <Effect effect={effect} summary={summary} />}
+          {summary && !mayConfirm && (
+            <p className="text-sm text-gray-700">
+              Check the columns and answers. If they are right, a manager has to
+              confirm this file. {summary.why.join(' ')}
+            </p>
+          )}
+          {summary && refused && manager && (
+            <Field
+              label="Why is it right all the same? The reason is kept with every booking."
+              htmlFor={`override-${s.id}`}
+            >
+              <input
+                id={`override-${s.id}`}
+                required
+                minLength={3}
+                maxLength={500}
+                className={inputClass}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </Field>
           )}
           <p className="text-xs text-gray-500">
             Your answers are kept for later files with exactly these columns.
@@ -297,7 +385,9 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         {run.isPending
           ? 'Processing…'
           : shown
-            ? 'Confirm and process'
+            ? refused && manager
+              ? 'Book it with this reason'
+              : 'Confirm and book'
             : 'Process again'}
       </Button>
       {run.isError && (
@@ -308,36 +398,94 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
 }
 
 /** What confirming would do to the whole file, worked out by the server. */
-function Effect({ effect }: { effect: ColumnEffect }) {
-  const warning = effectWarning(effect);
+function Effect({
+  effect,
+  summary,
+}: {
+  effect: ColumnEffect;
+  summary: FileSummary;
+}) {
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
       <h3 className="text-sm font-medium text-gray-900">
-        If you confirm, this is how the whole file is read
+        Nothing is booked yet. Compare this with the bank statement
       </h3>
-      {warning && (
-        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {warning}
-        </p>
-      )}
+      <p className="text-sm text-gray-700">{effectPeriod(effect)}</p>
+      <p
+        className={
+          summary.balance.status === 'matches'
+            ? 'text-sm text-gray-700'
+            : 'break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900'
+        }
+      >
+        {balanceText(summary, effect)}
+      </p>
       {effectGroups(effect).map((g) => (
         <div key={g.key}>
           <p className="text-sm font-medium text-gray-800">{g.label}</p>
-          <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
-            {g.rows.map((r) => (
-              <li key={r.line} className="break-words">
-                Line {r.line} · {day(r.valueDate)} · {eur(r.amount)} ·{' '}
-                {r.reference || '(no reference)'}
-                {r.payer && ` · ${r.payer}`}
-                {r.reason && ` · ${r.reason}`}
-              </li>
+          {g.key === 'unclear' &&
+            skippedReasons(effect).map((text) => (
+              <p key={text} className="break-words text-xs text-gray-600">
+                {text}
+              </p>
             ))}
-            {g.count > g.rows.length && (
-              <li>and {g.count - g.rows.length} more</li>
-            )}
-          </ul>
+          {g.rows.length > 0 && <EffectRows label={g.label} rows={g.rows} />}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Every row of a group; a long list scrolls. */
+function EffectRows({
+  label,
+  rows,
+}: {
+  label: string;
+  rows: EffectGroup['rows'];
+}) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className="mt-1 max-h-96 overflow-y-auto"
+    >
+      <Table minWidth={860}>
+        <TableHead>
+          <Th>Line</Th>
+          <Th>Value date</Th>
+          <Th align="right">Amount</Th>
+          <Th align="right">In the file</Th>
+          <Th>Payer</Th>
+          <Th>Reference</Th>
+          <Th>Other columns</Th>
+        </TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <tr key={r.line} className="align-top">
+              <Td>{r.line}</Td>
+              <Td>{day(r.valueDate)}</Td>
+              <Td align="right">{eur(r.amount)}</Td>
+              <Td align="right">{r.written}</Td>
+              <Td nowrap={false} className="max-w-xs break-words">
+                {r.payer}
+              </Td>
+              <Td nowrap={false} className="max-w-sm break-words">
+                {r.reference || '(no reference)'}
+                {r.reason && (
+                  <span className="block text-xs text-gray-500">
+                    {r.reason}
+                  </span>
+                )}
+              </Td>
+              <Td nowrap={false} className="max-w-sm break-words">
+                {r.other}
+              </Td>
+            </tr>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   );
 }

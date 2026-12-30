@@ -20,6 +20,9 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { alias } from 'drizzle-orm/pg-core';
+import { overrideNote } from './bookings';
+import type { OverrideDetails, OverrideNote } from './gate';
 import { bookingDateOf } from './columns';
 import {
   rowPeriod,
@@ -88,6 +91,10 @@ export interface StatementSummary {
   rows: number;
   counts: Counts;
   check: StatementCheck;
+  /** Refused, and booked by a manager with this reason. */
+  override: (OverrideNote & { refusals: string[] }) | null;
+  /** Who confirmed its summary; null if nobody had to. */
+  confirmed: { by: string | null; at: string } | null;
   /** Managers only. */
   totals?: { credits: number; booked: number };
 }
@@ -100,11 +107,21 @@ export async function listStatements(opts: {
   id?: string;
   withTotals: boolean;
 }): Promise<StatementSummary[]> {
+  const overrider = alias(users, 'overrider');
+  const confirmer = alias(users, 'confirmer');
   const imports = await db
-    .select({ row: statementImports, firm: lawFirms.name, email: users.email })
+    .select({
+      row: statementImports,
+      firm: lawFirms.name,
+      email: users.email,
+      overrideBy: overrider.email,
+      confirmedBy: confirmer.email,
+    })
     .from(statementImports)
     .leftJoin(lawFirms, eq(lawFirms.id, statementImports.lawFirmId))
     .leftJoin(users, eq(users.id, statementImports.uploadedBy))
+    .leftJoin(overrider, eq(overrider.id, statementImports.overrideBy))
+    .leftJoin(confirmer, eq(confirmer.id, statementImports.confirmedBy))
     .where(opts.id ? eq(statementImports.id, opts.id) : undefined)
     .orderBy(desc(statementImports.createdAt));
   if (!imports.length) return [];
@@ -124,7 +141,8 @@ export async function listStatements(opts: {
       )
     )
     .groupBy(statementLines.importId, statementLines.status);
-  return imports.map(({ row, firm, email }) => {
+  return imports.map(({ row, firm, email, overrideBy, confirmedBy }) => {
+    const note = overrideNote(row.overrideReason, overrideBy, row.overrideAt);
     const own = sums.filter((s) => s.importId === row.id);
     const counts = Object.fromEntries(
       STATEMENT_LINE_STATUSES.map((status) => [
@@ -146,6 +164,15 @@ export async function listStatements(opts: {
       uploadedVia: row.uploadedVia,
       state: row.state,
       error: row.error,
+      confirmed: row.confirmedAt && {
+        by: confirmedBy,
+        at: row.confirmedAt.toISOString(),
+      },
+      override: note && {
+        ...note,
+        refusals:
+          (row.overrideDetails as OverrideDetails | null)?.refusals ?? [],
+      },
       stored: !!row.s3Key,
       period:
         row.periodFrom && row.periodTo
@@ -364,6 +391,8 @@ export interface IncomingPayment {
   case: { claimId: string; name: string; company: boolean } | null;
   decision: { amount: number | null; publishedAt: string } | null;
   payout: PayoutState | null;
+  /** Why a manager had the refused file of it booked. */
+  overrideReason: string | null;
 }
 
 export const PAYMENT_PAGE = 50;
@@ -434,6 +463,7 @@ export async function incomingPayments(opts: {
   )) as unknown as { n: number }[];
   const rows = (await db.execute(sql`
     select x.*, x.value_date::text as day, f.name as firm, i.file_name,
+      case when x.status in ('matched', 'assigned') then i.override_reason end as override_reason,
       c.first_name, c.last_name, c.case_type, c.pension_type, c.application_id,
       p.status as release_status, p.matched_at, d.refund_amount_eur,
       d.published_at, o.n as lines, o.paid ${where}
@@ -479,6 +509,7 @@ export async function incomingPayments(opts: {
             }
           : null,
         payout: payoutState(r, company),
+        overrideReason: r.override_reason ?? null,
       };
     }),
   };
@@ -528,6 +559,7 @@ export async function incomingPaymentsCsv(opts: {
       'Case ID',
       'Name',
       'Payout',
+      'Refused file, booked by a manager because',
     ],
     ...payments.map((p) => [
       p.valueDate,
@@ -540,6 +572,7 @@ export async function incomingPaymentsCsv(opts: {
       p.case?.claimId ?? '',
       p.case?.name ?? '',
       p.payout ?? '',
+      p.overrideReason ?? '',
     ]),
   ]);
 }

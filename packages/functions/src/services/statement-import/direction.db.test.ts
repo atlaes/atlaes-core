@@ -2,7 +2,7 @@
  * Money that went out is never booked as received, whatever columns staff
  * chose for an earlier file.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { lawFirms, users } from '../../drizzle/schema/shared';
@@ -15,7 +15,7 @@ import {
 import { setInvoiceProviderForTests } from '../invoicing';
 import { StatementImportService } from '.';
 import { listStatements } from './overview';
-import { confirmLayout } from './test-layout';
+import { confirmLayout, trustFiles } from './test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let firmId = '';
@@ -61,6 +61,7 @@ const booked = async (claimId: string) => [
     .where(eq(payoutReleases.claimId, claimId))),
 ];
 
+beforeEach(trustFiles);
 beforeAll(async () => {
   setInvoiceProviderForTests({
     name: 'none',

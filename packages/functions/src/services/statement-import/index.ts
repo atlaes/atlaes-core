@@ -49,6 +49,7 @@ import {
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
 import { forbiddenMessage } from '../../utils/staff-roles';
+import { OpsSettingsService } from '../ops-settings';
 import { StaffRolesService } from '../staff-roles';
 import {
   auditReassignment,
@@ -79,7 +80,9 @@ import {
   type MatchReason,
 } from './match';
 import type { DirectionQuestion } from './direction';
-import { implausible, layoutEffect, type LayoutEffect } from './effect';
+import { checkFile, type FileSummary } from './confirm';
+import type { LayoutEffect } from './effect';
+import { waitsFor, type Override, type OverrideDetails } from './gate';
 import { activeLayout, correctionFor, saveLayout } from './layouts';
 import { readStatementGrid, statementLineHash } from './parse';
 import { lockStatements, receiveStatement } from './receive';
@@ -117,10 +120,12 @@ export interface StatementPreview {
   suggestedMap: Partial<StatementColumnMap>;
   /** For this choice of columns (default: the suggested one). */
   questions: DirectionQuestion[];
-  /** Why this choice is not accepted. */
+  /** Why this choice is not accepted, except from a manager (./gate.ts). */
   refusals: string[];
   /** Of the whole file; null while a question is open. */
   effect: LayoutEffect | null;
+  /** Who confirms it, and the hash that does; null while one is open. */
+  summary: FileSummary | null;
 }
 
 export interface StatementLineView {
@@ -175,22 +180,18 @@ const NOT_BOOKED =
 const POSSIBLE_DUPLICATE =
   'Possible duplicate: another credit with the same date, amount, reference and payer was already imported. Check whether two payments arrived before assigning or dismissing it.';
 
+const CHANGED =
+  'Nothing was booked: the file, its columns or the saved answer are not the ones of the summary you confirmed. Check the summary again.';
+
 const similarNote = (credits: SimilarCredit[]) =>
   `Possible duplicate: a credit with the same amount or reference came within 14 days (${describeSimilar(credits)}). A manager has to decide whether these are two payments.`;
 
 const directionNote = (amount: number, reason: string | null) =>
   `The file does not say for certain whether these EUR ${amount.toFixed(2)} came in or went out, so nothing was booked. ${reason ?? ''} Compare it with the bank statement: record it on the case by hand if it came in, dismiss this row if it went out.`;
 
-/** Why the file waits until staff have looked at its columns. */
-const waitsFor = (questions: DirectionQuestion[]) =>
-  [
-    'Nothing was booked: this file does not say clearly which payments came in and which went out.',
-    ...questions.map((q) =>
-      q.kind === 'signed'
-        ? 'Say how it shows outgoing payments.'
-        : `Say what the column "${q.header}" means (${q.values.join(', ')}).`
-    ),
-  ].join(' ');
+/** `statement_import.confirm_every_file` */
+const confirmsAll = async () =>
+  (await OpsSettingsService.statementImport()).confirm_every_file;
 
 const usableMap = (map: unknown): StatementColumnMap | null =>
   isCompleteMap(map as Partial<StatementColumnMap> | null)
@@ -212,7 +213,7 @@ const unbookedNote = (hand: HandRecord[]) =>
   `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`;
 
 /** Handover ch. 07: a disputed duplicate, or money that moves, is a manager's. */
-type MoneyRight = 'money.approve_difference' | 'money.reassign';
+type MoneyRight = 'cases.work' | 'money.approve_difference' | 'money.reassign';
 
 const notAllowed = (capability: MoneyRight, found?: string) =>
   new PayoutFlowError(
@@ -313,7 +314,8 @@ export class StatementImportService {
       row.lawFirmId,
       row.fileName,
       await downloadFile(row.s3Key),
-      chosen
+      chosen,
+      importId
     );
   }
 
@@ -321,7 +323,8 @@ export class StatementImportService {
     firmId: string,
     fileName: string,
     buf: Buffer,
-    chosen?: Partial<StatementColumnMap>
+    chosen?: Partial<StatementColumnMap>,
+    importId: string | null = null
   ): Promise<StatementPreview> {
     const { kind, grid, headerRowIndex, headers } = readTable(fileName, buf);
     const saved = await activeLayout(firmId, headers);
@@ -337,7 +340,16 @@ export class StatementImportService {
       )
         ? map
         : null;
-    const parsed = usable && extractRows(grid, usable, headerRowIndex);
+    const check =
+      usable &&
+      checkFile(
+        importId,
+        { grid, headerRowIndex },
+        usable,
+        saved,
+        await confirmsAll()
+      );
+    const ready = check && !check.parsed.questions.length ? check : null;
     return {
       fileKind: kind,
       headers,
@@ -350,16 +362,18 @@ export class StatementImportService {
       questions: usable
         ? extractRows(
             grid,
-            { ...usable, amountSigned: undefined, meanings: undefined },
+            {
+              ...usable,
+              amountSigned: undefined,
+              meanings: undefined,
+              incomingColumn: undefined,
+            },
             headerRowIndex
           ).questions
         : [],
-      refusals:
-        usable && parsed
-          ? implausible(grid, headerRowIndex, usable, parsed)
-          : [],
-      effect:
-        parsed && !parsed.questions.length ? layoutEffect(parsed.rows) : null,
+      refusals: check?.refusals ?? [],
+      effect: ready?.effect ?? null,
+      summary: ready?.summary ?? null,
     };
   }
 
@@ -432,8 +446,11 @@ export class StatementImportService {
   /**
    * Turns a stored file into statement lines and books what is matched.
    * Can be repeated at any time: the rows of a file are written once, a
-   * second run only finishes bookings that stopped halfway. Returns why the
-   * given columns were refused, else null.
+   * second run only finishes bookings that stopped halfway. Nothing is stored
+   * or booked without `confirm`, the hash of the summary a person saw
+   * (./confirm.ts), unless the setting allows it. A refused file also needs
+   * the `override` of a manager. Returns why the given columns or the
+   * confirmation were not accepted, else null.
    */
   static async process(
     importId: string,
@@ -441,8 +458,12 @@ export class StatementImportService {
     given: {
       buf?: Buffer;
       columnMap?: Partial<StatementColumnMap> | null;
+      override?: Override | null;
+      confirm?: string | null;
     } = {}
   ): Promise<string | null> {
+    if (given.override) await assertMay(actorId, 'money.reassign');
+    if (given.confirm) await assertMay(actorId, 'cases.work');
     const imp = await this.importRow(importId);
     if (imp.state === 'done') {
       await this.finishImport(importId, actorId);
@@ -461,15 +482,15 @@ export class StatementImportService {
             ne(statementImports.state, 'done')
           )
         );
+    let denied: Error | null = null;
     try {
       const buf = given.buf ?? (await downloadFile(imp.s3Key!));
       const { kind, grid, delimiter, headerRowIndex, headers } = readTable(
         imp.fileName,
         buf
       );
-      const saved = isCompleteMap(given.columnMap)
-        ? null
-        : await activeLayout(imp.lawFirmId, headers);
+      const active = await activeLayout(imp.lawFirmId, headers);
+      const saved = isCompleteMap(given.columnMap) ? null : active;
       const map = isCompleteMap(given.columnMap)
         ? given.columnMap
         : usableMap(saved?.columnMap);
@@ -489,26 +510,92 @@ export class StatementImportService {
         payer: map.payer ?? null,
         amountSigned: map.amountSigned,
         meanings: map.meanings,
+        incomingColumn: map.incomingColumn,
         layout: layoutKey(headers),
       };
-      const parsed = extractRows(grid, columnMap, headerRowIndex);
-      const refusals = implausible(grid, headerRowIndex, columnMap, parsed);
-      if (refusals.length) {
-        const why = `Nothing was booked. ${refusals.join(' ')}`;
+      const everyFile = await confirmsAll();
+      const { parsed, refusals, differs, profile, effect, summary } = checkFile(
+        importId,
+        { grid, headerRowIndex },
+        columnMap,
+        active,
+        everyFile
+      );
+      const waits = parsed.questions.length > 0;
+      if (refusals.length && (waits || !given.override)) {
+        const why = `Nothing was booked. ${refusals.join(' ')} A manager can have it booked with a written reason.`;
         await notDone('needs_columns', why);
-        return saved ? null : why;
+        return saved && !given.confirm ? null : why;
       }
-      if (parsed.questions.length) {
+      if (waits) {
         await notDone('needs_columns', waitsFor(parsed.questions));
         return null;
       }
+      if (everyFile && !given.confirm) {
+        const why = `Nothing is booked yet: ${
+          summary.confirmBy === 'manager' ? 'a manager' : 'somebody'
+        } has to check the summary of this file and confirm it. ${summary.why.join(' ')}`.trim();
+        await notDone('needs_columns', why);
+        return given.columnMap ? why : null;
+      }
+      if (!everyFile && saved && differs.length) {
+        await notDone(
+          'needs_columns',
+          `Nothing was booked: this file differs from those the saved answer was confirmed on. ${differs.join(' ')} Check the columns and confirm them again.`
+        );
+        return null;
+      }
+      const manager = await StaffRolesService.staffCan(
+        actorId,
+        'money.reassign'
+      );
+      if (everyFile && summary.confirmBy === 'manager' && !manager) {
+        denied = notAllowed(
+          'money.reassign',
+          ['Nothing was booked.', ...summary.why].join(' ')
+        );
+        throw denied;
+      }
+      if (given.confirm && given.confirm !== summary.hash) return CHANGED;
+      const seen = given.override?.incoming;
+      const { incoming, outgoing, unclear, period } = effect;
+      if (
+        refusals.length &&
+        (incoming.count !== seen?.count || incoming.total !== seen.total)
+      )
+        return 'Nothing was booked: the figures of the file are not the ones you confirmed. Check them again.';
+      const figures = {
+        incoming: { count: incoming.count, total: incoming.total },
+        outgoing: { count: outgoing.count, total: outgoing.total },
+        unclear: unclear.count,
+        period,
+        balance: summary.balance,
+      };
+      const override =
+        refusals.length && given.override
+          ? {
+              reason: given.override.reason,
+              details: { refusals, ...figures },
+            }
+          : null;
       const head = grid
         .slice(0, headerRowIndex)
         .map((r) => (r ?? []).map(cellText).filter(Boolean).join(' '));
       const rows = await this.storeLines(
         imp,
         { fileKind: kind, columnMap },
-        { headers, savedId: saved?.id ?? null, actorId },
+        {
+          headers,
+          // A person vouches for this file: that is kept with the answer.
+          savedId: given.confirm ? null : (saved?.id ?? null),
+          actorId,
+          manager,
+          profile,
+          override,
+          confirmed: given.confirm
+            ? { hash: given.confirm, layoutId: active?.id ?? null, figures }
+            : null,
+        },
         parsed.rows,
         head,
         countFile(
@@ -521,7 +608,7 @@ export class StatementImportService {
       // A manager withdrew the saved answer meanwhile.
       if (!rows) {
         await unconfirmed();
-        return null;
+        return given.confirm ? CHANGED : null;
       }
       const { stored, earlier } = rows;
       for (const line of stored)
@@ -531,6 +618,7 @@ export class StatementImportService {
       await this.refreshCounts(importId);
       await syncDuplicateTasks(actorId);
     } catch (error) {
+      if (denied) throw denied;
       logger.error('[Statement] import failed', toErrorMeta(error));
       const message = error instanceof Error ? error.message : '';
       await notDone(
@@ -574,7 +662,20 @@ export class StatementImportService {
     imp: StatementImportRow,
     file: { fileKind: string; columnMap: StatementColumnMap },
     /** Without `savedId` the answers are new and are saved with the rows. */
-    answer: { headers: string[]; savedId: string | null; actorId: string },
+    answer: {
+      headers: string[];
+      savedId: string | null;
+      actorId: string;
+      manager: boolean;
+      profile: string[];
+      override: { reason: string; details: OverrideDetails } | null;
+      confirmed: {
+        hash: string;
+        /** The saved answer that counted for the summary. */
+        layoutId: string | null;
+        figures: Omit<OverrideDetails, 'refusals'>;
+      } | null;
+    },
     parsedRows: StatementRow[],
     head: string[],
     inFileItself: FileCount
@@ -612,6 +713,12 @@ export class StatementImportService {
         .from(statementImports)
         .where(eq(statementImports.id, importId));
       if (current?.state === 'done') return { stored: [], earlier: [] };
+      if (
+        answer.confirmed &&
+        ((await activeLayout(firmId, answer.headers, tx))?.id ?? null) !==
+          answer.confirmed.layoutId
+      )
+        return null;
       let layoutId = answer.savedId;
       if (layoutId) {
         const now = await activeLayout(firmId, answer.headers, tx);
@@ -621,8 +728,37 @@ export class StatementImportService {
           firmId,
           headers: answer.headers,
           columnMap: file.columnMap,
+          profile: answer.profile,
           actorId: answer.actorId,
+          manager: answer.manager,
           importId,
+        });
+      if (answer.confirmed)
+        await tx.insert(auditLogs).values({
+          userId: answer.actorId,
+          action: 'statement_confirmed',
+          resource: 'law_firm',
+          resourceId: firmId,
+          details: {
+            importId,
+            fileName: imp.fileName,
+            summary: answer.confirmed.hash,
+            manager: answer.manager,
+            ...answer.confirmed.figures,
+          },
+        });
+      if (answer.override)
+        await tx.insert(auditLogs).values({
+          userId: answer.actorId,
+          action: 'statement_refusal_overridden',
+          resource: 'law_firm',
+          resourceId: firmId,
+          details: {
+            importId,
+            fileName: imp.fileName,
+            reason: answer.override.reason,
+            ...answer.override.details,
+          },
         });
       const sameLines: StatementLineRow[] = hashes.length
         ? await tx
@@ -700,6 +836,17 @@ export class StatementImportService {
         .set({
           ...file,
           layoutId,
+          ...(answer.confirmed
+            ? { confirmedBy: answer.actorId, confirmedAt: new Date() }
+            : {}),
+          ...(answer.override
+            ? {
+                overrideReason: answer.override.reason,
+                overrideBy: answer.actorId,
+                overrideAt: new Date(),
+                overrideDetails: answer.override.details,
+              }
+            : {}),
           state: 'done',
           error: null,
           processedAt: new Date(),

@@ -1,72 +1,128 @@
 /**
  * What the answers of staff about a layout would do to the whole file,
- * shown before they confirm, and the answers that cannot be true. Those are
- * refused by the server, whoever gives them, and a saved answer that cannot
- * be true for a later file is not used for it.
+ * shown before they confirm, and amount columns that cannot be right. What
+ * else is refused, and who gets past it: ./gate.ts.
  */
 
 import {
+  bookingDateOf,
   parseAmount,
+  datedRows,
   tableHeaders,
   type ParsedStatement,
   type StatementColumnMap,
   type StatementRow,
 } from './columns';
 import { isBalanceHeading, isDebitHeading } from './direction';
+import type { Period } from './coverage';
 import type { CellValue } from './xlsx';
-
-export const EFFECT_SAMPLE = 5;
 
 export interface EffectRow {
   line: number;
   valueDate: string | null;
   amount: number | null;
+  /** The amount as the file has it. */
+  written: string;
   reference: string;
   payer: string;
-  /** Why it is unclear. */
+  /** What else the row says: "Code: A". It may show a wrong direction. */
+  other: string;
+  /** Why it is skipped. */
   reason: string | null;
 }
 interface EffectGroup {
   count: number;
   /** Without a sign, in EUR. */
   total: number;
-  /** The first rows of the file in this group. */
+  /** Every row of the file in this group: nobody confirms unseen rows. */
   rows: EffectRow[];
 }
 export interface LayoutEffect {
   incoming: EffectGroup;
   outgoing: EffectGroup;
-  unclear: Omit<EffectGroup, 'total'>;
+  /** Not booked: unclear, without a date, a balance or zero. */
+  unclear: Omit<EffectGroup, 'total'> & {
+    reasons: { reason: string; count: number }[];
+  };
+  /** First and last booking in the file. */
+  period: Period | null;
 }
 
 const NO_DATE = 'The value date could not be read.';
 
-const group = (rows: StatementRow[]): EffectGroup => ({
+/** Why a row is neither incoming nor outgoing; null if it is one. */
+const skipped = (r: StatementRow): string | null =>
+  !r.valueDate
+    ? NO_DATE
+    : r.direction === 'unknown' || r.amount == null
+      ? (r.reason ?? 'The amount could not be read.')
+      : r.amount === 0
+        ? 'The amount is zero.'
+        : null;
+
+const group = (
+  rows: StatementRow[],
+  amounts: string[],
+  mapped: (string | null)[]
+): EffectGroup => ({
   count: rows.length,
   total:
     rows.reduce((n, r) => n + Math.round(Math.abs(r.amount ?? 0) * 100), 0) /
     100,
-  rows: rows.slice(0, EFFECT_SAMPLE).map((r) => ({
+  rows: rows.map((r) => ({
     line: r.line,
     valueDate: r.valueDate,
     amount: r.amount,
+    written:
+      amounts.map((h) => r.raw[h]).find((t) => t && parseAmount(t) !== 0) ??
+      amounts.map((h) => r.raw[h]).find(Boolean) ??
+      '',
     reference: r.reference,
     payer: r.payer,
-    reason: r.reason ?? (r.valueDate ? null : NO_DATE),
+    other: Object.entries(r.raw)
+      .filter(([h]) => !mapped.includes(h))
+      .map(([h, text]) => `${h}: ${text}`)
+      .join(' · '),
+    reason: skipped(r),
   })),
 });
 
-/** The same three groups that storing the rows makes of them. */
-export function layoutEffect(rows: StatementRow[]): LayoutEffect {
-  const unclear = (r: StatementRow) =>
-    r.direction === 'unknown' || r.amount == null || !r.valueDate;
-  const { count, rows: first } = group(rows.filter(unclear));
+/**
+ * The groups that storing the rows makes of them. Everything that asks how
+ * many rows came in or went out asks here.
+ */
+export function layoutEffect(
+  parsed: Pick<ParsedStatement, 'rows' | 'headers' | 'amountColumns'>,
+  map?: StatementColumnMap
+): LayoutEffect {
+  const { rows } = parsed;
+  const amounts = parsed.amountColumns.map((i) => parsed.headers[i]);
+  const mapped = map
+    ? [map.valueDate, map.reference, map.payer, map.amount]
+    : [];
+  const left = rows.filter((r) => skipped(r));
+  const { count, rows: all } = group(left, amounts, mapped);
+  const reasons = new Map<string, number>();
+  for (const r of left)
+    reasons.set(skipped(r)!, (reasons.get(skipped(r)!) ?? 0) + 1);
+  const days = rows
+    .flatMap((r) => bookingDateOf(r.raw) ?? r.valueDate ?? [])
+    .sort();
+  const going = (direction: 'credit' | 'debit') =>
+    group(
+      rows.filter((r) => !skipped(r) && r.direction === direction),
+      amounts,
+      mapped
+    );
   return {
-    incoming: group(
-      rows.filter((r) => !unclear(r) && r.direction === 'credit')
-    ),
-    outgoing: group(rows.filter((r) => !unclear(r) && r.direction === 'debit')),
-    unclear: { count, rows: first },
+    period: days.length ? { from: days[0], to: days[days.length - 1] } : null,
+    incoming: going('credit'),
+    outgoing: going('debit'),
+    unclear: {
+      count,
+      rows: all,
+      reasons: [...reasons].map(([reason, n]) => ({ reason, count: n })),
+    },
   };
 }
 
@@ -102,48 +158,26 @@ export function isRunningBalance(
   );
 }
 
-/** Why this choice of columns and answers cannot be right; empty if it can. */
+/** Why the chosen amount column cannot be right; empty if it can. */
 export function implausible(
   grid: CellValue[][],
   headerRowIndex: number,
-  map: StatementColumnMap,
-  parsed: ParsedStatement
+  map: StatementColumnMap
 ): string[] {
   const headers = tableHeaders(grid, headerRowIndex);
-  const rows = grid.slice(headerRowIndex + 1);
+  const rows = datedRows(grid, headerRowIndex, headers.indexOf(map.valueDate));
   const chosen = headers.indexOf(map.amount);
   const mapped = [map.valueDate, map.reference, map.payer];
   const others = headers.flatMap((h, i) =>
     i === chosen || mapped.includes(h) || isBalanceHeading(h) ? [] : [i]
   );
-  if (
-    isBalanceHeading(map.amount) ||
-    isRunningBalance(
-      rows.map((r) => r ?? []),
-      chosen,
-      others
-    )
-  )
+  if (isBalanceHeading(map.amount) || isRunningBalance(rows, chosen, others))
     return [
       `The column "${map.amount}" is a running balance, not the amount of each payment. Choose the column with the amounts.`,
     ];
   if (isDebitHeading(map.amount))
     return [
       `The column "${map.amount}" holds outgoing payments. Choose the column with the incoming amounts.`,
-    ];
-  // An empty debit column is normal in a file with incoming payments only.
-  const debit = headers.find(
-    (h, i) =>
-      others.includes(i) && isDebitHeading(h) && rows.some((r) => cents(r?.[i]))
-  );
-  if (
-    debit &&
-    !parsed.questions.length &&
-    parsed.rows.some((r) => r.direction === 'credit') &&
-    !parsed.rows.some((r) => r.direction === 'debit')
-  )
-    return [
-      `Every payment would count as incoming, but the column "${debit}" shows outgoing ones. Check the columns and answers.`,
     ];
   return [];
 }

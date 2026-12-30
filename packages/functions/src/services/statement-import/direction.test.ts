@@ -28,7 +28,13 @@ const table = (
 const read = (...args: Parameters<typeof table>) =>
   table(...args).rows.map((r) => [r.direction, r.amount]);
 const asked = (...args: Parameters<typeof table>) =>
-  table(...args).questions.map((q) => (q.kind === 'signed' ? '±' : q.header));
+  table(...args).questions.map((q) =>
+    q.kind === 'signed'
+      ? '±'
+      : q.kind === 'pair'
+        ? q.headers.join('|')
+        : q.header
+  );
 const signed = { amountSigned: true };
 
 describe('direction of a row', () => {
@@ -181,12 +187,73 @@ describe('direction of a row', () => {
         staff,
         ['5,00', 'Ausgehend'],
         ['5,00', 'Überweisung'],
+        ['5,00', 'Gutschr. Überweisung'],
         ['-5,00', 'Ausgehend']
       )
     ).toEqual([
       ['unknown', 5],
+      ['unknown', 5],
       ['credit', 5],
       ['debit', -5],
+    ]);
+  });
+
+  it('a value in a debit column counts in every row, whatever staff said', () => {
+    const head = ['Betrag', 'Lastschriftbetrag', 'Lastschrift'];
+    const staff = { ...signed, meanings: { Lastschrift: 'none' as const } };
+    expect(
+      read(
+        head,
+        staff,
+        ['5,00', '', ''],
+        ['5,00', '0,00', ''],
+        ['5,00', '5,00', ''],
+        ['5,00', '', 'x'],
+        ['-3,50', '', '']
+      )
+    ).toEqual([
+      ['credit', 5],
+      ['credit', 5],
+      ['unknown', 5],
+      ['unknown', 5],
+      ['debit', -3.5],
+    ]);
+  });
+
+  it('"D" is a country only in a column without credit marks', () => {
+    const staff = { ...signed, meanings: { Land: 'none' as const } };
+    expect(
+      read(['Betrag', 'Land'], staff, ['5,00', 'D'], ['5,00', 'CH'])
+    ).toEqual([
+      ['credit', 5],
+      ['credit', 5],
+    ]);
+    expect(
+      read(['Betrag', 'Land'], staff, ['5,00', 'D'], ['5,00', 'C'])
+    ).toEqual([
+      ['unknown', 5],
+      ['credit', 5],
+    ]);
+  });
+
+  it('asks which of two columns is incoming when they are never both filled', () => {
+    const head = ['Spalte A', 'Spalte B'];
+    const rows = [
+      ['5,00', ''],
+      ['', '7,00'],
+    ];
+    expect(asked(head, { ...signed, amount: 'Spalte A' }, ...rows)).toEqual([
+      'Spalte A|Spalte B',
+    ]);
+    expect(read(head, { ...signed, amount: 'Spalte A' }, ...rows)).toEqual([
+      ['unknown', 5],
+      ['unknown', null],
+    ]);
+    expect(
+      read(head, { amount: 'Spalte A', incomingColumn: 'Spalte B' }, ...rows)
+    ).toEqual([
+      ['debit', -5],
+      ['credit', 7],
     ]);
   });
 

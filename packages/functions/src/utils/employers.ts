@@ -50,18 +50,38 @@ export function cleanNames(names: readonly string[]): string[] {
  * is the last employer and also goes to `employerName`, which the letters
  * and older app versions read. A save with only `employerName` replaces
  * that first name on a GPR claim and leaves the others.
+ *
+ * Own refund and surviving spouse ask for different people's employers (the
+ * client's, the late spouse's): changing between them drops the stored ones.
+ * No type yet counts as own refund, as in the client form.
  */
 export function employerPatch(
-  existing: { caseType: string; employerNames: string[] },
-  data: { employerName?: string; employerNames?: string[] }
+  existing: {
+    caseType: string;
+    claimType?: string | null;
+    employerNames: string[];
+  },
+  data: {
+    claimType?: string;
+    employerName?: string;
+    employerNames?: string[];
+  }
 ): { employerName?: string | null; employerNames?: string[] } {
+  const otherPerson =
+    existing.caseType === 'drv_refund' &&
+    data.claimType !== undefined &&
+    data.claimType !== (existing.claimType ?? 'own_refund');
   let names: string[];
   if (data.employerNames !== undefined) names = data.employerNames;
   else if (
     data.employerName !== undefined &&
     existing.caseType === 'drv_refund'
   )
-    names = [data.employerName, ...existing.employerNames.slice(1)];
+    names = [
+      data.employerName,
+      ...(otherPerson ? [] : existing.employerNames.slice(1)),
+    ];
+  else if (otherPerson) names = [];
   else return {};
   const employerNames = cleanNames(names);
   return { employerNames, employerName: employerNames[0] ?? null };

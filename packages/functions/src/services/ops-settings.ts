@@ -42,6 +42,9 @@
  *   and to which (same chapter). No manager by default: to all of them.
  * - "statement_warning": calendar days without a bank statement from the law
  *   firm until Funds received warns about it (same handover, ch. 07).
+ * - "statement_import": `confirm_every_file` (default on): nothing of a bank
+ *   statement is booked before a person confirmed its summary
+ *   (services/statement-import/confirm.ts).
  *
  * - "law_firm_monitor": after how many calendar days without a posting, a
  *   DRV letter or an account statement of the law firm the overview for
@@ -431,6 +434,15 @@ export type StatementWarningSetting = z.output<
 export const DEFAULT_STATEMENT_WARNING: StatementWarningSetting =
   statementWarningSettingSchema.parse({});
 
+export const statementImportSettingSchema = z.object({
+  confirm_every_file: z.boolean().default(true),
+});
+export type StatementImportSetting = z.output<
+  typeof statementImportSettingSchema
+>;
+export const DEFAULT_STATEMENT_IMPORT: StatementImportSetting =
+  statementImportSettingSchema.parse({});
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -578,6 +590,11 @@ const SETTINGS = {
     label: 'Warning when no bank statement arrives',
     schema: statementWarningSettingSchema,
     fallback: DEFAULT_STATEMENT_WARNING as unknown,
+  },
+  statement_import: {
+    label: 'Bank statements: a person confirms every file',
+    schema: statementImportSettingSchema,
+    fallback: DEFAULT_STATEMENT_IMPORT as unknown,
   },
 } as const;
 
@@ -811,6 +828,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_CLIENT_MORE_TIME;
+    }
+  }
+
+  /** When it cannot be read, a person confirms every file. */
+  static async statementImport(): Promise<StatementImportSetting> {
+    try {
+      return view('statement_import', await load())
+        .value as StatementImportSetting;
+    } catch (error) {
+      logger.error('Ops setting load failed', toErrorMeta(error));
+      return DEFAULT_STATEMENT_IMPORT;
     }
   }
 

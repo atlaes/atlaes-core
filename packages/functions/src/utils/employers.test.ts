@@ -45,6 +45,38 @@ describe('employers of a claim', () => {
     expect(employerPatch(gpr('SAP SE'), {})).toEqual({});
   });
 
+  it('drops them when the claim is for another person', () => {
+    const none = { employerNames: [], employerName: null };
+    const own = { ...gpr('SAP SE', 'Adecco'), claimType: 'own_refund' };
+    const spouse = { ...own, claimType: 'surviving_spouse' };
+    expect(employerPatch(own, { claimType: 'surviving_spouse' })).toEqual(none);
+    expect(employerPatch(spouse, { claimType: 'own_refund' })).toEqual(none);
+    expect(
+      employerPatch(
+        { ...own, claimType: null },
+        { claimType: 'surviving_spouse' }
+      )
+    ).toEqual(none);
+    // Named in the same save: these are the new person's.
+    expect(
+      employerPatch(own, {
+        claimType: 'surviving_spouse',
+        employerNames: ['Zolar'],
+      })
+    ).toEqual({ employerNames: ['Zolar'], employerName: 'Zolar' });
+    // The same type saved again changes nothing.
+    expect(employerPatch(own, { claimType: 'own_refund' })).toEqual({});
+    expect(
+      employerPatch({ ...own, claimType: null }, { claimType: 'own_refund' })
+    ).toEqual({});
+    expect(
+      employerPatch(
+        { ...own, caseType: 'bav_cashout' },
+        { claimType: 'surviving_spouse' }
+      )
+    ).toEqual({});
+  });
+
   it('shows the single field of an older claim', () => {
     expect(employersOf({ employerName: 'SAP SE', employerNames: [] })).toEqual([
       'SAP SE',

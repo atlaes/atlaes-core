@@ -3,7 +3,7 @@
  * within 14 days is never booked by itself and never thrown away; a manager
  * decides with evidence and a reason.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
@@ -17,7 +17,7 @@ import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { StaffTasksService } from '../staff-tasks';
-import { confirmLayout } from './test-layout';
+import { confirmLayout, trustFiles } from './test-layout';
 import { StatementImportService } from '.';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -72,6 +72,7 @@ const evidence = {
   duplicateEvidence: 'two decisions, two insurance numbers',
 };
 
+beforeEach(trustFiles);
 beforeAll(async () => {
   setInvoiceProviderForTests({
     name: 'none',

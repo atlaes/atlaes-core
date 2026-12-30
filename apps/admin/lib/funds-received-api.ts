@@ -37,6 +37,13 @@ export interface FirmMonitoring {
   };
 }
 
+/** A refused bank statement that a manager had booked. */
+export interface OverrideNote {
+  reason: string;
+  by: string | null;
+  at: string | null;
+}
+
 export interface BankStatement {
   id: string;
   firm: { id: string; name: string };
@@ -50,6 +57,9 @@ export interface BankStatement {
   period: (Period & { source: string | null; note: string | null }) | null;
   rows: number;
   counts: Partial<Record<LineStatus, number>>;
+  override: (OverrideNote & { refusals: string[] }) | null;
+  /** Who confirmed its summary; null if nobody had to. */
+  confirmed: { by: string | null; at: string } | null;
   /** complete null: imported before the rows of a file were counted. */
   check: { complete: boolean | null; reasons: string[] };
   /** Managers only. */
@@ -90,6 +100,8 @@ export interface IncomingPayment {
     | 'partly_paid'
     | 'paid'
     | null;
+  /** Its file was refused; why a manager had it booked. */
+  overrideReason: string | null;
 }
 
 export interface FundsAttention {
@@ -112,13 +124,16 @@ export interface ColumnMap {
   amountSigned?: boolean;
   /** Per column nobody could explain: debit/credit marks, or nothing. */
   meanings?: Record<string, ColumnMeaning>;
+  /** Of two amount columns never filled together: the incoming one. */
+  incomingColumn?: string;
 }
 
 export type ColumnMeaning = 'marks' | 'none';
 
 export type ColumnQuestion =
   | { kind: 'signed' }
-  | { kind: 'column'; header: string; values: string[] };
+  | { kind: 'column'; header: string; values: string[] }
+  | { kind: 'pair'; headers: [string, string] };
 
 export interface ColumnPreview {
   headers: string[];
@@ -126,12 +141,26 @@ export interface ColumnPreview {
   suggestedMap: Partial<ColumnMap>;
   /** What staff have to say about the direction for this choice. */
   questions: ColumnQuestion[];
-  /** Why the server will not accept this choice. */
+  /** Why the server will not accept this choice, except from a manager. */
   refusals: string[];
   /** What it does to the whole file; null while a question is open. */
   effect: ColumnEffect | null;
+  /** Who confirms it; null while a question is open. */
+  summary: FileSummary | null;
 }
 
+export interface FileSummary {
+  /** Sent back to confirm exactly what is shown. */
+  hash: string;
+  confirmBy: 'manager' | 'staff';
+  why: string[];
+  balance: {
+    status: 'matches' | 'differs' | 'not_checked';
+    text: string | null;
+  };
+}
+
+/** `rows` has every row of the group. */
 export interface EffectGroup {
   count: number;
   /** Not for unclear rows. */
@@ -140,15 +169,21 @@ export interface EffectGroup {
     line: number;
     valueDate: string | null;
     amount: number | null;
+    /** As the file has it. */
+    written: string;
     reference: string;
     payer: string;
+    /** The other cells of the row. */
+    other: string;
     reason: string | null;
   }[];
 }
 export interface ColumnEffect {
   incoming: EffectGroup;
   outgoing: EffectGroup;
-  unclear: EffectGroup;
+  unclear: EffectGroup & { reasons: { reason: string; count: number }[] };
+  /** First and last booking in the file. */
+  period: Period | null;
 }
 
 /** Money booked from a bank statement. */
@@ -164,6 +199,7 @@ export interface StatementBooking {
   name: string;
   /** Why it cannot be undone with its upload. */
   blocked: string | null;
+  override: OverrideNote | null;
 }
 
 export interface SavedLayout {
@@ -313,9 +349,17 @@ export async function withdrawLayout(
 
 export async function processStatement(
   id: string,
-  columnMap?: ColumnMap
+  columnMap?: ColumnMap,
+  /** Managers: book a refused file; the figures are those they were shown. */
+  override?: { reason: string; incoming: { count: number; total: number } },
+  /** The hash of the summary on the screen. */
+  confirm?: string
 ): Promise<void> {
-  await apiClient.post(`${BASE}/statements/${id}/process`, { columnMap });
+  await apiClient.post(`${BASE}/statements/${id}/process`, {
+    columnMap,
+    override,
+    confirm,
+  });
 }
 
 export async function savePeriod(
