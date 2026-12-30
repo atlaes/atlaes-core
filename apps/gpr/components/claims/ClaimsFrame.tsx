@@ -92,8 +92,8 @@ export function ClaimsFrame({
 
 /** Six sections; a section is on once the current step is in or past it. */
 function ClaimsProgress() {
-  const { currentStep, goToStep, claimType } = useClaimsStore();
-  const sections = sectionsFor(claimType);
+  const { currentStep, goToStep, claimType, orderFlow } = useClaimsStore();
+  const sections = sectionsFor(claimType, orderFlow);
   const current = sections.findIndex((s) =>
     s.steps.some((step) => step.name === currentStep)
   );
@@ -121,12 +121,13 @@ function ClaimsProgress() {
 /** "Your claim · Step 3 of 10 · Current Address" for the top bar. */
 export function claimStepTitle(
   stepName: string,
-  claimType?: ClaimType | null
+  claimType?: ClaimType | null,
+  orderFlow?: string | null
 ): string {
-  const steps = stepsFor(claimType);
+  const steps = stepsFor(claimType, orderFlow);
   const index = steps.indexOf(stepName as ClaimStepName);
   const label =
-    sectionsFor(claimType)
+    sectionsFor(claimType, orderFlow)
       .flatMap((s) => s.steps)
       .find((s) => s.name === stepName)?.label ?? '';
   return index < 0

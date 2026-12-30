@@ -1,10 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import SuccessModal from '../SuccessModal';
+import TickBox from '../TickBox';
+import { isOrderFirst } from '../form-state';
+import { canOrder, ORDER_COPY } from '../order-copy';
 import ErrorNotice from '../ErrorNotice';
 import {
   claimsKeys,
@@ -55,6 +58,8 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
 
   const [confirmAccuracy, setConfirmAccuracy] = useState(false);
   const [confirmAuthorization, setConfirmAuthorization] = useState(false);
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [earlyStart, setEarlyStart] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<SubmitError | null>(null);
   const [submitted, setSubmitted] = useState<Claim | null>(null);
@@ -68,10 +73,23 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
     claim?.confirmationAuthorizationAccepted,
   ]);
 
-  const canSubmit = confirmAccuracy && confirmAuthorization && !isSubmitting;
+  // Order first: this is the order with obligation to pay; the identity
+  // step follows it on the claim page.
+  const ordering = isOrderFirst(claim);
+  const canSubmit =
+    !isSubmitting &&
+    canOrder(
+      {
+        accuracy: confirmAccuracy,
+        authorization: confirmAuthorization,
+        terms: acceptTerms,
+      },
+      ordering
+    );
 
   /**
-   * After a failed call: a claim that is no longer a draft was submitted
+   * After a failed call (for an order: a failed redirect or a retry finds
+   * the same order): a claim that is no longer a draft was submitted
    * earlier (lost response, second tab) — the backend answers a repeat
    * submit with 409 and the PUT before it with 400. Shows the success
    * pop-up with the fresh claim; false when it is still a draft or the
@@ -108,7 +126,12 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
         claimId,
         stepName: 'finalConfirmation',
       });
-      setSubmitted(await submitMutation.mutateAsync(claimId));
+      setSubmitted(
+        await submitMutation.mutateAsync({
+          claimId,
+          earlyStart: ordering ? earlyStart : undefined,
+        })
+      );
     } catch (error) {
       if (await settleAlreadySubmitted()) return;
       if (httpStatus(error) === 409) {
@@ -135,8 +158,12 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
       <ClaimsStepContainer
         claimId={claimId}
         stepName="finalConfirmation"
-        title="Final Confirmation"
-        description="Please review and confirm the statements below to submit your claim."
+        title={ordering ? ORDER_COPY.title : 'Final Confirmation'}
+        description={
+          ordering
+            ? ORDER_COPY.description
+            : 'Please review and confirm the statements below to submit your claim.'
+        }
         hideContinue
       >
         <div className="claims-confirmation-section">
@@ -150,59 +177,68 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
             ) : null}
           </ErrorNotice>
 
-          <div className="claims-confirmation-checkboxes">
-            <label className="claims-checkbox-label">
-              <input
-                type="checkbox"
-                checked={confirmAccuracy}
-                onChange={(e) => setConfirmAccuracy(e.target.checked)}
-                className="claims-checkbox"
-                disabled={isSubmitting}
-              />
-              <div className="claims-checkbox-custom">
-                {confirmAccuracy && (
-                  <svg className="claims-checkbox-check" viewBox="0 0 12 12">
-                    <path
-                      d="M10 3L4.5 8.5L2 6"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      fill="none"
-                    />
-                  </svg>
-                )}
-              </div>
-              <span className="claims-checkbox-text">
-                I confirm that all information I provided is accurate and
-                complete to the best of my knowledge.
-              </span>
-            </label>
+          {ordering && (
+            <div className="claims-intro-info-box">
+              {[
+                ...ORDER_COPY.fee,
+                ...(claim?.deregistrationServiceRequested
+                  ? [ORDER_COPY.deregistration]
+                  : []),
+                ORDER_COPY.consequences,
+              ].map((line) => (
+                <div key={line} className="claims-intro-info-item">
+                  <Check className="w-4 h-4 text-primary" />
+                  <span>{line}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
-            <label className="claims-checkbox-label">
-              <input
-                type="checkbox"
-                checked={confirmAuthorization}
-                onChange={(e) => setConfirmAuthorization(e.target.checked)}
-                className="claims-checkbox"
-                disabled={isSubmitting}
-              />
-              <div className="claims-checkbox-custom">
-                {confirmAuthorization && (
-                  <svg className="claims-checkbox-check" viewBox="0 0 12 12">
-                    <path
-                      d="M10 3L4.5 8.5L2 6"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      fill="none"
-                    />
-                  </svg>
-                )}
-              </div>
-              <span className="claims-checkbox-text">
-                I authorize ATLAES GmbH to prepare my pension refund application
-                and share the required documents with Vividius Rechtsanwälte for
-                legal review and submission to the German pension authorities.
-              </span>
-            </label>
+          <div className="claims-confirmation-checkboxes">
+            <TickBox
+              checked={confirmAccuracy}
+              onChange={setConfirmAccuracy}
+              disabled={isSubmitting}
+            >
+              I confirm that all information I provided is accurate and complete
+              to the best of my knowledge.
+            </TickBox>
+            <TickBox
+              checked={confirmAuthorization}
+              onChange={setConfirmAuthorization}
+              disabled={isSubmitting}
+            >
+              I authorize ATLAES GmbH to prepare my pension refund application
+              and share the required documents with Vividius Rechtsanwälte for
+              legal review and submission to the German pension authorities.
+            </TickBox>
+            {ordering && (
+              <>
+                <TickBox
+                  checked={acceptTerms}
+                  onChange={setAcceptTerms}
+                  disabled={isSubmitting}
+                >
+                  {ORDER_COPY.acceptBefore}
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noopener"
+                    className="claims-link"
+                  >
+                    {ORDER_COPY.acceptLink}
+                  </a>
+                  {ORDER_COPY.acceptAfter}
+                </TickBox>
+                <TickBox
+                  checked={earlyStart}
+                  onChange={setEarlyStart}
+                  disabled={isSubmitting}
+                >
+                  {ORDER_COPY.earlyStart}
+                </TickBox>
+              </>
+            )}
           </div>
 
           <div className="claims-submit-section">
@@ -215,11 +251,13 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Submitting...</span>
+                  <span>{ordering ? ORDER_COPY.placing : 'Submitting...'}</span>
                 </>
               ) : (
                 <>
-                  <span>Submit my claim</span>
+                  <span>
+                    {ordering ? ORDER_COPY.button : 'Submit my claim'}
+                  </span>
                   <svg
                     className="w-5 h-5"
                     viewBox="0 0 24 24"
@@ -234,16 +272,22 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
             </button>
 
             <p className="claims-submit-note">
-              By submitting, you agree to our{' '}
-              <a
-                href="/terms"
-                target="_blank"
-                rel="noopener"
-                className="claims-link"
-              >
-                Terms & Conditions
-              </a>{' '}
-              and{' '}
+              {ordering ? (
+                'See also our '
+              ) : (
+                <>
+                  By submitting, you agree to our{' '}
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noopener"
+                    className="claims-link"
+                  >
+                    Terms & Conditions
+                  </a>{' '}
+                  and{' '}
+                </>
+              )}
               <a
                 href="/privacy-policy"
                 target="_blank"
@@ -262,6 +306,7 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
         <SuccessModal
           onClose={handleSuccessClose}
           claimNumber={claimNumber(claimId)}
+          ordered={ordering}
         />
       )}
     </>

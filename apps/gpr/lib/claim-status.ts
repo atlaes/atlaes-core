@@ -4,6 +4,7 @@
  * the two never contradict each other.
  */
 import { STEP_LABELS, type AccountStage } from './account-api';
+import { identityStepOpen } from '@/components/claims/form-state';
 import type { Claim, ClaimStatus } from './claims-api';
 
 /** 'closed' by us, 'stopped' by the client, 'ended': not known by whom. */
@@ -36,9 +37,12 @@ const STATUS_LABELS: Partial<Record<ClaimStatus, string>> = {
   rejected: 'Requires Attention',
 };
 
-export function claimStatusLabel(claim: StatusFields): string {
+export function claimStatusLabel(
+  claim: StatusFields & Partial<Pick<Claim, 'orderFlow' | 'completedSteps'>>
+): string {
   const ended = claim.accountStatus && endedAs(claim);
   if (ended) return ENDED_LABELS[ended];
+  if (identityStepOpen(claim)) return 'Confirm your identity';
   if (claim.status === 'draft') return 'In Progress';
   if (claim.status === 'completed') return 'Completed';
   const stage = claim.accountStatus as AccountStage | undefined;

@@ -10,7 +10,7 @@ import type {
   ClaimStepName,
   UpdateClaimRequest,
 } from '@/lib/claims-api';
-import { sectionsFor, stepsFor } from '@/lib/stores/claims-store';
+import { ORDER_FIRST, sectionsFor, stepsFor } from '@/lib/stores/claims-store';
 import { countryName } from '@/components/account/payout/bank-validation';
 
 // ------------------------------------------------- certifying authority
@@ -77,6 +77,34 @@ export function identitySubStepDone(
   return at(step) < at(current);
 }
 
+/** Order first: the certified form is asked for after the order. */
+export const isOrderFirst = (
+  claim: Pick<Claim, 'orderFlow'> | undefined
+): boolean => claim?.orderFlow === ORDER_FIRST;
+
+/** Handover v1.2 ch. 04, "Active identity step". */
+export const IDENTITY_AFTER_ORDER = {
+  title: 'Your online application is complete',
+  lead: 'Before your claim can be filed, your identity must be confirmed.',
+  download: 'Download my certificate',
+  upload: 'Upload my completed certificate',
+};
+
+/**
+ * The claim page shows the identity step: ordered, and the certified form
+ * has not arrived. The server marks the step with the upload.
+ */
+export function identityStepOpen(
+  claim: Pick<Claim, 'orderFlow' | 'status'> &
+    Partial<Pick<Claim, 'completedSteps'>>
+): boolean {
+  return (
+    isOrderFirst(claim) &&
+    (claim.status === 'submitted' || claim.status === 'processing') &&
+    !claim.completedSteps?.identityConfirmationForm
+  );
+}
+
 // ------------------------------------------------- review
 
 export interface MissingStep {
@@ -90,11 +118,13 @@ export interface MissingStep {
  * would send the client back there without a word.
  */
 export function missingBeforeConfirmation(
-  claim: Pick<Claim, 'claimType' | 'completedSteps'>,
+  claim: Pick<Claim, 'claimType' | 'completedSteps' | 'orderFlow'>,
   documents: Pick<ClaimDocument, 'documentRole'>[] | undefined
 ): MissingStep[] {
-  const labels = sectionsFor(claim.claimType).flatMap((s) => s.steps);
-  const steps = stepsFor(claim.claimType);
+  const labels = sectionsFor(claim.claimType, claim.orderFlow).flatMap(
+    (s) => s.steps
+  );
+  const steps = stepsFor(claim.claimType, claim.orderFlow);
   const noForm =
     !!documents &&
     !documents.some((d) => d.documentRole === 'certified_id_form');

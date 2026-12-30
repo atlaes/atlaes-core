@@ -1,0 +1,124 @@
+/** Order first, then identity (to-do 42) and the manual check (49). */
+import { beforeEach, describe, expect, it } from 'vitest';
+import { claimStatusLabel } from '@/lib/claim-status';
+import {
+  isNotRecognised,
+  manualCheckCopy,
+  uploadErrorMessage,
+} from '@/lib/upload-check';
+import type { Claim } from '@/lib/claims-api';
+import { stepsFor, useClaimsStore } from '@/lib/stores/claims-store';
+import { claimStepTitle } from './ClaimsFrame';
+import { identityStepOpen, missingBeforeConfirmation } from './form-state';
+import { canOrder, ORDER_COPY } from './order-copy';
+
+const done = (steps: string[]) =>
+  Object.fromEntries(steps.map((s) => [s, true])) as Claim['completedSteps'];
+
+describe('step order', () => {
+  beforeEach(() => useClaimsStore.getState().reset());
+
+  it('has no identity step before the order', () => {
+    for (const type of ['own_refund', 'surviving_spouse'] as const) {
+      const steps = stepsFor(type, 'order_first');
+      expect(steps).not.toContain('identityConfirmationForm');
+      expect(steps.slice(-3)).toEqual([
+        'signDocuments',
+        'reviewInformation',
+        'finalConfirmation',
+      ]);
+    }
+    expect(claimStepTitle('finalConfirmation', null, 'order_first')).toBe(
+      'Your claim · Step 9 of 9 · Confirm your order'
+    );
+  });
+
+  it('keeps the old order for claims started before', () => {
+    for (const flow of [null, undefined])
+      expect(stepsFor('own_refund', flow)).toContain(
+        'identityConfirmationForm'
+      );
+    useClaimsStore
+      .getState()
+      .initializeFromClaim(
+        done(stepsFor('own_refund').slice(0, 7)),
+        'own_refund'
+      );
+    expect(useClaimsStore.getState().currentStep).toBe(
+      'identityConfirmationForm'
+    );
+  });
+
+  it('goes from the signature to the review', () => {
+    const store = useClaimsStore.getState();
+    store.initializeFromClaim(done([]), 'own_refund', 'order_first');
+    store.goToStep('signDocuments');
+    store.goToNextStep();
+    expect(useClaimsStore.getState().currentStep).toBe('reviewInformation');
+  });
+
+  it('does not ask for the certified form before the order', () => {
+    const steps = stepsFor('own_refund', 'order_first');
+    const claim = {
+      claimType: 'own_refund' as const,
+      completedSteps: done(steps),
+    };
+    expect(
+      missingBeforeConfirmation({ ...claim, orderFlow: 'order_first' }, [])
+    ).toEqual([]);
+    expect(missingBeforeConfirmation(claim, [])).toHaveLength(1);
+  });
+});
+
+describe('the order', () => {
+  it('needs the Service Terms; the early start stays optional', () => {
+    const ticks = { accuracy: true, authorization: true, terms: false };
+    expect(canOrder(ticks, true)).toBe(false);
+    expect(canOrder({ ...ticks, terms: true }, true)).toBe(true);
+    expect(canOrder(ticks, false)).toBe(true);
+    expect(ORDER_COPY.button).toBe(
+      'Order refund service with obligation to pay'
+    );
+  });
+});
+
+describe('identity step after the order', () => {
+  const ordered = {
+    orderFlow: 'order_first',
+    status: 'submitted' as const,
+    completedSteps: done(['finalConfirmation']),
+  };
+  it('is open until the certified form has arrived', () => {
+    expect(identityStepOpen(ordered)).toBe(true);
+    expect(claimStatusLabel(ordered)).toBe('Confirm your identity');
+    expect(
+      identityStepOpen({
+        ...ordered,
+        completedSteps: done(['identityConfirmationForm']),
+      })
+    ).toBe(false);
+    for (const status of ['draft', 'rejected', 'completed'] as const)
+      expect(identityStepOpen({ ...ordered, status })).toBe(false);
+    expect(identityStepOpen({ ...ordered, orderFlow: null })).toBe(false);
+  });
+});
+
+describe('an upload the check did not recognise', () => {
+  const refused = {
+    response: { data: { error: 'Not a passport', code: 'not_recognised' } },
+  };
+  it('offers the manual check; a failed transfer is a retry', () => {
+    expect(isNotRecognised(refused)).toBe(true);
+    expect(isNotRecognised(new Error('Network Error'))).toBe(false);
+    expect(
+      isNotRecognised({ response: { data: { error: 'Too large' } } })
+    ).toBe(false);
+    expect(uploadErrorMessage(new Error('Network Error'))).toBe(
+      'The upload did not go through. Please try again.'
+    );
+    expect(uploadErrorMessage(refused)).toBe('Not a passport');
+    expect(manualCheckCopy('your passport').title).toBe(
+      "We couldn't verify your passport automatically"
+    );
+  });
+});

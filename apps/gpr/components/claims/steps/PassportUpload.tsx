@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Upload, Calendar, ChevronDown, Info } from 'lucide-react';
+import { Calendar, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
+import UploadZone from '../UploadZone';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import {
   useClaimQuery,
@@ -109,8 +110,6 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
 
   // Local state
   const [subStep, setSubStep] = useState<PassportSubStep>('upload');
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [isDragOver, setIsDragOver] = useState(false);
   // True while the client swaps an uploaded passport for another file.
   const [replacing, setReplacing] = useState(false);
   // Set when the file was saved but could not be read automatically.
@@ -169,99 +168,42 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
     }
   }, [hasPassport, subStep, replacing]);
 
-  const handleFileChange = async (file: File) => {
-    if (!file) return;
+  // Errors go to the upload box, which shows them or offers the manual
+  // check (UploadZone).
+  const handleFileChange = async (file: File, manualVerification: boolean) => {
+    // React Query mutation - returns OCR data directly, no race condition!
+    const result = await uploadMutation.mutateAsync({
+      claimId,
+      file,
+      role: 'passport',
+      manualVerification,
+    });
 
-    // Validate file type
-    const validTypes = [
-      'application/pdf',
-      'image/jpeg',
-      'image/jpg',
-      'image/png',
-    ];
-    if (!validTypes.includes(file.type)) {
-      setUploadError('Please upload a PDF, JPG, or PNG file');
-      return;
-    }
-
-    // Validate file size (10MB max)
-    if (file.size > 10 * 1024 * 1024) {
-      setUploadError('File size must be less than 10MB');
-      return;
-    }
-
-    setUploadError(null);
-
-    try {
-      // React Query mutation - returns OCR data directly, no race condition!
-      const result = await uploadMutation.mutateAsync({
-        claimId,
-        file,
-        role: 'passport',
-      });
-
-      console.log('[PassportUpload] Upload result:', result);
-      console.log('[PassportUpload] OCR data:', result.ocr);
-
-      // Set form data directly from OCR result, normalizing dates
-      if (result.ocr) {
-        const normalizedData = {
-          firstName: result.ocr.firstName || '',
-          lastName: result.ocr.lastName || '',
-          dateOfBirth: normalizeDateToISO(result.ocr.dateOfBirth),
-          gender: result.ocr.gender || '',
-          placeOfBirth: result.ocr.placeOfBirth || '',
-          nationality: result.ocr.nationality || '',
-          passportIssueDate: normalizeDateToISO(result.ocr.passportIssueDate),
-          passportExpiryDate: normalizeDateToISO(result.ocr.passportExpiryDate),
-          passportNumber: result.ocr.passportNumber || '',
-        };
-        console.log('[PassportUpload] Normalized form data:', normalizedData);
-        setFormData(normalizedData);
-        setOcrNotice(null);
-      } else {
-        console.log('[PassportUpload] No OCR data received');
-        setOcrNotice(
-          result.ocrError ||
-            'We could not read your passport automatically. Please enter the details below.'
-        );
-      }
-      setReplacing(false);
-
-      // Transition to details view
-      console.log('[PassportUpload] Transitioning to details view');
-      setSubStep('details');
-    } catch (error) {
-      console.error('[PassportUpload] Upload error:', error);
-      // Show the server's reason ("not a passport or national ID") instead
-      // of axios' "Request failed with status code 400".
-      const serverError = (
-        error as { response?: { data?: { error?: unknown } } }
-      )?.response?.data?.error;
-      setUploadError(
-        typeof serverError === 'string' && serverError
-          ? serverError
-          : error instanceof Error
-            ? error.message
-            : 'Upload failed'
+    // Set form data directly from OCR result, normalizing dates
+    if (result.ocr) {
+      const normalizedData = {
+        firstName: result.ocr.firstName || '',
+        lastName: result.ocr.lastName || '',
+        dateOfBirth: normalizeDateToISO(result.ocr.dateOfBirth),
+        gender: result.ocr.gender || '',
+        placeOfBirth: result.ocr.placeOfBirth || '',
+        nationality: result.ocr.nationality || '',
+        passportIssueDate: normalizeDateToISO(result.ocr.passportIssueDate),
+        passportExpiryDate: normalizeDateToISO(result.ocr.passportExpiryDate),
+        passportNumber: result.ocr.passportNumber || '',
+      };
+      setFormData(normalizedData);
+      setOcrNotice(null);
+    } else {
+      setOcrNotice(
+        result.ocrError ||
+          'We could not read your passport automatically. Please enter the details below.'
       );
     }
-  };
+    setReplacing(false);
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(false);
-    const file = e.dataTransfer.files[0];
-    if (file) handleFileChange(file);
-  };
-
-  const handleDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragOver(true);
-  };
-
-  const handleDragLeave = () => {
-    setIsDragOver(false);
+    // Transition to details view
+    setSubStep('details');
   };
 
   const handleInputChange = (field: string, value: string) => {
@@ -304,7 +246,6 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
     goToNextStep();
   };
 
-  const isUploading = uploadMutation.isPending;
   const isSubmitting = updateMutation.isPending || completeMutation.isPending;
   // Everything the backend requires at submission, nationality and place of
   // birth included; the passport dates stay optional.
@@ -336,35 +277,12 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
           setSubStep('details');
         }}
       >
-        <div
-          className={`claims-upload-zone ${isDragOver ? 'drag-over' : ''}`}
-          onDrop={handleDrop}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-        >
-          <div className="claims-upload-zone-content">
-            <Upload className="claims-upload-icon" />
-            <p className="claims-upload-text">
-              Choose a file or drag & drop it here
-            </p>
-            <p className="claims-upload-formats">PDF, JPG or PNG</p>
-
-            <label className="claims-upload-btn">
-              <input
-                type="file"
-                accept=".pdf,.jpg,.jpeg,.png"
-                onChange={(e) =>
-                  e.target.files?.[0] && handleFileChange(e.target.files[0])
-                }
-                disabled={isUploading}
-                hidden
-              />
-              {isUploading ? 'Uploading...' : 'Upload passport'}
-            </label>
-          </div>
-
-          {uploadError && <p className="claims-upload-error">{uploadError}</p>}
-        </div>
+        <UploadZone
+          document="your passport"
+          buttonText="Upload passport"
+          uploading={uploadMutation.isPending}
+          onFile={handleFileChange}
+        />
       </ClaimsStepContainer>
     );
   }
@@ -397,7 +315,6 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
             type="button"
             className="claims-link"
             onClick={() => {
-              setUploadError(null);
               setReplacing(true);
               setSubStep('upload');
             }}

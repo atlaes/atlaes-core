@@ -181,12 +181,14 @@ export function useUploadDocumentMutation() {
       claimId,
       file,
       role,
+      manualVerification,
     }: {
       claimId: string;
       file: File;
       role: ClaimDocumentRole;
+      manualVerification?: boolean;
     }): Promise<UploadDocumentResult> =>
-      claimsApi.uploadDocument(claimId, file, role),
+      claimsApi.uploadDocument(claimId, file, role, manualVerification),
     onSuccess: (_, { claimId }) => {
       queryClient.invalidateQueries({
         queryKey: claimsKeys.documents(claimId),
@@ -295,8 +297,13 @@ export function useSubmitClaimMutation() {
 
   return useMutation({
     // FinalConfirmation's note: "By submitting, you agree to our Terms".
-    mutationFn: (claimId: string) =>
-      claimsApi.submitClaim(claimId, TERMS_VERSION_ID),
+    mutationFn: ({
+      claimId,
+      earlyStart,
+    }: {
+      claimId: string;
+      earlyStart?: boolean;
+    }) => claimsApi.submitClaim(claimId, TERMS_VERSION_ID, earlyStart),
     // The detail cache is left alone: writing the submitted claim into it
     // would swap the wizard for the status page at once and unmount the
     // success pop-up. FinalConfirmation updates it when the pop-up closes.
