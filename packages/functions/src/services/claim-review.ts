@@ -329,7 +329,15 @@ export class ClaimReviewService {
       .where(
         and(
           eq(leads.type, GPR_ELIG_SIGNUP_TYPE),
-          eq(leads.email, u.email.trim().toLowerCase())
+          // The stored link survives a change of the account's e-mail; the
+          // address counts only for sign-ups without a link.
+          or(
+            eq(leads.userId, userId),
+            and(
+              isNull(leads.userId),
+              eq(leads.email, u.email.trim().toLowerCase())
+            )
+          )
         )
       )
       .orderBy(desc(leads.createdAt))

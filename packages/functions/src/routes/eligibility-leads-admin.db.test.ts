@@ -572,6 +572,47 @@ describe('sign-ups', () => {
       });
     });
 
+    it('still takes the filing date of the sign-up for the review', async () => {
+      const fileFrom = new Date(Date.now() + 90 * DAY)
+        .toISOString()
+        .slice(0, 10);
+      const later = { result: 'PROCEED_FROM_DATE', fileFrom };
+      const fileFromOf = async (claimId: string) => {
+        await ClaimReviewService.startReview(claimId, {
+          triggeredBy: 'system',
+          userId: null,
+        });
+        const [c] = await db
+          .select({
+            fileFrom: claimsTable.fileFrom,
+            reviewStatus: claimsTable.reviewStatus,
+          })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId));
+        expect(c.reviewStatus).toBe('pending');
+        return c.fileFrom;
+      };
+
+      const moved = await ordered('date');
+      await db.update(leads).set(later).where(eq(leads.id, moved.lead.id));
+      await inheritPartnerFromLeads(moved.userId, mail('date'));
+      await changeEmail(moved.claim.id, 'date-new');
+      expect(await fileFromOf(moved.claim.id)).toBe(fileFrom);
+
+      // Not linked: by e-mail, as before.
+      const unlinked = await ordered('date-mail');
+      await db.update(leads).set(later).where(eq(leads.id, unlinked.lead.id));
+      expect(await fileFromOf(unlinked.claim.id)).toBe(fileFrom);
+
+      // The next person at the old address has no part in that sign-up.
+      const next = await makeUser('date');
+      const [claim] = await db
+        .insert(claimsTable)
+        .values({ userId: next, caseType: 'drv_refund', status: 'submitted' })
+        .returning();
+      expect(await fileFromOf(claim.id)).toBeNull();
+    });
+
     it('goes back to "no account" when the account is deleted', async () => {
       const lead = await signup('gone');
       const userId = await makeUser('gone');
@@ -793,12 +834,25 @@ describe('what counts as client activity on a claim', () => {
       );
 
       if (source !== 'review') continue;
-      await db
-        .update(claimsTable)
-        .set({ lastCustomerActivityAt: old })
-        .where(eq(claimsTable.id, claim.id));
+      const reset = () =>
+        db
+          .update(claimsTable)
+          .set({ lastCustomerActivityAt: old })
+          .where(eq(claimsTable.id, claim.id));
+      await reset();
       await ClaimReviewService.closeCorrection(claim.id, userIds[0]);
       expect((await activity(claim.id))!.getTime()).toBe(old.getTime());
+
+      // A letter the client received from the pension office.
+      await reset();
+      await ClientUpdatesService.uploadLetter(
+        userId,
+        new File(['%PDF-1.4'], 'letter.pdf', { type: 'application/pdf' }),
+        {}
+      );
+      expect((await activity(claim.id))!.getTime(), 'letter').toBeGreaterThan(
+        old.getTime()
+      );
     }
   });
 
