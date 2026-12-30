@@ -629,7 +629,7 @@ export class StatementImportService {
     return !!since && Date.now() - since.getTime() < 10 * 60_000;
   }
 
-  private static async refreshCounts(
+  static async refreshCounts(
     importId: string,
     tx: any = db
   ): Promise<void> {
@@ -682,7 +682,10 @@ export class StatementImportService {
           amount: l.amount == null ? null : Number(l.amount),
           reference: l.reference ?? '',
           payer: l.payer ?? '',
-          status: l.status as StatementLineStatus,
+          // Who handles it outside the platform is not for the firm.
+          status: (forFirm && l.status === 'outside'
+            ? 'dismissed'
+            : l.status) as StatementLineStatus,
           matchReason: reason,
           matchReasonText: reason ? MATCH_REASON_TEXT[reason] : null,
           matchedCase: c

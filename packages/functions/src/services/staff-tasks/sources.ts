@@ -8,7 +8,12 @@
  *   application_review  GPR claim up for the ATLAES check → approved, sent
  *                       back for a correction, or no longer checked
  *   correction_review   client uploaded a requested correction → same
- *   drv_letter          letter uploaded by the firm → handled or dismissed
+ *   drv_letter          letter in the DRV letter queue → handled or
+ *                       dismissed; not for a client's copy of the decision,
+ *                       which has its payout alert
+ *   returned_document   client uploaded what the pension office asked for →
+ *                       marked as checked
+ *   outside_payment     payment handled outside the platform → acknowledged
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
  *
@@ -43,6 +48,11 @@ import {
   type LetterType,
 } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs } from '../../drizzle/schema/shared';
+import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
+import {
+  outsideHandoffs,
+  type OutsideHandoffRow,
+} from '../../drizzle/schema/outside-handoffs';
 import { leads, type Lead } from '../../drizzle/schema/leads';
 import {
   payoutTasks,
@@ -52,10 +62,13 @@ import {
   staffTasks,
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
-import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
+import { STAFF_TASK_TYPES, taskDueDate } from '../../utils/staff-tasks';
+import { OpsSettingsService } from '../ops-settings';
+import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { endedState, type EndedState } from '../claim-ended';
 import { alertOverdue } from './overdue';
 import {
+  addEvents,
   closeForSource,
   lockTask,
   openForSource,
@@ -74,11 +87,13 @@ export type AutomaticTaskType =
   | (typeof REVIEW_TYPES)[number]
   | 'eligibility_review'
   | 'drv_letter'
+  | 'returned_document'
   | 'payout_alert';
 const AUTOMATIC_TASK_TYPES: readonly AutomaticTaskType[] = [
   ...REVIEW_TYPES,
   'eligibility_review',
   'drv_letter',
+  'returned_document',
   'payout_alert',
 ];
 
@@ -246,6 +261,9 @@ async function openPendingReview(
 const letterKey = (id: string) => `drv_letter:${id}`;
 const leadKey = (id: string) => `eligibility_review:${id}`;
 const payoutKey = (id: string) => `payout_task:${id}`;
+const returnedKey = (customerTaskId: string) =>
+  `returned_document:${customerTaskId}`;
+const outsideKey = (handoffId: string) => `outside_payment:${handoffId}`;
 
 const LETTER_TITLES: Record<LetterType, string> = {
   refund_decision: 'Review DRV letter: refund decision',
@@ -257,9 +275,56 @@ const LETTER_TITLES: Record<LetterType, string> = {
 type LetterRow = typeof lawFirmLetters.$inferSelect;
 
 const letterOpen = (l: LetterRow) =>
-  l.status === 'needs_review' || l.nextStepStatus === 'pending';
+  // The client's copy of the decision is worked under its payout alert.
+  l.channel !== 'client_decision' &&
+  (l.status === 'needs_review' || l.nextStepStatus === 'pending');
 const letterTitle = (l: LetterRow) =>
-  l.claimId ? LETTER_TITLES[l.letterType] : 'Match DRV letter to a claim';
+  l.status === 'outside'
+    ? 'DRV letter handled outside: get the acknowledgement'
+    : l.claimId
+      ? LETTER_TITLES[l.letterType]
+      : l.knownClaimId
+        ? 'Confirm the claim of a DRV letter'
+        : 'Match DRV letter to a claim';
+/** The case, or the one it was handed in for while that is not confirmed. */
+const letterClaim = (l: LetterRow) => l.claimId ?? l.knownClaimId;
+/** Staff's e-mail letters count from the day the e-mail arrived. */
+const letterReceivedAt = (l: LetterRow) =>
+  l.channel === 'staff_email' && l.receivedDate
+    ? new Date(`${l.receivedDate}T12:00:00Z`)
+    : l.createdAt;
+
+/** A new day for an open task, with its trace. */
+async function redate(
+  tx: Executor,
+  task: StaffTaskRow,
+  dueDate: IsoDate,
+  by: By
+): Promise<void> {
+  if (task.dueDate === dueDate) return;
+  await tx
+    .update(staffTasks)
+    .set({ dueDate, overdueAlertedAt: null, updatedAt: new Date() })
+    .where(eq(staffTasks.id, task.id));
+  await addEvents(tx, task.id, by.actorId, [
+    {
+      action: 'due_date_changed',
+      from: task.dueDate,
+      to: dueDate,
+      reason: by.reason,
+    },
+  ]);
+}
+
+async function letterDue(tx: Executor, l: LetterRow): Promise<IsoDate> {
+  const { targets, closures } = await OpsSettingsService.forStaffTasks(tx);
+  return taskDueDate(
+    'drv_letter',
+    todayBerlin(letterReceivedAt(l)),
+    closures,
+    targets.drv_letter
+  );
+}
 
 const leadOpen = (l: Pick<Lead, 'status'>) => (l.status ?? 'open') === 'open';
 
@@ -402,16 +467,17 @@ export class StaffTaskSources {
         .from(lawFirmLetters)
         .where(eq(lawFirmLetters.id, letterId))
         .limit(1);
-      const other = !!l?.claimId && !(await isGprClaim(tx, l.claimId));
+      const claimId = l ? letterClaim(l) : null;
+      const other = !!claimId && !(await isGprClaim(tx, claimId));
       if (!task) {
         if (!l || !letterOpen(l) || other) return;
         return openForSource(tx, {
           type: 'drv_letter',
           dedupeKey: letterKey(l.id),
           source: { type: 'drv_letter', id: l.id },
-          claimId: l.claimId,
+          claimId,
           title: letterTitle(l),
-          receivedAt: l.createdAt,
+          receivedAt: letterReceivedAt(l),
           rule: 'drv_letter_received',
         });
       }
@@ -423,7 +489,7 @@ export class StaffTaskSources {
           tx,
           task,
           by.actorId,
-          { claimId: l.claimId, title: letterTitle(l) },
+          { claimId, title: letterTitle(l) },
           by.reason
         );
       } else if (task.status === 'open') {
@@ -435,6 +501,103 @@ export class StaffTaskSources {
           other ? 'Filed to a claim of another service' : by.reason
         );
       }
+    });
+  }
+
+  // ------------------------------------------- handled outside platform
+
+  /**
+   * Handed over, acknowledged or taken back. A letter keeps its task, due on
+   * the agreed day; a payment gets one, as unmatched payments have none.
+   */
+  static outsideChanged(
+    exec: Executor,
+    h: OutsideHandoffRow,
+    by: By
+  ): Promise<void> {
+    return guarded(exec, 'handled outside', { id: h.id }, async (tx) => {
+      const waiting = !h.acknowledgedAt && !h.reversedAt;
+      if (h.letterId) {
+        await this.letterChanged(tx, h.letterId, by);
+        const task = await taskByKey(tx, letterKey(h.letterId));
+        if (!task || task.status !== 'open') return;
+        const [l] = await tx
+          .select()
+          .from(lawFirmLetters)
+          .where(eq(lawFirmLetters.id, h.letterId))
+          .limit(1);
+        if (waiting) await redate(tx, task, h.deadline, by);
+        else if (h.reversedAt && l)
+          await redate(tx, task, await letterDue(tx, l), by);
+        return;
+      }
+      const task = await taskByKey(tx, outsideKey(h.id));
+      if (waiting && !task)
+        return openForSource(tx, {
+          type: 'outside_payment',
+          dedupeKey: outsideKey(h.id),
+          source: { type: 'outside_handoff', id: h.id },
+          claimId: null,
+          detail: `Reference outside the platform: ${h.externalReference}`,
+          receivedAt: h.createdAt,
+          dueDate: h.deadline,
+          rule: 'payment_handled_outside',
+          actorId: by.actorId,
+        });
+      if (!waiting && task?.status === 'open')
+        await setClosed(
+          tx,
+          task,
+          h.reversedAt ? 'cancelled' : 'done',
+          by.actorId,
+          by.reason
+        );
+    });
+  }
+
+  // ------------------------------------- documents returned by the client
+
+  /**
+   * The client uploaded a document for a request of the pension office, or
+   * staff checked one. One task per request, open while one of its files is
+   * not checked. Corrections of the ATLAES check have their own task.
+   */
+  static returnedDocuments(
+    exec: Executor,
+    claimId: string,
+    customerTaskId: string,
+    by: By
+  ): Promise<void> {
+    return guarded(exec, 'returned documents', { claimId }, async (tx) => {
+      const [first] = await tx
+        .select({ at: clientTaskDocuments.createdAt })
+        .from(clientTaskDocuments)
+        .where(
+          and(
+            eq(clientTaskDocuments.claimId, claimId),
+            eq(clientTaskDocuments.customerTaskId, customerTaskId),
+            isNull(clientTaskDocuments.reviewedAt)
+          )
+        )
+        .orderBy(clientTaskDocuments.createdAt)
+        .limit(1);
+      const task = await taskByKey(tx, returnedKey(customerTaskId));
+      if (!first) {
+        if (task?.status === 'open')
+          await setClosed(tx, task, 'done', by.actorId, by.reason);
+        return;
+      }
+      if (task?.status === 'open' || !(await isGprClaim(tx, claimId))) return;
+      await openForSource(tx, {
+        type: 'returned_document',
+        dedupeKey: returnedKey(customerTaskId),
+        source: { type: 'client_task', id: customerTaskId },
+        claimId,
+        receivedAt: first.at ?? new Date(),
+        rule: 'requested_document_uploaded',
+        actorId: by.actorId,
+        reopenReason: 'Another document uploaded',
+      });
     });
   }
 
@@ -604,10 +767,57 @@ export class StaffTaskSources {
         )
         .orderBy(lawFirmLetters.createdAt);
       for (const l of rows) {
-        if (l.claimId && !(await isGprClaim(db, l.claimId))) continue;
+        const claimId = letterClaim(l);
+        if (!letterOpen(l) || (claimId && !(await isGprClaim(db, claimId))))
+          continue;
         found.push({
           type: 'drv_letter',
           open: () => this.letterReceived(db, l.id),
+        });
+      }
+    }
+    if (wanted('returned_document')) {
+      // Only for the request that is still open: whether an older file was
+      // a correction of the ATLAES check is not kept with it.
+      const rows: { claimId: string; customerTaskId: string; at: Date }[] =
+        await db
+          .select({
+            claimId: clientTaskDocuments.claimId,
+            customerTaskId: clientTaskDocuments.customerTaskId,
+            at: sql<Date>`min(${clientTaskDocuments.createdAt})`.mapWith(
+              clientTaskDocuments.createdAt
+            ),
+          })
+          .from(clientTaskDocuments)
+          .innerJoin(
+            claimsTable,
+            eq(claimsTable.id, clientTaskDocuments.claimId)
+          )
+          .where(
+            and(
+              isNull(clientTaskDocuments.reviewedAt),
+              sql`claims.claims.open_customer_task->>'id' = ${clientTaskDocuments.customerTaskId}::text`,
+              sql`claims.claims.open_customer_task->>'source' is distinct from 'review'`,
+              noOpenTask(
+                'returned_document:',
+                clientTaskDocuments.customerTaskId
+              )
+            )
+          )
+          .groupBy(
+            clientTaskDocuments.claimId,
+            clientTaskDocuments.customerTaskId
+          );
+      for (const r of rows) {
+        if ((since && r.at < since) || !(await isGprClaim(db, r.claimId)))
+          continue;
+        found.push({
+          type: 'returned_document',
+          open: () =>
+            this.returnedDocuments(db, r.claimId, r.customerTaskId, {
+              actorId: null,
+              reason: 'Still to be checked',
+            }),
         });
       }
     }
@@ -719,6 +929,21 @@ export class StaffTaskSources {
           by
         );
       }
+      case 'client_task':
+        if (task.claimId)
+          return this.returnedDocuments(exec, task.claimId, sourceId, by);
+        return;
+      case 'outside_handoff': {
+        const [h] = await exec
+          .select()
+          .from(outsideHandoffs)
+          .where(eq(outsideHandoffs.id, sourceId))
+          .limit(1);
+        if (h) return this.outsideChanged(exec, h, by);
+        return guarded(exec, 'handoff gone', { sourceId }, async (tx) => {
+          await closeForSource(tx, { dedupeKeys: [outsideKey(sourceId)] }, by);
+        });
+      }
       case 'payout_task': {
         const [alert] = await exec
           .select({ claimId: payoutTasks.claimId })
@@ -816,6 +1041,10 @@ export const SOURCE_HINTS: Record<string, string> = {
   claim_review:
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
+  client_task:
+    'It closes when the documents are marked as checked under “From the client and the pension office” on the claim.',
+  outside_handoff:
+    'It closes when the acknowledgement is recorded under Unmatched payments.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
   internal_review:

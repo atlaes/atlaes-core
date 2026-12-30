@@ -293,6 +293,8 @@ export class PayoutEscrowService {
           'The client uploaded a copy of the decision. Check it, record who received it and when, verify the notification date and the objection deadline with Vividius and publish it.',
       }
     );
+    const { decisionArrived } = await import('../drv-letters/intake');
+    await decisionArrived(view.id, userId);
     return { decisionId: view.id };
   }
 

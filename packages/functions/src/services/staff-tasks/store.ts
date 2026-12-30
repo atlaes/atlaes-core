@@ -263,6 +263,9 @@ export interface SourceTask {
   sourceUrgent?: boolean;
   escalatedAt?: Date | null;
   receivedAt: Date;
+  /** Agreed for this work; default: the target from the settings. */
+  dueDate?: IsoDate;
+  hardDeadline?: IsoDate | null;
   rule: string;
   /** Staff member behind the event; null for a client, the firm, the system. */
   actorId?: string | null;
@@ -283,12 +286,14 @@ export async function openForSource(
   const { owners, targets, closures } =
     await OpsSettingsService.forStaffTasks(tx);
   const title = t.title ?? STAFF_TASK_TYPES[t.type].label;
-  const dueDate = taskDueDate(
-    t.type,
-    todayBerlin(t.receivedAt),
-    closures,
-    (targets as Partial<Record<StaffTaskType, number>>)[t.type]
-  );
+  const dueDate =
+    t.dueDate ??
+    taskDueDate(
+      t.type,
+      todayBerlin(t.receivedAt),
+      closures,
+      (targets as Partial<Record<StaffTaskType, number>>)[t.type]
+    );
   const ownerId = await eligibleOwner(
     tx,
     t.type,
@@ -304,6 +309,7 @@ export async function openForSource(
     escalatedAt: t.escalatedAt,
     ownerId,
     dueDate,
+    hardDeadline: t.hardDeadline,
     receivedAt: t.receivedAt,
     source: t.source,
     dedupeKey: t.dedupeKey,

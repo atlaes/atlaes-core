@@ -2606,6 +2606,8 @@ export class PayoutFlowService {
         ['decision_upload'],
         actor.id
       );
+      const { decisionLettersSettled } = await import('../drv-letters/intake');
+      await decisionLettersSettled(claimId, actor.id);
     } catch (error) {
       logger.error('Payout: upload task not closed', {
         claimId,

@@ -215,6 +215,7 @@ describe('targets', () => {
       correction_review: 2,
       eligibility_review: 1,
       drv_letter: 3,
+      returned_document: 2,
       payout_alert: 0,
       internal_review: 1,
     });

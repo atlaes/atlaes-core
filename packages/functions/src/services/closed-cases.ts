@@ -21,7 +21,10 @@ import {
   resolveCaseType,
   type ClaimDocumentRole,
 } from '../drizzle/schema/claims';
-import { clientLetters } from '../drizzle/schema/client-updates';
+import {
+  clientLetters,
+  clientTaskDocuments,
+} from '../drizzle/schema/client-updates';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
@@ -169,6 +172,11 @@ export async function classifyFile(
     .select({ id: documents.id })
     .from(documents)
     .where(eq(documents.s3Key, key));
+  // For a request (passport copy, certificates): application documents.
+  const requested = await db
+    .select({ claimId: clientTaskDocuments.claimId })
+    .from(clientTaskDocuments)
+    .where(inArray(clientTaskDocuments.documentId, docs));
   const [roles, letters, decisions, summaries, uploads, firmLetters, bills] =
     await Promise.all([
       db
@@ -221,6 +229,7 @@ export async function classifyFile(
     ...[...decisions, ...summaries, ...uploads, ...firmLetters, ...bills].map(
       (r) => ({ claimId: r.claimId, open: true })
     ),
+    ...requested.map((r) => ({ claimId: r.claimId, open: false })),
   ];
   return {
     claimIds: [

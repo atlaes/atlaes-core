@@ -1482,6 +1482,15 @@ export class ClientUpdatesService {
       };
     }
     if (Object.keys(patch).length) await this.patchCase(claimId, patch);
+    const returned = customerTaskOf(row);
+    if (
+      input.type === 'documents_forwarded' &&
+      returned &&
+      returned.source !== 'review'
+    ) {
+      const { ClientFilesService } = await import('../client-files');
+      await ClientFilesService.requestForwarded(claimId, returned.id, actor.id);
+    }
 
     let taskId: string | null = null;
     if (template) {
@@ -3008,7 +3017,8 @@ export class ClientUpdatesService {
     if (invalid) throw new Error(invalid);
     const ext = file.name.split('.').pop() || 'bin';
     const s3Key = `claims/${row.id}/letters/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    await uploadFile(s3Key, bytes, file.type);
     const [doc] = await db
       .insert(documents)
       .values({
@@ -3053,6 +3063,18 @@ export class ClientUpdatesService {
       row.id,
       { letterId: letter.id, documentId: doc.id }
     );
+    const { letterArrived } = await import('../drv-letters/intake');
+    await letterArrived({
+      channel: 'client_letter',
+      claimId: row.id,
+      documentId: doc.id,
+      uploadedBy: userId,
+      file: { name: file.name, type: file.type, size: file.size, s3Key },
+      bytes,
+      receivedDate: meta.receivedDate,
+      note: meta.note,
+      source: { type: 'client_letter', id: letter.id },
+    });
     return { letterId: letter.id, documentId: doc.id };
   }
 
@@ -3129,6 +3151,11 @@ export class ClientUpdatesService {
         ],
         claimUrl: adminCaseUrl(row.id),
       }).catch(() => false);
+      const { StaffTaskSources } = await import('../staff-tasks/sources');
+      await StaffTaskSources.returnedDocuments(db, row.id, customerTaskId, {
+        actorId: null,
+        reason: 'Document uploaded',
+      });
     }
     await this.audit(
       { id: userId, email: '' },

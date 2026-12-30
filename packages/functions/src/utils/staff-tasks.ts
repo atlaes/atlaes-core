@@ -45,6 +45,19 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
+  // Uploaded by the client for a request of the pension office. Handover
+  // ch. 05: two working days for "reviewing returned customer documents".
+  returned_document: {
+    label: 'Check document returned by the client',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
+  // A payment of a case outside the platform; due on the agreed day.
+  outside_payment: {
+    label: 'Payment handled outside: get the acknowledgement',
+    capability: 'cases.work',
+    targetWorkingDays: 0,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -96,6 +109,8 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
+  | 'client_task'
+  | 'outside_handoff'
   | 'internal_review';
 
 export type StaffTaskAction =

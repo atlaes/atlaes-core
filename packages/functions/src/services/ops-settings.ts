@@ -276,6 +276,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   correction_review: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  returned_document: taskOwner,
+  outside_payment: taskOwner,
   payout_alert: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
@@ -293,6 +295,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   correction_review: taskTarget('correction_review'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
+  returned_document: taskTarget('returned_document'),
   payout_alert: taskTarget('payout_alert'),
   internal_review: taskTarget('internal_review'),
 });

@@ -3133,7 +3133,8 @@ export class LawFirmService {
 
     const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
     const s3Key = `claims/${claimId}/correspondence/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    await uploadFile(s3Key, bytes, file.type);
 
     const item = await db.transaction(async (tx: any) => {
       const [doc] = await tx
@@ -3206,6 +3207,21 @@ export class LawFirmService {
       ].filter(Boolean),
       claimUrl: adminClaimUrl(claimId),
     }).catch(() => false);
+
+    const { letterArrived } = await import('./drv-letters/intake');
+    await letterArrived({
+      channel: 'firm_case',
+      claimId,
+      documentId: item.doc.id,
+      uploadedBy: userId,
+      file: { name: file.name, type: file.type, size: file.size, s3Key },
+      bytes,
+      lawFirmId: firmId,
+      receivedDate: input.receivedDate,
+      note: input.note,
+      source: { type: 'claim_correspondence', id: item.row.id },
+      correspondenceId: item.row.id,
+    });
 
     return {
       id: item.row.id,

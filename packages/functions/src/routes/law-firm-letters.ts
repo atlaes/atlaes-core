@@ -25,6 +25,7 @@ import {
   LetterError,
 } from '../services/law-firm-letters';
 import { PayoutFlowError } from '../services/payout-flow';
+import { letterQueue } from './drv-letters-admin';
 
 declare module 'hono' {
   interface ContextVariableMap {
@@ -273,5 +274,8 @@ adminLetters.post('/:id/complete', validateUuidParams('id'), async (c) => {
     return fail(c, error, 'Failed to release the next step');
   }
 });
+
+// Last, so that its GET /:id does not take /count.
+adminLetters.route('/', letterQueue);
 
 export default lawFirmLetters;

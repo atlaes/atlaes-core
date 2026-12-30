@@ -256,3 +256,23 @@ describe('when the cards on the page load again', () => {
     expect(cardsAreStale(at('a', true), at('a', true))).toBe(false);
   });
 });
+
+it('opens the place where letters, documents and outside payments are worked', () => {
+  const href = (over: object) => taskHref(task('t1', over), mine, true);
+  expect(
+    href({ type: 'drv_letter', source: { type: 'drv_letter', id: 'l1' } })
+  ).toContain('/letters?letter=l1');
+  expect(
+    href({
+      type: 'returned_document',
+      source: { type: 'client_task', id: 'x' },
+    })
+  ).toMatch(/^\/claims\/c1\?.*#client-files$/);
+  expect(
+    href({
+      type: 'outside_payment',
+      claim: null,
+      source: { type: 'outside_handoff', id: 'x' },
+    })
+  ).toMatch(/^\/payments\?.*#outside$/);
+});
