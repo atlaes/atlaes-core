@@ -110,8 +110,8 @@ export function identityStepOpen(
 // ------------------------------------------------- employers
 
 /**
- * The optional list of employers in the "work and address" step. It never
- * holds up the claim. `rows` null: the server does not know the list, so nothing is sent.
+ * The optional list of employers: in the "work and address" step, or with the
+ * late spouse's details on a surviving-spouse claim. It never holds up the claim. `rows` null: the server does not know the list, so nothing is sent.
  */
 export const employersUpdate = (
   rows: string[] | null

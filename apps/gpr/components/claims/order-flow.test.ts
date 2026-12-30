@@ -1,7 +1,10 @@
 /** Order first, then identity (to-do 42) and the manual check (49). */
 import { createHash } from 'crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { claimStatusLabel } from '@/lib/claim-status';
+import { EMPLOYERS_COPY } from '@/lib/employer-list';
 import {
   isNotRecognised,
   manualCheckCopy,
@@ -125,6 +128,51 @@ describe('employers in the address step', () => {
     expect(employersAnswer({ employerNames: ['A GmbH', 'B AG'] })).toBe(
       'A GmbH, B AG'
     );
+  });
+});
+
+describe('where the employers are asked', () => {
+  const read = (path: string) => readFileSync(join(__dirname, path), 'utf8');
+  // Step name -> component, as the claim page has it.
+  const page = read('../../app/claims/[id]/page.tsx');
+  const sourceOf = (step: string) => {
+    const component = page.match(new RegExp(`^  ${step}: (\\w+),$`, 'm'))?.[1];
+    expect(component, step).toBeTruthy();
+    return read(`steps/${component}.tsx`);
+  };
+
+  it.each([
+    ['own_refund', 'lastAddressInGermany'],
+    ['surviving_spouse', 'lateSpouse'],
+  ] as const)('%s: once, in %s, and saved there', (type, where) => {
+    for (const flow of ['order_first', null]) {
+      const asked = stepsFor(type, flow).flatMap((step) =>
+        [...sourceOf(step).matchAll(/<EmployersField\b/g)].map(() => step)
+      );
+      expect(asked).toEqual([where]);
+    }
+    expect(sourceOf(where)).toContain('...employersUpdate(employers)');
+  });
+
+  it('asks a surviving spouse about the late spouse', () => {
+    expect(sourceOf('lateSpouse')).toContain('whose="lateSpouse"');
+    expect(sourceOf('lastAddressInGermany')).not.toContain('whose=');
+    expect(EMPLOYERS_COPY.lateSpouse.label).toContain('late spouse’s');
+    expect(EMPLOYERS_COPY.lateSpouse.help).not.toMatch(/\byou worked\b/);
+    expect(EMPLOYERS_COPY.own.label).toBe('Employers in Germany');
+  });
+
+  it('shows them once on the review of each claim type', () => {
+    const review = sourceOf('reviewInformation');
+    const section = (title: string) => {
+      const from = review.indexOf(`title="${title}"`);
+      expect(from).toBeGreaterThan(0);
+      return review.slice(from, review.indexOf('</AccordionSection>', from));
+    };
+    const shown = /employersAnswer\(claim\) !== null/g;
+    expect(review.match(shown)).toHaveLength(2);
+    expect(section('Your late spouse').match(shown)).toHaveLength(1);
+    expect(section('Last Address in Germany').match(shown)).toHaveLength(1);
   });
 });
 
