@@ -176,8 +176,13 @@ router.post(
   }
 );
 
-const sendSchema = z.object({
+/** What the sender says about the dates in the text: `PromiseAnswer`. */
+const promiseAnswer = {
   promisedUpdateDate: isoDate.nullable().optional(),
+  otherDates: z.array(isoDate).max(50).optional(),
+};
+const sendSchema = z.object({
+  ...promiseAnswer,
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
   expectedTo: z.string().max(255).nullable().optional(),
@@ -586,10 +591,12 @@ router.get(
 const messageSchema = z.object({
   subject: z.string().max(CLIENT_MESSAGE_LIMITS.subject),
   body: z.string().max(CLIENT_MESSAGE_LIMITS.body),
+  ...promiseAnswer,
 });
 
 /**
- * POST /claims/:id/messages { subject, body } — e-mails the client and
+ * POST /claims/:id/messages { subject, body, promisedUpdateDate?,
+ * otherDates? } — e-mails the client and
  * records the message on the claim timeline. 409 with `problems` when it
  * was not sent (empty text, placeholder left, no address, SES failure).
  */

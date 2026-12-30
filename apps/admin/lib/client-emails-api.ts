@@ -15,6 +15,14 @@ export interface ClientMessageContext {
   signature: string;
   /** The only person who may write now; null: anyone who may. */
   personalContact?: { userId: string | null; name: string } | null;
+  /** The next update the client was promised; null: another service. */
+  nextUpdate?: { current: string | null; ended: boolean } | null;
+}
+
+/** What the sender says about the dates in an e-mail (lib/promise-rules). */
+export interface PromiseAnswer {
+  promisedUpdateDate?: string | null;
+  otherDates?: string[];
 }
 
 /** A senior person has the client contact themselves. */
@@ -162,7 +170,7 @@ export async function getMessageContext(claimId: string): Promise<ClientMessageC
 
 export function sendClientMessage(
   claimId: string,
-  input: { subject: string; body: string }
+  input: { subject: string; body: string } & PromiseAnswer
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/claims/${claimId}/messages`, input));
 }
@@ -207,7 +215,7 @@ export async function confirmDraftDates(taskId: string): Promise<void> {
 
 export function sendTask(
   taskId: string,
-  input: { promisedUpdateDate?: string | null; expectedTo?: string | null }
+  input: PromiseAnswer & { expectedTo?: string | null }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
 }

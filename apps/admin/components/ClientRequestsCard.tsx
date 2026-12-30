@@ -33,7 +33,10 @@ import {
 } from '@/lib/client-request-rules';
 import { getDocumentDownloadUrl } from '@/lib/admin-api';
 import { getMessageContext } from '@/lib/client-emails-api';
+import { emptyPromise, promiseView } from '@/lib/promise-rules';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
+import { PromisedDate } from '@/components/DraftAids';
+import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DocumentViewer, type ViewerDoc } from '@/components/DocumentViewer';
 import {
   Button,
@@ -630,7 +633,14 @@ function AskFields({
     onSuccess: ({ documentId, fileName }) =>
       set({ form: { documentId, fileName } }),
   });
-  const input = askInput(form);
+  const next = context.data?.nextUpdate;
+  const promise = form.mail?.promise ?? emptyPromise;
+  const input = askInput(
+    form,
+    form.mail && next
+      ? promiseView(promise, form.mail, next, todayBerlin()).answer
+      : undefined
+  );
   const save = useMutation({
     mutationFn: () => askClient(claimId, input!),
     onSuccess: (r) => onSaved(mailNote(r, !!input?.message)),
@@ -851,6 +861,18 @@ function AskFields({
               }
             />
           </Field>
+          {next && (
+            <PromisedDate
+              id="client-ask-promised"
+              subject={form.mail.subject}
+              body={form.mail.body}
+              form={promise}
+              next={next}
+              onChange={(changed, body) =>
+                set({ mail: { ...form.mail!, body, promise: changed } })
+              }
+            />
+          )}
         </>
       )}
       <FormButtons

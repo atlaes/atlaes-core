@@ -1,13 +1,13 @@
 /**
- * Where an e-mail to a client promises the next update, and by which date.
- * The same file is in the backend (services/client-updates/promise-text.ts)
- * and the admin app (lib/promise-text.ts), so that staff see while typing
- * what the server will read; promise.test.ts keeps both the same. No imports.
+ * The dates in an e-mail to a client. The same file is in the backend
+ * (services/client-updates/promise-text.ts) and the admin app
+ * (lib/promise-text.ts), so that staff see while typing what the server will
+ * read; promise.test.ts keeps both the same. No imports.
  *
- * Only a sentence in which WE will write counts ("you'll hear from us",
- * "we'll get back to you", "your next update") with "by 8 January 2027".
- * A deadline for the client, what the office will do or the day of a call
- * is no promise. Anything in between is `unclear` and is never guessed.
+ * `datesIn` finds every date, whatever the words around it: the check when
+ * an e-mail is sent (./promise.ts in the backend) stands on it alone.
+ * `readPromises` guesses from the words which date is our next update. It
+ * only fills in the field and gives hints; it never decides.
  */
 
 export interface PromiseFound {
@@ -255,4 +255,184 @@ export function readPromises(body: string): {
     if (readBefore(before)) add(m.index, false, null);
   }
   return { promises, unclear };
+}
+
+// ------------------------------------------------ every date in the text
+
+export interface DateFound {
+  /** As days; two where "8/1/2027" can be read both ways, none if impossible. */
+  isos: string[];
+  written: string;
+}
+
+/** English and German, long and short. */
+const NAMES = [
+  'jan(?:uary|uar)?|jaenner|jänner',
+  'feb(?:ruary|ruar)?',
+  'mar(?:ch)?|märz|maerz|mrz',
+  'apr(?:il)?',
+  'may|mai',
+  'june?|juni',
+  'july?|juli',
+  'aug(?:ust)?',
+  'sept?(?:ember)?',
+  'o[ck]t(?:ober)?',
+  'nov(?:ember)?',
+  'de[cz](?:ember)?',
+];
+const NAME = `(${NAMES.join('|')})`;
+const TH = '(?:st|nd|rd|th)?';
+const YEAR = "((?:19|20)\\d{2}\\b|['’]\\d{2}\\b)";
+const JOIN = '\\s*(?:-|–|—|/|&|\\band\\b|\\bor\\b|\\bto\\b)\\s*';
+
+const monthOf = (name: string): number => {
+  for (let n = 0; n < NAMES.length; n++)
+    if (new RegExp(`^(?:${NAMES[n]})$`, 'i').test(name)) return n + 1;
+  return 0;
+};
+
+const isoDay = (year: number, month: number, day: number): string | null => {
+  const at = new Date(Date.UTC(year, month - 1, day));
+  return month >= 1 &&
+    month <= 12 &&
+    at.getUTCMonth() === month - 1 &&
+    at.getUTCDate() === day
+    ? at.toISOString().slice(0, 10)
+    : null;
+};
+
+/** Without a year, the one that brings the day nearest to today. */
+function dayOf(
+  day: number,
+  month: number,
+  year: string | undefined,
+  today: string
+): string | null {
+  const now = Number(today.slice(0, 4));
+  if (year) {
+    const digits = Number(year.replace(/\D/g, ''));
+    if (digits > 99) return isoDay(digits, month, day);
+    // "12.03.80" is a day of birth.
+    return isoDay(
+      2000 + digits > now + 20 ? 1900 + digits : 2000 + digits,
+      month,
+      day
+    );
+  }
+  let best: string | null = null;
+  let least = Infinity;
+  for (let y = now + 1; y >= now - 1; y--) {
+    const iso = isoDay(y, month, day);
+    const away = iso ? Math.abs(Date.parse(iso) - Date.parse(today)) : least;
+    if (iso && away < least) {
+      best = iso;
+      least = away;
+    }
+  }
+  return best || isoDay(now + 2, month, day);
+}
+
+/** Every date in the text, in the order of the forms below. */
+export function datesIn(text: string, today: string): DateFound[] {
+  const found: DateFound[] = [];
+  const add = (written: string, isos: (string | null)[]) => {
+    const days: string[] = [];
+    for (const iso of isos) if (iso && days.indexOf(iso) < 0) days.push(iso);
+    found.push({ isos: days, written: written.replace(/\s+/g, ' ').trim() });
+  };
+  const each = (pattern: string, read: (m: RegExpExecArray) => void) => {
+    const re = new RegExp(pattern, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text))) {
+      // In the middle of a longer number or word.
+      if (/[\wäöü]/i.test(text.charAt(m.index - 1))) {
+        re.lastIndex = m.index + 1;
+        continue;
+      }
+      read(m);
+    }
+  };
+  const named = (
+    written: string,
+    day: string,
+    name: string,
+    year: string | undefined
+  ) => {
+    const n = Number(day);
+    if (n >= 1 && n <= 31) add(written, [dayOf(n, monthOf(name), year, today)]);
+  };
+
+  // "8 January 2027", "8th of Jan", "8. Januar", "8-Jan-2027", "8 to 11 May"
+  each(
+    `(?:(\\d{1,2})${TH}\\.?${JOIN})?(\\d{1,2})${TH}[\\s.-]*(?:of\\s+)?${NAME}\\b(?:[\\s,.-]*${YEAR})?`,
+    (m) => {
+      // "1. May we ask you ...": the number of a list.
+      if (
+        !m[4] &&
+        /^\d{1,2}\.\s/.test(m[0]) &&
+        /(?:^|\n)\s*$/.test(text.slice(0, m.index))
+      )
+        return;
+      if (m[1]) named(`${m[1]} ${m[3]}`, m[1], m[3], m[4]);
+      named(m[1] ? `${m[2]} ${m[3]}` : m[0], m[2], m[3], m[4]);
+    }
+  );
+  // "January 8, 2027", "Jan 8th", "January 8 to 11, 2027"
+  each(
+    `${NAME}\\b\\.?\\s+(?:the\\s+)?(\\d{1,2})${TH}\\b(?:${JOIN}(\\d{1,2})${TH}(?=,?\\s+${YEAR}))?(?:,?\\s+${YEAR})?`,
+    (m) => {
+      const year = m[5] || m[4];
+      named(m[3] ? `${m[1]} ${m[2]}` : m[0], m[2], m[1], year);
+      if (m[3]) named(`${m[1]} ${m[3]}`, m[3], m[1], year);
+    }
+  );
+  // "2027-01-08"
+  each('((?:19|20)\\d{2})[-/.](\\d{1,2})[-/.](\\d{1,2})(?!\\d)', (m) => {
+    const iso = isoDay(Number(m[1]), Number(m[2]), Number(m[3]));
+    if (iso) add(m[0], [iso]);
+  });
+  // The day comes first here; with "/" and "-" it may be the month.
+  const numbers = (
+    written: string,
+    a: string,
+    b: string,
+    year: string | undefined
+  ) => {
+    const isos = [dayOf(Number(a), Number(b), year, today)];
+    if (!/\./.test(written))
+      isos.push(dayOf(Number(b), Number(a), year, today));
+    if (isos[0] || isos[1]) add(written, isos);
+  };
+  // "08.01.2027", "8/1/27"
+  each(
+    '(\\d{1,2})\\s?([./-])\\s?(\\d{1,2})\\s?\\2\\s?(\\d{4}|\\d{2})(?!\\w)',
+    (m) => numbers(m[0], m[1], m[3], m[4])
+  );
+  // "08.01."
+  each('(\\d{1,2})\\.\\s?(\\d{1,2})\\.(?!\\s?\\d)', (m) =>
+    numbers(m[0], m[1], m[2], undefined)
+  );
+  // "by 8/1", "by 8.1"
+  each(
+    `(?:by|on|before|until|till|bis|zum|am)\\s+(?:the\\s+)?(?:${WEEKDAY},?\\s+)?(\\d{1,2})[./](\\d{1,2})(?![\\d\\w]|[./]\\s?\\d|\\.)`,
+    (m) => numbers(m[0], m[1], m[2], undefined)
+  );
+  return found;
+}
+
+/** The days ahead that a text names and nobody has accounted for. */
+export function datesAhead(
+  text: string,
+  today: string,
+  /** The next update, if one is promised. */
+  promised?: string | null
+): { iso: string; written: string }[] {
+  const ahead: { iso: string; written: string }[] = [];
+  for (const date of datesIn(text, today)) {
+    if (promised && date.isos.indexOf(promised) >= 0) continue;
+    const iso = date.isos.filter((d) => d > today)[0];
+    if (iso && !ahead.some((d) => d.iso === iso))
+      ahead.push({ iso, written: date.written });
+  }
+  return ahead.sort((a, b) => (a.iso < b.iso ? -1 : 1));
 }

@@ -12,6 +12,9 @@ import type {
   RequestEvent,
 } from './client-requests-api';
 
+import type { PromiseAnswer } from './client-emails-api';
+import type { PromiseForm } from './promise-rules';
+
 type FormatDate = (value: string | null, withTime?: boolean) => string;
 
 export const ACCEPTS_LABEL: Record<RequestAccepts, string> = {
@@ -148,7 +151,7 @@ export interface AskForm {
   /** From the page of a letter. */
   letterId?: string | null;
   form: { documentId: string; fileName: string } | null;
-  mail: { subject: string; body: string } | null;
+  mail: { subject: string; body: string; promise?: PromiseForm } | null;
 }
 
 export const emptyItem = (): AskItem => ({
@@ -173,7 +176,11 @@ export const mailNote = (
 };
 
 /** Null while something is missing. */
-export function askInput(f: AskForm): AskInput | null {
+export function askInput(
+  f: AskForm,
+  /** What the sender says about the dates in the e-mail. */
+  answer?: PromiseAnswer
+): AskInput | null {
   if (!f.items.length || f.items.some((i) => !i.text.trim())) return null;
   if (f.mail && (!f.mail.subject.trim() || !f.mail.body.trim())) return null;
   return {
@@ -191,6 +198,7 @@ export function askInput(f: AskForm): AskInput | null {
     message: f.mail && {
       subject: f.mail.subject.trim(),
       body: f.mail.body.trim(),
+      ...answer,
     },
   };
 }

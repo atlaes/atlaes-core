@@ -27,6 +27,7 @@ import {
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
+import type { ClientMessageInput } from '../client-messages';
 import {
   earlierVersions,
   makeEarlier,
@@ -212,6 +213,17 @@ const checkHistory = async (
   });
 };
 
+/** Before anything is saved: the dates in the e-mail are accounted for. */
+async function checkDates(
+  claimId: string,
+  message: ClientMessageInput | null | undefined
+) {
+  if (!message) return;
+  const { ClientMessagesService } = await import('../client-messages');
+  const problem = await ClientMessagesService.datesProblem(claimId, message);
+  if (problem) throw new ClientRequestError(problem, 409);
+}
+
 /**
  * A message staff wrote or checked; it goes out as they left it, once per
  * round of what it is about.
@@ -220,7 +232,7 @@ async function send(
   claimId: string,
   actor: StaffActor,
   requestIds: string[],
-  message: { subject: string; body: string } | null | undefined
+  message: ClientMessageInput | null | undefined
 ): Promise<MailResult> {
   if (!message) return { emailed: false, emailProblems: [] };
   const mine = await claimEmail(requestIds);
@@ -256,7 +268,7 @@ export interface AskInput {
   officeDeadline?: string | null;
   letterId?: string | null;
   formDocumentId?: string | null;
-  message?: { subject: string; body: string } | null;
+  message?: ClientMessageInput | null;
 }
 
 export class StaffRequests {
@@ -480,6 +492,7 @@ export class StaffRequests {
       )
         throw new ClientRequestError('Upload the form here first');
     }
+    await checkDates(claimId, input.message);
     const requestIds = await db.transaction(async (tx: any) => {
       const ids: string[] = [];
       await lockClaim(tx, claimId);
@@ -763,7 +776,7 @@ export class StaffRequests {
       accepts?: RequestAccepts;
       dueDate?: string | null;
       officeDeadline?: string | null;
-      message?: { subject: string; body: string } | null;
+      message?: ClientMessageInput | null;
     },
     actor: StaffActor
   ): Promise<MailResult> {
@@ -794,6 +807,7 @@ export class StaffRequests {
       input.officeDeadline === undefined
         ? undefined
         : realDate(input.officeDeadline, 'Office deadline');
+    await checkDates(request.claimId, input.message);
     await db.transaction(async (tx: any) => {
       const r = await reopenRequest(
         tx,

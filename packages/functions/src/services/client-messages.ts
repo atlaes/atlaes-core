@@ -16,8 +16,12 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../utils/db';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { auditLogs, users } from '../drizzle/schema/shared';
-import { claimCase, updatesOff } from './client-updates/case-columns';
-import { promiseOfText } from './client-updates/promise';
+import {
+  claimCase,
+  isClientUpdateCase,
+  updatesOff,
+} from './client-updates/case-columns';
+import { promiseOfText, type PromiseAnswer } from './client-updates/promise';
 import {
   personalSigner,
   signatureOf,
@@ -46,6 +50,12 @@ export interface ClientMessageContext {
   signature: string;
   /** The only person who may write now; null: anyone who may. */
   personalContact: { userId: string | null; name: string } | null;
+  /** The next update the client was promised; null: another service. */
+  nextUpdate: {
+    current: string | null;
+    /** Closed or stopped: nothing more can be promised. */
+    ended: boolean;
+  } | null;
 }
 
 export interface ClientMessageActor {
@@ -94,7 +104,42 @@ export function unresolvedPlaceholders(text: string): string[] {
   ];
 }
 
+export interface ClientMessageInput extends PromiseAnswer {
+  subject: string;
+  body: string;
+}
+
+type ClaimOfMessage = NonNullable<Awaited<ReturnType<typeof loadClaim>>>;
+
+const updatesEnded = (claim: ClaimOfMessage) =>
+  updatesOff(claim) || !!claim.stoppedAt;
+
+/** The next update this message promises. Only GPR cases have such updates. */
+function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
+  if (!isClientUpdateCase(claim) && !input.promisedUpdateDate)
+    return { date: null, problem: null };
+  const ended = updatesEnded(claim);
+  return promiseOfText({
+    ...input,
+    current: claim.nextClientUpdateDue,
+    today: todayIso(),
+    submissionDate: claim.submissionDate,
+    active: !ended && !!claim.submissionDate,
+    ended,
+    acknowledgement: true,
+  });
+}
+
 export class ClientMessagesService {
+  /** Why a message cannot go out as far as its dates go, before saving. */
+  static async datesProblem(
+    claimId: string,
+    input: ClientMessageInput
+  ): Promise<string | null> {
+    const claim = await loadClaim(claimId);
+    return claim && promiseIn(claim, input).problem;
+  }
+
   /** Who the message goes to and where replies land, for the compose box. */
   static async getContext(
     claimId: string
@@ -114,13 +159,19 @@ export class ClientMessagesService {
         ? signatureOf(person)
         : (names?.caseTeamName ?? MAIL_BRANDS[brand].team),
       personalContact: person && { userId: person.userId, name: person.name },
+      nextUpdate: isClientUpdateCase(claim)
+        ? {
+            current: updatesEnded(claim) ? null : claim.nextClientUpdateDue,
+            ended: updatesEnded(claim),
+          }
+        : null,
     };
   }
 
   static async send(
     claimId: string,
     actor: ClientMessageActor,
-    input: { subject: string; body: string }
+    input: ClientMessageInput
   ): Promise<SendClientMessageResult> {
     const claim = await loadClaim(claimId);
     if (!claim) throw new Error('Claim not found');
@@ -141,20 +192,10 @@ export class ClientMessagesService {
       );
     }
     if (!context.to) problems.push('The client has no e-mail address');
-    const promise =
-      updatesOff(claim) || claim.stoppedAt
-        ? null
-        : promiseOfText({
-            body,
-            current: claim.nextClientUpdateDue,
-            today: todayIso(),
-            submissionDate: claim.submissionDate,
-            active: !!claim.submissionDate,
-            acknowledgement: true,
-          });
+    const promise = promiseIn(claim, input);
     const takeover = await takeoverProblem(claimId, actor.id, body);
     if (takeover.problem) problems.push(takeover.problem);
-    if (promise?.problem) problems.push(promise.problem);
+    if (promise.problem) problems.push(promise.problem);
     if (problems.length) return { sent: false, problems };
 
     const ok = await sendClientMessageEmail(context.to!, {
@@ -178,7 +219,7 @@ export class ClientMessagesService {
       body,
       to: context.to,
       replyTo: context.replyTo,
-      ...(promise?.date ? { promisedUpdateDate: promise.date } : {}),
+      ...(promise.date ? { promisedUpdateDate: promise.date } : {}),
       adminUserId: actor.id,
       adminEmail: actor.email,
     };
@@ -198,7 +239,7 @@ export class ClientMessagesService {
         resourceId: claimId,
         details: { subject, to: context.to, replyTo: context.replyTo },
       });
-      if (promise?.date)
+      if (promise.date)
         await tx
           .update(claimCase)
           .set({ nextClientUpdateDue: promise.date, updatedAt: recordedAt })

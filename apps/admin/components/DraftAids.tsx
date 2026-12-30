@@ -1,7 +1,13 @@
 'use client';
 
 import type { ClientUpdateCase } from '@/lib/client-emails-api';
-import { promiseHint, promisedDates, putPromise } from '@/lib/promise-rules';
+import {
+  choosePromise,
+  promiseView,
+  tickDate,
+  type PromiseForm,
+} from '@/lib/promise-rules';
+import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { Button, Field, formatDate, inputClass } from '@/components/ui';
 
 /** What the pension office said last, beside the draft. For the team only. */
@@ -45,51 +51,57 @@ export function LatestCallNote({ data }: { data: ClientUpdateCase }) {
   );
 }
 
-/** The date of the next update. It lives in the text; this field edits it. */
+/**
+ * Which date in an e-mail is our next update, and one tick for each other
+ * day ahead. The server asks for the same (services/client-updates/promise).
+ */
 export function PromisedDate({
   id,
+  subject,
   body,
-  data,
-  onBody,
+  form,
+  next,
+  schedule,
+  action,
+  onChange,
 }: {
   id: string;
+  subject: string;
   body: string;
-  data: ClientUpdateCase;
-  onBody: (body: string) => void;
+  form: PromiseForm;
+  next: { current: string | null; ended: boolean };
+  schedule?: ClientUpdateCase['nextUpdate'];
+  action?: ClientUpdateCase['case']['nextOfficeAction'];
+  onChange: (form: PromiseForm, body: string) => void;
 }) {
-  const dates = promisedDates(body);
-  const date = dates.length === 1 ? dates[0] : '';
-  const next = data.nextUpdate;
-  const action = data.case.nextOfficeAction;
+  const view = promiseView(form, { subject, body }, next, todayBerlin());
+  const choose = (iso: string) => {
+    const changed = choosePromise(form, body, iso);
+    onChange(changed.form, changed.body);
+  };
   return (
-    <div className="space-y-1">
-      <Field
-        label="Next customer update"
-        htmlFor={id}
-        hint={promiseHint(body, { current: data.case.nextClientUpdateDue })}
-      >
+    <div className="space-y-2">
+      <Field label="Next update promised by" htmlFor={id} hint={view.hint}>
         <input
           id={id}
           type="date"
-          value={date}
-          max={next?.latest}
-          disabled={!dates.length}
-          onChange={(e) =>
-            e.target.value && onBody(putPromise(body, e.target.value))
-          }
+          value={view.date}
+          max={schedule?.latest}
+          disabled={next.ended}
+          onChange={(e) => choose(e.target.value)}
           className={`${inputClass} max-w-[200px]`}
         />
       </Field>
-      {next && (
+      {schedule && !next.ended && (
         <p className="text-xs text-gray-500">
-          {formatDate(next.suggested)}: Suggested based on the current
+          {formatDate(schedule.suggested)}: Suggested based on the current
           processing stage.
-          {!!dates.length && date !== next.suggested && (
+          {view.date !== schedule.suggested && (
             <Button
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => onBody(putPromise(body, next.suggested))}
+              onClick={() => choose(schedule.suggested)}
             >
               Use this date
             </Button>
@@ -100,6 +112,33 @@ export function PromisedDate({
         <p className="text-xs text-gray-500">
           Next pension office follow-up: {formatDate(action.dueDate)}
         </p>
+      )}
+      {!!view.others.length && (
+        <fieldset className="space-y-1">
+          <legend className="text-xs font-medium text-gray-700">
+            Other dates in this e-mail
+          </legend>
+          {view.others.map((other) => (
+            <label key={other.iso} className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={other.ticked}
+                onChange={(e) =>
+                  onChange(tickDate(form, other.iso, e.target.checked), body)
+                }
+              />
+              <span>
+                {other.label}: This date is not our next update
+                {other.likePromise && (
+                  <span className="block text-xs text-amber-800">
+                    The sentence reads as if it were. Check it.
+                  </span>
+                )}
+              </span>
+            </label>
+          ))}
+        </fieldset>
       )}
     </div>
   );

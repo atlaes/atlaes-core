@@ -41,6 +41,7 @@ import { personalSignoff } from '../personal-signoff';
 import { claimCase } from './case-columns';
 import { renderClientUpdateHtml } from './emails/send';
 import { ClientUpdatesService } from '.';
+import { sendDraft } from '../../test/send-draft';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
@@ -176,10 +177,10 @@ describe('personal takeover', () => {
     expect(draft.draftBody).toMatch(/\nRita Example\nHead of Claims$/);
     expect(draft.draftBody).not.toContain(TEAM);
 
-    const refused = await ClientUpdatesService.sendTask(draft.id, caseManager);
+    const refused = await sendDraft(draft.id, caseManager);
     expect(refused.problems.join()).toContain('Rita Example has taken over');
     expect(sent.updates).toEqual([]);
-    const res = await ClientUpdatesService.sendTask(draft.id, senior);
+    const res = await sendDraft(draft.id, senior);
     expect(res).toMatchObject({ sent: true, problems: [] });
     expect(sent.updates[0]).toMatchObject({
       fromName: 'Rita Example',

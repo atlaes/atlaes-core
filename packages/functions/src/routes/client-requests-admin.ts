@@ -94,6 +94,8 @@ const message = z
   .object({
     subject: required('Write a subject', CLIENT_MESSAGE_LIMITS.subject),
     body: required('Write the e-mail', CLIENT_MESSAGE_LIMITS.body),
+    promisedUpdateDate: isoDate.nullish(),
+    otherDates: z.array(isoDate).max(50).optional(),
   })
   .nullish();
 const reason = required('Give a reason', LIMITS.reason);

@@ -2789,7 +2789,7 @@ export class ClientUpdatesService {
    * Send the draft. Refuses with the pre-send problems when a placeholder
    * is unresolved, "nothing needed" appears while a task is open, or a
    * stated contact has no log entry. On success: task closed,
-   * lastClientUpdateSent = today, nextClientUpdateDue = the date in the text
+   * lastClientUpdateSent = today, nextClientUpdateDue = the promised date
    * (≤ 28 / ≤ 14 days); a routine acknowledgement keeps the existing date.
    */
   static async sendTask(
@@ -2797,6 +2797,8 @@ export class ClientUpdatesService {
     actor: Actor,
     options: {
       promisedUpdateDate?: IsoDate | null;
+      /** Days ahead in the text that are not our next update. */
+      otherDates?: IsoDate[];
       routineAcknowledgement?: boolean;
       statedContactDates?: IsoDate[];
       /** The address staff saw next to the draft. */
@@ -2935,8 +2937,11 @@ export class ClientUpdatesService {
       };
 
     const promise = promiseOfText({
+      subject: task.draftSubject ?? '',
       body: task.draftBody ?? '',
-      confirmed: options.promisedUpdateDate,
+      promisedUpdateDate: options.promisedUpdateDate,
+      otherDates: options.otherDates,
+      ended: isClosedCase(row) || !!row.clientUpdateStoppedAt,
       current: row.nextClientUpdateDue,
       today: facts.today,
       submissionDate: row.submissionDate,
@@ -2957,11 +2962,13 @@ export class ClientUpdatesService {
       actor.id,
       task.draftBody ?? ''
     );
-    const refused = promise.problem ?? takeover.problem;
-    if (refused)
+    const refused = [promise.problem, takeover.problem].filter(
+      (p): p is string => !!p
+    );
+    if (refused.length)
       return {
         sent: false,
-        problems: [refused],
+        problems: refused,
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
@@ -3011,9 +3018,10 @@ export class ClientUpdatesService {
     const template = task.templateKey as ClientUpdateTemplate;
     const routine =
       options.routineAcknowledgement ??
-      (isRoutineAcknowledgement(template) && !options.promisedUpdateDate);
-    // The date in the text, or the one the client has already. On a closed
-    // case the news is out; only a date promised again stays open.
+      // The field is filled in for every text with a date, receipts too.
+      isRoutineAcknowledgement(template);
+    // The promised date, or the one the client has already. On a closed
+    // case the news is out, and nothing new can be promised.
     const nextDue: IsoDate | null =
       promise.date ?? (isClosedCase(row) ? null : row.nextClientUpdateDue);
     const moves = !!promise.date || isClosedCase(row);

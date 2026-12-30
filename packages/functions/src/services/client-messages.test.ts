@@ -180,6 +180,23 @@ describe('ClientMessagesService.send', () => {
     });
   });
 
+  it('another service: dates in the text need no answer, and nothing is promised', async () => {
+    mocks.claimRows = [claim({ caseType: 'bav_cashout', applicationId: null })];
+    const message = {
+      subject: 'Hello',
+      body: "You'll hear from us by 11 January 2099.",
+    };
+    expect(
+      await ClientMessagesService.send(CLAIM, actor, message)
+    ).toMatchObject({ sent: true });
+    expect(
+      await ClientMessagesService.send(CLAIM, actor, {
+        ...message,
+        promisedUpdateDate: '2099-01-11',
+      })
+    ).toMatchObject({ sent: false });
+  });
+
   it('refuses empty text and leftover placeholders without sending', async () => {
     const result = await ClientMessagesService.send(CLAIM, actor, {
       subject: ' ',

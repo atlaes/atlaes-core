@@ -34,7 +34,8 @@ import {
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
-import { messagePromiseHint, promisedDates } from '@/lib/promise-rules';
+import { emptyPromise, promiseView } from '@/lib/promise-rules';
+import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
 import { needsEvidenceCheck } from '@/lib/client-update-rules';
 
@@ -67,15 +68,12 @@ function Composer({
   claimId,
   firstName,
   context,
-  promised,
   onClose,
   onSent,
 }: {
   claimId: string;
   firstName: string | null;
   context: ClientMessageContext;
-  /** The next-update date the client has; undefined: no such updates. */
-  promised?: string | null;
   onClose: () => void;
   onSent: () => void;
 }) {
@@ -83,14 +81,20 @@ function Composer({
   const [body, setBody] = useState(
     `${firstName ? `Dear ${firstName},` : 'Hello,'}\n\n\n\nKind regards,\n${context.signature}`
   );
+  const next = context.nextUpdate;
+  const [promise, setPromise] = useState(emptyPromise);
   const send = useMutation({
-    mutationFn: () => sendClientMessage(claimId, { subject, body }),
+    mutationFn: () =>
+      sendClientMessage(claimId, {
+        subject,
+        body,
+        ...(next ? promiseView(promise, { subject, body }, next, todayBerlin()).answer : {}),
+      }),
     onSuccess: (outcome) => {
       if (outcome.sent) onSent();
     },
   });
   // Free text may contain [brackets]; only {{tokens}} are refused.
-  const promise = promised === undefined ? null : messagePromiseHint(body, promised);
   const ready = !!context.to && !!subject.trim() && !!body.trim() && !draftPlaceholders(`${subject}\n${body}`).some((p) => p.startsWith('{{'));
 
   return (
@@ -128,7 +132,16 @@ function Composer({
         />
       </Field>
       <PlaceholderHint text={`${subject}\n${body}`} curlyOnly />
-      {promise && <p className="text-xs text-gray-700">Next customer update: {promise}</p>}
+      {next && (
+        <PromisedDate
+          id="client-message-promised"
+          subject={subject}
+          body={body}
+          form={promise}
+          next={next}
+          onChange={(form, text) => { setPromise(form); setBody(text); }}
+        />
+      )}
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -150,6 +163,7 @@ function DraftTask({
   template,
   data,
   to,
+  next,
   onChanged,
 }: {
   task: ClientUpdateTask;
@@ -157,6 +171,7 @@ function DraftTask({
   data: ClientUpdateCase;
   /** The client's address as shown here; the server compares it. */
   to: string | null;
+  next: { current: string | null; ended: boolean };
   onChanged: () => void;
 }) {
   const [subject, setSubject] = useState(task.draftSubject ?? '');
@@ -165,6 +180,7 @@ function DraftTask({
     setSubject(task.draftSubject ?? '');
     setBody(task.draftBody ?? '');
   }, [task.draftSubject, task.draftBody]);
+  const [promise, setPromise] = useState(emptyPromise);
   const dirty = subject !== (task.draftSubject ?? '') || body !== (task.draftBody ?? '');
 
   const save = useMutation({
@@ -180,7 +196,7 @@ function DraftTask({
   const send = useMutation({
     mutationFn: async () => {
       if (dirty) await updateTaskDraft(task.id, { draftSubject: subject, draftBody: body });
-      return sendTask(task.id, { promisedUpdateDate: promisedDates(body)[0] ?? null, expectedTo: to });
+      return sendTask(task.id, { ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
     },
     onSuccess: (outcome) => {
       if (outcome.sent || dirty) onChanged();
@@ -257,7 +273,16 @@ function DraftTask({
           {putDeadline.isError && <ErrorText error={putDeadline.error} fallback="Could not change the date" />}
         </div>
       )}
-      <PromisedDate id={`task-promised-${task.id}`} body={body} data={data} onBody={setBody} />
+      <PromisedDate
+        id={`task-promised-${task.id}`}
+        subject={subject}
+        body={body}
+        form={promise}
+        next={next}
+        schedule={data.nextUpdate}
+        action={data.case.nextOfficeAction}
+        onChange={(form, text) => { setPromise(form); setBody(text); }}
+      />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -324,6 +349,7 @@ export function ClientEmailsCard({
   const caseQuery = useQuery({ queryKey: caseKey, queryFn: () => getClientUpdateCase(claimId) });
   const refreshCase = () => {
     queryClient.invalidateQueries({ queryKey: caseKey });
+    queryClient.invalidateQueries({ queryKey: ['admin-client-message-context', claimId] });
     onSent();
   };
 
@@ -351,7 +377,6 @@ export function ClientEmailsCard({
           claimId={claimId}
           firstName={firstName}
           context={contextQuery.data}
-          promised={data?.case.nextClientUpdateDue}
           onClose={() => setComposing(false)}
           onSent={() => {
             setComposing(false);
@@ -399,7 +424,7 @@ export function ClientEmailsCard({
                   t.kind === 'senior_review' ? (
                     <SeniorReviewForm key={t.id} task={t} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} decided={!!data.case.decisionReceivedAt} onChanged={refreshCase} />
                   ) : (
-                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} onChanged={refreshCase} />
+                    <DraftTask key={t.id} task={t} template={t.templateKey ? templates.get(t.templateKey) : undefined} data={data} to={contextQuery.data?.to ?? null} next={contextQuery.data?.nextUpdate ?? { current: data.case.nextClientUpdateDue, ended: !!data.case.sequenceStoppedAt }} onChanged={refreshCase} />
                   )
                 )}
               </ul>

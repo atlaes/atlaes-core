@@ -3,7 +3,15 @@
  * and 71): failed tries in a row, what the caller proposes for the client,
  * and the one place the promised date is kept.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 import { Hono } from 'hono';
@@ -14,6 +22,11 @@ vi.mock('../services/client-updates/emails/send', async (original) => ({
   ...(await original<object>()),
   sendClientUpdateEmail: vi.fn(async () => mails.ok),
   sendTaskNoticeEmail: vi.fn(async () => true),
+}));
+
+vi.mock('../services/email', async (original) => ({
+  ...(await original<object>()),
+  sendClientMessageEmail: vi.fn(async () => true),
 }));
 
 import { db } from '../utils/db';
@@ -55,6 +68,10 @@ import clientUpdatesAdmin from './client-updates-admin';
 import officeCallsAdmin, { pensionOfficesAdmin } from './office-calls-admin';
 import staffHomeAdmin from './staff-home-admin';
 import staffTasksAdmin from './staff-tasks-admin';
+import { sendDraft } from '../test/send-draft';
+import { sendClientMessageEmail } from '../services/email';
+import { StaffRequests } from '../services/client-requests/staff';
+import { activeRequests } from '../services/client-requests/store';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const app = new Hono();
@@ -445,7 +462,7 @@ describe('what the caller proposes for the client', () => {
     });
 
     // Sent by the case manager: settled, and the sentence is used once.
-    const sent = await ClientUpdatesService.sendTask(draft.id, {
+    const sent = await sendDraft(draft.id, {
       id: ids.case_manager,
       email: 'x@example.com',
     });
@@ -618,17 +635,19 @@ describe('the promised date', () => {
     // A draft changes nothing, nor does a failed delivery.
     expect(await seen()).toEqual({ stored: day(8), account: day(8) });
     mails.ok = false;
-    expect((await ClientUpdatesService.sendTask(draft.id, actor())).sent).toBe(
-      false
-    );
+    expect((await sendDraft(draft.id, actor())).sent).toBe(false);
     mails.ok = true;
     expect(await seen()).toEqual({ stored: day(8), account: day(8) });
 
-    // Another date beside the text is refused.
+    // Another date in the field is refused, and so is an empty field.
     const other = await ClientUpdatesService.sendTask(draft.id, actor(), {
       promisedUpdateDate: day(5),
     });
-    expect(other.problems.join()).toContain('the date beside it');
+    expect(other.problems.join()).toContain(
+      `does not name ${formatLongDate(day(5))}`
+    );
+    const silent = await ClientUpdatesService.sendTask(draft.id, actor());
+    expect(silent.problems.join()).toContain('Next update promised by');
 
     const sent = await ClientUpdatesService.sendTask(draft.id, actor(), {
       promisedUpdateDate: next,
@@ -643,64 +662,136 @@ describe('the promised date', () => {
     vi.mocked(sendClientUpdateEmail).mockClear();
   });
 
-  it('a free message moves it only when its text names a new date', async () => {
+  /** The case, and the client's account. */
+  const shownOf = async (claimId: string, userId: string) => [
+    await due(claimId),
+    (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date,
+  ];
+  const writeTo = (
+    claimId: string,
+    text: string,
+    answer: { promisedUpdateDate?: string | null; otherDates?: string[] } = {}
+  ) =>
+    call('case_manager', 'POST', `/client-updates/claims/${claimId}/messages`, {
+      subject: 'Your application',
+      body: `Dear Mei,\n\n${text}`,
+      ...answer,
+    });
+  const by = (n: number) => formatLongDate(day(n));
+  beforeEach(() => vi.mocked(sendClientMessageEmail).mockClear());
+
+  it('a free message moves it only by the date in the field', async () => {
     const { claimId, userId } = await running(day(8));
-    const send = (text: string) =>
-      ClientMessagesService.send(claimId, actor(), {
-        subject: 'Your question',
-        body: `Dear Mei,\n\n${text}`,
-      });
-    expect((await send('Thank you, we have it.')).sent).toBe(true);
-    expect(await due(claimId)).toBe(day(8));
+    const seen = () => shownOf(claimId, userId);
+    expect((await writeTo(claimId, 'Thank you, we have it.')).status).toBe(200);
+    expect(await seen()).toEqual([day(8), day(8)]);
+    const far = await writeTo(claimId, `I'll update you by ${by(60)}.`, {
+      promisedUpdateDate: day(60),
+    });
+    expect(far.status).toBe(409);
+    expect(await seen()).toEqual([day(8), day(8)]);
     expect(
-      await send(`I'll update you again by ${formatLongDate(day(60))}.`)
-    ).toMatchObject({ sent: false });
-    expect(await due(claimId)).toBe(day(8));
-    const next = day(10);
-    expect(
-      (await send(`I'll update you again by ${formatLongDate(next)}.`)).sent
-    ).toBe(true);
-    expect(await due(claimId)).toBe(next);
-    expect(
-      (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date
-    ).toBe(next);
+      (
+        await writeTo(claimId, `Next update: ${by(10)}.`, {
+          promisedUpdateDate: day(10),
+        })
+      ).status
+    ).toBe(200);
+    expect(await seen()).toEqual([day(10), day(10)]);
   });
 
-  it('a free message: the text, the case and the account agree', async () => {
+  it('a promise in any words does not go out unnoticed', async () => {
     const { claimId, userId } = await running(day(8));
-    const send = (text: string) =>
-      ClientMessagesService.send(claimId, actor(), {
-        subject: 'Your application',
-        body: `Dear Mei,\n\n${text}`,
-      });
-    const by = (n: number) => formatLongDate(day(n));
-    const shown = async () => [
-      await due(claimId),
-      (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date,
-    ];
-    // The employer's deadline, and a call that was made.
+    const seen = () => shownOf(claimId, userId);
     for (const text of [
-      `Please get in touch with your former employer by ${by(3)}.`,
-      `We have been in touch with the pension office on ${by(-4)}.`,
+      `By ${by(11)} you'll hear from us again.`,
+      `Our team will be in touch by ${by(11)}.`,
+      `Next update: ${by(11)}.`,
+      `We'll transfer your refund by ${by(11)}.`,
     ]) {
-      expect((await send(text)).problems ?? []).toEqual([]);
-      expect(await shown()).toEqual([day(8), day(8)]);
+      // Neither without an answer nor with one about another day.
+      for (const answer of [{}, { otherDates: [day(12)] }]) {
+        const res = await writeTo(claimId, text, answer);
+        expect(res.status, text).toBe(409);
+        expect(res.body.problems.join()).toContain(by(11));
+        expect(res.body.problems.join()).toContain(
+          'This date is not our next update'
+        );
+      }
+      expect(await seen()).toEqual([day(8), day(8)]);
     }
+    expect(sendClientMessageEmail).not.toHaveBeenCalled();
+    // Ticked: it goes out and the client keeps the date they have.
+    const ticked = await writeTo(
+      claimId,
+      `We'll transfer your refund by ${by(11)}.`,
+      { otherDates: [day(11)] }
+    );
+    expect(ticked.status).toBe(200);
+    expect(await seen()).toEqual([day(8), day(8)]);
+    // Each day needs its own answer.
+    const two = `Please reply by ${by(3)}. By ${by(9)} you'll hear from us.`;
     expect(
-      await send(
-        `We'll keep you informed and get back to you by ${by(11)} at the latest.`
-      )
-    ).toMatchObject({ sent: true });
-    expect(await shown()).toEqual([day(11), day(11)]);
-    expect(await send(`We'll write to you again by ${by(9)}.`)).toMatchObject({
-      sent: true,
+      (await writeTo(claimId, two, { promisedUpdateDate: day(9) })).status
+    ).toBe(409);
+    expect(
+      (
+        await writeTo(claimId, two, {
+          promisedUpdateDate: day(9),
+          otherDates: [day(3)],
+        })
+      ).status
+    ).toBe(200);
+    expect(await seen()).toEqual([day(9), day(9)]);
+  });
+
+  it.each([
+    ['closed', () => ({ status: 'completed' })],
+    ['stopped', () => ({ clientUpdateStoppedAt: new Date() })],
+  ])('a %s case cannot be promised a next update', async (_name, change) => {
+    const { claimId } = await running(day(8));
+    await setCase(claimId, change());
+    const text = `You'll hear from us again by ${by(11)}.`;
+    const refused = await writeTo(claimId, text, {
+      promisedUpdateDate: day(11),
     });
-    expect(await shown()).toEqual([day(9), day(9)]);
-    // Not sure what it means: it does not go out.
-    expect(await send(`We'll have news by ${by(12)}.`)).toMatchObject({
-      sent: false,
-    });
-    expect(await shown()).toEqual([day(9), day(9)]);
+    expect(refused.status).toBe(409);
+    expect(refused.body.problems.join()).toContain('has no next update');
+    expect((await writeTo(claimId, text)).status).toBe(409);
+    expect(sendClientMessageEmail).not.toHaveBeenCalled();
+    expect(
+      (
+        await writeTo(claimId, `Your bank needs it by ${by(11)}.`, {
+          otherDates: [day(11)],
+        })
+      ).status
+    ).toBe(200);
+    expect(await due(claimId)).toBe(day(8));
+    expect(
+      (await ClientMessagesService.getContext(claimId))!.nextUpdate
+    ).toEqual({ current: null, ended: true });
+  });
+
+  it('a request to the client is not saved before its e-mail may go', async () => {
+    const { claimId } = await running(day(8));
+    const ask = (otherDates: string[]) =>
+      StaffRequests.ask(
+        claimId,
+        {
+          items: [{ text: 'Your passport', accepts: 'files' }],
+          dueDate: day(5),
+          message: {
+            subject: 'Your passport',
+            body: `Please answer by ${by(5)}.`,
+            otherDates,
+          },
+        },
+        actor()
+      );
+    await expect(ask([])).rejects.toThrow(by(5));
+    expect(await activeRequests(claimId)).toEqual([]);
+    expect(await ask([day(5)])).toMatchObject({ emailed: true });
+    expect(await activeRequests(claimId)).toHaveLength(1);
   });
 
   it('an old receipt does not move the promise back', async () => {
@@ -733,7 +824,7 @@ describe('the promised date', () => {
         draftBody: receipt(7),
       } as typeof clientUpdateTasks.$inferInsert)
       .returning();
-    const refused = await ClientUpdatesService.sendTask(task.id, actor());
+    const refused = await sendDraft(task.id, actor());
     expect(refused.sent).toBe(false);
     expect(refused.problems.join()).toContain(formatLongDate(day(14)));
     expect(await due(claimId)).toBe(day(14));
@@ -742,9 +833,10 @@ describe('the promised date', () => {
       { draftBody: receipt(14) },
       actor()
     );
-    expect(await ClientUpdatesService.sendTask(task.id, actor())).toMatchObject(
-      { sent: true, problems: [] }
-    );
+    expect(await sendDraft(task.id, actor())).toMatchObject({
+      sent: true,
+      problems: [],
+    });
     expect(await due(claimId)).toBe(day(14));
   });
 

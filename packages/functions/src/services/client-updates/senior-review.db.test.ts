@@ -47,6 +47,7 @@ import {
 } from './schedule';
 import { sendClientUpdateEmail } from './emails/send';
 import { ClientUpdatesService } from '.';
+import { sendDraft } from '../../test/send-draft';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const today = todayIso();
@@ -267,7 +268,7 @@ describe('six-month review', () => {
     // The internal reason is not in the text; the outcome is still to write.
     expect(m6b.draftBody).not.toContain('file from another office');
     expect(m6b.unresolvedPlaceholders).toEqual(['reviewOutcome']);
-    const early = await ClientUpdatesService.sendTask(m6b.id, manager);
+    const early = await sendDraft(m6b.id, manager);
     expect(early.problems).toContain('Unresolved placeholder in the draft');
 
     // A second click changes nothing.
@@ -283,7 +284,7 @@ describe('six-month review', () => {
       { variables: { reviewOutcome: 'The file moves between two offices.' } },
       manager
     );
-    const sent = await ClientUpdatesService.sendTask(m6b.id, manager);
+    const sent = await sendDraft(m6b.id, manager);
     expect(sent).toMatchObject({ sent: true, problems: [] });
   });
 
@@ -420,7 +421,7 @@ describe('sending', () => {
     const t = await draft(id, 'M3_ONWARD', {
       draftBody: `Hi Ana,\n\nNo news yet. You'll hear from me again by ${formatLongDate(promised)}.`,
     });
-    const res = await ClientUpdatesService.sendTask(t.id, manager);
+    const res = await sendDraft(t.id, manager);
     expect(res).toMatchObject({ sent: true, nextClientUpdateDue: promised });
     const entries = await timeline(id);
     expect(entries).toHaveLength(1);
@@ -437,9 +438,7 @@ describe('sending', () => {
     expect((await ClientUpdatesService.getTask(t.id))!.sentBody).toBe(
       t.draftBody
     );
-    await expect(ClientUpdatesService.sendTask(t.id, manager)).rejects.toThrow(
-      'not open'
-    );
+    await expect(sendDraft(t.id, manager)).rejects.toThrow('not open');
     expect(await timeline(id)).toHaveLength(1);
   });
 
@@ -448,15 +447,13 @@ describe('sending', () => {
     const t = await draft(id);
     const due = (await row(id)).nextClientUpdateDue;
     mails.ok = false;
-    const res = await ClientUpdatesService.sendTask(t.id, manager);
+    const res = await sendDraft(t.id, manager);
     expect(res.sent).toBe(false);
     expect((await ClientUpdatesService.getTask(t.id))!.status).toBe('open');
     expect((await row(id)).nextClientUpdateDue).toBe(due);
     expect(await timeline(id)).toEqual([]);
     mails.ok = true;
-    expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(
-      true
-    );
+    expect((await sendDraft(t.id, manager)).sent).toBe(true);
     expect(await timeline(id)).toHaveLength(1);
   });
 
@@ -467,7 +464,7 @@ describe('sending', () => {
       createdAt: new Date(Date.now() - 60_000),
     });
     await contact(id, { type: 'office_reply' });
-    const res = await ClientUpdatesService.sendTask(t.id, manager);
+    const res = await sendDraft(t.id, manager);
     expect(res.problems.join()).toContain('logged after this draft');
     // Saving other changes is not that check.
     await ClientUpdatesService.updateTaskDraft(
@@ -477,27 +474,23 @@ describe('sending', () => {
       },
       manager
     );
-    expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(
-      false
-    );
+    expect((await sendDraft(t.id, manager)).sent).toBe(false);
     expect(sendClientUpdateEmail).not.toHaveBeenCalled();
     await ClientUpdatesService.updateTaskDraft(
       t.id,
       { evidenceChecked: true },
       manager
     );
-    expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(
-      true
-    );
+    expect((await sendDraft(t.id, manager)).sent).toBe(true);
   });
 
   it('two drafts at once: one has to be discarded first', async () => {
     const id = await claim(addDays(today, -60));
     const a = await draft(id);
     const b = await draft(id, 'M1');
-    expect(
-      (await ClientUpdatesService.sendTask(a.id, manager)).problems.join()
-    ).toContain('Another update is waiting');
+    expect((await sendDraft(a.id, manager)).problems.join()).toContain(
+      'Another update is waiting'
+    );
     await ClientUpdatesService.discardDraft(b.id, 'Written twice', manager);
     expect((await ClientUpdatesService.getTask(b.id))!.status).toBe(
       'cancelled'
@@ -505,15 +498,13 @@ describe('sending', () => {
     await expect(
       ClientUpdatesService.discardDraft(b.id, 'Again', manager)
     ).rejects.toThrow('not open');
-    expect((await ClientUpdatesService.sendTask(a.id, manager)).sent).toBe(
-      true
-    );
+    expect((await sendDraft(a.id, manager)).sent).toBe(true);
   });
 
   it('refuses a recipient other than the one staff saw', async () => {
     const id = await claim(addDays(today, -60));
     const t = await draft(id);
-    const res = await ClientUpdatesService.sendTask(t.id, manager, {
+    const res = await sendDraft(t.id, manager, {
       expectedTo: 'someone-else@e2e.test',
     });
     expect(res.problems.join()).toContain('has changed');
@@ -537,14 +528,14 @@ describe('after a decision, before the payout invitation', () => {
       const [t] = await updates(id);
       expect(t.trigger).toBe('scheduled');
 
-      const first = await ClientUpdatesService.sendTask(t.id, manager);
+      const first = await sendDraft(t.id, manager);
       expect(first.sent).toBe(false);
       await ClientUpdatesService.updateTaskDraft(
         t.id,
         { draftBody: t.draftBody!.replace(/\[[^\]]*\]/g, 'x') },
         manager
       );
-      const untrue = await ClientUpdatesService.sendTask(t.id, manager);
+      const untrue = await sendDraft(t.id, manager);
       expect(untrue.problems.join()).toContain('correct the text');
 
       await ClientUpdatesService.updateTaskDraft(
@@ -553,7 +544,7 @@ describe('after a decision, before the payout invitation', () => {
         manager
       );
       // The date the client has is today: the text has to name the next one.
-      const dateless = await ClientUpdatesService.sendTask(t.id, manager);
+      const dateless = await sendDraft(t.id, manager);
       expect(dateless.problems.join()).toContain('when the next one comes');
       const next = addDays(today, 10);
       await ClientUpdatesService.updateTaskDraft(
@@ -563,7 +554,7 @@ describe('after a decision, before the payout invitation', () => {
         },
         manager
       );
-      const res = await ClientUpdatesService.sendTask(t.id, manager);
+      const res = await sendDraft(t.id, manager);
       expect(res).toMatchObject({ sent: true, problems: [] });
       expect(res.nextClientUpdateDue).toBe(next);
     });
@@ -615,7 +606,7 @@ describe('after a decision, before the payout invitation', () => {
         clientReviewBy: addDays(today, 7),
       } as typeof payoutDecisions.$inferInsert)
       .returning();
-    const held = await ClientUpdatesService.sendTask(t.id, manager);
+    const held = await sendDraft(t.id, manager);
     expect(held.problems.join()).toContain('has not been checked yet');
     expect((await ClientUpdatesService.getTask(t.id))!.status).toBe('open');
     expect(sendClientUpdateEmail).not.toHaveBeenCalled();
@@ -623,9 +614,7 @@ describe('after a decision, before the payout invitation', () => {
       .update(payoutDecisions)
       .set({ source: 'upload_rejected' })
       .where(eq(payoutDecisions.id, d.id));
-    expect((await ClientUpdatesService.sendTask(t.id, manager)).sent).toBe(
-      true
-    );
+    expect((await sendDraft(t.id, manager)).sent).toBe(true);
   });
 
   it('the account shows no promised date once it has passed', async () => {
@@ -738,7 +727,16 @@ it('an update sent later does not change who ended an older claim', async () => 
     { evidenceChecked: true },
     manager
   );
-  expect(await ClientUpdatesService.sendTask(t.id, manager)).toMatchObject({
+  // Nothing new can be promised on a closed case.
+  const promised = await sendDraft(t.id, manager);
+  expect(promised.sent).toBe(false);
+  expect(promised.problems.join()).toContain('has no next update');
+  await ClientUpdatesService.updateTaskDraft(
+    t.id,
+    { draftBody: 'Hi Ana,\n\nThe office sent your papers back.' },
+    manager
+  );
+  expect(await sendDraft(t.id, manager)).toMatchObject({
     sent: true,
   });
   expect(await timeline(id)).toHaveLength(1);
