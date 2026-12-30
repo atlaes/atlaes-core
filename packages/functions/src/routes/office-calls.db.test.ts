@@ -838,6 +838,34 @@ describe('what a caller writes and the client’s account', () => {
     expect(JSON.stringify(await account(userId))).not.toContain('TYPED');
   });
 
+  it('nor their label on a call to confirm the receipt', async () => {
+    const claimId = await makeClaim();
+    const userId = await ownClient(claimId);
+    await ClientUpdatesService.onSubmitted(claimId, day(-40));
+    const label = 'Confirm that the new office has received the application';
+    await plan(claimId, { type: 'confirm_receipt_new_office', label });
+    const res = await call(
+      'caller',
+      'PUT',
+      `/client-updates/claims/${claimId}/office-action`,
+      {
+        type: 'confirm_receipt_new_office',
+        label: 'FREE-TEXT',
+        dueDate: day(4),
+        owner: 'FREE-TEXT',
+      }
+    );
+    expect(res.status).toBe(200);
+    expect(await actionOf(claimId)).toMatchObject({
+      label,
+      reason: 'FREE-TEXT',
+      dueDate: day(4),
+    });
+    const shown = await account(userId);
+    expect(shown.whatWeAreDoingNext.action?.label).toBe(label);
+    expect(JSON.stringify(shown)).not.toContain('FREE-TEXT');
+  });
+
   it('a corrected entry leaves the account', async () => {
     const claimId = await makeClaim();
     const userId = await ownClient(claimId);
