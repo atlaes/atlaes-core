@@ -99,6 +99,8 @@ const REVIEW_TYPES = [
   'upload_check',
   'eligibility_review',
   'drv_letter',
+  'rejection_review',
+  'objection_deadline',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -157,6 +159,14 @@ export function taskTarget(
       hash: '',
       label: 'Open letter',
     };
+  if (t.source?.type === 'drv_rejection')
+    return t.claim
+      ? {
+          path: `/claims/${t.claim.id}`,
+          hash: 'rejection',
+          label: 'Open rejection',
+        }
+      : { path: '/letters', hash: '', label: 'Open letters' };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,

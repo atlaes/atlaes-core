@@ -18,6 +18,8 @@ const ROWS: [Row, string][] = [
   ['client_request', 'Client needs help or more time'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],
+  ['rejection_review', 'Possible DRV rejection'],
+  ['objection_deadline', 'Objection deadline'],
   ['outside_payment', 'Payment handled outside: acknowledgement'],
   ['payout_alert', 'Payment check'],
   ['possible_duplicate', 'Possible duplicate payment: a manager'],
@@ -86,7 +88,9 @@ export function StaffTaskOwnersCard() {
               key === 'senior_review' ||
               key === 'possible_duplicate' ||
               key === 'privacy_request' ||
-              key === 'retention_review';
+              key === 'retention_review' ||
+              key === 'rejection_review' ||
+              key === 'objection_deadline';
             const choices = managers
               ? reviewers.data
               : key === 'pension_office_call'

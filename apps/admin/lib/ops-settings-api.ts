@@ -64,6 +64,9 @@ export interface StaffTaskOwnersSetting {
   upload_check: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  /** Managers. */
+  rejection_review: string | null;
+  objection_deadline: string | null;
   outside_payment: string | null;
   payout_alert: string | null;
   /** A manager. */
@@ -91,7 +94,11 @@ export interface OfficeCallRulesSetting {
 export type StaffTaskTargetsSetting = Record<
   Exclude<
     keyof StaffTaskOwnersSetting,
-    'privacy_request' | 'retention_review' | 'pension_office_call'
+    | 'privacy_request'
+    | 'retention_review'
+    | 'pension_office_call'
+    | 'rejection_review'
+    | 'objection_deadline'
   >,
   number
 >;

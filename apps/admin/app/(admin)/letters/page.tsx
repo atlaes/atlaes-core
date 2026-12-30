@@ -61,6 +61,7 @@ import {
   inputClass,
   type Tone,
 } from '@/components/ui';
+import { LetterRejectionPanel } from '@/components/RejectionCard';
 
 /**
  * The one queue for DRV letters of every route (handover ch. 05): Needs
@@ -497,6 +498,7 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
         )}
         {l.decisionPublishedAt && <DuplicateHint letter={l} />}
         <InternalReview letter={l} passage={passage} />
+        <LetterRejectionPanel letterId={l.id} reads={l.letterType === 'rejection'} onChanged={refresh} />
         {can.nextStep && <NextStep letter={l} />}
         {can.handOver && (
           <OutsideForm item="letter" id={l.id} onChanged={refresh} />
@@ -897,8 +899,7 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       {action === 'record_decision' && isRejection && (
         <p className="text-sm text-red-700">
           This letter reads as a rejection, so it is not recorded as a refund
-          decision. Check the reason and the objection deadline with Anna, then
-          use “Mark handled” with a note.
+          decision. A manager uses “Record DRV rejection” above.
         </p>
       )}
       {action === 'record_decision' && (blocked || override) && (
