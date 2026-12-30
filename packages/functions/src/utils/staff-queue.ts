@@ -107,7 +107,11 @@ const TYPE_FILTERS: TypeFilter[] = [
       'identity_change_review',
     ],
   },
-  { key: 'drv_letters', label: 'DRV letters', types: ['drv_letter'] },
+  {
+    key: 'drv_letters',
+    label: 'DRV letters',
+    types: ['drv_letter', 'letter_original'],
+  },
   {
     key: 'payments',
     label: 'Payments',

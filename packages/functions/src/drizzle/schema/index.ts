@@ -23,6 +23,7 @@ export * from './closed-case-access';
 export * from './employer-evidence';
 export * from './service-events';
 export * from './law-firm-letters';
+export * from './letter-texts';
 export * from './submission-packs';
 export * from './eligibility-decisions';
 export * from './outside-handoffs';

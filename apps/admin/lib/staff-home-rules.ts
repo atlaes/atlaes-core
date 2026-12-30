@@ -100,6 +100,7 @@ const REVIEW_TYPES = [
   'identity_change_review',
   'eligibility_review',
   'drv_letter',
+  'letter_original',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -158,6 +159,8 @@ export function taskTarget(
       hash: '',
       label: 'Open letter',
     };
+  if (t.source?.type === 'letter_text')
+    return { path: `/letters/${t.source.id}`, hash: '', label: 'Open letter' };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,

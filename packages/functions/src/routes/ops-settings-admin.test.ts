@@ -117,6 +117,7 @@ describe('admin ops settings', () => {
       'office_call_rules',
       'statement_warning',
       'statement_import',
+      'letter_translation',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

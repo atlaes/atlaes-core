@@ -20,6 +20,10 @@ export const SCHEDULED_JOBS = {
     label: 'Retention trial runs (a list only, nothing is deleted)',
     dailyAtUtc: '05:30',
   },
+  letter_reading: {
+    label: 'DRV letters whose reading or translation got stuck',
+    dailyAtUtc: '05:45',
+  },
   application_reminders: {
     label: 'Reminders for unfinished applications (GPR)',
     hourlyAtMinute: 15,
@@ -52,6 +56,10 @@ export function itemProblems(
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;
+  }
+  if (job === 'letter_reading') {
+    const failed = count(result?.failed);
+    return failed ? `${failed} letters could not be taken up` : null;
   }
   if (job === 'payout_emails') {
     const invoices = result?.invoices as Record<string, unknown> | null;

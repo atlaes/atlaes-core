@@ -14,6 +14,8 @@
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
+ *   letter_original     DRV letter without a complete translation → a German
+ *                       reader checked the original (drv-letters/original-check)
  *   outside_payment     payment handled outside the platform → acknowledged
  *   eligibility_review  free review requested → replied or closed
  *   payout_alert        entry in claims.payout_tasks → done there
@@ -78,6 +80,7 @@ import {
 } from './client-requests';
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
+import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
 import {
   addEvents,
@@ -467,6 +470,7 @@ export class StaffTaskSources {
     by: By
   ): Promise<void> {
     return guarded(exec, 'letter changed', { letterId }, async (tx) => {
+      await syncOriginalTask(tx, letterId, by);
       const task = await taskByKey(tx, letterKey(letterId));
       const [l] = await tx
         .select()
@@ -958,6 +962,8 @@ export class StaffTaskSources {
       }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
+      case 'letter_text':
+        return syncOriginalTask(exec, sourceId, by);
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1104,6 +1110,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   claim_identity:
     'It closes when the reported changes are marked as checked under “Identity step” on the claim.',
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
+  letter_text:
+    'It closes when a German reader confirms the original on the letter.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

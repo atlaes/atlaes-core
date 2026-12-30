@@ -307,6 +307,30 @@ export const retentionCron = new sst.aws.Cron('RetentionCron', {
   },
 });
 
+// Daily check for DRV letters whose reading or translation got stuck. The
+// backend service does the same every few minutes; this run is the recorded
+// one. It reads letters like the backend, so it needs the bucket and the
+// Mistral key; translation itself is a setting and off by default.
+export const letterReadingCron = new sst.aws.Cron('LetterReadingCron', {
+  schedule: 'cron(45 5 * * ? *)',
+  function: {
+    handler: 'packages/functions/src/letter-reading-cron.handler.handler',
+    runtime: 'nodejs20.x',
+    timeout: '5 minutes',
+    memory: '512 MB',
+    vpc,
+    link: [postgres, bucket],
+    environment: {
+      APP_STAGE: $app.stage,
+      NODE_ENV: 'production',
+      MISTRAL_API_KEY: mistralApiKey.value,
+      MISTRAL_OCR_MODEL: process.env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest',
+      MISTRAL_EXTRACTION_MODEL:
+        process.env.MISTRAL_EXTRACTION_MODEL ?? 'mistral-medium-latest',
+    },
+  },
+});
+
 // Daily escrow payout e-mail engine (E1–E5, reminders, payout tasks).
 // 07:00 UTC = 08:00/09:00 Berlin, a client-friendly send time. With the time
 // left it retries missing Lexware invoices, so it needs the key: the

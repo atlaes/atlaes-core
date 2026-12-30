@@ -42,6 +42,8 @@
  *   and to which (same chapter). No manager by default: to all of them.
  * - "statement_warning": calendar days without a bank statement from the law
  *   firm until Funds received warns about it (same handover, ch. 07).
+ * - "letter_translation": English translation of DRV letters (`enabled`,
+ *   default off) and who may check a German original (`german_readers`).
  * - "statement_import": `confirm_every_file` (default on): nothing of a bank
  *   statement is booked before a person confirmed its summary
  *   (services/statement-import/confirm.ts).
@@ -348,6 +350,18 @@ export type ApplicationRemindersSetting = z.output<
 export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
   applicationRemindersSettingSchema.parse({});
 
+export const letterTranslationSettingSchema = z.object({
+  /** Off: no letter text is sent to the translation service. */
+  enabled: z.boolean().default(false),
+  /** Staff who may check a German original, besides the managers. */
+  german_readers: z.array(z.string().uuid()).max(50).default([]),
+});
+export type LetterTranslationSetting = z.output<
+  typeof letterTranslationSettingSchema
+>;
+export const DEFAULT_LETTER_TRANSLATION: LetterTranslationSetting =
+  letterTranslationSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -366,6 +380,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   identity_change_review: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  /** A German reader: a manager, or named in `letter_translation`. */
+  letter_original: taskOwner,
   outside_payment: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
@@ -401,6 +417,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   identity_change_review: taskTarget('identity_change_review'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
+  letter_original: taskTarget('letter_original'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
@@ -649,6 +666,11 @@ const SETTINGS = {
     schema: statementImportSettingSchema,
     fallback: DEFAULT_STATEMENT_IMPORT as unknown,
   },
+  letter_translation: {
+    label: 'DRV letters: English translation and German readers',
+    schema: letterTranslationSettingSchema,
+    fallback: DEFAULT_LETTER_TRANSLATION as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -670,7 +692,12 @@ export interface Actor {
 }
 
 const CACHE_MS = 30_000;
-let cache: { at: number; rows: Map<string, OpsSettingView> } | null = null;
+let cache: {
+  at: number;
+  rows: Map<string, OpsSettingView>;
+  /** Saved, but not in a form this version knows. */
+  invalid: Set<string>;
+} | null = null;
 
 /** Tests only (and after every change). */
 export function clearOpsSettingsCache(): void {
@@ -689,11 +716,15 @@ async function load(): Promise<Map<string, OpsSettingView>> {
     .from(opsSettings)
     .leftJoin(users, eq(users.id, opsSettings.updatedBy));
   const map = new Map<string, OpsSettingView>();
+  const invalid = new Set<string>();
   for (const r of rows) {
     if (!(r.key in SETTINGS)) continue;
     const key = r.key as OpsSettingKey;
     const parsed = SETTINGS[key].schema.safeParse(r.value);
-    if (!parsed.success) continue;
+    if (!parsed.success) {
+      invalid.add(key);
+      continue;
+    }
     map.set(key, {
       key,
       label: SETTINGS[key].label,
@@ -703,7 +734,7 @@ async function load(): Promise<Map<string, OpsSettingView>> {
       updatedByEmail: r.updatedByEmail ?? null,
     });
   }
-  cache = { at: Date.now(), rows: map };
+  cache = { at: Date.now(), rows: map, invalid };
   return map;
 }
 
@@ -914,6 +945,26 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('Ops setting load failed', toErrorMeta(error));
       return DEFAULT_STATEMENT_IMPORT;
+    }
+  }
+
+  /** When the setting cannot be read, nothing is sent for translation. */
+  /** Unknown counts as off: then no letter is sent anywhere. */
+  static async letterTranslation(): Promise<LetterTranslationSetting> {
+    return (
+      (await this.letterTranslationIfKnown()) ?? DEFAULT_LETTER_TRANSLATION
+    );
+  }
+
+  /** Null: it could not be loaded. For rules that must not be lifted by that. */
+  static async letterTranslationIfKnown(): Promise<LetterTranslationSetting | null> {
+    try {
+      const rows = await load();
+      if (cache?.invalid.has('letter_translation')) return null;
+      return view('letter_translation', rows).value as LetterTranslationSetting;
+    } catch (error) {
+      logger.error('Ops setting load failed', toErrorMeta(error));
+      return null;
     }
   }
 

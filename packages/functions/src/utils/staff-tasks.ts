@@ -57,6 +57,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
+  // Without a complete translation (services/drv-letters/original-check.ts).
+  letter_original: {
+    label: 'Check the German original of a DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
   // A payment of a case outside the platform; due on the agreed day, and
   // without one on the next working day.
   outside_payment: {
@@ -150,6 +156,7 @@ export type StaffTaskSource =
   | 'claim_upload'
   | 'claim_identity'
   | 'drv_letter'
+  | 'letter_text'
   | 'lead'
   | 'payout_task'
   | 'possible_duplicate'

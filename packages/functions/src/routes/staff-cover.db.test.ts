@@ -220,6 +220,7 @@ describe('targets', () => {
       upload_check: 2,
       eligibility_review: 1,
       drv_letter: 3,
+      letter_original: 1,
       payout_alert: 0,
       possible_duplicate: 1,
       internal_review: 1,

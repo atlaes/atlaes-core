@@ -19,6 +19,7 @@ const ROWS: [Row, string][] = [
   ['client_request', 'Client needs help or more time'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],
+  ['letter_original', 'DRV letter: a German reader for the original'],
   ['outside_payment', 'Payment handled outside: acknowledgement'],
   ['payout_alert', 'Payment check'],
   ['possible_duplicate', 'Possible duplicate payment: a manager'],

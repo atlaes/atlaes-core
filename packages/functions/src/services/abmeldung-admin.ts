@@ -17,7 +17,7 @@ import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { uploadFile } from '../utils/s3';
-import { logger } from '../utils/logger';
+import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, documents } from '../drizzle/schema/shared';
 import {
   claimsTable,
@@ -31,6 +31,10 @@ import {
 } from './abmeldung-ocr';
 import { putCurrentDocument } from './claim-document-versions';
 import { syncUploadTask } from './unchecked-uploads';
+import {
+  deregistrationChargeOf,
+  type DeregistrationCharge,
+} from './deregistration-charge';
 import { frozenReason } from './drv-pack-data-admin';
 
 export const ABMELDUNG_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
@@ -66,13 +70,17 @@ export interface AbmeldungAttachResult {
   filled: PackField[];
   /** Why the pack data was left alone, if it was. */
   packNote: string | null;
+  /** Whether the paid service still lacks its charge; null: not known. */
+  charge: DeregistrationCharge | null;
 }
 
 export class AbmeldungAdminService {
   static async attach(
     claimId: string,
     adminUserId: string,
-    file: File
+    file: File,
+    /** ATLAES obtained it as the paid service; not one the client sent. */
+    paidService = false
   ): Promise<AbmeldungAttachResult> {
     const [claim] = await db
       .select()
@@ -165,6 +173,7 @@ export class AbmeldungAdminService {
           action: 'abmeldung_attached',
           documentId: doc.id,
           filled: patch,
+          paidService,
         },
       });
       await tx.insert(auditLogs).values({
@@ -177,6 +186,7 @@ export class AbmeldungAdminService {
           fileName: file.name,
           ocrRead: read !== null,
           filled: patch,
+          paidService,
         },
       });
       return doc;
@@ -205,6 +215,14 @@ export class AbmeldungAdminService {
       read,
       filled,
       packNote,
+      // The certificate is saved: a problem here is no failed upload.
+      charge: await deregistrationChargeOf(claimId).catch((error) => {
+        logger.error('Deregistration charge not checked', {
+          claimId,
+          ...toErrorMeta(error),
+        });
+        return null;
+      }),
     };
   }
 }

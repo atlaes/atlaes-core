@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { DeregistrationCharge } from './deregistration-charge-rules';
 
 /** EUR 50 deregistration surcharge on a claim (backend migration 0028). */
 export interface DeregistrationSurcharge {
@@ -30,4 +31,19 @@ export async function setDeregistrationSurcharge(
     input
   );
   return data.deregistrationSurcharge;
+}
+
+export const chargeKey = (claimId: string) => [
+  'admin-deregistration-charge',
+  claimId,
+];
+
+/** Is the charge missing for a service that was ordered or done? */
+export async function getDeregistrationCharge(
+  claimId: string
+): Promise<DeregistrationCharge> {
+  const { data } = await apiClient.get(
+    `/admin/claims/${claimId}/deregistration-charge`
+  );
+  return data.charge;
 }
