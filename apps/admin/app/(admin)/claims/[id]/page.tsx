@@ -26,6 +26,7 @@ import {
 import { V0901AnswersCard } from '@/components/V0901AnswersCard';
 import { DrvPackDataCard } from '@/components/DrvPackDataCard';
 import { LateSpouseCard } from '@/components/LateSpouseCard';
+import { employersShown } from '@/lib/claim-employer-rules';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
@@ -390,6 +391,7 @@ export default function ClaimDetailPage() {
   const nextStatuses = VALID_TRANSITIONS[claim.status] || [];
   const currentRoute: ClaimHandlingRoute = claim.handlingRoute ?? 'direct';
   const isBav = claim.caseType === 'bav_cashout';
+  const employers = employersShown(claim);
   const isDrv = claim.caseType === 'drv_refund';
   // DRV refunds label the route "Submission route" (direct spec 29 Oct 2026).
   const routeLabel = (r: ClaimHandlingRoute) => (isDrv ? (r === 'law_firm' ? 'Via Vividius' : 'Direct client submission') : r === 'law_firm' ? 'Law firm (Vividius)' : 'Direct via lettershop');
@@ -622,7 +624,7 @@ export default function ClaimDetailPage() {
                 <div>
                   <Row label="Address" value={[claim.currentAddressLine1, claim.currentAddressLine2, [claim.currentPostalCode, claim.currentCity].filter(Boolean).join(' '), claim.currentCountry].filter(Boolean).join(', ') || null} />
                   <Row label="Last German address" value={[claim.germanStreet, [claim.germanPostalCode, claim.germanCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') || null} />
-                  {!isBav && <Row label={claim.caseType === 'drv_refund' ? 'German employers' : 'Last German employer'} value={claim.employerNames?.join(', ') || claim.employerName} />}
+                  {!isBav && employers.of === 'applicant' && <Row label={employers.label} value={employers.value} />}
                   <Row label="Left Germany" value={formatDate(claim.moveOutDate)} />
                   <Row label="Abmeldung" value={claim.abmeldungMethod} />
                   <Row label="Health insurance" value={claim.healthInsuranceProviderName ? `${claim.healthInsuranceProviderName}${claim.healthInsuranceType ? ` (${claim.healthInsuranceType})` : ''}` : claim.healthInsuranceType} />
@@ -637,6 +639,7 @@ export default function ClaimDetailPage() {
             {claim.claimType === 'surviving_spouse' && (
               <LateSpouseCard
                 claimId={claim.id}
+                employers={employers}
                 version={claim.updatedAt}
                 restrictedDocuments={restrictedDocuments}
                 onPreview={setViewer}
