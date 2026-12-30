@@ -69,7 +69,7 @@ async function newClaim(
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     expect(res.status).toBe(200);
-    return res.json();
+    return (await res.json()) as any;
   };
   return {
     claimId: c.id,
