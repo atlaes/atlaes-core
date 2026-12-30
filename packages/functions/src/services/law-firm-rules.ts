@@ -3,7 +3,8 @@
  * message 21 Sep 2026). No database access, so everything here is unit
  * tested without Postgres; `LawFirmService` applies these on the rows.
  *
- *  - Aktenzeichen (AZ) is mandatory and has the pattern 12345-YY
+ *  - Aktenzeichen (AZ) is mandatory; the firm uses its own format
+ *    (launch handover ch. 11: punctuation and leading zeros are kept)
  *  - the pack is generated at download time and frozen on the case
  *  - the firm sees a case only while it is released and not yet submitted;
  *    saving the submission date hides it 24 hours later (re-download of
@@ -13,7 +14,8 @@
  *  - ops can re-release a submitted case for 24 hours
  */
 
-export const AKTENZEICHEN_PATTERN = /^\d{5}-\d{2}$/;
+/** Length of claims.law_firm_ref. */
+export const AKTENZEICHEN_MAX_LENGTH = 100;
 
 export const OVERDUE_SUBMISSION_DAYS = 7;
 export const RERELEASE_HOURS = 24;
@@ -23,12 +25,17 @@ export const REDOWNLOAD_HOURS = 24;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
-/** Trims and validates; returns null when the value is not a valid AZ. */
+/**
+ * The AZ as the firm typed it, without spaces around it. Null when it is
+ * blank, too long, or holds a line break or another control character.
+ */
 export function normalizeAktenzeichen(
   value: string | null | undefined
 ): string | null {
   const v = (value ?? '').trim();
-  return AKTENZEICHEN_PATTERN.test(v) ? v : null;
+  if (!v || v.length > AKTENZEICHEN_MAX_LENGTH || /\p{Cc}/u.test(v))
+    return null;
+  return v;
 }
 
 export function isValidAktenzeichen(value: string | null | undefined): boolean {
@@ -108,7 +115,7 @@ export function downloadGate(
   if (!isValidAktenzeichen(input.lawFirmRef)) {
     return {
       ok: false,
-      reason: 'Enter and save the Aktenzeichen (format 12345-YY) first',
+      reason: 'Enter and save the Aktenzeichen first',
     };
   }
   return { ok: true };
@@ -159,7 +166,7 @@ export function submissionPackFileName(
       .replace(/[^\w-]+/g, '_')
       .replace(/^_+|_+$/g, '');
   return (
-    ['Einreichung', az, clean(lastName), clean(firstName)]
+    ['Einreichung', clean(az), clean(lastName), clean(firstName)]
       .filter(Boolean)
       .join('_') + '.pdf'
   );

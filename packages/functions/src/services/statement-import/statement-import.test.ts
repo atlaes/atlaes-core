@@ -361,6 +361,26 @@ describe('matching', () => {
     });
   });
 
+  it('an AZ in another format matches, unless it could be a date', () => {
+    const withAz = (lawFirmRef: string) => [
+      {
+        claimId: 'ref',
+        firstName: 'Ana',
+        lastName: 'Silva',
+        vsnr: null,
+        lawFirmRef,
+      },
+    ];
+    expect(
+      matchStatementLine('RV-EINMALIG 2026/0815-KC', withAz('2026/0815-KC'))
+    ).toMatchObject({ claimId: 'ref', reason: 'az' });
+    for (const [text, az] of [
+      ['Rente 12/2026', '12/2026'],
+      ['Konto KC 14', 'KC-14'],
+    ])
+      expect(matchStatementLine(text, withAz(az)).claimId, az).toBeNull();
+  });
+
   it('does not match a last name inside another word', () => {
     expect(matchStatementLine('CHENNAI MEI TRANSFER', cases).reason).toBe(
       'none'

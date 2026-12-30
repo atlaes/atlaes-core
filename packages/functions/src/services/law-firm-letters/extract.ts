@@ -2,8 +2,9 @@
  * Return channel, pure part: read a DRV letter's OCR text and decide where
  * it belongs. No I/O; the service supplies the text and the firm's cases.
  *
- *  - extractLetterFields: VSNR(s), the firm's Aktenzeichen (12345-YY), the
- *    addressee name and the letter date.
+ *  - extractLetterFields: VSNR(s), file numbers shaped 12345-YY, the
+ *    addressee name and the letter date. An Aktenzeichen in another format
+ *    is found by matchLetter, which knows the ones the firm saved.
  *  - classifyLetter: refund decision / request for documents / rejection /
  *    other, by simple keyword rules. A hint for ATLAES, never a trigger.
  *  - matchLetter: one case confirmed by two of AZ, VSNR and name without
@@ -17,13 +18,14 @@ import type {
   LetterMatchReason,
   LetterType,
 } from '../../drizzle/schema/law-firm-letters';
-import { compact, normalizeText } from '../statement-import/match';
+import { compact, containsRef, normalizeText } from '../statement-import/match';
 
 // 2-digit area + 6-digit birth date + birth-name initial + 2-digit serial
 // + check digit; usually printed "65 170839 J 003" or run together.
 const VSNR_PATTERN =
   /\b(\d{2})\s{0,2}(\d{6})\s{0,2}([A-Z])\s{0,2}(\d{2})\s?(\d)\b/g;
 const AZ_PATTERN = /\b(\d{5}-\d{2})\b/g;
+const USUAL_AZ = /^\d{5}-\d{2}$/;
 
 const MONTHS: Record<string, number> = {
   januar: 1,
@@ -546,6 +548,7 @@ export function matchLetter(
 ): LetterMatch {
   const words = nameWords(text);
   const compactText = compact(text);
+  const normText = normalizeText(text);
   const quoted = quotedAz(text);
   const readName = nameWords(fields.name);
   const clerk = !!fields.name && isClerk(fields.name, text);
@@ -563,7 +566,11 @@ export function matchLetter(
     const ref = c.lawFirmRef?.trim() || null;
     const known = caseVsnr(c);
     const persons = personsOf(c);
-    const az = !!ref && fields.az.includes(ref);
+    const az =
+      !!ref &&
+      (USUAL_AZ.test(ref)
+        ? fields.az.includes(ref)
+        : containsRef(normText, ref));
     const vsnr = known.some((v) => compactText.includes(v));
     const foreignVsnr = fields.vsnr.filter(
       (v) => !known.some((k) => v.includes(k) || k.includes(v))
@@ -588,7 +595,7 @@ export function matchLetter(
         // Without a VSNR on the case a single one may be news; it is no
         // evidence for the case either way.
         foreignVsnr.length > (known.length ? 0 : 1) ||
-        (!!ref && quoted.some((q) => q !== ref)),
+        (!!ref && quoted.some((q) => q !== ref && !(az && ref.includes(q)))),
       score: Number(az) + Number(vsnr) + Number(name),
     };
   });

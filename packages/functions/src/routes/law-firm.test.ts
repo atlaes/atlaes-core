@@ -1689,14 +1689,152 @@ describe('Law firm portal routes', () => {
       expect((await res.json()).error).toContain('Aktenzeichen');
     });
 
-    it('rejects a reference outside the 12345-YY pattern', async () => {
-      const res = await request(
-        'PUT',
-        `/api/law-firm/claims/${claimA.id}/reference`,
+    const makeFirmCase = (extra: Record<string, unknown> = {}) =>
+      makeClaim(claimant.user.id, {
+        handlingRoute: 'law_firm',
+        lawFirmId: firmA.id,
+        lawFirmCaseState: 'new',
+        lawFirmAssignedAt: new Date(),
+        lawFirmReleasedAt: new Date(),
+        ...extra,
+      });
+    const withPack = {
+      lawFirmRef: '06152-26',
+      lawFirmCaseState: 'downloaded',
+      lawFirmDownloadedAt: new Date('2026-09-08T09:00:00Z'),
+      submissionPackS3Key: 'claims/test/pack-old.pdf',
+      submissionPackGeneratedAt: new Date('2026-09-08T09:00:00Z'),
+      submissionPackManifest: { totalPages: 12 },
+    };
+    const saveRef = (id: string, lawFirmRef: string) =>
+      request('PUT', `/api/law-firm/claims/${id}/reference`, memberA.token, {
+        lawFirmRef,
+      });
+    const rowOf = async (id: string) =>
+      (
+        await testDb.select().from(claimsTable).where(eq(claimsTable.id, id))
+      )[0];
+    const listed = async (id: string) =>
+      (
+        await (
+          await request('GET', '/api/law-firm/claims?limit=100', memberA.token)
+        ).json()
+      ).claims.find((c: { id: string }) => c.id === id);
+
+    it('rejects a blank or multi-line reference', async () => {
+      const claim = await makeFirmCase();
+      for (const v of ['', '   ', '1\n2', 'x'.repeat(101)])
+        expect((await saveRef(claim.id, v)).status, v).toBe(400);
+      expect((await rowOf(claim.id)).lawFirmRef).toBeNull();
+    });
+
+    it.each(['2026/0815-KC', '00001-26', 'AZ 7.12 (b)'])(
+      'accepts the firm’s own format %s unchanged',
+      async (az) => {
+        const claim = await makeFirmCase();
+        const res = await saveRef(claim.id, ` ${az} `);
+        expect(res.status).toBe(200);
+        expect((await res.json()).lawFirmRef).toBe(az);
+        expect((await rowOf(claim.id)).lawFirmRef).toBe(az);
+        expect(await listed(claim.id)).toMatchObject({
+          lawFirmRef: az,
+          packFrozen: false,
+          downloadedAt: null,
+          firmSubmittedAt: null,
+          availableUntil: null,
+          onHold: false,
+        });
+      }
+    );
+
+    it('a change after the download supersedes the pack and keeps its history', async () => {
+      const claim = await makeFirmCase(withPack);
+      expect((await saveRef(claim.id, '06999-26')).status).toBe(200);
+      expect(await rowOf(claim.id)).toMatchObject({
+        lawFirmRef: '06999-26',
+        submissionPackS3Key: null,
+        submissionPackManifest: null,
+        // Still a case whose pack the firm has.
+        lawFirmDownloadedAt: withPack.lawFirmDownloadedAt,
+        lawFirmCaseState: 'downloaded',
+      });
+      const history = {
+        previousRef: '06152-26',
+        lawFirmRef: '06999-26',
+        supersededPack: {
+          s3Key: 'claims/test/pack-old.pdf',
+          generatedAt: '2026-09-08T09:00:00.000Z',
+        },
+      };
+      const [log] = await testClient`
+        SELECT details FROM shared.audit_logs
+        WHERE resource_id = ${claim.id}
+          AND action = 'law_firm_reference_set'`;
+      expect(
+        typeof log.details === 'string' ? JSON.parse(log.details) : log.details
+      ).toMatchObject(history);
+      const [state] = await testClient`
+        SELECT metadata FROM claims.claim_workflow_states
+        WHERE claim_id = ${claim.id}::uuid
+        ORDER BY created_at DESC LIMIT 1`;
+      expect(
+        typeof state.metadata === 'string'
+          ? JSON.parse(state.metadata)
+          : state.metadata
+      ).toMatchObject({ event: 'reference_set', ...history });
+
+      // The old file is not what gets posted: a current download first.
+      const post = await request(
+        'POST',
+        `/api/law-firm/claims/${claim.id}/events`,
         memberA.token,
-        { lawFirmRef: '2026/0815-KC' }
+        { event: 'submitted', date: '2026-09-10' }
       );
+      expect(post.status).toBe(400);
+      expect((await post.json()).error).toMatch(/download the submission/);
+    });
+
+    it('saving the same number again leaves the pack alone', async () => {
+      const claim = await makeFirmCase(withPack);
+      expect((await saveRef(claim.id, ' 06152-26 ')).status).toBe(200);
+      expect((await rowOf(claim.id)).submissionPackS3Key).toBe(
+        'claims/test/pack-old.pdf'
+      );
+    });
+
+    it('a posted pack is never rewritten', async () => {
+      const claim = await makeFirmCase({
+        ...withPack,
+        lawFirmCaseState: 'submitted',
+        lawFirmSubmittedAt: new Date('2026-09-10T12:00:00Z'),
+        lawFirmSubmissionSavedAt: new Date(),
+      });
+      const res = await saveRef(claim.id, '06999-26');
       expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/already posted/);
+      expect(await rowOf(claim.id)).toMatchObject({
+        lawFirmRef: '06152-26',
+        submissionPackS3Key: 'claims/test/pack-old.pdf',
+      });
+      const until = new Date((await listed(claim.id)).availableUntil).getTime();
+      expect(until - Date.now()).toBeGreaterThan(23.9 * 3600_000);
+    });
+
+    it('an ended claim: the posting is still recorded after a changed number', async () => {
+      const claim = await makeFirmCase(withPack);
+      expect((await saveRef(claim.id, '06999-26')).status).toBe(200);
+      await testDb
+        .update(claimsTable)
+        .set({ status: 'rejected' })
+        .where(eq(claimsTable.id, claim.id));
+      const post = await request(
+        'POST',
+        `/api/law-firm/claims/${claim.id}/events`,
+        memberA.token,
+        { event: 'submitted', date: '2026-09-10' }
+      );
+      expect(post.status).toBe(200);
+      expect((await rowOf(claim.id)).lawFirmSubmittedAt).not.toBeNull();
     });
 
     it('sets the reference and keeps it on the claim', async () => {

@@ -235,6 +235,15 @@ export interface FirmClaimListItem {
   packageReady: boolean;
   /** The claim ended after the download: "Versand gesperrt". */
   blocked: FirmBlock | null;
+  /** ATLAES holds the case: the firm cannot record a posting now. */
+  onHold: boolean;
+  /** What the card says about the next step (portal, "Postausgang"). */
+  releasedAt: Date | null;
+  downloadedAt: Date | null;
+  packFrozen: boolean;
+  firmSubmittedAt: Date | null;
+  /** End of the access after the posting: 24 hours, or a re-release. */
+  availableUntil: Date | null;
   updatedAt: Date | null;
 }
 
@@ -355,6 +364,22 @@ function firmBlock(
     : null;
 }
 
+/** Until when the firm can open a posted case (later of both windows). */
+function firmAccessUntil(row: {
+  lawFirmSubmittedAt: Date | null;
+  lawFirmSubmissionSavedAt: Date | null;
+  lawFirmRereleasedUntil: Date | null;
+}): Date | null {
+  if (!row.lawFirmSubmittedAt) return null;
+  const ends = [
+    redownloadUntil(row.lawFirmSubmissionSavedAt),
+    row.lawFirmRereleasedUntil,
+  ].filter((d): d is Date => !!d);
+  return ends.length
+    ? new Date(Math.max(...ends.map((d) => d.getTime())))
+    : null;
+}
+
 /**
  * What the firm can see: released, and either not yet submitted, inside
  * the 24-hour re-download window after the submission date was saved, or
@@ -445,11 +470,48 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
     identifier: ident
       ? {
           label:
-            ident.label === 'VSNR' ? 'Insurance number (VSNR)' : ident.label,
+            ident.label === 'VSNR' ? 'Versicherungsnummer' : 'Vertragsnummer',
           value: ident.value,
         }
       : null,
+    carrier:
+      resolveCaseType(claim) === 'drv_refund' ? carrierOf(claim) : undefined,
   });
+}
+
+/**
+ * The DRV office a refund is posted to, as on the cover letter: from the
+ * pack once it is built, before that from the case data. Empty while the
+ * data does not name one office, and for a surviving spouse, whose pack
+ * ATLAES prepares by hand.
+ */
+function carrierOf(claim: ClaimRow): {
+  name: string | null;
+  address: string | null;
+} {
+  const line = (
+    name: string | null | undefined,
+    address: readonly string[] | undefined
+  ) => ({ name: name || null, address: address?.join(', ') || null });
+  const built = (claim.submissionPackManifest as Partial<PackManifest> | null)
+    ?.recipient;
+  if (built) return line(built.carrierName, built.mailingAddress);
+  const { citizenshipIso, residenceIso } = drvPackClientFromClaim(claim);
+  const vsnr = claim.vsnr?.trim() ?? '';
+  if (
+    claim.claimType === 'surviving_spouse' ||
+    !citizenshipIso ||
+    !residenceIso ||
+    (!vsnr && !claim.vsnrWaivedAt)
+  )
+    return line(null, undefined);
+  const r = resolveCarrierForPack({
+    lastOffice: 'UNKNOWN',
+    vsnr,
+    citizenship: citizenshipIso,
+    residence: residenceIso,
+  });
+  return line(r.carrierName, r.entry?.mailingAddress);
 }
 
 export function caseCopyBlockFor(claim: ClaimRow): string {
@@ -1155,6 +1217,12 @@ export class LawFirmService {
         pdfS3Key: claimsTable.pdfS3Key,
         updatedAt: claimsTable.updatedAt,
         lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        lawFirmReleasedAt: claimsTable.lawFirmReleasedAt,
+        lawFirmDownloadedAt: claimsTable.lawFirmDownloadedAt,
+        lawFirmSubmissionSavedAt: claimsTable.lawFirmSubmissionSavedAt,
+        lawFirmRereleasedUntil: claimsTable.lawFirmRereleasedUntil,
+        submissionPackS3Key: claimsTable.submissionPackS3Key,
+        submissionHold: claimsTable.submissionHold,
         // Nested, or the select drops the table names inside.
         ended: sql<EndedState | null>`${endedState}`,
       })
@@ -1180,6 +1248,12 @@ export class LawFirmService {
         submittedAt: r.submittedAt,
         packageReady: !!r.pdfS3Key,
         blocked: firmBlock(r.ended, r.lawFirmSubmittedAt),
+        onHold: !!r.submissionHold && !r.lawFirmSubmittedAt,
+        releasedAt: r.lawFirmReleasedAt,
+        downloadedAt: r.lawFirmDownloadedAt,
+        packFrozen: !!r.submissionPackS3Key,
+        firmSubmittedAt: r.lawFirmSubmittedAt,
+        availableUntil: firmAccessUntil(r),
         updatedAt: r.updatedAt,
       })),
       total: countRow?.value ?? 0,
@@ -1306,12 +1380,14 @@ export class LawFirmService {
         rereleasedUntil: claim.lawFirmRereleasedUntil,
         submissionSavedAt: claim.lawFirmSubmissionSavedAt,
         redownloadUntil: redownloadUntil(claim.lawFirmSubmissionSavedAt),
+        availableUntil: firmAccessUntil(claim),
         submissionDeadline: claim.lawFirmDownloadedAt
           ? submissionDeadline(claim.lawFirmDownloadedAt)
           : null,
         aktenzeichenValid: isValidAktenzeichen(claim.lawFirmRef),
         blocked: firmBlock(ended, claim.lawFirmSubmittedAt),
         packStopped: !!stop,
+        onHold: !!claim.submissionHold && !claim.lawFirmSubmittedAt,
         download: stop
           ? { allowed: false as const, reason: stop }
           : gate.ok
@@ -1498,7 +1574,7 @@ export class LawFirmService {
     const { bytes, manifest } = built;
 
     await uploadFile(key, Buffer.from(bytes), 'application/pdf');
-    await db
+    const stored = await db
       .update(claimsTable)
       .set({
         submissionPackS3Key: key,
@@ -1506,7 +1582,19 @@ export class LawFirmService {
         submissionPackManifest: manifest,
         updatedAt: generatedAt,
       })
-      .where(eq(claimsTable.id, claim.id));
+      .where(
+        and(
+          eq(claimsTable.id, claim.id),
+          // Never a pack with an Aktenzeichen changed while it was built.
+          eq(claimsTable.lawFirmRef, claim.lawFirmRef!)
+        )
+      )
+      .returning({ id: claimsTable.id });
+    if (!stored.length) {
+      throw new Error(
+        'Invalid download: the Aktenzeichen changed at the same moment; reload the case and try again'
+      );
+    }
     return key;
   }
 
@@ -2110,7 +2198,14 @@ export class LawFirmService {
     return sent;
   }
 
-  /** Firm sets/edits its file number; the bAV letter regenerates with it. */
+  /**
+   * Firm sets/edits its file number; the bAV letter regenerates with it.
+   * A correction before the posting supersedes a pack already downloaded:
+   * the next download builds it with the new number. The file of the old
+   * one stays in storage and is named in the case history. The download
+   * date and case state stay, so the case still counts as "the firm has a
+   * pack". A posted pack is never rewritten.
+   */
   static async setFirmReference(
     firmId: string,
     claimId: string,
@@ -2123,19 +2218,48 @@ export class LawFirmService {
     if (!claim || claim.status === 'draft') throw new Error('Claim not found');
     const ref = normalizeAktenzeichen(lawFirmRef);
     if (!ref) {
-      throw new Error('Invalid reference: Aktenzeichen must match 12345-YY');
+      throw new Error('Invalid reference: enter an Aktenzeichen');
     }
-    if (claim.submissionPackS3Key && claim.lawFirmRef !== ref) {
-      throw new Error(
-        `Invalid reference: the submission pack was already generated with AZ ${claim.lawFirmRef}; ask ATLAES to reset it`
-      );
-    }
-    const previous = claim.lawFirmRef;
 
-    await db.transaction(async (tx: any) => {
+    const changed = await db.transaction(async (tx: any) => {
+      // A posting or a download waits for this lock, or is seen here.
+      const [now] = await tx
+        .select({
+          ref: claimsTable.lawFirmRef,
+          submittedAt: claimsTable.lawFirmSubmittedAt,
+          packKey: claimsTable.submissionPackS3Key,
+          packGeneratedAt: claimsTable.submissionPackGeneratedAt,
+        })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      const previous: string | null = now?.ref ?? null;
+      if (previous === ref) return false;
+      if (now?.submittedAt && previous) {
+        throw new Error(
+          'Invalid reference: the application was already posted, so the Aktenzeichen can no longer be changed; please contact ATLAES'
+        );
+      }
+      const replaces = now?.packKey && !now.submittedAt;
+      const supersededPack = replaces
+        ? {
+            s3Key: now.packKey,
+            generatedAt: now.packGeneratedAt?.toISOString() ?? null,
+          }
+        : null;
       await tx
         .update(claimsTable)
-        .set({ lawFirmRef: ref, updatedAt: new Date() })
+        .set({
+          lawFirmRef: ref,
+          updatedAt: new Date(),
+          ...(replaces
+            ? {
+                submissionPackS3Key: null,
+                submissionPackGeneratedAt: null,
+                submissionPackManifest: null,
+              }
+            : {}),
+        })
         .where(eq(claimsTable.id, claimId));
       await tx.insert(claimWorkflowStates).values({
         claimId,
@@ -2147,6 +2271,7 @@ export class LawFirmService {
           event: 'reference_set',
           previousRef: previous,
           lawFirmRef: ref,
+          ...(supersededPack ? { supersededPack } : {}),
           userId,
           firmId,
         },
@@ -2156,9 +2281,16 @@ export class LawFirmService {
         action: 'law_firm_reference_set',
         resource: 'claim',
         resourceId: claimId,
-        details: { firmId, previousRef: previous, lawFirmRef: ref },
+        details: {
+          firmId,
+          previousRef: previous,
+          lawFirmRef: ref,
+          ...(supersededPack ? { supersededPack } : {}),
+        },
       });
+      return true;
     });
+    if (!changed) return { lawFirmRef: ref, regenerated: false };
 
     let regenerated = false;
     if (isBavCashout(claim)) {
@@ -2258,8 +2390,13 @@ export class LawFirmService {
     }
     // The pack is built and frozen at the firm's first download; a
     // submission recorded before that has no pack on file matching what
-    // went to the provider.
-    if (input.event === 'submitted' && !claim.submissionPackS3Key) {
+    // went to the provider. An ended claim gives out no pack any more, so
+    // the one the firm had before it changed the Aktenzeichen counts.
+    if (
+      input.event === 'submitted' &&
+      !claim.submissionPackS3Key &&
+      !postedAnyway
+    ) {
       throw new Error(
         'Invalid event: download the submission package before recording the submission'
       );
@@ -2309,7 +2446,9 @@ export class LawFirmService {
                   ? isNotNull(claimsTable.lawFirmDownloadedAt)
                   : isNull(claimsTable.submissionHold),
                 isNotNull(claimsTable.lawFirmReleasedAt),
-                isNotNull(claimsTable.submissionPackS3Key)
+                postedAnyway
+                  ? undefined
+                  : isNotNull(claimsTable.submissionPackS3Key)
               )
             : input.event === 'downloaded'
               ? and(

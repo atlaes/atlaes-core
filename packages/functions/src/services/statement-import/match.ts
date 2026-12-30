@@ -82,11 +82,15 @@ export function containsName(normRef: string, name: string | null): boolean {
 /**
  * The firm's file number appears as its own token sequence: "06727-26"
  * matches "…-06727-26" and "06727/26", not "106727-26" or "06727-261".
+ * The firm chooses its own format, and a match books money or files a
+ * letter: a number short enough to be a date or a month ("12/2026",
+ * "KC-14") is no evidence and goes to ATLAES.
  */
 export function containsRef(normRef: string, ref: string | null | undefined) {
   if (!ref) return false;
   const norm = normalizeText(ref);
-  if (norm.replace(/\s+/g, '').length < 5) return false;
+  const digits = norm.replace(/\D/g, '').length;
+  if (digits < 7 && !/\d{5}/.test(norm)) return false;
   return normRef.includes(norm);
 }
 

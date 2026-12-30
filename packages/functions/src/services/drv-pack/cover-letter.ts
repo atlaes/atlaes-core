@@ -172,7 +172,15 @@ export function buildCoverLetterPlan(
     });
     ry += lineHeight;
   };
-  refLine(`Unser Zeichen: ${input.ourRef}`);
+  // The firm chooses its own format; a long one goes on the next line.
+  const refWidth = A4.width - COVER.refColumnX - COVER.marginRight;
+  for (const l of wrapText(
+    `Unser Zeichen: ${input.ourRef}`,
+    font,
+    fontSize,
+    refWidth
+  ))
+    refLine(l);
   refLine(`${VIVIDIUS.city}, den ${formatGermanDateLong(input.date)}`);
   if (isVs) {
     ry += lineHeight;

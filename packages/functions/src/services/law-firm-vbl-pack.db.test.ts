@@ -78,4 +78,27 @@ describe('law-firm package for a VBL refund', () => {
       sourceKey: 'claims/x/vbl-claim.pdf',
     });
   });
+
+  it('never stores a pack whose Aktenzeichen changed while it was built', async () => {
+    const [stale] = await db
+      .update(claimsTable)
+      .set({ submissionPackS3Key: null, submissionPackManifest: null })
+      .where(eq(claimsTable.id, ids.claim!))
+      .returning();
+    await db
+      .update(claimsTable)
+      .set({ lawFirmRef: 'AZ-2/26' })
+      .where(eq(claimsTable.id, ids.claim!));
+    const LawFirmService = await lawFirmWithS3Stub();
+    await expect(
+      LawFirmService.ensureSubmissionPack(stale, ids.user!)
+    ).rejects.toThrow(/Aktenzeichen changed/);
+    vi.doUnmock('../utils/s3');
+    vi.resetModules();
+    const [row] = await db
+      .select({ key: claimsTable.submissionPackS3Key })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, ids.claim!));
+    expect(row.key).toBeNull();
+  });
 });
