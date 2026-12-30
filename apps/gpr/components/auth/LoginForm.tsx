@@ -22,7 +22,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({
   onSuccess,
   onSwitchToRegister,
   initialMode = 'magic-link',
-  appName = 'GPR Refund',
+  appName = 'Germany Pension Refund',
 }) => {
   const { login, requestMagicLink, loginWithGoogle, loginWithApple } = useAuth();
   const [isLoading, setIsLoading] = useState(false);

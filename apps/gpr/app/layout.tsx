@@ -3,13 +3,14 @@ import { Inter } from 'next/font/google';
 import Script from 'next/script';
 import { cookieScriptSrc } from '@/lib/third-party';
 import { AttributionCapture } from '@/lib/attribution';
+import { PAGE_TITLES } from '@/lib/page-titles';
 import './globals.css';
 import { Providers } from './providers';
 
 const inter = Inter({ subsets: ['latin'] });
 
 export const metadata: Metadata = {
-  title: 'GPR Refund Platform',
+  title: PAGE_TITLES.default,
   description: 'Secure platform for German pension refund applications',
 };
 
