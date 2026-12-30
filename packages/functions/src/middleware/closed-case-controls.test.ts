@@ -30,6 +30,8 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   postingDate: [`POST ${CLAIM}/law-firm/posting-date`],
   hold: [`POST ${CLAIM}/submission-hold/resolve`],
   review: [
+    'PUT /api/admin/review/claims/c1/checks',
+    'PUT /api/admin/review/claims/c1/a1002-date',
     'POST /api/admin/review/claims/c1/approve',
     'POST /api/admin/review/claims/c1/request-correction',
     'POST /api/admin/review/claims/c1/close-correction',

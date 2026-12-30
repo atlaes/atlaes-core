@@ -839,7 +839,7 @@ describe('Law firm portal routes', () => {
         });
       });
 
-      it('not downloaded, withdrawn in vain: released again without the hold', async () => {
+      it('not downloaded, withdrawn in vain: a person can release it again', async () => {
         const claim = await released({ reviewStatus: 'approved' });
         await ContractWithdrawalService.confirm({
           claimId: claim.id,
@@ -862,7 +862,8 @@ describe('Law firm portal routes', () => {
           );
         await expect(mark('  ')).rejects.toThrow(/give the reason/);
         await mark('Received after the 14 days');
-        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        // Nothing stands in the way any more, and still nobody released it.
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
         await expect(mark('again')).rejects.toThrow(/recorded already/);
         const [trail] = await testClient`
           SELECT

@@ -2069,6 +2069,7 @@ describe('/auth/me', () => {
         'cases.work',
         'calls.work',
         'customer.contact',
+        'claims.release',
         'employers.edit',
         'payout.bank_details',
       ],

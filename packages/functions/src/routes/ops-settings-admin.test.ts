@@ -109,6 +109,7 @@ describe('admin ops settings', () => {
       'staff_task_owners',
       'staff_task_targets',
       'client_more_time',
+      'a1002_validity',
       'staff_overdue_alert',
       'law_firm_monitor',
       'retention_trial_runs',

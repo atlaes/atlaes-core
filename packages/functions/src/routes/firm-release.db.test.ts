@@ -1,0 +1,713 @@
+/**
+ * The ATLAES check of a GPR claim and its release to the law firm against
+ * PostgreSQL (launch handover v1.2 ch. 03, 06 and 13): the server keeps the
+ * checklist, nothing but a person releases a case, and an old A1002 stops
+ * the release. No mail leaves the test.
+ */
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { Hono } from 'hono';
+import { and, eq, inArray } from 'drizzle-orm';
+import { db } from '../utils/db';
+import * as s3 from '../utils/s3';
+import * as mail from '../services/email';
+import { AuthService } from '../utils/auth';
+import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { claimWorkflowStates } from '../drizzle/schema/claims';
+import { clientRequests } from '../drizzle/schema/client-requests';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { reviewChecks } from '../drizzle/schema/review-checks';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
+import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { A1002_DECISIONS } from '../services/claim-check-rules';
+import { ClaimHoldService } from '../services/claim-holds';
+import { ClaimReviewService } from '../services/claim-review';
+import { ClaimsApplicationService } from '../services/claims-application';
+import {
+  addCalendarMonths,
+  todayIso,
+} from '../services/client-updates/schedule';
+import { releaseByPerson } from '../services/firm-release';
+import { DEFAULT_LAW_FIRM_ID, LawFirmService } from '../services/law-firm';
+import { addDaysIso } from '../services/payout-flow/deadlines';
+import {
+  addClaimFile,
+  allTicks,
+  checkApproveRelease,
+  checksFor,
+  passChecks,
+} from '../test/review-checks';
+import admin from './admin';
+import review from './claim-review-admin';
+
+const tag = `fr${Math.random().toString(36).slice(2, 8)}`;
+const app = new Hono();
+app.route('/api/admin/review', review);
+app.route('/api/admin', admin);
+
+type StaffName = 'manager' | 'case_manager' | 'caller';
+const tokens = {} as Record<StaffName, string>;
+const ids = {} as Record<StaffName | 'client', string>;
+const claimIds: string[] = [];
+let correctionMail: ReturnType<typeof vi.spyOn>;
+
+const today = todayIso();
+const at = (iso: string) => new Date(`${iso}T10:00:00Z`);
+
+async function makeClaim(
+  extra: Partial<typeof claimsTable.$inferInsert> = {},
+  a1002At = new Date()
+): Promise<string> {
+  const [claim] = await db
+    .insert(claimsTable)
+    .values({
+      userId: ids.client,
+      caseType: 'drv_refund',
+      status: 'submitted',
+      firstName: 'Asha',
+      lastName: 'Specimen',
+      dateOfBirth: '1990-03-12',
+      nationality: 'IN',
+      passportNumber: 'X0000000',
+      placeOfBirth: 'Pune',
+      currentAddressLine1: '1 Example Road',
+      currentCity: 'Pune',
+      currentPostalCode: '411001',
+      currentCountry: 'IN',
+      germanStreet: 'Musterstraße 1',
+      germanPostalCode: '10115',
+      germanCity: 'Berlin',
+      moveOutDate: '2023-01-31',
+      vsnr: '65120390S512',
+      sex: 'female',
+      germanContributionMonths: 38,
+      handlingRoute: 'law_firm',
+      lawFirmId: DEFAULT_LAW_FIRM_ID,
+      reviewStatus: 'pending',
+      reviewStatusAt: new Date(),
+      submittedAt: new Date(),
+      ...extra,
+    })
+    .returning();
+  claimIds.push(claim.id);
+  await addClaimFile(claim.id, 'passport', a1002At);
+  await addClaimFile(claim.id, 'certified_id_form', a1002At);
+  return claim.id;
+}
+
+const row = async (id: string) =>
+  (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0];
+const audits = (id: string, action: string) =>
+  db
+    .select()
+    .from(auditLogs)
+    .where(and(eq(auditLogs.resourceId, id), eq(auditLogs.action, action)));
+const steps = async (id: string, action: string) =>
+  (
+    await db
+      .select()
+      .from(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, id))
+  ).filter(
+    (s) => (s.metadata as { action?: string } | null)?.action === action
+  );
+const releaseTasks = (id: string) =>
+  db
+    .select()
+    .from(staffTasks)
+    .where(
+      and(eq(staffTasks.claimId, id), eq(staffTasks.type, 'firm_release'))
+    );
+const corrections = (id: string) =>
+  db.select().from(clientRequests).where(eq(clientRequests.claimId, id));
+
+async function call(
+  who: StaffName,
+  method: string,
+  path: string,
+  body?: object
+) {
+  const res = await app.request(`/api/admin${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${tokens[who]}`,
+      'Content-Type': 'application/json',
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+const check = (id: string, item: string, answer: string | null, more = {}) =>
+  checksFor(id).then((c) =>
+    call('case_manager', 'PUT', `/review/claims/${id}/checks`, {
+      item,
+      answer,
+      seen: c.states.find((s) => s.key === item)?.version ?? '',
+      ...more,
+    })
+  );
+const approve = (id: string, body: object = {}) =>
+  call('case_manager', 'POST', `/review/claims/${id}/approve`, body);
+const release = (id: string, who: StaffName = 'case_manager') =>
+  call(who, 'POST', `/claims/${id}/law-firm/release`);
+const setDate = async (id: string, certifiedOn: string | null) =>
+  call('case_manager', 'PUT', `/review/claims/${id}/a1002-date`, {
+    certifiedOn,
+    seen: (await checksFor(id)).a1002.version,
+  });
+
+beforeAll(async () => {
+  for (const name of ['client', 'manager', 'case_manager', 'caller'] as const) {
+    const role = name === 'client' ? 'user' : 'admin';
+    const [u] = await db
+      .insert(users)
+      .values({
+        email: `${tag}-${name}@example.com`,
+        emailVerified: true,
+        authProvider: 'magic_link',
+        role,
+      })
+      .returning();
+    ids[name] = u.id;
+    if (name === 'client') continue;
+    await db.insert(staffRoles).values({ userId: u.id, role: name });
+    tokens[name] = AuthService.generateTokens({
+      userId: u.id,
+      email: u.email,
+      emailVerified: true,
+      role,
+      mfa: Math.floor(Date.now() / 1000),
+    }).accessToken;
+  }
+});
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+  correctionMail = vi
+    .spyOn(mail, 'sendClaimCorrectionRequestEmail')
+    .mockResolvedValue(true) as never;
+});
+
+afterAll(async () => {
+  vi.restoreAllMocks();
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'a1002_validity'));
+  await db.delete(staffTasks).where(inArray(staffTasks.claimId, claimIds));
+  await db
+    .delete(claimDocuments)
+    .where(inArray(claimDocuments.claimId, claimIds));
+  await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.delete(documents).where(eq(documents.userId, ids.client));
+  await db
+    .delete(auditLogs)
+    .where(inArray(auditLogs.userId, Object.values(ids)));
+  await db.delete(users).where(inArray(users.id, Object.values(ids)));
+});
+
+// ------------------------------------------------------------ the checklist
+
+describe('approval (task 50)', () => {
+  it('is refused while a point is open, whatever the call says', async () => {
+    const id = await makeClaim();
+    const { states } = await checksFor(id);
+    const all = {
+      checklist: allTicks([...states.map((s) => s.key), 'a1002', 'passport']),
+    };
+    const refused = await approve(id, all);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toMatch(
+      /not checked yet.*Official stamp or seal/
+    );
+    expect((await row(id)).reviewStatus).toBe('pending');
+
+    // Everything but one of the five decisions.
+    await passChecks(id, ids.case_manager);
+    await check(id, 'a1002_official_signature', null);
+    expect((await approve(id, all)).body.error).toBe(
+      'Invalid review: not checked yet: A1002: Official signature'
+    );
+    await check(id, 'a1002_official_signature', 'ok');
+    expect((await approve(id)).status).toBe(200);
+    expect((await row(id)).reviewStatus).toBe('approved');
+  });
+
+  it.each(A1002_DECISIONS.map((d) => d.key))(
+    'records %s on its own; not in order stops the approval and nothing else',
+    async (key) => {
+      const id = await makeClaim();
+      await passChecks(id, ids.case_manager);
+      const saved = await check(id, key, 'not_ok', { note: 'Seal cut off' });
+      expect(saved.status).toBe(200);
+      const list = saved.body.review.checks;
+      expect(list.find((c: any) => c.key === key)).toMatchObject({
+        answer: 'not_ok',
+        note: 'Seal cut off',
+        answeredBy: `${tag}-case_manager@example.com`,
+      });
+      expect(list.filter((c: any) => c.answer !== 'ok')).toHaveLength(1);
+      expect((await approve(id)).body.error).toMatch(/not in order: A1002/);
+      expect((await row(id)).reviewStatus).toBe('pending');
+      expect(await corrections(id)).toEqual([]);
+      expect(correctionMail).not.toHaveBeenCalled();
+    }
+  );
+
+  it('asks which page is affected when a signature does not match', async () => {
+    const id = await makeClaim();
+    expect((await check(id, 'signatures', 'not_ok')).status).toBe(400);
+    expect(
+      (await check(id, 'signatures', 'not_ok', { note: 'Page 2' })).status
+    ).toBe(200);
+  });
+
+  it('repeats the A1002 decisions for a corrected version', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    const old = (await checksFor(id)).a1002.version;
+    await ClaimReviewService.replaceDocument(
+      id,
+      ids.case_manager,
+      new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }),
+      'certified_id_form'
+    );
+    const { states } = await checksFor(id);
+    const open = states.filter((s) => s.answer === null).map((s) => s.key);
+    expect(open).toEqual([
+      'signatures',
+      'a1002_identity',
+      ...A1002_DECISIONS.map((d) => d.key),
+    ]);
+    // An answer meant for the file seen before.
+    const late = await call('manager', 'PUT', `/review/claims/${id}/checks`, {
+      item: 'a1002_date',
+      answer: 'ok',
+      seen: old,
+    });
+    expect(late.status).toBe(400);
+    expect(late.body.error).toMatch(/replaced in the meantime/);
+    expect((await approve(id)).status).toBe(400);
+  });
+
+  it('an approved claim goes back to the check when a file changes', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await approve(id);
+    await ClaimReviewService.replaceDocument(
+      id,
+      ids.case_manager,
+      new File(['%PDF-1.4'], 'p.pdf', { type: 'application/pdf' }),
+      'passport'
+    );
+    expect(await row(id)).toMatchObject({
+      reviewStatus: 'pending',
+      reviewApprovedBy: null,
+    });
+    expect((await release(id)).body).toMatchObject({
+      released: false,
+      block: 'review_pending',
+    });
+  });
+
+  it('a file changed behind the check is caught at the release', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await approve(id);
+    await addClaimFile(id, 'abmeldung');
+    expect((await release(id)).body).toMatchObject({
+      released: false,
+      block: 'files_changed',
+    });
+    expect(await row(id)).toMatchObject({
+      reviewStatus: 'pending',
+      lawFirmReleasedAt: null,
+    });
+  });
+
+  it('answers from before this feature stay valid', async () => {
+    // Approved with the old ticks, then taken back by a correction.
+    const id = await makeClaim(
+      {
+        reviewChecklist: {
+          passport: true,
+          signatures: true,
+          bank: true,
+          a1002: true,
+          abmeldung: true,
+        },
+      },
+      new Date(Date.now() - 86_400_000)
+    );
+    await db.insert(claimWorkflowStates).values({
+      claimId: id,
+      state: 'submitted',
+      triggeredBy: 'admin',
+      metadata: { action: 'review_approved' },
+    });
+    expect((await approve(id)).status).toBe(200);
+
+    // Approved and waiting at the deploy: nothing is asked again.
+    const waiting = await makeClaim({ reviewStatus: 'approved' });
+    expect((await release(waiting)).body.released).toBe(true);
+  });
+
+  it('a claim of another service needs its ticks as well', async () => {
+    const id = await makeClaim({
+      caseType: 'bav_cashout',
+      reviewStatus: 'pending',
+    });
+    expect((await approve(id, { checklist: { passport: true } })).status).toBe(
+      400
+    );
+    expect((await row(id)).reviewStatus).toBe('pending');
+    // The points of the GPR check are not for it.
+    expect((await check(id, 'passport', 'ok')).status).toBe(400);
+  });
+});
+
+// -------------------------------------------------------------- the release
+
+describe('release to the law firm (task 51)', () => {
+  const ready = (extra: Partial<typeof claimsTable.$inferInsert> = {}) =>
+    makeClaim({ reviewStatus: 'approved', ...extra });
+
+  /** Everything in the platform that may run on a claim ready to go. */
+  const AUTOMATIC: [string, (id: string) => Promise<unknown>, object?][] = [
+    [
+      'the approval',
+      async (id) => {
+        await passChecks(id, ids.manager);
+        return ClaimReviewService.approve(id, ids.manager);
+      },
+      { reviewStatus: 'pending' },
+    ],
+    [
+      'saving the filing date',
+      (id) => ClaimReviewService.setFileFrom(id, ids.manager, today),
+      { fileFrom: '2099-01-01' },
+    ],
+    ['the daily job', () => ClaimReviewService.runDaily()],
+    [
+      'the daily job on the filing date',
+      () => ClaimReviewService.runDaily(at('2099-01-02')),
+      { fileFrom: '2099-01-01' },
+    ],
+    [
+      'staff clearing a hold',
+      (id) =>
+        ClaimsApplicationService.resolveSubmissionHold(id, ids.manager, 'Done'),
+      { submissionHold: 'manual_submission_required' },
+    ],
+    [
+      'the system clearing a hold',
+      (id) =>
+        ClaimHoldService.clearHold(id, {
+          triggeredBy: 'system',
+        }),
+      { submissionHold: 'manual_submission_required' },
+    ],
+    [
+      'the assignment to the firm',
+      (id) => LawFirmService.assignClaimToDefaultFirm(id, null),
+      { lawFirmId: null },
+    ],
+    [
+      'the assignment by staff',
+      (id) => LawFirmService.assignClaimToDefaultFirm(id, ids.manager),
+      { lawFirmId: null },
+    ],
+    [
+      'the switch from the direct route',
+      (id) =>
+        ClaimsApplicationService.setHandlingRoute(id, ids.manager, {
+          handlingRoute: 'law_firm',
+        } as never),
+      { handlingRoute: 'direct', lawFirmId: null },
+    ],
+    ['releaseIfReady', (id) => LawFirmService.releaseIfReady(id, ids.manager)],
+    [
+      'the end of a hold as such',
+      (id) => LawFirmService.releaseAfterHoldCleared(id, null),
+    ],
+  ];
+
+  it.each(AUTOMATIC)('%s releases nothing', async (_name, run, extra = {}) => {
+    const id = await ready(extra);
+    await run(id);
+    expect(await row(id)).toMatchObject({
+      lawFirmReleasedAt: null,
+      lawFirmReleasedBy: null,
+    });
+    expect(await audits(id, 'law_firm_case_released')).toEqual([]);
+  });
+
+  it.each(AUTOMATIC.filter(([, , e]) => !e || !('lawFirmId' in e)))(
+    '%s does not end the stop of a case the firm downloaded',
+    async (_name, run, extra = {}) => {
+      const id = await ready({
+        lawFirmReleasedAt: at('2026-12-01'),
+        lawFirmDownloadedAt: at('2026-12-02'),
+        lawFirmStoppedAt: at('2026-12-03'),
+        ...extra,
+      });
+      await run(id);
+      expect((await row(id)).lawFirmStoppedAt).not.toBeNull();
+      expect(await audits(id, 'law_firm_case_resumed')).toEqual([]);
+    }
+  );
+
+  it('without a person the release itself is refused', async () => {
+    const id = await ready();
+    await expect(LawFirmService.releaseToFirm(id, null)).rejects.toThrow(
+      /a person has to release/
+    );
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+  });
+
+  it('a bAV claim is still released by the approval', async () => {
+    const id = await makeClaim({ caseType: 'bav_cashout' });
+    const state = await ClaimReviewService.getState(id);
+    expect(state).toMatchObject({ releasedByPerson: false, checks: null });
+    const r = await ClaimReviewService.approve(id, ids.manager, {
+      checklist: allTicks(state.checklist.map((i) => i.key)),
+    });
+    expect(r).toEqual({ released: true, block: null });
+  });
+
+  it('records who released it, when and what for; once', async () => {
+    const id = await makeClaim();
+    await passChecks(id, ids.case_manager);
+    await approve(id);
+    const first = await release(id);
+    expect(first.body).toMatchObject({
+      released: true,
+      alreadyReleased: false,
+    });
+    const after = await row(id);
+    expect(after.lawFirmReleasedBy).toBe(ids.case_manager);
+    const [log] = await audits(id, 'law_firm_case_released');
+    expect(log).toMatchObject({
+      userId: ids.case_manager,
+      details: {
+        approvedBy: ids.case_manager,
+        office: expect.any(String),
+        documents: (await checksFor(id)).documentVersion,
+        a1002: { basis: 'upload' },
+      },
+    });
+    expect(await steps(id, 'released_to_firm')).toHaveLength(1);
+
+    const again = await release(id, 'manager');
+    expect(again.body).toMatchObject({ released: true, alreadyReleased: true });
+    expect(await row(id)).toMatchObject({
+      lawFirmReleasedAt: after.lawFirmReleasedAt,
+      lawFirmReleasedBy: ids.case_manager,
+    });
+    expect(await audits(id, 'law_firm_case_released')).toHaveLength(1);
+  });
+
+  it('two people at the same moment make one handoff', async () => {
+    const id = await ready();
+    const both = await Promise.all([
+      releaseByPerson(id, ids.manager),
+      releaseByPerson(id, ids.case_manager),
+    ]);
+    expect(both.filter((r) => r.alreadyReleased)).toHaveLength(1);
+    expect(await audits(id, 'law_firm_case_released')).toHaveLength(1);
+  });
+
+  it('needs the right to release', async () => {
+    const id = await ready();
+    expect((await release(id, 'caller')).status).toBe(403);
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+  });
+
+  it.each([
+    ['hold', { submissionHold: 'manual_submission_required' }],
+    ['file_from', { fileFrom: '2099-01-01' }],
+    ['review_pending', { reviewStatus: 'pending' }],
+    ['pack_data_missing', { placeOfBirth: null }],
+    ['survivor_pack', { claimType: 'surviving_spouse' }],
+  ])('checks again on the server: %s', async (block, extra) => {
+    const id = await ready(extra as never);
+    const r = await release(id);
+    expect(r.body).toMatchObject({ released: false, block });
+    expect(r.body.message).toMatch(/^Invalid release: /);
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+  });
+
+  it('a claim that ended is not released, by a manager neither', async () => {
+    const id = await ready({ status: 'rejected' });
+    expect((await release(id, 'manager')).body).toMatchObject({
+      released: false,
+      block: 'ended',
+    });
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+  });
+
+  it('a person ends the stop; the first release stays', async () => {
+    const releasedAt = at('2026-12-01');
+    const id = await ready({
+      lawFirmReleasedAt: releasedAt,
+      lawFirmDownloadedAt: at('2026-12-02'),
+      lawFirmStoppedAt: at('2026-12-03'),
+    });
+    expect((await release(id)).body.released).toBe(true);
+    expect(await row(id)).toMatchObject({
+      lawFirmStoppedAt: null,
+      lawFirmReleasedAt: releasedAt,
+    });
+    expect(await audits(id, 'law_firm_case_resumed')).toHaveLength(1);
+    expect(await audits(id, 'law_firm_case_released')).toEqual([]);
+  });
+
+  it('the daily job opens one task, which the release closes', async () => {
+    const id = await ready({ fileFrom: '2099-01-01' });
+    await ClaimReviewService.runDaily(at('2098-12-31'));
+    expect(await releaseTasks(id)).toEqual([]);
+    await ClaimReviewService.runDaily(at('2099-01-01'));
+    await ClaimReviewService.runDaily(at('2099-01-02'));
+    expect(await releaseTasks(id)).toMatchObject([
+      { status: 'open', title: 'Release to the law firm' },
+    ]);
+    await db
+      .update(claimsTable)
+      .set({ fileFrom: null })
+      .where(eq(claimsTable.id, id));
+    await release(id);
+    expect(await releaseTasks(id)).toMatchObject([
+      { status: 'done', closedBy: ids.case_manager },
+    ]);
+  });
+
+  it('the task closes when the claim is not ready any more', async () => {
+    const id = await ready();
+    await ClaimReviewService.runDaily();
+    expect(await releaseTasks(id)).toMatchObject([{ status: 'open' }]);
+    await ClaimReviewService.setFileFrom(id, ids.manager, '2099-01-01');
+    expect(await releaseTasks(id)).toMatchObject([{ status: 'done' }]);
+  });
+});
+
+// --------------------------------------------------------- age of the A1002
+
+describe('the certified A1002 is three months old (task 97)', () => {
+  const oldest = addCalendarMonths(today, -3);
+  const approved = (uploaded: Date) =>
+    makeClaim({ reviewStatus: 'approved' }, uploaded);
+
+  it('blocks the release and asks the client once; nothing is rejected', async () => {
+    const id = await approved(at(addDaysIso(oldest, -5)));
+    const r = await release(id);
+    expect(r.body).toMatchObject({
+      released: false,
+      block: 'a1002_too_old',
+      asked: { emailed: true },
+    });
+    expect(await row(id)).toMatchObject({
+      status: 'submitted',
+      reviewStatus: 'changes_requested',
+      lawFirmReleasedAt: null,
+    });
+    expect(await corrections(id)).toMatchObject([
+      { kind: 'correction', documentRole: 'certified_id_form', state: 'open' },
+    ]);
+    // Pressed again: the correction is open, no second request.
+    expect((await release(id)).body.block).toBe('review_changes_requested');
+    expect(await corrections(id)).toHaveLength(1);
+    expect(correctionMail).toHaveBeenCalledTimes(1);
+    // The certificate stays on the claim until the new one is there.
+    expect((await checksFor(id)).a1002.version).not.toBe('');
+  });
+
+  it('goes by the date on the form when staff recorded it', async () => {
+    // Uploaded today, certified long ago.
+    const id = await approved(new Date());
+    expect((await setDate(id, addDaysIso(oldest, -5))).status).toBe(200);
+    expect((await release(id)).body.block).toBe('a1002_too_old');
+
+    // Uploaded long ago cannot be younger than its upload, but the date
+    // staff read on the form is what counts.
+    const other = await approved(at(addDaysIso(oldest, -5)));
+    await setDate(other, today);
+    expect((await release(other)).body.released).toBe(true);
+  });
+
+  it('refuses a date in the future and one for a replaced form', async () => {
+    const id = await approved(new Date());
+    expect((await setDate(id, addDaysIso(today, 1))).status).toBe(400);
+    const seen = (await checksFor(id)).a1002.version;
+    await setDate(id, today);
+    await db
+      .delete(claimDocuments)
+      .where(
+        and(
+          eq(claimDocuments.claimId, id),
+          eq(claimDocuments.documentRole, 'certified_id_form')
+        )
+      );
+    await addClaimFile(id, 'certified_id_form');
+    expect((await checksFor(id)).a1002.certifiedOn).toBeNull();
+    const late = await call(
+      'manager',
+      'PUT',
+      `/review/claims/${id}/a1002-date`,
+      {
+        certifiedOn: today,
+        seen,
+      }
+    );
+    expect(late.status).toBe(400);
+  });
+
+  it('follows the setting', async () => {
+    const set = (value: object) =>
+      db
+        .insert(opsSettings)
+        .values({ key: 'a1002_validity', value })
+        .onConflictDoUpdate({ target: opsSettings.key, set: { value } });
+    const id = await approved(at(addDaysIso(oldest, -5)));
+    await set({ months: 6, withoutDate: 'staff' });
+    expect((await release(id)).body.block).toBe('a1002_date_unknown');
+    expect(await corrections(id)).toEqual([]);
+    await set({ months: 6, withoutDate: 'upload' });
+    expect((await release(id)).body.released).toBe(true);
+    await db.delete(opsSettings).where(eq(opsSettings.key, 'a1002_validity'));
+  });
+
+  it('a case already with the firm stays there; staff get one task', async () => {
+    const id = await approved(at(addDaysIso(oldest, -5)));
+    await db
+      .update(claimsTable)
+      .set({ lawFirmReleasedAt: at('2026-11-01') })
+      .where(eq(claimsTable.id, id));
+    await ClaimReviewService.runDaily();
+    await ClaimReviewService.runDaily();
+    const tasks = await db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.claimId, id));
+    expect(tasks.map((t) => t.createdByRule)).toEqual([
+      'a1002_too_old_with_firm',
+    ]);
+    expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
+    expect(correctionMail).not.toHaveBeenCalled();
+  });
+
+  it('the whole way works with a young certificate', async () => {
+    const id = await makeClaim();
+    expect((await checkApproveRelease(id, ids.manager)).released).toBe(true);
+    const rows = await db
+      .select()
+      .from(reviewChecks)
+      .where(eq(reviewChecks.claimId, id));
+    expect(rows.filter((r) => r.item === 'approval')).toHaveLength(1);
+  });
+});

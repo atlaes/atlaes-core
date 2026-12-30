@@ -10,6 +10,7 @@ import {
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { ClaimsApplicationService } from './claims-application';
 import { ClaimReviewService } from './claim-review';
+import { allTicks, passChecks } from '../test/review-checks';
 import { uploadForRequest } from './client-requests/client';
 import { getLateSpouse } from './late-spouse-admin';
 
@@ -184,17 +185,13 @@ describe('the ATLAES check of a surviving-spouse claim', () => {
     expect(before.packByHand).toBe(true);
     expect(before.checklist.map((i) => i.key)).not.toContain('abmeldung');
 
-    const r = await ClaimReviewService.approve(c.claimId, c.userId, {
-      checklist: { passport: true, marriage_certificate: true },
-    });
+    await passChecks(c.claimId, c.userId);
+    const r = await ClaimReviewService.approve(c.claimId, c.userId);
     expect(r).toEqual({ released: false, block: 'survivor_pack' });
     const after = await ClaimReviewService.getState(c.claimId);
     expect(after.status).toBe('approved');
     expect(after.release.released).toBe(false);
-    expect(after.checked).toEqual({
-      passport: true,
-      marriage_certificate: true,
-    });
+    expect(after.checked).toEqual(allTicks(before.checklist.map((i) => i.key)));
   });
 
   it('asks for a new death certificate, on survivor claims only', async () => {

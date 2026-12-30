@@ -43,6 +43,13 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { activeRequests } from './client-requests';
 import { ClientUpdatesService, preparingNoteFor } from './client-updates';
 import { ClaimReviewService } from './claim-review';
+import { releaseByPerson } from './firm-release';
+import { reviewChecklistFor } from './claim-review-rules';
+import {
+  allTicks,
+  checkApproveRelease,
+  passChecks,
+} from '../test/review-checks';
 import { drvPackClientFromClaim } from './law-firm-pack';
 import { DrvPackDataService } from './drv-pack-data-admin';
 import claimsRouter from '../routes/claims';
@@ -538,10 +545,15 @@ describe('submitting a DRV refund', () => {
     expect(await handoffTasks(claimId)).toHaveLength(0);
     expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(0);
 
-    // Approved: released, client-update handoff (T1) exactly once.
+    // Approved: still not with the firm. Released by a person: the
+    // client-update handoff (T1) exactly once.
     const admin = await newUser('admin');
+    await passChecks(claimId, admin.id);
     const approved = await ClaimReviewService.approve(claimId, admin.id);
-    expect(approved).toEqual({ released: true, block: null });
+    expect(approved).toEqual({ released: false, block: null });
+    expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
+    expect(await handoffTasks(claimId)).toHaveLength(0);
+    expect((await releaseByPerson(claimId, admin.id)).released).toBe(true);
     expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(1);
     expect(await audits(claimId, 'law_firm_case_released')).toHaveLength(1);
@@ -666,7 +678,12 @@ describe('bAV claim held at submission', () => {
     expect(cleared.lawFirmReleasedAt).toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(0);
 
-    await ClaimReviewService.approve(claimId, admin.id);
+    await expect(ClaimReviewService.approve(claimId, admin.id)).rejects.toThrow(
+      /not checked yet/
+    );
+    await ClaimReviewService.approve(claimId, admin.id, {
+      checklist: allTicks(reviewChecklistFor('bav_cashout').map((i) => i.key)),
+    });
     const released = await row(claimId);
     expect(released.lawFirmReleasedAt).not.toBeNull();
     // Client updates are GPR only: the release writes no hand-over draft.
@@ -705,7 +722,7 @@ describe('ATLAES check before the law firm', () => {
     expect(state.applicable).toBe(true);
     expect(state.status).toBe('pending');
     expect(state.release.block).toBe('review_pending');
-    expect(state.checklist.map((i) => i.key)).toContain('a1002');
+    expect(state.checklist.map((i) => i.key)).toContain('a1002_certification');
   });
 
   it('a correction goes to the client, the upload replaces the document and reopens the check', async () => {
@@ -763,21 +780,25 @@ describe('ATLAES check before the law firm', () => {
     state = await ClaimReviewService.getState(claimId);
     expect(state.status).toBe('pending');
 
-    // Approval closes the task and releases the case.
-    const result = await ClaimReviewService.approve(claimId, admin.id, {
-      checklist: { passport: true, a1002: true, bogus: true },
-    });
-    expect(result.released).toBe(true);
+    // Approval closes the task; what the call says is ticked does not count.
+    await expect(
+      ClaimReviewService.approve(claimId, admin.id, {
+        checklist: allTicks(state.checklist.map((i) => i.key)),
+      })
+    ).rejects.toThrow(/not checked yet/);
+    await passChecks(claimId, admin.id);
+    const result = await ClaimReviewService.approve(claimId, admin.id);
+    expect(result).toEqual({ released: false, block: null });
     state = await ClaimReviewService.getState(claimId);
     expect(state.status).toBe('approved');
     expect(state.correction).toBeNull();
-    expect(state.checked).toEqual({ passport: true, a1002: true });
+    expect(state.checked).toEqual(allTicks(state.checklist.map((i) => i.key)));
     expect(state.approvedBy).toBe(admin.email);
   });
 
   it('a correction after release takes the case back and drops the pack; the re-release keeps one T1', async () => {
     const { claimId, admin } = await submittedDrv();
-    await ClaimReviewService.approve(claimId, admin.id);
+    await checkApproveRelease(claimId, admin.id);
     await db
       .update(claimsTable)
       .set({
@@ -803,7 +824,7 @@ describe('ATLAES check before the law firm', () => {
 
     await ClaimReviewService.closeCorrection(claimId, admin.id);
     expect((await row(claimId)).reviewStatus).toBe('pending');
-    await ClaimReviewService.approve(claimId, admin.id);
+    await checkApproveRelease(claimId, admin.id);
     r = await row(claimId);
     expect(r.lawFirmReleasedAt).not.toBeNull();
     expect(await handoffTasks(claimId)).toHaveLength(1);
@@ -811,7 +832,7 @@ describe('ATLAES check before the law firm', () => {
 
   it('nothing changes once the firm has sent the case', async () => {
     const { claimId, admin } = await submittedDrv();
-    await ClaimReviewService.approve(claimId, admin.id);
+    await checkApproveRelease(claimId, admin.id);
     await db
       .update(claimsTable)
       .set({
@@ -831,7 +852,7 @@ describe('ATLAES check before the law firm', () => {
 
   it('ops can discard the firm pack; the next download rebuilds it', async () => {
     const { claimId, admin } = await submittedDrv();
-    await ClaimReviewService.approve(claimId, admin.id);
+    await checkApproveRelease(claimId, admin.id);
     await db
       .update(claimsTable)
       .set({
@@ -852,7 +873,7 @@ describe('ATLAES check before the law firm', () => {
     });
   });
 
-  it('release, withdrawal and pack reset tell the internal team, never the firm', async () => {
+  it('withdrawal and pack reset tell the internal team, never the firm', async () => {
     // The firm has an address on file; without SES the mailer logs every
     // recipient, and the ops notice logs its subject (no ops mailbox here).
     const firmAddress = `firm-${Date.now()}@example.com`;
@@ -868,7 +889,7 @@ describe('ATLAES check before the law firm', () => {
         submissionPackGeneratedAt: new Date(),
         lawFirmDownloadedAt: new Date(),
       };
-      await ClaimReviewService.approve(claimId, admin.id);
+      await checkApproveRelease(claimId, admin.id);
       await db
         .update(claimsTable)
         .set(downloaded)
@@ -892,7 +913,6 @@ describe('ATLAES check before the law firm', () => {
         )
         .map(([, meta]) => (meta as { subject: string }).subject);
       expect(opsSubjects).toEqual([
-        expect.stringMatching(/^Released to .+: /),
         expect.stringMatching(/^Submission pack reset: /),
         expect.stringMatching(/^Withdrawn from .+: /),
       ]);
@@ -905,16 +925,30 @@ describe('ATLAES check before the law firm', () => {
     }
   });
 
-  it('an approved claim waits for its filing date; the daily run releases it', async () => {
+  it('an approved claim waits for its filing date; a person releases it', async () => {
     const { claimId, admin } = await submittedDrv();
     await ClaimReviewService.setFileFrom(claimId, admin.id, '2099-03-01');
+    await passChecks(claimId, admin.id);
     const approved = await ClaimReviewService.approve(claimId, admin.id);
     expect(approved).toEqual({ released: false, block: 'file_from' });
     expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
 
-    await ClaimReviewService.runDaily(new Date('2099-02-28T08:00:00Z'));
-    expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
+    const early = await releaseByPerson(claimId, admin.id);
+    expect(early).toMatchObject({ released: false, block: 'file_from' });
     await ClaimReviewService.runDaily(new Date('2099-03-01T08:00:00Z'));
+    expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
+    // A certificate that is still young enough on that day.
+    await db
+      .update(documents)
+      .set({ createdAt: new Date('2099-02-01T08:00:00Z') })
+      .where(
+        eq(
+          documents.id,
+          (await claimDocs(claimId, 'certified_id_form'))[0].documentId
+        )
+      );
+    const day = new Date('2099-03-01T08:00:00Z');
+    expect((await releaseByPerson(claimId, admin.id, day)).released).toBe(true);
     expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();
   });
 
