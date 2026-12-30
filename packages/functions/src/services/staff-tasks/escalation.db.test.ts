@@ -139,6 +139,27 @@ describe('day 12', () => {
     expect((await x.task()).ownerId).toBe(w.ids.case_manager);
   });
 
+  it('nobody has the task, but the list names the first person: the second gets it', async () => {
+    await setting({ first: w.ids.manager, second: w.ids.case_manager });
+    const x = await waiting(null);
+    await db
+      .update(staffTasks)
+      .set({ ownerId: null })
+      .where(eq(staffTasks.id, x.t.id));
+    const { items } = await RefundDocumentsService.list(
+      on('2026-11-12'),
+      x.c.id
+    );
+    await RefundDocumentsService.record(
+      x.c.id,
+      { key: items[0].key, owner: `money-manager-${w.tag}@example.com` },
+      { id: w.ids.manager },
+      on('2026-11-12')
+    );
+    await x.escalate();
+    expect((await x.task()).ownerId).toBe(w.ids.case_manager);
+  });
+
   it('nobody chosen, or somebody without the right: the owner stays, the team lead is told', async () => {
     const lead = { name: 'Lead', email: `lead-${w.tag}@example.com` };
     for (const first of [null, w.ids.caller]) {
