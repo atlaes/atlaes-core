@@ -517,7 +517,10 @@ export class OfficeCallsService {
       promised: active ? row.nextClientUpdateDue : null,
       decisionMissing: !!input.itemKey?.startsWith('decision:'),
       closures,
-      rules,
+      // The letter task is for GPR cases only (./log.ts).
+      rules: isClientUpdateCase(row)
+        ? rules
+        : { ...rules, failedCallsBeforeLetter: Infinity },
     });
   }
 }

@@ -357,6 +357,17 @@ describe('failed calls in a row', () => {
     expect(rows.map((r: any) => r.failedInRow).sort()).toEqual([1, 2, 3, null]);
   });
 
+  it('another service gets no letter suggestion and no task', async () => {
+    const claimId = await makeClaim({ caseType: 'bav_cashout' });
+    const key = `action:${await plan(claimId)}`;
+    for (let i = 0; i < 3; i++) {
+      expect((await suggest(claimId, key)).suggestion.kind).toBe('retry');
+      const res = await log('caller', claimId, failedCall(key));
+      expect(res.status).toBe(201);
+    }
+    expect(await letterTasks(claimId)).toEqual([]);
+  });
+
   it('calls from before the deploy do not count', async () => {
     const { claimId, key } = await running();
     for (let i = 0; i < 2; i++) await log('caller', claimId, failedCall(key));
