@@ -29,6 +29,7 @@ import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
 import { StaffRolesCard } from '@/components/StaffRolesCard';
+import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -65,6 +66,7 @@ function SettingsContent() {
         <RefundDocumentsCard />
         <LexwareCard />
         <StaffRolesCard />
+        <StaffTaskOwnersCard />
       </div>
     </div>
   );

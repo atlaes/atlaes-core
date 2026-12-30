@@ -1,0 +1,95 @@
+'use client';
+
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  getOpsSettings,
+  saveOpsSetting,
+  type StaffTaskOwnersSetting,
+} from '@/lib/ops-settings-api';
+import { getTaskAssignees } from '@/lib/staff-tasks-api';
+import { ErrorText, Field, Spinner, inputClass } from '@/components/ui';
+
+const QUERY_KEY = ['admin-ops-settings'];
+const ROWS: [keyof StaffTaskOwnersSetting, string][] = [
+  ['application_review', 'New application to check'],
+  ['correction_review', 'Replacement document to check'],
+  ['eligibility_review', 'Free eligibility review'],
+  ['drv_letter', 'DRV letter from the law firm'],
+  ['payout_alert', 'Payment check'],
+];
+
+/** Settings → who gets the tasks the platform creates. Managers only. */
+export function StaffTaskOwnersCard() {
+  const queryClient = useQueryClient();
+  const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
+  // All of these need the same right, so one list of people is enough.
+  const people = useQuery({
+    queryKey: ['staff-task-assignees', 'application_review'],
+    queryFn: () => getTaskAssignees('application_review'),
+  });
+  const value = settings.data?.find((s) => s.key === 'staff_task_owners')
+    ?.value as StaffTaskOwnersSetting | undefined;
+  const save = useMutation({
+    mutationFn: (next: StaffTaskOwnersSetting) =>
+      saveOpsSetting('staff_task_owners', next),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  });
+  return (
+    <section className="rounded-lg border border-gray-200 bg-white p-4">
+      <h2 className="text-sm font-semibold text-gray-900">
+        Who gets new tasks (GPR)
+      </h2>
+      <p className="mt-0.5 max-w-md text-xs text-gray-500">
+        The platform creates these tasks on its own. A change applies to new
+        tasks; open ones keep their owner.
+      </p>
+      {settings.isLoading || people.isLoading ? (
+        <Spinner />
+      ) : !value || !people.data ? (
+        <div className="mt-3">
+          <ErrorText
+            error={settings.error ?? people.error}
+            fallback="Could not load the settings"
+          />
+        </div>
+      ) : (
+        <div className="mt-3 max-w-md space-y-3">
+          {ROWS.map(([key, label]) => {
+            const current = value[key];
+            const known = people.data.some((p) => p.id === current);
+            return (
+              <Field key={key} label={label} htmlFor={`task-owner-${key}`}>
+                <select
+                  id={`task-owner-${key}`}
+                  className={inputClass}
+                  value={current ?? ''}
+                  disabled={save.isPending}
+                  onChange={(e) =>
+                    save.mutate({ ...value, [key]: e.target.value || null })
+                  }
+                >
+                  <option value="">Nobody (unassigned)</option>
+                  {current && !known && (
+                    <option value={current}>
+                      No longer available (new tasks are unassigned)
+                    </option>
+                  )}
+                  {people.data.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name ?? p.email}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            );
+          })}
+        </div>
+      )}
+      {save.isError && (
+        <div className="mt-3">
+          <ErrorText error={save.error} fallback="Could not save" />
+        </div>
+      )}
+    </section>
+  );
+}

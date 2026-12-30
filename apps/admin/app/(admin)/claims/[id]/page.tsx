@@ -31,6 +31,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
+import { StaffTasksCard } from '@/components/StaffTasksCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -208,6 +209,8 @@ export default function ClaimDetailPage() {
     queryClient.invalidateQueries({ queryKey: ['admin-claim-review', id] });
     // The payout card depends on the claim's status, hold and withdrawal.
     queryClient.invalidateQueries({ queryKey: ['admin-escrow-payout', id] });
+    // Automatic tasks open and close with the work on this page.
+    queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
     queryClient.invalidateQueries({ queryKey: ['admin-claims'] });
     queryClient.invalidateQueries({ queryKey: ['admin-stats'] });
     queryClient.invalidateQueries({ queryKey: ['admin-overview'] });
@@ -498,6 +501,13 @@ export default function ClaimDetailPage() {
       <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_280px]">
         {/* Main */}
         <div className="min-w-0 space-y-8">
+          {isDrv && (
+            <StaffTasksCard
+              claimId={claim.id}
+              wrap={(body, action) => <Section title="Tasks" action={action}>{body}</Section>}
+            />
+          )}
+
           <ClaimReviewCard
             claimId={claim.id}
             claimName={name}
