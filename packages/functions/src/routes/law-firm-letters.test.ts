@@ -576,6 +576,14 @@ describe('Return channel', () => {
         await testClient`SELECT received_at, claim_id FROM claims.payout_decisions WHERE id = ${body.result.decisionId}::uuid`;
       expect(decision.claim_id).toBe(sharma.id);
       expect(String(decision.received_at)).toContain('2026-10-05');
+      // Internal until checked, and the letter itself, not a copy of it.
+      const [stored] = await testClient`
+        SELECT d.published_at, d.document_id, l.document_id AS letter_document
+        FROM claims.payout_decisions d, claims.law_firm_letters l
+        WHERE d.id = ${body.result.decisionId}::uuid
+          AND l.id = ${matchedId}::uuid`;
+      expect(stored.published_at).toBeNull();
+      expect(stored.document_id).toBe(stored.letter_document);
     });
 
     it('leaves the queue once handled', async () => {

@@ -37,6 +37,12 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../payout-emails';
 import {
+  caseFiles,
+  findingsFor,
+  mustBeChecked,
+  waitingDecisions,
+} from './decision-check';
+import {
   formalDeadline,
   isIsoDate,
   todayBerlin,
@@ -1202,7 +1208,10 @@ export class PayoutEscrowService {
       .orderBy(desc(payoutDecisions.createdAt));
     const published = decisions.at(0);
     const award = gated && published ? awardState(published, releases) : null;
-    const pending = await PayoutFlowService.pendingClientUpload(claimId);
+    // Every file nobody has checked yet, newest first.
+    const pending = (await waitingDecisions(claimId)).filter(
+      (d) => d.source === 'client_upload' || mustBeChecked(claim)
+    );
     const clientLines = await db
       .select()
       .from(payoutLines)
@@ -1265,16 +1274,29 @@ export class PayoutEscrowService {
     return {
       today: todayBerlin(),
       readinessGated: gated,
-      pendingUpload: pending
-        ? {
-            decisionId: pending.id,
-            uploadedAt: iso(pending.createdAt),
-            documentUrl: await urlOf(pending.documentId),
-            rejectionWording:
-              (pending.extraction as { rejectionWording?: boolean } | null)
-                ?.rejectionWording === true,
-          }
-        : null,
+      pendingUploads: await Promise.all(
+        pending.map(async (p) => ({
+          decisionId: p.id,
+          byClient: p.source === 'client_upload',
+          uploadedAt: iso(p.createdAt),
+          documentUrl: await urlOf(p.documentId),
+          rejectionWording:
+            (p.extraction as { rejectionWording?: boolean } | null)
+              ?.rejectionWording === true,
+          // What was recorded with it, for the form.
+          receivedAt: p.source === 'client_upload' ? null : p.receivedAt,
+          recipient: p.recipient,
+          notificationDate: p.notificationDate,
+          objectionDeadline: p.deadlineVerifiedAt ? p.objectionDeadline : null,
+          decisionDate: p.decisionDate,
+          office: p.office,
+          refundAmountEur:
+            p.refundAmountEur === null ? null : Number(p.refundAmountEur),
+          findings: await findingsFor(claim, p, releases),
+        }))
+      ),
+      // DRV: a decision can be recorded from a file of the case.
+      decisionFiles: mustBeChecked(claim) ? await caseFiles(claimId) : [],
       // The published decision and its verified deadline (editable).
       decision: published
         ? {

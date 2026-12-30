@@ -16,7 +16,7 @@ import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { Hono } from 'hono';
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import {
@@ -459,7 +459,16 @@ describe('case manager', () => {
       body: form,
     });
     expect(res.status).toBe(201);
-    expect((await json(res)).note).toMatch(/manager has to match/);
+    // Internal until checked; publishing it settles nothing either.
+    const { decision } = await json(res);
+    const published = await call(
+      'case_manager',
+      'POST',
+      `/admin/payout/claims/${c}/decision/${decision.id}/publish`,
+      { confirmRefundDecision: true }
+    );
+    expect(published.status).toBe(200);
+    expect((await json(published)).note).toMatch(/manager has to match/);
     const [row] = await db
       .select()
       .from(payoutReleases)
@@ -1008,6 +1017,26 @@ describe('a known difference stays with a manager', () => {
     }
   };
 
+  /** GPR decisions are internal until somebody publishes them. */
+  const published = async (who: Who, w: Waiting, res: Response) => {
+    if (res.status >= 300) return res;
+    const [waits] = await db
+      .select()
+      .from(payoutDecisions)
+      .where(
+        and(
+          eq(payoutDecisions.claimId, w.claim),
+          isNull(payoutDecisions.publishedAt)
+        )
+      );
+    return call(
+      who,
+      'POST',
+      `/admin/payout/claims/${w.claim}/decision/${waits.id}/publish`,
+      { confirmRefundDecision: true }
+    );
+  };
+
   async function runMigration() {
     const file = await readFile(
       fileURLToPath(
@@ -1030,9 +1059,15 @@ describe('a known difference stays with a manager', () => {
           { refundAmountEur: 5000 }
         ),
     ],
-    ['uploading another decision', (who, w) => upload(who, w.claim, true)],
+    [
+      'uploading another decision',
+      async (who, w) => published(who, w, await upload(who, w.claim, true)),
+    ],
     ['publishing a draft', publishDraft],
-    ['recording a decision from a DRV letter', recordLetter],
+    [
+      'recording a decision from a DRV letter',
+      async (who, w) => published(who, w, await recordLetter(who, w)),
+    ],
   ];
 
   it.each(ROUTES)('%s', async (_name, run) => {

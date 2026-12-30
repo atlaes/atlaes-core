@@ -296,7 +296,7 @@ export default function ClaimDetailPage() {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: 'V0901 answers changed', body: null, actor: 'ops' };
       }
       if (meta.action === 'decision_type_overridden' || meta.action === 'decision_upload_rejected') {
-        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: meta.action === 'decision_type_overridden' ? 'Recorded as a refund decision although it did not read as one' : 'Client upload rejected: not the refund decision', body: meta.note ?? null, actor: 'ops' };
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: meta.action === 'decision_type_overridden' ? 'Recorded as a refund decision although it did not read as one' : meta.byStaff ? 'Recorded file rejected: not the refund decision' : 'Client upload rejected: not the refund decision', body: meta.note ?? null, actor: 'ops' };
       }
       if (meta.type === 'direct_submission') {
         const title = ({ direct_pack_generated: 'Direct pack generated', direct_pack_released: 'Direct pack released for dispatch', direct_pack_release_withdrawn: 'Direct pack release withdrawn', direct_submission_dispatched: `Submitted to the DRV${meta.date ? ` on ${formatDate(meta.date)}` : ''}${meta.sender ? ` by ${meta.sender}` : ''}`, direct_refund_payment_confirmed: `Client confirmed payment${meta.date ? ` (${formatDate(meta.date)})` : ''}` } as Record<string, string>)[String(meta.action)] ?? String(meta.action);

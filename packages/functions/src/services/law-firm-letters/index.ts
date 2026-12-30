@@ -883,6 +883,9 @@ export class LawFirmLettersService {
           confirmRefundDecision: input.confirmRefundDecision,
           decisionTypeOverride: override,
           letterType: letter.letterType,
+          // The letter itself becomes the decision file, once checked.
+          documentId: letter.documentId,
+          verifyFirst: true,
         },
         actor
       );

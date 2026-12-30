@@ -253,6 +253,40 @@ export interface DecisionReport {
   files: { id: string; name: string; url: string | null }[];
 }
 
+export interface DecisionFinding {
+  code: string;
+  text: string;
+  /** Publishing needs a written reason … */
+  blocking: boolean;
+  /** … by a manager. */
+  identity: boolean;
+}
+
+export interface WaitingDecision {
+  decisionId: string;
+  /** Uploaded by the client; else recorded by staff. */
+  byClient: boolean;
+  uploadedAt: string | null;
+  documentUrl: string | null;
+  /** The text (also) says that something is refused. */
+  rejectionWording: boolean;
+  receivedAt: string | null;
+  recipient: DecisionRecipient | null;
+  notificationDate: string | null;
+  objectionDeadline: string | null;
+  decisionDate: string | null;
+  office: string | null;
+  refundAmountEur: number | null;
+  findings: DecisionFinding[];
+}
+
+export interface DecisionFile {
+  documentId: string;
+  fileName: string;
+  origin: 'letter' | 'correspondence' | 'client_letter' | 'client_task';
+  addedAt: string | null;
+}
+
 export interface EscrowView {
   today: string;
   /** GPR (spec v1.5): no client payout contact before the match. */
@@ -260,13 +294,10 @@ export interface EscrowView {
   /** Latest published decision. */
   decision: EscrowDecision | null;
   reports: DecisionReport[];
-  pendingUpload: {
-    decisionId: string;
-    uploadedAt: string | null;
-    documentUrl: string | null;
-    /** The text (also) says that something is refused. */
-    rejectionWording: boolean;
-  } | null;
+  /** Decisions nobody has checked yet, newest first: internal until then. */
+  pendingUploads: WaitingDecision[];
+  /** Files of the case a decision can be recorded from. */
+  decisionFiles: DecisionFile[];
   hold: { reason: string | null; at: string | null } | null;
   contactPause: {
     reason: string | null;
@@ -335,12 +366,34 @@ export async function publishDecision(
     confirmRefundDecision?: boolean;
     /** "This is a refund decision after all": the written reason. */
     decisionTypeOverride?: string | null;
+    /** Why it is right although something does not fit the case. */
+    conflictReason?: string | null;
   }
 ) {
   await apiClient.post(
     `${base(claimId)}/decision/${decisionId}/publish`,
     input
   );
+}
+
+/** Records a decision from a file of the case; it stays internal. */
+export async function recordDecisionFromFile(
+  claimId: string,
+  input: {
+    documentId: string;
+    receivedAt: string;
+    recipient: DecisionRecipient;
+    confirmRefundDecision: boolean;
+    decisionTypeOverride: string | null;
+  }
+) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(input))
+    if (v !== null) form.set(k, String(v));
+  // Without it axios turns the FormData into JSON.
+  await apiClient.post(`${base(claimId)}/decision`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
 }
 
 /** Dates verified by Vividius; both null = no longer verified. */
