@@ -184,7 +184,7 @@ files.get('/:token', async (c) => {
       inline ? file.contentType : 'application/octet-stream'
     );
     if (file.size !== null) c.header('Content-Length', String(file.size));
-    return c.body(file.stream);
+    return file.stream ? c.body(file.stream) : c.body(null);
   } catch (error) {
     logger.error('File link failed', toErrorMeta(error));
     return c.text(text.failed, 500);

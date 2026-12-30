@@ -74,8 +74,10 @@ async function jsonBody(c: Context): Promise<Body> {
   if (['GET', 'HEAD'].includes(req.method)) return {};
   const [mediaType] = (req.header('content-type') ?? '').split(';');
   if (/^\s*multipart\//i.test(mediaType)) {
-    req.json = req.text = () =>
+    const refuse = (): Promise<never> =>
       Promise.reject(new SyntaxError('An upload is not JSON'));
+    req.json = refuse;
+    req.text = refuse;
     return {};
   }
   try {
