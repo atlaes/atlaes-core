@@ -159,6 +159,7 @@ function OwnerSelect({
         {people.data?.map((p) => (
           <option key={p.id} value={p.id}>
             {nameOf(p)}
+            {p.absent ? ` (away until ${formatDate(p.absent.until)})` : ''}
           </option>
         ))}
       </select>
@@ -338,6 +339,8 @@ function TaskRow({
           <p className="text-xs text-gray-500">
             {task.typeLabel !== task.title ? `${task.typeLabel} · ` : ''}
             {task.owner ? `Owner: ${nameOf(task.owner)}` : 'Unassigned'}
+            {task.cover ? ' (you cover)' : ''}
+            {task.uncovered ? ' (away, nobody covers)' : ''}
             {task.hardDeadline
               ? ` · Formal deadline ${formatDate(task.hardDeadline)}`
               : ''}

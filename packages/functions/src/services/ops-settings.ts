@@ -30,6 +30,10 @@
  *   without a dispatch shows under Needs attention (same message).
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
+ * - "staff_task_targets": Berlin working days until such a task is due, per
+ *   type. Counts for tasks opened from then on.
+ * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
+ *   and to which (same chapter). No manager by default: to all of them.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -41,6 +45,7 @@ import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
+import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 
 const line = (max: number) =>
   z
@@ -272,12 +277,48 @@ export const staffTaskOwnersSettingSchema = z.object({
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   payout_alert: taskOwner,
+  /** Reviewer when the person asking chooses nobody; a manager. */
+  internal_review: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
 >;
 export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
   staffTaskOwnersSettingSchema.parse({});
+
+const taskTarget = (type: keyof StaffTaskOwnersSetting) =>
+  days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
+export const staffTaskTargetsSettingSchema = z.object({
+  application_review: taskTarget('application_review'),
+  correction_review: taskTarget('correction_review'),
+  eligibility_review: taskTarget('eligibility_review'),
+  drv_letter: taskTarget('drv_letter'),
+  payout_alert: taskTarget('payout_alert'),
+});
+export type StaffTaskTargetsSetting = z.output<
+  typeof staffTaskTargetsSettingSchema
+>;
+export const DEFAULT_STAFF_TASK_TARGETS: StaffTaskTargetsSetting =
+  staffTaskTargetsSettingSchema.parse({});
+
+export const staffOverdueAlertSettingSchema = z
+  .object({
+    /** Whole working days overdue before the alert. */
+    afterWorkingDays: days(30).default(1),
+    /** Gets the alerts; null: every manager sees them. */
+    managerId: z.string().uuid().nullable().default(null),
+    /** Instead, when the task is the first manager's own. */
+    otherManagerId: z.string().uuid().nullable().default(null),
+  })
+  .refine((v) => !v.managerId || v.managerId !== v.otherManagerId, {
+    message: 'Choose two different managers',
+    path: ['otherManagerId'],
+  });
+export type StaffOverdueAlertSetting = z.output<
+  typeof staffOverdueAlertSettingSchema
+>;
+export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
+  staffOverdueAlertSettingSchema.parse({});
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -386,6 +427,16 @@ const SETTINGS = {
     label: 'Who gets new automatic tasks',
     schema: staffTaskOwnersSettingSchema,
     fallback: DEFAULT_STAFF_TASK_OWNERS as unknown,
+  },
+  staff_task_targets: {
+    label: 'Targets for automatic tasks',
+    schema: staffTaskTargetsSettingSchema,
+    fallback: DEFAULT_STAFF_TASK_TARGETS as unknown,
+  },
+  staff_overdue_alert: {
+    label: 'Alert for overdue staff tasks',
+    schema: staffOverdueAlertSettingSchema,
+    fallback: DEFAULT_STAFF_OVERDUE_ALERT as unknown,
   },
 } as const;
 
@@ -588,32 +639,56 @@ export class OpsSettingsService {
   }
 
   /**
-   * Default owners and closed days for a new staff task, read through the
-   * caller's transaction: no second connection while one is held.
+   * What the staff tasks need, read through the caller's transaction: no
+   * second connection while one is held.
    */
-  static async forStaffTasks(
-    executor: Pick<typeof db, 'select'>
-  ): Promise<{ owners: StaffTaskOwnersSetting; closures: Set<string> }> {
-    const rows = await executor
+  static async forStaffTasks(executor: Pick<typeof db, 'select'>): Promise<{
+    owners: StaffTaskOwnersSetting;
+    targets: StaffTaskTargetsSetting;
+    overdueAlert: StaffOverdueAlertSetting;
+    closures: Set<string>;
+  }> {
+    const rows: { key: string; value: unknown }[] = await executor
       .select({ key: opsSettings.key, value: opsSettings.value })
       .from(opsSettings)
       .where(
-        inArray(opsSettings.key, ['staff_task_owners', 'working_calendar'])
+        inArray(opsSettings.key, [
+          'staff_task_owners',
+          'staff_task_targets',
+          'staff_overdue_alert',
+          'working_calendar',
+        ])
       );
-    const saved = (key: string) =>
-      rows.find((r: { key: string }) => r.key === key)?.value;
-    const owners = staffTaskOwnersSettingSchema.safeParse(
-      saved('staff_task_owners')
+    const saved = <T extends z.ZodTypeAny>(
+      key: string,
+      schema: T,
+      fallback: z.output<T>
+    ): z.output<T> => {
+      const row = schema.safeParse(rows.find((r) => r.key === key)?.value);
+      return row.success ? row.data : fallback;
+    };
+    const { closures } = saved(
+      'working_calendar',
+      workingCalendarSettingSchema,
+      DEFAULT_WORKING_CALENDAR
     );
-    const calendar = workingCalendarSettingSchema.safeParse(
-      saved('working_calendar')
-    );
-    const { closures } = calendar.success
-      ? calendar.data
-      : DEFAULT_WORKING_CALENDAR;
     return {
-      owners: owners.success ? owners.data : DEFAULT_STAFF_TASK_OWNERS,
-      closures: new Set(closures.map((c) => c.date)),
+      owners: saved(
+        'staff_task_owners',
+        staffTaskOwnersSettingSchema,
+        DEFAULT_STAFF_TASK_OWNERS
+      ),
+      targets: saved(
+        'staff_task_targets',
+        staffTaskTargetsSettingSchema,
+        DEFAULT_STAFF_TASK_TARGETS
+      ),
+      overdueAlert: saved(
+        'staff_overdue_alert',
+        staffOverdueAlertSettingSchema,
+        DEFAULT_STAFF_OVERDUE_ALERT
+      ),
+      closures: new Set(closures.map((c: { date: string }) => c.date)),
     };
   }
 

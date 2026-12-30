@@ -33,6 +33,7 @@ import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
+import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -527,6 +528,12 @@ export default function ClaimDetailPage() {
             <StaffTasksCard
               claimId={claim.id}
               wrap={(body, action) => <Section id="tasks" title="Tasks" action={action}>{body}</Section>}
+            />
+          )}
+          {isDrv && (
+            <InternalReviewsCard
+              claimId={claim.id}
+              wrap={(body, action) => <div id="internal-reviews" className="scroll-mt-6"><Section title="Internal reviews" action={action}>{body}</Section></div>}
             />
           )}
 

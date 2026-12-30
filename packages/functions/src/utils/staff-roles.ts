@@ -26,6 +26,8 @@ export const CAPABILITIES = {
   'tasks.manage': 'change tasks that belong to someone else',
   /** Home: Team Overview and Management. */
   'team.view': 'see the work of the whole team',
+  /** The authorised reviewers (ch. 02 "Internal advice"). */
+  'internal_reviews.answer': 'answer an internal review',
   'staff.manage': 'manage staff roles and reset authenticators',
   /** Portal members, their rights and the firm's IP allowlist. */
   'law_firm_members.manage': 'manage law firm members and their rights',
