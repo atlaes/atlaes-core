@@ -383,9 +383,24 @@ export interface ParsedStatement {
   /** Where the amounts are: the chosen column, then separate Soll/Haben. */
   amountColumns: number[];
   pair: [string, string] | null;
+  rule: DirectionRule | null;
   /** Staff have to answer these before any row counts. */
   questions: DirectionQuestion[];
   rows: StatementRow[];
+}
+
+/**
+ * A total or a carry-over has no date: it is no payment, and says nothing
+ * about how the file shows the direction.
+ */
+export function datedRows(
+  grid: CellValue[][],
+  headerRowIndex: number,
+  dateIndex: number
+): CellValue[][] {
+  const rows = grid.slice(headerRowIndex + 1).map((r) => r ?? []);
+  const dated = rows.filter((r) => parseStatementDate(r[dateIndex]));
+  return dated.length ? dated : rows;
 }
 
 /** Apply a column map to the sheet grid. */
@@ -415,7 +430,7 @@ export function extractRows(
   }
   const direction = directionReader(
     headers,
-    grid.slice(headerRowIndex + 1),
+    datedRows(grid, headerRowIndex, iDate),
     iAmount,
     { date: iDate, reference: iRef, payer: iPayer },
     map,
@@ -454,6 +469,7 @@ export function extractRows(
     headerRowIndex,
     amountColumns: direction.amountColumns,
     pair: direction.pair,
+    rule: direction.rule,
     questions: direction.questions,
     rows,
   };

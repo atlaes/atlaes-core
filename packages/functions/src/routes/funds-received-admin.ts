@@ -14,8 +14,8 @@
  *   GET  /statements/:id/columns  its table, to choose the columns
  *   POST /statements/:id/columns  the same for a choice of columns, with what
  *                                 it would do to the whole file
- *   POST /statements/:id/process  process it (again); a refused one only with
- *                                 the reason of a manager
+ *   POST /statements/:id/process  confirm the summary and book it; a refused
+ *                                 one only with the reason of a manager
  *   GET  /statements/:id/bookings what an undo would reach (managers)
  *   POST /statements/:id/undo     undo all its bookings (managers)
  *   GET  /layouts                 saved answers about columns (managers)
@@ -40,6 +40,7 @@ import {
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { auditLogs, lawFirms } from '../drizzle/schema/shared';
 import { statementImports } from '../drizzle/schema/payout-queue';
+import { PayoutFlowError } from '../services/payout-flow';
 import { isIsoDate } from '../services/payout-flow/deadlines';
 import {
   reopenSmallRefund,
@@ -86,6 +87,11 @@ const finance = requireCapability('finance.view');
 const undo = requireCapability('money.reassign');
 
 function fail(c: Context, error: unknown, fallback: string) {
+  if (error instanceof PayoutFlowError && error.status === 403)
+    return c.json(
+      { success: false, error: error.message, code: error.code },
+      403
+    );
   if (error instanceof StatementUploadError || error instanceof SettlementError)
     return c.json(
       {
@@ -436,7 +442,7 @@ router.post('/layouts/:id/withdraw', undo, id, async (c) => {
 
 router.post('/statements/:id/process', work, id, async (c) => {
   try {
-    const { columnMap, override } = await body(
+    const { columnMap, override, confirm } = await body(
       c,
       z.object({
         columnMap: columnMapSchema.optional(),
@@ -449,6 +455,11 @@ router.post('/statements/:id/process', work, id, async (c) => {
               total: z.number().min(0),
             }),
           })
+          .optional(),
+        /** The hash of the summary on the screen. */
+        confirm: z
+          .string()
+          .regex(/^[0-9a-f]{64}$/)
           .optional(),
       })
     );
@@ -470,6 +481,7 @@ router.post('/statements/:id/process', work, id, async (c) => {
           payer: columnMap.payer ?? null,
         },
         override,
+        confirm,
       }
     );
     const [statement] = await listStatements({

@@ -1,7 +1,8 @@
 /**
  * Where a file shows the balance of the account, as a column or as opening
  * and closing balance, incoming minus outgoing has to be the change of it.
- * This finds a wrong direction whatever the layout is.
+ * This finds a wrong direction whatever the layout is. "Matches" is said only
+ * when every payment lies between two known balances and none is unclear.
  */
 
 import { balanceLine } from './balance-line';
@@ -25,33 +26,54 @@ interface Anchor {
 }
 
 const centsOf = (n: number | null) => Math.round((n ?? 0) * 100);
-const known = (r: StatementRow) =>
-  r.direction === 'unknown' ? 0 : centsOf(r.amount);
+/** Unclear or without a date: it does not count, but it has an amount. */
+const isOpen = (r: StatementRow) =>
+  !!r.amount && (r.direction === 'unknown' || !r.valueDate);
+const known = (r: StatementRow) => (isOpen(r) ? 0 : centsOf(r.amount));
 const total = (rows: StatementRow[]) => rows.reduce((n, r) => n + known(r), 0);
 
-/** An unclear row may have come in, gone out or be no payment. */
-function explains(rows: StatementRow[], change: number): boolean {
-  const unknown = rows.filter((r) => r.direction === 'unknown' && r.amount);
-  if (unknown.length > MAX_UNKNOWN) return false;
-  let sums = new Set([total(rows)]);
-  for (const r of unknown) {
+/**
+ * Whether the rows make this change. Maybe: only if unclear rows came in,
+ * went out or are no payment, as it suits.
+ */
+function explains(
+  rows: StatementRow[],
+  change: number
+): 'yes' | 'maybe' | 'no' {
+  const open = rows.filter(isOpen);
+  const sum = total(rows);
+  // A total or carry-over without a date is no payment.
+  if (sum === change && open.every((r) => !r.valueDate)) return 'yes';
+  if (!open.length) return 'no';
+  if (open.length > MAX_UNKNOWN) return 'maybe';
+  let sums = new Set([sum]);
+  for (const r of open) {
     const a = centsOf(r.amount);
     // "1.404" can be 1404 or 1,40.
     const sizes = [0, a, -a, Math.round(a / 1000), -Math.round(a / 1000)];
     sums = new Set([...sums].flatMap((s) => sizes.map((x) => s + x)));
   }
-  return sums.has(change);
+  return sums.has(change) ? 'maybe' : 'no';
 }
 
 const eur = (cents: number) => `EUR ${(cents / 100).toFixed(2)}`;
 
-/** Null: it adds up, or the file shows no balance to check it with. */
-export function balanceDifference(
+export interface BalanceCheck {
+  status: 'matches' | 'differs' | 'not_checked';
+  /** The difference, or why it was not checked. */
+  text: string | null;
+}
+const notChecked = (text: string): BalanceCheck => ({
+  status: 'not_checked',
+  text,
+});
+
+export function checkBalance(
   grid: CellValue[][],
   headerRowIndex: number,
   amountHeader: string,
   parsed: ParsedStatement
-): string | null {
+): BalanceCheck {
   const headers = tableHeaders(grid, headerRowIndex);
   const below = grid
     .slice(headerRowIndex + 1)
@@ -61,7 +83,10 @@ export function balanceDifference(
   const lines = grid.map((r) => balanceLine(r ?? [])).filter((l) => l !== null);
   const stated = (kind: 'opening' | 'closing') => {
     const values = lines.filter((l) => l.kind === kind && l.cents != null);
-    return values.length === 1 ? values[0].cents : null;
+    // Written twice it is still one balance.
+    return new Set(values.map((l) => l.cents)).size === 1
+      ? values[0].cents
+      : null;
   };
   const opening = stated('opening');
   const closing = stated('closing');
@@ -86,6 +111,7 @@ export function balanceDifference(
   ];
 
   let best: { failed: number; text: string } | null = null;
+  let partly: string | null = null;
   for (const newestFirst of [false, true])
     for (const read of readings) {
       const list = newestFirst ? [...payments].reverse() : payments;
@@ -98,15 +124,32 @@ export function balanceDifference(
         }),
         ...(closing == null ? [] : [{ at: rows.length, cents: closing }]),
       ];
-      if (anchors.length < 2) return null;
-      const failed = anchors
-        .slice(1)
-        .map((to, i) => [anchors[i], to] as const)
-        .filter(
-          ([from, to]) =>
-            !explains(rows.slice(from.at, to.at), to.cents - from.cents)
+      if (anchors.length < 2)
+        return notChecked(
+          anchors.length
+            ? 'the file shows only one balance.'
+            : 'the file shows no balance.'
         );
-      if (!failed.length) return null;
+      const steps = anchors.slice(1).map((to, i) => {
+        const from = anchors[i];
+        return {
+          pair: [from, to] as const,
+          result: explains(rows.slice(from.at, to.at), to.cents - from.cents),
+        };
+      });
+      const failed = steps.filter((s) => s.result === 'no').map((s) => s.pair);
+      if (!failed.length) {
+        const outside = [
+          ...rows.slice(0, anchors[0].at),
+          ...rows.slice(anchors[anchors.length - 1].at),
+        ].filter((r) => r.amount).length;
+        if (!outside && steps.every((s) => s.result === 'yes'))
+          return { status: 'matches', text: null };
+        partly ??= outside
+          ? `there is no balance before or after ${outside} of the rows${opening == null ? ' (no opening balance: the oldest row could be wrong)' : ''}.`
+          : 'it only adds up if the unclear rows are counted one way or the other.';
+        continue;
+      }
       if (best && best.failed <= failed.length) continue;
       const all = [anchors[0], anchors[anchors.length - 1]] as const;
       const off = ([from, to]: readonly [Anchor, Anchor]) =>
@@ -117,5 +160,6 @@ export function balanceDifference(
         text: `Incoming minus outgoing is ${eur(total(rows.slice(from.at, to.at)))}, but the balance in the file changes by ${eur(to.cents - from.cents)}: a difference of ${eur(Math.abs(off([from, to])))}. The direction or the amount of a payment is read wrongly, or a row is missing.`,
       };
     }
-  return best?.text ?? null;
+  if (partly) return notChecked(partly);
+  return { status: 'differs', text: best!.text };
 }

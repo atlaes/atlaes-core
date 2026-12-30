@@ -52,6 +52,8 @@ export interface DirectionReader {
   questions: DirectionQuestion[];
   /** Two amount columns whose headings do not say which one is incoming. */
   pair: [string, string] | null;
+  /** What the direction rests on in this file. */
+  rule: DirectionRule | null;
   /** Where the amounts are: the chosen column, then separate Soll/Haben. */
   amountColumns: number[];
   read(cells: CellValue[]): DirectionResult;
@@ -147,7 +149,7 @@ export function readMark(cell: string): 'debit' | 'credit' | null {
 }
 
 /** The mark behind an amount: "12,00 S", "12,00 CR". */
-function readSuffix(cell: string): 'debit' | 'credit' | null {
+export function readSuffix(cell: string): 'debit' | 'credit' | null {
   const m = /[\d\s](S|Soll|D|DR|DBIT|H|Haben|C|CR|CRDT)$/i.exec(cell.trim());
   return m ? readMark(m[1]) : null;
 }
@@ -188,7 +190,7 @@ function kindOfLabel(header: string): LabelKind | null {
 }
 
 /**
- * `rows`: the cells below the header. `mapped`: the date, reference and
+ * `rows`: the payments below the header. `mapped`: the date, reference and
  * payer columns.
  */
 export function directionReader(
@@ -346,6 +348,7 @@ export function directionReader(
   return {
     questions,
     pair: pairHeaders ? [...pairHeaders] : null,
+    rule,
     amountColumns,
     read(cells) {
       const size = Math.abs(

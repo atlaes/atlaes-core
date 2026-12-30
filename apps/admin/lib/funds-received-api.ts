@@ -58,6 +58,8 @@ export interface BankStatement {
   rows: number;
   counts: Partial<Record<LineStatus, number>>;
   override: (OverrideNote & { refusals: string[] }) | null;
+  /** Who confirmed its summary; null if nobody had to. */
+  confirmed: { by: string | null; at: string } | null;
   /** complete null: imported before the rows of a file were counted. */
   check: { complete: boolean | null; reasons: string[] };
   /** Managers only. */
@@ -143,6 +145,19 @@ export interface ColumnPreview {
   refusals: string[];
   /** What it does to the whole file; null while a question is open. */
   effect: ColumnEffect | null;
+  /** Who confirms it; null while a question is open. */
+  summary: FileSummary | null;
+}
+
+export interface FileSummary {
+  /** Sent back to confirm exactly what is shown. */
+  hash: string;
+  confirmBy: 'manager' | 'staff';
+  why: string[];
+  balance: {
+    status: 'matches' | 'differs' | 'not_checked';
+    text: string | null;
+  };
 }
 
 export interface EffectGroup {
@@ -153,6 +168,8 @@ export interface EffectGroup {
     line: number;
     valueDate: string | null;
     amount: number | null;
+    /** As the file has it. */
+    written: string;
     reference: string;
     payer: string;
     reason: string | null;
@@ -161,7 +178,7 @@ export interface EffectGroup {
 export interface ColumnEffect {
   incoming: EffectGroup;
   outgoing: EffectGroup;
-  unclear: EffectGroup;
+  unclear: EffectGroup & { reasons: { reason: string; count: number }[] };
   /** First and last booking in the file. */
   period: Period | null;
 }
@@ -331,11 +348,14 @@ export async function processStatement(
   id: string,
   columnMap?: ColumnMap,
   /** Managers: book a refused file; the figures are those they were shown. */
-  override?: { reason: string; incoming: { count: number; total: number } }
+  override?: { reason: string; incoming: { count: number; total: number } },
+  /** The hash of the summary on the screen. */
+  confirm?: string
 ): Promise<void> {
   await apiClient.post(`${BASE}/statements/${id}/process`, {
     columnMap,
     override,
+    confirm,
   });
 }
 

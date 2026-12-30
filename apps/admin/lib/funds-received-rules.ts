@@ -8,6 +8,7 @@ import type {
   ColumnEffect,
   ColumnMap,
   ColumnQuestion,
+  FileSummary,
   FirmMonitoring,
   IncomingPayment,
   LineStatus,
@@ -105,7 +106,7 @@ export function statementState(s: BankStatement): State {
     case 'received':
       return { label: 'Not processed yet', tone: 'wait' };
     case 'needs_columns':
-      return { label: 'Choose the columns', tone: 'wait' };
+      return { label: 'Waits for confirmation', tone: 'wait' };
     case 'failed':
       return { label: 'Could not be processed', tone: 'bad' };
     case 'done':
@@ -179,7 +180,7 @@ export function uploadText(r: {
     : 'The statement is stored.';
   const next =
     r.state === 'needs_columns'
-      ? ' Choose its columns to process it.'
+      ? ' Nothing is booked yet: open it and check the summary.'
       : r.state === 'failed'
         ? ' It could not be processed; open it to see why.'
         : '';
@@ -212,10 +213,23 @@ export const effectGroups = (e: ColumnEffect) => [
   },
   {
     key: 'unclear' as const,
-    label: `Unclear, waits under Needs attention: ${e.unclear.count}`,
+    label: `Skipped, not booked: ${e.unclear.count}`,
     ...e.unclear,
   },
 ];
+
+/** "2 rows: The amount is zero." */
+export const skippedReasons = (e: ColumnEffect): string[] =>
+  e.unclear.reasons.map(
+    (r) => `${r.count} ${r.count === 1 ? 'row' : 'rows'}: ${r.reason}`
+  );
+
+export const balanceText = (s: FileSummary): string =>
+  s.balance.status === 'matches'
+    ? 'Balance check: matches.'
+    : s.balance.status === 'differs'
+      ? `Balance check: does not match. ${s.balance.text ?? ''}`
+      : `Balance check: not checked, ${s.balance.text ?? ''}`;
 
 /** "Bookings from 01.12.2026 to 05.12.2026." */
 export const effectPeriod = (e: ColumnEffect): string =>

@@ -19,7 +19,8 @@ export type OpsSettingKey =
   | 'retention_trial_runs'
   | 'office_call_rules'
   | 'client_more_time'
-  | 'statement_warning';
+  | 'statement_warning'
+  | 'statement_import';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -29,6 +30,11 @@ export interface LawFirmMonitorSetting {
 }
 
 /** Calendar days without a bank statement until staff see a warning. */
+/** Bank statements: nothing is booked before a person confirmed the file. */
+export interface StatementImportSetting {
+  confirm_every_file: boolean;
+}
+
 export interface StatementWarningSetting {
   days: number;
 }
@@ -258,6 +264,10 @@ export async function saveOpsSetting(
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'statement_import',
+  value: StatementImportSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_warning',
   value: StatementWarningSetting
 ): Promise<OpsSetting>;
@@ -282,6 +292,7 @@ export async function saveOpsSetting(
     | OfficeCallRulesSetting
     | ClientMoreTimeSetting
     | StatementWarningSetting
+    | StatementImportSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

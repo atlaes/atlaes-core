@@ -7,7 +7,9 @@
 import {
   bookingDateOf,
   parseAmount,
+  datedRows,
   tableHeaders,
+  type ParsedStatement,
   type StatementColumnMap,
   type StatementRow,
 } from './columns';
@@ -21,9 +23,11 @@ export interface EffectRow {
   line: number;
   valueDate: string | null;
   amount: number | null;
+  /** The amount as the file has it. */
+  written: string;
   reference: string;
   payer: string;
-  /** Why it is unclear. */
+  /** Why it is skipped. */
   reason: string | null;
 }
 interface EffectGroup {
@@ -36,14 +40,27 @@ interface EffectGroup {
 export interface LayoutEffect {
   incoming: EffectGroup;
   outgoing: EffectGroup;
-  unclear: Omit<EffectGroup, 'total'>;
+  /** Not booked: unclear, without a date, a balance or zero. */
+  unclear: Omit<EffectGroup, 'total'> & {
+    reasons: { reason: string; count: number }[];
+  };
   /** First and last booking in the file. */
   period: Period | null;
 }
 
 const NO_DATE = 'The value date could not be read.';
 
-const group = (rows: StatementRow[]): EffectGroup => ({
+/** Why a row is neither incoming nor outgoing; null if it is one. */
+const skipped = (r: StatementRow): string | null =>
+  !r.valueDate
+    ? NO_DATE
+    : r.direction === 'unknown' || r.amount == null
+      ? (r.reason ?? 'The amount could not be read.')
+      : r.amount === 0
+        ? 'The amount is zero.'
+        : null;
+
+const group = (rows: StatementRow[], amounts: string[]): EffectGroup => ({
   count: rows.length,
   total:
     rows.reduce((n, r) => n + Math.round(Math.abs(r.amount ?? 0) * 100), 0) /
@@ -52,27 +69,47 @@ const group = (rows: StatementRow[]): EffectGroup => ({
     line: r.line,
     valueDate: r.valueDate,
     amount: r.amount,
+    written:
+      amounts.map((h) => r.raw[h]).find((t) => t && parseAmount(t) !== 0) ??
+      amounts.map((h) => r.raw[h]).find(Boolean) ??
+      '',
     reference: r.reference,
     payer: r.payer,
-    reason: r.reason ?? (r.valueDate ? null : NO_DATE),
+    reason: skipped(r),
   })),
 });
 
-/** The same three groups that storing the rows makes of them. */
-export function layoutEffect(rows: StatementRow[]): LayoutEffect {
-  const unclear = (r: StatementRow) =>
-    r.direction === 'unknown' || r.amount == null || !r.valueDate;
-  const { count, rows: first } = group(rows.filter(unclear));
+/**
+ * The groups that storing the rows makes of them. Everything that asks how
+ * many rows came in or went out asks here.
+ */
+export function layoutEffect(
+  parsed: Pick<ParsedStatement, 'rows' | 'headers' | 'amountColumns'>
+): LayoutEffect {
+  const { rows } = parsed;
+  const amounts = parsed.amountColumns.map((i) => parsed.headers[i]);
+  const left = rows.filter((r) => skipped(r));
+  const { count, rows: first } = group(left, amounts);
+  const reasons = new Map<string, number>();
+  for (const r of left)
+    reasons.set(skipped(r)!, (reasons.get(skipped(r)!) ?? 0) + 1);
   const days = rows
     .flatMap((r) => bookingDateOf(r.raw) ?? r.valueDate ?? [])
     .sort();
+  const going = (direction: 'credit' | 'debit') =>
+    group(
+      rows.filter((r) => !skipped(r) && r.direction === direction),
+      amounts
+    );
   return {
     period: days.length ? { from: days[0], to: days[days.length - 1] } : null,
-    incoming: group(
-      rows.filter((r) => !unclear(r) && r.direction === 'credit')
-    ),
-    outgoing: group(rows.filter((r) => !unclear(r) && r.direction === 'debit')),
-    unclear: { count, rows: first },
+    incoming: going('credit'),
+    outgoing: going('debit'),
+    unclear: {
+      count,
+      rows: first,
+      reasons: [...reasons].map(([reason, n]) => ({ reason, count: n })),
+    },
   };
 }
 
@@ -115,20 +152,13 @@ export function implausible(
   map: StatementColumnMap
 ): string[] {
   const headers = tableHeaders(grid, headerRowIndex);
-  const rows = grid.slice(headerRowIndex + 1);
+  const rows = datedRows(grid, headerRowIndex, headers.indexOf(map.valueDate));
   const chosen = headers.indexOf(map.amount);
   const mapped = [map.valueDate, map.reference, map.payer];
   const others = headers.flatMap((h, i) =>
     i === chosen || mapped.includes(h) || isBalanceHeading(h) ? [] : [i]
   );
-  if (
-    isBalanceHeading(map.amount) ||
-    isRunningBalance(
-      rows.map((r) => r ?? []),
-      chosen,
-      others
-    )
-  )
+  if (isBalanceHeading(map.amount) || isRunningBalance(rows, chosen, others))
     return [
       `The column "${map.amount}" is a running balance, not the amount of each payment. Choose the column with the amounts.`,
     ];

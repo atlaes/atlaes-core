@@ -1,14 +1,16 @@
 /**
- * What a file has to pass before anything of it is booked, apart from open
- * questions (./direction.ts). A refusal holds for every file, also with a
+ * What makes a file one for a manager, apart from open questions
+ * (./direction.ts). None of it decides whether a person looks: that is
+ * ./confirm.ts. A refusal holds for every file, also with a
  * saved answer; only a manager gets past it, with a written reason and the
  * figures of the file. `profileOf` keeps what the files looked like that an
  * answer was confirmed on: a file that looks different is confirmed again.
  */
 
-import { balanceDifference } from './balance';
+import type { BalanceCheck } from './balance';
 import {
   cellText,
+  datedRows,
   parseAmount,
   tableHeaders,
   type ParsedStatement,
@@ -18,21 +20,18 @@ import {
   isBalanceHeading,
   isDebitHeading,
   readMark,
+  readSuffix,
   type DirectionQuestion,
 } from './direction';
-import { implausible, layoutEffect } from './effect';
+import { layoutEffect } from './effect';
 import type { CellValue } from './xlsx';
 
-/** Files a person has to vouch for, each time. */
+/** Files a manager has to vouch for, each time. */
 export function needsManager(parsed: ParsedStatement): string[] {
-  const { incoming } = layoutEffect(parsed.rows);
-  // "0,00" is no outgoing payment.
-  const outgoing = parsed.rows.some(
-    (r) => r.direction === 'debit' && (r.amount ?? 0) < 0
-  );
+  const { incoming, outgoing } = layoutEffect(parsed);
   if (!incoming.count) return [];
   return [
-    ...(outgoing
+    ...(outgoing.count
       ? []
       : [
           'No row of this file would count as outgoing. That is right only if the bank statement shows incoming payments only.',
@@ -45,28 +44,22 @@ export function needsManager(parsed: ParsedStatement): string[] {
   ];
 }
 
-export function refusalsOf(
-  grid: CellValue[][],
-  headerRowIndex: number,
-  map: StatementColumnMap,
-  parsed: ParsedStatement,
-  /** `needsManager` */
-  manager: (parsed: ParsedStatement) => string[]
-): string[] {
-  const wrong = implausible(grid, headerRowIndex, map);
-  if (wrong.length || parsed.questions.length) return wrong;
-  const difference = balanceDifference(
-    grid,
-    headerRowIndex,
-    map.amount,
-    parsed
-  );
-  return [...(difference ? [difference] : []), ...manager(parsed)];
-}
+/** "12,00 S" and "12,00 Soll" are two styles. */
+const suffixStyle = (c: CellValue): string | null => {
+  const text = cellText(c);
+  if (!readSuffix(text)) return null;
+  return /(S|H)$/.test(text) ? 'S/H' : /(D|C)$/.test(text) ? 'D/C' : 'words';
+};
+const decimalStyle = (c: CellValue): string | null =>
+  typeof c === 'number'
+    ? 'number'
+    : (/([.,])\d{1,2}(?!\d)[^\d]*$/.exec(cellText(c))?.[1] ?? null);
 
 /**
  * Facts about a file, as text so that those of several files can be put
- * together: ["filled","Betrag"], ["minus","no"], ["mark","S/H","S"].
+ * together: ["filled","Betrag"], ["minus","no"], ["mark","S/H","S"]. What a
+ * file does not have is a fact as well ("blank", "no"), so losing something
+ * is as new as gaining it.
  */
 export function profileOf(
   grid: CellValue[][],
@@ -74,19 +67,40 @@ export function profileOf(
   map: StatementColumnMap,
   parsed: ParsedStatement
 ): string[] {
-  const rows = grid.slice(headerRowIndex + 1);
+  const headers = tableHeaders(grid, headerRowIndex);
+  const rows = datedRows(grid, headerRowIndex, headers.indexOf(map.valueDate));
   const facts = new Set<string>();
   const add = (...fact: string[]) => facts.add(JSON.stringify(fact));
   const minus = rows.some((r) =>
     parsed.amountColumns.some((i) => (parseAmount(r?.[i]) ?? 0) < 0)
   );
   add('minus', minus ? 'yes' : 'no');
+  add('rule', parsed.rule ?? 'none');
+  const amounts = rows.flatMap((r) =>
+    parsed.amountColumns.map((i) => r[i]).filter((c) => parseAmount(c))
+  );
+  const styles = (of: (c: CellValue) => string | null) =>
+    [...new Set(amounts.flatMap((c) => of(c) ?? []))].sort().join('+') ||
+    'none';
+  add('suffix', styles(suffixStyle));
+  add('decimals', styles(decimalStyle));
+  add(
+    'balance',
+    headers.some(
+      (h, i) =>
+        isBalanceHeading(h) && rows.some((r) => parseAmount(r[i]) != null)
+    )
+      ? 'yes'
+      : 'no'
+  );
   const mapped = [map.valueDate, map.reference, map.payer];
-  tableHeaders(grid, headerRowIndex).forEach((h, i) => {
+  headers.forEach((h, i) => {
     const cells = rows.map((r) => cellText(r?.[i])).filter(Boolean);
     const value = cells.some((c) => parseAmount(c) !== 0);
     if (value) add('filled', h);
-    if (mapped.includes(h) || isBalanceHeading(h)) return;
+    if (mapped.includes(h)) return;
+    if (!cells.length) add('blank', h);
+    if (isBalanceHeading(h)) return;
     if (!value && isDebitHeading(h)) add('empty', h);
     // Marks, and the texts of a column staff were asked about.
     if (map.meanings?.[h] || cells.some((c) => readMark(c)))
@@ -94,6 +108,14 @@ export function profileOf(
   });
   return [...facts].sort();
 }
+
+const RULES: Record<string, string> = {
+  marks: 'a column of marks',
+  suffix: 'a mark behind the amount',
+  columns: 'separate columns',
+  signed: 'a minus',
+  none: 'not at all',
+};
 
 /** What is new about a file compared with those the answer is known for. */
 export function misfits(saved: string[] | null, now: string[]): string[] {
@@ -106,18 +128,35 @@ export function misfits(saved: string[] | null, now: string[]): string[] {
   for (const [kind, header, value] of fresh)
     if (kind === 'mark')
       marks.set(header, [...(marks.get(header) ?? []), value]);
-  return [
-    ...fresh.flatMap(([kind, what]) =>
-      kind === 'minus'
-        ? what === 'no'
+  const text = ([kind, what]: string[]): string | null => {
+    switch (kind) {
+      case 'minus':
+        return what === 'no'
           ? 'No amount has a minus.'
-          : 'Some amounts have a minus.'
-        : kind === 'filled'
-          ? `The column "${what}" has values.`
-          : kind === 'empty'
-            ? `The column "${what}" is empty.`
-            : []
-    ),
+          : 'Some amounts have a minus.';
+      case 'filled':
+        return `The column "${what}" has values.`;
+      case 'empty':
+      case 'blank':
+        return `The column "${what}" is empty.`;
+      case 'rule':
+        return `The direction is shown in another way (${RULES[what] ?? what}).`;
+      case 'suffix':
+        return what === 'none'
+          ? 'The amounts have no mark (S/H) behind them.'
+          : `The amounts have another mark behind them (${what}).`;
+      case 'decimals':
+        return 'The amounts are written with other decimals.';
+      case 'balance':
+        return what === 'no'
+          ? 'There is no balance in the file.'
+          : 'There is a balance in the file.';
+      default:
+        return null;
+    }
+  };
+  return [
+    ...new Set(fresh.flatMap((f) => text(f) ?? [])),
     ...[...marks].map(
       ([header, values]) =>
         `The column "${header}" has new values (${values.slice(0, 5).join(', ')}).`
@@ -152,6 +191,7 @@ export interface OverrideDetails {
   outgoing: { count: number; total: number };
   unclear: number;
   period: { from: string; to: string } | null;
+  balance: BalanceCheck;
 }
 
 /** As shown with the file and with every booking made from it. */

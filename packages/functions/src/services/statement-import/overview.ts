@@ -93,6 +93,8 @@ export interface StatementSummary {
   check: StatementCheck;
   /** Refused, and booked by a manager with this reason. */
   override: (OverrideNote & { refusals: string[] }) | null;
+  /** Who confirmed its summary; null if nobody had to. */
+  confirmed: { by: string | null; at: string } | null;
   /** Managers only. */
   totals?: { credits: number; booked: number };
 }
@@ -106,17 +108,20 @@ export async function listStatements(opts: {
   withTotals: boolean;
 }): Promise<StatementSummary[]> {
   const overrider = alias(users, 'overrider');
+  const confirmer = alias(users, 'confirmer');
   const imports = await db
     .select({
       row: statementImports,
       firm: lawFirms.name,
       email: users.email,
       overrideBy: overrider.email,
+      confirmedBy: confirmer.email,
     })
     .from(statementImports)
     .leftJoin(lawFirms, eq(lawFirms.id, statementImports.lawFirmId))
     .leftJoin(users, eq(users.id, statementImports.uploadedBy))
     .leftJoin(overrider, eq(overrider.id, statementImports.overrideBy))
+    .leftJoin(confirmer, eq(confirmer.id, statementImports.confirmedBy))
     .where(opts.id ? eq(statementImports.id, opts.id) : undefined)
     .orderBy(desc(statementImports.createdAt));
   if (!imports.length) return [];
@@ -136,7 +141,7 @@ export async function listStatements(opts: {
       )
     )
     .groupBy(statementLines.importId, statementLines.status);
-  return imports.map(({ row, firm, email, overrideBy }) => {
+  return imports.map(({ row, firm, email, overrideBy, confirmedBy }) => {
     const note = overrideNote(row.overrideReason, overrideBy, row.overrideAt);
     const own = sums.filter((s) => s.importId === row.id);
     const counts = Object.fromEntries(
@@ -159,6 +164,10 @@ export async function listStatements(opts: {
       uploadedVia: row.uploadedVia,
       state: row.state,
       error: row.error,
+      confirmed: row.confirmedAt && {
+        by: confirmedBy,
+        at: row.confirmedAt.toISOString(),
+      },
       override: note && {
         ...note,
         refusals:

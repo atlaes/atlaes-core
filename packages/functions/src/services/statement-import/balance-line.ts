@@ -6,11 +6,13 @@ const OPENING =
   /^(anfangs(saldo|bestand|kontostand)|er(oe|ö)ffnungssaldo|start(saldo|bestand)|saldovortrag|(alter|letzter) (konto)?(saldo|stand)|opening balance|balance brought forward)/i;
 const CLOSING =
   /^((end|schluss|abschluss)(saldo|bestand|kontostand)|neuer (konto)?(saldo|stand)|closing balance|balance carried forward)/i;
+/** "Kontostand am 31.12.2026": of which day is not worked out. */
+const OTHER = /^(konto)?(stand|saldo) (am|per|zum|vom)( |$)/i;
 const AMOUNT =
   /(?<![\d.,])[+-]?(\d[\d.']*,\d{2}|\d[\d,']*\.\d{2})(?![\d.]*\d)(?!\.)/g;
 
 export interface BalanceLine {
-  kind: 'opening' | 'closing';
+  kind: 'opening' | 'closing' | 'other';
   /** In cents; null if it could not be read. */
   cents: number | null;
 }
@@ -33,7 +35,9 @@ export function balanceLine(cells: CellValue[]): BalanceLine | null {
       ? 'opening'
       : CLOSING.test(text)
         ? 'closing'
-        : null;
+        : OTHER.test(text)
+          ? 'other'
+          : null;
     if (!kind) continue;
     for (const c of cells.slice(i)) {
       const cents =

@@ -21,9 +21,11 @@ import {
   type ColumnEffect,
   type ColumnMap,
   type ColumnMeaning,
+  type FileSummary,
   type StatementRow,
 } from '@/lib/funds-received-api';
 import {
+  balanceText,
   canProcess,
   day,
   effectGroups,
@@ -34,6 +36,7 @@ import {
   PERIOD_SOURCES,
   periodText,
   questionsToAsk,
+  skippedReasons,
 } from '@/lib/funds-received-rules';
 import {
   Button,
@@ -84,6 +87,12 @@ export function StatementDetail({ id }: { id: string }) {
             </p>
           ))}
         </div>
+      )}
+      {s.confirmed && (
+        <p className="break-words text-sm text-gray-700">
+          Summary confirmed on {day(s.confirmed.at)}
+          {s.confirmed.by && ` by ${s.confirmed.by}`}.
+        </p>
       )}
       <Original statement={s} />
       {canProcess(s) && <ProcessForm key={s.state} statement={s} />}
@@ -145,13 +154,15 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
   const checked = chosen && !tried.isPlaceholderData ? tried.data : undefined;
   const effect = checked?.effect;
   const refused = !!checked?.refusals.length;
-  const ready = !suggested.data || (!!effect && !refused);
   const setMeaning = (header: string, meaning: ColumnMeaning) =>
     setPicked((p) => ({
       ...p,
       meanings: { ...map.meanings, ...p.meanings, [header]: meaning },
     }));
   const manager = useCan()('money.reassign');
+  const summary = checked?.summary;
+  const mayConfirm = summary?.confirmBy === 'staff' || manager;
+  const ready = !suggested.data || (!!effect && !!summary && mayConfirm);
   const [reason, setReason] = useState('');
   const run = useMutation({
     mutationFn: () =>
@@ -166,7 +177,8 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
                 total: effect.incoming.total ?? 0,
               },
             }
-          : undefined
+          : undefined,
+        summary?.hash
       ),
     onSettled: () => qc.invalidateQueries({ queryKey: [FUNDS_KEY] }),
   });
@@ -327,30 +339,29 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               {text}
             </p>
           ))}
-          {effect && <Effect effect={effect} />}
-          {refused &&
-            effect &&
-            (manager ? (
-              <Field
-                label="Why is it right all the same? Compare the figures with the bank statement first. The reason is kept with every booking."
-                htmlFor={`override-${s.id}`}
-              >
-                <input
-                  id={`override-${s.id}`}
-                  required
-                  minLength={3}
-                  maxLength={500}
-                  className={inputClass}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                />
-              </Field>
-            ) : (
-              <p className="text-sm text-gray-700">
-                Check the columns and answers. If they are right, a manager has
-                to confirm this file.
-              </p>
-            ))}
+          {effect && summary && <Effect effect={effect} summary={summary} />}
+          {summary && !mayConfirm && (
+            <p className="text-sm text-gray-700">
+              Check the columns and answers. If they are right, a manager has to
+              confirm this file. {summary.why.join(' ')}
+            </p>
+          )}
+          {summary && refused && manager && (
+            <Field
+              label="Why is it right all the same? The reason is kept with every booking."
+              htmlFor={`override-${s.id}`}
+            >
+              <input
+                id={`override-${s.id}`}
+                required
+                minLength={3}
+                maxLength={500}
+                className={inputClass}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </Field>
+          )}
           <p className="text-xs text-gray-500">
             Your answers are kept for later files with exactly these columns.
             Rows that do not say clearly whether the money came in are not
@@ -362,14 +373,14 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         type="submit"
         size="sm"
         variant="primary"
-        disabled={run.isPending || !(ready || (refused && effect && manager))}
+        disabled={run.isPending || !ready}
       >
         {run.isPending
           ? 'Processing…'
           : shown
             ? refused && manager
               ? 'Book it with this reason'
-              : 'Confirm and process'
+              : 'Confirm and book'
             : 'Process again'}
       </Button>
       {run.isError && (
@@ -380,21 +391,34 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
 }
 
 /** What confirming would do to the whole file, worked out by the server. */
-function Effect({ effect }: { effect: ColumnEffect }) {
+function Effect({
+  effect,
+  summary,
+}: {
+  effect: ColumnEffect;
+  summary: FileSummary;
+}) {
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
       <h3 className="text-sm font-medium text-gray-900">
-        If you confirm, this is how the whole file is read
+        Nothing is booked yet. Compare this with the bank statement
       </h3>
       <p className="text-sm text-gray-700">{effectPeriod(effect)}</p>
+      <p className="text-sm text-gray-700">{balanceText(summary)}</p>
       {effectGroups(effect).map((g) => (
         <div key={g.key}>
           <p className="text-sm font-medium text-gray-800">{g.label}</p>
+          {g.key === 'unclear' &&
+            skippedReasons(effect).map((text) => (
+              <p key={text} className="break-words text-xs text-gray-600">
+                {text}
+              </p>
+            ))}
           <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
             {g.rows.map((r) => (
               <li key={r.line} className="break-words">
-                Line {r.line} · {day(r.valueDate)} · {eur(r.amount)} ·{' '}
-                {r.reference || '(no reference)'}
+                Line {r.line} · {day(r.valueDate)} ·{' '}
+                {r.written || eur(r.amount)} · {r.reference || '(no reference)'}
                 {r.payer && ` · ${r.payer}`}
                 {r.reason && ` · ${r.reason}`}
               </li>
