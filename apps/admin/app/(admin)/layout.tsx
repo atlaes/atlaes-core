@@ -13,7 +13,11 @@ import { EmptyState, LinkButton, Spinner } from '@/components/ui';
  * My Work and the follow-up calls; the other pages are not open to that
  * role.
  */
-export default function AdminLayout({ children }: { children: React.ReactNode }) {
+export default function AdminLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -39,7 +43,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             title="This page is not available for your role yet"
             hint="Your work is under Home and DRV calls."
           />
-          <LinkButton href="/follow-ups">Open DRV calls</LinkButton>
+          <LinkButton href="/calls">Open DRV calls</LinkButton>
         </div>
       ) : (
         children

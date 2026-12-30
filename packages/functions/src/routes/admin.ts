@@ -766,6 +766,7 @@ admin.get('/follow-ups', async (c) => {
         {
           caller: !can(await staffRoleOf(c), 'cases.work'),
           owner: c.req.query('owner') || undefined,
+          callerId: c.get('user').id,
         }
       )),
     });
@@ -779,6 +780,7 @@ admin.get('/follow-ups/counts', async (c) => {
   try {
     const due = await FollowUpsService.dueCounts(new Date(), {
       caller: !can(await staffRoleOf(c), 'cases.work'),
+      callerId: c.get('user').id,
     });
     return c.json({ success: true, due });
   } catch (error) {

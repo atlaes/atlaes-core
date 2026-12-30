@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MessageSquare, Clock, Scale, Inbox, FileText, Eye, Copy, Check, Mail } from 'lucide-react';
@@ -41,6 +42,7 @@ import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
+import { CaseDatesCard } from '@/components/CaseDatesCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -572,6 +574,8 @@ export default function ClaimDetailPage() {
               wrap={(body) => <Section title="Stage and dates">{body}</Section>}
             />
 
+            {isDrv && <CaseDatesCard claimId={claim.id} wrap={(body, action) => <Section id="dates" title="All dates" action={action}>{body}</Section>} />}
+
             {isDrv && (
               <StaffTasksCard
                 claimId={claim.id}
@@ -807,6 +811,14 @@ export default function ClaimDetailPage() {
 
           <ClaimTabPanel tab="communication" open={tab}>
             {/* Client updates, client letters, call log and office contact */}
+            {isDrv && (
+              <Section title="Pension office calls">
+                <p className="text-sm text-gray-600">
+                  <Link href={`/calls?claim=${claim.id}`} className="font-medium text-brand-dark hover:underline">Open the calls of this claim</Link>{' '}
+                  to log a call, see earlier ones and the contact at the office.
+                </p>
+              </Section>
+            )}
             <ClientEmailsCard
               claimId={claim.id}
               firstName={claim.firstName ?? userInfo?.firstName ?? null}

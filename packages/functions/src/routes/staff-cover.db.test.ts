@@ -485,7 +485,11 @@ describe('absence and cover', () => {
     const finished = await task('case_manager');
     const phone = await task('caller', { type: 'pension_office_call' });
     const close = (who: Who, id: string) =>
-      call(who, 'POST', `/staff-tasks/${id}/close`, { note: 'Done' });
+      call(who, 'POST', `/staff-tasks/${id}/close`, {
+        note: 'Done',
+        // A call is done by logging it.
+        outcome: id === phone ? 'cancelled' : 'done',
+      });
     const reopen = (who: Who, id: string) =>
       call(who, 'POST', `/staff-tasks/${id}/reopen`, { reason: 'Again' });
     expect((await close('case_manager', finished)).status).toBe(200);
@@ -588,7 +592,10 @@ describe('absence and cover', () => {
       call('second_caller', 'POST', `/staff-tasks/${id}/${action}`, body);
     const take = { ownerId: ids.second_caller, reason: 'x' };
     expect((await act('assign', take)).status).toBe(403);
-    const closed = await act('close', { note: 'Reached them' });
+    const closed = await act('close', {
+      note: 'Letter arrived',
+      outcome: 'cancelled',
+    });
     expect(closed.status).toBe(200);
     expect(closed.body.task.closedBy.id).toBe(ids.second_caller);
   });

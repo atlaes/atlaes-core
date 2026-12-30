@@ -10,9 +10,12 @@
  * of the day's work (24 hours) or until the next action is set, which puts
  * it back on the list. Closing the claim ends that at once.
  *
- * Staff tasks: the caller reaches the calls assigned to them; the service
+ * Staff tasks: the caller reaches the calls assigned to them and those
+ * nobody owns, so that no requested call is lost; the service
  * (services/staff-tasks) leaves out and refuses every other task. A task
- * alone does not open its claim.
+ * alone does not open its claim in the client-updates routes; the call
+ * screen (/api/admin/office-calls) shows the call side of a claim for every
+ * call on the caller's own list, tasks included.
  */
 
 import type { Context } from 'hono';
@@ -47,12 +50,41 @@ const HOME_ROUTES = [
   'POST /api/admin/staff-home/visit',
 ];
 
+/** The call screen (services/office-calls): the case is checked below. */
+const CALLS = '/api/admin/office-calls';
+const CALL_ROUTES: [method: string, path: RegExp][] = [
+  ['GET', new RegExp(`^${CALLS}/claims/([^/]+)(?:/suggestion)?$`)],
+  ['POST', new RegExp(`^${CALLS}/claims/([^/]+)/calls$`)],
+];
+
+const OFFICES = '/api/admin/pension-offices';
+
+async function mayOpenCall(c: Context): Promise<boolean> {
+  const { method, path } = c.req;
+  for (const [m, re] of CALL_ROUTES) {
+    const claimId = m === method ? re.exec(path)?.[1] : undefined;
+    if (!claimId) continue;
+    if (!isUuid(claimId)) return false;
+    const { OfficeCallsService } = await import('../services/office-calls');
+    return OfficeCallsService.openToCaller(claimId, {
+      id: c.get('user').id,
+      role: 'caller',
+    });
+  }
+  return false;
+}
+
 export async function callerMayUse(c: Context): Promise<boolean> {
   const { method, path } = c.req;
   if (HOME_ROUTES.includes(`${method} ${path}`)) return true;
   if (method === 'GET' && path === '/api/admin/follow-ups')
     return (c.req.query('list') ?? 'office') === 'office';
   if (method === 'GET' && path === '/api/admin/follow-ups/counts') return true;
+  if (method === 'GET' && path === `${CALLS}/queue`) return true;
+  if (path.startsWith(`${CALLS}/`)) return mayOpenCall(c);
+  // Shared by all cases: no client data. Adding one is a manager's.
+  if (method === 'GET' && path === OFFICES) return true;
+  if (method === 'PATCH' && path.startsWith(`${OFFICES}/`)) return true;
   if (path.startsWith(TASKS))
     return TASK_ROUTES.some(([m, re]) => {
       const match = m === method ? re.exec(path) : null;
@@ -66,7 +98,7 @@ export async function callerMayUse(c: Context): Promise<boolean> {
     // Loaded on use: the service pulls in most of the claim code.
     const { FollowUpsService } = await import('../services/follow-ups');
     return (
-      (await FollowUpsService.onOfficeList(claimId)) ||
+      (await FollowUpsService.onOfficeList(claimId, c.get('user').id)) ||
       (await justCompletedCall(claimId, c.get('user').id))
     );
   }
@@ -138,11 +170,15 @@ export function callerContactProblem(input: {
   type: string;
   customerAction?: string | null;
   updateWarranted?: boolean;
+  summaryEn?: string | null;
 }): string | null {
   if (!CALLER_CONTACT_TYPES.includes(input.type))
     return 'Your role can log a call to the pension office or an unsuccessful attempt. Please ask a case manager to record anything else.';
   if (input.customerAction?.trim() || input.updateWarranted)
     return 'Your role cannot set a client task or prepare an e-mail to the client. Put it in the outcome and tell the case manager.';
+  // Shown in the client's account at once.
+  if (input.summaryEn?.trim())
+    return 'Your role cannot write to the client. Log the call under DRV calls and use "For the client update" there.';
   return null;
 }
 
@@ -175,4 +211,29 @@ export async function callerActionProblem(
     return 'Your role can plan calls to the pension office only (status enquiry or follow-up).';
   if (input.status === 'done') return 'Log the call to complete it.';
   return null;
+}
+
+const CALL_LABELS: Record<string, string> = {
+  status_enquiry: 'Ask the pension office for the status',
+  follow_up: 'Follow up with the pension office',
+};
+
+/**
+ * The label of an office action is shown in the client's account ("What we
+ * are doing next"), so the caller's own words go into the internal reason.
+ */
+export async function callerActionInput<
+  T extends { type: string; label: string; reason?: string | null },
+>(claimId: string, input: T): Promise<T> {
+  const { action } = await officeCase(claimId);
+  const kept = [action, action?.plannedCall].some(
+    (a) => a?.type === input.type && a.label === input.label
+  );
+  const label = CALL_LABELS[input.type];
+  if (kept || !label || label === input.label) return input;
+  return {
+    ...input,
+    label,
+    reason: [input.label, input.reason?.trim()].filter(Boolean).join(': '),
+  };
 }

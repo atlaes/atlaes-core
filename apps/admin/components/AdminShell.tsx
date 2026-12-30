@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
   Banknote,
+  Building2,
   CalendarClock,
   ChevronDown,
   ClipboardCheck,
@@ -54,6 +55,7 @@ const ICONS: Record<string, LucideIcon> = {
   'eligibility-leads': ClipboardCheck,
   partners: Users,
   employers: Factory,
+  'pension-offices': Building2,
   'privacy-requests': ShieldCheck,
   settings: Settings,
 };

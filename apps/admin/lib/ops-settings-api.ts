@@ -16,7 +16,8 @@ export type OpsSettingKey =
   | 'staff_task_targets'
   | 'staff_overdue_alert'
   | 'law_firm_monitor'
-  | 'retention_trial_runs';
+  | 'retention_trial_runs'
+  | 'office_call_rules';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -56,11 +57,22 @@ export interface StaffTaskOwnersSetting {
   /** Managers. */
   privacy_request: string | null;
   retention_review: string | null;
+  /** Calls to a pension office. */
+  pension_office_call: string | null;
+}
+
+/** Dates the call screen suggests (Berlin working days). */
+export interface OfficeCallRulesSetting {
+  retryWorkingDays: number;
+  daysBeforeClientUpdate: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
 export type StaffTaskTargetsSetting = Record<
-  Exclude<keyof StaffTaskOwnersSetting, 'privacy_request' | 'retention_review'>,
+  Exclude<
+    keyof StaffTaskOwnersSetting,
+    'privacy_request' | 'retention_review' | 'pension_office_call'
+  >,
   number
 >;
 
@@ -219,6 +231,10 @@ export async function saveOpsSetting(
   value: LawFirmMonitorSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'office_call_rules',
+  value: OfficeCallRulesSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -236,6 +252,7 @@ export async function saveOpsSetting(
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
+    | OfficeCallRulesSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

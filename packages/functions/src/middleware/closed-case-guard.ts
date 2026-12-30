@@ -132,6 +132,8 @@ const FOLLOW_UP: RegExp[] = [
   // a general task on a closed claim can be added and worked.
   `POST /api/admin/staff-tasks`,
   `POST /api/admin/staff-tasks/${ID}/(assign|due-date|priority|hard-deadline|edit|close|reopen)`,
+  // The result of such a call, and who to ask for at the office.
+  `POST /api/admin/office-calls/claims/${ID}/(calls|contacts)`,
   // Internal advice changes nothing on the claim.
   `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,

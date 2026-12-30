@@ -22,6 +22,8 @@ export const CAPABILITIES = {
   'cases.work': 'work on claims, letters and payments',
   /** Pension office calls: list, contact history, result, next action. */
   'calls.work': 'work on pension office calls',
+  /** Hotline, telephone hours and notes; adding an office is `settings.edit`. */
+  'offices.edit': 'change the details of a pension office',
   'customer.contact': 'write to clients or set a task in their account',
   'tasks.manage': 'change tasks that belong to someone else',
   /** Home: Team Overview and Management. */
@@ -71,7 +73,7 @@ const CASE_MANAGER: readonly Capability[] = [
 export const ROLE_CAPABILITIES: Record<StaffRole, readonly Capability[]> = {
   manager: Object.keys(CAPABILITIES) as Capability[],
   case_manager: CASE_MANAGER,
-  caller: ['calls.work'],
+  caller: ['calls.work', 'offices.edit'],
 };
 
 export function isStaffRole(value: unknown): value is StaffRole {
@@ -93,6 +95,8 @@ export function forbiddenMessage(capability: Capability): string {
     ROLE_CAPABILITIES.case_manager.includes(capability) &&
     !ROLE_CAPABILITIES.caller.includes(capability)
       ? 'a manager or case manager'
-      : 'a manager';
+      : ROLE_CAPABILITIES.caller.includes(capability)
+        ? 'a manager or caller'
+        : 'a manager';
   return `Only ${who} can ${CAPABILITIES[capability]}. Please ask a manager.`;
 }

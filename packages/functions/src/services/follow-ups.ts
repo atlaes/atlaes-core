@@ -16,7 +16,7 @@
  * today), due within a week, or everything scheduled.
  */
 
-import { and, eq, inArray, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import type { ClaimCaseType } from '../drizzle/schema/claims';
@@ -25,6 +25,8 @@ import type {
   NextOfficeAction,
   OpenCustomerTask,
 } from '../drizzle/schema/client-updates';
+import { staffTasks, type StaffTaskRow } from '../drizzle/schema/staff-tasks';
+import { effectiveOwnerOf } from '../utils/staff-cover';
 import {
   DEFAULT_COMMUNICATION_OWNER,
   claimCase,
@@ -41,6 +43,7 @@ import {
 } from './follow-up-owners';
 import { StaffRolesService } from './staff-roles';
 import { reportedOffices } from './client-updates/office-reports';
+import { loadCover } from './staff-tasks/cover';
 import { readinessGated } from './payout-flow/readiness';
 import {
   addDays,
@@ -81,6 +84,8 @@ export interface FollowUpItem {
   owner: string | null;
   /** Client list: everything due on the claim, this first (one row each). */
   reasons?: FollowUpReason[];
+  /** The open office action behind it (kind office_action). */
+  action?: Pick<NextOfficeAction, 'id' | 'type' | 'time' | 'agreed'>;
 }
 
 export type FollowUpReason = Pick<
@@ -141,7 +146,8 @@ export function buildFollowUps(
       kind: FollowUpKind,
       dueDate: IsoDate,
       label: string,
-      owner: string | null
+      owner: string | null,
+      action?: NextOfficeAction
     ) => {
       if (until && dueDate > until) return;
       out.push({
@@ -155,6 +161,14 @@ export function buildFollowUps(
         dueDate,
         overdueDays: diffDays(dueDate, today),
         owner,
+        ...(action && {
+          action: {
+            id: action.id,
+            type: action.type,
+            time: action.time ?? null,
+            agreed: !!action.agreed,
+          },
+        }),
       });
     };
 
@@ -165,7 +179,7 @@ export function buildFollowUps(
         a.status !== 'done' &&
         !(c.updatesOff && isRoutineOfficeAction(a))
       ) {
-        push('office_action', a.dueDate, a.label, a.owner || null);
+        push('office_action', a.dueDate, a.label, a.owner || null, a);
       }
       const call = a?.plannedCall;
       if (
@@ -173,7 +187,13 @@ export function buildFollowUps(
         call.status !== 'done' &&
         !(c.updatesOff && isRoutineOfficeAction(call))
       ) {
-        push('office_action', call.dueDate, call.label, call.owner || null);
+        push(
+          'office_action',
+          call.dueDate,
+          call.label,
+          call.owner || null,
+          call
+        );
       }
       if (c.reportedOffice && !c.rejected) {
         push(
@@ -329,9 +349,40 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
   });
 }
 
-/** Office list items the caller works; a reported move is for a case manager. */
-const forCaller = (items: FollowUpItem[]) =>
-  items.filter((i) => i.kind !== 'office_change');
+/**
+ * Office list items the caller works; a reported move is for a case manager,
+ * and a call assigned to someone else is theirs.
+ */
+async function forCaller(
+  items: FollowUpItem[],
+  callerId?: string
+): Promise<FollowUpItem[]> {
+  const taken = callerId ? await callsOfOthers(callerId) : new Set<string>();
+  return items.filter(
+    (i) => i.kind !== 'office_change' && !(i.action && taken.has(i.action.id))
+  );
+}
+
+/** Office actions whose call task somebody else has today (cover counts). */
+async function callsOfOthers(callerId: string): Promise<Set<string>> {
+  const cover = await loadCover();
+  const rows: StaffTaskRow[] = await db
+    .select()
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.status, 'open'),
+        eq(staffTasks.sourceType, 'office_action'),
+        isNotNull(staffTasks.ownerId),
+        ne(staffTasks.ownerId, callerId)
+      )
+    );
+  return new Set(
+    rows
+      .filter((t) => effectiveOwnerOf(cover, t) !== callerId)
+      .map((t) => t.sourceId!)
+  );
+}
 
 /**
  * Nothing on a rejected or closed claim is for the caller, although an
@@ -343,20 +394,24 @@ async function callerCases(cases: FollowUpCase[]): Promise<FollowUpCase[]> {
 }
 
 /** The rows of a list as shown, each with whose it is. */
-function rowsOf(
+async function rowsOf(
   cases: FollowUpCase[],
   list: FollowUpList,
   range: FollowUpRange,
   today: IsoDate,
   ownerOf: (text: string | null) => FollowUpOwner,
-  caller = false
-): (FollowUpItem & { ownerRef: FollowUpOwner })[] {
+  { caller = false, callerId }: { caller?: boolean; callerId?: string }
+): Promise<(FollowUpItem & { ownerRef: FollowUpOwner })[]> {
   // Client mails and the reported moves are not for the caller.
   if (caller && list === 'client') return [];
   const items = buildFollowUps(cases, list, range, today);
-  return (
-    list === 'client' ? mergeByClaim(items) : caller ? forCaller(items) : items
-  ).map((i) => ({ ...i, ownerRef: ownerOf(i.owner) }));
+  const shown =
+    list === 'client'
+      ? mergeByClaim(items)
+      : caller
+        ? await forCaller(items, callerId)
+        : items;
+  return shown.map((i) => ({ ...i, ownerRef: ownerOf(i.owner) }));
 }
 
 export class FollowUpsService {
@@ -369,7 +424,12 @@ export class FollowUpsService {
     list: FollowUpList,
     range: FollowUpRange,
     now: Date = new Date(),
-    opts: { caller?: boolean; owner?: string } = {}
+    opts: {
+      caller?: boolean;
+      callerId?: string;
+      owner?: string;
+      claimId?: string;
+    } = {}
   ): Promise<{
     today: IsoDate;
     items: (FollowUpItem & { ownerRef: FollowUpOwner })[];
@@ -378,38 +438,41 @@ export class FollowUpsService {
   }> {
     const today = todayIso(now);
     const [loaded, staff] = await Promise.all([
-      loadCases(),
+      loadCases(opts.claimId),
       StaffRolesService.list(),
     ]);
     const cases = opts.caller ? await callerCases(loaded) : loaded;
     const ownerOf = ownerResolver(staff);
     const rows = (l: FollowUpList, r: FollowUpRange) =>
-      rowsOf(cases, l, r, today, ownerOf, opts.caller);
-    const selected = (l: FollowUpList) =>
-      rows(l, range).filter(
+      rowsOf(cases, l, r, today, ownerOf, opts);
+    const selected = async (l: FollowUpList) =>
+      (await rows(l, range)).filter(
         (i) => !opts.owner || i.ownerRef.key === opts.owner
       );
-    const office = selected('office');
-    const client = selected('client');
+    const office = await selected('office');
+    const client = await selected('client');
     return {
       today,
       items: list === 'office' ? office : client,
-      owners: ownersOf(rows(list, 'all')),
+      owners: ownersOf(await rows(list, 'all')),
       counts: { office: office.length, client: client.length },
     };
   }
 
   /** The claim has an entry on the caller's list, due or planned. */
-  static async onOfficeList(claimId: string): Promise<boolean> {
+  static async onOfficeList(
+    claimId: string,
+    callerId?: string
+  ): Promise<boolean> {
     const cases = await callerCases(await loadCases(claimId));
     const items = buildFollowUps(cases, 'office', 'all', todayIso());
-    return forCaller(items).length > 0;
+    return (await forCaller(items, callerId)).length > 0;
   }
 
   /** Rows due today or overdue, per list, everyone's (Home). */
   static async dueCounts(
     now: Date = new Date(),
-    opts: { caller?: boolean } = {}
+    opts: { caller?: boolean; callerId?: string } = {}
   ): Promise<Record<FollowUpList, number>> {
     return (await this.list('office', 'due', now, opts)).counts;
   }

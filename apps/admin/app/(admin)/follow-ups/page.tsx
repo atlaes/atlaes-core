@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, CalendarClock } from 'lucide-react';
 import { useAuth, useCan } from '@/contexts/AuthContext';
+import { CallsLink } from '@/components/calls/CallsLink';
 import { CASE_TYPE_LABELS } from '@/lib/admin-api';
 import { keepTask } from '@/lib/staff-home-rules';
 import { caseReference, defaultFollowUpList } from '@/lib/follow-ups-rules';
@@ -157,6 +158,8 @@ export default function FollowUpsPage() {
           );
         })}
       </div>
+
+      {list === 'office' && <CallsLink />}
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="inline-flex rounded-md border border-gray-300 bg-white p-0.5">

@@ -249,14 +249,11 @@ export class StaffQueueService {
   static async myWork(viewer: TaskViewer, scope: 'mine' | 'unassigned') {
     const today = todayBerlin();
     const { newSince } = await StaffHomeStateService.get(viewer);
-    const caseStaff = can(viewer.role, 'cases.work');
-    // The caller has no unassigned work: always their own.
-    const unassigned = scope === 'unassigned' && caseStaff;
+    // For the caller: the calls nobody owns (StaffTasksService.list).
+    const unassigned = scope === 'unassigned';
     const [tasks, free] = await Promise.all([
       loadAll({ owner: unassigned ? 'unassigned' : 'me' }, viewer),
-      caseStaff
-        ? StaffTasksService.list({ owner: 'unassigned', limit: 1 }, viewer)
-        : null,
+      StaffTasksService.list({ owner: 'unassigned', limit: 1 }, viewer),
     ]);
     return {
       today,
@@ -264,7 +261,7 @@ export class StaffQueueService {
       tasks: await queued(tasks, viewer, newSince, today),
       counts: countQueue(tasks, today),
       filters: queueFilters(viewer.role),
-      unassigned: free?.total ?? 0,
+      unassigned: free.total,
     };
   }
 

@@ -145,7 +145,10 @@ export function taskTarget(
   /** False for the caller, who has no claim pages. */
   caseStaff: boolean
 ): { path: string; hash: string; label: string } | null {
-  if (!caseStaff) return { path: '/follow-ups', hash: '', label: 'Open calls' };
+  // The call screen: the result is saved there, which closes the task.
+  if (t.type === 'pension_office_call' && t.claim)
+    return { path: `/calls?claim=${t.claim.id}`, hash: '', label: 'Open call' };
+  if (!caseStaff) return { path: '/calls', hash: '', label: 'Open calls' };
   if (t.source?.type === 'drv_letter')
     return {
       path: `/letters?letter=${t.source.id}`,

@@ -51,11 +51,13 @@ const GPR: MenuGroup[] = [
         label: 'Follow-ups',
         href: '/follow-ups',
         needs: 'cases.work',
+        // Opened from the pension office list and from a claim.
+        also: ['/calls'],
       },
       {
         key: 'drv-calls',
         label: 'DRV calls',
-        href: '/follow-ups',
+        href: '/calls',
         needs: 'calls.work',
         roles: ['caller'],
       },
@@ -126,7 +128,13 @@ const GPR: MenuGroup[] = [
         needs: 'employers.edit',
         roles: ['case_manager'],
       },
-      // To add: "Pension offices" (callers).
+      {
+        key: 'pension-offices',
+        label: 'Pension offices',
+        href: '/pension-offices',
+        needs: 'offices.edit',
+        roles: ['caller'],
+      },
     ],
   },
   {
@@ -199,9 +207,10 @@ export const isActive = (entry: MenuEntry, path: string): boolean =>
 export const serviceOf = (path: string) =>
   SERVICES.find((s) => s.entries.some((e) => isActive(e, path))) ?? SERVICES[0];
 
-/** Pages the caller may open. */
+/** Pages the caller may open; the list of calls by date has no entry. */
 export const isCallerPage = (path: string): boolean =>
-  menuFor((c) => c === 'calls.work', 'caller').some((g) =>
+  under(path, '/follow-ups') ||
+  menuFor((c) => c === 'calls.work' || c === 'offices.edit', 'caller').some(
     // Not `also`: those pages have rules of their own.
-    g.entries.some((e) => under(path, e.href))
+    (g) => g.entries.some((e) => under(path, e.href))
   );

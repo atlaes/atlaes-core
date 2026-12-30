@@ -1792,7 +1792,11 @@ describe('caller', () => {
     expect(await action()).toMatchObject({
       ...reminder,
       status: 'open',
-      plannedCall: { label: 'Call again', status: 'open' },
+      // A caller's own words are for the team, not for the client.
+      plannedCall: {
+        label: 'Follow up with the pension office',
+        status: 'open',
+      },
     });
     const { items } = await json(
       await call('caller', 'GET', '/admin/follow-ups?range=all')
@@ -1802,7 +1806,10 @@ describe('caller', () => {
         .filter((i: { claimId: string }) => i.claimId === c)
         .map((i: { label: string }) => i.label)
         .sort()
-    ).toEqual(['Call again', 'Check the written reminder']);
+    ).toEqual([
+      'Check the written reminder',
+      'Follow up with the pension office',
+    ]);
 
     // Not the reminder itself.
     for (const body of [
@@ -1825,7 +1832,10 @@ describe('caller', () => {
     await call('manager', 'PUT', plan, { ...reminder, status: 'done' });
     expect(await action()).toMatchObject({
       status: 'done',
-      plannedCall: { label: 'Call again', status: 'open' },
+      plannedCall: {
+        label: 'Follow up with the pension office',
+        status: 'open',
+      },
     });
     expect((await call('caller', 'GET', claim)).status).toBe(200);
   });
@@ -1852,7 +1862,7 @@ describe('caller', () => {
     expect((await view()).warnings).toContainEqual({
       kind: 'office_action_overdue',
       since: '2026-12-02',
-      detail: 'Call again was due on 2026-12-01.',
+      detail: 'Follow up with the pension office was due on 2026-12-01.',
     });
 
     const put = async (body: object) =>

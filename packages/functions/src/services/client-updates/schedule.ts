@@ -10,6 +10,8 @@
  * transfer changes nothing.
  */
 
+import { berlinHolidays } from '../../utils/berlin-holidays';
+
 /** ISO calendar date, `YYYY-MM-DD`. All schedule values are of this form. */
 export type IsoDate = string;
 
@@ -25,9 +27,16 @@ export function toIsoDate(date: Date): IsoDate {
   return date.toISOString().slice(0, 10);
 }
 
-/** Today's calendar date (UTC) unless a fixed date is supplied. */
+const BERLIN_DAY = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Berlin',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Today's calendar date in Berlin (due lists follow it, handover ch. 04). */
 export function todayIso(now: Date = new Date()): IsoDate {
-  return toIsoDate(now);
+  return BERLIN_DAY.format(now);
 }
 
 export function addDays(date: IsoDate, days: number): IsoDate {
@@ -93,6 +102,29 @@ export function nextWorkingDayOnOrAfter(date: IsoDate): IsoDate {
   return d;
 }
 
+/**
+ * Monday to Friday, and no public holiday in Berlin. For dates given to
+ * clients. Closures of the firm (Settings) do not count here: they never
+ * move a promise to a client.
+ */
+export function isBerlinWorkingDay(date: IsoDate): boolean {
+  return (
+    isWorkingDay(date) &&
+    !berlinHolidays(Number(date.slice(0, 4))).includes(date)
+  );
+}
+
+/**
+ * A suggested client date on a Berlin weekend or holiday moves back to the
+ * working day before it. Never used for formal deadlines, office
+ * appointments or a date the client has already been given.
+ */
+export function clientDateOnOrBefore(date: IsoDate): IsoDate {
+  let d = date;
+  while (!isBerlinWorkingDay(d)) d = addDays(d, -1);
+  return d;
+}
+
 // ---------------------------------------------------------------------------
 // Milestones
 // ---------------------------------------------------------------------------
@@ -115,7 +147,7 @@ export const DECISION_AFTER_FUNDS_GRACE_DAYS = 7;
 
 export interface Milestones {
   submissionDate: IsoDate; // M0 day
-  firstUpdateDue: IsoDate; // + 28 days
+  firstUpdateDue: IsoDate; // + 28 days, on a Berlin working day
   statusEnquiryDue: IsoDate; // + 3 calendar months
   writtenReminderReviewDue: IsoDate; // + 5 calendar months
   seniorReviewDue: IsoDate; // + 6 calendar months
@@ -125,7 +157,7 @@ export interface Milestones {
 export function milestones(submissionDate: IsoDate): Milestones {
   return {
     submissionDate,
-    firstUpdateDue: addDays(submissionDate, FIRST_UPDATE_DAYS),
+    firstUpdateDue: initialNextUpdateDue(submissionDate),
     statusEnquiryDue: addCalendarMonths(submissionDate, STATUS_ENQUIRY_MONTHS),
     writtenReminderReviewDue: addCalendarMonths(
       submissionDate,
@@ -162,18 +194,25 @@ export function updateIntervalDays(
   return ROUTINE_INTERVAL_DAYS;
 }
 
-/** Latest date the next update may be promised for after a send. */
+const intervalEnd = (submissionDate: IsoDate, sentOn: IsoDate): IsoDate =>
+  addDays(sentOn, updateIntervalDays(submissionDate, sentOn));
+
+/**
+ * The date suggested for the next update after a send: the end of the
+ * interval, or the Berlin working day before it.
+ */
 export function latestNextUpdate(
   submissionDate: IsoDate,
   sentOn: IsoDate
 ): IsoDate {
-  return addDays(sentOn, updateIntervalDays(submissionDate, sentOn));
+  return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn));
 }
 
 /**
  * The date to store as nextClientUpdateDue after a successful send. The
- * date promised in the e-mail wins when it is within the interval; a later
- * promise is clamped to the interval; no promise → the interval.
+ * date promised in the e-mail wins when it is within the interval, also on a
+ * weekend or holiday (the client has it); a later promise is clamped to the
+ * suggested date; no promise → the suggested date.
  */
 export function nextUpdateDueAfterSend(input: {
   submissionDate: IsoDate;
@@ -183,20 +222,30 @@ export function nextUpdateDueAfterSend(input: {
   const latest = latestNextUpdate(input.submissionDate, input.sentOn);
   if (!input.promisedDate) return latest;
   if (input.promisedDate <= input.sentOn) return latest;
-  return minIso(input.promisedDate, latest);
+  return input.promisedDate <= intervalEnd(input.submissionDate, input.sentOn)
+    ? input.promisedDate
+    : latest;
 }
 
-/** The first client date after M0: submission + 28 days. */
+/** The first client date after M0: submission + 28 days, or just before. */
 export function initialNextUpdateDue(submissionDate: IsoDate): IsoDate {
+  return clientDateOnOrBefore(plainFirstUpdateDue(submissionDate));
+}
+
+/**
+ * + 28 days whatever the calendar says: what M0 promised before 30 Dec 2026.
+ * A case that carries it keeps it.
+ */
+export function plainFirstUpdateDue(submissionDate: IsoDate): IsoDate {
   return addDays(submissionDate, FIRST_UPDATE_DAYS);
 }
 
 /**
- * When the draft has to exist: at least one working day before the
+ * When the draft has to exist: at least one Berlin working day before the
  * promised date. Returns the calendar day on which the cron creates it.
  */
 export function draftReadyDate(dueDate: IsoDate): IsoDate {
-  return previousWorkingDay(dueDate);
+  return clientDateOnOrBefore(addDays(dueDate, -1));
 }
 
 export function isDraftDue(dueDate: IsoDate, today: IsoDate): boolean {

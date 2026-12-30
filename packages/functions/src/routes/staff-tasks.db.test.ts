@@ -427,7 +427,7 @@ describe('roles', () => {
     expect(await actionsOf(id)).toEqual(['created', 'assigned']);
   });
 
-  it('a caller sees and works the calls assigned to them only', async () => {
+  it('a caller sees and works their own calls and those nobody owns', async () => {
     const claimId = await makeClaim();
     const make = async (over: object): Promise<string> =>
       (
@@ -439,18 +439,24 @@ describe('roles', () => {
         })
       ).body.task.id;
     const mine = await make({ ownerId: ids.caller });
+    // Nobody owns it: open to every caller, so that it is not lost.
+    const free = await make({});
     const others = [
-      await make({}),
       await make({ ownerId: ids.case_manager }),
       await make({ type: 'general', ownerId: ids.case_manager }),
     ];
-    for (const q of ['', `&owner=${ids.case_manager}`, '&owner=unassigned']) {
+    for (const [q, found] of [
+      ['', [mine, free]],
+      ['&owner=me', [mine]],
+      ['&owner=unassigned', [free]],
+      [`&owner=${ids.case_manager}`, []],
+    ] as const) {
       const list = await call('caller', 'GET', `?claimId=${claimId}${q}`);
       expect(list.status).toBe(200);
-      expect(list.body.tasks.map((t: { id: string }) => t.id)).toEqual(
-        q ? [] : [mine]
+      expect(list.body.tasks.map((t: { id: string }) => t.id).sort()).toEqual(
+        [...found].sort()
       );
-      expect(list.body.total).toBe(q ? 0 : 1);
+      expect(list.body.total).toBe(found.length);
     }
     for (const id of others) {
       expect((await call('caller', 'GET', `/${id}`)).status).toBe(404);
@@ -479,8 +485,12 @@ describe('roles', () => {
     });
     expect(later.status).toBe(200);
     expect(
-      (await call('caller', 'POST', `/${mine}/close`, { note: 'Reached' }))
-        .status
+      (
+        await call('caller', 'POST', `/${mine}/close`, {
+          note: 'Letter arrived',
+          outcome: 'cancelled',
+        })
+      ).status
     ).toBe(200);
   });
 

@@ -21,6 +21,7 @@ const ROWS: [Row, string][] = [
   ['internal_review', 'Internal review: preselected manager'],
   ['privacy_request', 'Privacy request'],
   ['retention_review', 'Retention trial run to check'],
+  ['pension_office_call', 'Call to a pension office'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -35,6 +36,10 @@ export function StaffTaskOwnersCard() {
   const reviewers = useQuery({
     queryKey: ['staff-task-assignees', 'internal_review'],
     queryFn: () => getTaskAssignees('internal_review'),
+  });
+  const callers = useQuery({
+    queryKey: ['staff-task-assignees', 'pension_office_call'],
+    queryFn: () => getTaskAssignees('pension_office_call'),
   });
   const value = settings.data?.find((s) => s.key === 'staff_task_owners')
     ?.value as StaffTaskOwnersSetting | undefined;
@@ -52,12 +57,17 @@ export function StaffTaskOwnersCard() {
         The platform creates these tasks on its own. A change applies to new
         tasks; open ones keep their owner.
       </p>
-      {settings.isLoading || people.isLoading || reviewers.isLoading ? (
+      {settings.isLoading ||
+      people.isLoading ||
+      reviewers.isLoading ||
+      callers.isLoading ? (
         <Spinner />
-      ) : !value || !people.data || !reviewers.data ? (
+      ) : !value || !people.data || !reviewers.data || !callers.data ? (
         <div className="mt-3">
           <ErrorText
-            error={settings.error ?? people.error ?? reviewers.error}
+            error={
+              settings.error ?? people.error ?? reviewers.error ?? callers.error
+            }
             fallback="Could not load the settings"
           />
         </div>
@@ -69,7 +79,11 @@ export function StaffTaskOwnersCard() {
             const review = key === 'internal_review';
             const managers =
               review || key === 'privacy_request' || key === 'retention_review';
-            const choices = managers ? reviewers.data : people.data;
+            const choices = managers
+              ? reviewers.data
+              : key === 'pension_office_call'
+                ? callers.data
+                : people.data;
             const known = choices.some((p) => p.id === current);
             return (
               <Field key={key} label={label} htmlFor={`task-owner-${key}`}>

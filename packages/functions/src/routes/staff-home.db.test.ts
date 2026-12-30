@@ -184,14 +184,13 @@ describe('who may open what', () => {
       ownerId: ids.caller,
     });
     await make();
-    const { status, body } = await home(
-      'caller',
-      'GET',
-      '/my-work?scope=unassigned'
-    );
+    const { status, body } = await home('caller', 'GET', '/my-work');
     expect(status).toBe(200);
     expect(idsOf(body.tasks)).toEqual([own.id]);
     expect(body.unassigned).toBe(0);
+    // Unassigned: calls only, not the other work nobody owns.
+    const free = await home('caller', 'GET', '/my-work?scope=unassigned');
+    expect(free.body.tasks).toEqual([]);
     expect((await home('caller', 'POST', '/visit')).status).toBe(200);
     const assign = await home('caller', 'POST', '/assign', {
       ownerId: 'me',

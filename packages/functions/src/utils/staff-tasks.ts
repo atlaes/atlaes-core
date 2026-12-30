@@ -77,7 +77,8 @@ export const STAFF_TASK_TYPES = {
     capability: 'privacy.manage',
     targetWorkingDays: 10,
   },
-  // Created by a person
+  // Created by a person; a call also by the office action on the claim
+  // (services/office-calls/link.ts), with the date of that action.
   pension_office_call: {
     label: 'Call the pension office',
     capability: 'calls.work',
@@ -118,7 +119,8 @@ export type StaffTaskSource =
   | 'payout_task'
   | 'internal_review'
   | 'privacy_request'
-  | 'retention_batch';
+  | 'retention_batch'
+  | 'office_action';
 
 export type StaffTaskAction =
   | 'created'
@@ -154,7 +156,11 @@ export function maySee(
   task: { ownerId: string | null; type: string }
 ): boolean {
   if (can(viewer.role, 'cases.work')) return true;
-  return task.ownerId === viewer.id && mayOwn(viewer.role, task.type);
+  // The caller: their own, and those nobody owns, so that none is invisible.
+  return (
+    (task.ownerId === null || task.ownerId === viewer.id) &&
+    mayOwn(viewer.role, task.type)
+  );
 }
 
 /** Close, reopen, reschedule, set the formal deadline. */

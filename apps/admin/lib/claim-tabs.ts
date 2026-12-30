@@ -22,6 +22,7 @@ export type ClaimTab = (typeof CLAIM_TABS)[number]['key'];
  */
 const SECTION_TABS: Record<string, ClaimTab> = {
   tasks: 'overview',
+  dates: 'overview',
   'internal-reviews': 'overview',
   privacy: 'client',
   eligibility: 'documents',

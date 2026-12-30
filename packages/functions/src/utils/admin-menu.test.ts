@@ -39,13 +39,17 @@ describe('menu per role', () => {
     ]);
   });
 
-  it('caller: Home and the calls', () => {
+  it('caller: Home, the calls and the pension offices', () => {
     expect(labels('caller')).toEqual([
       ['Start', 'Home'],
       ['Casework', 'DRV calls'],
+      ['Directory', 'Pension offices'],
     ]);
     expect(isCallerPage('/home')).toBe(true);
+    expect(isCallerPage('/calls')).toBe(true);
+    expect(isCallerPage('/pension-offices')).toBe(true);
     expect(isCallerPage('/follow-ups')).toBe(true);
+    expect(isCallerPage('/employers')).toBe(false);
     expect(isCallerPage('/claims/x')).toBe(false);
     expect(isCallerPage('/homes')).toBe(false);
   });

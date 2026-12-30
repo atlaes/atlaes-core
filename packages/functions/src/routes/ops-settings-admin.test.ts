@@ -111,6 +111,7 @@ describe('admin ops settings', () => {
       'staff_overdue_alert',
       'law_firm_monitor',
       'retention_trial_runs',
+      'office_call_rules',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',
