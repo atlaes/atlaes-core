@@ -160,6 +160,7 @@ export interface FileSummary {
   };
 }
 
+/** `rows` has every row of the group. */
 export interface EffectGroup {
   count: number;
   /** Not for unclear rows. */
@@ -172,6 +173,8 @@ export interface EffectGroup {
     written: string;
     reference: string;
     payer: string;
+    /** The other cells of the row. */
+    other: string;
     reason: string | null;
   }[];
 }

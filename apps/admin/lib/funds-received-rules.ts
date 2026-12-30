@@ -224,12 +224,16 @@ export const skippedReasons = (e: ColumnEffect): string[] =>
     (r) => `${r.count} ${r.count === 1 ? 'row' : 'rows'}: ${r.reason}`
   );
 
-export const balanceText = (s: FileSummary): string =>
+/** Nobody confirms rows that are not on the screen. */
+export const allRowsShown = (e: ColumnEffect): boolean =>
+  [e.incoming, e.outgoing, e.unclear].every((g) => g.rows.length === g.count);
+
+export const balanceText = (s: FileSummary, e: ColumnEffect): string =>
   s.balance.status === 'matches'
     ? 'Balance check: matches.'
     : s.balance.status === 'differs'
       ? `Balance check: does not match. ${s.balance.text ?? ''}`
-      : `Balance check: not checked, ${s.balance.text ?? ''}`;
+      : `Warning: the balance was not checked, ${s.balance.text ?? ''} Compare the incoming total of ${eur(e.incoming.total ?? 0)} and every incoming row with the bank statement.`;
 
 /** "Bookings from 01.12.2026 to 05.12.2026." */
 export const effectPeriod = (e: ColumnEffect): string =>

@@ -21,10 +21,12 @@ import {
   type ColumnEffect,
   type ColumnMap,
   type ColumnMeaning,
+  type EffectGroup,
   type FileSummary,
   type StatementRow,
 } from '@/lib/funds-received-api';
 import {
+  allRowsShown,
   balanceText,
   canProcess,
   day,
@@ -162,7 +164,9 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
   const manager = useCan()('money.reassign');
   const summary = checked?.summary;
   const mayConfirm = summary?.confirmBy === 'staff' || manager;
-  const ready = !suggested.data || (!!effect && !!summary && mayConfirm);
+  const ready =
+    !suggested.data ||
+    (!!effect && allRowsShown(effect) && !!summary && mayConfirm);
   const [reason, setReason] = useState('');
   const run = useMutation({
     mutationFn: () =>
@@ -222,6 +226,9 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               </Field>
             ))}
           </div>
+          <p className="text-xs text-gray-500">
+            The top of the file, to choose the columns:
+          </p>
           <Table minWidth={480}>
             <TableHead>
               {shown.headers.map((h, i) => (
@@ -404,7 +411,15 @@ function Effect({
         Nothing is booked yet. Compare this with the bank statement
       </h3>
       <p className="text-sm text-gray-700">{effectPeriod(effect)}</p>
-      <p className="text-sm text-gray-700">{balanceText(summary)}</p>
+      <p
+        className={
+          summary.balance.status === 'matches'
+            ? 'text-sm text-gray-700'
+            : 'break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900'
+        }
+      >
+        {balanceText(summary, effect)}
+      </p>
       {effectGroups(effect).map((g) => (
         <div key={g.key}>
           <p className="text-sm font-medium text-gray-800">{g.label}</p>
@@ -414,21 +429,63 @@ function Effect({
                 {text}
               </p>
             ))}
-          <ul className="mt-1 space-y-0.5 text-xs text-gray-600">
-            {g.rows.map((r) => (
-              <li key={r.line} className="break-words">
-                Line {r.line} · {day(r.valueDate)} ·{' '}
-                {r.written || eur(r.amount)} · {r.reference || '(no reference)'}
-                {r.payer && ` · ${r.payer}`}
-                {r.reason && ` · ${r.reason}`}
-              </li>
-            ))}
-            {g.count > g.rows.length && (
-              <li>and {g.count - g.rows.length} more</li>
-            )}
-          </ul>
+          {g.rows.length > 0 && <EffectRows label={g.label} rows={g.rows} />}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Every row of a group; a long list scrolls. */
+function EffectRows({
+  label,
+  rows,
+}: {
+  label: string;
+  rows: EffectGroup['rows'];
+}) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className="mt-1 max-h-96 overflow-y-auto"
+    >
+      <Table minWidth={860}>
+        <TableHead>
+          <Th>Line</Th>
+          <Th>Value date</Th>
+          <Th align="right">Amount</Th>
+          <Th align="right">In the file</Th>
+          <Th>Payer</Th>
+          <Th>Reference</Th>
+          <Th>Other columns</Th>
+        </TableHead>
+        <TableBody>
+          {rows.map((r) => (
+            <tr key={r.line} className="align-top">
+              <Td>{r.line}</Td>
+              <Td>{day(r.valueDate)}</Td>
+              <Td align="right">{eur(r.amount)}</Td>
+              <Td align="right">{r.written}</Td>
+              <Td nowrap={false} className="max-w-xs break-words">
+                {r.payer}
+              </Td>
+              <Td nowrap={false} className="max-w-sm break-words">
+                {r.reference || '(no reference)'}
+                {r.reason && (
+                  <span className="block text-xs text-gray-500">
+                    {r.reason}
+                  </span>
+                )}
+              </Td>
+              <Td nowrap={false} className="max-w-sm break-words">
+                {r.other}
+              </Td>
+            </tr>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   );
 }

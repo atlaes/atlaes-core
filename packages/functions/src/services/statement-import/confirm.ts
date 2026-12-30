@@ -24,6 +24,14 @@ import { misfits, needsManager, profileOf } from './gate';
 import { sameAnswers } from './layouts';
 import type { CellValue } from './xlsx';
 
+/**
+ * A balance that was not checked is a warning, and a file with a warning is
+ * one for a manager. Set it to false once the real export of the escrow
+ * account is known and shows no opening balance: a case manager may then
+ * confirm such a file if it is like those a manager confirmed.
+ */
+export const UNCHECKED_BALANCE_NEEDS_MANAGER = true;
+
 export interface FileSummary {
   /** Sent back to confirm exactly this. */
   hash: string;
@@ -45,6 +53,8 @@ export interface FileCheck {
 }
 
 export function checkFile(
+  /** The stored file: a summary is confirmed for this one only. */
+  importId: string | null,
   table: { grid: CellValue[][]; headerRowIndex: number },
   map: StatementColumnMap,
   /** The saved answer that counts for these columns. */
@@ -53,7 +63,7 @@ export function checkFile(
 ): FileCheck {
   const { grid, headerRowIndex } = table;
   const parsed = extractRows(grid, map, headerRowIndex);
-  const effect = layoutEffect(parsed);
+  const effect = layoutEffect(parsed, map);
   const wrong = implausible(grid, headerRowIndex, map);
   const balance = checkBalance(grid, headerRowIndex, map.amount, parsed);
   const refusals =
@@ -69,13 +79,19 @@ export function checkFile(
       ? saved
       : null;
   const differs = known ? misfits(known.profile, profile) : [];
+  const layout = !known
+    ? ['It is the first file with these columns and answers.']
+    : !known.managerConfirmed
+      ? ['No manager has confirmed these columns and answers yet.']
+      : differs;
   const why = !everyFile
     ? []
-    : !known
-      ? ['It is the first file with these columns and answers.']
-      : !known.managerConfirmed
-        ? ['No manager has confirmed these columns and answers yet.']
-        : differs;
+    : [
+        ...layout,
+        ...(UNCHECKED_BALANCE_NEEDS_MANAGER && balance.status === 'not_checked'
+          ? ['The balance could not be checked.']
+          : []),
+      ];
   return {
     parsed,
     refusals,
@@ -86,6 +102,7 @@ export function checkFile(
       hash: createHash('sha256')
         .update(
           JSON.stringify([
+            importId,
             sameAnswers.key(map),
             saved?.id ?? null,
             parsed.rows,

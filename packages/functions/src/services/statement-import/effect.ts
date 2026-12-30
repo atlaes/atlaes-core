@@ -17,8 +17,6 @@ import { isBalanceHeading, isDebitHeading } from './direction';
 import type { Period } from './coverage';
 import type { CellValue } from './xlsx';
 
-export const EFFECT_SAMPLE = 5;
-
 export interface EffectRow {
   line: number;
   valueDate: string | null;
@@ -27,6 +25,8 @@ export interface EffectRow {
   written: string;
   reference: string;
   payer: string;
+  /** What else the row says: "Code: A". It may show a wrong direction. */
+  other: string;
   /** Why it is skipped. */
   reason: string | null;
 }
@@ -34,7 +34,7 @@ interface EffectGroup {
   count: number;
   /** Without a sign, in EUR. */
   total: number;
-  /** The first rows of the file in this group. */
+  /** Every row of the file in this group: nobody confirms unseen rows. */
   rows: EffectRow[];
 }
 export interface LayoutEffect {
@@ -60,12 +60,16 @@ const skipped = (r: StatementRow): string | null =>
         ? 'The amount is zero.'
         : null;
 
-const group = (rows: StatementRow[], amounts: string[]): EffectGroup => ({
+const group = (
+  rows: StatementRow[],
+  amounts: string[],
+  mapped: (string | null)[]
+): EffectGroup => ({
   count: rows.length,
   total:
     rows.reduce((n, r) => n + Math.round(Math.abs(r.amount ?? 0) * 100), 0) /
     100,
-  rows: rows.slice(0, EFFECT_SAMPLE).map((r) => ({
+  rows: rows.map((r) => ({
     line: r.line,
     valueDate: r.valueDate,
     amount: r.amount,
@@ -75,6 +79,10 @@ const group = (rows: StatementRow[], amounts: string[]): EffectGroup => ({
       '',
     reference: r.reference,
     payer: r.payer,
+    other: Object.entries(r.raw)
+      .filter(([h]) => !mapped.includes(h))
+      .map(([h, text]) => `${h}: ${text}`)
+      .join(' · '),
     reason: skipped(r),
   })),
 });
@@ -84,12 +92,16 @@ const group = (rows: StatementRow[], amounts: string[]): EffectGroup => ({
  * many rows came in or went out asks here.
  */
 export function layoutEffect(
-  parsed: Pick<ParsedStatement, 'rows' | 'headers' | 'amountColumns'>
+  parsed: Pick<ParsedStatement, 'rows' | 'headers' | 'amountColumns'>,
+  map?: StatementColumnMap
 ): LayoutEffect {
   const { rows } = parsed;
   const amounts = parsed.amountColumns.map((i) => parsed.headers[i]);
+  const mapped = map
+    ? [map.valueDate, map.reference, map.payer, map.amount]
+    : [];
   const left = rows.filter((r) => skipped(r));
-  const { count, rows: first } = group(left, amounts);
+  const { count, rows: all } = group(left, amounts, mapped);
   const reasons = new Map<string, number>();
   for (const r of left)
     reasons.set(skipped(r)!, (reasons.get(skipped(r)!) ?? 0) + 1);
@@ -99,7 +111,8 @@ export function layoutEffect(
   const going = (direction: 'credit' | 'debit') =>
     group(
       rows.filter((r) => !skipped(r) && r.direction === direction),
-      amounts
+      amounts,
+      mapped
     );
   return {
     period: days.length ? { from: days[0], to: days[days.length - 1] } : null,
@@ -107,7 +120,7 @@ export function layoutEffect(
     outgoing: going('debit'),
     unclear: {
       count,
-      rows: first,
+      rows: all,
       reasons: [...reasons].map(([reason, n]) => ({ reason, count: n })),
     },
   };

@@ -314,7 +314,8 @@ export class StatementImportService {
       row.lawFirmId,
       row.fileName,
       await downloadFile(row.s3Key),
-      chosen
+      chosen,
+      importId
     );
   }
 
@@ -322,7 +323,8 @@ export class StatementImportService {
     firmId: string,
     fileName: string,
     buf: Buffer,
-    chosen?: Partial<StatementColumnMap>
+    chosen?: Partial<StatementColumnMap>,
+    importId: string | null = null
   ): Promise<StatementPreview> {
     const { kind, grid, headerRowIndex, headers } = readTable(fileName, buf);
     const saved = await activeLayout(firmId, headers);
@@ -340,7 +342,13 @@ export class StatementImportService {
         : null;
     const check =
       usable &&
-      checkFile({ grid, headerRowIndex }, usable, saved, await confirmsAll());
+      checkFile(
+        importId,
+        { grid, headerRowIndex },
+        usable,
+        saved,
+        await confirmsAll()
+      );
     const ready = check && !check.parsed.questions.length ? check : null;
     return {
       fileKind: kind,
@@ -507,6 +515,7 @@ export class StatementImportService {
       };
       const everyFile = await confirmsAll();
       const { parsed, refusals, differs, profile, effect, summary } = checkFile(
+        importId,
         { grid, headerRowIndex },
         columnMap,
         active,
