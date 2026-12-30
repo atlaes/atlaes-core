@@ -87,6 +87,8 @@ export async function requestCorrection(
   emailed: boolean;
   withdrawn: boolean;
   channel: 'account' | 'email';
+  /** The same was asked and e-mailed before. */
+  emailedBefore?: boolean;
 }> {
   const { data } = await apiClient.post(
     `${base(claimId)}/request-correction`,

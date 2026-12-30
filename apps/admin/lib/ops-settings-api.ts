@@ -13,7 +13,8 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'staff_task_owners'
   | 'staff_task_targets'
-  | 'staff_overdue_alert';
+  | 'staff_overdue_alert'
+  | 'client_more_time';
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -53,6 +54,11 @@ export interface StaffOverdueAlertSetting {
   managerId: string | null;
   /** For tasks the first manager has. */
   otherManagerId: string | null;
+}
+
+/** "I need more time": days in all per request the client can add. */
+export interface ClientMoreTimeSetting {
+  maxDays: number;
 }
 
 /** Paused: no client can sign a payment instruction. */
@@ -193,6 +199,10 @@ export async function saveOpsSetting(
   value: StaffOverdueAlertSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'client_more_time',
+  value: ClientMoreTimeSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -208,6 +218,7 @@ export async function saveOpsSetting(
     | StaffTaskOwnersSetting
     | StaffTaskTargetsSetting
     | StaffOverdueAlertSetting
+    | ClientMoreTimeSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

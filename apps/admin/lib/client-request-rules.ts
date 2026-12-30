@@ -6,6 +6,7 @@
 import type {
   AskInput,
   ClientRequest,
+  MailResult,
   RequestAccepts,
   RequestChange,
   RequestEvent,
@@ -77,7 +78,14 @@ export function dateLine(
 /** Files of the latest round, which are the ones to check. */
 export const filesToCheck = <T extends Pick<ClientRequest, 'files' | 'round'>>(
   r: T
-) => r.files.filter((f) => f.round === r.round);
+) => r.files.filter((f) => f.round === r.round && !f.removed);
+
+/** One wrong file can go; the last one cannot, that is asking again. */
+export const mayRemoveFile = (
+  r: Pick<ClientRequest, 'state' | 'files' | 'round'>
+) =>
+  (r.state === 'received' || r.state === 'accepted') &&
+  filesToCheck(r).length > 1;
 
 /**
  * Accepting may put the files in place of the claim's document. An upload
@@ -97,6 +105,7 @@ export const mayMakeCurrent = (
 const EVENT: Record<RequestEvent['action'], string> = {
   opened: 'Asked',
   uploaded: 'Sent a file',
+  file_removed: 'Took out a file',
   answered: 'Answered',
   accepted: 'Accepted',
   closed: 'Closed',
@@ -114,7 +123,8 @@ export function eventLine(
 ): string {
   const d = e.details ?? {};
   const extra =
-    e.action === 'uploaded' && typeof d.fileName === 'string'
+    (e.action === 'uploaded' || e.action === 'file_removed') &&
+    typeof d.fileName === 'string'
       ? `: ${d.fileName}`
       : e.action === 'more_time' && typeof d.expectedDate === 'string'
         ? `, until ${formatDate(d.expectedDate)}`
@@ -135,6 +145,8 @@ export interface AskForm {
   items: AskItem[];
   dueDate: string;
   officeDeadline: string;
+  /** From the page of a letter. */
+  letterId?: string | null;
   form: { documentId: string; fileName: string } | null;
   mail: { subject: string; body: string } | null;
 }
@@ -145,6 +157,20 @@ export const emptyItem = (): AskItem => ({
   documentRole: '',
   part: '',
 });
+
+/** What staff read after saving, about the e-mail. */
+export const mailNote = (
+  r: Partial<MailResult>,
+  /** An e-mail was meant to go out. */
+  wanted: boolean
+): string => {
+  if (r.emailed) return 'Saved. The client was e-mailed.';
+  if (!wanted) return 'Saved. No e-mail was sent.';
+  if (r.emailedBefore)
+    return 'The client has this request and its e-mail already. No second e-mail was sent.';
+  const why = r.emailProblems?.length ? `: ${r.emailProblems.join('. ')}` : '';
+  return `Saved, but the e-mail was not sent${why}. Contact the client another way.`;
+};
 
 /** Null while something is missing. */
 export function askInput(f: AskForm): AskInput | null {
@@ -160,6 +186,7 @@ export function askInput(f: AskForm): AskInput | null {
     })),
     dueDate: f.dueDate || null,
     officeDeadline: f.officeDeadline || null,
+    letterId: f.letterId || null,
     formDocumentId: f.form?.documentId ?? null,
     message: f.mail && {
       subject: f.mail.subject.trim(),
@@ -192,6 +219,7 @@ export type RowForm =
   | { kind: 'close'; text: string }
   | { kind: 'reopen'; text: string; part: string; dueDate: string }
   | { kind: 'dates'; text: string; dueDate: string; officeDeadline: string }
+  | { kind: 'remove'; text: string; documentId: string; fileName: string }
   | { kind: 'help' | 'more_time'; text: string };
 
 /** What a form on a request sends; null while its reason is missing. */
@@ -223,6 +251,12 @@ export function changeOf(f: RowForm): RequestChange | null {
           officeDeadline: f.officeDeadline || null,
           reason: text,
         },
+      };
+    case 'remove':
+      return {
+        action: 'remove',
+        documentId: f.documentId,
+        body: { reason: text },
       };
     case 'help':
     case 'more_time':

@@ -121,13 +121,15 @@ export function ClaimReviewCard({
       done(
         r.review,
         [
-          r.channel === 'email'
-            ? r.emailed
-              ? 'The client was e-mailed and asked to reply with the document. Add it here with “Replace a document”, then approve.'
-              : 'The e-mail was not sent: contact the client another way.'
-            : r.emailed
-              ? 'The client was e-mailed and has a task in their account.'
-              : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
+          r.emailedBefore
+            ? 'The client was asked for exactly this already. No second e-mail was sent.'
+            : r.channel === 'email'
+              ? r.emailed
+                ? 'The client was e-mailed and asked to reply with the document. Add it here with “Replace a document”, then approve.'
+                : 'The e-mail was not sent: contact the client another way.'
+              : r.emailed
+                ? 'The client was e-mailed and has a task in their account.'
+                : 'The task is in the client’s account, but the e-mail was not sent: contact them another way.',
           r.withdrawn
             ? 'The case was taken back from the firm and the firm was told not to send it.'
             : null,

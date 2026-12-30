@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, Plus } from 'lucide-react';
 import {
@@ -9,7 +10,6 @@ import {
   getClientRequests,
   uploadRequestForm,
   type ClientRequest,
-  type MailResult,
   type RequestAccepts,
 } from '@/lib/client-requests-api';
 import {
@@ -21,8 +21,10 @@ import {
   eventLine,
   filesToCheck,
   isActive,
+  mailNote,
   mailStart,
   mayMakeCurrent,
+  mayRemoveFile,
   requestGroups,
   requestState,
   type AskForm,
@@ -43,17 +45,13 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const mailNote = (r: Partial<MailResult>, asked: boolean) =>
-  r.emailed
-    ? 'Saved. The client was e-mailed.'
-    : asked
-      ? `Saved, but the e-mail was not sent${r.emailProblems?.length ? `: ${r.emailProblems.join('. ')}` : ''}. Contact the client another way.`
-      : 'Saved. No e-mail was sent.';
-
 /**
  * Claim page (GPR): everything the client was asked for, each settled on
  * its own, with what came back and earlier versions of the documents.
  * Corrections are asked in the ATLAES check and appear here as well.
+ *
+ * A link /claims/<id>?askLetter=<letter id>#client-requests opens the form
+ * for what a letter of the office asks for.
  */
 export function ClientRequestsCard({
   claimId,
@@ -67,7 +65,11 @@ export function ClientRequestsCard({
     queryKey: ['client-requests', claimId],
     queryFn: () => getClientRequests(claimId),
   });
+  const letterId = useSearchParams().get('askLetter');
   const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (letterId) setAsking(true);
+  }, [letterId]);
   const [notice, setNotice] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerDoc | null>(null);
   const saved = (message: string) => {
@@ -109,6 +111,7 @@ export function ClientRequestsCard({
           {asking && data && (
             <AskFields
               claimId={claimId}
+              letterId={letterId}
               roles={data.documentRoles}
               onClose={() => setAsking(false)}
               onSaved={(message) => {
@@ -213,6 +216,11 @@ const FORM_COPY: Record<
     label: 'What is still missing (the client reads this)',
     save: 'Send back to the client',
   },
+  remove: {
+    title: 'Take out this file',
+    label: 'Why it is wrong',
+    save: 'Take out',
+  },
   dates: { title: 'Change dates', label: 'Reason', save: 'Save dates' },
   help: {
     title: 'Help given',
@@ -283,6 +291,12 @@ function RequestRow({
       {r.closeReason && !isActive(r) && (
         <p className="text-sm text-gray-600">{r.closeReason}</p>
       )}
+      {r.importNote && (
+        <p className="text-sm text-amber-900">
+          Taken over from the old task with values that could not be read:{' '}
+          {r.importNote}
+        </p>
+      )}
       {dates && <p className="text-xs text-gray-600">{dates}</p>}
       {isActive(r) && r.lateForOffice && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -314,14 +328,34 @@ function RequestRow({
       {!!files.length && (
         <div className="flex flex-wrap gap-2">
           {files.map((f) => (
-            <Button
-              key={f.documentId}
-              size="sm"
-              onClick={() => onPreview(f.documentId, f.fileName, f.fileType)}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              {f.fileName}
-            </Button>
+            <span key={f.documentId} className="inline-flex items-center">
+              <Button
+                size="sm"
+                onClick={() => onPreview(f.documentId, f.fileName, f.fileType)}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {f.fileName}
+              </Button>
+              {!form && mayRemoveFile(r) && (
+                <ClosedCaseLock control="clientRequests">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`Take out ${f.fileName}`}
+                    onClick={() =>
+                      open({
+                        kind: 'remove',
+                        text: '',
+                        documentId: f.documentId,
+                        fileName: f.fileName,
+                      })
+                    }
+                  >
+                    Take out
+                  </Button>
+                </ClosedCaseLock>
+              )}
+            </span>
           ))}
         </div>
       )}
@@ -408,7 +442,14 @@ function RequestRow({
           >
             <p className="text-sm font-medium text-gray-900">
               {FORM_COPY[form.kind].title}
+              {form.kind === 'remove' && `: ${form.fileName}`}
             </p>
+            {form.kind === 'remove' && (
+              <p className="text-xs text-gray-500">
+                It also leaves the claim’s documents if it is there. It is kept
+                as an earlier version.
+              </p>
+            )}
             {form.kind === 'accept' && mayMakeCurrent(r) && (
               <label className="flex items-start gap-2 text-sm">
                 <input
@@ -556,11 +597,13 @@ function FormButtons({
 
 function AskFields({
   claimId,
+  letterId,
   roles,
   onClose,
   onSaved,
 }: {
   claimId: string;
+  letterId: string | null;
   roles: { role: string; label: string }[];
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -569,6 +612,7 @@ function AskFields({
     items: [emptyItem()],
     dueDate: '',
     officeDeadline: '',
+    letterId,
     form: null,
     mail: null,
   });
@@ -599,6 +643,11 @@ function AskFields({
         if (input) save.mutate();
       }}
     >
+      {letterId && (
+        <p className="text-xs text-gray-500">
+          The request is kept with the letter of the office you came from.
+        </p>
+      )}
       {form.items.map((item, n) => {
         const id = (field: string) => `client-ask-${n}-${field}`;
         return (

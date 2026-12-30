@@ -6,8 +6,11 @@ import {
   dateLine,
   emptyItem,
   eventLine,
+  filesToCheck,
+  mailNote,
   mailStart,
   mayMakeCurrent,
+  mayRemoveFile,
   requestGroups,
   type AskForm,
 } from '../../../../apps/admin/lib/client-request-rules';
@@ -35,6 +38,7 @@ describe('asking', () => {
       ],
       dueDate: null,
       officeDeadline: null,
+      letterId: null,
       formDocumentId: null,
       message: null,
     });
@@ -43,6 +47,22 @@ describe('asking', () => {
     ).toBeNull();
     expect(askInput(form({ items: [] }))).toBeNull();
     expect(askInput(form({ mail: { subject: 'Hi', body: ' ' } }))).toBeNull();
+  });
+
+  it('keeps the letter it is asked for', () => {
+    expect(askInput(form({ letterId: 'l1' }))!.letterId).toBe('l1');
+  });
+
+  it('says when a second e-mail was not sent, and why one failed', () => {
+    const none = { emailed: false, emailProblems: [] };
+    expect(mailNote({ emailed: true }, true)).toMatch(/was e-mailed/);
+    expect(mailNote({ ...none, emailedBefore: true }, true)).toMatch(
+      /No second e-mail/
+    );
+    expect(
+      mailNote({ emailed: false, emailProblems: ['No address'] }, true)
+    ).toContain('not sent: No address');
+    expect(mailNote(none, false)).toBe('Saved. No e-mail was sent.');
   });
 
   it('sends a page only with the document it belongs to', () => {
@@ -68,6 +88,40 @@ describe('asking', () => {
 });
 
 describe('a request', () => {
+  it('one wrong file can be taken out, not the last one', () => {
+    const f = (documentId: string, over = {}) => ({
+      documentId,
+      fileName: documentId,
+      fileType: 'application/pdf',
+      round: 2,
+      at: null,
+      removed: false,
+      ...over,
+    });
+    const r = (files: ReturnType<typeof f>[]) => ({
+      state: 'received' as const,
+      round: 2,
+      files,
+    });
+    const two = r([f('old', { round: 1 }), f('a'), f('b')]);
+    expect(filesToCheck(two).map((x) => x.documentId)).toEqual(['a', 'b']);
+    expect(mayRemoveFile(two)).toBe(true);
+    expect(mayRemoveFile({ ...two, state: 'open' })).toBe(false);
+    expect(mayRemoveFile(r([f('a'), f('b', { removed: true })]))).toBe(false);
+    expect(
+      changeOf({
+        kind: 'remove',
+        text: ' Wrong ',
+        documentId: 'a',
+        fileName: 'a',
+      })
+    ).toEqual({
+      action: 'remove',
+      documentId: 'a',
+      body: { reason: 'Wrong' },
+    });
+  });
+
   it('shows both dates, and the pause', () => {
     expect(
       dateLine(

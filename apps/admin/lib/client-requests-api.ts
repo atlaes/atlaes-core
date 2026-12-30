@@ -8,6 +8,7 @@ export interface RequestEvent {
   action:
     | 'opened'
     | 'uploaded'
+    | 'file_removed'
     | 'answered'
     | 'accepted'
     | 'closed'
@@ -55,12 +56,16 @@ export interface ClientRequest {
   closedAt: string | null;
   closedBy: string | null;
   closeReason: string | null;
+  /** What of the task before could not be read when it was taken over. */
+  importNote: string | null;
   files: {
     documentId: string;
     fileName: string;
     fileType: string;
     round: number;
     at: string | null;
+    /** Taken out by staff. */
+    removed: boolean;
   }[];
   history: RequestEvent[];
 }
@@ -93,6 +98,8 @@ export interface AskInput {
   }[];
   dueDate: string | null;
   officeDeadline: string | null;
+  /** The letter of the office it is asked for. */
+  letterId: string | null;
   formDocumentId: string | null;
   message: { subject: string; body: string } | null;
 }
@@ -100,6 +107,8 @@ export interface AskInput {
 export interface MailResult {
   emailed: boolean;
   emailProblems: string[];
+  /** The client has an e-mail about this already: no second one. */
+  emailedBefore?: boolean;
 }
 
 const BASE = '/admin/client-requests';
@@ -148,6 +157,11 @@ export type RequestChange =
         reason: string;
       };
     }
+  | {
+      action: 'remove';
+      documentId: string;
+      body: { reason: string };
+    }
   | { action: 'settle'; body: { what: 'help' | 'more_time'; note: string } };
 
 export async function changeRequest(
@@ -155,7 +169,9 @@ export async function changeRequest(
   change: RequestChange
 ): Promise<Partial<MailResult>> {
   const { data } = await apiClient.post(
-    `${BASE}/${id}/${change.action}`,
+    change.action === 'remove'
+      ? `${BASE}/${id}/files/${change.documentId}/remove`
+      : `${BASE}/${id}/${change.action}`,
     change.body
   );
   return data;
