@@ -6,9 +6,12 @@
 import type { Absence, CoverPerson } from './staff-cover-api';
 
 /**
- * Who can be offered as substitute: a caller covers for callers only. The
- * server checks the rights of the role again.
+ * Who can be offered as substitute: someone whose role may do all the work
+ * of the person. Each role may do what the ones before it may; only a
+ * manager answers internal reviews. The server checks it again.
  */
+const ROLES = ['caller', 'case_manager', 'manager'];
+
 export function substitutesFor(
   person: Pick<CoverPerson, 'id' | 'role'> | undefined,
   staff: CoverPerson[]
@@ -16,7 +19,7 @@ export function substitutesFor(
   if (!person) return [];
   return staff.filter(
     (s) =>
-      s.id !== person.id && (s.role !== 'caller' || person.role === 'caller')
+      s.id !== person.id && ROLES.indexOf(s.role) >= ROLES.indexOf(person.role)
   );
 }
 
