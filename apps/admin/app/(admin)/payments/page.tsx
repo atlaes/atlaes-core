@@ -10,6 +10,7 @@ import {
   dismissPayment,
   getUnmatchedPayments,
   searchPaymentCases,
+  OUTSIDE_PAYMENTS_KEY,
   UNMATCHED_PAYMENTS_KEY,
   type AssignConfirmation,
   type ReconciliationCase,
@@ -27,6 +28,8 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnly } from '@/components/ManagerOnly';
+import { OutsideForm } from '@/components/OutsideHandoff';
+import { OutsidePayments } from '@/components/OutsidePayments';
 
 /**
  * Reconciliation queue: escrow receipts from the firms' account statements
@@ -76,6 +79,7 @@ export default function PaymentsPage() {
           <PaymentCard key={l.id} line={l} />
         ))}
       </div>
+      <OutsidePayments />
     </div>
   );
 }
@@ -342,6 +346,14 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
               <ErrorText error={dismiss.error} fallback="Could not dismiss" />
             )}
           </section>
+          <OutsideForm
+            item="payment"
+            id={l.id}
+            onChanged={() => {
+              refresh();
+              qc.invalidateQueries({ queryKey: OUTSIDE_PAYMENTS_KEY });
+            }}
+          />
         </>
       )}
     </div>

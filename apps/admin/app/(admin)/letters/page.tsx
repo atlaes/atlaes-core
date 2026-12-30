@@ -2,8 +2,24 @@
 
 import { useRef, useState } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter, useSearchParams } from 'next/navigation';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
+import { useCan } from '@/contexts/AuthContext';
+import { keepTask } from '@/lib/staff-home-rules';
+import {
+  CHANNEL_LABELS,
+  LETTER_TABS,
+  letterActions,
+  pageLabel,
+  parseTab,
+  type LetterTab,
+} from '@/lib/letter-queue-rules';
+import { OutsideForm, OutsideStatus } from '@/components/OutsideHandoff';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
@@ -12,13 +28,17 @@ import {
   assignLetter,
   completeLetter,
   dismissLetter,
+  getLetter,
   getLetterFile,
-  getLetters,
+  getLetterPage,
+  getLettersToTransfer,
   MATCH_REASON_LABELS,
   isNotADecision,
   needsDecisionConfirmation,
   NEXT_STEP_LABELS,
+  readLetterAgain,
   searchLetterCases,
+  transferLetters,
   type AdminLetter,
   type CaseRef,
 } from '@/lib/letters-api';
@@ -42,10 +62,10 @@ import {
 } from '@/components/ui';
 
 /**
- * Return channel — "needs attention" (owner answer 6). Letters law firms
- * uploaded that wait for a human: unmatched ones (file them to a case or
- * dismiss) and filed ones whose next step ATLAES has not released yet.
- * Nothing on the case moves until someone acts here.
+ * The one queue for DRV letters of every route (handover ch. 05): Needs
+ * matching (no sure case), To review (the next step is open) and Handled.
+ * The sidebar count is the first two together, which is also what the page
+ * shows first. Nothing on the case moves until someone acts here.
  */
 
 const TYPE_TONE: Record<AdminLetter['letterType'], Tone> = {
@@ -64,6 +84,10 @@ const todayIso = () => new Date().toISOString().slice(0, 10);
 
 function stateOf(l: AdminLetter): { tone: Tone; text: string } {
   if (l.status === 'dismissed') return { tone: 'neutral', text: 'Dismissed' };
+  if (l.status === 'outside')
+    return l.outside?.acknowledgedAt
+      ? { tone: 'good', text: 'Handled outside' }
+      : { tone: 'wait', text: 'Outside · not acknowledged' };
   if (l.status === 'needs_review')
     return { tone: 'wait', text: 'Needs a case' };
   if (l.nextStepStatus === 'pending')
@@ -75,62 +99,183 @@ function stateOf(l: AdminLetter): { tone: Tone; text: string } {
 }
 
 export default function LettersPage() {
-  const [view, setView] = useState<'attention' | 'handled'>('attention');
-  const letters = useQuery({
-    queryKey: ['admin-letters', view],
-    queryFn: () => getLetters(view),
+  const params = useSearchParams();
+  const router = useRouter();
+  const tab = parseTab(params.get('tab'));
+  const [q, setQ] = useState('');
+  const [page, setPage] = useState(1);
+  const list = useQuery({
+    queryKey: ['admin-letters', 'queue', tab, q.trim(), page],
+    queryFn: () => getLetterPage({ tab, q: q.trim(), page }),
+    placeholderData: keepPreviousData,
   });
-  // The link of a staff task names its letter: that one is open.
-  const wanted = useSearchParams().get('letter');
-  useScrollToHash(!!letters.data, wanted ?? '', wanted && `letter-${wanted}`);
+  // The link of a staff task names its letter. It is shown first and open,
+  // also when it is on another tab or page.
+  const wanted = params.get('letter');
+  const linked = useQuery({
+    queryKey: ['admin-letters', 'one', wanted],
+    queryFn: () => getLetter(wanted!),
+    enabled: !!wanted,
+  });
+  useScrollToHash(!!linked.data, wanted ?? '', wanted && `letter-${wanted}`);
+  const open = (key: LetterTab) => {
+    setPage(1);
+    router.replace(
+      `/letters?${keepTask(params, key === 'pending' ? {} : { tab: key })}`
+    );
+  };
+  const counts = list.data?.counts;
+  const letters = list.data?.letters.filter((l) => l.id !== linked.data?.id);
+  const paging =
+    list.data &&
+    pageLabel(list.data.page, list.data.pageSize, list.data.total);
 
   return (
     <div>
       <PageHeader
         title="DRV letters"
-        subtitle="Letters partner firms uploaded via the return channel. Unmatched letters need a case; filed letters wait until you release the next step. Nothing happens on a case automatically."
+        subtitle="Letters of the pension office from every route: the law firm, clients, and e-mails staff uploaded. Letters without a sure case need matching; matched letters wait until you release the next step. Nothing happens on a case automatically."
       />
-      <div className="mb-4 flex gap-1 border-b border-gray-200">
-        {(['attention', 'handled'] as const).map((v) => (
-          <button
-            key={v}
-            onClick={() => setView(v)}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm ${
-              view === v
-                ? 'border-brand-dark font-medium text-brand-dark'
-                : 'border-transparent text-gray-500 hover:text-gray-800'
-            }`}
-          >
-            {v === 'attention' ? 'Needs attention' : 'Handled'}
-            {v === 'attention' && view === 'attention' && letters.data
-              ? ` (${letters.data.length})`
-              : ''}
-          </button>
-        ))}
-      </div>
-      {letters.isLoading && <Spinner />}
-      {letters.isError && (
-        <ErrorText error={letters.error} fallback="Could not load letters" />
+      <TransferNotice />
+      {linked.data && (
+        <div className="mb-6">
+          <LetterCard key={linked.data.id} letter={linked.data} initiallyOpen />
+        </div>
       )}
-      {letters.data && letters.data.length === 0 && (
+      {linked.isError && (
+        <div className="mb-6">
+          <ErrorText
+            error={linked.error}
+            fallback="Could not load the letter"
+          />
+        </div>
+      )}
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3 border-b border-gray-200">
+        <div className="flex gap-1" role="tablist" aria-label="DRV letters">
+          {LETTER_TABS.map(({ key, label }) => (
+            <button
+              key={key}
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => open(key)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm ${
+                tab === key
+                  ? 'border-brand-dark font-medium text-brand-dark'
+                  : 'border-transparent text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              {label}
+              {counts ? ` (${counts[key]})` : ''}
+            </button>
+          ))}
+        </div>
+        <input
+          type="search"
+          aria-label="Search letters"
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setPage(1);
+          }}
+          placeholder="Search name, VSNR, Aktenzeichen, file"
+          className={`${inputClass} mb-2 sm:w-72`}
+        />
+      </div>
+      {tab === 'pending' ? (
+        <p className="mb-3 text-sm text-gray-600">
+          All pending letters{counts ? ` (${counts.pending})` : ''}: to match
+          and to review.
+        </p>
+      ) : (
+        <button
+          onClick={() => open('pending')}
+          className="mb-3 text-sm text-brand-dark hover:underline"
+        >
+          Show all pending letters{counts ? ` (${counts.pending})` : ''}
+        </button>
+      )}
+      {list.isLoading && <Spinner />}
+      {list.isError && (
+        <ErrorText error={list.error} fallback="Could not load letters" />
+      )}
+      {list.data?.total === 0 && (
         <EmptyState
           title={
-            view === 'attention'
-              ? 'No letters waiting'
-              : 'No handled letters yet'
+            q.trim()
+              ? 'No letter found'
+              : tab === 'handled'
+                ? 'No handled letters yet'
+                : 'No letters waiting'
           }
-          hint="Firms upload DRV letters under Letter upload in the partner portal."
+          hint={
+            q.trim()
+              ? 'The search covers this tab only.'
+              : 'Letters come from the partner portal, from clients, and from “Upload DRV letter” on a claim.'
+          }
         />
       )}
       <div className="space-y-3">
-        {letters.data?.map((l) => (
-          <LetterCard
-            key={`${l.id}:${l.id === wanted}`}
-            letter={l}
-            initiallyOpen={l.id === wanted}
-          />
+        {letters?.map((l) => (
+          <LetterCard key={l.id} letter={l} initiallyOpen={false} />
         ))}
       </div>
+      {paging && (
+        <div className="mt-4 flex items-center gap-3 text-sm text-gray-600">
+          <Button
+            size="sm"
+            disabled={page === 1}
+            onClick={() => setPage(page - 1)}
+          >
+            Previous
+          </Button>
+          <span>{paging}</span>
+          <Button
+            size="sm"
+            disabled={page * list.data!.pageSize >= list.data!.total}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Letters clients uploaded before the queue took them; for managers. */
+function TransferNotice() {
+  const manager = useCan()('tasks.manage');
+  const refresh = useRefresh();
+  const waiting = useQuery({
+    queryKey: ['admin-letters', 'transfer'],
+    queryFn: getLettersToTransfer,
+    enabled: manager,
+  });
+  const transfer = useMutation({
+    mutationFn: transferLetters,
+    onSuccess: refresh,
+  });
+  if (!manager || !waiting.data) return null;
+  return (
+    <div className="mb-4 space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <p>
+        {waiting.data} letter{waiting.data === 1 ? '' : 's'} from clients came
+        in before this queue took them. Adding them reads each file and creates
+        a task for it; clients get no message.
+      </p>
+      <Button
+        size="sm"
+        disabled={transfer.isPending}
+        onClick={() => transfer.mutate()}
+      >
+        {transfer.isPending ? 'Adding…' : 'Add the next letters'}
+      </Button>
+      {transfer.data && transfer.data.failed > 0 && (
+        <p>{transfer.data.failed} could not be added. Try again later.</p>
+      )}
+      {transfer.isError && (
+        <ErrorText error={transfer.error} fallback="Could not add them" />
+      )}
     </div>
   );
 }
@@ -163,13 +308,15 @@ function LetterCard({
             {l.fileName}
           </p>
           <p className="mt-0.5 break-words text-xs text-gray-500">
-            {l.firm.name} · {formatDate(l.createdAt, true)}
+            {l.firm?.name ?? CHANNEL_LABELS[l.channel]} ·{' '}
+            {formatDate(l.createdAt, true)}
             {l.uploadedBy ? ` · ${l.uploadedBy}` : ''}
           </p>
           <p className="mt-0.5 break-words text-xs text-gray-600">
             {l.case
               ? caseLabel(l.case)
               : (MATCH_REASON_LABELS[l.matchReason] ?? l.matchReason)}
+            {!l.case && l.knownCase ? `: ${caseLabel(l.knownCase)}` : ''}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -192,6 +339,12 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
     staleTime: 4 * 60_000,
   });
   const x = l.extracted;
+  const refresh = useRefresh();
+  const can = letterActions(l);
+  const readAgain = useMutation({
+    mutationFn: () => readLetterAgain(l.id),
+    onSuccess: refresh,
+  });
   const letterText = useRef<HTMLPreElement>(null);
   const [passage, setPassage] = useState('');
   // Kept until another part is marked: clicking elsewhere clears the marking.
@@ -243,6 +396,19 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
           />
         )}
         <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm">
+          <dt className="text-gray-500">Came in</dt>
+          <dd className="break-words">
+            {CHANNEL_LABELS[l.channel]}
+            {l.emailFrom ? ` (from ${l.emailFrom})` : ''}
+          </dd>
+          <dt className="text-gray-500">Received</dt>
+          <dd>{formatDate(l.receivedDate ?? l.createdAt)}</dd>
+          {l.intakeNote && (
+            <>
+              <dt className="text-gray-500">Note</dt>
+              <dd className="break-words">{l.intakeNote}</dd>
+            </>
+          )}
           <dt className="text-gray-500">VSNR</dt>
           <dd className="break-words">{x?.vsnr.join(', ') || '—'}</dd>
           <dt className="text-gray-500">Aktenzeichen</dt>
@@ -262,6 +428,37 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
         </dl>
         {l.ocrError && (
           <p className="text-sm text-red-700">OCR: {l.ocrError}</p>
+        )}
+        {can.readAgain && (
+          <div className="space-y-1">
+            <Button
+              size="sm"
+              disabled={readAgain.isPending}
+              onClick={() => readAgain.mutate()}
+            >
+              {readAgain.isPending ? 'Reading…' : 'Read again'}
+            </Button>
+            {readAgain.isError && (
+              <ErrorText error={readAgain.error} fallback="Could not read it" />
+            )}
+          </div>
+        )}
+        {l.sameFile.length > 0 && (
+          <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            The same file also came in another way:{' '}
+            {l.sameFile.map((f, i) => (
+              <span key={f.id}>
+                {i > 0 && ', '}
+                <Link
+                  href={`/letters?letter=${f.id}`}
+                  className="font-medium underline"
+                >
+                  {CHANNEL_LABELS[f.channel]}, {formatDate(f.createdAt)}
+                </Link>
+              </span>
+            ))}
+            . Handle one and close the other with a note.
+          </p>
         )}
         {l.ocrText && (
           <details className="text-sm">
@@ -286,9 +483,33 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
       </div>
       <div className="min-w-0 space-y-5">
         <CaseSection letter={l} />
+        {can.verifyOnClaim && l.knownCase && (
+          <p className="text-sm text-gray-700">
+            The client uploaded this as the refund decision. Verify and publish
+            it, or reject the upload, on the claim; this letter closes with it.{' '}
+            <Link
+              href={`/claims/${l.knownCase.claimId}#payout`}
+              className="font-medium text-brand-dark underline"
+            >
+              Open payout
+            </Link>
+          </p>
+        )}
         <InternalReview letter={l} passage={passage} />
-        {l.case && l.nextStepStatus === 'pending' && <NextStep letter={l} />}
-        {l.nextStepStatus === 'done' && (
+        {can.nextStep && <NextStep letter={l} />}
+        {can.handOver && (
+          <OutsideForm item="letter" id={l.id} onChanged={refresh} />
+        )}
+        {l.outside && (
+          <OutsideStatus
+            item="letter"
+            id={l.id}
+            outside={l.outside}
+            mayTakeBack={can.takeBack}
+            onChanged={refresh}
+          />
+        )}
+        {l.nextStepStatus === 'done' && !l.outside && (
           <p className="text-sm text-gray-600">
             {l.nextStepAction ? NEXT_STEP_LABELS[l.nextStepAction] : 'Done'}{' '}
             {l.handledBy ? `by ${l.handledBy} ` : ''}
@@ -406,7 +627,7 @@ function CaseSection({ letter: l }: { letter: AdminLetter }) {
     mutationFn: () => dismissLetter(l.id, dismissNote.trim()),
     onSuccess: refresh,
   });
-  const editable = l.status !== 'dismissed' && l.nextStepStatus !== 'done';
+  const editable = letterActions(l).match;
 
   const pick = (c: CaseRef) => (
     <li
@@ -444,6 +665,14 @@ function CaseSection({ letter: l }: { letter: AdminLetter }) {
           {MATCH_REASON_LABELS[l.matchReason] ?? l.matchReason}
         </p>
       )}
+      {editable && !l.case && l.knownCase && (
+        <div>
+          <p className="text-xs text-gray-500">
+            Handed in for this case. Compare it with the letter first.
+          </p>
+          <ul>{pick(l.knownCase)}</ul>
+        </div>
+      )}
       {editable && l.case && !changing && (
         <Button size="sm" onClick={() => setChanging(true)}>
           Wrong case? Change
@@ -456,12 +685,21 @@ function CaseSection({ letter: l }: { letter: AdminLetter }) {
               <p className="text-xs text-gray-500">Suggested</p>
               <ul className="divide-y divide-gray-100">
                 {l.candidates
-                  .filter((c) => c.claimId !== l.case?.claimId)
+                  .filter(
+                    (c) =>
+                      c.claimId !== l.case?.claimId &&
+                      c.claimId !== l.knownCase?.claimId
+                  )
                   .map(pick)}
               </ul>
             </div>
           )}
-          <Field label={`Search ${l.firm.name}'s cases`} htmlFor={`q-${l.id}`}>
+          <Field
+            label={
+              l.firm ? `Search ${l.firm.name}'s cases` : 'Search GPR cases'
+            }
+            htmlFor={`q-${l.id}`}
+          >
             <input
               id={`q-${l.id}`}
               value={q}
@@ -494,7 +732,7 @@ function CaseSection({ letter: l }: { letter: AdminLetter }) {
           )}
         </div>
       )}
-      {!l.case && l.status === 'needs_review' && (
+      {letterActions(l).dismiss && (
         <div className="space-y-2 border-t border-gray-100 pt-3">
           <Field
             label="Not a case letter? Dismiss with a note"
@@ -536,7 +774,9 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
   const [action, setAction] = useState<
     'record_decision' | 'notify_client' | 'mark_handled'
   >(preferred);
-  const [receivedAt, setReceivedAt] = useState(l.createdAt.slice(0, 10));
+  const [receivedAt, setReceivedAt] = useState(
+    l.receivedDate ?? l.createdAt.slice(0, 10)
+  );
   const [notificationDate, setNotificationDate] = useState('');
   const [objectionDeadline, setObjectionDeadline] = useState('');
   const [customerAction, setCustomerAction] = useState('');
@@ -642,7 +882,10 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
             the formal objection deadline once Vividius verified both; they are
             never calculated. Without them the case gets an urgent alert.
           </p>
-          <Field label="Received by the firm on" htmlFor={`rec-${l.id}`}>
+          <Field
+            label={l.firm ? 'Received by the firm on' : 'Received on'}
+            htmlFor={`rec-${l.id}`}
+          >
             <input
               id={`rec-${l.id}`}
               type="date"

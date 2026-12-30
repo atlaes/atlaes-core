@@ -98,6 +98,7 @@ const REVIEW_TYPES = [
   'correction_review',
   'eligibility_review',
   'drv_letter',
+  'returned_document',
   'internal_review',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
@@ -157,10 +158,14 @@ export function taskTarget(
       hash: '',
       label: 'Open enquiry',
     };
+  if (t.source?.type === 'outside_handoff')
+    return { path: '/payments', hash: 'outside', label: 'Open payment' };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')
     return { path, hash: 'review', label: 'Open check' };
+  if (t.source?.type === 'client_task')
+    return { path, hash: 'client-files', label: 'Open documents' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.

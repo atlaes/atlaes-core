@@ -34,6 +34,7 @@ import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
+import { ClaimLettersCard } from '@/components/ClaimLettersCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -742,6 +743,7 @@ export default function ClaimDetailPage() {
             </dl>
           </Section>
 
+          {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
           <Section title="Documents">
             {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (
               <p className="text-sm text-gray-400">No files yet.</p>

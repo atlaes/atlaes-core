@@ -33,6 +33,8 @@ export interface StaffTaskOwnersSetting {
   correction_review: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  returned_document: string | null;
+  outside_payment: string | null;
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;

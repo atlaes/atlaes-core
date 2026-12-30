@@ -15,7 +15,9 @@ const ROWS: [Row, string][] = [
   ['application_review', 'New application to check'],
   ['correction_review', 'Replacement document to check'],
   ['eligibility_review', 'Free eligibility review'],
-  ['drv_letter', 'DRV letter from the law firm'],
+  ['drv_letter', 'DRV letter'],
+  ['returned_document', 'Document the client returned for a request'],
+  ['outside_payment', 'Payment handled outside: acknowledgement'],
   ['payout_alert', 'Payment check'],
   ['internal_review', 'Internal review: preselected manager'],
 ];

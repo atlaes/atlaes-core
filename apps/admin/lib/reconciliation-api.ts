@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { OutsideHandoff } from './letters-api';
 import type { MatchReason } from '@/components/portal-payouts/api';
 
 // Client for /api/admin/payouts/reconciliation: escrow receipts from the
@@ -30,6 +31,26 @@ export interface UnmatchedPayment {
   fileName: string;
   firm: { id: string; name: string } | null;
   suggestions: ReconciliationCase[];
+}
+
+/** A payment of a case that is not on the platform. */
+export interface OutsidePayment {
+  id: string;
+  lineNo: number;
+  valueDate: string | null;
+  amount: number | null;
+  reference: string;
+  payer: string;
+  fileName: string;
+  firm: string | null;
+  outside: OutsideHandoff;
+}
+
+export const OUTSIDE_PAYMENTS_KEY = ['admin-outside-payments'];
+
+export async function getOutsidePayments(): Promise<OutsidePayment[]> {
+  const { data } = await apiClient.get('/admin/payouts/outside');
+  return data.payments;
 }
 
 const BASE = '/admin/payouts/reconciliation';
