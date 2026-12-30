@@ -106,6 +106,8 @@ describe('admin ops settings', () => {
       'payout_signer',
       'summitfx_stall',
       'staff_task_owners',
+      'staff_task_targets',
+      'staff_overdue_alert',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

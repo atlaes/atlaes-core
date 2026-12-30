@@ -280,9 +280,15 @@ export async function openForSource(
   tx: Executor,
   t: SourceTask
 ): Promise<void> {
-  const { owners, closures } = await OpsSettingsService.forStaffTasks(tx);
+  const { owners, targets, closures } =
+    await OpsSettingsService.forStaffTasks(tx);
   const title = t.title ?? STAFF_TASK_TYPES[t.type].label;
-  const dueDate = taskDueDate(t.type, todayBerlin(t.receivedAt), closures);
+  const dueDate = taskDueDate(
+    t.type,
+    todayBerlin(t.receivedAt),
+    closures,
+    (targets as Partial<Record<StaffTaskType, number>>)[t.type]
+  );
   const ownerId = await eligibleOwner(
     tx,
     t.type,

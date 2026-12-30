@@ -2,7 +2,8 @@
  * Staff tasks. Mounted at /api/admin/staff-tasks. (The unsent client
  * e-mails are a different list: /api/admin/client-updates/tasks.)
  *
- *   GET  /                 filters: claimId, owner (id | me | unassigned),
+ *   GET  /                 filters: claimId, owner (id | me = own and
+ *                          covered today | unassigned),
  *                          type (comma list), status (open | done |
  *                          cancelled | closed | all), due (overdue | today |
  *                          upcoming), dueFrom, dueTo, priority, limit,
@@ -117,11 +118,8 @@ const listSchema = z.object({
 });
 
 router.get('/', (c) =>
-  answer(c, listSchema, c.req.query(), ({ type: types, owner, ...f }, viewer) =>
-    StaffTasksService.list(
-      { ...f, types, owner: owner === 'me' ? viewer.id : owner },
-      viewer
-    )
+  answer(c, listSchema, c.req.query(), ({ type: types, ...f }, viewer) =>
+    StaffTasksService.list({ ...f, types }, viewer)
   )
 );
 

@@ -54,6 +54,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
+import { alertOverdue } from './overdue';
 import {
   closeForSource,
   lockTask,
@@ -764,12 +765,15 @@ export class StaffTaskSources {
    * The daily check: closes stale tasks, releases owners who lost the right
    * to a task, and opens a missing task of the two sources that write it
    * after their own record. Only for work newer than the first task there
-   * is: older work is the manager's decision (`backfill`).
+   * is: older work is the manager's decision (`backfill`). Last, tasks
+   * overdue too long are shown to a manager; `alerted` is null when that
+   * failed.
    */
   static async daily(): Promise<{
     closed: number;
     released: number;
     opened: number;
+    alerted: number | null;
   }> {
     const closed = await this.closeStale();
     let released = 0;
@@ -785,7 +789,11 @@ export class StaffTaskSources {
       ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
       : [];
     for (const m of missing) await m.open();
-    return { closed, released, opened: missing.length };
+    const alerted = await alertOverdue().catch((error: unknown) => {
+      logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
+      return null;
+    });
+    return { closed, released, opened: missing.length, alerted };
   }
 }
 

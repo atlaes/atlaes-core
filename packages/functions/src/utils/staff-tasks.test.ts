@@ -10,6 +10,7 @@ import {
   mayOwn,
   mayRaise,
   maySee,
+  overdueAlertDay,
   taskDueDate,
 } from './staff-tasks';
 
@@ -69,8 +70,35 @@ describe('due dates of automatic tasks', () => {
     ).toBe(false);
   });
 
+  it('uses the target from Settings', () => {
+    expect(taskDueDate('drv_letter', '2027-01-11', none, 3)).toBe('2027-01-14');
+    expect(taskDueDate('drv_letter', '2027-01-11', none, 0)).toBe('2027-01-11');
+  });
+
   it('puts a payment alert on the day itself', () => {
     expect(taskDueDate('payout_alert', '2027-01-11', none)).toBe('2027-01-11');
+  });
+});
+
+describe('the alert for an overdue task', () => {
+  const none = new Set<string>();
+
+  it('comes after one full working day overdue', () => {
+    // Handover example: due Tuesday, overdue Wednesday, flagged Thursday.
+    expect(overdueAlertDay('2027-01-12', 1, none)).toBe('2027-01-14');
+    // Due Friday: Monday is the full day. Due on a weekend: the same.
+    expect(overdueAlertDay('2027-01-15', 1, none)).toBe('2027-01-19');
+    expect(overdueAlertDay('2027-01-16', 1, none)).toBe('2027-01-19');
+    expect(overdueAlertDay('2027-01-12', 0, none)).toBe('2027-01-13');
+    expect(overdueAlertDay('2027-01-12', 3, none)).toBe('2027-01-18');
+  });
+
+  it('does not count holidays and closed days', () => {
+    // 8 March 2027, a Monday, is a holiday in Berlin.
+    expect(overdueAlertDay('2027-03-05', 1, none)).toBe('2027-03-10');
+    expect(overdueAlertDay('2027-01-12', 1, new Set(['2027-01-13']))).toBe(
+      '2027-01-15'
+    );
   });
 });
 

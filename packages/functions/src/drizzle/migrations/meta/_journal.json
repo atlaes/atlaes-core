@@ -463,6 +463,13 @@
       "when": 1799001300000,
       "tag": "0071_claim_customer_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1799001500000,
+      "tag": "0073_staff_cover_and_runs",
+      "breakpoints": true
     }
   ]
 }
