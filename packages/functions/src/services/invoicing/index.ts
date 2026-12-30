@@ -206,7 +206,8 @@ export class InvoicingService {
    * An invoice number on the release or its case that no Lexware document of
    * ours has: typed by hand before the platform created invoices. That
    * invoice exists, so nothing may create another one or replace the number
-   * until staff looked in Lexware.
+   * until staff looked in Lexware. GPR only: CompanyPension keeps
+   * replacing such a number.
    */
   static async handTypedNumber(releaseId: string): Promise<string | null> {
     const [r] = await db
@@ -224,6 +225,7 @@ export class InvoicingService {
       .limit(1);
     const number = r?.own?.trim() || r?.onCase?.trim();
     if (!number) return null;
+    if (!readinessGated(await this.claimOf(r.claimId))) return null;
     const [ours] = await db
       .select({ id: invoices.id })
       .from(invoices)

@@ -893,7 +893,10 @@ function ReleaseRow({
   const issued = inv?.status === 'issued' || inv?.status === 'paid';
   // A number with no Lexware invoice behind it was typed in by hand before
   // this was locked down.
+  // CompanyPension replaces such a number without asking.
   const handTyped = !issued && !!r.typedInvoiceNumber;
+  const handNote =
+    !issued && !r.readiness.gated && !handTyped ? r.invoiceNumber : null;
   const waitsForMatch =
     r.status === 'open' && r.readiness.gated && !r.readiness.matchedAt;
   return (
@@ -943,6 +946,12 @@ function ReleaseRow({
               The invoice number {r.typedInvoiceNumber} was entered by hand:
               check Lexware. Only if there is no invoice there, a manager can
               create one; it replaces this number.
+            </p>
+          )}
+          {handNote && (
+            <p>
+              The number {handNote} was entered by hand. A Lexware invoice
+              created here replaces it.
             </p>
           )}
           {inv?.error && <p className="text-xs">Lexware: {inv.error}</p>}

@@ -131,11 +131,12 @@ const withContacts: InvoiceProvider = {
 
 let userId = '';
 
-async function claimWithFunds(n: number) {
+async function claimWithFunds(n: number, caseType?: 'bav_cashout') {
   const [claim] = await db
     .insert(claimsTable)
     .values({
       userId,
+      ...(caseType ? { caseType } : {}),
       firstName: 'Amara',
       lastName: `Dlamini${tag}${n}`,
       vsnr: `${20 + n}150390D${600 + n}`,
@@ -249,6 +250,20 @@ describe('InvoicingService.issueForRelease', () => {
     const inv = await InvoicingService.issueForRelease(releaseId, null, {
       confirmedAbsent: true,
     });
+    expect(inv.status).toBe('issued');
+    expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+  });
+
+  it('CompanyPension: replaces such a number without asking', async () => {
+    const { claimId, releaseId } = await claimWithFunds(12, 'bav_cashout');
+    await PayoutFlowService.setInvoiceNumber(releaseId, 'HAND-123');
+    const view = await PayoutEscrowService.adminView(claimId);
+    expect(view.releases[0]).toMatchObject({
+      invoiceNumber: 'HAND-123',
+      typedInvoiceNumber: null,
+    });
+    setInvoiceProviderForTests(lexware);
+    const inv = await InvoicingService.issueForRelease(releaseId, null);
     expect(inv.status).toBe('issued');
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
   });
