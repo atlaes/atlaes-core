@@ -32,6 +32,7 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import { can, forbiddenMessage } from '../../utils/staff-roles';
 import { mayOwn, taskDueDate, type TaskViewer } from '../../utils/staff-tasks';
+import { formatLongDate } from '../client-updates/schedule';
 import { OpsSettingsService } from '../ops-settings';
 import {
   addDaysIso,
@@ -48,6 +49,7 @@ import {
 } from './index';
 import { guarded } from './sources';
 import {
+  addEvents,
   closeForSource,
   eligibleOwner,
   insertTask,
@@ -115,6 +117,8 @@ interface Decided {
 
 const TASK_TITLE = 'Answer internal review';
 const FOLLOW_UP_TITLE = 'Read the answer to your internal review';
+/** Length of the column. */
+const TITLE_MAX = 200;
 const taskKey = (reviewId: string) => `internal_review:${reviewId}`;
 const followUpKey = (reviewId: string) => `internal_review_answer:${reviewId}`;
 
@@ -155,7 +159,10 @@ async function mustBeGprClaim(tx: Executor, claimId: string): Promise<void> {
     );
 }
 
-/** The letter must be filed to this claim. */
+/**
+ * The letter must be filed to this claim. Locked, so that it is not moved
+ * before the question is saved; a later move takes the question along.
+ */
 async function checkLetter(
   tx: Executor,
   letterId: string,
@@ -165,7 +172,7 @@ async function checkLetter(
     .select({ claimId: lawFirmLetters.claimId })
     .from(lawFirmLetters)
     .where(eq(lawFirmLetters.id, letterId))
-    .limit(1);
+    .for('update');
   if (!letter) throw new StaffTaskError('Letter not found', 404);
   if (!letter.claimId)
     throw new StaffTaskError(
@@ -308,11 +315,24 @@ async function tellAsker(
   });
   if (created || !corrected) return;
   const [task] = await tasksByKey(tx, [followUpKey(review.id)]);
-  if (task && task.status !== 'open')
+  if (!task) return;
+  if (task.status === 'open')
+    await addEvents(tx, task.id, actor.id, [{ action: 'answer_corrected' }]);
+  else
     await setReopened(tx, task, actor.id, 'The answer was corrected', {
       dueDate,
       receivedAt: new Date(),
     });
+  await updateFacts(tx, task, actor.id, { title: correctedTitle(task.title) });
+}
+
+const CORRECTED = / \(corrected on [^()]*\)$/;
+
+/** Every list shows the title; a title the owner changed is kept. */
+function correctedTitle(title: string): string {
+  const note = ` (corrected on ${formatLongDate(todayBerlin())})`;
+  const own = title.replace(CORRECTED, '');
+  return own.slice(0, TITLE_MAX - note.length) + note;
 }
 
 export class InternalReviewsService {
@@ -412,6 +432,12 @@ export class InternalReviewsService {
           'This question already has an answer. Add a correction instead.',
           409,
           'answered'
+        );
+      if (review.requestedBy === actor.id)
+        throw new StaffTaskError(
+          'You asked this question, so another manager has to answer it. If you already have advice, use “Record internal decision”.',
+          403,
+          'own_question'
         );
       await tx
         .insert(internalReviewAnswers)
@@ -638,7 +664,10 @@ export class InternalReviewsService {
             at: a.createdAt.toISOString(),
           })),
         allowed: {
-          answer: r.state === 'open' && mayAnswer(viewer),
+          answer:
+            r.state === 'open' &&
+            mayAnswer(viewer) &&
+            r.requestedBy !== viewer.id,
           correct: r.state !== 'open' && mayCorrect(viewer, r),
         },
       };

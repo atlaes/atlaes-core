@@ -166,6 +166,8 @@ export function describeEvent(
         : `Details added: "${e.to}"`;
     case 'claim_changed':
       return e.from ? 'Moved to another claim' : 'Filed to this claim';
+    case 'answer_corrected':
+      return 'The answer was corrected';
     case 'closed':
       return e.to === 'cancelled' ? 'Closed, not needed any more' : 'Closed';
     case 'reopened':

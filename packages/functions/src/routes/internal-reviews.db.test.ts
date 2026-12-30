@@ -44,6 +44,7 @@ import {
   OpsSettingsService,
   clearOpsSettingsCache,
 } from '../services/ops-settings';
+import { formatLongDate } from '../services/client-updates/schedule';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { StaffRolesService } from '../services/staff-roles';
 import { taskDueDate } from '../utils/staff-tasks';
@@ -474,6 +475,28 @@ describe('answering', () => {
     expect((await answer('manager', randomUUID())).status).toBe(404);
   });
 
+  it('is not for the manager who asked', async () => {
+    const claimId = await makeClaim();
+    const asked = await ask('manager', claimId, {
+      reviewerId: ids.second_manager,
+    });
+    const { id, allowed } = asked.body.review;
+    expect(allowed.answer).toBe(false);
+    const refused = await answer('manager', id);
+    expect(refused).toMatchObject({
+      status: 403,
+      body: { code: 'own_question' },
+    });
+    expect(refused.body.error).toContain('“Record internal decision”');
+    const [review] = await listed('second_manager', claimId);
+    expect(review).toMatchObject({
+      state: 'open',
+      answers: [],
+      allowed: { answer: true },
+    });
+    expect((await answer('second_manager', id)).status).toBe(200);
+  });
+
   it('closes the task and puts the answer into the work of the asker', async () => {
     const claimId = await makeClaim();
     const { id } = (await ask('case_manager', claimId, { passage: 'Text' }))
@@ -564,6 +587,47 @@ describe('answering', () => {
   });
 });
 
+describe('a correction while the asker has not closed the task', () => {
+  it('shows on the task and in its history', async () => {
+    const claimId = await makeClaim();
+    const { id } = (await ask('case_manager', claimId)).body.review;
+    await answer('manager', id);
+    const [read] = await tasksOf(claimId, 'general');
+    const path = `/staff-tasks/${read.id}`;
+    await correct('manager', id, 'Better');
+    await correct('second_manager', id, 'Best');
+    const [task, ...more] = await tasksOf(claimId, 'general');
+    expect(more).toEqual([]);
+    expect(task).toMatchObject({
+      id: read.id,
+      status: 'open',
+      dueDate: read.dueDate,
+      detail: read.detail,
+      title: `${read.title} (corrected on ${formatLongDate(today)})`,
+    });
+    const events = await db
+      .select()
+      .from(staffTaskEvents)
+      .where(eq(staffTaskEvents.taskId, read.id))
+      .orderBy(asc(staffTaskEvents.createdAt));
+    expect(
+      events
+        .filter((e: any) => e.action === 'answer_corrected')
+        .map((e: any) => e.actorId)
+    ).toEqual([ids.manager, ids.second_manager]);
+    // A title the asker wrote stays, within the length of the column.
+    const own = 'x'.repeat(200);
+    const edited = await call('case_manager', 'POST', `${path}/edit`, {
+      title: own,
+    });
+    expect(edited.status).toBe(200);
+    expect((await correct('manager', id, 'Last')).status).toBe(200);
+    const [{ title }] = await tasksOf(claimId, 'general');
+    expect(title).toHaveLength(200);
+    expect(title).toMatch(/^x+ \(corrected on /);
+  });
+});
+
 describe('a recorded decision', () => {
   it('keeps its source and creates no task', async () => {
     const claimId = await makeClaim();
@@ -633,6 +697,45 @@ describe('from a DRV letter', () => {
       'letter_moved',
     ]);
     expect((await refused(randomUUID()))[0]).toBe(404);
+  });
+
+  it('waits for a move that is under way', async () => {
+    const from = await makeClaim();
+    const to = await makeClaim();
+    const letterId = await makeLetter(from);
+    let asked: ReturnType<typeof ask> | undefined;
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(lawFirmLetters)
+        .set({ claimId: to })
+        .where(eq(lawFirmLetters.id, letterId));
+      asked = ask('case_manager', from, { letterId });
+      const first = await Promise.race([
+        asked,
+        new Promise((done) => setTimeout(() => done('waiting'), 500)),
+      ]);
+      expect(first).toBe('waiting');
+    });
+    expect(await asked).toMatchObject({
+      status: 409,
+      body: { code: 'letter_moved' },
+    });
+    expect(await listed('manager', from)).toEqual([]);
+  });
+
+  it('the letter says which service its claim is from', async () => {
+    const gpr = await makeLetter(await makeClaim());
+    const bav = await makeLetter(await makeClaim({ caseType: 'bav_cashout' }));
+    const open = await makeLetter(null);
+    const type = async (id: string) =>
+      (await LawFirmLettersService.getAdmin(id)).caseType;
+    expect(await type(gpr)).toBe('drv_refund');
+    expect(await type(bav)).toBe('bav_cashout');
+    expect(await type(open)).toBeNull();
+    const [seen] = await LawFirmLettersService.listForFirm(firmId, {
+      ids: [gpr],
+    });
+    expect(seen).not.toHaveProperty('caseType');
   });
 
   it('follows a letter that was filed to the wrong claim', async () => {

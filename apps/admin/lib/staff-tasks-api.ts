@@ -65,6 +65,7 @@ export interface StaffTaskHistoryEntry {
     | 'title_changed'
     | 'detail_changed'
     | 'claim_changed'
+    | 'answer_corrected'
     | 'closed'
     | 'reopened';
   actor: TaskPerson | null;
