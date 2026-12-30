@@ -67,7 +67,7 @@ export const TOOLS_NOTE =
 export interface NavItem {
   label: string;
   href: string;
-  /** Marks the "Rules by Country" dropdown. */
+  /** Adds the country shortcuts and their button beside the link. */
   dropdown?: 'countries';
 }
 
@@ -81,7 +81,7 @@ export const HEADER_NAV: NavItem[] = [
   { label: 'Refund Calculator', href: '/refund-calculator' },
   {
     label: 'Rules by Country',
-    href: '/other-countries',
+    href: '/rules-by-country',
     dropdown: 'countries',
   },
   { label: 'FAQ', href: '/faqs' },
@@ -150,8 +150,5 @@ export const FOOTER_SOCIAL: FooterLink[] = [
   { label: 'Instagram', href: EXTERNAL.instagram },
   { label: 'Email', href: 'mailto:' + ORG.email },
 ];
-
-export const FOOTER_COUNTRY_FOOTNOTE =
-  '† These four entries all link to one combined page — /former-yugoslavia. North Macedonia keeps its own page.';
 
 export const COPYRIGHT = '© 2026 Germany Pension Refund';

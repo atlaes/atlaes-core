@@ -1,0 +1,62 @@
+/* A–Z directory (/rules-by-country): the country template plus the list —
+ * one column on phones, two on tablets, the four groups side by side on
+ * wide screens. */
+.mk .mk-directory a.mk-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.mk-directory .mk-chero {
+  padding-bottom: 32px;
+}
+.mk-directory-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+.mk-directory-h {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--mk-ink);
+  margin: 0 0 8px;
+}
+.mk-directory-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mk-directory-list li {
+  font-size: 16px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.mk-directory-list a {
+  display: inline-block;
+  padding: 9px 0;
+}
+.mk-directory-note {
+  font-size: 13px;
+  color: var(--mk-muted);
+}
+@media (max-width: 767px) {
+  /* the first country links stay in easy reach on a phone */
+  .mk-directory #find-your-country {
+    padding-top: 32px;
+  }
+  .mk-directory #find-your-country .mk-h2 {
+    margin-bottom: 16px;
+  }
+}
+@media (min-width: 640px) {
+  .mk-directory-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1024px) {
+  .mk-directory .mk-chero {
+    padding-bottom: 64px;
+  }
+  .mk-directory-groups {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

@@ -72,6 +72,8 @@ const nextConfig = {
         destination: '/former-yugoslavia#serbia',
         permanent: true,
       },
+      // The public site's misspelled Indonesia address (Johannes, 30 Dec 2026).
+      { source: '/indinesia', destination: '/indonesia', permanent: true },
       // The old Wix site's redirects (legacy-redirects.js). Partner entry
       // routes (/Simple_Germany, /vg …) are served by middleware.ts.
       ...WIX_REDIRECTS.map(({ source, destination }) => ({
