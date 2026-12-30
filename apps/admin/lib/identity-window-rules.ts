@@ -46,6 +46,41 @@ export function identityHistoryTitle(meta: {
     : null;
 }
 
+/** Whatever the filing date is by now: the staff task closes with it. */
+export const needsCheck = (s: {
+  changes: IdentityChanges | null;
+  checkedAt: string | null;
+}): boolean => !!s.changes && !s.checkedAt;
+
+/** Under the earliest filing date: which e-mail the client still gets. */
+export const FILE_FROM_MAIL = {
+  confirm:
+    'Once approved, the client gets an “anything changed?” e-mail two months before.',
+  invitation:
+    'The client is invited by e-mail when the identity step opens (see Identity step).',
+  none: 'No further automatic e-mail goes to the client before this day.',
+};
+
+/** Backend services/identity-window/state.ts. */
+export interface UninvitedOrders {
+  open: number;
+  waiting: number;
+  sending: boolean;
+}
+
+const clients = (n: number) => `${n} ${n === 1 ? 'client' : 'clients'}`;
+
+/** Null: nobody is left without an e-mail. */
+export function uninvitedText(o: UninvitedOrders): string | null {
+  const open = `${clients(o.open)} can confirm their identity and had no invitation`;
+  if (o.sending)
+    return o.open
+      ? `${open}. The daily job sends it, except while the claim or contact is on hold or a privacy request stops it.`
+      : null;
+  if (!o.open && !o.waiting) return null;
+  return `No invitations are sent now. ${open}; ${clients(o.waiting)} still ${o.waiting === 1 ? 'waits' : 'wait'} for their day.`;
+}
+
 /** "What did you check" is needed; the client is told only if ticked. */
 export const checkBody = (note: string, notify: boolean) =>
   note.trim() ? { note: note.trim(), notify } : null;

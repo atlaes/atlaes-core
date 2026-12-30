@@ -5,6 +5,9 @@
 -- written for orders that exist already: they keep the step as it is.
 CREATE TABLE IF NOT EXISTS "claims"."identity_windows" (
   "claim_id" uuid PRIMARY KEY REFERENCES "claims"."claims"("id") ON DELETE CASCADE,
+  -- It had to wait for its day: stored, so a new setting or an earlier date
+  -- does not let it skip the questions.
+  "waited" boolean DEFAULT false NOT NULL,
   "invited_at" timestamp with time zone,
   "invited_file_from" date,
   "answered_at" timestamp with time zone,

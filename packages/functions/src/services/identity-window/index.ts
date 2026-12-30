@@ -7,16 +7,7 @@
  *   When is the step open?   utils/identity-window-rules.ts, ./state.ts
  *   What does it say?        ./copy.ts
  */
-import {
-  and,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  sql,
-} from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   anyChange,
@@ -33,6 +24,7 @@ import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions
 import { identityWindows } from '../../drizzle/schema/identity-windows';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimUrl, sendGprMail } from '../client-mails/gpr-mail';
+import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { OpsSettingsService } from '../ops-settings';
 import { ORDER_FIRST } from '../orders';
 import { isContactPaused } from '../payout-flow/readiness';
@@ -239,7 +231,7 @@ async function clientOf(userId: string): Promise<string | null> {
   const [u] = await db
     .select({ email: users.email })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
     .limit(1);
   return u?.email ?? null;
 }
@@ -372,7 +364,7 @@ export async function identityAdminState(
     phase: state?.phase ?? null,
     fileFrom: claim.fileFrom,
     opensOn:
-      state?.early && facts?.fileFrom
+      state && facts?.window?.waited && facts.fileFrom
         ? opensOn(facts.fileFrom, facts.windowDays)
         : null,
     invitedAt: w?.invitedAt?.toISOString() ?? null,
@@ -495,8 +487,7 @@ export async function sendIdentityInvitations(
             and(
               eq(claimsTable.orderFlow, ORDER_FIRST),
               inArray(claimsTable.status, ONGOING),
-              isNotNull(claimsTable.fileFrom),
-              gte(claimsTable.fileFrom, today)
+              eq(identityWindows.waited, true)
             )
           )
       ).map((r: { claim: ClaimRow }) => r.claim),
@@ -509,6 +500,14 @@ export async function sendIdentityInvitations(
       if (await onHold(claim, today)) continue;
       const to = await clientOf(claim.userId);
       if (!to) continue;
+      if (
+        await hasPrivacyStop({
+          userId: claim.userId,
+          claimId: claim.id,
+          email: to,
+        })
+      )
+        continue;
       const w = state.facts.window!;
       const [mine] = await db
         .update(identityWindows)
@@ -527,7 +526,8 @@ export async function sendIdentityInvitations(
         to,
         invitationMail({
           firstName: claim.firstName,
-          fileFrom: state.facts.fileFrom!,
+          // Today when the date is cleared: it can be filed at once.
+          fileFrom: state.facts.fileFrom ?? today,
           url: claimUrl(claim.id),
         })
       ).catch(() => false);

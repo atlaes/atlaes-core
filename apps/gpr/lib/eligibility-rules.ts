@@ -434,11 +434,12 @@ export const RESULT_COPY = {
       `A refund application can be filed 24 full calendar months after your last mandatory contribution — in your case from ${m}.`,
     laterContributions: (r: string) =>
       `Your later contributions in ${r} count for this date.`,
-    // Handover v1.2 ch. 03: the contact date of the identity step. `contact`
-    // is null when that day is not ahead.
+    // The date of the identity step (handover v1.2 ch. 03), without a promise
+    // to write on it: the invitation e-mail may be off. `contact` is null when
+    // that day is not ahead.
     outro: (contact: string | null) =>
       contact
-        ? `You can create your account now — we prepare everything, contact you on ${contact} to confirm your identity, and file on the first possible date. Or let us remind you when the date is near.`
+        ? `You can create your account now — we prepare everything, you confirm your identity from ${contact}, and we file on the first possible date. Or let us remind you when the date is near.`
         : 'You can create your account now — we prepare everything and file on the first possible date. Or let us remind you when the date is near.',
     primary: 'Create my account now',
     secondary: 'Remind me, no account yet',

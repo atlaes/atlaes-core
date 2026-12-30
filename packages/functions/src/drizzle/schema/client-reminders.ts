@@ -25,23 +25,34 @@ export const clientReminderSends = claims.table(
   })
 );
 
-/** Stopped by the client, or paused by staff. */
-export const clientReminderChoices = claims.table(
-  'client_reminder_choices',
+/** Paused by staff while they are in contact, per application. */
+export const clientReminderPauses = claims.table('client_reminder_pauses', {
+  claimId: uuid('claim_id')
+    .primaryKey()
+    .references(() => claimsTable.id, { onDelete: 'cascade' }),
+  pausedAt: at('paused_at'),
+  resumedAt: at('resumed_at'),
+  changedBy: uuid('changed_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: at('created_at').notNull().defaultNow(),
+});
+
+/**
+ * The stop link, one per person: a stop also counts for applications begun
+ * later, and stays when the application is deleted.
+ */
+export const clientReminderStops = claims.table(
+  'client_reminder_stops',
   {
-    claimId: uuid('claim_id')
+    userId: uuid('user_id')
       .primaryKey()
-      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+      .references(() => users.id, { onDelete: 'cascade' }),
     stopToken: varchar('stop_token', { length: 64 }).notNull(),
     stoppedAt: at('stopped_at'),
-    pausedAt: at('paused_at'),
-    resumedAt: at('resumed_at'),
-    changedBy: uuid('changed_by').references(() => users.id, {
-      onDelete: 'set null',
-    }),
     createdAt: at('created_at').notNull().defaultNow(),
   },
   (t) => ({
-    token: uniqueIndex('client_reminder_choices_token_unique').on(t.stopToken),
+    token: uniqueIndex('client_reminder_stops_token_unique').on(t.stopToken),
   })
 );

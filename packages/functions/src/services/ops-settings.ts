@@ -320,7 +320,7 @@ export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
 export const identityWindowSettingSchema = z.object({
   /** Opens this many calendar days before the earliest filing date. */
   windowDays: z.number().int().min(1).max(180).default(IDENTITY_WINDOW_DAYS),
-  /** Invites orders whose step opens on or after this day; null = off. */
+  /** Invites from this day on, also orders already open; null = off. */
   invitationStartsOn: realDate.nullable().default(null),
 });
 export type IdentityWindowSetting = z.output<

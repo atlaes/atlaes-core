@@ -19,8 +19,12 @@ import {
   identityStepOpen,
   missingBeforeConfirmation,
 } from './form-state';
-import { identityContactDate } from '@/lib/eligibility-rules';
-import { changesInput, waitingSteps } from './identity-window-copy';
+import { identityContactDate, RESULT_COPY } from '@/lib/eligibility-rules';
+import {
+  changesInput,
+  waitingNothing,
+  waitingSteps,
+} from './identity-window-copy';
 import {
   canOrder,
   ORDER_COPY,
@@ -221,6 +225,7 @@ describe('an order that waits for its filing date', () => {
         fileFrom: '2027-04-01',
         contactOn: '2027-02-15',
         waitingEnds: 'March 2027',
+        emailed: true,
       }).map((s) => s.title)
     ).toEqual([
       '15 February 2027 — Identity confirmation',
@@ -232,6 +237,27 @@ describe('an order that waits for its filing date', () => {
     expect(
       identityContactDate({ year: 2027, month: 4 }, new Date('2027-02-16'))
     ).toBeNull();
+  });
+
+  it('promises an e-mail only when one is sent', () => {
+    const screen = (emailed: boolean) => {
+      const w = {
+        fileFrom: '2027-04-01',
+        contactOn: '2027-02-15',
+        waitingEnds: 'March 2027',
+        emailed,
+      };
+      return [...waitingSteps(w).map((s) => s.text), waitingNothing(w)].join(
+        ' '
+      );
+    };
+    expect(screen(true)).toContain("We'll email you");
+    expect(screen(false)).not.toMatch(/e-?mail|contact you/i);
+    expect(screen(false)).toContain(
+      'Please come back to your account from 15 February 2027.'
+    );
+    const outro = RESULT_COPY.proceedFromDate.outro('15 February 2027');
+    expect(outro).not.toMatch(/contact you/);
   });
 
   it('is not asked for the certificate, and says that it waits', () => {

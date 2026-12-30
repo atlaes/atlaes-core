@@ -4,6 +4,8 @@ import {
   changeList,
   checkBody,
   identityHistoryTitle,
+  needsCheck,
+  uninvitedText,
   windowBody,
 } from '../../../../apps/admin/lib/identity-window-rules';
 import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
@@ -18,6 +20,24 @@ describe('identity step on the claim page', () => {
     ]);
     expect(checkBody('  ', true)).toBeNull();
     expect(checkBody(' ok ', false)).toEqual({ note: 'ok', notify: false });
+  });
+
+  it('an unchecked change can be settled in every phase', () => {
+    const changes = { residence: true, citizenship: false, work: false };
+    expect(needsCheck({ changes, checkedAt: null })).toBe(true);
+    expect(needsCheck({ changes, checkedAt: '2027-02-18' })).toBe(false);
+    expect(needsCheck({ changes: null, checkedAt: null })).toBe(false);
+  });
+
+  it('counts who is left without an invitation', () => {
+    const text = (open: number, waiting: number, sending: boolean) =>
+      uninvitedText({ open, waiting, sending });
+    expect(text(0, 0, false)).toBeNull();
+    expect(text(0, 3, true)).toBeNull();
+    expect(text(2, 1, false)).toBe(
+      'No invitations are sent now. 2 clients can confirm their identity and had no invitation; 1 client still waits for their day.'
+    );
+    expect(text(1, 5, true)).toMatch(/^1 client can .* The daily job sends it/);
   });
 
   it('names its own history entries only', () => {

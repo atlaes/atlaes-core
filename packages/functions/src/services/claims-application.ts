@@ -1810,10 +1810,11 @@ export class ClaimsApplicationService {
         : null;
 
       // Every route: the filing date of the eligibility check decides when
-      // the identity step opens (services/identity-window).
+      // the identity step opens (services/identity-window). Not for a late
+      // spouse's claim: that check was about the person's own refund.
       const { ClaimReviewService: Reviews } = await import('./claim-review');
       const fileFrom =
-        isOrderFirst(current) && !current.fileFrom
+        isOrderFirst(current) && !current.fileFrom && !isSurvivorClaim(current)
           ? await Reviews.fileFromLead(userId)
           : null;
 
@@ -1866,6 +1867,7 @@ export class ClaimsApplicationService {
           });
           await startIdentityWindow(
             { id: claimId, orderFlow: current.orderFlow },
+            fileFrom ?? current.fileFrom ?? null,
             tx
           );
         }

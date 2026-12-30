@@ -30,6 +30,10 @@ import { ClientUpdatesService } from '../client-updates';
 import { EligibilityDecisionsService } from '../eligibility-decisions';
 import { OpsSettingsService } from '../ops-settings';
 import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
+import { contractWithdrawals } from '../../drizzle/schema/claims';
+import { privacyRequests } from '../../drizzle/schema/privacy';
+import { users } from '../../drizzle/schema/shared';
+import { ClaimsApplicationService } from '../claims-application';
 import { sendIdentityInvitations } from './index';
 
 const g = gprOrders('identity');
@@ -102,6 +106,7 @@ it('an early order waits: no form, no upload, by no link', async () => {
     fileFrom: inDays(100),
     contactOn: inDays(55),
     waitingEnds: expect.any(String),
+    emailed: false,
   };
   expect(await seen(c)).toMatchObject({
     fileFrom: inDays(100),
@@ -124,7 +129,7 @@ it('an early order waits: no form, no upload, by no link', async () => {
     identityWaiting: waiting,
   });
   expect(account.anythingToDo.text).toMatch(
-    /^Everything is on track\. We'll contact you on /
+    /^Everything is on track\. From .*, please come back to your account/
   );
   const viewer = { id: c.user.id, role: 'manager' as const };
   expect(
@@ -290,7 +295,7 @@ it('one invitation, also when the job runs twice at once', async () => {
   expect(mine(c)).toHaveLength(0); // off by default
   startInvitations(inDays(1));
   await sendIdentityInvitations();
-  expect(mine(c)).toHaveLength(0); // its day came before the start date
+  expect(mine(c)).toHaveLength(0); // not yet
   startInvitations(today);
 
   // Held: nothing; it follows once the hold is gone.
@@ -403,4 +408,226 @@ it('the link is sent again on request, not without limit', async () => {
   sending.mockResolvedValueOnce(false as never);
   expect((await ask()).status).toBe(502);
   expect((await ask()).status).toBe(200);
+});
+
+const CHANGE = { ...NOTHING, work: true };
+/** The client reported a change; staff sign in as `staff`. */
+async function changeReported() {
+  const c = await dayHasCome();
+  await client(c)(`/${c.claimId}/identity/changes`, CHANGE);
+  const admin = await g.newUser('admin');
+  const staff = requestsAs(
+    '/api/admin/identity-window',
+    identityAdmin,
+    admin,
+    'admin'
+  );
+  const check = () =>
+    staff(`/claims/${c.claimId}/check`, { note: 'Checked', notify: true });
+  return { c, admin, staff, check };
+}
+const formStatus = async (c: TestClaim) =>
+  (await client(c)(`/${c.claimId}/forms/a1002`)).status;
+
+it('a later filing date leaves the reported change to be checked', async () => {
+  const { c, admin, staff, check } = await changeReported();
+  await EligibilityDecisionsService.decide(
+    c.claimId,
+    {
+      outcome: 'eligible_later',
+      reason: 'Started working again',
+      earliestFilingDate: inDays(300),
+      confirmed: true,
+    } as never,
+    { id: admin.id, role: 'manager' }
+  );
+  const state = ((await (await staff(`/claims/${c.claimId}`)).json()) as any)
+    .identity;
+  expect(state).toMatchObject({ phase: 'review', checkedAt: null });
+  expect(await openTask(c.claimId)).toHaveLength(1);
+  expect((await check()).status).toBe(200);
+  expect(await openTask(c.claimId)).toHaveLength(0);
+  expect(await seen(c)).toMatchObject({ identityPhase: 'waiting' });
+});
+
+it('no filing date opens the form before the change is checked', async () => {
+  const { c, admin, check } = await changeReported();
+  for (const day of [null, inDays(-1), inDays(5)]) {
+    await ClaimReviewService.setFileFrom(c.claimId, admin.id, day);
+    expect(await seen(c)).toMatchObject({ identityPhase: 'review' });
+    expect(await formStatus(c)).toBe(409);
+    await expect(
+      g.upload(c.user.id, c.claimId, 'certified_id_form')
+    ).rejects.toThrow(/checking your details/);
+  }
+  expect(await openTask(c.claimId)).toHaveLength(1);
+  expect((await check()).status).toBe(200);
+  expect(await formStatus(c)).toBe(200);
+});
+
+it('more days or an earlier date drop nobody who waits', async () => {
+  const order = async () => {
+    const c = await g.readyToOrder();
+    await g.signUp(c, inDays(58));
+    await g.order(c);
+    expect(await seen(c)).toMatchObject({ identityPhase: 'waiting' });
+    return c;
+  };
+  const cases = [await order(), await order(), await order()];
+  const admin = await g.newUser('admin');
+  await ClaimReviewService.setFileFrom(cases[1].claimId, admin.id, inDays(10));
+  await ClaimReviewService.setFileFrom(cases[2].claimId, admin.id, null);
+  vi.spyOn(OpsSettingsService, 'identityWindow').mockResolvedValue({
+    windowDays: 60,
+    invitationStartsOn: today,
+  });
+  for (const c of cases)
+    expect(await seen(c)).toMatchObject({ identityPhase: 'questions' });
+  await sendIdentityInvitations();
+  await sendIdentityInvitations();
+  for (const c of cases) expect(mine(c)).toHaveLength(1);
+});
+
+it("a late spouse's claim does not wait for the person's own date", async () => {
+  const c = await g.readyToOrder();
+  await g.signUp(c, inDays(100));
+  await db
+    .update(claimsTable)
+    .set({ claimType: 'surviving_spouse' })
+    .where(eq(claimsTable.id, c.claimId));
+  vi.spyOn(ClaimsApplicationService, 'validateForSubmission').mockResolvedValue(
+    { isValid: true, errors: [] } as never
+  );
+  await g.order(c);
+  expect((await claimRow(c.claimId)).fileFrom).toBeNull();
+  expect(await seen(c)).toMatchObject({ identityPhase: 'open' });
+  await g.upload(c.user.id, c.claimId, 'certified_id_form');
+  expect(await claimRow(c.claimId)).toMatchObject({
+    fileFrom: null,
+    reviewStatus: 'pending',
+  });
+});
+
+it('a draft gets neither the form nor the upload', async () => {
+  const c = await g.readyToOrder();
+  expect(await formStatus(c)).toBe(409);
+  expect(
+    (await client(c)(`/${c.claimId}/identity-form-downloaded`, {})).status
+  ).toBe(409);
+  await expect(
+    g.upload(c.user.id, c.claimId, 'certified_id_form')
+  ).rejects.toThrow(/after you have placed your order/);
+  // A draft in the old step order still prepares it before the submission.
+  await db
+    .update(claimsTable)
+    .set({ orderFlow: null })
+    .where(eq(claimsTable.id, c.claimId));
+  expect(await formStatus(c)).toBe(200);
+  await g.upload(c.user.id, c.claimId, 'certified_id_form');
+});
+
+it('switched on late, the invitation still reaches everyone once', async () => {
+  const admin = await g.newUser('admin');
+  const staff = requestsAs(
+    '/api/admin/identity-window',
+    identityAdmin,
+    admin,
+    'admin'
+  );
+  const count = async () =>
+    ((await (await staff('/uninvited')).json()) as any).orders;
+  const before = await count();
+  const open = await dayHasCome(inDays(20));
+  const waits = await g.readyToOrder();
+  await g.signUp(waits, inDays(100));
+  await g.order(waits);
+  expect(await count()).toEqual({
+    open: before.open + 1,
+    waiting: before.waiting + 1,
+    sending: false,
+  });
+  startInvitations(today);
+  expect((await seen(waits)).identityWaiting.emailed).toBe(true);
+  const account = await ClientUpdatesService.getAccountCase(waits.user.id);
+  expect(account!.anythingToDo.text).toMatch(/We'll contact you on/);
+  await sendIdentityInvitations();
+  await sendIdentityInvitations();
+  expect(mine(open)).toHaveLength(1);
+  expect(mine(waits)).toHaveLength(0);
+  expect(await count()).toMatchObject({ sending: true });
+  expect((await count()).open).toBeLessThanOrEqual(before.open);
+});
+
+it('no invitation after a privacy request, a withdrawal or a deleted account', async () => {
+  startInvitations(today);
+  const request = async (over: object) => {
+    const c = await dayHasCome();
+    await db.insert(privacyRequests).values({
+      kind: 'deletion',
+      userId: c.user.id,
+      receivedOn: today,
+      receivedVia: 'email',
+      responseDueOn: inDays(30),
+      ...over,
+    } as never);
+    return c;
+  };
+  const silent = [
+    await request({}),
+    await request({ status: 'completed', outcome: 'fulfilled' }),
+    await request({ kind: 'consent_withdrawal', status: 'completed' }),
+    await request({ kind: 'access' }),
+  ];
+  const byAddress = await dayHasCome();
+  await db.insert(privacyRequests).values({
+    kind: 'deletion',
+    personEmail: byAddress.user.email.toUpperCase(),
+    receivedOn: today,
+    receivedVia: 'email',
+    responseDueOn: inDays(30),
+  } as never);
+  const deleted = await dayHasCome();
+  await db
+    .update(users)
+    .set({ deletedAt: new Date() })
+    .where(eq(users.id, deleted.user.id));
+  const withdrawn = await dayHasCome();
+  await db.insert(contractWithdrawals).values({
+    claimId: withdrawn.claimId,
+    userId: withdrawn.user.id,
+    policyVersion: 'test',
+    declarationText: 'test',
+    applicationAlreadySubmitted: true,
+  } as never);
+  const closed = await dayHasCome();
+  await db
+    .update(claimsTable)
+    .set({ status: 'cancelled' })
+    .where(eq(claimsTable.id, closed.claimId));
+  const answered = [
+    await request({ kind: 'access', status: 'completed' }),
+    await request({ status: 'completed', outcome: 'withdrawn' }),
+  ];
+  await sendIdentityInvitations();
+  for (const c of [...silent, byAddress, deleted, withdrawn, closed])
+    expect(mine(c)).toHaveLength(0);
+  for (const c of answered) expect(mine(c)).toHaveLength(1);
+  await db
+    .delete(privacyRequests)
+    .where(eq(privacyRequests.personEmail, byAddress.user.email.toUpperCase()));
+});
+
+it('staff read which e-mail still follows before the filing date', async () => {
+  const c = await g.readyToOrder();
+  await g.signUp(c, inDays(100));
+  await g.order(c);
+  const mailOf = async () =>
+    (await ClaimReviewService.getState(c.claimId)).fileFromMail;
+  expect(await mailOf()).toBe('none');
+  startInvitations(today);
+  expect(await mailOf()).toBe('invitation');
+  await db
+    .delete(identityWindows)
+    .where(eq(identityWindows.claimId, c.claimId));
+  expect(await mailOf()).toBe('confirm');
 });

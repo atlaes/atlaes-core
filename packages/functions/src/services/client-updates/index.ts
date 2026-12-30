@@ -3634,7 +3634,9 @@ export class ClientUpdatesService {
         createdAt: l.document.createdAt,
         url: await withUrl(l.document.s3Key),
       });
-    for (const d of taskDocs)
+    // An accepted replacement is already listed under its own role.
+    const listed = new Set(documentsOut.map((d) => d.id));
+    for (const d of taskDocs.filter((t) => !listed.has(t.document.id)))
       documentsOut.push({
         id: d.document.id,
         fileName: d.document.fileName,
@@ -3708,7 +3710,10 @@ export class ClientUpdatesService {
             : identityOpen
               ? IDENTITY_STEP_NOTE
               : identity.identityWaiting
-                ? waitingNote(identity.identityWaiting.contactOn)
+                ? waitingNote(
+                    identity.identityWaiting.contactOn,
+                    identity.identityWaiting.emailed
+                  )
                 : identity.identityPhase === 'review'
                   ? REVIEW_NOTE
                   : ACCOUNT_COPY.anythingToDo.nothing,

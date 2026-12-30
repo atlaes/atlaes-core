@@ -3,6 +3,7 @@
  * /api/admin/identity-window; closed to the caller role
  * (middleware/caller-routes.ts).
  *
+ *   GET  /uninvited              UninvitedOrders, for Home and Settings
  *   GET  /claims/:claimId        IdentityAdminState
  *   POST /claims/:claimId/check  { note, notify } a reported change is checked
  */
@@ -15,6 +16,7 @@ import {
   identityAdminState,
   resolveIdentityChange,
 } from '../services/identity-window';
+import { uninvitedOrders } from '../services/identity-window/state';
 import { answerWith } from './identity-step';
 
 const router = new Hono();
@@ -29,6 +31,10 @@ const checkSchema = z.object({
   note: z.string().trim().min(1).max(5000),
   notify: z.boolean().default(false),
 });
+
+router.get('/uninvited', (c) =>
+  answerWith(c, async () => ({ orders: await uninvitedOrders() }))
+);
 
 router.get('/claims/:claimId', validateUuidParams('claimId'), (c) =>
   answerWith(c, async () => ({

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   identityPhase,
   invitationDue,
+  invitationPromised,
+  mustWait,
   opensOn,
   waitingEnds,
   type IdentityFacts,
@@ -9,6 +11,7 @@ import {
 } from './identity-window-rules';
 
 const NONE: WindowFacts = {
+  waited: true,
   invitedAt: null,
   invitedFileFrom: null,
   answeredAt: null,
@@ -24,7 +27,6 @@ const facts = (
   today,
   windowDays: 45,
   fileFrom: '2027-04-01',
-  orderedOn: '2027-01-10',
   window: { ...NONE, ...window },
   ...over,
 });
@@ -44,17 +46,44 @@ describe('identity step of an order that waits', () => {
   });
 
   it('is open at once for an order inside the window', () => {
-    for (const orderedOn of ['2027-02-15', '2027-03-20', '2027-04-02'])
-      expect(identityPhase(facts(orderedOn, { orderedOn }))).toBe('open');
+    for (const day of ['2027-02-15', '2027-03-20', '2027-04-02'])
+      expect(mustWait('2027-04-01', 45, day)).toBe(false);
     // 46 days before: early.
+    expect(mustWait('2027-04-01', 45, '2027-02-14')).toBe(true);
+    expect(mustWait(null, 45, '2027-02-14')).toBe(false);
+    // Also when the number of days is lowered afterwards.
     expect(
-      identityPhase(facts('2027-02-14', { orderedOn: '2027-02-14' }))
-    ).toBe('waiting');
+      identityPhase(facts('2027-02-20', { windowDays: 10 }, { waited: false }))
+    ).toBe('open');
   });
 
-  it('is open without a date, and for orders from before this step', () => {
-    expect(identityPhase(facts('2027-01-10', { fileFrom: null }))).toBe('open');
+  it('is open for orders from before this step', () => {
     expect(identityPhase(facts('2027-01-10', { window: null }))).toBe('open');
+  });
+
+  it('who waited is asked and invited, whatever happens to the date', () => {
+    for (const over of [
+      { windowDays: 180 },
+      { fileFrom: '2027-01-20' },
+      { fileFrom: '2027-01-05' },
+      { fileFrom: null },
+    ]) {
+      const f = facts('2027-01-10', over);
+      expect(identityPhase(f)).toBe('questions');
+      expect(invitationDue(f, '2027-01-01')).toBe(true);
+    }
+  });
+
+  it('an unchecked change keeps it closed on every date', () => {
+    const changed = {
+      answeredAt: at('2027-02-16'),
+      answeredFileFrom: '2027-04-01',
+      changes: CHANGED,
+    };
+    for (const fileFrom of [null, '2027-02-17', '2027-04-01', '2028-01-01'])
+      expect(identityPhase(facts('2027-02-18', { fileFrom }, changed))).toBe(
+        'review'
+      );
   });
 
   it('opens after "nothing changed", and waits for staff after a change', () => {
@@ -108,15 +137,16 @@ describe('identity step of an order that waits', () => {
     ).toBe('questions');
   });
 
-  it('invites once, from the opening day to the filing date', () => {
+  it('invites once, from the opening day, also when switched on late', () => {
     const due = (today: string, startsOn: string | null, w = {}) =>
       invitationDue(facts(today, {}, w), startsOn);
     expect(due('2027-02-14', '2027-01-01')).toBe(false);
     expect(due('2027-02-15', '2027-01-01')).toBe(true);
     expect(due('2027-02-15', null)).toBe(false);
+    expect(due('2027-02-20', '2027-02-21')).toBe(false);
     // The day passed before the setting began.
-    expect(due('2027-02-20', '2027-02-16')).toBe(false);
-    expect(due('2027-04-02', '2027-01-01')).toBe(false);
+    expect(due('2027-02-20', '2027-02-20')).toBe(true);
+    expect(due('2027-04-02', '2027-04-02')).toBe(true);
     expect(
       due('2027-02-16', '2027-01-01', {
         invitedAt: at('2027-02-15'),
@@ -124,10 +154,13 @@ describe('identity step of an order that waits', () => {
       })
     ).toBe(false);
     expect(
-      invitationDue(
-        facts('2027-02-20', { orderedOn: '2027-02-20' }),
-        '2027-01-01'
-      )
+      invitationDue(facts('2027-02-20', {}, { waited: false }), '2027-01-01')
     ).toBe(false);
+  });
+
+  it('promises the e-mail only for a day on which it is sent', () => {
+    expect(invitationPromised('2027-02-15', null)).toBe(false);
+    expect(invitationPromised('2027-02-15', '2027-02-16')).toBe(false);
+    expect(invitationPromised('2027-02-15', '2027-02-15')).toBe(true);
   });
 });

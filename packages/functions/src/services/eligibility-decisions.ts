@@ -454,7 +454,7 @@ export class EligibilityDecisionsService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claim.id));
-      await windowForNewDate(claim, tx);
+      await windowForNewDate(claim, date, tx);
       await tx.insert(claimWorkflowStates).values({
         claimId: claim.id,
         state: claim.workflowState ?? claim.status ?? 'submitted',

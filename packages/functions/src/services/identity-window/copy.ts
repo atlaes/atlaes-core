@@ -9,11 +9,13 @@ import { formatLongDate } from '../client-updates/schedule';
 import type { IsoDate } from '../payout-flow/deadlines';
 import { greeting, p, type GprMail } from '../client-mails/gpr-mail';
 
-export const IDENTITY_WINDOW_COPY_VERSION = 'identity-window-2026-12-31';
+export const IDENTITY_WINDOW_COPY_VERSION = 'identity-window-2026-12-31b';
 
 /** Account overview, "Anything for you to do". */
-export const waitingNote = (contactOn: IsoDate) =>
-  `Everything is on track. We'll contact you on ${formatLongDate(contactOn)} to complete your identity confirmation.`;
+export const waitingNote = (contactOn: IsoDate, emailed: boolean) =>
+  emailed
+    ? `Everything is on track. We'll contact you on ${formatLongDate(contactOn)} to complete your identity confirmation.`
+    : `Everything is on track. From ${formatLongDate(contactOn)}, please come back to your account to complete your identity confirmation.`;
 
 /** Account overview, below the headline. */
 export const waitingLead = (fileFrom: IsoDate) =>
@@ -25,6 +27,7 @@ export const REVIEW_NOTE =
 
 /** Refusals of the form and the upload. */
 export const REFUSALS = {
+  draft: 'Your certificate will be available after you have placed your order.',
   waiting: (contactOn: IsoDate) =>
     `Your certificate will be available from ${formatLongDate(contactOn)}. There is nothing you need to do right now.`,
   questions:

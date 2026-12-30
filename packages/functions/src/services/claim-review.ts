@@ -70,7 +70,12 @@ import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
-import { hasIdentityWindow, windowForNewDate } from './identity-window/state';
+import {
+  fileFromMail,
+  hasIdentityWindow,
+  windowForNewDate,
+  type FileFromMail,
+} from './identity-window/state';
 import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
 import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
 import {
@@ -124,6 +129,8 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: Date | null;
+  /** The e-mail that still follows before that date. */
+  fileFromMail: FileFromMail;
   /** The first correction asked of the client, while open. */
   correction: ReviewCorrection | null;
   /** All of them: still with the client, or back and to be checked. */
@@ -251,6 +258,7 @@ export class ClaimReviewService {
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
+      fileFromMail: await fileFromMail(row),
       correction: corrections[0] ?? null,
       corrections,
       severalCorrections: mailBrandForClaim(row) === 'gpr',
@@ -321,7 +329,8 @@ export class ClaimReviewService {
     if (row.reviewStatus) return;
     const fileFrom =
       row.fileFrom ??
-      (resolveCaseType(row) === 'drv_refund'
+      // The check was about the person's own refund, not a late spouse's.
+      (resolveCaseType(row) === 'drv_refund' && !isSurvivorClaim(row)
         ? await this.fileFromLead(row.userId)
         : null);
     const now = new Date();
@@ -967,7 +976,7 @@ export class ClaimReviewService {
         })
         .where(eq(claimsTable.id, claimId));
       if (fileFrom && fileFrom !== row.fileFrom)
-        await windowForNewDate(row, tx);
+        await windowForNewDate(row, fileFrom, tx);
       await this.record(
         tx,
         row,

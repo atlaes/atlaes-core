@@ -12,6 +12,7 @@ import {
   QUESTIONS_COPY,
   REVIEW_COPY,
   WAITING_COPY,
+  waitingNothing,
   waitingSteps,
   type ChangeAnswers,
 } from '../identity-window-copy';
@@ -39,7 +40,7 @@ export default function IdentityWindow({ claim }: { claim: Claim }) {
             <p>{step.text}</p>
           </div>
         ))}
-        <p>{WAITING_COPY.nothing}</p>
+        <p>{waitingNothing(w)}</p>
         <AccountLink />
       </Screen>
     );

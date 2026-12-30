@@ -9,6 +9,7 @@ import {
   type OpsSetting,
 } from '@/lib/ops-settings-api';
 import { windowBody } from '@/lib/identity-window-rules';
+import { UninvitedOrdersNote } from '@/components/UninvitedOrdersNote';
 import {
   Button,
   ErrorText,
@@ -32,9 +33,10 @@ export function IdentityWindowSettingsCard() {
       <p className="mt-1 text-sm text-gray-500">
         A client who orders long before the filing date first sees a waiting
         screen. The certificate opens this many days before the date, and one
-        e-mail invites the client. The screen promises that e-mail, so set the
-        start date.
+        e-mail invites the client. While no e-mail is sent, the screen asks the
+        client to come back on that day.
       </p>
+      <UninvitedOrdersNote />
       <div className="mt-3">
         {settings.isLoading ? (
           <Spinner />
@@ -60,7 +62,10 @@ function WindowForm({ setting }: { setting: OpsSetting }) {
   const save = useMutation({
     mutationFn: (value: IdentityWindowSetting) =>
       saveOpsSetting('identity_window', value),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['uninvited-orders'] });
+      return queryClient.invalidateQueries({ queryKey: QUERY_KEY });
+    },
   });
   const same =
     body?.windowDays === current.windowDays &&
@@ -91,7 +96,7 @@ function WindowForm({ setting }: { setting: OpsSetting }) {
       <Field
         label="Send the invitation from"
         htmlFor="identity-start"
-        hint="Orders whose day came before this date get no e-mail. Empty = no e-mail is sent."
+        hint="From this day on. Clients whose day has already come get it once, too. Empty = no e-mail is sent."
       >
         <input
           id="identity-start"

@@ -6,9 +6,11 @@
  * says whether anything has changed, and a reported change is checked by
  * staff before the certificate can be downloaded.
  *
- * Everything is worked out from the dates, so a new filing date needs no
- * clean-up: what was sent or answered before the current opening day, for
- * another filing date, no longer counts.
+ * That an order had to wait is stored with it, so a new number of days or
+ * an earlier date does not let it skip the questions. The rest is worked out
+ * from the dates, so a new filing date needs no clean-up: what was sent or
+ * answered before the current opening day, for another filing date, no
+ * longer counts.
  */
 
 import { addDaysIso, type IsoDate } from '../services/payout-flow/deadlines';
@@ -32,6 +34,8 @@ export interface IdentityChanges {
 }
 
 export interface WindowFacts {
+  /** Its opening day was still to come, at the order or a new date. */
+  waited: boolean;
   invitedAt: Date | null;
   invitedFileFrom: IsoDate | null;
   answeredAt: Date | null;
@@ -45,8 +49,6 @@ export interface IdentityFacts {
   windowDays: number;
   /** The current earliest filing date; null: it can be filed at once. */
   fileFrom: IsoDate | null;
-  /** The Berlin day of the order. */
-  orderedOn: IsoDate;
   /** Null: ordered before the waiting step existed; always open. */
   window: WindowFacts | null;
 }
@@ -58,65 +60,61 @@ export function berlinDay(at: Date): IsoDate {
 export const opensOn = (fileFrom: IsoDate, windowDays: number): IsoDate =>
   addDaysIso(fileFrom, -windowDays);
 
-/** Done for this filing date, or since the step opened. */
+/** The opening day of this filing date is still to come. */
+export const mustWait = (
+  fileFrom: IsoDate | null,
+  windowDays: number,
+  today: IsoDate
+): boolean => !!fileFrom && today < opensOn(fileFrom, windowDays);
+
+/** Done for this filing date, or since its step opened. */
 function stands(
+  f: IdentityFacts,
   at: Date | null,
-  forFileFrom: IsoDate | null,
-  fileFrom: IsoDate,
-  open: IsoDate
+  forFileFrom: IsoDate | null
 ): boolean {
-  return !!at && (forFileFrom === fileFrom || berlinDay(at) >= open);
-}
-
-export function isInvited(f: IdentityFacts): boolean {
-  if (!f.window || !f.fileFrom) return false;
-  return stands(
-    f.window.invitedAt,
-    f.window.invitedFileFrom,
-    f.fileFrom,
-    opensOn(f.fileFrom, f.windowDays)
-  );
-}
-
-/** Ordered before the opening day, so the client had to wait. */
-export function isEarlyOrder(f: IdentityFacts): boolean {
+  if (!at) return false;
   return (
-    !!f.window &&
-    !!f.fileFrom &&
-    f.orderedOn < opensOn(f.fileFrom, f.windowDays)
+    !f.fileFrom ||
+    forFileFrom === f.fileFrom ||
+    berlinDay(at) >= opensOn(f.fileFrom, f.windowDays)
   );
 }
+
+export const isInvited = (f: IdentityFacts): boolean =>
+  !!f.window && stands(f, f.window.invitedAt, f.window.invitedFileFrom);
 
 export function identityPhase(f: IdentityFacts): IdentityPhase {
-  if (!f.window || !f.fileFrom || !isEarlyOrder(f)) return 'open';
-  const open = opensOn(f.fileFrom, f.windowDays);
   const w = f.window;
-  const answered = stands(w.answeredAt, w.answeredFileFrom, f.fileFrom, open);
-  // Once invited or answered, a shorter setting does not close it again.
-  if (f.today < open && !isInvited(f) && !answered) return 'waiting';
-  if (!answered) return 'questions';
-  return w.changes && !w.checkedAt ? 'review' : 'open';
+  if (!w) return 'open';
+  // First, whatever the filing date is by now: staff have not checked it.
+  if (w.changes && !w.checkedAt) return 'review';
+  if (!w.waited || stands(f, w.answeredAt, w.answeredFileFrom)) return 'open';
+  // Once invited, a shorter setting does not close it again.
+  return mustWait(f.fileFrom, f.windowDays, f.today) && !isInvited(f)
+    ? 'waiting'
+    : 'questions';
 }
 
 /**
- * The one invitation: to an order that waited, from its opening day until
- * the filing date. Never for an opening day before `startsOn` (null: off),
- * so switching it on writes to nobody whose day has passed.
+ * The one invitation: to an order that waited, once its step is open and
+ * nobody has answered. Off until `startsOn`; from then on also to those
+ * whose opening day has passed meanwhile.
  */
-export function invitationDue(
+export const invitationDue = (
   f: IdentityFacts,
   startsOn: IsoDate | null
-): boolean {
-  if (!startsOn || !f.fileFrom || !isEarlyOrder(f) || isInvited(f))
-    return false;
-  const open = opensOn(f.fileFrom, f.windowDays);
-  return (
-    open >= startsOn &&
-    f.today >= open &&
-    f.today <= f.fileFrom &&
-    identityPhase(f) === 'questions'
-  );
-}
+): boolean =>
+  !!startsOn &&
+  f.today >= startsOn &&
+  identityPhase(f) === 'questions' &&
+  !isInvited(f);
+
+/** The waiting screen may promise the e-mail for this opening day. */
+export const invitationPromised = (
+  contactOn: IsoDate,
+  startsOn: IsoDate | null
+): boolean => !!startsOn && startsOn <= contactOn;
 
 /** "Your waiting period ends in March 2027": the month before the filing date. */
 export function waitingEnds(fileFrom: IsoDate): string {

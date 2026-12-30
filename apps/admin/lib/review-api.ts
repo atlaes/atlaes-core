@@ -30,6 +30,8 @@ export interface ReviewState {
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: string | null;
+  /** The e-mail that still follows before that date. */
+  fileFromMail: 'confirm' | 'invitation' | 'none';
   /** Asked in this check: with the client, or back and to be checked. */
   corrections: {
     taskId: string;

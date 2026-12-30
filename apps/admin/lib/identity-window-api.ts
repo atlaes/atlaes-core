@@ -1,5 +1,9 @@
 import apiClient from './api';
-import type { IdentityChanges, IdentityPhase } from './identity-window-rules';
+import type {
+  IdentityChanges,
+  IdentityPhase,
+  UninvitedOrders,
+} from './identity-window-rules';
 
 /** Backend routes/identity-window-admin.ts. */
 export interface IdentityState {
@@ -17,6 +21,11 @@ export interface IdentityState {
 }
 
 const url = (claimId: string) => `/admin/identity-window/claims/${claimId}`;
+
+export async function getUninvitedOrders(): Promise<UninvitedOrders> {
+  const { data } = await apiClient.get('/admin/identity-window/uninvited');
+  return data.orders;
+}
 
 export async function getIdentityState(
   claimId: string

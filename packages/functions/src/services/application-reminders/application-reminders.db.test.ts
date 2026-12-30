@@ -10,6 +10,7 @@ import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { clientReminderSends } from '../../drizzle/schema/client-reminders';
 import { leads } from '../../drizzle/schema/leads';
+import { privacyRequests } from '../../drizzle/schema/privacy';
 import { scheduledRuns } from '../../drizzle/schema/scheduled-runs';
 import { users } from '../../drizzle/schema/shared';
 import { handler } from '../../application-reminders-cron.handler';
@@ -271,4 +272,46 @@ it('the job records its run; both migrations can run twice', async () => {
     .from(scheduledRuns)
     .where(eq(scheduledRuns.job, '_recording_began:application_reminders'));
   expect(began).toHaveLength(1);
+});
+
+it('the stop outlives the deleted application and counts for the next', async () => {
+  const c = await begun(24.2);
+  await sendApplicationReminders();
+  const token = /token=([0-9a-f]+)/.exec(to(c)[0].text)![1];
+  const call = requestsAs('/r', router, c.user);
+  expect((await call('/stop', { token })).status).toBe(200);
+  await ClaimsApplicationService.deleteClaim(c.claimId, c.user.id);
+  const next = await ClaimsApplicationService.createClaim(
+    c.user.id,
+    undefined,
+    'drv_refund'
+  );
+  await lastStep({ ...c, claimId: next.id }, 24.2);
+  await sendApplicationReminders();
+  expect(to(c)).toHaveLength(1);
+  expect((await call('/stop', { token })).status).toBe(200);
+});
+
+it('not after a privacy request, open or done, also by address', async () => {
+  const cases = [
+    { kind: 'deletion' },
+    { kind: 'deletion', status: 'completed', outcome: 'fulfilled' },
+    { kind: 'correction' },
+  ];
+  for (const over of cases) {
+    const c = await begun(24.2);
+    const [row] = await db
+      .insert(privacyRequests)
+      .values({
+        personEmail: c.user.email,
+        receivedOn: todayBerlin(),
+        receivedVia: 'email',
+        responseDueOn: addDaysIso(todayBerlin(), 30),
+        ...over,
+      } as never)
+      .returning();
+    await sendApplicationReminders();
+    expect(to(c)).toHaveLength(0);
+    await db.delete(privacyRequests).where(eq(privacyRequests.id, row.id));
+  }
 });

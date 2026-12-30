@@ -10,6 +10,7 @@ import {
   PHASE_LABELS,
   changeList,
   checkBody,
+  needsCheck,
 } from '@/lib/identity-window-rules';
 import {
   Button,
@@ -100,7 +101,7 @@ export function IdentityStepCard({
           {s.checkedBy ? ` by ${s.checkedBy}` : ''}: {s.checkNote}
         </p>
       )}
-      {s.phase === 'review' && (
+      {needsCheck(s) && (
         <form
           className="space-y-3"
           onSubmit={(e) => {

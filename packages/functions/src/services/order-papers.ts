@@ -41,6 +41,8 @@ export class IdentityStepClosedError extends Error {}
 export async function identityStepRefusal(
   claim: ClaimLike
 ): Promise<string | null> {
+  // Before the order too: the form follows it.
+  if (isOrderFirst(claim) && claim.status === 'draft') return REFUSALS.draft;
   const state = await identityStepState(claim);
   if (!state || state.phase === 'open') return null;
   return state.phase === 'waiting'
@@ -159,8 +161,9 @@ export async function recordIdentityFormDownload(
     .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
     .limit(1);
   if (!claim) return 'not_found';
-  if (claim.status !== 'draft' && !(await identityStepOpen(claim)))
-    return 'closed';
+  // A draft in the old step order prepares the form before the submission.
+  const oldDraft = claim.status === 'draft' && !isOrderFirst(claim);
+  if (!oldDraft && !(await identityStepOpen(claim))) return 'closed';
   const now = new Date();
   await db
     .update(claimsTable)

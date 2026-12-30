@@ -15,18 +15,25 @@ CREATE TABLE IF NOT EXISTS "claims"."client_reminder_sends" (
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "client_reminder_sends_claim_kind_unique" ON "claims"."client_reminder_sends" ("claim_id", "kind");
 --> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "claims"."client_reminder_choices" (
+-- Paused by staff while they are in contact, per application.
+CREATE TABLE IF NOT EXISTS "claims"."client_reminder_pauses" (
   "claim_id" uuid PRIMARY KEY REFERENCES "claims"."claims"("id") ON DELETE CASCADE,
-  -- In the stop link of the e-mails; it does nothing else.
-  "stop_token" varchar(64) NOT NULL,
-  "stopped_at" timestamp with time zone,
   "paused_at" timestamp with time zone,
   "resumed_at" timestamp with time zone,
   "changed_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "client_reminder_choices_token_unique" ON "claims"."client_reminder_choices" ("stop_token");
+-- The client's stop, per person: it outlives the application it came from.
+CREATE TABLE IF NOT EXISTS "claims"."client_reminder_stops" (
+  "user_id" uuid PRIMARY KEY REFERENCES "shared"."users"("id") ON DELETE CASCADE,
+  -- In the stop link of the e-mails; it does nothing else.
+  "stop_token" varchar(64) NOT NULL,
+  "stopped_at" timestamp with time zone,
+  "created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "client_reminder_stops_token_unique" ON "claims"."client_reminder_stops" ("stop_token");
 --> statement-breakpoint
 -- The job is new: it is only "missing" for planned times after this.
 INSERT INTO "shared"."scheduled_runs" ("id", "job", "started_at", "finished_at", "status")

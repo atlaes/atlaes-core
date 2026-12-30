@@ -1,4 +1,5 @@
 import {
+  boolean,
   date,
   jsonb,
   text,
@@ -19,6 +20,8 @@ export const identityWindows = claims.table('identity_windows', {
   claimId: uuid('claim_id')
     .primaryKey()
     .references(() => claimsTable.id, { onDelete: 'cascade' }),
+  /** The step was still closed at the order, or at a new filing date. */
+  waited: boolean('waited').notNull().default(false),
   /** "It's time to prepare …" went out, and the filing date it named. */
   invitedAt: timestamp('invited_at', { withTimezone: true }),
   invitedFileFrom: date('invited_file_from', { mode: 'string' }),

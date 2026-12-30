@@ -141,6 +141,8 @@ export interface IdentityWaiting {
   contactOn: string;
   /** "March 2027" */
   waitingEnds: string;
+  /** False: no e-mail is sent on that day; the client has to come back. */
+  emailed: boolean;
 }
 
 export interface IdentityChangesInput {

@@ -20,17 +20,18 @@ import {
 } from '../../utils/application-reminder-rules';
 import { berlinDay } from '../../utils/identity-window-rules';
 import { whenTableExists } from '../../utils/missing-table';
-import type { RequestKind } from '../../utils/privacy-requests';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
-  clientReminderChoices,
+  clientReminderPauses,
   clientReminderSends,
+  clientReminderStops,
 } from '../../drizzle/schema/client-reminders';
 import { leads } from '../../drizzle/schema/leads';
-import { privacyRequests } from '../../drizzle/schema/privacy';
 import { refundOrders } from '../../drizzle/schema/refund-orders';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimUrl, pageUrl, sendGprMail } from '../client-mails/gpr-mail';
+import { hasPrivacyStop } from '../client-mails/privacy-stop';
+import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import { GPR_ELIG_LEAD_TYPES } from '../leads/gpr-eligibility';
 import { OpsSettingsService } from '../ops-settings';
 import { orderedCondition, personHasOrdered } from '../orders';
@@ -48,19 +49,15 @@ export class ReminderError extends Error {
 }
 
 type ClaimRow = typeof claimsTable.$inferSelect;
-type Choices = typeof clientReminderChoices.$inferSelect;
+type Pause = typeof clientReminderPauses.$inferSelect;
 type Send = typeof clientReminderSends.$inferSelect;
 interface Application {
   claim: ClaimRow;
   email: string;
-  choices: Choices | null;
+  pause: Pause | null;
 }
 
 const HOUR = 3_600_000;
-const STOPPING_PRIVACY_KINDS: RequestKind[] = [
-  'deletion',
-  'consent_withdrawal',
-];
 
 /** Drafts without an order whose account can be written to. */
 async function applications(where: any): Promise<Application[]> {
@@ -68,13 +65,13 @@ async function applications(where: any): Promise<Application[]> {
     .select({
       claim: claimsTable,
       email: users.email,
-      choices: clientReminderChoices,
+      pause: clientReminderPauses,
     })
     .from(claimsTable)
     .innerJoin(users, eq(users.id, claimsTable.userId))
     .leftJoin(
-      clientReminderChoices,
-      eq(clientReminderChoices.claimId, claimsTable.id)
+      clientReminderPauses,
+      eq(clientReminderPauses.claimId, claimsTable.id)
     )
     .where(
       and(
@@ -101,25 +98,19 @@ const sendsOf = (claimIds: string[]): Promise<Send[]> =>
         )
     : Promise.resolve([]);
 
-/** The stop link counts for all applications of the person. */
+/** Kept on the person, so it outlives the application it came from. */
 async function stoppedAt(userId: string): Promise<Date | null> {
   const [row] = await db
-    .select({ at: clientReminderChoices.stoppedAt })
-    .from(clientReminderChoices)
-    .innerJoin(claimsTable, eq(claimsTable.id, clientReminderChoices.claimId))
-    .where(
-      and(
-        eq(claimsTable.userId, userId),
-        sql`${clientReminderChoices.stoppedAt} is not null`
-      )
-    )
+    .select({ at: clientReminderStops.stoppedAt })
+    .from(clientReminderStops)
+    .where(eq(clientReminderStops.userId, userId))
     .limit(1);
   return row?.at ?? null;
 }
 
 const factsOf = (
   times: ReminderTimes,
-  a: { claim: ClaimRow; choices: Choices | null },
+  a: { claim: ClaimRow; pause: Pause | null },
   sends: Send[],
   stopped: Date | null
 ): ReminderFacts => ({
@@ -127,8 +118,8 @@ const factsOf = (
   activityAt: a.claim.lastCustomerActivityAt,
   sent: Object.fromEntries(sends.map((s) => [s.kind, s.sentAt])),
   stoppedAt: stopped,
-  pausedAt: a.choices?.pausedAt ?? null,
-  resumedAt: a.choices?.resumedAt ?? null,
+  pausedAt: a.pause?.pausedAt ?? null,
+  resumedAt: a.pause?.resumedAt ?? null,
 });
 
 /** The person's newest eligibility answer says they cannot apply. */
@@ -148,29 +139,6 @@ async function notEligible(claim: ClaimRow, email: string): Promise<boolean> {
     .orderBy(desc(leads.createdAt))
     .limit(1);
   return lead?.result === 'NOT_NOW';
-}
-
-/** The person asked to delete their data or withdrew their consent. */
-async function askedForDeletion(claim: ClaimRow): Promise<boolean> {
-  const rows = await whenTableExists(
-    () =>
-      db
-        .select({ id: privacyRequests.id })
-        .from(privacyRequests)
-        .where(
-          and(
-            or(
-              eq(privacyRequests.userId, claim.userId),
-              eq(privacyRequests.claimId, claim.id)
-            ),
-            inArray(privacyRequests.kind, STOPPING_PRIVACY_KINDS),
-            sql`${privacyRequests.outcome} is distinct from 'withdrawn'`
-          )
-        )
-        .limit(1),
-    []
-  );
-  return rows.length > 0;
 }
 
 /** One application per person: the one used last. */
@@ -218,24 +186,25 @@ async function dueFor(
     isContactPaused(claim, berlinDay(now)) ||
     (await hasNewerDraft(claim)) ||
     (await notEligible(claim, email)) ||
-    (await askedForDeletion(claim))
+    (await hasEffectiveWithdrawal(claim.id)) ||
+    (await hasPrivacyStop({ userId: claim.userId, claimId, email }))
   )
     return null;
   return { app, kind };
 }
 
-/** The row with the stop token; made with the first e-mail or pause. */
-async function choicesOf(claimId: string): Promise<Choices> {
+/** The token of the person's stop link; made with the first e-mail. */
+async function stopTokenOf(userId: string): Promise<string> {
   await db
-    .insert(clientReminderChoices)
-    .values({ claimId, stopToken: randomBytes(24).toString('hex') })
-    .onConflictDoNothing({ target: clientReminderChoices.claimId });
+    .insert(clientReminderStops)
+    .values({ userId, stopToken: randomBytes(24).toString('hex') })
+    .onConflictDoNothing({ target: clientReminderStops.userId });
   const [row] = await db
-    .select()
-    .from(clientReminderChoices)
-    .where(eq(clientReminderChoices.claimId, claimId))
+    .select({ token: clientReminderStops.stopToken })
+    .from(clientReminderStops)
+    .where(eq(clientReminderStops.userId, userId))
     .limit(1);
-  return row;
+  return row.token;
 }
 
 /**
@@ -259,7 +228,7 @@ export async function sendApplicationReminders(
       if (!due) continue;
       result.due++;
       const { app, kind } = due;
-      const { stopToken } = await choicesOf(claim.id);
+      const stopToken = await stopTokenOf(claim.userId);
       const [mine] = await db
         .insert(clientReminderSends)
         .values({
@@ -310,12 +279,12 @@ export async function stopReminders(
   now = new Date()
 ): Promise<boolean> {
   const [row] = await db
-    .update(clientReminderChoices)
+    .update(clientReminderStops)
     .set({
-      stoppedAt: sql`coalesce(${clientReminderChoices.stoppedAt}, ${now.toISOString()}::timestamptz)`,
+      stoppedAt: sql`coalesce(${clientReminderStops.stoppedAt}, ${now.toISOString()}::timestamptz)`,
     })
-    .where(eq(clientReminderChoices.stopToken, token))
-    .returning({ claimId: clientReminderChoices.claimId });
+    .where(eq(clientReminderStops.stopToken, token))
+    .returning({ userId: clientReminderStops.userId });
   return !!row;
 }
 
@@ -337,12 +306,12 @@ export async function reminderStatuses(
   if (!claimIds.length) return new Map();
   return whenTableExists(async () => {
     const times = await OpsSettingsService.applicationReminders();
-    const rows: { claim: ClaimRow; choices: Choices | null }[] = await db
-      .select({ claim: claimsTable, choices: clientReminderChoices })
+    const rows: { claim: ClaimRow; pause: Pause | null }[] = await db
+      .select({ claim: claimsTable, pause: clientReminderPauses })
       .from(claimsTable)
       .leftJoin(
-        clientReminderChoices,
-        eq(clientReminderChoices.claimId, claimsTable.id)
+        clientReminderPauses,
+        eq(clientReminderPauses.claimId, claimsTable.id)
       )
       .where(inArray(claimsTable.id, claimIds));
     const sends = await sendsOf(claimIds);
@@ -362,7 +331,7 @@ export async function reminderStatuses(
           sentAt: s.sentAt.toISOString(),
         })),
         stoppedAt: stopped?.toISOString() ?? null,
-        pausedAt: row.choices?.pausedAt?.toISOString() ?? null,
+        pausedAt: row.pause?.pausedAt?.toISOString() ?? null,
         next: next && { kind: next.kind, dueAt: next.dueAt.toISOString() },
       });
     }
@@ -386,9 +355,12 @@ export async function setRemindersPaused(
     throw new ReminderError('Application not found', 404);
   if (claim.status !== 'draft')
     throw new ReminderError('This application is no longer open', 409);
-  await choicesOf(claimId);
+  await db
+    .insert(clientReminderPauses)
+    .values({ claimId })
+    .onConflictDoNothing({ target: clientReminderPauses.claimId });
   const [changed] = await db
-    .update(clientReminderChoices)
+    .update(clientReminderPauses)
     .set(
       paused
         ? { pausedAt: now, changedBy: staffId }
@@ -396,13 +368,13 @@ export async function setRemindersPaused(
     )
     .where(
       and(
-        eq(clientReminderChoices.claimId, claimId),
+        eq(clientReminderPauses.claimId, claimId),
         paused
-          ? isNull(clientReminderChoices.pausedAt)
-          : sql`${clientReminderChoices.pausedAt} is not null`
+          ? isNull(clientReminderPauses.pausedAt)
+          : sql`${clientReminderPauses.pausedAt} is not null`
       )
     )
-    .returning({ claimId: clientReminderChoices.claimId });
+    .returning({ claimId: clientReminderPauses.claimId });
   if (changed)
     await db.insert(auditLogs).values({
       userId: staffId,

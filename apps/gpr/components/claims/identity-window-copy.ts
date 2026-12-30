@@ -2,14 +2,15 @@
  * The identity step of an order that waits for its filing date (handover
  * v1.2 ch. 03): waiting screen, "Has anything changed?", a reported change,
  * and the link sent again. WAITING_COPY is the handover's wording; the rest
- * is ours, to be confirmed. E-mails and account lines are the backend's
+ * is ours, to be confirmed. COME_BACK_COPY replaces its two promises of an
+ * e-mail while no invitations are sent. E-mails and account lines are the backend's
  * (packages/functions/src/services/identity-window/copy.ts).
  * New wording: new version id.
  */
 import { formatLongDate } from '@/components/account/format';
 import type { IdentityChangesInput, IdentityWaiting } from '@/lib/claims-api';
 
-export const IDENTITY_WINDOW_COPY_VERSION = 'identity-window-2026-12-31';
+export const IDENTITY_WINDOW_COPY_VERSION = 'identity-window-2026-12-31b';
 
 export const WAITING_COPY = {
   title: 'Your order is confirmed',
@@ -29,6 +30,18 @@ export const WAITING_COPY = {
     "There is nothing you need to do right now. We'll keep track of the dates for you.",
   button: 'Go to my account',
 };
+
+export const COME_BACK_COPY = {
+  identityText:
+    "From this day, you can confirm your identity in your account. You'll find a personalised certificate and instructions on where to have it certified there.",
+  nothing: (date: string) =>
+    `There is nothing you need to do right now. Please come back to your account from ${date}.`,
+};
+
+export const waitingNothing = (w: IdentityWaiting) =>
+  w.emailed
+    ? WAITING_COPY.nothing
+    : COME_BACK_COPY.nothing(formatLongDate(w.contactOn));
 
 export const QUESTIONS_COPY = {
   title: 'Has anything changed?',
@@ -65,7 +78,7 @@ export const RESEND_COPY = {
 export const waitingSteps = (w: IdentityWaiting) => [
   {
     title: `${formatLongDate(w.contactOn)} — ${WAITING_COPY.identity}`,
-    text: WAITING_COPY.identityText,
+    text: w.emailed ? WAITING_COPY.identityText : COME_BACK_COPY.identityText,
   },
   {
     title: `${formatLongDate(w.fileFrom)} — ${WAITING_COPY.filing}`,
