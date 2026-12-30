@@ -716,7 +716,8 @@ admin.put('/claims/:id/v0901-answers', validateUuidParams('id'), async (c) => {
 // months, move-out date, last German address) until the pack is frozen.
 // Follow-up lists: dated actions pulled out of the cases. ?list=office
 // (pension office) | client (client updates and tasks); ?range=due
-// (overdue + today) | week | all.
+// (overdue + today) | week | all; ?owner=<key from `owners`>. `counts` are
+// the rows of both lists for that range and owner.
 admin.get('/follow-ups', async (c) => {
   const list = c.req.query('list') ?? 'office';
   const range = c.req.query('range') ?? 'due';
@@ -733,7 +734,10 @@ admin.get('/follow-ups', async (c) => {
         list as FollowUpList,
         range as FollowUpRange,
         new Date(),
-        { caller: !can(await staffRoleOf(c), 'cases.work') }
+        {
+          caller: !can(await staffRoleOf(c), 'cases.work'),
+          owner: c.req.query('owner') || undefined,
+        }
       )),
     });
   } catch (error) {
