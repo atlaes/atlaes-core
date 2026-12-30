@@ -9,14 +9,13 @@ const READ_DIRECTLY = ' Read them directly on ';
 
 /**
  * Split the header sentence into the heading part and the trailing
- * "Read them directly on Google and ProvenExpert." line (Figma meta-row).
- * Pure presentation: the text and spans are unchanged.
+ * "Read them directly on …" line (Figma meta-row), which carries the links.
  */
 function splitHeader(h: RichText): { head: RichText; meta: RichText | null } {
   const at = h.x.indexOf(READ_DIRECTLY);
   if (at === -1) return { head: h, meta: null };
   return {
-    head: { x: h.x.slice(0, at), sp: h.sp },
+    head: { x: h.x.slice(0, at) },
     meta: { x: h.x.slice(at + 1), sp: h.sp },
   };
 }
@@ -33,7 +32,7 @@ function MetaPills() {
       </span>
       <span className="mk-review-pill">
         <span className="mk-review-users" />
-        <strong>More than {t('M-16.countFloor')} reviews</strong>
+        <strong>{t('M-16.countPlus')} reviews</strong>
       </span>
     </div>
   );
