@@ -62,6 +62,9 @@ import privacyAdmin from './routes/privacy-admin';
 import packVersionsAdmin from './routes/pack-versions-admin';
 import eligibilityDecisionsAdmin from './routes/eligibility-decisions-admin';
 import identityWindowAdmin from './routes/identity-window-admin';
+import applicationReminders, {
+  applicationRemindersAdmin,
+} from './routes/application-reminders';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
@@ -139,6 +142,8 @@ app.route('/api/admin/pack-versions', packVersionsAdmin);
 app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-window', identityWindowAdmin);
+app.route('/api/application-reminders', applicationReminders);
+app.route('/api/admin/application-reminders', applicationRemindersAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);

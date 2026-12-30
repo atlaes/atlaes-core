@@ -37,12 +37,17 @@ describe('scheduled jobs', () => {
     const planned = [...infra.matchAll(/cron\((\d+) (\d+) \* \* \? \*\)/g)].map(
       ([, m, h]) => `${h.padStart(2, '0')}:${m.padStart(2, '0')}`
     );
-    expect(planned.sort()).toEqual(
-      Object.values(SCHEDULED_JOBS)
-        .map((j) => j.dailyAtUtc as string)
-        .sort()
+    const hourly = [...infra.matchAll(/cron\((\d+) \* \* \* \? \*\)/g)].map(
+      ([, m]) => Number(m)
     );
-    expect(infra.match(/new sst\.aws\.Cron/g)).toHaveLength(planned.length);
+    const jobs = Object.values(SCHEDULED_JOBS);
+    expect(planned.sort()).toEqual(
+      jobs.flatMap((j) => ('dailyAtUtc' in j ? [j.dailyAtUtc] : [])).sort()
+    );
+    expect(hourly).toEqual(
+      jobs.flatMap((j) => ('hourlyAtMinute' in j ? [j.hourlyAtMinute] : []))
+    );
+    expect(infra.match(/new sst\.aws\.Cron/g)).toHaveLength(jobs.length);
   });
 
   it('expects the run of today half an hour after its time', () => {
@@ -50,6 +55,21 @@ describe('scheduled jobs', () => {
       lastPlannedRun('client_updates', at(now)).toISOString().slice(0, 16);
     expect(planned('2027-01-12T06:59')).toBe('2027-01-11T06:30');
     expect(planned('2027-01-12T07:00')).toBe('2027-01-12T06:30');
+  });
+
+  it('an hourly job: every hour, half an hour after its minute', () => {
+    const planned = (now: string) =>
+      lastPlannedRun('application_reminders', at(now))
+        .toISOString()
+        .slice(0, 16);
+    expect(planned('2027-01-12T07:44')).toBe('2027-01-12T06:15');
+    expect(planned('2027-01-12T07:45')).toBe('2027-01-12T07:15');
+    expect(planned('2027-01-12T00:10')).toBe('2027-01-11T23:15');
+    const last = run('2027-01-12T05:15');
+    expect(
+      jobState('application_reminders', last, since, at('2027-01-12T07:00'))
+        .state
+    ).toBe('missing');
   });
 
   it('ok, failed, running, crashed', () => {

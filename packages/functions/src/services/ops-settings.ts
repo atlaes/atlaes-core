@@ -50,6 +50,10 @@
  *   step of an order opens, and from when on the invitation is e-mailed
  *   (GPR; default 45 days, no e-mail; services/identity-window).
  *
+ * - "application_reminders": when the two reminders for an unfinished
+ *   application go out, and from when on (GPR; default 24 hours and 7 days,
+ *   off; services/application-reminders).
+ *
  * - "law_firm_monitor": after how many calendar days without a posting, a
  *   DRV letter or an account statement of the law firm the overview for
  *   managers warns (ch. 12). It sends nothing.
@@ -325,6 +329,25 @@ export type IdentityWindowSetting = z.output<
 export const DEFAULT_IDENTITY_WINDOW: IdentityWindowSetting =
   identityWindowSettingSchema.parse({});
 
+export const applicationRemindersSettingSchema = z
+  .object({
+    /** Hours after the client's last step until the first e-mail. */
+    firstHours: z.number().int().min(1).max(168).default(24),
+    /** Days after the client's last step until the second. */
+    secondDays: z.number().int().min(2).max(60).default(7),
+    /** Sends what falls due on or after this day; null = off. */
+    startsOn: realDate.nullable().default(null),
+  })
+  .refine((v) => v.secondDays * 24 >= v.firstHours + 24, {
+    path: ['secondDays'],
+    message: 'The second e-mail has to follow at least a day after the first',
+  });
+export type ApplicationRemindersSetting = z.output<
+  typeof applicationRemindersSettingSchema
+>;
+export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
+  applicationRemindersSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -575,6 +598,11 @@ const SETTINGS = {
     label: 'Identity step of orders that wait (GPR)',
     schema: identityWindowSettingSchema,
     fallback: DEFAULT_IDENTITY_WINDOW as unknown,
+  },
+  application_reminders: {
+    label: 'Reminders for unfinished applications (GPR)',
+    schema: applicationRemindersSettingSchema,
+    fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
   },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
@@ -839,6 +867,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_IDENTITY_WINDOW;
+    }
+  }
+
+  /** When it cannot be read: off, so nothing goes out. */
+  static async applicationReminders(): Promise<ApplicationRemindersSetting> {
+    try {
+      return view('application_reminders', await load())
+        .value as ApplicationRemindersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_APPLICATION_REMINDERS;
     }
   }
 

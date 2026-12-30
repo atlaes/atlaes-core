@@ -631,6 +631,13 @@
       "when": 1799003900000,
       "tag": "0097_identity_windows",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1799004000000,
+      "tag": "0098_client_reminders",
+      "breakpoints": true
     }
   ]
 }

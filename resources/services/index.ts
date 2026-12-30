@@ -263,6 +263,31 @@ export const clientUpdatesCron = new sst.aws.Cron('ClientUpdatesCron', {
   },
 });
 
+// Hourly reminders for GPR applications without an order, 24 hours and 7
+// days after the client's last step, at most two each. Sends nothing until a
+// manager sets a start date in the settings. At minute 15.
+export const applicationRemindersCron = new sst.aws.Cron(
+  'ApplicationRemindersCron',
+  {
+    schedule: 'cron(15 * * * ? *)',
+    function: {
+      handler:
+        'packages/functions/src/application-reminders-cron.handler.handler',
+      runtime: 'nodejs20.x',
+      timeout: '5 minutes',
+      memory: '512 MB',
+      vpc,
+      link: [postgres, email],
+      environment: {
+        APP_STAGE: $app.stage,
+        NODE_ENV: 'production',
+        SES_FROM_EMAIL,
+        GPR_FRONTEND_URL,
+      },
+    },
+  }
+);
+
 // Daily retention job: when a manager turned it on, lists once a quarter
 // (and in January once for the year) what the retention rules would affect.
 // Deletes nothing and sends nothing. 05:30 UTC, before the others.

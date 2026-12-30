@@ -20,12 +20,20 @@ export const SCHEDULED_JOBS = {
     label: 'Retention trial runs (a list only, nothing is deleted)',
     dailyAtUtc: '05:30',
   },
-} as const satisfies Record<string, { label: string; dailyAtUtc: string }>;
+  application_reminders: {
+    label: 'Reminders for unfinished applications (GPR)',
+    hourlyAtMinute: 15,
+  },
+} as const satisfies Record<
+  string,
+  { label: string } & ({ dailyAtUtc: string } | { hourlyAtMinute: number })
+>;
 export type ScheduledJob = keyof typeof SCHEDULED_JOBS;
 export const SCHEDULED_JOB_KEYS = Object.keys(SCHEDULED_JOBS) as ScheduledJob[];
 
 const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 /** A run may start late, and lasts five minutes at most. */
 export const RUN_GRACE_MS = 30 * MINUTE;
 /** Clocks may differ a little. */
@@ -40,7 +48,7 @@ export function itemProblems(
   result: Record<string, unknown> | null
 ): string | null {
   const count = (value: unknown) => (typeof value === 'number' ? value : 0);
-  if (job === 'leads_reminders') {
+  if (job === 'leads_reminders' || job === 'application_reminders') {
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;
@@ -80,8 +88,14 @@ export type JobState =
 
 /** The last planned time that has to have led to a run by now. */
 export function lastPlannedRun(job: ScheduledJob, now: Date): Date {
-  const [h, m] = SCHEDULED_JOBS[job].dailyAtUtc.split(':').map(Number);
+  const times = SCHEDULED_JOBS[job];
   const settled = new Date(now.getTime() - RUN_GRACE_MS);
+  if ('hourlyAtMinute' in times) {
+    const hour = Math.floor(settled.getTime() / HOUR) * HOUR;
+    const planned = hour + times.hourlyAtMinute * MINUTE;
+    return new Date(planned > settled.getTime() ? planned - HOUR : planned);
+  }
+  const [h, m] = times.dailyAtUtc.split(':').map(Number);
   const planned = Date.UTC(
     settled.getUTCFullYear(),
     settled.getUTCMonth(),

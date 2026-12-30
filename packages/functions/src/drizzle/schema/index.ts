@@ -32,3 +32,4 @@ export * from './privacy';
 export * from './refund-orders';
 export * from './payout-holds';
 export * from './identity-windows';
+export * from './client-reminders';

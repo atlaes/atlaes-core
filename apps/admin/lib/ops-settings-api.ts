@@ -13,6 +13,7 @@ export type OpsSettingKey =
   | 'summitfx_stall'
   | 'payout_completion'
   | 'identity_window'
+  | 'application_reminders'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -64,6 +65,14 @@ export interface IdentityWindowSetting {
   windowDays: number;
   /** Null: no invitation e-mail. */
   invitationStartsOn: string | null;
+}
+
+/** GPR: reminders for applications without an order. */
+export interface ApplicationRemindersSetting {
+  firstHours: number;
+  secondDays: number;
+  /** Null: off. */
+  startsOn: string | null;
 }
 
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
@@ -255,6 +264,10 @@ export async function saveOpsSetting(
   value: IdentityWindowSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'application_reminders',
+  value: ApplicationRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'staff_task_owners',
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
@@ -296,6 +309,7 @@ export async function saveOpsSetting(
     | EligibilityExclusionsSetting
     | PayoutCompletionSetting
     | IdentityWindowSetting
+    | ApplicationRemindersSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting
