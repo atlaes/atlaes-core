@@ -1115,13 +1115,14 @@ admin.get(
   async (c) => {
     try {
       const editedDrafts = await ClientUpdatesService.editedPostingDrafts(
-        c.req.param('id')
+        c.req.param('id') as string
       );
       return c.json({ success: true, editedDrafts });
     } catch (error) {
       const missing =
         error instanceof Error && error.message === 'Claim not found';
-      if (!missing) logger.error('Admin posting date check error:', error);
+      if (!missing)
+        logger.error('Admin posting date check error:', toErrorMeta(error));
       return c.json(
         {
           success: false,
@@ -1149,7 +1150,7 @@ admin.post(
         );
       }
       const result = await LawFirmService.correctPostingDate(
-        c.req.param('id'),
+        c.req.param('id') as string,
         c.get('user'),
         parsed.data
       );
@@ -1162,7 +1163,8 @@ admin.post(
         : message === 'Claim not found'
           ? 404
           : 500;
-      if (statusCode === 500) logger.error('Admin posting date error:', error);
+      if (statusCode === 500)
+        logger.error('Admin posting date error:', toErrorMeta(error));
       return c.json({ success: false, error: message }, statusCode);
     }
   }
@@ -1349,14 +1351,17 @@ const memberRightsSchema = z
 admin.patch(
   '/law-firms/:id/members/:memberId/rights',
   validateUuidParams('id', 'memberId'),
-  zValidator('json', memberRightsSchema),
   async (c) => {
+    const parsed = memberRightsSchema.safeParse(
+      await c.req.json().catch(() => null)
+    );
+    if (!parsed.success) return c.json(parsed, 400);
     try {
       const member = await LawFirmService.setMemberRights(
-        c.req.param('id'),
-        c.req.param('memberId'),
+        c.req.param('id') as string,
+        c.req.param('memberId') as string,
         c.get('user').id,
-        c.req.valid('json')
+        parsed.data
       );
       if (!member) {
         return c.json({ success: false, error: 'Member not found' }, 404);
@@ -1367,7 +1372,7 @@ admin.patch(
       if (message.startsWith('Invalid')) {
         return c.json({ success: false, error: message }, 409);
       }
-      logger.error('Admin member rights error:', error);
+      logger.error('Admin member rights error:', toErrorMeta(error));
       return c.json({ success: false, error: 'Failed to save rights' }, 500);
     }
   }

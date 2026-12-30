@@ -161,7 +161,7 @@ router.post(
   async (c) => {
     try {
       const task = await ClientUpdatesService.confirmDraftDates(
-        c.req.param('taskId'),
+        c.req.param('taskId') as string,
         actorOf(c)
       );
       return c.json({ success: true, task });
@@ -331,7 +331,7 @@ router.post(
     if (!parsed.ok) return parsed.res;
     try {
       await ClientUpdatesService.settlePromise(
-        c.req.param('id'),
+        c.req.param('id') as string,
         parsed.data.note,
         actorOf(c)
       );
