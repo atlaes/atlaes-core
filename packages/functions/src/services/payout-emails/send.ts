@@ -2,7 +2,7 @@
  * SES delivery for the escrow payout e-mails. Raw MIME (SendRawEmail)
  * because E4B attaches the TransferMate receipt and E5 carries the
  * Trustpilot BCC. Same conventions as the other senders: SES_FROM_EMAIL
- * with a display name, reply-to the case manager, @e2e.test never handed
+ * with a display name, reply-to from clientReplyTo, @e2e.test never handed
  * to SES, logged instead of sent without the SES resource (local dev).
  * A failure is logged and returned as false; it never throws.
  */

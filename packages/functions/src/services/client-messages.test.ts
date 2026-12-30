@@ -96,10 +96,10 @@ describe('unresolvedPlaceholders', () => {
 });
 
 describe('ClientMessagesService.getContext', () => {
-  it('replies go to the case owner, else the brand mailbox, never the ops list', async () => {
-    mocks.claimRows = [claim({ communicationOwnerEmail: 'anna@atlaes.de' })];
+  it('GPR replies go to the refund mailbox, never a staff address or the ops list', async () => {
+    mocks.claimRows = [claim({ communicationOwnerEmail: 'anna@example.com' })];
     expect((await ClientMessagesService.getContext(CLAIM))?.replyTo).toBe(
-      'anna@atlaes.de'
+      'refund@germanypensionrefund.com'
     );
 
     // OPS_NOTIFICATION_EMAIL is set (beforeEach) but is internal only.
