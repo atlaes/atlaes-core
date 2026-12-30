@@ -61,7 +61,13 @@ import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
 import { whenTableExists } from '../../utils/missing-table';
 import { missingPapersOf } from '../orders';
-import { checkKey, requestsOfClaim, syncRequestTasks } from './client-requests';
+import {
+  checkKey,
+  requestsOfClaim,
+  requestsReady,
+  syncRequestTasks,
+} from './client-requests';
+import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
 import { alertOverdue } from './overdue';
 import {
@@ -195,7 +201,10 @@ async function needsApplicationTask(
     )
     .limit(1);
   if (row) return false;
-  return !(await requestsOfClaim(tx, claimId)).some(
+  const requests =
+    (await requestsOfClaim(tx, claimId)) ??
+    (await requestsBeforeMigration({ claimIds: [claimId] }, tx));
+  return !requests.some(
     (r) => r.kind === 'correction' && r.state === 'received'
   );
 }
@@ -216,7 +225,10 @@ async function tasksWithoutRequest(
       )
     );
   if (!tasks.length) return [];
-  const known = (await requestsOfClaim(tx, claimId)).map((r) => checkKey(r.id));
+  const requests = await requestsOfClaim(tx, claimId);
+  // Before the migration every task is without one: nothing to conclude.
+  if (!requests) return [];
+  const known = requests.map((r) => checkKey(r.id));
   return tasks.flatMap(({ key }) => (key && !known.includes(key) ? [key] : []));
 }
 
@@ -602,7 +614,15 @@ export class StaffTaskSources {
     const noOpenTask = (prefix: string, id: SQLWrapper) =>
       sql`not exists (select 1 from ${staffTasks} where ${staffTasks.dedupeKey} = ${prefix} || ${id}::text and ${staffTasks.status} = 'open')`;
 
-    if (wanted('application_review')) {
+    const checks =
+      !wanted('application_review', 'correction_review') ||
+      (await requestsReady(db));
+    if (!checks)
+      logger.warn(
+        '[StaffTasks] client requests are not migrated yet: applications and corrections to check are left for the next run'
+      );
+
+    if (checks && wanted('application_review')) {
       const rows: { id: string }[] = await db
         .select({ id: claimsTable.id })
         .from(claimsTable)
@@ -622,7 +642,7 @@ export class StaffTaskSources {
         });
       }
     }
-    if (wanted('correction_review')) {
+    if (checks && wanted('correction_review')) {
       const rows: { id: string; claimId: string }[] = await whenTableExists(
         () =>
           db

@@ -17,7 +17,7 @@ import {
   clientRequests,
   type ClientRequestRow,
 } from '../../drizzle/schema/client-requests';
-import { isMissingTable } from '../../utils/missing-table';
+import { isMissingColumn, isMissingTable } from '../../utils/missing-table';
 import { endedState, type EndedState } from '../claim-ended';
 import { CHECK_TITLES, isActive } from '../client-requests/rules';
 import { closeForSource, openForSource, type Executor } from './store';
@@ -28,11 +28,27 @@ export const helpKey = (requestId: string) => `client_help:${requestId}`;
 export const moreTimeKey = (requestId: string) =>
   `client_more_time:${requestId}`;
 
-/** Empty while the table does not exist; safe inside a transaction. */
+/**
+ * Whether migration 0075 has run. Without it nobody can tell which checks
+ * are waiting, so the daily job leaves them for its next run.
+ */
+export async function requestsReady(exec: Executor): Promise<boolean> {
+  try {
+    await exec.transaction((tx: any) =>
+      tx.select().from(clientRequests).limit(1)
+    );
+    return true;
+  } catch (error) {
+    if (!isMissingTable(error) && !isMissingColumn(error)) throw error;
+    return false;
+  }
+}
+
+/** Null while the table does not exist; safe inside a transaction. */
 export async function requestsOfClaim(
   exec: Executor,
   claimId: string
-): Promise<ClientRequestRow[]> {
+): Promise<ClientRequestRow[] | null> {
   try {
     return await exec.transaction((tx: any) =>
       tx
@@ -43,7 +59,7 @@ export async function requestsOfClaim(
     );
   } catch (error) {
     if (!isMissingTable(error)) throw error;
-    return [];
+    return null;
   }
 }
 
@@ -58,7 +74,7 @@ export async function syncRequestTasks(
   } = {}
 ): Promise<void> {
   const requests = await requestsOfClaim(tx, claimId);
-  if (!requests.length) return;
+  if (!requests?.length) return;
   const [claim] = await tx
     .select({
       caseType: claimsTable.caseType,

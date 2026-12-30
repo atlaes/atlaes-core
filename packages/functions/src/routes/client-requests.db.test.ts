@@ -57,6 +57,8 @@ import {
   OpsSettingsService,
   clearOpsSettingsCache,
 } from '../services/ops-settings';
+import { StaffTaskSources } from '../services/staff-tasks/sources';
+import { logger } from '../utils/logger';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
@@ -856,6 +858,29 @@ describe('the single task before migration 0075', () => {
     db.execute(
       sql`update claims.claims set open_customer_task = ${JSON.stringify(task)}::text::jsonb where id = ${claimId}`
     );
+  /** The schema as it was before 0075 and 0076, or back again. */
+  const names = [
+    'TABLE claims.client_requests RENAME TO client_requests',
+    'TABLE claims.client_request_events RENAME TO client_request_events',
+    'TABLE claims.claim_document_versions RENAME TO claim_document_versions',
+    'TABLE claims.client_task_documents RENAME COLUMN round TO round',
+    'TABLE claims.client_task_documents RENAME COLUMN removed_at TO removed_at',
+  ];
+  const hide = async (yes: boolean) => {
+    for (const n of names) {
+      const [, head, name] = /^(.*?)(\w+)$/.exec(n)!;
+      await db.execute(
+        sql.raw(
+          yes
+            ? `ALTER ${head}${name}_later`
+            : `ALTER ${head}${name}`.replace(
+                /(\w+)( RENAME TO)|(COLUMN \w+)/,
+                (_, t, r, col) => (col ? `${col}_later` : `${t}_later${r}`)
+              )
+        )
+      );
+    }
+  };
   const claimRow = async (claimId: string) =>
     (await db.select().from(claimsTable).where(eq(claimsTable.id, claimId)))[0];
 
@@ -1005,6 +1030,111 @@ describe('the single task before migration 0075', () => {
       expect((await list(c.claimId)).requests).toHaveLength(1);
   });
 
+  it('a task stored as JSON inside a string keeps its wording', async () => {
+    const task = {
+      id: randomUUID(),
+      text: 'A clearer scan of page 2',
+      dueDate: '2026-12-20',
+      source: 'review',
+      documentRole: 'passport',
+    };
+    const long = `{"text": "cut off ${'x'.repeat(900)} the end`;
+    const twice = await newCase({ reviewStatus: 'changes_requested' });
+    const once = await newCase();
+    const unreadable = await newCase();
+    const nothing = await newCase();
+    await setTask(twice.claimId, JSON.stringify(task));
+    await setTask(once.claimId, { ...task, id: randomUUID(), text: 'Normal' });
+    await setTask(unreadable.claimId, long);
+    await setTask(nothing.claimId, 'null');
+    // The pages before the migration read it as well.
+    await hide(true);
+    try {
+      expect((await toDo(twice.who)).tasks).toMatchObject([
+        { id: task.id, text: task.text },
+      ]);
+    } finally {
+      await hide(false);
+    }
+    const read = async (claimId: string) =>
+      db
+        .select()
+        .from(clientRequests)
+        .where(eq(clientRequests.claimId, claimId));
+    const all = () =>
+      Promise.all(
+        [twice, once, unreadable, nothing].map((c) => read(c.claimId))
+      );
+    await backfill();
+    const first = await all();
+    expect(first).toMatchObject([
+      [
+        {
+          id: task.id,
+          text: task.text,
+          dueDate: task.dueDate,
+          documentRole: 'passport',
+          kind: 'correction',
+          importNote: null,
+        },
+      ],
+      [{ text: 'Normal', importNote: null }],
+      [{ importNote: expect.stringContaining(long) }],
+      [],
+    ]);
+    await backfill();
+    expect(await all()).toEqual(first);
+  });
+
+  it('the daily job before it leaves the checks alone', async () => {
+    const c = await newCase({ reviewStatus: 'pending' });
+    const id = randomUUID();
+    await setTask(c.claimId, {
+      id,
+      text: 'A clearer scan',
+      source: 'review',
+      documentsReceivedAt: '2026-12-12T08:00:00.000Z',
+    });
+    const fresh = await newCase({ reviewStatus: 'pending' });
+    await db.insert(staffTasks).values({
+      type: 'correction_review',
+      title: 'Check corrected documents',
+      claimId: c.claimId,
+      sourceType: 'client_request',
+      sourceId: id,
+      dedupeKey: `correction_review:${id}`,
+      dueDate: today,
+    });
+    const open = async (claimId: string) =>
+      (await tasksOf(claimId))
+        .filter((t) => t.status === 'open')
+        .map((t) => t.type);
+    const job = () =>
+      StaffTaskSources.missing(['application_review', 'correction_review']);
+    const warn = vi.spyOn(logger, 'warn');
+    await hide(true);
+    try {
+      expect(await job()).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('not migrated yet')
+      );
+      // A change of the claim in these minutes is no reason either.
+      for (const claimId of [c.claimId, fresh.claimId])
+        await StaffTaskSources.reviewChanged(db, claimId, {
+          actorId: null,
+          reason: 'test',
+        });
+      expect(await open(c.claimId)).toEqual(['correction_review']);
+      expect(await open(fresh.claimId)).toEqual(['application_review']);
+    } finally {
+      await hide(false);
+      warn.mockRestore();
+    }
+    await backfill();
+    for (const t of await job()) await t.open();
+    expect(await open(c.claimId)).toEqual(['correction_review']);
+  });
+
   it('until it has run, the pages show the task and nothing is lost', async () => {
     const c = await newCase({ reviewStatus: 'changes_requested' });
     const id = randomUUID();
@@ -1023,28 +1153,6 @@ describe('the single task before migration 0075', () => {
       documentId: passport,
       uploadedBy: ids[c.who],
     });
-    const names = [
-      'TABLE claims.client_requests RENAME TO client_requests',
-      'TABLE claims.client_request_events RENAME TO client_request_events',
-      'TABLE claims.claim_document_versions RENAME TO claim_document_versions',
-      'TABLE claims.client_task_documents RENAME COLUMN round TO round',
-      'TABLE claims.client_task_documents RENAME COLUMN removed_at TO removed_at',
-    ];
-    const hide = async (yes: boolean) => {
-      for (const n of names) {
-        const [, head, name] = /^(.*?)(\w+)$/.exec(n)!;
-        await db.execute(
-          sql.raw(
-            yes
-              ? `ALTER ${head}${name}_later`
-              : `ALTER ${head}${name}`.replace(
-                  /(\w+)( RENAME TO)|(COLUMN \w+)/,
-                  (_, t, r, col) => (col ? `${col}_later` : `${t}_later${r}`)
-                )
-          )
-        );
-      }
-    };
     await hide(true);
     try {
       const shown = await list(c.claimId);
