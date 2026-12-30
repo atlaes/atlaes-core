@@ -459,7 +459,10 @@ describe('sending', () => {
 
   it('stops for a contact logged later until staff checked the text', async () => {
     const id = await claim(addDays(today, -60));
-    const t = await draft(id);
+    // Written a minute ago: both rows can share a millisecond otherwise.
+    const t = await draft(id, 'M3_ONWARD', {
+      createdAt: new Date(Date.now() - 60_000),
+    });
     await contact(id, { type: 'office_reply' });
     const res = await ClientUpdatesService.sendTask(t.id, manager);
     expect(res.problems.join()).toContain('logged after this draft');
