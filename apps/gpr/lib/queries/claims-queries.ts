@@ -4,6 +4,7 @@ import claimsApi, {
   ClaimDocument,
   ClaimStepName,
   ClaimDocumentRole,
+  OrderChoices,
   UpdateClaimRequest,
   UploadDocumentResult,
   ValidationResult,
@@ -299,11 +300,11 @@ export function useSubmitClaimMutation() {
     // FinalConfirmation's note: "By submitting, you agree to our Terms".
     mutationFn: ({
       claimId,
-      earlyStart,
+      order,
     }: {
       claimId: string;
-      earlyStart?: boolean;
-    }) => claimsApi.submitClaim(claimId, TERMS_VERSION_ID, earlyStart),
+      order?: OrderChoices;
+    }) => claimsApi.submitClaim(claimId, TERMS_VERSION_ID, order),
     // The detail cache is left alone: writing the submitted claim into it
     // would swap the wizard for the status page at once and unmount the
     // success pop-up. FinalConfirmation updates it when the pop-up closes.

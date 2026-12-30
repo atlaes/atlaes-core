@@ -12,6 +12,7 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import ErrorNotice from '../ErrorNotice';
 import {
   abmeldungAnswer,
+  employersAnswer,
   isOrderFirst,
   missingBeforeConfirmation,
   reviewAddress,
@@ -400,6 +401,16 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
                   {abmeldungAnswer(claim?.abmeldungMethod)}
                 </span>
               </div>
+              {employersAnswer(claim) !== null && (
+                <div className="claims-review-item">
+                  <span className="claims-review-label">
+                    Employers in Germany
+                  </span>
+                  <span className="claims-review-value">
+                    {employersAnswer(claim)}
+                  </span>
+                </div>
+              )}
             </div>
           </AccordionSection>
         )}

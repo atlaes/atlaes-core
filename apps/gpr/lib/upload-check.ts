@@ -1,5 +1,5 @@
 /**
- * An upload the automatic check did not recognise (handover v1.2 ch. 04):
+ * An upload the automatic check did not recognise (handover v1.2 ch. 03):
  * the client uploads another photo, or keeps this file and our team checks
  * it. A failed transfer is neither: nothing arrived, so it is a retry.
  */

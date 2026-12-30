@@ -1,4 +1,4 @@
--- Uploads the automatic check could not confirm (handover v1.2 ch. 06,
+-- Uploads the automatic check could not confirm (handover v1.2 ch. 03,
 -- to-do 49): the client may go on, staff look at the file themselves.
 -- "unchecked_reason" NULL = nothing to look at. Existing files stay as they
 -- are.

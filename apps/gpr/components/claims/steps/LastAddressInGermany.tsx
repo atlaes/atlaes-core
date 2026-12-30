@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Upload, FileText, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
+import { employersUpdate } from '../form-state';
 import { isNotRecognised, uploadErrorMessage } from '@/lib/upload-check';
 import {
   useClaimQuery,
@@ -64,6 +65,16 @@ export default function LastAddressInGermany({
     postalCode: '',
     moveOutDate: '',
   });
+
+  // Optional employers, see EMPLOYERS below. Null while the server does not
+  // know the list: then nothing is sent. As one text, so that loading the
+  // same claim again does not reset what was typed.
+  const [employers, setEmployers] = useState<string[] | null>(null);
+  const storedEmployers = claim?.employerNames?.join('\n');
+  useEffect(() => {
+    if (storedEmployers !== undefined)
+      setEmployers(storedEmployers.split('\n'));
+  }, [storedEmployers]);
 
   const [errors, setErrors] = useState<Partial<FormData>>({});
   const [touched, setTouched] = useState<
@@ -240,6 +251,7 @@ export default function LastAddressInGermany({
         },
         moveOutDate: formData.moveOutDate,
         abmeldungMethod,
+        ...employersUpdate(employers),
       },
     });
 
@@ -449,6 +461,10 @@ export default function LastAddressInGermany({
           </p>
         </div>
       )}
+
+      {/* EMPLOYERS (handover v1.2 ch. 10): the merge of the employers lane
+          puts this line here; the state and the save are ready.
+          {methodChoice && <EmployersField value={employers ?? ['']} onChange={setEmployers} disabled={isSubmitting} />} */}
     </ClaimsStepContainer>
   );
 }

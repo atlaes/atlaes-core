@@ -82,7 +82,7 @@ export const isOrderFirst = (
   claim: Pick<Claim, 'orderFlow'> | undefined
 ): boolean => claim?.orderFlow === ORDER_FIRST;
 
-/** Handover v1.2 ch. 04, "Active identity step". */
+/** Handover v1.2 ch. 03, "Active identity step". */
 export const IDENTITY_AFTER_ORDER = {
   title: 'Your online application is complete',
   lead: 'Before your claim can be filed, your identity must be confirmed.',
@@ -92,17 +92,38 @@ export const IDENTITY_AFTER_ORDER = {
 
 /**
  * The claim page shows the identity step: ordered, and the certified form
- * has not arrived. The server marks the step with the upload.
+ * is not on the claim, whoever was to add it. The server says so; answers
+ * without its view (right after the order) go by the step.
  */
 export function identityStepOpen(
   claim: Pick<Claim, 'orderFlow' | 'status'> &
-    Partial<Pick<Claim, 'completedSteps'>>
+    Partial<Pick<Claim, 'completedSteps' | 'identityStep'>>
 ): boolean {
-  return (
-    isOrderFirst(claim) &&
-    (claim.status === 'submitted' || claim.status === 'processing') &&
-    !claim.completedSteps?.identityConfirmationForm
-  );
+  if (
+    !isOrderFirst(claim) ||
+    (claim.status !== 'submitted' && claim.status !== 'processing')
+  )
+    return false;
+  return claim.identityStep ?? !claim.completedSteps?.identityConfirmationForm;
+}
+
+// ------------------------------------------------- employers
+
+/**
+ * The optional list of employers in the "work and address" step. It never
+ * holds up the claim. `rows` null: the server does not know the list, so nothing is sent.
+ */
+export const employersUpdate = (
+  rows: string[] | null
+): { employerNames?: string[] } =>
+  rows ? { employerNames: rows.map((r) => r.trim()).filter(Boolean) } : {};
+
+/** Review line; null while the server does not know the list. */
+export function employersAnswer(
+  claim: Pick<Claim, 'employerNames'> | undefined
+): string | null {
+  if (!claim?.employerNames) return null;
+  return claim.employerNames.join(', ') || 'Not provided (optional)';
 }
 
 // ------------------------------------------------- review

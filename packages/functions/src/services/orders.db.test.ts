@@ -19,6 +19,7 @@ import { leads } from '../drizzle/schema/leads';
 import { refundOrders } from '../drizzle/schema/refund-orders';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import claimsRouter from '../routes/claims';
+import * as s3 from '../utils/s3';
 import * as mail from './email';
 import * as leadMail from './leads/emails/send';
 import { ClaimReviewService } from './claim-review';
@@ -28,6 +29,7 @@ import { ClientUpdatesService } from './client-updates';
 import { getOrder, personHasOrdered } from './orders';
 import { verifyUpload } from './unchecked-uploads';
 import { processDueReminders } from './leads';
+import { ClientDetailsService } from './client-details-admin';
 import { setEligibilityLeadStatus } from './leads/gpr-eligibility';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { ContractWithdrawalService } from './contract-withdrawal';
@@ -70,6 +72,19 @@ async function newUser(role: 'user' | 'admin' = 'user') {
   return { id: u.id as string, email };
 }
 
+/** Every field of a made-up passport was read. */
+const PASSPORT_READ = {
+  firstName: 'Juan',
+  lastName: 'Specimen',
+  dateOfBirth: '1985-11-03',
+  gender: 'male',
+  placeOfBirth: 'Sample City',
+  nationality: 'PHL',
+  passportNumber: 'P0000000A',
+  passportIssueDate: '2020-01-01',
+  passportExpiryDate: '2030-01-01',
+};
+
 async function upload(
   userId: string,
   claimId: string,
@@ -86,7 +101,7 @@ async function upload(
       s3Key: `documents/${userId}/${role}.pdf`,
       documentType: role,
       status: 'completed',
-      ocrData: { read: true },
+      ocrData: PASSPORT_READ,
       ...fields,
     })
     .returning();
@@ -296,6 +311,190 @@ it('an old draft still needs the certified form before the submission', async ()
   expect(await getOrder(c.claimId)).not.toBeNull();
 });
 
+const asClient = (user: { id: string; email: string }) => {
+  const app = new Hono().route('/claims', claimsRouter);
+  const token = AuthService.generateTokens({
+    userId: user.id,
+    email: user.email,
+    emailVerified: true,
+    role: 'user',
+  }).accessToken;
+  return (path: string, body?: unknown) =>
+    app.request(`/claims${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+};
+const pdf = (name: string) =>
+  new File(['%PDF-1.4'], name, { type: 'application/pdf' });
+
+it('the identity step is done whoever adds the form', async () => {
+  vi.spyOn(s3, 'uploadFile').mockResolvedValue(undefined as never);
+  const admin = await newUser('admin');
+  const claimSeenBy = async (c: { user: any; claimId: string }) => {
+    const res = await asClient(c.user)(`/${c.claimId}`);
+    return ((await res.json()) as any).claim;
+  };
+
+  // Staff: "Replace a document".
+  const a = await readyToOrder();
+  await order(a);
+  expect(await claimSeenBy(a)).toMatchObject({ identityStep: true });
+  await ClaimReviewService.replaceDocument(
+    a.claimId,
+    admin.id,
+    pdf('a1002.pdf'),
+    'certified_id_form'
+  );
+  const seenA = await claimSeenBy(a);
+  expect(seenA.identityStep).toBe(false);
+  expect(seenA.completedSteps.identityConfirmationForm).toBe(true);
+  expect(await openTasks(a.claimId, 'application_review')).toHaveLength(1);
+
+  // A correction request.
+  const b = await readyToOrder();
+  await order(b);
+  const [doc] = await db
+    .insert(documents)
+    .values({
+      userId: b.user.id,
+      fileName: 'a1002.pdf',
+      fileType: 'application/pdf',
+      fileSize: 8,
+      s3Key: `documents/${b.user.id}/a1002.pdf`,
+      status: 'completed',
+    })
+    .returning();
+  await ClaimReviewService.onCorrectionUploaded(
+    b.claimId,
+    {
+      id: '00000000-0000-4000-8000-000000000001',
+      text: 'Please upload your certificate',
+      documentRole: 'certified_id_form',
+    } as never,
+    doc.id,
+    b.user.id,
+    'a1002.pdf'
+  );
+  const seenB = await claimSeenBy(b);
+  expect(seenB.identityStep).toBe(false);
+  expect(seenB.completedSteps.identityConfirmationForm).toBe(true);
+
+  // Ticked before the order, but the form is not on the claim.
+  const d = await readyToOrder();
+  await ClaimsApplicationService.markStepComplete(
+    d.claimId,
+    d.user.id,
+    'identityConfirmationForm'
+  );
+  await order(d);
+  expect((await claimSeenBy(d)).identityStep).toBe(true);
+});
+
+it('no submission date while the certified form is missing', async () => {
+  const c = await readyToOrder();
+  await order(c);
+  const actor = { id: c.user.id, email: 'staff@example.com' };
+  const record = () =>
+    ClientUpdatesService.recordSubmission(
+      c.claimId,
+      { date: '2026-12-01' },
+      actor
+    );
+  await expect(record()).rejects.toThrow(
+    /Invalid submission date: the certified A1002/
+  );
+  await expect(
+    ClientUpdatesService.updateCaseFields(
+      c.claimId,
+      { submissionDate: '2026-12-01' },
+      actor
+    )
+  ).rejects.toThrow(/Invalid submission date: the certified A1002/);
+  expect(await ClientUpdatesService.getAccountCase(c.user.id)).toMatchObject({
+    submissionDate: null,
+    identityStep: true,
+  });
+  await upload(c.user.id, c.claimId, 'certified_id_form');
+  await record();
+  expect(await ClientUpdatesService.getAccountCase(c.user.id)).toMatchObject({
+    submissionDate: '2026-12-01',
+  });
+});
+
+it('a partly read passport is flagged for the manual check', async () => {
+  const c = await readyToOrder({
+    ocrData: { ...PASSPORT_READ, passportNumber: '', placeOfBirth: '' },
+  });
+  await order(c);
+  expect(
+    (await ClaimReviewService.getState(c.claimId)).uncheckedUploads
+  ).toMatchObject([
+    { documentId: c.passportId, reason: expect.stringMatching(/every field/) },
+  ]);
+  expect(await openTasks(c.claimId, 'upload_check')).toHaveLength(1);
+  const whole = await readyToOrder();
+  await order(whole);
+  expect(await openTasks(whole.claimId, 'upload_check')).toHaveLength(0);
+});
+
+it('an order counts for every address the account has had', async () => {
+  const send = vi.spyOn(leadMail, 'sendLeadMail').mockResolvedValue(true);
+  const c = await readyToOrder();
+  const admin = await newUser('admin');
+  const first = c.user.email;
+  const add = async (email: string) => {
+    const [l] = await db
+      .insert(leads)
+      .values({
+        type: 'gpr-elig-reminder',
+        email,
+        reminderOptIn: true,
+        fileFrom: '2027-04-01',
+        reminderDueOn: '2027-02-01',
+      } as never)
+      .returning();
+    leadIds.push(l.id);
+    return l.id as string;
+  };
+  const lead = async (id: string) =>
+    (await db.select().from(leads).where(eq(leads.id, id)))[0];
+  const early = await add(first);
+  const change = (email: string) =>
+    ClientDetailsService.update(c.claimId, admin.id, { email } as never);
+  const middle = `middle-${tag}@example.com`;
+  await change(middle);
+  await change(`last-${tag}@example.com`);
+  // Linked with the change, before the order.
+  expect((await lead(early)).userId).toBe(c.user.id);
+  // Not linked: found by the former address alone.
+  const late = await add(first);
+  expect(await personHasOrdered({ email: middle })).toBe(false);
+  await order(c);
+  expect((await lead(early)).reminderStoppedAt).not.toBeNull();
+  expect((await lead(late)).reminderStoppedAt).not.toBeNull();
+  for (const email of [first, middle.toUpperCase(), `last-${tag}@example.com`])
+    expect(await personHasOrdered({ email })).toBe(true);
+
+  // Someone else signs in with the former address by now: their reminder.
+  const [other] = await db
+    .insert(users)
+    .values({ email: middle, emailVerified: true, authProvider: 'magic_link' })
+    .returning();
+  userIds.push(other.id);
+  expect(await personHasOrdered({ email: middle })).toBe(false);
+  expect(await personHasOrdered({ email: first })).toBe(true);
+
+  const again = await add(first);
+  await processDueReminders(new Date('2027-02-01T08:00:00Z'));
+  expect((await lead(again)).reminderSentAt).toBeNull();
+  expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ to: first }));
+});
+
 it('the routes: early start is stored, the download is recorded after the order', async () => {
   const c = await readyToOrder();
   const app = new Hono().route('/claims', claimsRouter);
@@ -317,9 +516,15 @@ it('the routes: early start is stored, the download is recorded after the order'
   const res = await post('submit', {
     termsVersion: TERMS.version,
     earlyStart: true,
+    termsTextVersion: '2026-12-30-draft',
+    consequencesTextVersion: '2026-12-30-b',
   });
   expect(res.status).toBe(200);
-  expect((await getOrder(c.claimId))?.earlyStart).toBe(true);
+  expect(await getOrder(c.claimId)).toMatchObject({
+    earlyStart: true,
+    termsTextVersion: '2026-12-30-draft',
+    consequencesTextVersion: '2026-12-30-b',
+  });
   expect((await post('identity-form-downloaded')).status).toBe(200);
   expect((await row(c.claimId)).identityFormDownloadedAt).not.toBeNull();
   await upload(c.user.id, c.claimId, 'certified_id_form');
@@ -472,6 +677,14 @@ it('a free review shows its task, due date and who replied', async () => {
     task: { status: 'done' },
     repliedBy: admin.email,
   });
+  // Marked again by someone else: still the first person.
+  const second = await newUser('admin');
+  await setEligibilityLeadStatus(review.id, 'replied', second.id);
+  expect((await shown())?.repliedBy).toBe(admin.email);
+  // Reopened and answered again: the second person.
+  await setEligibilityLeadStatus(review.id, 'open', admin.id);
+  await setEligibilityLeadStatus(review.id, 'replied', second.id);
+  expect((await shown())?.repliedBy).toBe(second.email);
 });
 
 it('a withdrawal before the release says nothing was filed yet', async () => {

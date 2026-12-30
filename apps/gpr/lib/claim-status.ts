@@ -38,7 +38,8 @@ const STATUS_LABELS: Partial<Record<ClaimStatus, string>> = {
 };
 
 export function claimStatusLabel(
-  claim: StatusFields & Partial<Pick<Claim, 'orderFlow' | 'completedSteps'>>
+  claim: StatusFields &
+    Partial<Pick<Claim, 'orderFlow' | 'completedSteps' | 'identityStep'>>
 ): string {
   const ended = claim.accountStatus && endedAs(claim);
   if (ended) return ENDED_LABELS[ended];

@@ -16,7 +16,12 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs } from '../drizzle/schema/shared';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
-import { isOrderFirst, missingPapersOf, STEPS_AFTER_ORDER } from './orders';
+import {
+  isOrderFirst,
+  missingPapersOf,
+  PAPERS_AFTER_ORDER,
+  STEPS_AFTER_ORDER,
+} from './orders';
 
 type ClaimLike = {
   id: string;
@@ -42,6 +47,28 @@ export function isIdentityStepUpdate(data: object): boolean {
   return keys.length === 1 && keys[0] === 'identityCertifyingAuthority';
 }
 
+/**
+ * A paper that follows the order is on the claim: its step is done. Called
+ * by every route that attaches one (the client's identity step, a
+ * correction request, "Replace a document"). Nothing for other roles.
+ */
+export async function markOrderPaperStep(
+  tx: any,
+  claim: { id: string; orderFlow?: string | null },
+  role: string
+): Promise<void> {
+  if (!isOrderFirst(claim)) return;
+  if (!(PAPERS_AFTER_ORDER as readonly string[]).includes(role)) return;
+  const done = Object.fromEntries(STEPS_AFTER_ORDER.map((s) => [s, true]));
+  await tx
+    .update(claimsTable)
+    .set({
+      completedSteps: sql`coalesce(${claimsTable.completedSteps}, '{}'::jsonb) || ${JSON.stringify(done)}::jsonb`,
+      updatedAt: new Date(),
+    })
+    .where(eq(claimsTable.id, claim.id));
+}
+
 /** The certified form arrived after the order. The upload itself stands. */
 export async function onOrderPaperReceived(
   claimId: string,
@@ -54,18 +81,17 @@ export async function onOrderPaperReceived(
     fileName: by.fileName,
   };
   await db.transaction(async (tx: any) => {
-    const done = Object.fromEntries(STEPS_AFTER_ORDER.map((s) => [s, true]));
     const [row] = await tx
-      .update(claimsTable)
-      .set({
-        completedSteps: sql`coalesce(${claimsTable.completedSteps}, '{}'::jsonb) || ${JSON.stringify(done)}::jsonb`,
-        updatedAt: new Date(),
-      })
-      .where(eq(claimsTable.id, claimId))
-      .returning({
+      .select({
+        id: claimsTable.id,
+        orderFlow: claimsTable.orderFlow,
         state: claimsTable.workflowState,
         status: claimsTable.status,
-      });
+      })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    if (row) await markOrderPaperStep(tx, row, role);
     const state = row?.state ?? row?.status ?? 'submitted';
     await tx.insert(claimWorkflowStates).values({
       claimId,

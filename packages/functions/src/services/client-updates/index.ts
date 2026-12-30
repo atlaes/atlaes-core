@@ -76,6 +76,7 @@ import {
 } from './case-columns';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { identityStepOpen } from '../order-papers';
+import { missingPapersOf } from '../orders';
 import { OpsSettingsService } from '../ops-settings';
 import {
   addDays,
@@ -272,7 +273,7 @@ function warningInput(
   };
 }
 
-/** Handover v1.2 ch. 04, "Active identity step". */
+/** Handover v1.2 ch. 03, "Active identity step". */
 export const IDENTITY_STEP_NOTE =
   'Your online application is complete. Before your claim can be filed, your identity must be confirmed.';
 
@@ -741,6 +742,7 @@ export class ClientUpdatesService {
     await db.transaction(async (tx: any) => {
       const row = await this.lockCase(tx, claimId);
       this.requireFirmDate(row, date);
+      if (!row.submissionDate) await this.requirePapers(row, tx);
       if (!row.submissionDate || row.submissionDate === date) return;
       if (!reason) {
         throw new Error(
@@ -772,6 +774,18 @@ export class ClientUpdatesService {
     if (posted && posted !== date) {
       throw new Error(
         `Invalid submission date: the law firm recorded ${posted}; use "Correct posting date" on the claim page to change it`
+      );
+    }
+  }
+
+  /** Nothing can have been posted while a paper of the order is missing. */
+  private static async requirePapers(
+    row: ClaimCaseRow,
+    exec: any = db
+  ): Promise<void> {
+    if ((await missingPapersOf(row, exec)).length) {
+      throw new Error(
+        'Invalid submission date: the certified A1002 is not on the claim yet, so nothing can have been posted. Add it first ("Replace a document" on the claim page)'
       );
     }
   }
@@ -1195,6 +1209,7 @@ export class ClientUpdatesService {
     const { submissionDate, ...rest } = patch;
     if (submissionDate && !row.submissionDate) {
       this.requireFirmDate(row, submissionDate);
+      await this.requirePapers(row);
     }
     const clean = Object.fromEntries(
       Object.entries(rest).filter(([, v]) => v !== undefined)

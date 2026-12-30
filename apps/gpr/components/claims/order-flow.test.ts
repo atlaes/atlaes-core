@@ -1,4 +1,5 @@
 /** Order first, then identity (to-do 42) and the manual check (49). */
+import { createHash } from 'crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { claimStatusLabel } from '@/lib/claim-status';
 import {
@@ -9,8 +10,19 @@ import {
 import type { Claim } from '@/lib/claims-api';
 import { stepsFor, useClaimsStore } from '@/lib/stores/claims-store';
 import { claimStepTitle } from './ClaimsFrame';
-import { identityStepOpen, missingBeforeConfirmation } from './form-state';
-import { canOrder, ORDER_COPY } from './order-copy';
+import {
+  employersAnswer,
+  employersUpdate,
+  identityStepOpen,
+  missingBeforeConfirmation,
+} from './form-state';
+import {
+  canOrder,
+  ORDER_COPY,
+  ORDER_TEXT_VERSIONS,
+  PENSION_CONSEQUENCES,
+  SERVICE_TERMS_TICK,
+} from './order-copy';
 
 const done = (steps: string[]) =>
   Object.fromEntries(steps.map((s) => [s, true])) as Claim['completedSteps'];
@@ -82,6 +94,40 @@ describe('the order', () => {
   });
 });
 
+describe('wording shown with the order', () => {
+  // A changed text needs a new version id: change both lines together.
+  it('has a version for each text', () => {
+    expect(ORDER_TEXT_VERSIONS).toEqual({
+      termsTextVersion: '2026-12-30-draft',
+      consequencesTextVersion: '2026-12-30-draft',
+    });
+    const { before, link, after } = SERVICE_TERMS_TICK;
+    const hash = (s: string) =>
+      createHash('sha256').update(s).digest('hex').slice(0, 12);
+    expect([
+      hash(before + link + after),
+      hash(PENSION_CONSEQUENCES.text),
+    ]).toEqual(['524cd32d8de7', 'f6d26b0678d8']);
+  });
+});
+
+describe('employers in the address step', () => {
+  it('never hold up the claim and send only a known list', () => {
+    expect(employersUpdate(null)).toEqual({});
+    expect(employersUpdate([''])).toEqual({ employerNames: [] });
+    expect(employersUpdate([' Muster GmbH ', ''])).toEqual({
+      employerNames: ['Muster GmbH'],
+    });
+    expect(employersAnswer({})).toBeNull();
+    expect(employersAnswer({ employerNames: [] })).toBe(
+      'Not provided (optional)'
+    );
+    expect(employersAnswer({ employerNames: ['A GmbH', 'B AG'] })).toBe(
+      'A GmbH, B AG'
+    );
+  });
+});
+
 describe('identity step after the order', () => {
   const ordered = {
     orderFlow: 'order_first',
@@ -100,6 +146,21 @@ describe('identity step after the order', () => {
     for (const status of ['draft', 'rejected', 'completed'] as const)
       expect(identityStepOpen({ ...ordered, status })).toBe(false);
     expect(identityStepOpen({ ...ordered, orderFlow: null })).toBe(false);
+  });
+
+  it("goes by the server's view when there is one", () => {
+    // Staff or a correction request added the form.
+    const arrived = { ...ordered, identityStep: false };
+    expect(identityStepOpen(arrived)).toBe(false);
+    expect(claimStatusLabel(arrived)).not.toBe('Confirm your identity');
+    // The step is ticked, but the form was taken off the claim.
+    expect(
+      identityStepOpen({
+        ...ordered,
+        completedSteps: done(['identityConfirmationForm']),
+        identityStep: true,
+      })
+    ).toBe(true);
   });
 });
 

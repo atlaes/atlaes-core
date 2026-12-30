@@ -20,6 +20,7 @@ import {
   type MarriageCertificateOcrData,
   type SurvivorOcrResult,
 } from '../services/survivor-ocr';
+import { isOwnGprClaim } from '../services/orders';
 import { uploadFile, deleteFile } from '../utils/s3';
 
 const documentsRouter = new Hono();
@@ -45,6 +46,8 @@ const documentTypes = [
  * Accepts multipart/form-data with:
  * - file: The file to upload
  * - documentType: The type of document (optional)
+ * - manualVerification + claimId: keep a file that was not recognised, on
+ *   the client's own GPR claim only (optional)
  */
 documentsRouter.post('/upload', authMiddleware, async (c) => {
   try {
@@ -96,7 +99,10 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
 
     // "Continue with manual verification" (GPR): a file the check does not
     // recognise is kept and flagged for staff instead of refused.
-    const manualVerification = formData.get('manualVerification') === 'true';
+    // The claim it is for is named: other services keep refusing.
+    const manualVerification =
+      formData.get('manualVerification') === 'true' &&
+      (await isOwnGprClaim(formData.get('claimId'), user.id));
     let notRecognised = false;
     const refuse = (error: string | undefined) => {
       if (manualVerification) {

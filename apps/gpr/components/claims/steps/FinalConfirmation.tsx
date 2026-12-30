@@ -7,7 +7,13 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import SuccessModal from '../SuccessModal';
 import TickBox from '../TickBox';
 import { isOrderFirst } from '../form-state';
-import { canOrder, ORDER_COPY } from '../order-copy';
+import {
+  canOrder,
+  ORDER_COPY,
+  ORDER_TEXT_VERSIONS,
+  PENSION_CONSEQUENCES,
+  SERVICE_TERMS_TICK,
+} from '../order-copy';
 import ErrorNotice from '../ErrorNotice';
 import {
   claimsKeys,
@@ -129,7 +135,7 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
       setSubmitted(
         await submitMutation.mutateAsync({
           claimId,
-          earlyStart: ordering ? earlyStart : undefined,
+          order: ordering ? { earlyStart, ...ORDER_TEXT_VERSIONS } : undefined,
         })
       );
     } catch (error) {
@@ -184,7 +190,7 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
                 ...(claim?.deregistrationServiceRequested
                   ? [ORDER_COPY.deregistration]
                   : []),
-                ORDER_COPY.consequences,
+                PENSION_CONSEQUENCES.text,
               ].map((line) => (
                 <div key={line} className="claims-intro-info-item">
                   <Check className="w-4 h-4 text-primary" />
@@ -219,16 +225,16 @@ export default function FinalConfirmation({ claimId }: FinalConfirmationProps) {
                   onChange={setAcceptTerms}
                   disabled={isSubmitting}
                 >
-                  {ORDER_COPY.acceptBefore}
+                  {SERVICE_TERMS_TICK.before}
                   <a
                     href="/terms"
                     target="_blank"
                     rel="noopener"
                     className="claims-link"
                   >
-                    {ORDER_COPY.acceptLink}
+                    {SERVICE_TERMS_TICK.link}
                   </a>
-                  {ORDER_COPY.acceptAfter}
+                  {SERVICE_TERMS_TICK.after}
                 </TickBox>
                 <TickBox
                   checked={earlyStart}

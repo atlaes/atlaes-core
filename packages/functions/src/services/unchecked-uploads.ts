@@ -1,5 +1,5 @@
 /**
- * Uploads the automatic check could not confirm (handover v1.2 ch. 06):
+ * Uploads the automatic check could not confirm (handover v1.2 ch. 03):
  * the client may go on, staff look at the file, and nothing is released
  * until they have. GPR only; other services never set the reason on a
  * claim document.
@@ -8,6 +8,8 @@
  *                            chose "Continue with manual verification"
  *   recognition_unavailable  the recognition service was down or could not
  *                            read the file
+ *   partly_read              a passport with fields the recognition did not
+ *                            find or that do not match the scan
  *
  * One staff task per claim ("upload_check") from the order on, until every
  * such file is verified or replaced.
@@ -33,6 +35,7 @@ import {
 export const UNCHECKED_REASONS = [
   'not_recognised',
   'recognition_unavailable',
+  'partly_read',
 ] as const;
 export type UncheckedReason = (typeof UNCHECKED_REASONS)[number];
 
@@ -50,7 +53,32 @@ export const UNCHECKED_REASON_LABELS: Record<UncheckedReason, string> = {
   not_recognised:
     'The automatic check did not recognise this document. The client says it is the right one.',
   recognition_unavailable: 'The automatic check could not read this file.',
+  partly_read:
+    'The automatic check could not read every field of this passport. Compare the details with the file.',
 };
+
+const PASSPORT_ROLES: readonly ClaimDocumentRole[] = [
+  'passport',
+  'deceased_passport',
+];
+/** What a passport shows and the form asks for. */
+const PASSPORT_FIELDS = [
+  'firstName',
+  'lastName',
+  'dateOfBirth',
+  'gender',
+  'placeOfBirth',
+  'nationality',
+  'passportNumber',
+  'passportIssueDate',
+  'passportExpiryDate',
+] as const;
+
+const isPartlyRead = (ocrData: unknown): boolean =>
+  PASSPORT_FIELDS.some((f) => {
+    const value = (ocrData as Record<string, unknown>)[f];
+    return typeof value !== 'string' || !value.trim();
+  });
 
 /**
  * Why staff have to look at a file being attached to a GPR claim; null when
@@ -66,7 +94,10 @@ export function uncheckedReasonOnAttach(
 ): UncheckedReason | null {
   if (!RECOGNISED_ROLES.includes(role) || doc.checkedAt) return null;
   if (doc.uncheckedReason) return doc.uncheckedReason as UncheckedReason;
-  return doc.ocrData ? null : 'recognition_unavailable';
+  if (!doc.ocrData) return 'recognition_unavailable';
+  return PASSPORT_ROLES.includes(role) && isPartlyRead(doc.ocrData)
+    ? 'partly_read'
+    : null;
 }
 
 export interface UncheckedUpload {

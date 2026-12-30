@@ -61,7 +61,7 @@ import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
-import { startCheckIfComplete } from './order-papers';
+import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
 import {
   openUncheckedUploads,
   syncUploadTask,
@@ -647,6 +647,7 @@ export class ClaimReviewService {
         await tx
           .insert(claimDocuments)
           .values({ claimId, documentId, documentRole: role });
+        await markOrderPaperStep(tx, row, role);
       }
       // Conditional in SQL: an approval made meanwhile is not undone.
       await tx
@@ -817,6 +818,7 @@ export class ClaimReviewService {
       await tx
         .insert(claimDocuments)
         .values({ claimId, documentId: doc.id, documentRole: role });
+      await markOrderPaperStep(tx, row, role);
       await tx
         .update(claimsTable)
         .set({ updatedAt: new Date() })

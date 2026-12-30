@@ -9,8 +9,7 @@ import { OpsSettingsService } from '../ops-settings';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
-import { personHasOrdered } from '../orders';
-import { users } from '../../drizzle/schema/shared';
+import { emailsOfAccount, personHasOrdered } from '../orders';
 import {
   formatFileFromLabel,
   renderEligibilityReminderEmail,
@@ -247,12 +246,8 @@ export function eligibilityReminderDueOn(fileFrom: string): string {
  */
 export async function stopRemindersAfterOrder(userId: string): Promise<void> {
   try {
-    const [user] = await db
-      .select({ email: users.email })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (!user || !(await personHasOrdered({ userId }))) return;
+    if (!(await personHasOrdered({ userId }))) return;
+    const emails = await emailsOfAccount(userId);
     const now = new Date();
     await db
       .update(leads)
@@ -264,7 +259,9 @@ export async function stopRemindersAfterOrder(userId: string): Promise<void> {
           isNull(leads.reminderStoppedAt),
           or(
             eq(leads.userId, userId),
-            sql`lower(${leads.email}) = ${user.email.trim().toLowerCase()}`
+            emails.length
+              ? inArray(sql`lower(${leads.email})`, emails)
+              : undefined
           )
         )
       );
@@ -613,10 +610,10 @@ export async function setEligibilityLeadStatus(
     .update(leads)
     .set({
       status,
-      repliedAt: status === 'replied' ? (row.repliedAt ?? now) : row.repliedAt,
-      // Who answered, with the first reply; not known for older replies.
-      repliedBy:
-        status === 'replied' && !row.repliedAt ? actorId : row.repliedBy,
+      // The latest reply, also after a reopen; not known for older ones.
+      ...(status === 'replied' && row.status !== 'replied'
+        ? { repliedAt: now, repliedBy: actorId }
+        : {}),
       updatedAt: now,
     })
     .where(eq(leads.id, id))

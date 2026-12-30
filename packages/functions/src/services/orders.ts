@@ -1,5 +1,5 @@
 /**
- * The order of a GPR refund service (handover v1.2 ch. 04, "Keep the order
+ * The order of a GPR refund service (handover v1.2 ch. 03, "Keep the order
  * boundary"). One row per claim in claims.refund_orders, written with the
  * client's "Order refund service with obligation to pay".
  *
@@ -44,6 +44,28 @@ export function isOrderFirst(claim: { orderFlow?: string | null }): boolean {
   return claim.orderFlow === ORDER_FIRST;
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The id names a GPR claim of this client. */
+export async function isOwnGprClaim(
+  claimId: unknown,
+  userId: string
+): Promise<boolean> {
+  if (typeof claimId !== 'string' || !UUID.test(claimId)) return false;
+  const [row] = await db
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(
+      and(
+        eq(claimsTable.id, claimId),
+        eq(claimsTable.userId, userId),
+        eq(claimsTable.caseType, 'drv_refund')
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
 /** What may still be missing when the order is placed (open client question). */
 export const PAPERS_AFTER_ORDER: readonly ClaimDocumentRole[] = [
   'certified_id_form',
@@ -84,6 +106,9 @@ export interface OrderInput {
   terms: { version: string; ip: string | null } | null;
   /** NULL when the page did not ask (older app versions). */
   earlyStart: boolean | null;
+  /** Wording of the tick and of the consequences sentence, as shown. */
+  termsTextVersion?: string | null;
+  consequencesTextVersion?: string | null;
 }
 
 /** Writes the order; a second call for the same claim changes nothing. */
@@ -98,6 +123,8 @@ export async function placeOrder(tx: any, input: OrderInput): Promise<void> {
       termsAcceptedAt: input.terms ? input.placedAt : null,
       termsAcceptedIp: input.terms?.ip ?? null,
       earlyStart: input.earlyStart,
+      termsTextVersion: input.termsTextVersion ?? null,
+      consequencesTextVersion: input.consequencesTextVersion ?? null,
     })
     .onConflictDoNothing({ target: refundOrders.claimId });
 }
@@ -124,10 +151,38 @@ export function orderedCondition(
     or exists (select 1 from claims.refund_orders o where o.claim_id = ${claim}.id))`;
 }
 
+/** The former address in one e-mail change (client-details-admin.ts). */
+const formerEmail = sql`lower(h.metadata->'before'->>'email')`;
+const emailChanges = (userId: SQL | typeof users.id) => sql`
+  claims.claim_workflow_states h
+  join claims.claims hc on hc.id = h.claim_id
+  where hc.user_id = ${userId}
+    and h.metadata->>'action' = 'client_details_update'
+    and h.metadata->'before'->>'email' is not null`;
+
+/** Nobody else signs in with this address today. */
+const unused = (email: SQL) =>
+  sql`not exists (select 1 from shared.users other where lower(other.email) = ${email})`;
+
+/**
+ * Every address of an account, lower case: today's and the former ones. A
+ * former address another account uses by now belongs to that person.
+ */
+export async function emailsOfAccount(userId: string): Promise<string[]> {
+  const rows = await db.execute(sql`
+    select lower(u.email) as email from shared.users u where u.id = ${userId}
+    union
+    select ${formerEmail} from ${emailChanges(sql`${userId}`)}
+      and ${unused(formerEmail)}`);
+  return (rows as unknown as { email: string | null }[]).flatMap((r) =>
+    r.email ? [r.email.trim()] : []
+  );
+}
+
 /**
  * Whether this person has ordered the refund of their own contributions:
- * by account, or by the account's e-mail address. An order stays an order
- * when the case is closed later. A surviving-spouse claim is another
+ * by account, or by any address the account has or had. An order stays an
+ * order when the case is closed later. A surviving-spouse claim is another
  * refund and does not count.
  */
 export async function personHasOrdered(person: {
@@ -146,7 +201,12 @@ export async function personHasOrdered(person: {
         sql`${claimsTable.claimType} is distinct from ${SURVIVOR_CLAIM_TYPE}`,
         or(
           person.userId ? eq(users.id, person.userId) : undefined,
-          email ? sql`lower(${users.email}) = ${email}` : undefined
+          email ? sql`lower(${users.email}) = ${email}` : undefined,
+          email
+            ? sql`(${unused(sql`${email}`)} and exists (
+                select 1 from ${emailChanges(users.id)}
+                  and ${formerEmail} = ${email}))`
+            : undefined
         ),
         orderedCondition(claimsTable)
       )

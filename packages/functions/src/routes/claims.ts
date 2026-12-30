@@ -10,7 +10,11 @@ import {
   ClaimData,
   type Claim,
 } from '../services/claims-application';
-import { recordIdentityFormDownload } from '../services/order-papers';
+import {
+  identityStepOpen,
+  recordIdentityFormDownload,
+} from '../services/order-papers';
+import { isOrderFirst } from '../services/orders';
 import {
   ClientUpdatesService,
   type AccountStatus,
@@ -87,6 +91,10 @@ const createClaimSchema = z.object({
 const submitClaimSchema = z
   .object({
     termsVersion: termsVersionSchema.optional(),
+    // GPR order: the wording of the Service Terms tick and of the
+    // pension-consequences sentence (apps/gpr/components/claims/order-copy.ts).
+    termsTextVersion: termsVersionSchema.optional(),
+    consequencesTextVersion: termsVersionSchema.optional(),
     // GPR order: "Start work before the 14-day withdrawal period ends".
     earlyStart: z.boolean().optional(),
   })
@@ -422,19 +430,28 @@ claims.post(
 /**
  * Adds the state `/account` shows, so the client's list and claim page never
  * say something else. DRV refunds only; other claims stay as they are.
+ * `identityStep`: ordered, and the certified A1002 is still to come.
  */
 async function withAccountStatus(
   list: Claim[]
-): Promise<Array<Claim & { accountStatus?: AccountStatus }>> {
+): Promise<
+  Array<Claim & { accountStatus?: AccountStatus; identityStep?: boolean }>
+> {
   const statuses = await ClientUpdatesService.accountStatuses(
     list
       .filter((c) => c.caseType === 'drv_refund' && c.status !== 'draft')
       .map((c) => c.id)
   );
-  return list.map((c) => {
-    const accountStatus = statuses.get(c.id);
-    return accountStatus ? { ...c, accountStatus } : c;
-  });
+  return Promise.all(
+    list.map(async (c) => {
+      const accountStatus = statuses.get(c.id);
+      return {
+        ...c,
+        ...(accountStatus ? { accountStatus } : {}),
+        ...(isOrderFirst(c) ? { identityStep: await identityStepOpen(c) } : {}),
+      };
+    })
+  );
 }
 
 // Get all claims for user
@@ -1128,13 +1145,18 @@ claims.post(
       if (!parsed.success) {
         return c.json({ success: false, error: 'Invalid terms version' }, 400);
       }
-      const { termsVersion, earlyStart } = parsed.data;
+      const {
+        termsVersion,
+        earlyStart,
+        termsTextVersion,
+        consequencesTextVersion,
+      } = parsed.data;
 
       const claim = await ClaimsApplicationService.submitClaim(
         claimId,
         user.id,
         termsVersion ? { version: termsVersion, ip: clientIp(c) } : null,
-        { earlyStart }
+        { earlyStart, termsTextVersion, consequencesTextVersion }
       );
 
       logger.info(`Claim submitted: ${claimId} by user: ${user.id}`);

@@ -1,4 +1,4 @@
--- Order first, then identity (handover v1.2 ch. 04, to-do 42).
+-- Order first, then identity (handover v1.2 ch. 03, to-do 42).
 -- "order_flow" says which step order a GPR claim follows: 'order_first' =
 -- the client orders before the certified A1002 is uploaded. NULL = started
 -- before this change: those drafts keep the old order (A1002 first).
@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS "claims"."refund_orders" (
 	"terms_version" varchar(40),
 	"terms_accepted_at" timestamp with time zone,
 	"terms_accepted_ip" varchar(45),
+	"terms_text_version" varchar(40),
+	"consequences_text_version" varchar(40),
 	"early_start" boolean,
 	"source" varchar(20) DEFAULT 'client' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL

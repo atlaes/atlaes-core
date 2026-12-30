@@ -1726,7 +1726,11 @@ export class ClaimsApplicationService {
     claimId: string,
     userId: string,
     termsAcceptance: TermsAcceptance | null = null,
-    choices: { earlyStart?: boolean } = {}
+    choices: {
+      earlyStart?: boolean;
+      termsTextVersion?: string;
+      consequencesTextVersion?: string;
+    } = {}
   ): Promise<Claim> {
     try {
       const current = await this.getClaim(claimId, userId);
@@ -1813,6 +1817,8 @@ export class ClaimsApplicationService {
             placedAt: submittedAt,
             terms: termsAcceptance,
             earlyStart: choices.earlyStart ?? null,
+            termsTextVersion: choices.termsTextVersion ?? null,
+            consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
         }
 
@@ -1840,6 +1846,12 @@ export class ClaimsApplicationService {
             ...(choices.earlyStart === undefined
               ? {}
               : { earlyStart: choices.earlyStart }),
+            ...(choices.termsTextVersion
+              ? { termsTextVersion: choices.termsTextVersion }
+              : {}),
+            ...(choices.consequencesTextVersion
+              ? { consequencesTextVersion: choices.consequencesTextVersion }
+              : {}),
             ...(terms?.details ?? {}),
           },
           ipAddress: termsAcceptance?.ip ?? null,

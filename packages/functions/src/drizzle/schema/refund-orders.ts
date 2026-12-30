@@ -28,6 +28,15 @@ export const refundOrders = claims.table(
     termsVersion: varchar('terms_version', { length: 40 }),
     termsAcceptedAt: timestamp('terms_accepted_at', { withTimezone: true }),
     termsAcceptedIp: varchar('terms_accepted_ip', { length: 45 }),
+    /**
+     * Version ids of the wording the client saw (order-copy.ts in apps/gpr):
+     * the Service Terms tick, and the pension-consequences sentence. NULL:
+     * from before the order step.
+     */
+    termsTextVersion: varchar('terms_text_version', { length: 40 }),
+    consequencesTextVersion: varchar('consequences_text_version', {
+      length: 40,
+    }),
     /** "Start work before the 14-day withdrawal period ends"; NULL: never asked. */
     earlyStart: boolean('early_start'),
     /** 'client'; 'backfill' for submissions from before migration 0082. */

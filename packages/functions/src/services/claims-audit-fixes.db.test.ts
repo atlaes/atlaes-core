@@ -65,12 +65,25 @@ async function newUser(role: 'user' | 'admin' = 'user') {
   return { id: u.id, email, token };
 }
 
+/** Every field of a made-up passport was read: nothing to flag. */
+const OCR_READ = {
+  firstName: 'Juan',
+  lastName: 'Specimen',
+  dateOfBirth: '1985-11-03',
+  gender: 'male',
+  placeOfBirth: 'Sample City',
+  nationality: 'PHL',
+  passportNumber: 'P0000000A',
+  passportIssueDate: '2020-01-01',
+  passportExpiryDate: '2030-01-01',
+};
+
 async function attachDoc(
   userId: string,
   claimId: string,
   role: string,
   // Read by the automatic check, as an upload normally is.
-  ocrData: Record<string, string> | null = { lastName: 'Specimen' }
+  ocrData: Record<string, string> | null = OCR_READ
 ) {
   const [doc] = await db
     .insert(documents)
