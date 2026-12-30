@@ -11,6 +11,11 @@ import {
   type DrvPackDataValues,
   type DrvPackSex,
 } from '@/lib/admin-api';
+import { chargeKey } from '@/lib/deregistration-surcharge-api';
+import {
+  DeregistrationChargeNotice,
+  useDeregistrationCharge,
+} from '@/components/DeregistrationChargeNotice';
 import { Button, ErrorText, Field, inputClass } from '@/components/ui';
 
 const SEX_LABEL: Record<DrvPackSex, string> = {
@@ -99,9 +104,15 @@ function AbmeldungUpload({
   onUploaded: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const charge = useDeregistrationCharge(claimId);
+  // Untouched: yes when the client ordered it and it is not charged yet.
+  const [obtained, setObtained] = useState<boolean | null>(null);
+  const paidService = obtained ?? charge.data === 'ordered_not_charged';
   const upload = useMutation({
-    mutationFn: (file: File) => uploadAbmeldung(claimId, file),
-    onSuccess: () => {
+    mutationFn: (file: File) => uploadAbmeldung(claimId, file, paidService),
+    onSuccess: (result) => {
+      queryClient.setQueryData(chargeKey(claimId), result.charge);
       if (fileRef.current) fileRef.current.value = '';
       onUploaded();
     },
@@ -119,6 +130,16 @@ function AbmeldungUpload({
         account. The address and move-out date are read from it and fill the
         empty fields below.
       </p>
+      <label className="mt-2 flex items-start gap-2 text-sm text-gray-800">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={paidService}
+          disabled={upload.isPending}
+          onChange={(e) => setObtained(e.target.checked)}
+        />
+        We obtained it as the paid deregistration service (€50)
+      </label>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <input
           ref={fileRef}
@@ -158,6 +179,7 @@ function AbmeldungUpload({
             </p>
           )}
           {r.packNote && <p className="text-xs text-amber-800">{r.packNote}</p>}
+          <DeregistrationChargeNotice charge={charge.data} />
         </div>
       )}
       {upload.isError && (

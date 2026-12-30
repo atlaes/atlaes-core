@@ -52,6 +52,7 @@ import {
   AbmeldungAdminError,
   AbmeldungAdminService,
 } from '../services/abmeldung-admin';
+import { deregistrationChargeOf } from '../services/deregistration-charge';
 import {
   ClientDetailsError,
   ClientDetailsService,
@@ -853,7 +854,8 @@ admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
     const result = await AbmeldungAdminService.attach(
       c.req.param('id') as string,
       c.get('user').id,
-      file
+      file,
+      form.get('paidService') === 'true'
     );
     return c.json({ success: true, ...result }, 201);
   } catch (error) {
@@ -867,6 +869,24 @@ admin.post('/claims/:id/abmeldung', validateUuidParams('id'), async (c) => {
     );
   }
 });
+
+// Is the EUR 50 missing for a deregistration the client ordered or ATLAES did?
+admin.get(
+  '/claims/:id/deregistration-charge',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const charge = await deregistrationChargeOf(c.req.param('id') as string);
+      return c.json({ success: true, charge });
+    } catch (error) {
+      logger.error('Admin deregistration charge error', toErrorMeta(error));
+      return c.json(
+        { success: false, error: 'Failed to check the deregistration charge' },
+        500
+      );
+    }
+  }
+);
 
 // Surviving-spouse claims: the late spouse's confirmed details next to what
 // the documents say. `applicable: false` for every other claim.
