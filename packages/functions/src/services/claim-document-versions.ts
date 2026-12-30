@@ -179,20 +179,13 @@ export async function earlierVersions(
 export async function claimFileForStaff(
   claimId: string,
   documentId: string
-): Promise<{ s3Key: string; fileName: string; fileType: string } | null> {
-  const find = async (ids: { id: string }[]) => {
-    if (!ids.length) return null;
-    const [doc] = await db
-      .select({
-        s3Key: documents.s3Key,
-        fileName: documents.fileName,
-        fileType: documents.fileType,
-      })
-      .from(documents)
-      .where(eq(documents.id, documentId))
-      .limit(1);
-    return doc ?? null;
-  };
+): Promise<{
+  s3Key: string;
+  fileName: string;
+  fileType: string;
+  /** What it was on the claim; the document's own type for a sent file. */
+  documentRole: string;
+} | null> {
   const [sent, earlier] = await Promise.all([
     db
       .select({ id: clientTaskDocuments.documentId })
@@ -204,10 +197,10 @@ export async function claimFileForStaff(
         )
       )
       .limit(1),
-    whenTableExists(
+    whenTableExists<{ role: string }[]>(
       () =>
         db
-          .select({ id: claimDocumentVersions.documentId })
+          .select({ role: claimDocumentVersions.documentRole })
           .from(claimDocumentVersions)
           .where(
             and(
@@ -219,5 +212,18 @@ export async function claimFileForStaff(
       []
     ),
   ]);
-  return find([...sent, ...earlier]);
+  if (!sent.length && !earlier.length) return null;
+  const [doc] = await db
+    .select({
+      s3Key: documents.s3Key,
+      fileName: documents.fileName,
+      fileType: documents.fileType,
+      documentType: documents.documentType,
+    })
+    .from(documents)
+    .where(eq(documents.id, documentId))
+    .limit(1);
+  if (!doc) return null;
+  const { documentType, ...file } = doc;
+  return { ...file, documentRole: earlier[0]?.role ?? documentType ?? '' };
 }

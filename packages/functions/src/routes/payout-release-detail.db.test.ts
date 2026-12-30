@@ -18,6 +18,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { PayoutOverviewService } from '../services/payout-flow/overview';
 import * as s3 from '../utils/s3';
 import { claimDocuments } from '../drizzle/schema/claims';
+import { claimDocumentVersions } from '../drizzle/schema/client-requests';
 import { documents } from '../drizzle/schema/shared';
 import admin from './admin';
 import payoutAdmin from './payout-admin';
@@ -324,6 +325,28 @@ describe('full bank data outside "Show bank details"', () => {
     expect(await opened()).toHaveLength(1);
     expect((await request('manager', 'GET', path)).status).toBe(200);
     expect(await opened()).toHaveLength(2);
+
+    // The same as an earlier version; another earlier document just opens.
+    await db
+      .delete(claimDocuments)
+      .where(eq(claimDocuments.documentId, doc.id));
+    const [version] = await db
+      .insert(claimDocumentVersions)
+      .values({
+        claimId,
+        documentId: doc.id,
+        documentRole: 'zahlungserklaerung_superseded',
+      })
+      .returning();
+    expect((await request('caller', 'GET', path)).status).toBe(403);
+    expect((await request('manager', 'GET', path)).status).toBe(200);
+    expect(await opened()).toHaveLength(3);
+    await db
+      .update(claimDocumentVersions)
+      .set({ documentRole: 'passport' })
+      .where(eq(claimDocumentVersions.id, version.id));
+    expect((await request('manager', 'GET', path)).status).toBe(200);
+    expect(await opened()).toHaveLength(3);
   });
 });
 
