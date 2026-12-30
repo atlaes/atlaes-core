@@ -17,7 +17,7 @@
  * manifest that the portal stores as the frozen submitted version.
  */
 
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { appendPdfNormalizedToA4 } from '../claim-pdf/normalize-a4';
 import {
   buildA1002,
@@ -39,9 +39,18 @@ import {
   renderPoa,
   renderWillenserklaerung,
 } from './simple-docs';
-import { fillV0901, type Sex, type V0901Defaults } from './v0901-form';
+import {
+  fillV0901,
+  v0901Representative,
+  type Sex,
+  type V0901Defaults,
+} from './v0901-form';
 
 export type ReplyType = 'rueckantwort' | 'willenserklaerung' | 'none';
+
+/** The V0901 has too little room; the cover letter has it in full. */
+export const AKTENZEICHEN_CUT_WARNING =
+  'The Aktenzeichen is too long for section 4 of the V0901 and is cut there ("…"); complete it by hand. The cover letter shows it in full.';
 
 export const CERTIFIED_A1002_MISSING_WARNING =
   'No certified A1002 uploaded by the client: the unsigned pre-filled form was enclosed instead. Do not submit before the certified copy is on file.';
@@ -264,6 +273,13 @@ export async function buildSubmissionPack(
   await add('cover', 'Anschreiben', 1);
 
   // 2 V0901
+  if (
+    !v0901Representative(
+      input.aktenzeichen,
+      out.embedStandardFont(StandardFonts.Helvetica)
+    ).complete
+  )
+    warnings.push(AKTENZEICHEN_CUT_WARNING);
   const v0901 = await fillV0901({
     vsnr: c.vsnr,
     lastName: c.lastName,

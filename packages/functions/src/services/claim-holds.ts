@@ -20,6 +20,7 @@ import {
 import { auditLogs } from '../drizzle/schema/shared';
 import { sendOpsClaimAttentionEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
+import { StaffTaskSources } from './staff-tasks/sources';
 
 export interface SetHoldOptions {
   /** Who triggered it: the claimant's submission or an admin action. */
@@ -90,6 +91,12 @@ export class ClaimHoldService {
         resourceId: claimId,
         details: { hold, reason, previousHold: row.previousHold ?? null },
       });
+      if ([hold, row.previousHold].includes('withdrawal_received'))
+        await StaffTaskSources.reviewChanged(tx, claimId, {
+          actorId:
+            options.triggeredBy === 'admin' ? (options.userId ?? null) : null,
+          reason: 'The withdrawal hold changed',
+        });
     });
 
     logger.warn('Claim put on submission hold', { claimId, hold, reason });
@@ -169,6 +176,12 @@ export class ClaimHoldService {
         resourceId: claimId,
         details: { hold, note: options.note ?? null },
       });
+      if (hold === 'withdrawal_received')
+        await StaffTaskSources.reviewChanged(tx, claimId, {
+          actorId:
+            options.triggeredBy === 'admin' ? (options.userId ?? null) : null,
+          reason: 'The withdrawal hold was resolved',
+        });
     });
     logger.info('Claim submission hold cleared', { claimId, hold });
 

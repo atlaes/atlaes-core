@@ -447,18 +447,17 @@ export interface CopyFieldsInput {
   currentCountry: string | null;
   dateOfBirth: string | null;
   nationality: string | null;
-  germanStreet: string | null;
-  germanPostalCode: string | null;
-  germanCity: string | null;
   moveOutDate: string | null;
   lawFirmRef: string | null;
   /** VSNR for DRV cases, contract number for bAV (claims.caseIdentifier). */
   identifier: { label: string; value: string | null } | null;
+  /** Where a DRV refund is posted; undefined for other case types. */
+  carrier?: { name: string | null; address: string | null };
 }
 
 /**
  * Copy fields of the firm's case screen, in the order the owner set on
- * 20 Oct 2026: first name, last name, street, house number, postal code,
+ * 20 Oct 2026 and the launch handover (ch. 11): first name, last name, street, house number, postal code,
  * city, country (German), then the remaining case data. Street and house
  * number are split from the stored address line; an address supplement
  * (line 2) follows the house number only when the client gave one.
@@ -472,40 +471,40 @@ export function caseCopyFields(c: CopyFieldsInput): {
     ? splitStreetHouseNumber(c.currentAddressLine1)
     : { street: '', houseNumber: '' };
   const address: CopyField[] = [
-    { key: 'firstName', label: 'First name', value: c.firstName },
-    { key: 'lastName', label: 'Last name', value: c.lastName },
-    { key: 'street', label: 'Street', value: split.street || null },
+    { key: 'firstName', label: 'Vorname', value: c.firstName },
+    { key: 'lastName', label: 'Nachname', value: c.lastName },
+    { key: 'street', label: 'Straße', value: split.street || null },
     {
       key: 'houseNumber',
-      label: 'House number',
+      label: 'Hausnummer',
       value: split.houseNumber || null,
     },
     ...(c.currentAddressLine2?.trim()
       ? [
           {
             key: 'addressSupplement',
-            label: 'Address supplement',
+            label: 'Adresszusatz',
             value: c.currentAddressLine2.trim(),
           },
         ]
       : []),
-    { key: 'postalCode', label: 'Postal code', value: c.currentPostalCode },
-    { key: 'city', label: 'City', value: c.currentCity },
+    { key: 'postalCode', label: 'PLZ', value: c.currentPostalCode },
+    { key: 'city', label: 'Ort', value: c.currentCity },
     {
       key: 'country',
-      label: 'Country',
+      label: 'Land',
       value: countryNameDe(c.currentCountry),
     },
   ];
   const details: CopyField[] = [
     {
       key: 'dateOfBirth',
-      label: 'Date of birth',
+      label: 'Geburtsdatum',
       value: dateDe(c.dateOfBirth),
     },
     {
       key: 'nationality',
-      label: 'Nationality',
+      label: 'Staatsangehörigkeit',
       value: countryNameDe(c.nationality),
     },
     ...(c.identifier
@@ -517,20 +516,27 @@ export function caseCopyFields(c: CopyFieldsInput): {
           },
         ]
       : []),
+    ...(c.carrier
+      ? [
+          {
+            key: 'carrier',
+            label: 'Zuständiger Rentenversicherungsträger',
+            value: c.carrier.name,
+          },
+          {
+            key: 'carrierAddress',
+            label: 'Versandanschrift',
+            value: c.carrier.address,
+          },
+        ]
+      : []),
   ];
   const german: CopyField[] = [
     {
-      key: 'lastGermanAddress',
-      label: 'Last German address',
-      value:
-        [
-          c.germanStreet,
-          [c.germanPostalCode, c.germanCity].filter(Boolean).join(' '),
-        ]
-          .filter(Boolean)
-          .join(', ') || null,
+      key: 'leftGermany',
+      label: 'Wegzug aus Deutschland',
+      value: dateDe(c.moveOutDate),
     },
-    { key: 'leftGermany', label: 'Left Germany', value: dateDe(c.moveOutDate) },
     { key: 'aktenzeichen', label: 'Aktenzeichen', value: c.lawFirmRef },
   ];
   return { address, details, german };

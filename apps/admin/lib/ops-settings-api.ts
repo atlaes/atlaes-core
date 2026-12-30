@@ -10,7 +10,8 @@ export type OpsSettingKey =
   | 'refund_documents'
   | 'payout_signing'
   | 'payout_signer'
-  | 'summitfx_stall';
+  | 'summitfx_stall'
+  | 'staff_task_owners';
 
 /** Names in GPR client e-mails. */
 export interface PayoutSignerSetting {
@@ -22,6 +23,15 @@ export interface PayoutSignerSetting {
 /** Funded SummitFX payouts without a dispatch: Needs attention. */
 export interface SummitFxStallSetting {
   workingDays: number;
+}
+
+/** New automatic staff tasks: a staff user id per type, null = nobody. */
+export interface StaffTaskOwnersSetting {
+  application_review: string | null;
+  correction_review: string | null;
+  eligibility_review: string | null;
+  drv_letter: string | null;
+  payout_alert: string | null;
 }
 
 /** Paused: no client can sign a payment instruction. */
@@ -150,6 +160,10 @@ export async function saveOpsSetting(
   value: SummitFxStallSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'staff_task_owners',
+  value: StaffTaskOwnersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -162,6 +176,7 @@ export async function saveOpsSetting(
     | PayoutSigningSetting
     | PayoutSignerSetting
     | SummitFxStallSetting
+    | StaffTaskOwnersSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

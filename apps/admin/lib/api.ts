@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { sessionIsOver } from './session';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -59,11 +60,16 @@ apiClient.interceptors.response.use(
           originalRequest.headers.Authorization = `Bearer ${tokens.accessToken}`;
           return apiClient(originalRequest);
         }
-      } catch {
+      } catch (refreshError) {
+        if (!sessionIsOver(refreshError)) return Promise.reject(refreshError);
         localStorage.removeItem('accessToken');
         localStorage.removeItem('refreshToken');
         if (typeof window !== 'undefined') {
-          window.location.href = '/';
+          // The law firm signs in on its own page, and comes back here.
+          const path = window.location.pathname;
+          window.location.href = /^\/portal(\/|$)/.test(path)
+            ? `/auth/portal-sign-in?next=${encodeURIComponent(path)}&reason=expired`
+            : '/';
         }
       }
     }

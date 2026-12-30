@@ -17,17 +17,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
@@ -68,6 +58,7 @@ import {
 } from './claim-review-rules';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
+import { StaffTaskSources } from './staff-tasks/sources';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Actor = {
@@ -296,6 +287,11 @@ export class ClaimReviewService {
       await this.record(tx, row, actor, 'review_pending', {
         fileFrom: fileFrom ?? null,
       });
+      await StaffTaskSources.reviewStarted(
+        tx,
+        claimId,
+        actor.triggeredBy === 'admin' ? actor.userId : null
+      );
       return true;
     });
     if (!updated) return;
@@ -315,27 +311,40 @@ export class ClaimReviewService {
     }).catch(() => false);
   }
 
-  /** Filing date from the client's latest eligibility sign-up, if later. */
+  /**
+   * The latest filing date still to come across the client's eligibility
+   * sign-ups: those linked to the account and those made with its current
+   * e-mail, also when they are linked to another account (the client may
+   * have two). A date too many only holds the claim, and ops can clear it;
+   * a missed one could send the claim to the firm too early.
+   */
   private static async fileFromLead(userId: string): Promise<string | null> {
     const [u] = await db
       .select({ email: users.email })
       .from(users)
       .where(eq(users.id, userId))
       .limit(1);
-    if (!u?.email) return null;
-    const [lead] = await db
-      .select({ fileFrom: leads.fileFrom, result: leads.result })
+    if (!u) return null;
+    const email = u.email?.trim().toLowerCase();
+    const rows: { fileFrom: string | null }[] = await db
+      .select({ fileFrom: leads.fileFrom })
       .from(leads)
       .where(
         and(
           eq(leads.type, GPR_ELIG_SIGNUP_TYPE),
-          eq(leads.email, u.email.trim().toLowerCase())
+          eq(leads.result, 'PROCEED_FROM_DATE'),
+          or(
+            eq(leads.userId, userId),
+            email ? eq(leads.email, email) : undefined
+          )
         )
-      )
-      .orderBy(desc(leads.createdAt))
-      .limit(1);
-    if (!lead || lead.result !== 'PROCEED_FROM_DATE') return null;
-    return futureFileFrom(lead.fileFrom, isoToday());
+      );
+    const today = isoToday();
+    const dates = rows
+      .map((r) => futureFileFrom(r.fileFrom, today))
+      .filter((d): d is string => d !== null)
+      .sort();
+    return dates.at(-1) ?? null;
   }
 
   /**
@@ -385,6 +394,10 @@ export class ClaimReviewService {
         'review_approved',
         { checked: Object.keys(checked), closedTask: task?.id ?? null }
       );
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Claim approved',
+      });
     });
     const { LawFirmService } = await import('./law-firm');
     return LawFirmService.releaseIfReady(claimId, adminUserId);
@@ -485,6 +498,10 @@ export class ClaimReviewService {
           withdrawn,
         }
       );
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Correction requested from the client',
+      });
     });
 
     const { ClientMessagesService } = await import('./client-messages');
@@ -561,6 +578,7 @@ export class ClaimReviewService {
         'review_correction_received',
         { taskId: task.id, documentId, documentRole: role, fileName }
       );
+      await StaffTaskSources.correctionReceived(tx, claimId, task.id);
     });
     await sendOpsClaimAttentionEmail({
       subject: `Correction received: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
@@ -604,6 +622,9 @@ export class ClaimReviewService {
         'review_correction_closed',
         { taskId: task.id }
       );
+      // Nothing left to check of an upload: the application itself again.
+      if (row.reviewStatus === 'changes_requested')
+        await StaffTaskSources.reviewStarted(tx, claimId, adminUserId);
     });
   }
 

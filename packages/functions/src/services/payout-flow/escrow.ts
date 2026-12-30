@@ -62,6 +62,7 @@ import {
 } from './additional-award';
 import { endedCauses, inviteDecisions } from '../payout-emails/ended-claim';
 import type { EndedCause } from '../payout-emails/planner';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
@@ -1098,6 +1099,7 @@ export class PayoutEscrowService {
           inArray(payoutTasks.kind, kinds)
         )
       );
+    await StaffTaskSources.payoutAlertsChanged(db, claimId);
   }
 
   /** Admin claim page: escrow controls, e-mails and tasks. */

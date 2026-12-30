@@ -1,0 +1,802 @@
+/**
+ * Automatic staff tasks: which event opens which task and when it is done
+ * (handover v1.2 ch. 02, "Create the next task from the actual business
+ * event"). The record behind a task (check, letter, enquiry, payout alert)
+ * stays the only place where the work is done; the task follows it and
+ * cannot be closed on its own.
+ *
+ *   application_review  GPR claim up for the ATLAES check → approved, sent
+ *                       back for a correction, or no longer checked
+ *   correction_review   client uploaded a requested correction → same
+ *   drv_letter          letter uploaded by the firm → handled or dismissed
+ *   eligibility_review  free review requested → replied or closed
+ *   payout_alert        entry in claims.payout_tasks → done there
+ *
+ * GPR only. Work from before the feature gets its task when something
+ * happens to it, or when a manager runs the backfill. Every hook runs in the event's transaction, in a
+ * savepoint: a problem with the task is logged and never stops the event
+ * (between a deploy and its migration the table is missing).
+ */
+
+import {
+  and,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { logger, toErrorMeta } from '../../utils/logger';
+import {
+  claimWorkflowStates,
+  claimsTable,
+  defaultHandlingRoute,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
+import {
+  lawFirmLetters,
+  type LetterType,
+} from '../../drizzle/schema/law-firm-letters';
+import { auditLogs } from '../../drizzle/schema/shared';
+import { leads, type Lead } from '../../drizzle/schema/leads';
+import {
+  payoutTasks,
+  type PayoutTaskRow,
+} from '../../drizzle/schema/payout-emails';
+import {
+  staffTasks,
+  type StaffTaskRow,
+} from '../../drizzle/schema/staff-tasks';
+import { STAFF_TASK_TYPES } from '../../utils/staff-tasks';
+import { endedState, type EndedState } from '../claim-ended';
+import {
+  closeForSource,
+  lockTask,
+  openForSource,
+  releaseOwners,
+  setClosed,
+  setReopened,
+  updateFacts,
+  type Executor,
+} from './store';
+
+const REVIEW_TYPES = ['application_review', 'correction_review'] as const;
+const OPEN_CLAIM_STATUSES = ['submitted', 'processing'];
+const NOT_NEEDED = 'No longer needed';
+
+export type AutomaticTaskType =
+  | (typeof REVIEW_TYPES)[number]
+  | 'eligibility_review'
+  | 'drv_letter'
+  | 'payout_alert';
+const AUTOMATIC_TASK_TYPES: readonly AutomaticTaskType[] = [
+  ...REVIEW_TYPES,
+  'eligibility_review',
+  'drv_letter',
+  'payout_alert',
+];
+
+export interface BackfillResult {
+  dryRun: boolean;
+  /** Open work without an open task before the run, per type. */
+  missing: Record<AutomaticTaskType, number>;
+  /** After the run; above 0: see "Staff task not updated" in the log. */
+  stillMissing: Record<AutomaticTaskType, number>;
+}
+
+export interface By {
+  /** Staff member; null for a client, the firm or the system. */
+  actorId: string | null;
+  reason: string;
+}
+
+async function guarded(
+  exec: Executor,
+  what: string,
+  meta: Record<string, unknown>,
+  fn: (tx: Executor) => Promise<void>
+): Promise<void> {
+  try {
+    await exec.transaction((tx: any) => fn(tx));
+  } catch (error) {
+    logger.error(`Staff task not updated: ${what}`, {
+      ...meta,
+      ...toErrorMeta(error),
+    });
+  }
+}
+
+async function isGprClaim(tx: Executor, claimId: string): Promise<boolean> {
+  const [row] = await tx
+    .select({
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+    })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .limit(1);
+  return !!row && resolveCaseType(row) === 'drv_refund';
+}
+
+interface ReviewState {
+  /** The ATLAES check of this GPR claim is waiting for staff. */
+  pending: boolean;
+  withdrawn: boolean;
+  since: Date;
+}
+
+async function reviewState(
+  tx: Executor,
+  claimId: string
+): Promise<ReviewState | null> {
+  const [row] = await tx
+    .select({
+      status: claimsTable.status,
+      reviewStatus: claimsTable.reviewStatus,
+      reviewStatusAt: claimsTable.reviewStatusAt,
+      createdAt: claimsTable.createdAt,
+      handlingRoute: claimsTable.handlingRoute,
+      caseType: claimsTable.caseType,
+      pensionType: claimsTable.pensionType,
+      applicationId: claimsTable.applicationId,
+      ended: sql<EndedState | null>`${endedState}`,
+    })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .limit(1);
+  if (!row) return null;
+  const caseType = resolveCaseType(row);
+  return {
+    pending:
+      caseType === 'drv_refund' &&
+      row.reviewStatus === 'pending' &&
+      OPEN_CLAIM_STATUSES.includes(row.status ?? '') &&
+      !row.ended &&
+      (row.handlingRoute ?? defaultHandlingRoute(caseType)) === 'law_firm',
+    withdrawn: row.ended === 'withdrawn',
+    since: row.reviewStatusAt ?? row.createdAt ?? new Date(),
+  };
+}
+
+const reviewPending = async (tx: Executor, claimId: string) =>
+  !!(await reviewState(tx, claimId))?.pending;
+
+/** Something on this claim is up for the check, by a task already. */
+async function hasOpenReviewTask(
+  tx: Executor,
+  claimId: string
+): Promise<boolean> {
+  const [row] = await tx
+    .select({ id: staffTasks.id })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.status, 'open'),
+        inArray(staffTasks.type, [...REVIEW_TYPES])
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
+/** The uploaded correction the check waits for; null: the application. */
+async function uploadedCorrection(
+  tx: Executor,
+  claimId: string
+): Promise<string | null> {
+  const action = sql<string>`${claimWorkflowStates.metadata}->>'action'`;
+  const [last] = await tx
+    .select({
+      action,
+      taskId: sql<string | null>`${claimWorkflowStates.metadata}->>'taskId'`,
+    })
+    .from(claimWorkflowStates)
+    .where(
+      and(
+        eq(claimWorkflowStates.claimId, claimId),
+        inArray(action, [
+          'review_pending',
+          'review_correction_received',
+          'review_correction_closed',
+        ])
+      )
+    )
+    .orderBy(desc(claimWorkflowStates.createdAt))
+    .limit(1);
+  return last?.action === 'review_correction_received' ? last.taskId : null;
+}
+
+/** The task for a pending check that has none open; its first clock. */
+async function openPendingReview(
+  tx: Executor,
+  claimId: string,
+  since: Date,
+  by?: By
+): Promise<void> {
+  const correction = await uploadedCorrection(tx, claimId);
+  await openForSource(tx, {
+    ...(correction
+      ? {
+          type: 'correction_review',
+          dedupeKey: `correction_review:${correction}`,
+          rule: 'correction_uploaded',
+        }
+      : {
+          type: 'application_review',
+          dedupeKey: `application_review:${claimId}`,
+          rule: 'claim_submitted',
+        }),
+    source: { type: 'claim_review', id: claimId },
+    claimId,
+    receivedAt: since,
+    actorId: by?.actorId,
+    onClosed: 'old_clock',
+    reopenReason: by?.reason ?? 'Still waiting for the check',
+  });
+}
+
+const letterKey = (id: string) => `drv_letter:${id}`;
+const leadKey = (id: string) => `eligibility_review:${id}`;
+const payoutKey = (id: string) => `payout_task:${id}`;
+
+const LETTER_TITLES: Record<LetterType, string> = {
+  refund_decision: 'Review DRV letter: refund decision',
+  document_request: 'Review DRV letter: document request',
+  rejection: 'Review DRV letter: rejection',
+  other: 'Review DRV letter',
+};
+
+type LetterRow = typeof lawFirmLetters.$inferSelect;
+
+const letterOpen = (l: LetterRow) =>
+  l.status === 'needs_review' || l.nextStepStatus === 'pending';
+const letterTitle = (l: LetterRow) =>
+  l.claimId ? LETTER_TITLES[l.letterType] : 'Match DRV letter to a claim';
+
+const leadOpen = (l: Pick<Lead, 'status'>) => (l.status ?? 'open') === 'open';
+
+async function taskByKey(
+  tx: Executor,
+  key: string
+): Promise<StaffTaskRow | null> {
+  const [found] = await tx
+    .select({ id: staffTasks.id })
+    .from(staffTasks)
+    .where(eq(staffTasks.dedupeKey, key))
+    .limit(1);
+  return found ? lockTask(tx, found.id) : null;
+}
+
+/** Closed, priority, escalation and text as on the payout alert. */
+async function followPayout(
+  tx: Executor,
+  task: StaffTaskRow,
+  p: PayoutTaskRow
+): Promise<void> {
+  if (p.status !== 'open') {
+    if (task.status === 'open')
+      await setClosed(
+        tx,
+        task,
+        'done',
+        p.resolvedBy,
+        p.resolutionNote ?? 'Done'
+      );
+    return;
+  }
+  if (task.status !== 'open')
+    await setReopened(tx, task, null, 'Still open in the payout section');
+  const worse =
+    (p.urgent && !task.sourceUrgent) ||
+    (!!p.escalatedAt &&
+      p.escalatedAt.getTime() !== task.escalatedAt?.getTime());
+  await updateFacts(
+    tx,
+    task,
+    null,
+    {
+      detail: p.detail,
+      // Raised once per change for the worse: staff may lower it again.
+      ...(worse ? { priority: 'urgent' as const } : {}),
+      sourceUrgent: p.urgent,
+      escalatedAt: p.escalatedAt,
+    },
+    p.escalatedAt ? 'Escalated' : null
+  );
+}
+
+export class StaffTaskSources {
+  // ------------------------------------------------------- ATLAES check
+
+  /** After the claim was put up for the check (also: up for it again). */
+  static reviewStarted(
+    exec: Executor,
+    claimId: string,
+    actorId: string | null
+  ): Promise<void> {
+    return guarded(exec, 'review started', { claimId }, async (tx) => {
+      if (!(await reviewPending(tx, claimId))) return;
+      await openForSource(tx, {
+        type: 'application_review',
+        dedupeKey: `application_review:${claimId}`,
+        source: { type: 'claim_review', id: claimId },
+        claimId,
+        receivedAt: new Date(),
+        rule: 'claim_submitted',
+        actorId,
+        reopenReason: 'Up for the check again',
+      });
+    });
+  }
+
+  /** The client uploaded a file for a correction asked in the check. */
+  static correctionReceived(
+    exec: Executor,
+    claimId: string,
+    customerTaskId: string
+  ): Promise<void> {
+    return guarded(exec, 'correction received', { claimId }, async (tx) => {
+      if (!(await reviewPending(tx, claimId))) return;
+      await openForSource(tx, {
+        type: 'correction_review',
+        dedupeKey: `correction_review:${customerTaskId}`,
+        source: { type: 'claim_review', id: claimId },
+        claimId,
+        receivedAt: new Date(),
+        rule: 'correction_uploaded',
+      });
+    });
+  }
+
+  /**
+   * After anything that can end the check or bring it back (approved,
+   * status, route, withdrawal): closes the task, or opens it again.
+   */
+  static reviewChanged(exec: Executor, claimId: string, by: By): Promise<void> {
+    return guarded(exec, 'review changed', { claimId }, async (tx) => {
+      const state = await reviewState(tx, claimId);
+      if (state?.pending) {
+        if (!(await hasOpenReviewTask(tx, claimId)))
+          await openPendingReview(tx, claimId, state.since, by);
+        return;
+      }
+      await closeForSource(
+        tx,
+        { claimId, types: [...REVIEW_TYPES] },
+        by,
+        state?.withdrawn ? 'cancelled' : 'done'
+      );
+    });
+  }
+
+  // -------------------------------------------------------- DRV letters
+
+  static letterReceived(exec: Executor, letterId: string): Promise<void> {
+    return this.letterChanged(exec, letterId, {
+      actorId: null,
+      reason: 'Letter received',
+    });
+  }
+
+  /**
+   * Uploaded, filed, moved, dismissed or handled. Opens the task of an open
+   * letter that has none (uploaded before there were tasks).
+   */
+  static letterChanged(
+    exec: Executor,
+    letterId: string,
+    by: By
+  ): Promise<void> {
+    return guarded(exec, 'letter changed', { letterId }, async (tx) => {
+      const task = await taskByKey(tx, letterKey(letterId));
+      const [l] = await tx
+        .select()
+        .from(lawFirmLetters)
+        .where(eq(lawFirmLetters.id, letterId))
+        .limit(1);
+      const other = !!l?.claimId && !(await isGprClaim(tx, l.claimId));
+      if (!task) {
+        if (!l || !letterOpen(l) || other) return;
+        return openForSource(tx, {
+          type: 'drv_letter',
+          dedupeKey: letterKey(l.id),
+          source: { type: 'drv_letter', id: l.id },
+          claimId: l.claimId,
+          title: letterTitle(l),
+          receivedAt: l.createdAt,
+          rule: 'drv_letter_received',
+        });
+      }
+      if (l && letterOpen(l) && !other) {
+        // Moved back from a claim of another service.
+        if (task.status !== 'open')
+          await setReopened(tx, task, by.actorId, by.reason);
+        await updateFacts(
+          tx,
+          task,
+          by.actorId,
+          { claimId: l.claimId, title: letterTitle(l) },
+          by.reason
+        );
+      } else if (task.status === 'open') {
+        await setClosed(
+          tx,
+          task,
+          other ? 'cancelled' : 'done',
+          by.actorId,
+          other ? 'Filed to a claim of another service' : by.reason
+        );
+      }
+    });
+  }
+
+  // ------------------------------------------- free eligibility reviews
+
+  static reviewRequested(
+    exec: Executor,
+    lead: Pick<Lead, 'id' | 'createdAt'>
+  ): Promise<void> {
+    return guarded(exec, 'free review', { leadId: lead.id }, (tx) =>
+      openForSource(tx, {
+        type: 'eligibility_review',
+        dedupeKey: leadKey(lead.id),
+        source: { type: 'lead', id: lead.id },
+        claimId: null,
+        receivedAt: lead.createdAt,
+        onClosed: 'old_clock',
+        rule: 'free_review_requested',
+      })
+    );
+  }
+
+  /** Replied, closed or reopened; the same task, with its first clock. */
+  static leadChanged(
+    exec: Executor,
+    lead: Pick<Lead, 'id' | 'status'>,
+    by: By
+  ): Promise<void> {
+    return guarded(exec, 'lead changed', { leadId: lead.id }, async (tx) => {
+      const task = await taskByKey(tx, leadKey(lead.id));
+      if (!task) return;
+      if (leadOpen(lead)) {
+        if (task.status !== 'open')
+          await setReopened(tx, task, by.actorId, by.reason);
+      } else if (task.status === 'open')
+        await setClosed(tx, task, 'done', by.actorId, by.reason);
+    });
+  }
+
+  // ------------------------------------------------------ payout alerts
+
+  /** `title`: the alert's label (PAYOUT_TASK_LABELS). */
+  static payoutAlertOpened(
+    exec: Executor,
+    alert: PayoutTaskRow,
+    title: string
+  ): Promise<void> {
+    return guarded(exec, 'payout alert', { alertId: alert.id }, async (tx) => {
+      if (!(await isGprClaim(tx, alert.claimId))) return;
+      const task = await taskByKey(tx, payoutKey(alert.id));
+      if (task) return followPayout(tx, task, alert);
+      await openForSource(tx, {
+        type: 'payout_alert',
+        dedupeKey: payoutKey(alert.id),
+        source: { type: 'payout_task', id: alert.id },
+        claimId: alert.claimId,
+        title,
+        detail: alert.detail,
+        priority: alert.urgent ? 'urgent' : 'normal',
+        sourceUrgent: alert.urgent,
+        escalatedAt: alert.escalatedAt,
+        receivedAt: alert.createdAt,
+        rule: `payout_${alert.kind}`,
+        onClosed: 'leave',
+      });
+    });
+  }
+
+  /** After any change to the alerts of a claim. */
+  static payoutAlertsChanged(exec: Executor, claimId: string): Promise<void> {
+    return guarded(exec, 'payout alerts', { claimId }, async (tx) => {
+      const tasks: StaffTaskRow[] = await tx
+        .select()
+        .from(staffTasks)
+        .where(
+          and(
+            eq(staffTasks.claimId, claimId),
+            eq(staffTasks.sourceType, 'payout_task')
+          )
+        )
+        .orderBy(staffTasks.id)
+        .for('update');
+      if (!tasks.length) return;
+      const alerts: PayoutTaskRow[] = await tx
+        .select()
+        .from(payoutTasks)
+        .where(
+          inArray(
+            payoutTasks.id,
+            tasks.map((t) => t.sourceId!)
+          )
+        );
+      for (const task of tasks) {
+        const alert = alerts.find((a) => a.id === task.sourceId);
+        if (alert) await followPayout(tx, task, alert);
+      }
+    });
+  }
+
+  // -------------------------------------------------------------- owners
+
+  /** This person's role changed: they let go of what they may not own. */
+  static ownerChanged(
+    exec: Executor,
+    userId: string,
+    actorId: string | null
+  ): Promise<void> {
+    return guarded(exec, 'owner changed', { userId }, async (tx) => {
+      await releaseOwners(tx, actorId, userId);
+    });
+  }
+
+  // ----------------------------------------------------------- backfill
+
+  /**
+   * Open work without an open task: what was there before the tasks, or
+   * whose task could not be written. GPR only. `since`: only work received
+   * from then on.
+   */
+  static async missing(
+    types: readonly AutomaticTaskType[] = AUTOMATIC_TASK_TYPES,
+    since: Date | null = null
+  ): Promise<{ type: AutomaticTaskType; open: () => Promise<void> }[]> {
+    const wanted = (...t: AutomaticTaskType[]) =>
+      t.some((x) => types.includes(x));
+    const found: { type: AutomaticTaskType; open: () => Promise<void> }[] = [];
+    const noOpenTask = (prefix: string, id: SQLWrapper) =>
+      sql`not exists (select 1 from ${staffTasks} where ${staffTasks.dedupeKey} = ${prefix} || ${id}::text and ${staffTasks.status} = 'open')`;
+
+    if (wanted(...REVIEW_TYPES)) {
+      const rows: { id: string }[] = await db
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.reviewStatus, 'pending'))
+        .orderBy(claimsTable.reviewStatusAt);
+      for (const { id } of rows) {
+        const state = await reviewState(db, id);
+        if (!state?.pending || (since && state.since < since)) continue;
+        if (await hasOpenReviewTask(db, id)) continue;
+        const type = (await uploadedCorrection(db, id))
+          ? 'correction_review'
+          : 'application_review';
+        if (!types.includes(type)) continue;
+        found.push({
+          type,
+          open: () =>
+            this.reviewChanged(db, id, {
+              actorId: null,
+              reason: 'Still waiting for the check',
+            }),
+        });
+      }
+    }
+    if (wanted('drv_letter')) {
+      const rows: LetterRow[] = await db
+        .select()
+        .from(lawFirmLetters)
+        .where(
+          and(
+            or(
+              eq(lawFirmLetters.status, 'needs_review'),
+              eq(lawFirmLetters.nextStepStatus, 'pending')
+            ),
+            since ? gte(lawFirmLetters.createdAt, since) : undefined,
+            noOpenTask('drv_letter:', lawFirmLetters.id)
+          )
+        )
+        .orderBy(lawFirmLetters.createdAt);
+      for (const l of rows) {
+        if (l.claimId && !(await isGprClaim(db, l.claimId))) continue;
+        found.push({
+          type: 'drv_letter',
+          open: () => this.letterReceived(db, l.id),
+        });
+      }
+    }
+    if (wanted('eligibility_review')) {
+      const rows: Lead[] = await db
+        .select()
+        .from(leads)
+        .where(
+          and(
+            eq(leads.type, 'gpr-elig-review'),
+            or(isNull(leads.status), eq(leads.status, 'open')),
+            since ? gte(leads.createdAt, since) : undefined,
+            noOpenTask('eligibility_review:', leads.id)
+          )
+        )
+        .orderBy(leads.createdAt);
+      for (const lead of rows)
+        found.push({
+          type: 'eligibility_review',
+          open: () => this.reviewRequested(db, lead),
+        });
+    }
+    if (wanted('payout_alert')) {
+      const rows: PayoutTaskRow[] = await db
+        .select()
+        .from(payoutTasks)
+        .where(
+          and(
+            eq(payoutTasks.status, 'open'),
+            since ? gte(payoutTasks.createdAt, since) : undefined,
+            noOpenTask('payout_task:', payoutTasks.id)
+          )
+        )
+        .orderBy(payoutTasks.createdAt);
+      // Loaded on use: the payout e-mails import this file.
+      const { PAYOUT_TASK_LABELS } = await import('../payout-emails');
+      for (const alert of rows) {
+        if (!(await isGprClaim(db, alert.claimId))) continue;
+        found.push({
+          type: 'payout_alert',
+          open: () =>
+            this.payoutAlertOpened(
+              db,
+              alert,
+              PAYOUT_TASK_LABELS[
+                alert.kind as keyof typeof PAYOUT_TASK_LABELS
+              ] ?? STAFF_TASK_TYPES.payout_alert.label
+            ),
+        });
+      }
+    }
+    return found;
+  }
+
+  /**
+   * One-off, started by a manager after the deploy: tasks for work already
+   * open, with the time it was really received. Safe to repeat; sends
+   * nothing. `dryRun` only counts.
+   */
+  static async backfill(
+    dryRun: boolean,
+    actorId: string
+  ): Promise<BackfillResult> {
+    const before = await this.missing();
+    const count = (list: { type: AutomaticTaskType }[]) =>
+      Object.fromEntries(
+        AUTOMATIC_TASK_TYPES.map((t) => [
+          t,
+          list.filter((x) => x.type === t).length,
+        ])
+      ) as Record<AutomaticTaskType, number>;
+    const missing = count(before);
+    if (dryRun) return { dryRun, missing, stillMissing: missing };
+    for (const m of before) await m.open();
+    const stillMissing = count(await this.missing());
+    await db.insert(auditLogs).values({
+      userId: actorId,
+      action: 'staff_tasks_backfilled',
+      resource: 'staff_tasks',
+      details: { missing, stillMissing },
+    });
+    return { dryRun, missing, stillMissing };
+  }
+
+  // --------------------------------------------------------- safety net
+
+  /**
+   * Compares one automatic task with the record behind it and closes it
+   * when nothing is left to do there.
+   */
+  static async refresh(exec: Executor, task: StaffTaskRow): Promise<void> {
+    const { sourceType, sourceId } = task;
+    if (task.status !== 'open' || !sourceType || !sourceId) return;
+    const by: By = { actorId: null, reason: NOT_NEEDED };
+    switch (sourceType) {
+      case 'claim_review':
+        return this.reviewChanged(exec, sourceId, by);
+      case 'drv_letter':
+        return this.letterChanged(exec, sourceId, by);
+      case 'lead': {
+        const [lead] = await exec
+          .select({ id: leads.id, status: leads.status })
+          .from(leads)
+          .where(eq(leads.id, sourceId))
+          .limit(1);
+        return this.leadChanged(
+          exec,
+          lead ?? { id: sourceId, status: 'closed' },
+          by
+        );
+      }
+      case 'payout_task': {
+        const [alert] = await exec
+          .select({ claimId: payoutTasks.claimId })
+          .from(payoutTasks)
+          .where(eq(payoutTasks.id, sourceId))
+          .limit(1);
+        if (alert) return this.payoutAlertsChanged(exec, alert.claimId);
+        return guarded(exec, 'payout alert gone', { sourceId }, async (tx) => {
+          await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
+        });
+      }
+    }
+  }
+
+  /**
+   * Daily: closes automatic tasks whose record was settled in a way no hook
+   * saw (e.g. deleted). Returns how many it closed.
+   */
+  static async closeStale(): Promise<number> {
+    const open: StaffTaskRow[] = await db
+      .select()
+      .from(staffTasks)
+      .where(
+        and(eq(staffTasks.status, 'open'), isNotNull(staffTasks.sourceId))
+      );
+    for (const task of open) await this.refresh(db, task);
+    if (!open.length) return 0;
+    const [still] = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(staffTasks)
+      .where(
+        and(
+          eq(staffTasks.status, 'open'),
+          inArray(
+            staffTasks.id,
+            open.map((t) => t.id)
+          )
+        )
+      );
+    return open.length - Number(still?.n ?? 0);
+  }
+
+  /**
+   * The daily check: closes stale tasks, releases owners who lost the right
+   * to a task, and opens a missing task of the two sources that write it
+   * after their own record. Only for work newer than the first task there
+   * is: older work is the manager's decision (`backfill`).
+   */
+  static async daily(): Promise<{
+    closed: number;
+    released: number;
+    opened: number;
+  }> {
+    const closed = await this.closeStale();
+    let released = 0;
+    await guarded(db, 'owners', {}, async (tx) => {
+      released = await releaseOwners(tx, null);
+    });
+    const [first] = await db
+      .select({ at: staffTasks.createdAt })
+      .from(staffTasks)
+      .orderBy(staffTasks.createdAt)
+      .limit(1);
+    const missing = first
+      ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
+      : [];
+    for (const m of missing) await m.open();
+    return { closed, released, opened: missing.length };
+  }
+}
+
+/** Where the work behind an automatic task is done, for messages. */
+export const SOURCE_HINTS: Record<string, string> = {
+  claim_review:
+    'It closes when you approve the claim or ask for a correction in the ATLAES check.',
+  drv_letter: 'It closes when the letter is marked as handled or dismissed.',
+  lead: 'It closes when the enquiry is marked as replied or closed.',
+  payout_task: 'It closes when the alert is done in the payout section.',
+};
+
+export const taskTypeLabel = (type: string) =>
+  STAFF_TASK_TYPES[type as keyof typeof STAFF_TASK_TYPES]?.label ?? type;

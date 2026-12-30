@@ -26,6 +26,9 @@ import {
   verifyCode,
   verifyRecoveryCode,
 } from '@/lib/two-factor-api';
+import { useGermanDocument } from '@/components/portal/use-german-document';
+import { SESSION_EXPIRED, twoFactorError } from '@/lib/portal/errors';
+import { newCodeIn } from '@/lib/portal/format';
 
 /**
  * Law-firm portal sign-in with two-factor authentication
@@ -51,9 +54,11 @@ function safeNext(next: string | null): string {
 }
 
 export default function PortalSignInPage() {
+  useGermanDocument();
   const router = useRouter();
   const searchParams = useSearchParams();
   const next = safeNext(searchParams.get('next'));
+  const sessionExpired = searchParams.get('reason') === 'expired';
   const { requestMagicLink, logout } = useAuth();
 
   const [phase, setPhase] = useState<Phase>('loading');
@@ -111,7 +116,7 @@ export default function PortalSignInPage() {
   useEffect(() => {
     if (challenge && msLeft <= 0 && !expired && phase !== 'recovery') {
       setExpired(true);
-      setCodeError('Your sign-in has expired. Request a new sign-in link.');
+      setCodeError(SESSION_EXPIRED);
     }
   }, [challenge, msLeft, expired, phase]);
 
@@ -128,13 +133,17 @@ export default function PortalSignInPage() {
       if (result.magicLink) {
         const token = new URL(result.magicLink).searchParams.get('token');
         if (token) {
-          router.push(`/auth/magic-link?token=${token}`);
+          router.push(
+            `/auth/magic-link?token=${token}&redirect=${encodeURIComponent(next)}`
+          );
           return;
         }
       }
       setSentTo(target);
-    } catch (err) {
-      setEmailError(err instanceof Error ? err.message : 'Failed to send sign-in link');
+    } catch {
+      setEmailError(
+        'Der Anmeldelink konnte nicht versandt werden. Bitte versuchen Sie es erneut.'
+      );
     } finally {
       setSending(false);
     }
@@ -163,27 +172,18 @@ export default function PortalSignInPage() {
   };
 
   const handleApiError = (err: unknown) => {
-    if (err instanceof TwoFactorApiError) {
-      if (err.code === 'challenge_invalid') {
-        setExpired(true);
-        setCodeError('Your sign-in has expired. Request a new sign-in link.');
-      } else if (err.code === 'invalid_code' && err.attemptsLeft !== undefined) {
-        setCodeError(
-          `${err.message} ${err.attemptsLeft} ${err.attemptsLeft === 1 ? 'attempt' : 'attempts'} left.`
-        );
-      } else {
-        setCodeError(err.message);
-      }
-    } else {
-      setCodeError('Something went wrong. Please try again.');
-    }
+    if (err instanceof TwoFactorApiError && err.code === 'challenge_invalid')
+      setExpired(true);
+    setCodeError(twoFactorError(err));
   };
 
   const submitCode = async (value = code) => {
     if (verifying || expired) return;
     if (useRecovery ? recoveryCode.trim().length < 12 : value.length !== 6) {
       setCodeError(
-        useRecovery ? 'Enter a recovery code.' : 'Enter the 6-digit code.'
+        useRecovery
+          ? 'Bitte geben Sie einen Wiederherstellungscode ein.'
+          : 'Bitte geben Sie den sechsstelligen Code ein.'
       );
       return;
     }
@@ -213,13 +213,13 @@ export default function PortalSignInPage() {
   const step2Active = phase === 'code';
   const codeLine = challenge ? (
     <>
-      Code expires in {remaining(msLeft)} ·{' '}
+      Gültig noch {remaining(msLeft)} Minuten ·{' '}
       <LinkButton onClick={resend} disabled={sending}>
-        Resend code
+        Neuen Link anfordern
       </LinkButton>
     </>
   ) : (
-    <>Code expires in {remaining(msLeft)}</>
+    <>{newCodeIn(msLeft)}</>
   );
 
   return (
@@ -232,15 +232,21 @@ export default function PortalSignInPage() {
         <div className="flex w-full max-w-[960px] flex-col gap-8 lg:flex-row lg:items-start">
           {/* Step 1 · Magic link (1030:5143) */}
           <StepCard
-            step="Step 1 of 2"
-            title="Sign in"
-            intro="Enter your work email. We will send you a single-use sign-in link."
+            step="Schritt 1 von 2"
+            title="Anmelden"
+            intro="Geben Sie Ihre E-Mail-Adresse ein. Sie erhalten einen einmalig gültigen Anmeldelink."
             labelledBy="portal-step-1"
           >
             <form
               className="flex w-full flex-col gap-5"
+              // The browser's own message would be in the browser's language.
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault();
+                if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
+                  setEmailError('Bitte geben Sie eine gültige E-Mail-Adresse ein.');
+                  return;
+                }
                 // From step 2 this starts over with a fresh link.
                 if (phase === 'email') sendLink(email.trim());
                 else resend();
@@ -248,7 +254,7 @@ export default function PortalSignInPage() {
             >
               <label className="flex w-full flex-col gap-2">
                 <span className="text-[13px] font-semibold leading-[1.4] text-[#181818]">
-                  Work email
+                  E-Mail-Adresse
                 </span>
                 <input
                   type="email"
@@ -257,14 +263,19 @@ export default function PortalSignInPage() {
                   value={email}
                   disabled={phase === 'recovery'}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@firm.de"
+                  placeholder="name@kanzlei.de"
                   className={fieldInputClass}
                 />
               </label>
               <PrimaryButton type="submit" disabled={phase === 'recovery' || sending}>
-                {sending ? 'Sending…' : 'Send sign-in link'}
+                {sending ? 'Wird gesendet …' : 'Anmeldelink anfordern'}
               </PrimaryButton>
             </form>
+            {sessionExpired && phase === 'email' && !sentTo && !emailError && (
+              <FootNote tone="body" role="status">
+                {SESSION_EXPIRED}
+              </FootNote>
+            )}
             {emailError && (
               <FootNote tone="error" role="alert">
                 {emailError}
@@ -272,12 +283,12 @@ export default function PortalSignInPage() {
             )}
             {sentTo && phase === 'email' && (
               <FootNote tone="body" role="status">
-                We sent a sign-in link to {sentTo}. Open it to continue.
+                Bitte prüfen Sie Ihr E-Mail-Postfach.
               </FootNote>
             )}
             <FootNote>
-              Access is limited to the law-firm role. Every download is logged
-              (user, time, IP).
+              Der Zugang ist auf eingeladene Personen der Kanzlei beschränkt.
+              Jeder Download wird protokolliert (Benutzer, Zeit, IP-Adresse).
             </FootNote>
           </StepCard>
 
@@ -299,12 +310,14 @@ export default function PortalSignInPage() {
           ) : (
             /* Step 2 · 6-digit code (1030:5154) */
             <StepCard
-              step="Step 2 of 2"
-              title={useRecovery ? 'Enter a recovery code' : 'Enter your 6-digit code'}
+              step="Schritt 2 von 2"
+              title={useRecovery
+                  ? 'Wiederherstellungscode eingeben'
+                  : 'Bestätigungscode eingeben'}
               intro={
                 useRecovery
-                  ? 'Use one of the recovery codes you saved when you set up two-factor sign-in. Each code works once.'
-                  : 'Open your authenticator app and enter the code shown for Vividius Law-firm portal.'
+                  ? 'Verwenden Sie einen der Codes, die Sie bei der Einrichtung gespeichert haben. Jeder Code ist einmal gültig.'
+                  : 'Geben Sie den Code aus Ihrer Authenticator-App ein.'
               }
               muted={!step2Active}
               labelledBy="portal-step-2"
@@ -324,7 +337,7 @@ export default function PortalSignInPage() {
                     autoComplete="off"
                     spellCheck={false}
                     placeholder="XXXX-XXXX-XXXX"
-                    aria-label="Recovery code"
+                    aria-label="Wiederherstellungscode"
                     aria-invalid={!!codeError || undefined}
                     className={`${fieldInputClass} font-mono tracking-[0.08em] ${codeError ? 'border-[#b42318]' : ''}`}
                   />
@@ -351,7 +364,7 @@ export default function PortalSignInPage() {
                   type="submit"
                   disabled={!step2Active || expired || verifying}
                 >
-                  {verifying ? 'Verifying…' : 'Verify and sign in'}
+                  {verifying ? 'Wird geprüft …' : 'Bestätigen'}
                 </PrimaryButton>
               </form>
               <FootNote>
@@ -363,12 +376,14 @@ export default function PortalSignInPage() {
                         setCodeError(expired ? codeError : null);
                       }}
                     >
-                      {useRecovery ? 'Use the 6-digit code instead' : 'Use a recovery code'}
+                      {useRecovery
+                        ? 'Code aus der Authenticator-App verwenden'
+                        : 'Wiederherstellungscode verwenden'}
                     </LinkButton>
                     <br />
                   </>
                 )}
-                Trouble signing in? Contact ATLAES support.
+                Probleme bei der Anmeldung? Bitte wenden Sie sich an ATLAES.
               </FootNote>
             </StepCard>
           )}

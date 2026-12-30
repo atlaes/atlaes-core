@@ -301,6 +301,9 @@ describe('statement → payout queue (DB)', () => {
       actorId: staffUserId,
     });
     expect(a).toMatchObject({ caseClosed: false, invoicePaid: true });
+    const paidCsv = await PayoutQueueService.exportCsv(FIRM);
+    expect(paidCsv).toMatch(/;überwiesen \d{2}\.\d{2}\.\d{4};/);
+    expect(paidCsv).not.toMatch(/\d{4}-\d{2}-\d{2}/);
     const [inv] = await db
       .select()
       .from(invoices)

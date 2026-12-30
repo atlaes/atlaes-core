@@ -2,15 +2,28 @@
 
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fmtDay } from '@/components/portal/ui';
+import { DateInput } from '@/components/portal/ui';
+import { ReloadButton, RetryButton } from '@/components/portal/reload-button';
 import {
-  apiError,
+  DOCUMENT_UNAVAILABLE,
+  LOAD_FAILED,
+  portalError,
+  transferSaveError,
+} from '@/lib/portal/errors';
+import {
+  amountCopy,
+  count,
+  euro,
+  fmtDate,
+  todayBerlin,
+} from '@/lib/portal/format';
+import { transferHelp, transferLabel } from '@/lib/portal/labels';
+import {
   downloadPayoutCsv,
   getCaseDownload,
   getPayoutQueue,
   isOverLimit,
   markLinePaid,
-  money,
   type QueueCase,
   type QueueLine,
   type QueueView,
@@ -28,48 +41,24 @@ import { SplitTransfer } from './SplitTransfer';
 
 // Column widths from the Figma head row (gap 8, padding 16).
 const GRID =
-  'grid grid-cols-[112px_72px_80px_62px_70px_34px_104px_80px_96px_150px_88px_62px_130px_124px] gap-x-2 px-4';
+  'grid grid-cols-[112px_88px_80px_84px_70px_42px_104px_80px_96px_150px_88px_62px_130px_140px] gap-x-2 px-4';
 
 const HEAD = [
-  'Client name',
-  'Value date',
-  'Total received',
-  'Law-firm fee',
-  'ATLAES share',
-  'Sum',
-  'Recipient',
-  'Amount',
-  'Left after this transfer',
-  'IBAN / account',
+  'Mandant/in',
+  'Eingang am',
+  'Eingang',
+  'Kanzlei­gebühr',
+  'ATLAES',
+  'Summe',
+  'Empfänger',
+  'Betrag',
+  'Limit danach',
+  'IBAN / Kontonummer',
   'Bank',
   'SEPA/ SWIFT',
   'Verwendungszweck',
   'Status',
 ];
-
-/** "1 Dec 2026, 10:12" in German time, whatever the computer is set to. */
-const berlinTime = (v: string) =>
-  new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Europe/Berlin',
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(v));
-
-/** "Part 1 of 2 · Client (FX funding)". */
-export function lineLabel(line: QueueLine): string {
-  const what =
-    line.kind === 'atlaes'
-      ? 'ATLAES invoice'
-      : line.route === 'B'
-        ? 'Client (FX funding)'
-        : line.route === 'C'
-          ? 'Client (SWIFT)'
-          : 'Client (SEPA)';
-  return line.parts > 1 ? `Part ${line.part} of ${line.parts} · ${what}` : what;
-}
 
 function LeftAfter({ line, view }: { line: QueueLine; view: QueueView }) {
   const dash = (
@@ -79,7 +68,7 @@ function LeftAfter({ line, view }: { line: QueueLine; view: QueueView }) {
   if (line.needsPlan)
     return (
       <span className="text-[12px] leading-[1.4] text-[#6b4d00]">
-        Over two days’ limit
+        Über dem Limit von zwei Tagen
       </span>
     );
   if (!line.forecast) return dash;
@@ -88,10 +77,12 @@ function LeftAfter({ line, view }: { line: QueueLine; view: QueueView }) {
     <div className="text-[12px] leading-[1.4] text-[#181818]">
       {date !== view.today && (
         <p className="font-semibold">
-          {date === view.nextDay.date ? 'Next working day' : fmtDay(date)}
+          {date === view.nextDay.date
+            ? 'Nächster Bankarbeitstag'
+            : fmtDate(date)}
         </p>
       )}
-      <p>€{money(leftAfter)}</p>
+      <p>{euro(leftAfter)}</p>
     </div>
   );
 }
@@ -104,7 +95,7 @@ const masked = (account: string) => {
 
 const methodLabel = (line: QueueLine) =>
   line.route === 'B'
-    ? 'SEPA · funding for the payment partner'
+    ? 'SEPA · Überweisung auf das Sammelkonto'
     : line.route === 'C'
       ? 'SWIFT · EUR'
       : 'SEPA · EUR';
@@ -115,7 +106,17 @@ const methodLabel = (line: QueueLine) =>
  * final direct line to the client also saves the payment summary and
  * e-mails the client, which the helper text says.
  */
-function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
+function MarkPaid({
+  line,
+  today,
+  clientName,
+  signedAt,
+}: {
+  line: QueueLine;
+  today: string;
+  clientName: string;
+  signedAt: string | null;
+}) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(today);
@@ -129,15 +130,23 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
     // Someone else may have recorded a transfer in the meantime.
     onError: () => qc.invalidateQueries({ queryKey: ['payout-queue'] }),
   });
-  const finalDirect =
-    line.kind === 'client' && line.route !== 'B' && line.part === line.parts;
+  const signedOn = signedAt ? todayBerlin(new Date(signedAt)) : null;
+  const dateProblem = !date
+    ? 'Bitte geben Sie ein gültiges Ausführungsdatum ein.'
+    : date > today
+      ? 'Das Ausführungsdatum darf nicht in der Zukunft liegen.'
+      : signedOn && date < signedOn
+        ? `Das Ausführungsdatum darf nicht vor dem ${fmtDate(signedOn)} liegen.`
+        : null;
   const rows: [string, string][] = [
-    ['Recipient', line.recipient],
-    ['Pay to', `${line.bank ? `${line.bank} ` : ''}${masked(line.account)}`],
-    ['Method', methodLabel(line)],
+    ['Mandant/in', clientName],
+    ['Empfänger', line.recipient],
+    ['Konto', `${line.bank ? `${line.bank} ` : ''}${masked(line.account)}`],
+    ['Zahlungsart', methodLabel(line)],
+    ['Verwendungszweck', line.reference],
     [
-      'Amount',
-      `€${money(line.amount)}${line.parts > 1 ? ` · part ${line.part} of ${line.parts}` : ''}`,
+      'Betrag',
+      `${euro(line.amount)}${line.parts > 1 ? ` · Teilzahlung ${line.part} von ${line.parts}` : ''}`,
     ],
   ];
   return (
@@ -149,9 +158,9 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
           m.reset();
           setOpen(true);
         }}
-        className="inline-flex h-7 items-center whitespace-nowrap rounded-full bg-[#002691] px-3 text-[12px] font-bold leading-[1.4] text-white hover:bg-[#001d70] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9] focus-visible:ring-offset-1"
+        className="rounded-full bg-[#002691] px-3 py-1.5 text-center text-[12px] font-bold leading-[1.4] text-white hover:bg-[#001d70] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9] focus-visible:ring-offset-1"
       >
-        Mark paid
+        Als überwiesen markieren
       </button>
       {open ? (
         <div
@@ -172,13 +181,13 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
                 id={`paid-title-${line.id}`}
                 className="text-[18px] font-bold leading-[1.3] text-[#181818]"
               >
-                Mark paid
+                Überweisung erfassen
               </h2>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 className="text-[16px] text-[#4b4f58]"
-                aria-label="Close"
+                aria-label="Schließen"
               >
                 ✕
               </button>
@@ -197,48 +206,56 @@ function MarkPaid({ line, today }: { line: QueueLine; today: string }) {
               className="mt-4 block text-[13px] font-semibold text-[#181818]"
               htmlFor={`paid-${line.id}`}
             >
-              Date you sent the transfer
+              Ausführungsdatum
             </label>
-            <input
+            <DateInput
               id={`paid-${line.id}`}
-              type="date"
               value={date}
-              max={today}
-              onChange={(e) => {
-                setDate(e.target.value);
+              onChange={(iso) => {
+                setDate(iso);
                 m.reset();
               }}
               className="mt-1 h-10 w-full rounded-lg border border-[#c6c6c6] px-3 text-[14px] text-[#181818] focus:border-[#002691] focus:outline-none"
             />
             <p className="mt-2 text-[12px] leading-[1.45] text-[#4b4f58]">
-              {finalDirect
-                ? 'Enter the date you sent the transfer. Saving this date will add the payment summary to the client’s account and email them a link.'
-                : 'Enter the date you sent the transfer. Saving records a transfer you already made; it never starts a bank payment.'}
+              {transferHelp(line, clientName)}
             </p>
-            {m.isError && (
-              <p className="mt-2 text-[12px] leading-[1.4] text-[#b42318]">
-                {apiError(m.error, 'Could not save')}
+            {(dateProblem || m.isError) && (
+              <p
+                role="alert"
+                className="mt-2 text-[12px] leading-[1.4] text-[#b42318]"
+              >
+                {dateProblem ?? transferSaveError(m.error)}
               </p>
+            )}
+            {!dateProblem && m.isError && (
+              <ReloadButton
+                message={transferSaveError(m.error)}
+                onReload={() => {
+                  setOpen(false);
+                  qc.invalidateQueries({ queryKey: ['payout-queue'] });
+                }}
+              />
             )}
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
-                disabled={!date || m.isPending}
+                disabled={!!dateProblem || m.isPending}
                 onClick={() => m.mutate(isOverLimit(m.error))}
                 className="h-10 rounded-full bg-[#002691] px-5 text-[13px] font-bold text-white disabled:bg-[#c6c6c6]"
               >
                 {m.isPending
-                  ? 'Saving…'
+                  ? 'Wird gespeichert …'
                   : isOverLimit(m.error)
-                    ? 'Confirm and save'
-                    : 'Save as paid'}
+                    ? 'Bestätigen und speichern'
+                    : 'Als überwiesen speichern'}
               </button>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 className="h-10 rounded-full bg-[#e8ecf7] px-5 text-[13px] font-semibold text-[#002691]"
               >
-                Cancel
+                Abbrechen
               </button>
             </div>
           </div>
@@ -273,7 +290,7 @@ function DownloadLink({
           const { url } = await getCaseDownload(claimId, releaseId, kind);
           window.open(url, '_blank', 'noopener');
         } catch (e) {
-          setErr(apiError(e, 'Download not available'));
+          setErr(portalError(e, DOCUMENT_UNAVAILABLE));
         } finally {
           setBusy(false);
         }
@@ -282,7 +299,7 @@ function DownloadLink({
         err ? 'text-[#b42318]' : 'text-[#002691]'
       }`}
     >
-      {err ? `${children} — not available` : children}
+      {err ? `${children} – nicht verfügbar` : children}
     </button>
   );
 }
@@ -296,34 +313,33 @@ function CaseRow({ c }: { c: QueueCase }) {
         {c.clientName}
       </span>
       {c.zeSignedAt && (
-        <SmallChip tone="green">
-          ZE ✓ signed {berlinTime(c.zeSignedAt)}
-        </SmallChip>
+        <SmallChip tone="green">ZE vom {fmtDate(c.zeSignedAt)}</SmallChip>
       )}
-      {c.priority && (
-        <SmallChip tone="warn">⚑ Priority payout requested</SmallChip>
-      )}
+      {c.priority && <SmallChip tone="warn">⚑ Vorrang</SmallChip>}
       {c.clientSent > 0 && c.clientSent < c.clientAmount && (
         <SmallChip tone="blue">
-          Partially transferred · €{money(c.clientSent)} of €
-          {money(c.clientAmount)} · €{money(c.clientAmount - c.clientSent)}{' '}
-          outstanding
+          Teilweise überwiesen · {euro(c.clientSent)} von {euro(c.clientAmount)}{' '}
+          · {euro(c.clientAmount - c.clientSent)} offen
         </SmallChip>
       )}
       {c.onHold && (
-        <SmallChip tone="warn">On hold by ATLAES — do not transfer</SmallChip>
+        <SmallChip tone="warn">
+          Überweisung gesperrt. Bitte nicht überweisen.
+        </SmallChip>
       )}
       <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">
-        {c.invoiceNumber ? `Invoice ${c.invoiceNumber}` : 'Invoice pending'}
+        {c.invoiceNumber
+          ? `Rechnung ${c.invoiceNumber}`
+          : 'Rechnungsnummer folgt'}
       </span>
       <span className="flex-1" />
       {c.hasZe ? (
         <DownloadLink claimId={c.claimId} releaseId={c.releaseId} kind="ze">
-          Download ZE
+          Zahlungsanweisung herunterladen
         </DownloadLink>
       ) : (
         <span className="text-[12px] font-semibold leading-[1.4] text-[#8c8c8c]">
-          ZE not stored
+          Zahlungsanweisung nicht hinterlegt
         </span>
       )}
       {c.hasBescheid ? (
@@ -332,11 +348,11 @@ function CaseRow({ c }: { c: QueueCase }) {
           releaseId={c.releaseId}
           kind="bescheid"
         >
-          Download Bescheid
+          Bescheid herunterladen
         </DownloadLink>
       ) : (
         <span className="text-[12px] font-semibold leading-[1.4] text-[#8c8c8c]">
-          Bescheid not yet received
+          Bescheid liegt noch nicht vor
         </span>
       )}
     </div>
@@ -371,11 +387,11 @@ function LineRow({
   const waiting =
     line.part > 1 &&
     parts.some((l) => l.part < line.part && l.status === 'open');
-  const valueDate = fmtDay(c.valueDate);
+  const valueDate = fmtDate(c.valueDate);
   const tick = (ok: boolean) => (
     <span
       className={`text-[12px] font-bold leading-[1.4] ${ok ? 'text-[#1f5f31]' : 'text-[#b42318]'}`}
-      aria-label={ok ? 'yes' : 'no'}
+      aria-label={ok ? 'Summe stimmt' : 'Summe stimmt nicht'}
     >
       {ok ? '✓' : '✗'}
     </span>
@@ -388,65 +404,65 @@ function LineRow({
         <div className="space-y-1">
           {first ? (
             <CopyCell
-              label="client name"
+              label="Mandant/in"
               value={c.clientName}
               copy={c.clientName}
             />
           ) : null}
           <p className="text-[11px] font-semibold leading-[1.4] text-[#4b4f58]">
-            {lineLabel(line)}
+            {transferLabel(line)}
           </p>
         </div>
-        <CopyCell label="value date" value={valueDate} copy={valueDate} />
+        <CopyCell label="Eingang am" value={valueDate} copy={valueDate} />
         <CopyCell
-          label="total received"
-          value={money(c.totalReceived)}
-          copy={money(c.totalReceived)}
+          label="Eingang"
+          value={euro(c.totalReceived)}
+          copy={amountCopy(c.totalReceived)}
         />
         <CopyCell
-          label="law-firm fee"
-          value={money(c.lawFirmFee)}
-          copy={money(c.lawFirmFee)}
+          label="Kanzleigebühr"
+          value={euro(c.lawFirmFee)}
+          copy={amountCopy(c.lawFirmFee)}
         />
         <CopyCell
-          label="ATLAES share"
-          value={money(c.atlaesShare)}
-          copy={money(c.atlaesShare)}
+          label="ATLAES"
+          value={euro(c.atlaesShare)}
+          copy={amountCopy(c.atlaesShare)}
         />
         <div>{tick(c.sumOk)}</div>
         <CopyCell
-          label="recipient"
+          label="Empfänger"
           value={line.recipient}
           copy={line.recipient}
         />
         <CopyCell
-          label="amount"
-          value={money(line.amount)}
-          copy={money(line.amount)}
+          label="Betrag"
+          value={euro(line.amount)}
+          copy={amountCopy(line.amount)}
           strong
         />
         <LeftAfter line={line} view={view} />
         <CopyCell
-          label="IBAN / account"
+          label="IBAN / Kontonummer"
           value={line.bic ? `${line.account} · ${line.bic}` : line.account}
           copy={line.account}
         />
         <div className="space-y-1">
           {line.bank ? (
-            <CopyCell label="bank" value={line.bank} copy={line.bank} />
+            <CopyCell label="Bank" value={line.bank} copy={line.bank} />
           ) : (
             <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">—</span>
           )}
           {line.bankAddress && (
             <CopyCell
-              label="bank address"
+              label="Bankanschrift"
               value={line.bankAddress}
               copy={line.bankAddress}
             />
           )}
         </div>
         <CopyCell
-          label="transfer type"
+          label="Zahlungsart"
           value={line.transferMethod}
           copy={line.transferMethod}
         />
@@ -457,12 +473,14 @@ function LineRow({
         />
         <div>
           {line.status === 'paid' ? (
-            <SmallChip tone="green">Paid {fmtDay(line.paidOn)}</SmallChip>
+            <SmallChip tone="green">
+              Überwiesen am {fmtDate(line.paidOn)}
+            </SmallChip>
           ) : c.onHold ? (
-            <SmallChip tone="warn">On hold</SmallChip>
+            <SmallChip tone="warn">Gesperrt</SmallChip>
           ) : line.needsPlan ? (
             <p className="text-[11px] leading-[1.4] text-[#6b4d00]">
-              Waiting for ATLAES to approve separate transfers
+              ATLAES legt die Aufteilung fest
             </p>
           ) : line.proposal ? (
             <button
@@ -470,24 +488,29 @@ function LineRow({
               onClick={() => setSplitting((x) => !x)}
               className="rounded-full bg-[#002691] px-3 py-1.5 text-[12px] font-bold leading-[1.3] text-white hover:bg-[#001d70] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9] focus-visible:ring-offset-1"
             >
-              Plan two transfers
+              Zwei Überweisungen planen
             </button>
           ) : waiting ? (
             <SmallChip tone="gray">
               {line.forecast
-                ? `Planned ${fmtDay(line.forecast.date).replace(/ \d{4}$/, '')}`
-                : 'After part 1'}
+                ? `Geplant am ${fmtDate(line.forecast.date).slice(0, 6)}`
+                : 'Nach Teilzahlung 1'}
             </SmallChip>
           ) : (
             <div className="flex flex-col items-start gap-1.5">
-              <MarkPaid line={line} today={view.today} />
+              <MarkPaid
+                line={line}
+                today={view.today}
+                clientName={c.clientName}
+                signedAt={c.zeSignedAt}
+              />
               {splitParts && (
                 <button
                   type="button"
                   onClick={() => setSplitting((x) => !x)}
                   className="text-[11px] font-semibold text-[#002691] hover:underline"
                 >
-                  Change split
+                  Aufteilung ändern
                 </button>
               )}
             </div>
@@ -532,14 +555,14 @@ function groups(view: QueueView) {
   return [
     {
       key: 'today',
-      title: 'Today’s payments',
-      note: `${fmtDay(view.today)} · within the remaining €${money(view.remainingTodayEur)}`,
+      title: 'Heute zu überweisen',
+      note: `${count(today.length, 'Mandat', 'Mandate')} · Verbleibendes Tageslimit ${euro(view.remainingTodayEur)}`,
       cases: today,
     },
     {
       key: 'later',
-      title: 'Next banking days',
-      note: 'Same order; they move up as capacity frees',
+      title: 'Nächste Bankarbeitstage',
+      note: count(later.length, 'Mandat', 'Mandate'),
       cases: later,
     },
   ];
@@ -560,17 +583,12 @@ export function PayoutQueue() {
     <div className="flex w-full flex-col items-center px-4 pb-24 pt-12 sm:px-6">
       <div className="flex w-full max-w-[1392px] flex-col gap-8">
         <div className="flex w-full flex-col gap-6 lg:flex-row lg:items-start lg:justify-between lg:gap-8">
-          <PageHead eyebrow="Übersicht Überweisungen" title="Payout queue">
-            One row per transfer line: priority requests first, then the oldest
-            signed instruction. A case leaves the view when all its lines are
-            marked paid. Every field copies with one click for the Sparkasse
-            online-banking mask.
-          </PageHead>
+          <PageHead title="Überweisungen" />
         </div>
         {q.data && <DailyCapacity view={q.data} />}
 
         <div className="w-full overflow-x-auto rounded-2xl border border-[#c6c6c6]">
-          <div className="min-w-[1390px]">
+          <div className="min-w-[1452px]">
             <div className={`${GRID} bg-[#f1f1f1] py-2.5`} role="row">
               {HEAD.map((h) => (
                 <span
@@ -586,17 +604,20 @@ export function PayoutQueue() {
             </div>
             {q.isLoading && (
               <p className="border-t border-[#c6c6c6] px-4 py-10 text-[13px] text-[#8c8c8c]">
-                Loading…
+                Wird geladen …
               </p>
             )}
             {q.isError && (
-              <p className="border-t border-[#c6c6c6] px-4 py-10 text-[13px] text-[#b42318]">
-                {apiError(q.error, 'The payout queue could not be loaded.')}
-              </p>
+              <div className="flex flex-col gap-2 border-t border-[#c6c6c6] px-4 py-10">
+                <p role="alert" className="text-[13px] text-[#b42318]">
+                  {portalError(q.error, LOAD_FAILED)}
+                </p>
+                <RetryButton onRetry={() => q.refetch()} />
+              </div>
             )}
             {q.data && q.data.cases.length === 0 && (
               <p className="border-t border-[#c6c6c6] px-4 py-10 text-[13px] text-[#8c8c8c]">
-                No open transfer lines.
+                Heute stehen keine Überweisungen an.
               </p>
             )}
             {q.data &&
@@ -629,15 +650,7 @@ export function PayoutQueue() {
           </div>
         </div>
 
-        <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <p className="text-[13px] leading-[1.5] text-[#8c8c8c]">
-            The client’s payment (or the funding of the currency conversion)
-            comes first, then the ATLAES invoice with the invoice number as
-            Verwendungszweck. The law-firm fee stays with you, so it has no
-            line. “Left after this transfer” is a plan based on the payments
-            recorded here; it is not the account balance. Priority requests come
-            first, then the oldest signature.
-          </p>
+        <div className="flex w-full justify-end">
           <div className="flex shrink-0 flex-col items-end gap-1">
             <button
               type="button"
@@ -648,14 +661,19 @@ export function PayoutQueue() {
                 try {
                   await downloadPayoutCsv();
                 } catch (e) {
-                  setExportErr(apiError(e, 'Export failed'));
+                  setExportErr(
+                    portalError(
+                      e,
+                      'Der Export ist fehlgeschlagen. Bitte versuchen Sie es erneut.'
+                    )
+                  );
                 } finally {
                   setExporting(false);
                 }
               }}
               className="inline-flex h-10 items-center whitespace-nowrap rounded-full border border-[#002691] bg-white px-[18px] text-[13px] font-bold leading-[1.4] text-[#002691] hover:bg-[#f3f6fc] disabled:border-[#c6c6c6] disabled:text-[#8c8c8c]"
             >
-              {exporting ? 'Exporting…' : 'Export CSV'}
+              {exporting ? 'Wird erstellt …' : 'Als CSV exportieren'}
             </button>
             {exportErr && (
               <span className="text-[12px] text-[#b42318]">{exportErr}</span>

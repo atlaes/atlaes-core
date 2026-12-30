@@ -6,7 +6,9 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 import { getFirmMe, type LawFirmRight } from '@/lib/law-firm-api';
+import { NETWORK_BLOCKED, NO_ACCESS } from '@/lib/portal/errors';
 import { Spinner } from '@/components/ui';
+import { useGermanDocument } from '@/components/portal/use-german-document';
 
 /**
  * Law-firm portal shell (Figma "Law-firm portal & payout", top bar of
@@ -27,25 +29,25 @@ const NAV: {
 }[] = [
   {
     href: '/portal',
-    label: 'Released cases',
+    label: 'Postausgang',
     right: 'filing',
     match: (p) => p === '/portal' || p.startsWith('/portal/claims'),
   },
   {
     href: '/portal/letters',
-    label: 'Letter upload',
+    label: 'Posteingang',
     right: 'letters',
     match: (p) => p.startsWith('/portal/letters'),
   },
   {
     href: '/portal/payouts',
-    label: 'Payout queue',
+    label: 'Überweisungen',
     right: 'payouts',
     match: (p) => p.startsWith('/portal/payouts'),
   },
   {
     href: '/portal/statements',
-    label: 'Statement upload',
+    label: 'Kontoeingänge',
     right: 'statements',
     match: (p) => p.startsWith('/portal/statements'),
   },
@@ -56,6 +58,7 @@ export default function PortalLayout({
 }: {
   children: React.ReactNode;
 }) {
+  useGermanDocument();
   const { user, isAuthenticated, isLoading, logout } = useAuth();
   const router = useRouter();
   const pathname = usePathname() ?? '/portal';
@@ -112,14 +115,13 @@ export default function PortalLayout({
       <div className="min-h-screen bg-white">
         <div className="mx-auto max-w-md px-4 py-16 text-center">
           <p className="text-[15px] leading-[1.5] text-[#4b4f58]">
-            Your firm allows portal access only from its office network. Connect
-            from the office, or ask ATLAES to add this network.
+            {NETWORK_BLOCKED}
           </p>
           <button
             onClick={logout}
             className="mt-4 text-[14px] font-semibold text-[#002691] hover:underline"
           >
-            Sign out
+            Abmelden
           </button>
         </div>
       </div>
@@ -132,22 +134,22 @@ export default function PortalLayout({
         <div className="mx-auto max-w-md px-4 py-16 text-center">
           <p className="text-[15px] leading-[1.5] text-[#4b4f58]">
             {user?.role === 'admin'
-              ? 'Your admin account is not a member of a partner firm. Add yourself under Law firms to check the portal.'
-              : 'Your account is not linked to a partner law firm. Please contact ATLAES.'}
+              ? 'Ihr Admin-Konto gehört zu keiner Partnerkanzlei. Tragen Sie sich im Admin-Bereich unter „Law firms“ ein, um das Portal zu prüfen.'
+              : 'Ihr Konto ist keiner Partnerkanzlei zugeordnet. Bitte wenden Sie sich an ATLAES.'}
           </p>
           {user?.role === 'admin' ? (
             <Link
               href="/law-firms"
               className="mt-4 inline-block text-[14px] font-semibold text-[#002691] hover:underline"
             >
-              Go to Law firms
+              Zu den Partnerkanzleien
             </Link>
           ) : (
             <button
               onClick={logout}
               className="mt-4 text-[14px] font-semibold text-[#002691] hover:underline"
             >
-              Sign out
+              Abmelden
             </button>
           )}
         </div>
@@ -171,11 +173,11 @@ export default function PortalLayout({
               </span>
               <span className="text-[15px] text-[#8c8c8c]">·</span>
               <span className="text-[14px] font-semibold text-[#4b4f58]">
-                Law-firm portal
+                Kanzleiportal
               </span>
             </Link>
             <nav
-              aria-label="Portal"
+              aria-label="Hauptnavigation"
               className="flex flex-wrap items-center gap-x-5 gap-y-1"
             >
               {nav.map((item) => {
@@ -207,7 +209,7 @@ export default function PortalLayout({
               {user?.email}
             </span>
             <button onClick={logout} className="text-[#002691] hover:underline">
-              Sign out
+              Abmelden
             </button>
           </div>
         </div>
@@ -219,7 +221,7 @@ export default function PortalLayout({
           <Spinner full />
         ) : (
           <p className="mx-auto max-w-md px-4 py-16 text-center text-[15px] leading-[1.5] text-[#4b4f58]">
-            You do not have access to this area.
+            {NO_ACCESS}
           </p>
         )}
       </main>

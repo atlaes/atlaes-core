@@ -8,6 +8,7 @@ import {
 } from '../drizzle/schema/claims';
 import { auditLogs, users, profiles } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
+import { StaffTaskSources } from './staff-tasks/sources';
 import { MAIL_BRANDS, mailBrandForClaim, type MailBrand } from './mail-brand';
 
 // Immutable version of the withdrawal policy / terms in force when the record
@@ -435,6 +436,10 @@ export class ContractWithdrawalService {
             policyVersion: WITHDRAWAL_POLICY_VERSION,
           },
         });
+        await StaffTaskSources.reviewChanged(tx, resolved.claim.id, {
+          actorId: null,
+          reason: 'The client withdrew from the contract',
+        });
       });
     } catch (error) {
       // Unique-violation backstop in case of a race between the pre-check and
@@ -569,8 +574,21 @@ export class ContractWithdrawalService {
         resourceId: claimId,
         details: { reason: note, withdrawalId: marked[0].id },
       });
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: actor.id,
+        reason: 'The withdrawal was not effective',
+      });
       return row;
     });
+    try {
+      const { ClosedCasesService } = await import('./closed-cases');
+      await ClosedCasesService.endIfActive(claimId, actor);
+    } catch (error) {
+      logger.error('Restored access to the closed case not ended', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
     // What waited for this alone goes on now: the release to the firm and
     // the payout. The daily runs repeat both, so a failure is only logged.
     try {

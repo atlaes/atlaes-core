@@ -9,6 +9,10 @@
  * entry, so the claim stays open to the person who logged it for the rest
  * of the day's work (24 hours) or until the next action is set, which puts
  * it back on the list. Closing the claim ends that at once.
+ *
+ * Staff tasks: the caller reaches the calls assigned to them; the service
+ * (services/staff-tasks) leaves out and refuses every other task. A task
+ * alone does not open its claim.
  */
 
 import type { Context } from 'hono';
@@ -30,11 +34,23 @@ const CLAIM_ROUTES: [method: string, path: RegExp][] = [
   ['PUT', new RegExp(`^${CLAIM}/office-action$`)],
 ];
 
+const TASKS = '/api/admin/staff-tasks';
+const TASK_ROUTES: [method: string, path: RegExp][] = [
+  ['GET', new RegExp(`^${TASKS}$`)],
+  ['GET', new RegExp(`^${TASKS}/([^/]+)$`)],
+  ['POST', new RegExp(`^${TASKS}/([^/]+)/(?:close|due-date)$`)],
+];
+
 export async function callerMayUse(c: Context): Promise<boolean> {
   const { method, path } = c.req;
   if (method === 'GET' && path === '/api/admin/follow-ups')
     return (c.req.query('list') ?? 'office') === 'office';
   if (method === 'GET' && path === '/api/admin/follow-ups/counts') return true;
+  if (path.startsWith(TASKS))
+    return TASK_ROUTES.some(([m, re]) => {
+      const match = m === method ? re.exec(path) : null;
+      return !!match && (match[1] === undefined || isUuid(match[1]));
+    });
 
   for (const [m, re] of CLAIM_ROUTES) {
     const claimId = m === method ? re.exec(path)?.[1] : undefined;

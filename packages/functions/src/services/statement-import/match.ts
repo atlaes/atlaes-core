@@ -9,6 +9,9 @@
  *    or "az"), unless a VSNR in the reference points at a different case
  *    (then "ambiguous"). DRV puts the firm's AZ on its refund payments and
  *    test cases often carry a dummy VSNR, so this is the surest key.
+ *  - An Aktenzeichen of five digits or fewer, or one that reads as a date,
+ *    turns up in payment references by chance: it counts only together
+ *    with the client's full name or VSNR, alone it is a suggestion.
  *  - VSNR found in the reference (spaces ignored) for exactly one case →
  *    matched ("vsnr+name" when the case's last name is also there, else
  *    "vsnr").
@@ -34,6 +37,7 @@ export type MatchReason =
   | 'az'
   | 'vsnr+name'
   | 'vsnr'
+  | 'az_only'
   | 'name_only'
   | 'ambiguous'
   | 'none';
@@ -82,12 +86,40 @@ export function containsName(normRef: string, name: string | null): boolean {
 /**
  * The firm's file number appears as its own token sequence: "06727-26"
  * matches "…-06727-26" and "06727/26", not "106727-26" or "06727-261".
+ * The firm chooses its own format, and a match books money or files a
+ * letter: a number short enough to be a date or a month ("12/2026",
+ * "KC-14") is no evidence and goes to ATLAES.
  */
 export function containsRef(normRef: string, ref: string | null | undefined) {
   if (!ref) return false;
   const norm = normalizeText(ref);
-  if (norm.replace(/\s+/g, '').length < 5) return false;
+  const digits = norm.replace(/\D/g, '').length;
+  if (digits < 7 && !/\d{5}/.test(norm)) return false;
   return normRef.includes(norm);
+}
+
+/**
+ * An Aktenzeichen that turns up in payment references by chance: at most
+ * five digits ("10704", "D-10704", "10704 Berlin") or a date ("20.12.2026",
+ * "20261220", "12/2026"), whatever punctuation or words come with it. Reads
+ * the same normalised form the matcher compares.
+ */
+export function isWeakRef(ref: string | null | undefined): boolean {
+  const numbers = normalizeText(ref ?? '').match(/\d+/g);
+  if (!numbers) return false;
+  if (numbers.join('').length <= 5) return true;
+  const day = '(0?[1-9]|[12]\\d|3[01])';
+  const month = '(0?[1-9]|1[0-2])';
+  const year = '(199\\d|20\\d{2})';
+  const dates = [
+    `${day} ${month} ${year}`,
+    `${year} ${month} ${day}`,
+    `${month} ${year}`,
+    // Written without separators, one number.
+    `(0[1-9]|[12]\\d|3[01])(0[1-9]|1[0-2])${year}`,
+    `${year}(0[1-9]|1[0-2])(0[1-9]|[12]\\d|3[01])`,
+  ];
+  return new RegExp(`^(${dates.join('|')})$`).test(numbers.join(' '));
 }
 
 export function matchStatementLine(
@@ -104,7 +136,18 @@ export function matchStatementLine(
     return v.length >= 10 && compactRef.includes(v);
   });
 
-  const byAz = candidates.filter((c) => containsRef(normRef, c.lawFirmRef));
+  const weakAz = candidates.filter(
+    (c) =>
+      isWeakRef(c.lawFirmRef) && normRef.includes(normalizeText(c.lawFirmRef!))
+  );
+  const byAz = candidates.filter((c) =>
+    isWeakRef(c.lawFirmRef)
+      ? weakAz.includes(c) &&
+        (byVsnr.includes(c) ||
+          (containsName(normRef, c.lastName) &&
+            containsName(normRef, c.firstName)))
+      : containsRef(normRef, c.lawFirmRef)
+  );
   if (byAz.length === 1) {
     const c = byAz[0];
     if (byVsnr.length && !byVsnr.some((v) => v.claimId === c.claimId)) {
@@ -164,6 +207,12 @@ export function matchStatementLine(
       suggestions: byName.map((c) => c.claimId),
     };
   }
+  if (weakAz.length)
+    return {
+      claimId: null,
+      reason: weakAz.length === 1 ? 'az_only' : 'ambiguous',
+      suggestions: weakAz.map((c) => c.claimId),
+    };
   return { claimId: null, reason: 'none', suggestions: [] };
 }
 
@@ -172,6 +221,7 @@ export const MATCH_REASON_TEXT: Record<MatchReason, string> = {
   az: 'Aktenzeichen in reference',
   'vsnr+name': 'VSNR and name in reference',
   vsnr: 'VSNR in reference',
+  az_only: 'Short or date-like Aktenzeichen only — needs ATLAES confirmation',
   name_only: 'Name only — needs ATLAES confirmation',
   ambiguous: 'Several cases fit',
   none: 'no VSNR or name in reference',

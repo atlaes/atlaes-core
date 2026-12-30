@@ -2,7 +2,7 @@ import { Context, Next } from 'hono';
 import { verify } from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
 import { getJwtSecret } from '../utils/env';
-import { logger } from '../utils/logger';
+import { logger, toErrorMeta } from '../utils/logger';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 
@@ -24,6 +24,48 @@ export async function unverifiedSessionStillValid(
   return !!row && !row.emailVerified;
 }
 
+export const SESSION_ENDED = 'Your session has ended. Please sign in again.';
+
+/**
+ * Staff and law firm sessions are checked against the database on every
+ * request (handover v1.2 ch. 11, "including an already open session"): the
+ * account is gone, its role is no longer the one in the token (member
+ * removed), or the sessions were ended after the token was issued. Clients
+ * keep the plain token check.
+ */
+export async function privilegedSessionEnded(token: {
+  userId: string;
+  role?: string | null;
+  iat?: number;
+}): Promise<boolean> {
+  if (token.role !== 'admin' && token.role !== 'law_firm') return false;
+  const [row] = await db
+    .select({
+      role: users.role,
+      deletedAt: users.deletedAt,
+      sessionsRevokedAt: users.sessionsRevokedAt,
+    })
+    .from(users)
+    .where(eq(users.id, token.userId))
+    .limit(1);
+  return (
+    !row ||
+    !!row.deletedAt ||
+    row.role !== token.role ||
+    // iat has whole seconds, as in the refresh (routes/auth.ts).
+    (!!row.sessionsRevokedAt &&
+      (token.iat ?? 0) <= Math.floor(row.sessionsRevokedAt.getTime() / 1000))
+  );
+}
+
+/**
+ * The session could not be checked (database fault). Access stays closed,
+ * but with 503: on 401 the apps would drop the tokens and everybody would
+ * have to sign in again.
+ */
+export const SESSION_CHECK_FAILED =
+  'Your sign-in could not be checked right now. Please try again in a moment.';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -42,6 +84,7 @@ declare module 'hono' {
 }
 
 export const authMiddleware = async (c: Context, next: Next) => {
+  let decoded: any;
   try {
     const authHeader = c.req.header('Authorization');
 
@@ -56,7 +99,7 @@ export const authMiddleware = async (c: Context, next: Next) => {
     }
 
     // Verify JWT token
-    const decoded = verify(token, getJwtSecret()) as any;
+    decoded = verify(token, getJwtSecret());
 
     // Session tokens carry no `type`; the 2FA challenge and the e-mail
     // link tokens do and are not sessions.
@@ -69,26 +112,6 @@ export const authMiddleware = async (c: Context, next: Next) => {
     ) {
       return c.json({ error: 'Invalid token' }, 401);
     }
-
-    if (
-      decoded.emailVerified !== true &&
-      !(await unverifiedSessionStillValid(decoded.userId))
-    ) {
-      return c.json(
-        { error: 'Your session has ended. Please sign in again.' },
-        401
-      );
-    }
-
-    // Set user context
-    c.set('user', {
-      id: decoded.userId,
-      email: decoded.email,
-      emailVerified: decoded.emailVerified || false,
-      role: decoded.role || 'user',
-    });
-
-    await next();
   } catch (error: any) {
     logger.error('Auth middleware error:', error);
 
@@ -103,6 +126,28 @@ export const authMiddleware = async (c: Context, next: Next) => {
 
     return c.json({ error: 'Authentication failed' }, 401);
   }
+
+  try {
+    if (
+      (decoded.emailVerified !== true &&
+        !(await unverifiedSessionStillValid(decoded.userId))) ||
+      (await privilegedSessionEnded(decoded))
+    )
+      return c.json({ error: SESSION_ENDED }, 401);
+  } catch (error) {
+    logger.error('Session check failed', toErrorMeta(error));
+    return c.json({ error: SESSION_CHECK_FAILED }, 503);
+  }
+
+  // Set user context
+  c.set('user', {
+    id: decoded.userId,
+    email: decoded.email,
+    emailVerified: decoded.emailVerified || false,
+    role: decoded.role || 'user',
+  });
+
+  await next();
 };
 
 /**
@@ -136,7 +181,8 @@ export const optionalAuthMiddleware = async (c: Context, next: Next) => {
           !decoded.type &&
           !isLegacyRefreshToken(decoded) &&
           (decoded.emailVerified === true ||
-            (await unverifiedSessionStillValid(decoded.userId)))
+            (await unverifiedSessionStillValid(decoded.userId))) &&
+          !(await privilegedSessionEnded(decoded))
         ) {
           c.set('user', {
             id: decoded.userId,

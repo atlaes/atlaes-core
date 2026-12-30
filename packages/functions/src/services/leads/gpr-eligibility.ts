@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../utils/db';
 import { logger } from '../../utils/logger';
@@ -6,6 +6,7 @@ import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
 import { OpsSettingsService } from '../ops-settings';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
 import {
@@ -79,6 +80,8 @@ export const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
   .refine((v) => {
+    // Postgres has no year 0.
+    if (v.startsWith('0000')) return false;
     const t = Date.parse(`${v}T00:00:00Z`);
     return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v;
   }, 'Invalid date');
@@ -362,6 +365,7 @@ export async function createEligibilityReview(
       submittedAt: parseClientTimestamp(p.submittedAt),
     })
     .returning();
+  await StaffTaskSources.reviewRequested(db, lead);
   logger.info('GPR eligibility review request stored', {
     id: lead.id,
     blockReason: lead.blockReason,
@@ -485,11 +489,13 @@ export interface AdminEligibilityLead {
   fbclid: string | null;
   via: string | null;
   partner: string | null;
+  /** Partner page or widget the credited visit came through. */
+  placement: string | null;
 }
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
-function toAdmin(l: Lead): AdminEligibilityLead {
+export function toAdminEligibilityLead(l: Lead): AdminEligibilityLead {
   return {
     id: l.id,
     type: l.type,
@@ -520,20 +526,8 @@ function toAdmin(l: Lead): AdminEligibilityLead {
     fbclid: l.fbclid,
     via: l.via,
     partner: l.partner,
+    placement: l.placement,
   };
-}
-
-/** Newest first, at most 200. */
-export async function listEligibilityLeads(
-  kind: GprEligLeadKind
-): Promise<AdminEligibilityLead[]> {
-  const rows = await db
-    .select()
-    .from(leads)
-    .where(eq(leads.type, GPR_ELIG_LEAD_TYPES[kind]))
-    .orderBy(desc(leads.createdAt))
-    .limit(200);
-  return rows.map(toAdmin);
 }
 
 /**
@@ -542,7 +536,9 @@ export async function listEligibilityLeads(
  */
 export async function setEligibilityLeadStatus(
   id: string,
-  status: GprEligReviewStatus
+  status: GprEligReviewStatus,
+  /** The staff member, for the history of the staff task. */
+  actorId: string | null = null
 ): Promise<AdminEligibilityLead | null> {
   const [row] = await db
     .select()
@@ -565,5 +561,14 @@ export async function setEligibilityLeadStatus(
     })
     .where(eq(leads.id, id))
     .returning();
-  return toAdmin(updated);
+  await StaffTaskSources.leadChanged(db, updated, {
+    actorId,
+    reason:
+      status === 'replied'
+        ? 'Marked as replied'
+        : status === 'closed'
+          ? 'Enquiry closed'
+          : 'Enquiry reopened',
+  });
+  return toAdminEligibilityLead(updated);
 }

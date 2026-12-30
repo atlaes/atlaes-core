@@ -22,6 +22,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { frozenReason } from './drv-pack-data-admin';
+import { linkSignupsToAccount } from './partners';
 
 const optionalText = (max: number) =>
   z
@@ -195,6 +196,8 @@ export class ClientDetailsService {
           .where(eq(claimsTable.id, claimId));
       }
       if (newEmail) {
+        // Sign-ups not linked yet are matched by the old address only.
+        if (row.email) await linkSignupsToAccount(tx, claim.userId, row.email);
         await tx
           .update(users)
           .set({ email: newEmail, updatedAt: now })

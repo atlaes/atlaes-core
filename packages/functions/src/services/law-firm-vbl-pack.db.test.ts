@@ -78,4 +78,57 @@ describe('law-firm package for a VBL refund', () => {
       sourceKey: 'claims/x/vbl-claim.pdf',
     });
   });
+
+  it('tells ATLAES once when the V0901 has no room for the Aktenzeichen', async () => {
+    const LawFirmService = await lawFirmWithS3Stub();
+    const mail = await import('./email');
+    const { env } = await import('../utils/env');
+    env.OPS_NOTIFICATION_EMAIL = 'ops@example.com';
+    const { AKTENZEICHEN_CUT_WARNING } = await import('./drv-pack/pack');
+    const notice = vi
+      .spyOn(mail, 'sendOpsLawFirmActivityEmail')
+      .mockResolvedValue(true);
+    vi.spyOn(LawFirmService as any, 'buildPack').mockResolvedValue({
+      bytes: Buffer.from('%PDF-1.7'),
+      manifest: { warnings: [AKTENZEICHEN_CUT_WARNING] },
+    });
+    for (let i = 0; i < 2; i++) {
+      const [claim] = await db
+        .update(claimsTable)
+        .set({ submissionPackS3Key: null, submissionPackManifest: null })
+        .where(eq(claimsTable.id, ids.claim!))
+        .returning();
+      expect(
+        await LawFirmService.ensureSubmissionPack(claim, ids.user!)
+      ).toBeTruthy();
+    }
+    const told = notice.mock.calls.map(([m]) => m.detailLines);
+    vi.restoreAllMocks();
+    vi.doUnmock('../utils/s3');
+    vi.resetModules();
+    expect(told).toEqual([['Aktenzeichen: AZ-1/26', AKTENZEICHEN_CUT_WARNING]]);
+  });
+
+  it('never stores a pack whose Aktenzeichen changed while it was built', async () => {
+    const [stale] = await db
+      .update(claimsTable)
+      .set({ submissionPackS3Key: null, submissionPackManifest: null })
+      .where(eq(claimsTable.id, ids.claim!))
+      .returning();
+    await db
+      .update(claimsTable)
+      .set({ lawFirmRef: 'AZ-2/26' })
+      .where(eq(claimsTable.id, ids.claim!));
+    const LawFirmService = await lawFirmWithS3Stub();
+    await expect(
+      LawFirmService.ensureSubmissionPack(stale, ids.user!)
+    ).rejects.toThrow(/Aktenzeichen changed/);
+    vi.doUnmock('../utils/s3');
+    vi.resetModules();
+    const [row] = await db
+      .select({ key: claimsTable.submissionPackS3Key })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, ids.claim!));
+    expect(row.key).toBeNull();
+  });
 });

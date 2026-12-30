@@ -7,12 +7,20 @@ import {
   PDFName,
   PDFRawStream,
   PDFRef,
+  StandardFonts,
+  TextAlignment,
+  layoutMultilineText,
 } from 'pdf-lib';
 import { loadGprAsset } from './assets';
 import { buttonOnValues, selectButton } from './acroform';
 import { a1002LanguageForResidence, buildA1002 } from './a1002-form';
 import { fillA1310, fillA1310Fields } from './a1310-form';
-import { fillV0901, fillV0901Fields, type V0901Data } from './v0901-form';
+import {
+  fillV0901,
+  fillV0901Fields,
+  v0901Representative,
+  type V0901Data,
+} from './v0901-form';
 import {
   applyV0901Answers,
   sanitizeV0901Overrides,
@@ -67,6 +75,46 @@ describe('acroform helpers', () => {
 });
 
 describe('V0901', () => {
+  it.each([
+    ['23 characters', '2026/0815-KC-ABCDEF-123', true],
+    ['30 capitals', 'W'.repeat(30), true],
+    ['30 with spaces', 'KC 2026 0815 ABCDEFGHI 1234 XY', true],
+    ['100 digits', '1234567890'.repeat(10), true],
+    ['100 with spaces', 'abcd 1234 '.repeat(10).trim() + 'X', true],
+    ['100 capitals', 'W'.repeat(100), true],
+    // Long words that fill a line each need the most room.
+    ['long words', `${'W'.repeat(15)} `.repeat(6).trim(), false],
+  ])(
+    'section 4 prints the Aktenzeichen in full or says so: %s',
+    async (_n, aktenzeichen, complete) => {
+      const doc = await PDFDocument.load(loadGprAsset('v0901'));
+      const font = doc.embedStandardFont(StandardFonts.Helvetica);
+      const r = v0901Representative(aktenzeichen, font);
+      expect(r.complete).toBe(complete);
+      expect(r.size).toBeGreaterThanOrEqual(6);
+      const bare = (s: string) => s.replace(/\s+/g, '');
+      if (complete) expect(bare(r.text)).toContain(bare(aktenzeichen));
+      else expect(r.text).toMatch(/W…$/);
+
+      fillV0901Fields(doc, { ...v0901Data, aktenzeichen });
+      const field = doc.getForm().getTextField('VERT_N_VN_D_1');
+      expect(field.getText()).toBe(r.text);
+      // What pdf-lib draws lies inside the box, line for line as laid out.
+      const box = field.acroField.getWidgets()[0].getRectangle();
+      const drawn = layoutMultilineText(r.text, {
+        alignment: TextAlignment.Left,
+        fontSize: r.size,
+        font,
+        bounds: { x: 1, y: 1, width: box.width - 2, height: box.height - 2 },
+      });
+      expect(drawn.lines.map((l) => l.text)).toEqual(r.text.split('\n'));
+      for (const l of drawn.lines) {
+        expect(l.x + l.width).toBeLessThanOrEqual(box.width);
+        expect(l.y).toBeGreaterThanOrEqual(0);
+      }
+    }
+  );
+
   it('fills the annotated field set', async () => {
     const doc = await PDFDocument.load(loadGprAsset('v0901'));
     fillV0901Fields(doc, v0901Data);

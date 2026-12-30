@@ -289,30 +289,34 @@ const deNum = (n: number) =>
     maximumFractionDigits: 2,
   });
 
+/** "2026-09-19" → "19.09.2026"; a date without a time, no time zone. */
+export const dayDe = (iso: string) =>
+  iso.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3.$2.$1');
+
 export function exportCsv(rows: ExportRow[]): string {
   const header = [
-    'Client name',
+    'Mandant/in',
     'ZE',
-    'Value date',
-    'Total received',
-    'Law-firm fee',
-    'ATLAES share',
-    'Sum',
-    'Recipient',
-    'Amount',
-    'IBAN / account',
+    'Eingang am',
+    'Eingang',
+    'Kanzleigebühr',
+    'ATLAES',
+    'Summe',
+    'Empfänger',
+    'Betrag',
+    'IBAN / Kontonummer',
     'BIC',
     'Bank',
     'SEPA/SWIFT',
     'Verwendungszweck',
     'Status',
-    'Remarks',
+    'Bemerkungen',
   ];
   const lines = rows.map((r) =>
     [
       r.clientName,
       r.zeSigned ? '✓' : '',
-      r.valueDate,
+      dayDe(r.valueDate),
       deNum(r.totalReceived),
       deNum(r.lawFirmFee),
       deNum(r.atlaesShare),

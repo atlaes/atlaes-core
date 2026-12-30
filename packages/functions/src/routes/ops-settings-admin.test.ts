@@ -105,6 +105,7 @@ describe('admin ops settings', () => {
       'payout_signing',
       'payout_signer',
       'summitfx_stall',
+      'staff_task_owners',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

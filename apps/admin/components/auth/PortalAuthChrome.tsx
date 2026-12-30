@@ -32,7 +32,7 @@ export function PortalAuthTopBar({
         </span>
         <span className="text-[15px] text-[#8c8c8c]">·</span>
         <span className="text-[14px] font-semibold text-[#4b4f58]">
-          Law-firm portal
+          Kanzleiportal
         </span>
       </div>
       {(email || onSignOut) && (
@@ -46,7 +46,7 @@ export function PortalAuthTopBar({
               onClick={onSignOut}
               className="text-[#002691] hover:underline"
             >
-              Sign out
+              Abmelden
             </button>
           )}
         </div>

@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -10,6 +10,8 @@ import {
   staffRoleOf,
 } from '../middleware/roles';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
+import { ClosedCaseError, ClosedCasesService } from '../services/closed-cases';
+import { portalClientIp } from '../services/totp/portal-guard';
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClaimsApplicationService } from '../services/claims-application';
@@ -161,13 +163,14 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
     const claimId = c.req.param('id');
 
-    const [claim, documents, workflow, userInfo, withdrawal] =
+    const [claim, documents, workflow, userInfo, withdrawal, closedCase] =
       await Promise.all([
         ClaimsApplicationService.getClaimAsAdmin(claimId),
         ClaimsApplicationService.getClaimDocumentsAsAdmin(claimId),
         ClaimsApplicationService.getWorkflowHistoryAsAdmin(claimId),
         ClaimsApplicationService.getClaimUserInfo(claimId),
         ContractWithdrawalService.view(claimId),
+        ClosedCasesService.view(claimId),
       ]);
 
     if (!claim) {
@@ -181,12 +184,65 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
       workflow,
       userInfo,
       withdrawal,
+      closedCase,
     });
   } catch (error) {
     logger.error('Admin claim detail error:', error);
     return c.json({ success: false, error: 'Failed to get claim' }, 500);
   }
 });
+
+// ============================================================
+// Closed case: give case managers their ordinary access back for this one
+// claim, and end that again (services/closed-cases.ts). Managers only.
+// ============================================================
+
+admin.post(
+  '/claims/:id/closed-access',
+  validateUuidParams('id'),
+  requireCapability('closed_cases.manage'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: z.string().trim().min(1).max(1000) })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success)
+      return c.json({ success: false, error: 'Give the reason.' }, 400);
+    try {
+      const closedCase = await ClosedCasesService.restore(
+        c.req.param('id') as string,
+        parsed.data.reason,
+        { id: c.get('user').id, ipAddress: portalClientIp(c) }
+      );
+      return c.json({ success: true, closedCase });
+    } catch (error) {
+      return closedAccessFail(c, error);
+    }
+  }
+);
+
+admin.delete(
+  '/claims/:id/closed-access',
+  validateUuidParams('id'),
+  requireCapability('closed_cases.manage'),
+  async (c) => {
+    try {
+      await ClosedCasesService.end(c.req.param('id') as string, {
+        id: c.get('user').id,
+        ipAddress: portalClientIp(c),
+      });
+      return c.json({ success: true });
+    } catch (error) {
+      return closedAccessFail(c, error);
+    }
+  }
+);
+
+function closedAccessFail(c: Context, error: unknown) {
+  if (error instanceof ClosedCaseError)
+    return c.json({ success: false, error: error.message }, error.status);
+  logger.error('Closed case access error:', error);
+  return c.json({ success: false, error: 'Failed to change the access' }, 500);
+}
 
 // ============================================================
 // Claim Documents

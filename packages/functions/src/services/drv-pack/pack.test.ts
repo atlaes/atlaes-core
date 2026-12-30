@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { sampleClient } from './fixtures';
 import {
+  AKTENZEICHEN_CUT_WARNING,
   buildSubmissionPack,
   CERTIFIED_A1002_MISSING_WARNING,
   recipientFromResolution,
@@ -100,6 +101,27 @@ describe('buildSubmissionPack', () => {
     const last = doc.getPage(doc.getPageCount() - 1).getSize();
     expect(Math.round(last.width)).toBe(595);
     expect(pack.manifest.warnings).toEqual([]);
+  });
+
+  it('flags an Aktenzeichen that the V0901 has no room for', async () => {
+    const build = (aktenzeichen: string) =>
+      buildSubmissionPack({
+        aktenzeichen,
+        date: new Date(2026, 8, 21),
+        client: sampleClient,
+        resolution: resolveCarrier({
+          lastOffice: 'UNKNOWN',
+          vsnr: sampleClient.vsnr,
+          citizenship: 'IN',
+          residence: 'IN',
+        }),
+      });
+    expect((await build('W'.repeat(100))).manifest.warnings).not.toContain(
+      AKTENZEICHEN_CUT_WARNING
+    );
+    expect(
+      (await build(`${'W'.repeat(15)} `.repeat(6).trim())).manifest.warnings
+    ).toContain(AKTENZEICHEN_CUT_WARNING);
   });
 
   it('drops the reply for a short non-contracting record and warns about a missing ID', async () => {

@@ -11,7 +11,6 @@
  */
 
 import type { ClaimDocumentRole } from '../../drizzle/schema/claims';
-import { AKTENZEICHEN_PATTERN } from '../law-firm-rules';
 import {
   CITY_BEFORE_POSTAL_CODE,
   LAW_FIRM,
@@ -409,11 +408,6 @@ export function buildBavLetterPlan(
         'law_firm_az',
         'No Aktenzeichen yet: the letter has no "Unser Zeichen" line until the law firm saves it'
       );
-    } else if (!AKTENZEICHEN_PATTERN.test(az)) {
-      block(
-        'law_firm_az',
-        `Aktenzeichen "${az}" does not match the agreed format 12345-YY`
-      );
     }
   }
 
@@ -470,7 +464,7 @@ export function buildBavLetterPlan(
     law_firm_postal_code: LAW_FIRM.postalCode,
     law_firm_city: LAW_FIRM.city,
     law_firm_postal_address: LAW_FIRM_SENDER_LINE,
-    law_firm_az: isLaw && AKTENZEICHEN_PATTERN.test(az) ? az : '',
+    law_firm_az: isLaw ? az : '',
     lawyer_name: LAW_FIRM.lawyerName,
     lawyer_title: LAW_FIRM.lawyerTitle,
     lawyer_signature_space: options.lawyerSignatureSpace ?? '',

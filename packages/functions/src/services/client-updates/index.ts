@@ -2931,6 +2931,10 @@ export class ClientUpdatesService {
         note: meta.note ?? null,
       })
       .returning();
+    await db
+      .update(claimCase)
+      .set({ lastCustomerActivityAt: new Date() })
+      .where(eq(claimCase.id, row.id));
     await sendOpsLawFirmActivityEmail({
       brand: 'gpr',
       subject: `Client uploaded a letter: ${claimantName(row)}`,
@@ -3001,6 +3005,8 @@ export class ClientUpdatesService {
         ...task,
         documentsReceivedAt: new Date().toISOString(),
       },
+      // Only the client gets here, for every kind of request.
+      lastCustomerActivityAt: new Date(),
     });
     if (task.source === 'review') {
       // A correction asked in the ATLAES check: back up for the check

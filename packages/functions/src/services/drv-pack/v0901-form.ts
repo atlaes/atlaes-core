@@ -17,7 +17,8 @@
  * (1.2, sections 3 and 9) are out of scope for the automated pack.
  */
 
-import { PDFDocument, PDFName } from 'pdf-lib';
+import { PDFDocument, PDFFont, PDFName, StandardFonts } from 'pdf-lib';
+import { wrapText } from '../claim-pdf/text-layout';
 import { loadGprAsset } from './assets';
 import { VIVIDIUS } from './cover-letter';
 import { compactVsnr } from './register';
@@ -128,6 +129,50 @@ export const V0901_SECTION4_TEXT_FIELDS = [
 ] as const;
 export const V0901_SECTION4_BUTTONS = ['AW_EIGENSCHAFT_1'] as const;
 
+/** The box "Name, Vorname, Dienststelle (Aktenzeichen)" of section 4. */
+export const V0901_REPRESENTATIVE = {
+  /** Usable size of the field, in pt. */
+  width: 164,
+  height: 40,
+  /** The form's own size first; 6 pt is the smallest still readable. */
+  sizes: [10, 9, 8, 7, 6],
+} as const;
+
+/**
+ * Lawyer, firm and the firm's Aktenzeichen for section 4. A long number
+ * makes the text smaller, then runs over several lines. When it does not
+ * fit even so, the end is left out, marked with "…", and `complete` is
+ * false: the pack builder reports it.
+ */
+export function v0901Representative(
+  aktenzeichen: string,
+  font: PDFFont
+): { text: string; size: number; complete: boolean } {
+  const { width, height, sizes } = V0901_REPRESENTATIVE;
+  const layout = (size: number, az: string) =>
+    [
+      `${VIVIDIUS.lawyerFormal}, ${VIVIDIUS.lawyerTitle}`,
+      VIVIDIUS.name,
+      `Az. ${az}`,
+    ].flatMap((t) => wrapText(t, font, size, width, { breakWords: true }));
+  // Line height as pdf-lib sets it in a multi-line field.
+  const fits = (lines: string[], size: number) =>
+    lines.length * font.heightAtSize(size) * 1.2 <= height;
+  for (const size of sizes) {
+    const lines = layout(size, aktenzeichen);
+    if (fits(lines, size))
+      return { text: lines.join('\n'), size, complete: true };
+  }
+  const size = sizes[sizes.length - 1];
+  let az = aktenzeichen;
+  let lines: string[];
+  do {
+    az = az.slice(0, -1).trimEnd();
+    lines = layout(size, `${az}…`);
+  } while (az && !fits(lines, size));
+  return { text: lines.join('\n'), size, complete: false };
+}
+
 /**
  * Claimant signature line on page 14: the row under "Ort, Datum"
  * (VERS_O_DAT_1), same column. Offsets in pt from that field's rect.
@@ -191,15 +236,12 @@ export function fillV0901Fields(doc: PDFDocument, data: V0901Data): void {
   }
 
   // 4 Claim filed by third parties — lawyer, firm, firm's Aktenzeichen.
-  setTextField(
-    form,
-    'VERT_N_VN_D_1',
-    [
-      `${VIVIDIUS.lawyerFormal}, ${VIVIDIUS.lawyerTitle}`,
-      VIVIDIUS.name,
-      `Az. ${data.aktenzeichen}`,
-    ].join('\n')
+  const representative = v0901Representative(
+    data.aktenzeichen,
+    doc.embedStandardFont(StandardFonts.Helvetica)
   );
+  setTextField(form, 'VERT_N_VN_D_1', representative.text);
+  form.getTextField('VERT_N_VN_D_1').setFontSize(representative.size);
   selectButton(form, 'AW_EIGENSCHAFT_1', d.representativeCapacity);
   setTextField(form, 'VERT_ADR_1', VIVIDIUS.street);
   setTextField(form, 'VERT_PLZ_1', VIVIDIUS.postalCode);

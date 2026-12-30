@@ -1,4 +1,5 @@
 import apiClient from '@/lib/api';
+import { todayBerlin } from '@/lib/portal/format';
 
 // Client for /api/law-firm/payouts — payout queue and statement upload.
 // Scoped server-side to the caller's firm.
@@ -117,6 +118,7 @@ export type MatchReason =
   | 'az'
   | 'vsnr+name'
   | 'vsnr'
+  | 'az_only'
   | 'name_only'
   | 'ambiguous'
   | 'none';
@@ -215,7 +217,7 @@ export async function downloadPayoutCsv(): Promise<void> {
   const url = URL.createObjectURL(res.data as Blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `Uebersicht_Ueberweisungen_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `Uebersicht_Ueberweisungen_${todayBerlin()}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -284,20 +286,8 @@ export async function suggestCase(lineId: string, note: string) {
   await apiClient.post(`${BASE}/reconciliation/${lineId}/suggest`, { note });
 }
 
-export function apiError(e: unknown, fallback: string): string {
-  const err = e as { response?: { data?: { error?: string } } };
-  return err?.response?.data?.error || fallback;
-}
-
 /** The day goes over the limit; the firm can confirm it did. */
 export function isOverLimit(e: unknown): boolean {
   const err = e as { response?: { data?: { code?: string } } };
   return err?.response?.data?.code === 'over_limit';
 }
-
-/** "3,038.49" (Figma: en-GB grouping, two decimals). */
-export const money = (n: number) =>
-  n.toLocaleString('en-GB', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });

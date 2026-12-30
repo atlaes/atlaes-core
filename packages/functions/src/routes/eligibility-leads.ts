@@ -12,10 +12,14 @@ import {
   eligibilityLeadPayloadSchema,
   GPR_ELIG_LEAD_TYPES,
   GPR_ELIG_REVIEW_STATUSES,
-  listEligibilityLeads,
   setEligibilityLeadStatus,
   type GprEligLeadKind,
 } from '../services/leads/gpr-eligibility';
+import {
+  leadListQuerySchema,
+  listEligibilityLeads,
+  listEligibilityLeadSources,
+} from '../services/leads/eligibility-list';
 import { normalizeLeadBody } from './leads';
 
 /**
@@ -29,8 +33,11 @@ import { normalizeLeadBody } from './leads';
  *   text/plain` (no-cors) works as well as application/json.
  *
  * Admin, mounted at /api/admin/eligibility-leads:
- *   GET  /?type=review|reminder|signup   newest first, at most 200
+ *   GET  /?type=review|reminder|signup&search=&from=&to=&source=&status=
+ *        &page=&limit=   newest first, with counts per tab and per status
+ *   GET  /sources?type=  the sources that occur in one tab
  *   POST /:id/status { status: 'open' | 'replied' | 'closed' }
+ *   Managers and case managers (cases.work, checked by requireRole).
  */
 
 const validationError = (c: Context, error: z.ZodError) =>
@@ -104,16 +111,28 @@ export const adminEligibilityLeads = new Hono();
 adminEligibilityLeads.use('*', authMiddleware, requireRole('admin'));
 
 adminEligibilityLeads.get('/', async (c) => {
+  const parsed = leadListQuerySchema.safeParse(c.req.query());
+  if (!parsed.success) return validationError(c, parsed.error);
+  try {
+    const list = await listEligibilityLeads(parsed.data);
+    return c.json({ success: true, ...list });
+  } catch (error) {
+    logger.error('Admin eligibility leads error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to load leads' }, 500);
+  }
+});
+
+adminEligibilityLeads.get('/sources', async (c) => {
   const type = c.req.query('type') || 'review';
   if (!Object.prototype.hasOwnProperty.call(GPR_ELIG_LEAD_TYPES, type)) {
     return c.json({ success: false, error: 'Unknown type' }, 400);
   }
   try {
-    const leads = await listEligibilityLeads(type as GprEligLeadKind);
-    return c.json({ success: true, leads });
+    const sources = await listEligibilityLeadSources(type as GprEligLeadKind);
+    return c.json({ success: true, sources });
   } catch (error) {
-    logger.error('Admin eligibility leads error:', toErrorMeta(error));
-    return c.json({ success: false, error: 'Failed to load leads' }, 500);
+    logger.error('Admin eligibility lead sources error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to load sources' }, 500);
   }
 });
 
@@ -128,7 +147,8 @@ adminEligibilityLeads.post(
     try {
       const lead = await setEligibilityLeadStatus(
         c.req.param('id') ?? '',
-        parsed.data.status
+        parsed.data.status,
+        c.get('user').id
       );
       if (!lead) return c.json({ success: false, error: 'Not found' }, 404);
       return c.json({ success: true, lead });

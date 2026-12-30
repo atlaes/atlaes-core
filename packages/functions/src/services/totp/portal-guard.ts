@@ -6,6 +6,8 @@ import { auditLogs } from '../../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { FirmIpAllowlistService, isMfaFresh } from './service';
 import { ipAllowed, trustedClientIp } from './ip-allowlist';
+import { withFileAudience, type FileAudience } from '../../utils/file-link';
+import type { LawFirmRights } from '../../drizzle/schema/shared';
 
 export function portalClientIp(c: Context): string | null {
   return trustedClientIp(
@@ -46,7 +48,7 @@ export const requirePortalSecurity = async (c: Context, next: Next) => {
 
   const user = c.get('user');
   const firmCtx = (c as unknown as { get(k: string): unknown }).get('firm') as
-    | { firm: { id: string } }
+    | { firm: { id: string }; membership: { rights: LawFirmRights } }
     | undefined;
   if (user?.role === 'law_firm' && firmCtx) {
     try {
@@ -79,5 +81,19 @@ export const requirePortalSecurity = async (c: Context, next: Next) => {
       return c.json({ success: false, error: 'Access check failed' }, 503);
     }
   }
-  await next();
+  if (!firmCtx) return next();
+  const path = c.req.path;
+  const audience: FileAudience = {
+    kind: 'firm',
+    userId: user.id,
+    firmId: firmCtx.firm.id,
+    claimId: /\/claims\/([^/]+)/.exec(path)?.[1] ?? null,
+    area: path.startsWith('/api/law-firm/payouts/')
+      ? 'payouts'
+      : /\/(package|copy)$/.test(path)
+        ? 'pack'
+        : 'case',
+    rights: firmCtx.membership.rights,
+  };
+  await withFileAudience(audience, () => next());
 };

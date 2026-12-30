@@ -47,7 +47,7 @@ function effectiveRole(stored: string | null | undefined): StaffRole {
 }
 
 /** Postgres "relation does not exist": deployed before 0066 was applied. */
-function isMissingTable(error: unknown): boolean {
+export function isMissingTable(error: unknown): boolean {
   const e = error as { code?: string; cause?: { code?: string } } | null;
   return e?.code === '42P01' || e?.cause?.code === '42P01';
 }
@@ -59,10 +59,13 @@ export class StaffRolesService {
    * Between a deploy and its migration the table is missing; no role can
    * have been set yet, so the default applies. Any other error is thrown.
    */
-  static async roleOf(user: { id: string }): Promise<StaffRole> {
+  static async roleOf(
+    user: { id: string },
+    executor: Executor = db
+  ): Promise<StaffRole> {
     let stored: string | null = null;
     try {
-      const [row] = await db
+      const [row] = await executor
         .select({ role: staffRoles.role })
         .from(staffRoles)
         .where(eq(staffRoles.userId, user.id))
@@ -72,6 +75,23 @@ export class StaffRolesService {
       if (!isMissingTable(error)) throw error;
     }
     return effectiveRole(stored);
+  }
+
+  /**
+   * The role of someone who can use the admin now, else null (deleted, a
+   * client or law firm account, not listed for this stage).
+   */
+  static async staffRole(
+    userId: string,
+    executor: Executor = db
+  ): Promise<StaffRole | null> {
+    const [user] = await executor
+      .select({ role: users.role, email: users.email })
+      .from(users)
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .limit(1);
+    if (user?.role !== 'admin' || !adminRoleUsable(user.email)) return null;
+    return this.roleOf({ id: userId }, executor);
   }
 
   /**
@@ -171,6 +191,9 @@ export class StaffRolesService {
         ipAddress: actor.ipAddress ?? null,
         userAgent: actor.userAgent ?? null,
       });
+      // Loaded on use: the tasks read roles from here.
+      const { StaffTaskSources } = await import('./staff-tasks/sources');
+      await StaffTaskSources.ownerChanged(tx, userId, actor.id);
     });
     const member = (await this.list()).find((s) => s.id === userId);
     if (!member) throw new StaffRoleError('Staff member not found', 404);

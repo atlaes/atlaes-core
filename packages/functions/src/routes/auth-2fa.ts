@@ -1,10 +1,14 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
-import { verify } from 'jsonwebtoken';
+import { decode, verify, type JwtPayload } from 'jsonwebtoken';
 import { getJwtSecret } from '../utils/env';
 import { logger, toErrorMeta } from '../utils/logger';
-import { authMiddleware } from '../middleware/auth';
+import {
+  authMiddleware,
+  privilegedSessionEnded,
+  SESSION_CHECK_FAILED,
+} from '../middleware/auth';
 import { requireCapability, requireRole } from '../middleware/roles';
 import {
   FirmIpAllowlistService,
@@ -37,62 +41,63 @@ async function body(c: Context): Promise<unknown> {
   }
 }
 
+const signInExpired = () =>
+  new TwoFactorError(
+    'challenge_invalid',
+    'Your sign-in has expired. Request a new sign-in link.',
+    401
+  );
+
+/** Who the token says it is; the database decides below. */
+function claimedSubject(
+  c: Context,
+  challengeToken: string | undefined
+): { userId: string; role: string; iat?: number } {
+  if (challengeToken) {
+    const { userId, role } = verifyChallengeToken(challengeToken);
+    return { userId, role, iat: (decode(challengeToken) as JwtPayload).iat };
+  }
+  const header = c.req.header('Authorization') ?? '';
+  let p: JwtPayload;
+  try {
+    p = verify(header.replace(/^Bearer\s+/i, ''), getJwtSecret()) as JwtPayload;
+  } catch {
+    throw signInExpired();
+  }
+  // A session from before the address was proven must not set up the
+  // authenticator for the portal account.
+  if (!p.userId || p.type || p.emailVerified !== true) throw signInExpired();
+  return { userId: p.userId, role: p.role, iat: p.iat };
+}
+
 async function resolveSubject(
   c: Context,
   challengeToken: string | undefined
 ): Promise<TwoFactorSubject> {
-  let subject: TwoFactorSubject | null = null;
-  if (challengeToken) {
-    subject = verifyChallengeToken(challengeToken);
-  } else {
-    const header = c.req.header('Authorization') ?? '';
-    try {
-      const p = verify(header.replace(/^Bearer\s+/i, ''), getJwtSecret()) as {
-        userId?: string;
-        type?: string;
-        role?: string;
-        emailVerified?: boolean;
-      };
-      if (p.userId && !p.type) {
-        const loaded = await TotpService.loadSubject(p.userId);
-        // A session issued for another role (e.g. a client session from
-        // a password registration made before the address was invited to
-        // the firm) or before the address was proven must not set up the
-        // authenticator for the portal account.
-        subject =
-          loaded && p.role === loaded.role && p.emailVerified === true
-            ? loaded
-            : null;
-      }
-    } catch {
-      subject = null;
-    }
-    if (!subject) {
-      throw new TwoFactorError(
-        'challenge_invalid',
-        'Your sign-in has expired. Request a new sign-in link.',
-        401
-      );
-    }
+  const claimed = claimedSubject(c, challengeToken);
+  let stored: TwoFactorSubject | null;
+  let ended: boolean;
+  try {
+    stored = await TotpService.loadSubject(claimed.userId);
+    // Signed out or removed since the token was issued: it must not lead to
+    // a new session (these routes do not run the auth middleware).
+    ended = await privilegedSessionEnded(claimed);
+  } catch (error) {
+    logger.error('Session check failed', toErrorMeta(error));
+    throw new TwoFactorError('unavailable', SESSION_CHECK_FAILED, 503);
   }
-  if (!(TWO_FACTOR_ROLES as readonly string[]).includes(subject.role)) {
+  // The role in the token is from sign-in time: a removed member cannot
+  // finish a pending sign-in, and a session issued for another role (e.g. a
+  // client session from before the invitation to the firm) does not count.
+  if (!stored || ended || stored.role !== claimed.role) throw signInExpired();
+  if (!(TWO_FACTOR_ROLES as readonly string[]).includes(stored.role)) {
     throw new TwoFactorError(
       'forbidden',
       'Two-factor sign-in is only available for portal accounts.',
       403
     );
   }
-  // Role in the challenge is from sign-in time; re-read it so a removed
-  // member cannot finish a pending sign-in.
-  const fresh = await TotpService.loadSubject(subject.userId);
-  if (!fresh || fresh.role !== subject.role) {
-    throw new TwoFactorError(
-      'challenge_invalid',
-      'Your sign-in has expired. Request a new sign-in link.',
-      401
-    );
-  }
-  return fresh;
+  return stored;
 }
 
 function fail(c: Context, error: unknown) {

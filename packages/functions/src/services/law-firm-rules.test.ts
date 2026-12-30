@@ -4,6 +4,7 @@ import {
   caseVisibility,
   downloadGate,
   isSubmissionOverdue,
+  checkAktenzeichen,
   isValidAktenzeichen,
   normalizeAktenzeichen,
   redownloadUntil,
@@ -15,24 +16,51 @@ import {
 const d = (iso: string) => new Date(iso);
 
 describe('Aktenzeichen', () => {
-  it('accepts 12345-YY and trims', () => {
+  it('keeps any format as typed, punctuation and leading zeros included', () => {
     expect(normalizeAktenzeichen(' 06152-26 ')).toBe('06152-26');
-    expect(isValidAktenzeichen('00001-99')).toBe(true);
+    for (const v of [
+      '00001-26',
+      '2026/0815-KC',
+      'AZ 06152.26',
+      '007',
+      'Ä-12 (b)',
+      'x'.repeat(100),
+    ])
+      expect(normalizeAktenzeichen(v)).toBe(v);
   });
 
-  it('rejects other shapes', () => {
+  it('collapses spaces and refuses what cannot be seen or printed', () => {
+    expect(normalizeAktenzeichen('KC  12 /  26')).toBe('KC 12 / 26');
+    expect(normalizeAktenzeichen('KC\u00a012')).toBe('KC 12');
+    // A decomposed umlaut is the same letter.
+    expect(normalizeAktenzeichen('A\u0308-12')).toBe('Ä-12');
     for (const v of [
-      '6152-26',
-      '06152-2026',
-      '06152/26',
-      'AZ 06152-26',
+      '\u200b\u200b',
+      '06152\u200d-26',
+      '06152\u00ad-26',
+      '\u202e06152-26',
+      '06152\t26',
+      'Ω-12',
+      '案12',
+      '12\u{1f600}',
+    ])
+      expect(checkAktenzeichen(v), JSON.stringify(v)).toEqual({
+        ok: false,
+        problem: 'characters',
+      });
+  });
+
+  it('refuses a blank, too long or multi-line value', () => {
+    for (const v of [
       '',
+      '   ',
+      '\t\n',
       null,
       undefined,
-      '061526',
-    ]) {
+      'x'.repeat(101),
+      '06152-26\n06153-26',
+    ])
       expect(isValidAktenzeichen(v)).toBe(false);
-    }
   });
 });
 
@@ -103,7 +131,8 @@ describe('downloadGate', () => {
       reason: 'The case is not released to the firm',
     });
     expect(downloadGate({ ...released, lawFirmRef: null }).ok).toBe(false);
-    expect(downloadGate({ ...released, lawFirmRef: 'abc' }).ok).toBe(false);
+    expect(downloadGate({ ...released, lawFirmRef: '  ' }).ok).toBe(false);
+    expect(downloadGate({ ...released, lawFirmRef: '2026/7' }).ok).toBe(true);
     expect(downloadGate({ ...released, lawFirmRef: '06152-26' })).toEqual({
       ok: true,
     });
@@ -168,6 +197,9 @@ describe('copy helpers', () => {
   it('builds the file name and the copy block', () => {
     expect(submissionPackFileName('06152-26', 'Sharma', 'Priya')).toBe(
       'Einreichung_06152-26_Sharma_Priya.pdf'
+    );
+    expect(submissionPackFileName('2026/0815 KC', 'Sharma', null)).toBe(
+      'Einreichung_2026_0815_KC_Sharma.pdf'
     );
     expect(
       submissionPackFileName('06152-26', 'Müller-Lüdenscheidt', null)

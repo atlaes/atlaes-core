@@ -8,9 +8,12 @@
 // And the ATLAES check's daily part (services/claim-review.ts): approved
 // claims whose earliest filing date has come go to the firm, and clients
 // waiting for that date get the "has anything changed?" mail.
+// Last, the staff tasks are compared with the work behind them
+// (services/staff-tasks/sources.ts, daily); it sends nothing.
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
+import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
 
 async function runOverdueCheck(): Promise<number | null> {
@@ -34,11 +37,23 @@ async function runReviewDaily(): Promise<{
   }
 }
 
+async function runTasksDaily(): Promise<Awaited<
+  ReturnType<typeof StaffTaskSources.daily>
+> | null> {
+  try {
+    return await StaffTaskSources.daily();
+  } catch (error) {
+    logger.error('Staff task check failed', toErrorMeta(error));
+    return null;
+  }
+}
+
 export const handler = async (_event: unknown) => {
   const overdueWarningsSent = await runOverdueCheck();
   const review = await runReviewDaily();
   try {
     const result = await ClientUpdatesService.runDaily();
+    const staffTasks = await runTasksDaily();
     return {
       statusCode: 200,
       body: JSON.stringify({
@@ -46,16 +61,19 @@ export const handler = async (_event: unknown) => {
         warnings: result.warnings.length,
         overdueWarningsSent,
         review,
+        staffTasks,
       }),
     };
   } catch (error) {
     logger.error('Client updates cron failed', toErrorMeta(error));
+    const staffTasks = await runTasksDaily();
     return {
       statusCode: 500,
       body: JSON.stringify({
         error: 'Client updates cron failed',
         overdueWarningsSent,
         review,
+        staffTasks,
       }),
     };
   }

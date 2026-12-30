@@ -47,6 +47,7 @@ import { formatLongDate } from '../client-updates/schedule';
 import { sendTaskNoticeEmail } from '../client-updates/emails/send';
 import { isDirectDrvRefund } from '../drv-pack/route';
 import { PayoutAccountsService } from '../payout-accounts';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { OpsSettingsService } from '../ops-settings';
 import {
   formalDeadline,
@@ -262,6 +263,8 @@ export class PayoutEmailService {
           });
         }
       }
+      // Alerts this run ended, escalated or described anew.
+      await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;
     } catch (error) {
       logger.error('Payout e-mails: run failed', {
@@ -686,8 +689,13 @@ export class PayoutEmailService {
         detail: a.detail,
       })
       .onConflictDoNothing({ target: payoutTasks.dedupeKey })
-      .returning({ id: payoutTasks.id });
+      .returning();
     if (!row) return false;
+    await StaffTaskSources.payoutAlertOpened(
+      db,
+      row,
+      PAYOUT_TASK_LABELS[a.task]
+    );
     // Ops get their own mail for these, every day (alertEndedPayout).
     if (a.task === 'ended_claim_payout') return true;
     const name =
@@ -990,7 +998,8 @@ export class PayoutEmailService {
         resolutionNote: note,
       })
       .where(and(eq(payoutTasks.id, taskId), eq(payoutTasks.status, 'open')))
-      .returning({ id: payoutTasks.id });
+      .returning({ claimId: payoutTasks.claimId });
+    if (row) await StaffTaskSources.payoutAlertsChanged(db, row.claimId);
     return !!row;
   }
 }

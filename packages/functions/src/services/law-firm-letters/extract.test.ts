@@ -234,6 +234,29 @@ describe('matchLetter', () => {
     ).toMatchObject({ claimId: 'c-okafor', method: 'az_vsnr' });
   });
 
+  it('finds a file number in the firm’s own format, never on its own', () => {
+    const c = cand({ ...OKAFOR, lawFirmRef: '2026/0815-KC' });
+    expect(
+      m('Ihr Zeichen: 2026/0815-KC\nHerrn\nJoseph Okafor', [SHARMA, c])
+    ).toMatchObject({ claimId: 'c-okafor', method: 'az_name' });
+    expect(m('Ihr Zeichen: 2026/0815-KC', [SHARMA, c])).toMatchObject({
+      claimId: null,
+      reason: 'az_only',
+    });
+    // Not inside a longer number, and not when it is as short as a date.
+    expect(m('Zeichen 2026/0815-KCX', [c]).reason).toBe('none');
+    expect(
+      m('Berlin, 12/2026', [cand({ ...OKAFOR, lawFirmRef: '12/2026' })]).reason
+    ).toBe('none');
+  });
+
+  it('a longer own format around the usual one is no conflict', () => {
+    const c = cand({ ...OKAFOR, lawFirmRef: '06160-26-KC' });
+    expect(
+      m('Ihr Zeichen: 06160-26-KC\nHerrn\nJoseph Okafor', [c])
+    ).toMatchObject({ claimId: 'c-okafor', method: 'az_name' });
+  });
+
   it('the birth name counts as the name, once', () => {
     const c = cand({ ...OKAFOR, lastName: 'Okafor', birthName: 'Adeyemi' });
     expect(

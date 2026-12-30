@@ -48,7 +48,22 @@ export interface PayoutEmailContent {
   customSignoff?: { html: string; text: string } | null;
   /** Footer brand (defaults to Germany Pension Refund). */
   brand?: string;
+  /** 'de' for the law firm's portal mails; default English. */
+  lang?: 'en' | 'de';
 }
+
+/** Fixed words of the layout around the content. */
+const CHROME = {
+  en: {
+    regards: 'Best regards,',
+    operatedBy: (brand: string) => `${brand} is operated by ATLAES GmbH.`,
+  },
+  de: {
+    regards: 'Mit freundlichen Grüßen',
+    operatedBy: (brand: string) =>
+      `${brand} wird von der ATLAES GmbH betrieben.`,
+  },
+};
 
 function signerBlock(s: PayoutEmailSigner): string {
   const text = `<p style="${TEXT_STYLE}">Kind regards,<br><strong>${escapeHtml(s.name)}</strong><br><span style="color:${MUTED};">${s.role ? `${escapeHtml(s.role)}<br>` : ''}${escapeHtml(s.brand)}</span></p>`;
@@ -129,6 +144,7 @@ function button(label: string, url: string): string {
 }
 
 export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
+  const chrome = CHROME[email.lang ?? 'en'];
   const body = email.blocks
     .map((b) => {
       if (b.kind === 'p') return row(paragraph(b.text));
@@ -154,7 +170,7 @@ export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
       : !email.closing && !email.signature
         ? ''
         : `${email.closing ? row(paragraph(email.closing)) : ''}
-<tr><td style="padding:0;">${paragraph(`Best regards, ${email.signature}`, MUTED)}</td></tr>`;
+<tr><td style="padding:0;">${paragraph(`${chrome.regards}${email.lang === 'de' ? '\n' : ' '}${email.signature}`, MUTED)}</td></tr>`;
   const brand = email.brand ?? GPR_BRAND;
   // Wordmark: GPR's two-line logo, otherwise the brand name.
   const logo =
@@ -166,7 +182,7 @@ export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
   const preheaderPad = '&#847;&zwnj;&nbsp;'.repeat(60);
 
   return `<!DOCTYPE html>
-<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<html lang="${email.lang ?? 'en'}" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -195,7 +211,7 @@ ${signoff}
             </td>
           </tr>
           <tr>
-            <td style="padding:20px 40px 0;font-family:${FONT};font-size:12px;line-height:18px;color:${MUTED};">${escapeHtml(brand)} is operated by ATLAES GmbH. &copy; ATLAES GmbH</td>
+            <td style="padding:20px 40px 0;font-family:${FONT};font-size:12px;line-height:18px;color:${MUTED};">${escapeHtml(chrome.operatedBy(brand))} &copy; ATLAES GmbH</td>
           </tr>
         </table>
         <!--[if mso]></td></tr></table><![endif]-->
@@ -208,6 +224,7 @@ ${signoff}
 
 /** Plain-text alternative built from the same blocks. */
 export function renderPayoutEmailText(email: PayoutEmailContent): string {
+  const chrome = CHROME[email.lang ?? 'en'];
   const parts = email.blocks.map((b) => {
     if (b.kind === 'p') return b.text;
     if (b.kind === 'bullets') return b.items.map((i) => `- ${i}`).join('\n\n');
@@ -223,10 +240,10 @@ export function renderPayoutEmailText(email: PayoutEmailContent): string {
     if (s.trustpilot) parts.push(`${s.trustpilot.label}: ${s.trustpilot.url}`);
   } else if (email.closing || email.signature) {
     if (email.closing) parts.push(email.closing);
-    parts.push(`Best regards,\n${email.signature}`);
+    parts.push(`${chrome.regards}\n${email.signature}`);
   }
   return [
     ...parts,
-    `${email.brand ?? GPR_BRAND} is operated by ATLAES GmbH. © ATLAES GmbH`,
+    `${chrome.operatedBy(email.brand ?? GPR_BRAND)} © ATLAES GmbH`,
   ].join('\n\n');
 }

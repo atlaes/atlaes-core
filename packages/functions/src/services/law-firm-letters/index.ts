@@ -48,6 +48,7 @@ import {
 import { PayoutFlowService } from '../payout-flow';
 import { ClientUpdatesService } from '../client-updates';
 import { isSurvivorClaim } from '../survivor-claim';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   classifyLetter,
   extractLetterFields,
@@ -131,6 +132,13 @@ export class LetterError extends Error {
 }
 
 type LetterRow = typeof lawFirmLetters.$inferSelect;
+
+/** How the staff task of the letter says it was closed. */
+const HANDLED_AS: Record<LetterNextStep, string> = {
+  record_decision: 'Decision recorded',
+  notify_client: 'Client request prepared',
+  mark_handled: 'Marked as handled',
+};
 
 const CASE_COLUMNS = {
   claimId: claimsTable.id,
@@ -446,6 +454,7 @@ export class LawFirmLettersService {
         },
         ipAddress: input.ip ?? null,
       });
+      await StaffTaskSources.letterReceived(tx, row.id);
       return row.id as string;
     });
 
@@ -714,6 +723,10 @@ export class LawFirmLettersService {
         resourceId: letterId,
         details: { from: letter.claimId, to: claimId, note },
       });
+      await StaffTaskSources.letterChanged(tx, letterId, {
+        actorId: actor.id,
+        reason: note ?? 'Filed to a claim',
+      });
     });
     return this.getAdmin(letterId);
   }
@@ -734,23 +747,29 @@ export class LawFirmLettersService {
     if (letter.status === 'dismissed') {
       throw new LetterError('Invalid: the letter was already dismissed', 409);
     }
-    await db
-      .update(lawFirmLetters)
-      .set({
-        status: 'dismissed',
-        nextStepStatus: null,
-        handledBy: actor.id,
-        handledAt: new Date(),
-        handledNote: note,
-        updatedAt: new Date(),
-      })
-      .where(eq(lawFirmLetters.id, letterId));
-    await db.insert(auditLogs).values({
-      userId: actor.id,
-      action: 'drv_letter_dismissed',
-      resource: 'law_firm_letter',
-      resourceId: letterId,
-      details: { note },
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(lawFirmLetters)
+        .set({
+          status: 'dismissed',
+          nextStepStatus: null,
+          handledBy: actor.id,
+          handledAt: new Date(),
+          handledNote: note,
+          updatedAt: new Date(),
+        })
+        .where(eq(lawFirmLetters.id, letterId));
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'drv_letter_dismissed',
+        resource: 'law_firm_letter',
+        resourceId: letterId,
+        details: { note },
+      });
+      await StaffTaskSources.letterChanged(tx, letterId, {
+        actorId: actor.id,
+        reason: `Dismissed: ${note}`,
+      });
     });
     return this.getAdmin(letterId);
   }
@@ -854,23 +873,29 @@ export class LawFirmLettersService {
 
     const note =
       input.action === 'mark_handled' ? input.note : (input.note ?? null);
-    await db
-      .update(lawFirmLetters)
-      .set({
-        nextStepStatus: 'done',
-        nextStepAction: input.action,
-        handledBy: actor.id,
-        handledAt: new Date(),
-        handledNote: note,
-        updatedAt: new Date(),
-      })
-      .where(eq(lawFirmLetters.id, letterId));
-    await db.insert(auditLogs).values({
-      userId: actor.id,
-      action: 'drv_letter_next_step',
-      resource: 'claim',
-      resourceId: claimId,
-      details: { letterId, action: input.action, note, ...result },
+    await db.transaction(async (tx: any) => {
+      await tx
+        .update(lawFirmLetters)
+        .set({
+          nextStepStatus: 'done',
+          nextStepAction: input.action,
+          handledBy: actor.id,
+          handledAt: new Date(),
+          handledNote: note,
+          updatedAt: new Date(),
+        })
+        .where(eq(lawFirmLetters.id, letterId));
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'drv_letter_next_step',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { letterId, action: input.action, note, ...result },
+      });
+      await StaffTaskSources.letterChanged(tx, letterId, {
+        actorId: actor.id,
+        reason: [HANDLED_AS[input.action], note].filter(Boolean).join(': '),
+      });
     });
     return { letter: await this.getAdmin(letterId), result };
   }

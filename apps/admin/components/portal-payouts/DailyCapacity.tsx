@@ -2,12 +2,13 @@
 
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { fmtDay } from '@/components/portal/ui';
+import { DateInput } from '@/components/portal/ui';
+import { SAVE_FAILED, portalError } from '@/lib/portal/errors';
+import { euro, fmtDate } from '@/lib/portal/format';
+import { transferLabel } from '@/lib/portal/labels';
 import {
   addDebit,
-  apiError,
   correctLine,
-  money,
   removeDebit,
   type QueueView,
   type RecentTransfer,
@@ -49,14 +50,13 @@ export function DailyCapacity({ view }: { view: QueueView }) {
       <div className="grid w-full gap-5 md:grid-cols-2">
         <div className="flex flex-col gap-2 rounded-2xl border border-[#c6c6c6] bg-white px-6 py-5">
           <p className="text-[13px] leading-[1.4] text-[#6b6b6b]">
-            {fmtDay(view.today)} · German time
+            {fmtDate(view.today)} · Verbleibendes Tageslimit
           </p>
           <p className="text-[30px] font-extrabold leading-[1.15] tracking-[-0.01em] text-[#002691]">
-            €{money(view.remainingTodayEur)} remaining today
+            {euro(view.remainingTodayEur)}
           </p>
           <p className="text-[14px] leading-[1.4] text-[#4b4f58]">
-            Marked paid today · €{money(paid)} of €
-            {limit.toLocaleString('en-GB')} · {pct.toFixed(1)}% used
+            Heute erfasst · {euro(paid)} · Tageslimit {euro(limit)}
           </p>
           <div className="h-2 w-full overflow-hidden rounded-[4px] bg-[#d7e4f6]">
             <div
@@ -65,21 +65,21 @@ export function DailyCapacity({ view }: { view: QueueView }) {
             />
           </div>
           <p className="text-[12px] leading-[1.4] text-[#6b6b6b]">
-            Based on recorded payments. This is the daily transfer limit, not
-            the account balance.
+            Berechnet aus den hier erfassten Überweisungen, nicht aus dem
+            Kontostand.
           </p>
         </div>
         <div className="flex flex-col gap-2 rounded-2xl border border-[#c6c6c6] bg-white px-6 py-5">
           <p className="text-[13px] leading-[1.4] text-[#6b6b6b]">
-            Next working day · {fmtDay(view.nextDay.date)}
+            Nächster Bankarbeitstag · {fmtDate(view.nextDay.date)}
           </p>
           <p className="text-[30px] font-extrabold leading-[1.15] tracking-[-0.01em] text-[#181818]">
-            €{money(view.nextDay.freeEur)}
+            {euro(view.nextDay.freeEur)}
           </p>
           <p className="text-[14px] leading-[1.4] text-[#4b4f58]">
             {view.nextDay.plannedEur > 0
-              ? `€${money(view.nextDay.plannedEur)} planned · €${money(nextLeft)} left after that`
-              : 'Nothing planned yet'}
+              ? `${euro(view.nextDay.plannedEur)} geplant · danach verbleiben ${euro(nextLeft)}`
+              : 'Keine weiteren Überweisungen geplant'}
           </p>
           <OtherDebits view={view} />
         </div>
@@ -90,8 +90,9 @@ export function DailyCapacity({ view }: { view: QueueView }) {
           role="alert"
           className="rounded-xl bg-[#fde4e2] px-4 py-3 text-[13px] leading-[1.4] text-[#8a1c13]"
         >
-          €{money(o.totalEur)} is recorded for {fmtDay(o.date)}, over the limit
-          of €{limit.toLocaleString('en-GB')}. Check the transfer dates below.
+          Für den {fmtDate(o.date)} sind {euro(o.totalEur)} erfasst. Das liegt
+          über dem Tageslimit von {euro(limit)}. Bitte prüfen Sie unten die
+          Ausführungsdaten.
         </p>
       ))}
     </div>
@@ -130,7 +131,7 @@ function OtherDebits({ view }: { view: QueueView }) {
           className="flex flex-wrap items-center gap-x-3 text-[13px] leading-[1.4] text-[#4b4f58]"
         >
           <span>
-            Other debit {fmtDay(d.paidOn)}: €{money(d.amount)}
+            Weitere Belastung am {fmtDate(d.paidOn)}: {euro(d.amount)}
             {d.note ? ` · ${d.note}` : ''}
           </span>
           <button
@@ -139,7 +140,7 @@ function OtherDebits({ view }: { view: QueueView }) {
             disabled={remove.isPending}
             onClick={() => remove.mutate(d.id)}
           >
-            Remove
+            Entfernen
           </button>
         </p>
       ))}
@@ -152,7 +153,7 @@ function OtherDebits({ view }: { view: QueueView }) {
           }}
         >
           <label className="flex flex-col gap-1 text-[12px] text-[#4b4f58]">
-            Amount (€)
+            Betrag (€)
             <input
               className={`${field} w-[110px]`}
               inputMode="decimal"
@@ -161,16 +162,15 @@ function OtherDebits({ view }: { view: QueueView }) {
             />
           </label>
           <label className="flex flex-col gap-1 text-[12px] text-[#4b4f58]">
-            Date
-            <input
-              className={field}
-              type="date"
+            Ausführungsdatum
+            <DateInput
+              className={`${field} w-[110px]`}
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={setDate}
             />
           </label>
           <label className="flex min-w-[120px] flex-1 flex-col gap-1 text-[12px] text-[#4b4f58]">
-            Note (optional)
+            Vermerk (optional)
             <input
               className={field}
               value={note}
@@ -183,20 +183,20 @@ function OtherDebits({ view }: { view: QueueView }) {
             className={primary}
             disabled={!date || !parseEuro(amount) || add.isPending}
           >
-            {add.isPending ? 'Saving…' : 'Save'}
+            {add.isPending ? 'Wird gespeichert …' : 'Belastung speichern'}
           </button>
           <button type="button" className={link} onClick={() => setOpen(false)}>
-            Cancel
+            Abbrechen
           </button>
         </form>
       ) : (
         <button type="button" className={link} onClick={() => setOpen(true)}>
-          Add another debit from this account
+          Weitere Belastung erfassen
         </button>
       )}
       {error ? (
         <p role="alert" className="text-[12px] text-[#b42318]">
-          {apiError(error, 'Could not save')}
+          {portalError(error, SAVE_FAILED)}
         </p>
       ) : null}
     </div>
@@ -215,24 +215,23 @@ export function RecentTransfers({
   return (
     <section className="flex w-full flex-col gap-3">
       <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-        Recorded in the last 14 days
+        In den letzten 14 Tagen erfasst
       </h2>
       <ul className="divide-y divide-[#e6e6e6] rounded-2xl border border-[#c6c6c6] bg-white">
         {rows.map((r) => (
           <li key={r.id} className="px-4 py-3">
             <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-[13px] leading-[1.4] text-[#181818]">
               <span className="w-[96px] text-[#4b4f58]">
-                {fmtDay(r.paidOn)}
+                {fmtDate(r.paidOn)}
               </span>
               <span className="min-w-[160px] flex-1 font-semibold">
                 {r.clientName}
               </span>
               <span className="w-[200px] text-[#4b4f58]">
-                {r.kind === 'atlaes' ? 'ATLAES invoice' : 'Client payment'}
-                {r.parts > 1 ? ` · part ${r.part} of ${r.parts}` : ''}
+                {transferLabel(r)}
               </span>
               <span className="w-[110px] text-right font-semibold tabular-nums">
-                €{money(r.amount)}
+                {euro(r.amount)}
               </span>
               <button
                 type="button"
@@ -240,7 +239,7 @@ export function RecentTransfers({
                 aria-expanded={editing === r.id}
                 onClick={() => setEditing(editing === r.id ? null : r.id)}
               >
-                Correct
+                Korrigieren
               </button>
             </div>
             {editing === r.id && (
@@ -293,15 +292,13 @@ function Correction({
           checked={kind === 'date'}
           onChange={() => setKind('date')}
         />
-        The date is wrong. It was sent on
-        <input
-          className={field}
-          type="date"
-          aria-label="Correct transfer date"
+        Das Datum ist falsch. Die Überweisung wurde ausgeführt am
+        <DateInput
+          className={`${field} w-[110px]`}
+          aria-label="Richtiges Ausführungsdatum"
           value={date}
-          max={today}
           disabled={kind !== 'date'}
-          onChange={(e) => setDate(e.target.value)}
+          onChange={setDate}
         />
       </label>
       <label className="flex items-center gap-2">
@@ -311,11 +308,11 @@ function Correction({
           checked={kind === 'not_sent'}
           onChange={() => setKind('not_sent')}
         />
-        It was not sent, or the bank returned it. The line opens again and
-        ATLAES is told.
+        Die Überweisung wurde nicht ausgeführt oder kam zurück. Sie wird wieder
+        geöffnet und ATLAES wird informiert.
       </label>
       <label className="flex flex-col gap-1">
-        What happened
+        Was ist passiert?
         <input
           className={field}
           value={reason}
@@ -330,18 +327,18 @@ function Correction({
           disabled={
             !reason.trim() ||
             m.isPending ||
-            (kind === 'date' && (!date || date === row.paidOn))
+            (kind === 'date' && (!date || date > today || date === row.paidOn))
           }
         >
-          {m.isPending ? 'Saving…' : 'Save correction'}
+          {m.isPending ? 'Wird gespeichert …' : 'Korrektur speichern'}
         </button>
         <button type="button" className={link} onClick={onClose}>
-          Cancel
+          Abbrechen
         </button>
       </div>
       {m.isError && (
         <p role="alert" className="text-[12px] text-[#b42318]">
-          {apiError(m.error, 'Could not save')}
+          {portalError(m.error, SAVE_FAILED)}
         </p>
       )}
     </form>

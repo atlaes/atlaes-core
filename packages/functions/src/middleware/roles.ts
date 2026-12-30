@@ -7,11 +7,16 @@ import {
   type StaffRole,
 } from '../utils/staff-roles';
 import { StaffRolesService } from '../services/staff-roles';
+import { withFileAudience } from '../utils/file-link';
+import { closedCases } from '../services/closed-cases';
 import { callerMayUse } from './caller-routes';
+import { claimOfPath, closedCaseGuard } from './closed-case-guard';
 
 declare module 'hono' {
   interface ContextVariableMap {
     staffRole: StaffRole;
+    /** The staff gate ran: the blanket /api/admin one comes first. */
+    staffGate: boolean;
   }
 }
 
@@ -24,6 +29,12 @@ export async function staffRoleOf(c: Context): Promise<StaffRole> {
   return role;
 }
 
+/** The caller's list may lag behind; a closed case is never theirs. */
+async function closedToCaller(path: string): Promise<boolean> {
+  const claimId = await claimOfPath(path);
+  return !!claimId && (await closedCases([claimId])).size > 0;
+}
+
 /**
  * Role gate for authenticated routes. Runs after `authMiddleware`, which
  * puts the decoded JWT user on the context; a route lists the roles it
@@ -34,7 +45,9 @@ export async function staffRoleOf(c: Context): Promise<StaffRole> {
  * (utils/admin-allowlist), whatever the token or the database says.
  *
  * Admins also have a staff role (utils/staff-roles). One without
- * `cases.work` (the caller) passes on the routes of ./caller-routes only.
+ * `cases.work` (the caller) passes on the routes of ./caller-routes only,
+ * and without `closed_cases.manage` closed cases are restricted
+ * (./closed-case-guard).
  */
 export const requireRole =
   (...roles: string[]) =>
@@ -54,7 +67,11 @@ export const requireRole =
       const role = await staffRoleOf(c);
       if (
         !can(role, 'cases.work') &&
-        !(can(role, 'calls.work') && (await callerMayUse(c)))
+        !(
+          can(role, 'calls.work') &&
+          (await callerMayUse(c)) &&
+          !(await closedToCaller(c.req.path))
+        )
       )
         return c.json(
           {
@@ -65,6 +82,18 @@ export const requireRole =
           },
           403
         );
+      if (c.get('staffGate')) return next();
+      c.set('staffGate', true);
+      return withFileAudience(
+        {
+          kind: 'staff',
+          userId: user.id,
+          staffRole: role,
+          claimId: /\/claims\/([^/]+)/.exec(c.req.path)?.[1] ?? null,
+        },
+        () =>
+          can(role, 'closed_cases.manage') ? next() : closedCaseGuard(c, next)
+      );
     }
     await next();
   };

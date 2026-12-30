@@ -1,0 +1,185 @@
+/**
+ * Task types and who may do what with a task (handover v1.2 ch. 02). Pure.
+ *
+ * To add a type: one entry here. An automatic type also needs its event
+ * and its "still open?" rule in services/staff-tasks/sources.ts.
+ */
+
+import type { IsoDate } from '../services/client-updates/schedule';
+import {
+  businessDayN,
+  businessDayOnOrAfter,
+  type Closures,
+} from '../services/working-days';
+import { berlinHolidays } from './berlin-holidays';
+import { can, type Capability, type StaffRole } from './staff-roles';
+
+interface TaskTypeDef {
+  label: string;
+  /** What a person needs to own a task of this type. */
+  capability: Capability;
+  /** Automatic: due this many Berlin working days after receipt. */
+  targetWorkingDays: number | null;
+}
+
+export const STAFF_TASK_TYPES = {
+  // Automatic
+  application_review: {
+    label: 'Check new application',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
+  correction_review: {
+    label: 'Check replacement document',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
+  eligibility_review: {
+    label: 'Answer free eligibility review',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
+  drv_letter: {
+    label: 'Review DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
+  // Something already went wrong: due the day it is found.
+  payout_alert: {
+    label: 'Payment check',
+    capability: 'cases.work',
+    targetWorkingDays: 0,
+  },
+  // Created by a person
+  pension_office_call: {
+    label: 'Call the pension office',
+    capability: 'calls.work',
+    targetWorkingDays: null,
+  },
+  customer_update: {
+    label: 'Client update',
+    capability: 'customer.contact',
+    targetWorkingDays: null,
+  },
+  general: {
+    label: 'Other task',
+    capability: 'cases.work',
+    targetWorkingDays: null,
+  },
+} as const satisfies Record<string, TaskTypeDef>;
+
+export type StaffTaskType = keyof typeof STAFF_TASK_TYPES;
+export const STAFF_TASK_TYPE_KEYS = Object.keys(
+  STAFF_TASK_TYPES
+) as StaffTaskType[];
+export const MANUAL_TASK_TYPES = STAFF_TASK_TYPE_KEYS.filter(
+  (t) => STAFF_TASK_TYPES[t].targetWorkingDays === null
+);
+export const isManualTaskType = (t: string) =>
+  (MANUAL_TASK_TYPES as string[]).includes(t);
+
+export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
+export type StaffTaskStatus = (typeof STAFF_TASK_STATUSES)[number];
+export const STAFF_TASK_PRIORITIES = ['normal', 'urgent'] as const;
+export type StaffTaskPriority = (typeof STAFF_TASK_PRIORITIES)[number];
+
+export type StaffTaskSource =
+  | 'claim_review'
+  | 'drv_letter'
+  | 'lead'
+  | 'payout_task';
+
+export type StaffTaskAction =
+  | 'created'
+  | 'assigned'
+  | 'reassigned'
+  | 'unassigned'
+  | 'due_date_changed'
+  | 'priority_changed'
+  | 'hard_deadline_changed'
+  | 'title_changed'
+  | 'detail_changed'
+  | 'claim_changed'
+  | 'closed'
+  | 'reopened';
+
+export interface TaskViewer {
+  id: string;
+  role: StaffRole;
+}
+
+/** Assignment never adds rights: the owner must be able to do the work. */
+export function mayOwn(role: StaffRole, type: string): boolean {
+  const def = STAFF_TASK_TYPES[type as StaffTaskType] as
+    | TaskTypeDef
+    | undefined;
+  return !!def && can(role, def.capability);
+}
+
+export function maySee(
+  viewer: TaskViewer,
+  task: { ownerId: string | null; type: string }
+): boolean {
+  if (can(viewer.role, 'cases.work')) return true;
+  return task.ownerId === viewer.id && mayOwn(viewer.role, task.type);
+}
+
+/** Close, reopen, reschedule, set the formal deadline. */
+export function mayChange(
+  viewer: TaskViewer,
+  task: { ownerId: string | null; createdBy: string | null; type: string }
+): boolean {
+  if (!maySee(viewer, task)) return false;
+  return (
+    can(viewer.role, 'tasks.manage') ||
+    task.ownerId === null ||
+    task.ownerId === viewer.id ||
+    task.createdBy === viewer.id
+  );
+}
+
+/** Lower the priority, edit the text: the owner or a manager. */
+export function mayEdit(
+  viewer: TaskViewer,
+  task: { ownerId: string | null; type: string }
+): boolean {
+  return (
+    can(viewer.role, 'cases.work') &&
+    (can(viewer.role, 'tasks.manage') || task.ownerId === viewer.id)
+  );
+}
+
+/** "Allow staff to raise priority": anyone who works on cases. */
+export function mayRaise(viewer: TaskViewer): boolean {
+  return can(viewer.role, 'cases.work');
+}
+
+/** Give it to someone (or take it): never the caller. */
+export function mayAssign(
+  viewer: TaskViewer,
+  task: { ownerId: string | null; createdBy: string | null; type: string }
+): boolean {
+  return can(viewer.role, 'cases.work') && mayChange(viewer, task);
+}
+
+/**
+ * The day after receipt is day 1; 0 = the day itself, if a working day.
+ * `closures`: what ops closed in Settings; Berlin's public holidays are
+ * always added, for every year.
+ */
+export function taskDueDate(
+  type: StaffTaskType,
+  receivedOn: IsoDate,
+  closures: Closures
+): IsoDate {
+  const n = STAFF_TASK_TYPES[type].targetWorkingDays ?? 0;
+  const year = Number(receivedOn.slice(0, 4));
+  const closed = new Set([
+    ...closures,
+    ...berlinHolidays(year),
+    ...berlinHolidays(year + 1),
+  ]);
+  return n > 0
+    ? businessDayN(receivedOn, n, closed)
+    : businessDayOnOrAfter(receivedOn, closed);
+}

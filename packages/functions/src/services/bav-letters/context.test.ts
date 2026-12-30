@@ -254,17 +254,17 @@ describe('buildBavLetterPlan', () => {
     expect(blockingFields(claim({ bavRecipientStreet: null }))).toEqual([]);
   });
 
-  it('law firm: needs the Anderkonto and a valid AZ; the client bank is not used', () => {
+  it('law firm: needs the Anderkonto; any AZ format; the client bank is not used', () => {
     const law = { ...MUSTER_2_OPTIONS, route: 'law_firm' as const };
     expect(
       blockingFields(claim({ iban: null, lawFirmRef: '06152-26' }), law)
     ).toEqual(['law_firm_bank_details']);
-    expect(
-      blockingFields(claim({ lawFirmRef: '2026/0815' }), {
-        ...law,
-        lawFirmAccount: TEST_LAW_FIRM_ACCOUNT,
-      })
-    ).toEqual(['law_firm_az']);
+    const free = buildBavLetterPlan(claim({ lawFirmRef: '2026/0815' }), {
+      ...law,
+      lawFirmAccount: TEST_LAW_FIRM_ACCOUNT,
+    });
+    expect(free.issues).toEqual([]);
+    expect(free.context.law_firm_az).toBe('2026/0815');
     const plan = buildBavLetterPlan(claim({ lawFirmRef: '06152-26' }), {
       ...law,
       lawFirmAccount: TEST_LAW_FIRM_ACCOUNT,

@@ -22,6 +22,7 @@ import { sendOpsLawFirmActivityEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { adminCaseUrl } from '../client-updates';
 import { PayoutEmailService } from '../payout-emails';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { formalDeadline, todayBerlin } from './deadlines';
 import {
   checkUpload,
@@ -554,6 +555,7 @@ export class DecisionReportService {
           sql`${payoutTasks.dedupeKey} like ${`review_issue:${inputId}%`}`
         )
       );
+    await StaffTaskSources.payoutAlertsChanged(db, r.claimId);
     await PayoutFlowService.audit(
       actor,
       'payout_customer_input_resolved',

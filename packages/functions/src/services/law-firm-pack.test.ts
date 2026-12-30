@@ -140,12 +140,10 @@ describe('firm copy fields (owner order, 20 Oct 2026)', () => {
     currentCountry: 'India',
     dateOfBirth: '1990-03-12',
     nationality: 'India',
-    germanStreet: 'Kaskelstraße 46',
-    germanPostalCode: '10317',
-    germanCity: 'Berlin',
     moveOutDate: '2024-06-30',
     lawFirmRef: '06152-26',
-    identifier: { label: 'Insurance number (VSNR)', value: '65 120390 S 512' },
+    identifier: { label: 'Versicherungsnummer', value: '65 120390 S 512' },
+    carrier: { name: 'DRV Nord', address: 'Musterweg 1, 12345 Musterstadt' },
   };
 
   it('orders name, street, house number, postal code, city, country (German)', () => {
@@ -163,11 +161,34 @@ describe('firm copy fields (owner order, 20 Oct 2026)', () => {
       ['dateOfBirth', '12.03.1990'],
       ['nationality', 'Indien'],
       ['identifier', '65 120390 S 512'],
+      ['carrier', 'DRV Nord'],
+      ['carrierAddress', 'Musterweg 1, 12345 Musterstadt'],
     ]);
     expect(f.german.map((x) => [x.key, x.value])).toEqual([
-      ['lastGermanAddress', 'Kaskelstraße 46, 10317 Berlin'],
       ['leftGermany', '30.06.2024'],
       ['aktenzeichen', '06152-26'],
+    ]);
+  });
+
+  it('uses the labels and the order of the handover (ch. 11)', () => {
+    const f = caseCopyFields(base);
+    expect(
+      [...f.address, ...f.details, ...f.german].map((x) => x.label)
+    ).toEqual([
+      'Vorname',
+      'Nachname',
+      'Straße',
+      'Hausnummer',
+      'PLZ',
+      'Ort',
+      'Land',
+      'Geburtsdatum',
+      'Staatsangehörigkeit',
+      'Versicherungsnummer',
+      'Zuständiger Rentenversicherungsträger',
+      'Versandanschrift',
+      'Wegzug aus Deutschland',
+      'Aktenzeichen',
     ]);
   });
 
