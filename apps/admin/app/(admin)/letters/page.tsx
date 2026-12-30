@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   DecisionOverride,
@@ -21,6 +22,7 @@ import {
   type AdminLetter,
   type CaseRef,
 } from '@/lib/letters-api';
+import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { LETTER_TYPE_LABELS } from '@/components/portal-letters/api';
 import {
   Button,
@@ -76,6 +78,9 @@ export default function LettersPage() {
     queryKey: ['admin-letters', view],
     queryFn: () => getLetters(view),
   });
+  // The link of a staff task names its letter: that one is open.
+  const wanted = useSearchParams().get('letter');
+  useScrollToHash(!!letters.data, wanted ?? '', wanted && `letter-${wanted}`);
 
   return (
     <div>
@@ -117,7 +122,11 @@ export default function LettersPage() {
       )}
       <div className="space-y-3">
         {letters.data?.map((l) => (
-          <LetterCard key={l.id} letter={l} />
+          <LetterCard
+            key={`${l.id}:${l.id === wanted}`}
+            letter={l}
+            initiallyOpen={l.id === wanted}
+          />
         ))}
       </div>
     </div>
@@ -128,11 +137,20 @@ export default function LettersPage() {
 const unexpectedRejection = (l: AdminLetter) =>
   l.rejectionWording && l.letterType !== 'rejection';
 
-function LetterCard({ letter: l }: { letter: AdminLetter }) {
-  const [open, setOpen] = useState(false);
+function LetterCard({
+  letter: l,
+  initiallyOpen,
+}: {
+  letter: AdminLetter;
+  initiallyOpen: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
   const s = stateOf(l);
   return (
-    <div className="rounded-lg border border-gray-200 bg-white">
+    <div
+      id={`letter-${l.id}`}
+      className="scroll-mt-24 rounded-lg border border-gray-200 bg-white"
+    >
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}

@@ -45,6 +45,7 @@ interface NavItem {
 
 /** Pages with their own capability; every other one is case work. */
 const NEEDS: Record<string, string> = {
+  '/home': 'calls.work',
   '/follow-ups': 'calls.work',
   '/partners': 'partners.manage',
   '/law-firms': 'law_firm_members.manage',
@@ -193,7 +194,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
     <div className="flex min-h-screen">
       <aside className="hidden w-56 flex-none flex-col border-r border-gray-200 bg-white md:flex">
         <div className="border-b border-gray-200 px-4 py-4">
-          <Link href={casework ? '/home' : '/follow-ups'} className="block">
+          <Link href="/home" className="block">
             <span className="block text-sm font-semibold text-brand-dark">
               CompanyPension
             </span>

@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   keepPreviousData,
   useMutation,
@@ -116,10 +117,16 @@ function answerValue(key: string, value: unknown): string {
 
 export default function EligibilityLeadsPage() {
   const can = useCan();
+  // The link of a staff task names its enquiry: that one alone, open.
+  const wanted = useSearchParams().get('lead') ?? undefined;
   const [query, setQuery] = useState<EligibilityLeadQuery>({
     type: 'review',
     ...NO_FILTERS,
+    id: wanted,
   });
+  useEffect(() => {
+    if (wanted) setQuery({ type: 'review', ...NO_FILTERS, id: wanted });
+  }, [wanted]);
   const [searchInput, setSearchInput] = useState('');
   const kind = query.type;
   const patch = (p: Partial<EligibilityLeadQuery>) =>
@@ -142,6 +149,7 @@ export default function EligibilityLeadsPage() {
   const tab = TABS.find((t) => t.kind === kind) ?? TABS[0];
   const data = leads.data;
   const filtered = !!(
+    query.id ||
     query.search ||
     query.from ||
     query.to ||
@@ -150,7 +158,7 @@ export default function EligibilityLeadsPage() {
   );
   const reset = () => {
     setSearchInput('');
-    patch(NO_FILTERS);
+    patch({ ...NO_FILTERS, id: undefined });
   };
 
   return (
@@ -175,7 +183,7 @@ export default function EligibilityLeadsPage() {
         {TABS.map((t) => (
           <button
             key={t.kind}
-            onClick={() => setQuery((q) => changeTab(q, t.kind))}
+            onClick={() => setQuery((q) => ({ ...changeTab(q, t.kind), id: undefined }))}
             className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
               kind === t.kind
                 ? 'border-brand-dark font-medium text-brand-dark'
@@ -188,6 +196,14 @@ export default function EligibilityLeadsPage() {
         ))}
       </div>
       <p className="mb-4 text-sm text-gray-500">{tab.hint}</p>
+      {query.id && (
+        <p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-gray-700">
+          Only the enquiry of your task is shown.
+          <Button size="sm" onClick={reset}>
+            Show all
+          </Button>
+        </p>
+      )}
 
       <form
         onSubmit={(e) => {
@@ -307,7 +323,12 @@ export default function EligibilityLeadsPage() {
       )}
       <div className="space-y-3">
         {data?.leads.map((l) => (
-          <LeadCard key={l.id} lead={l} kind={kind} />
+          <LeadCard
+            key={l.id}
+            lead={l}
+            kind={kind}
+            initiallyOpen={l.id === query.id}
+          />
         ))}
       </div>
       {data && (
@@ -327,11 +348,13 @@ export default function EligibilityLeadsPage() {
 function LeadCard({
   lead: l,
   kind,
+  initiallyOpen,
 }: {
   lead: EligibilityLeadListItem;
   kind: EligibilityLeadKind;
+  initiallyOpen: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const name = nameOf(l) || l.signup?.claimName || '';
   const block = blockLabel(l.blockReason);
   const a = l.answers ?? {};
