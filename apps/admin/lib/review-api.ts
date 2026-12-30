@@ -16,7 +16,31 @@ export type ReleaseBlock =
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
-  | 'file_from';
+  | 'file_from'
+  | 'files_changed'
+  | 'pack_data_missing'
+  | 'office_unknown'
+  | 'a1002_date_unknown'
+  | 'a1002_too_old';
+
+/** One point of the GPR checklist, answered for the files in `version`. */
+export interface ReviewCheck {
+  key: string;
+  label: string;
+  /** The five decisions about the certified A1002. */
+  group: 'a1002' | null;
+  /** What to write when it is not in order; then the note is required. */
+  notePrompt: string | null;
+  answer: 'ok' | 'not_ok' | null;
+  note: string | null;
+  answeredBy: string | null;
+  answeredAt: string | null;
+  /** Answered for a file that was replaced since. */
+  outdated: boolean;
+  fromEarlierApproval: boolean;
+  version: string;
+  noDocument: boolean;
+}
 
 export interface ReviewState {
   claimId: string;
@@ -27,6 +51,21 @@ export interface ReviewState {
   approvedBy: string | null;
   checklist: { key: string; label: string }[];
   checked: Record<string, true>;
+  /** GPR; null for other services, which tick `checklist`. */
+  checks: ReviewCheck[] | null;
+  a1002: {
+    certifiedOn: string | null;
+    version: string;
+    months: number;
+    /** Counted from the date on the form or from the upload; null: unknown. */
+    basis: 'form' | 'upload' | null;
+    date: string | null;
+    validUntil: string | null;
+    tooOld: boolean;
+    tooOldWhenFiled: boolean;
+  } | null;
+  /** GPR: approving does not release the claim; a person does. */
+  releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: string | null;
@@ -85,6 +124,41 @@ export async function approveReview(
     checklist,
   });
   return data.review;
+}
+
+export async function answerReviewCheck(
+  claimId: string,
+  input: {
+    item: string;
+    answer: 'ok' | 'not_ok' | null;
+    note: string | null;
+    seen: string;
+  }
+): Promise<ReviewState> {
+  const { data } = await apiClient.put(`${base(claimId)}/checks`, input);
+  return data.review;
+}
+
+export async function saveA1002Date(
+  claimId: string,
+  input: { certifiedOn: string | null; seen: string }
+): Promise<ReviewState> {
+  const { data } = await apiClient.put(`${base(claimId)}/a1002-date`, input);
+  return data.review;
+}
+
+/** GPR: the release a person selects; says what is in the way. */
+export async function releaseToFirmByPerson(claimId: string): Promise<{
+  released: boolean;
+  alreadyReleased: boolean;
+  block: ReleaseBlock | null;
+  message: string | null;
+  asked: { emailed: boolean } | null;
+}> {
+  const { data } = await apiClient.post(
+    `/admin/claims/${claimId}/law-firm/release`
+  );
+  return data;
 }
 
 export async function requestCorrection(

@@ -98,6 +98,7 @@ const REVIEW_TYPES = [
   'correction_review',
   'upload_check',
   'eligibility_review',
+  'firm_release',
   'drv_letter',
   'internal_review',
   'senior_review',
@@ -189,7 +190,7 @@ export function taskTarget(
     };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
-  if (t.source?.type === 'claim_review')
+  if (t.source?.type === 'claim_review' || t.source?.type === 'firm_release')
     return { path, hash: 'review', label: 'Open check' };
   if (t.source?.type === 'claim_upload')
     return { path, hash: 'order', label: 'Open upload' };

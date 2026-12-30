@@ -16,6 +16,7 @@ const ROWS: [Row, string][] = [
   ['correction_review', 'Replacement document to check'],
   ['upload_check', 'Uploaded document to verify'],
   ['client_request', 'Client needs help or more time'],
+  ['firm_release', 'Approved application to release to the firm'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],
   ['outside_payment', 'Payment handled outside: acknowledgement'],
