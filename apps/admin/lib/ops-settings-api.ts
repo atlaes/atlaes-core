@@ -58,6 +58,7 @@ export interface StaffTaskOwnersSetting {
   upload_check: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  outside_payment: string | null;
   payout_alert: string | null;
   /** A manager. */
   possible_duplicate: string | null;

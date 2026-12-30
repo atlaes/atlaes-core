@@ -26,7 +26,13 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const STATES = ['matched', 'assigned', 'unmatched', 'dismissed'] as const;
+const STATES = [
+  'matched',
+  'assigned',
+  'unmatched',
+  'dismissed',
+  'outside',
+] as const;
 
 /** Every incoming credit once, settled or not. */
 export function AllPaymentsTab() {

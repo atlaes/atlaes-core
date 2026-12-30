@@ -41,8 +41,8 @@ const plain = (column: unknown) =>
   sql`lower(regexp_replace(trim(coalesce(${column}, '')), '\\s+', ' ', 'g'))`;
 
 /**
- * Credits that came before the given ones, or are booked already. So of two
- * equal credits in the queue the first can be assigned in the usual way.
+ * Credits that came before the given ones, or are booked already, or
+ * are handled outside the platform. So of two equal credits in the queue the first can be assigned in the usual way.
  */
 export async function similarCredits(
   lineIds: string[],
@@ -75,11 +75,11 @@ export async function similarCredits(
       and(
         eq(other.lawFirmId, statementLines.lawFirmId),
         ne(other.id, statementLines.id),
-        inArray(other.status, ['matched', 'assigned', 'unmatched']),
+        inArray(other.status, ['matched', 'assigned', 'outside', 'unmatched']),
         or(sameAmount, sameReference),
         sql`abs(${other.valueDate} - ${statementLines.valueDate}) <= ${DUPLICATE_CREDIT_DAYS}`,
         or(
-          inArray(other.status, ['matched', 'assigned']),
+          inArray(other.status, ['matched', 'assigned', 'outside']),
           sql`(${other.createdAt}, ${other.lineNo}, ${other.id}) < (${statementLines.createdAt}, ${statementLines.lineNo}, ${statementLines.id})`
         )
       )

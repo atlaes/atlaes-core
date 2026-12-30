@@ -321,6 +321,7 @@ export const staffTaskOwnersSettingSchema = z.object({
   upload_check: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  outside_payment: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
   possible_duplicate: taskOwner,

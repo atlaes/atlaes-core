@@ -67,7 +67,7 @@ import { submissionPackVersions } from '../drizzle/schema/submission-packs';
  * shared.signatures / gpr+vbl applications was taken from the migrated
  * database (information_schema), not just the Drizzle schema, so the
  * transaction does not fail halfway. Order inside the transaction:
- *   0. return-channel letters a test user uploaded, with the
+ *   0. DRV letters a test user or staff uploaded for them, with the
  *      correspondence entries that point at their documents;
  *   1. null "actor" columns that point at a test user from rows that
  *      survive (e.g. a test user recorded as uploader) — defensive, these
@@ -263,11 +263,25 @@ export class E2eCleanupService {
         // in step 4, so the correspondence entries filing them go first).
         const letters = await tx
           .delete(lawFirmLetters)
-          .where(inArray(lawFirmLetters.uploadedBy, userIds))
+          .where(
+            or(
+              inArray(lawFirmLetters.uploadedBy, userIds),
+              // Uploaded by staff on a test claim.
+              claimIds.length
+                ? inArray(lawFirmLetters.knownClaimId, claimIds)
+                : undefined
+            )
+          )
           .returning({
             id: lawFirmLetters.id,
             documentId: lawFirmLetters.documentId,
+            channel: lawFirmLetters.channel,
+            s3Key: lawFirmLetters.s3Key,
           });
+        // The file staff uploaded belongs to the staff member.
+        for (const l of letters)
+          if (l.channel === 'staff_email' && l.documentId)
+            documentRows.push({ id: l.documentId, s3Key: l.s3Key });
         await deleteTasksOf(tx, 'drv_letter', letters);
         const letterDocIds = letters
           .map((l: { documentId: string | null }) => l.documentId)

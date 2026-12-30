@@ -282,6 +282,8 @@ export class LawFirmMonitorService {
       .where(
         and(
           eq(lawFirmLetters.lawFirmId, firmId),
+          // Its uploads on a case are in the correspondence already.
+          eq(lawFirmLetters.channel, 'firm_bulk'),
           sql`${lawFirmLetters.status} <> 'dismissed'`,
           sql`${users.role} is distinct from 'admin'`
         )

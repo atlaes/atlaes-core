@@ -107,7 +107,7 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'payments',
     label: 'Payments',
-    types: ['payout_alert', 'possible_duplicate'],
+    types: ['payout_alert', 'possible_duplicate', 'outside_payment'],
   },
   {
     key: 'internal_reviews',

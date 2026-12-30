@@ -133,6 +133,7 @@ export const LINE_STATES: Record<LineStatus, State> = {
   assigned: { label: 'Assigned by staff', tone: 'good' },
   unmatched: { label: 'Needs a case', tone: 'wait' },
   dismissed: { label: 'Dismissed', tone: 'neutral' },
+  outside: { label: 'Handled outside platform', tone: 'neutral' },
   debit: { label: 'Outgoing', tone: 'neutral' },
   duplicate: { label: 'In an earlier statement', tone: 'neutral' },
   invalid: { label: 'Could not be read', tone: 'bad' },

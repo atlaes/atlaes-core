@@ -272,6 +272,8 @@ export interface SourceTask {
   reopenReason?: string;
   /** Instead of the target: this day, or the next Berlin working day. */
   dueDate?: IsoDate;
+  /** Exactly `dueDate`, whatever day it is: agreed with somebody. */
+  exactDueDate?: boolean;
   /** Also moves a task that is open already to `dueDate`. */
   moveDueDate?: boolean;
   hardDeadline?: IsoDate | null;
@@ -292,7 +294,9 @@ export async function openForSource(
     await OpsSettingsService.forStaffTasks(tx);
   const title = t.title ?? STAFF_TASK_TYPES[t.type].label;
   const wanted = t.dueDate
-    ? taskDueDate(t.type, t.dueDate, closures, 0)
+    ? t.exactDueDate
+      ? t.dueDate
+      : taskDueDate(t.type, t.dueDate, closures, 0)
     : taskDueDate(
         t.type,
         todayBerlin(t.receivedAt),

@@ -16,7 +16,7 @@
  * takes the case back from the law firm.
  */
 
-import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
@@ -24,6 +24,7 @@ import {
   clientRequests,
   type ClientRequestRow,
 } from '../../drizzle/schema/client-requests';
+import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
 import { isMissingTable } from '../../utils/missing-table';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
@@ -287,6 +288,24 @@ export async function returnRequest(
 
 const ended = { helpAskedAt: null, expectedDate: null };
 
+/** Staff settled what came back: its files are not "to check" any more. */
+const checkedFiles = async (
+  tx: Executor,
+  before: Pick<ClientRequestRow, 'id' | 'state'>,
+  by: By
+): Promise<void> => {
+  if (before.state !== 'received') return;
+  await tx
+    .update(clientTaskDocuments)
+    .set({ reviewedAt: new Date(), reviewedBy: by.actorId })
+    .where(
+      and(
+        eq(clientTaskDocuments.customerTaskId, before.id),
+        isNull(clientTaskDocuments.reviewedAt)
+      )
+    );
+};
+
 export async function acceptRequest(
   tx: Executor,
   id: string,
@@ -309,6 +328,7 @@ export async function acceptRequest(
     closedBy: by.actorId,
     closeReason: note,
   });
+  await checkedFiles(tx, before, by);
   await addEvent(tx, row, 'accepted', by, note);
   await settled(tx, row, by, note ?? 'Accepted');
   return row;
@@ -334,6 +354,7 @@ export async function closeRequest(
     closedBy: by.actorId,
     closeReason: reason,
   });
+  await checkedFiles(tx, before, by);
   await addEvent(tx, row, 'closed', by, reason);
   await settled(tx, row, by, reason);
   return row;
@@ -405,6 +426,7 @@ export async function reopenRequest(
     closedBy: null,
     closeReason: null,
   });
+  await checkedFiles(tx, before, by);
   await addEvent(tx, row, 'reopened', by, input.reason, {
     part: row.part,
     dueDate: row.dueDate,

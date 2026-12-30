@@ -395,7 +395,7 @@ export async function incomingPayments(opts: {
       coalesce(l.payer, '') as payer, l.status, l.claim_id, r.payout_release_id
     from claims.statement_lines l
     left join claims.funds_receipts r on r.statement_line_id = l.id
-    where l.status in ('matched', 'assigned', 'unmatched', 'dismissed') and l.amount > 0 and l.value_date is not null
+    where l.status in ('matched', 'assigned', 'unmatched', 'dismissed', 'outside') and l.amount > 0 and l.value_date is not null
     union all
     select r.id, 'by_hand', c.law_firm_id, null, null, r.value_date,
       r.amount_received, coalesce(p.statement_reference, ''), '', 'assigned',

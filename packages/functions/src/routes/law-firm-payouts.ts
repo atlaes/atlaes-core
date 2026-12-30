@@ -8,6 +8,7 @@
  *    queue, small-refund settlement list, invoice corrections).
  */
 
+import { outsidePayments } from './drv-letters-admin';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { Context, Next } from 'hono';
@@ -401,6 +402,7 @@ export const adminPayouts = new Hono();
 
 adminPayouts.use('*', authMiddleware, requireRole('admin'));
 adminPayouts.use('/small-refunds.csv', requireCapability('finance.view'));
+adminPayouts.route('/', outsidePayments);
 
 /** "Priority payout requested" for one payout; reason null clears it. */
 adminPayouts.put(

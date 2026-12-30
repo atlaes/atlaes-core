@@ -45,6 +45,7 @@ import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
+import { ClaimLettersCard } from '@/components/ClaimLettersCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -827,6 +828,7 @@ export default function ClaimDetailPage() {
                 </p>
               </Section>
             )}
+            {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
             <ClientEmailsCard
               claimId={claim.id}
               firstName={claim.firstName ?? userInfo?.firstName ?? null}

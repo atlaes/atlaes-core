@@ -21,6 +21,7 @@ import {
   CLAIM_PAYOUT_TARGETS,
   CLAIM_SUBMISSION_HOLDS,
 } from '../drizzle/schema/claims';
+import { claimLetters } from './drv-letters-admin';
 import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
@@ -63,6 +64,7 @@ const admin = new Hono();
 
 // All routes require auth + admin
 admin.use('*', authMiddleware, adminMiddleware);
+admin.route('/', claimLetters);
 
 // ============================================================
 // Dashboard Stats

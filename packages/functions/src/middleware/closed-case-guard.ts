@@ -135,7 +135,11 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
-  `POST /api/admin/letters/${ID}/(assign|dismiss|complete)`,
+  `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|duplicate|outside)`,
+  `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
+  // A late letter of the pension office, and checking what came in.
+  `POST ${CLAIM}/drv-letters`,
+  `POST ${CLAIM}/client-files/${ID}/reviewed`,
   // Staff tasks are the follow-up work itself: a call, a client update or
   // a general task on a closed claim can be added and worked.
   `POST /api/admin/staff-tasks`,

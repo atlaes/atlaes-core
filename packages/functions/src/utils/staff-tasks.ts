@@ -51,6 +51,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
+  // A payment of a case outside the platform; due on the agreed day, and
+  // without one on the next working day.
+  outside_payment: {
+    label: 'Payment handled outside: get the acknowledgement',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -141,7 +148,8 @@ export type StaffTaskSource =
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'
-  | 'office_action';
+  | 'office_action'
+  | 'outside_handoff';
 
 export type StaffTaskAction =
   | 'created'

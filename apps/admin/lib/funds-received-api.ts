@@ -9,6 +9,7 @@ export type LineStatus =
   | 'assigned'
   | 'unmatched'
   | 'dismissed'
+  | 'outside'
   | 'debit'
   | 'duplicate'
   | 'invalid';

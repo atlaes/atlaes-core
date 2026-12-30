@@ -75,6 +75,7 @@ import {
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
 import {
+  OUTSIDE_CREDIT,
   auditReassignment,
   bookedElsewhere,
   type BookedElsewhere,
@@ -345,9 +346,11 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   } catch (error) {
     if (error instanceof KnownElsewhere) {
       const reason =
-        error.known.kind === 'returned_line'
-          ? 'This credit was already booked once and came back when its release was cancelled.'
-          : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
+        error.known.kind === 'outside'
+          ? OUTSIDE_CREDIT
+          : error.known.kind === 'returned_line'
+            ? 'This credit was already booked once and came back when its release was cancelled.'
+            : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
       if (mayNotMove)
         return (await denyWithout(c, 'money.reassign', reason)) ?? mayNotMove;
       if (!confirmReassignment)

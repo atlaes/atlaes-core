@@ -396,6 +396,11 @@ export interface ContactInput {
   /** Free e-mail variables for the draft (dates as ISO; formatted on render). */
   details?: Record<string, string | null> | null;
   loggedByName?: string | null;
+  /**
+   * Documents forwarded: which of the returned files (ids of the claim's
+   * client files). They count as checked; the others keep their task.
+   */
+  forwardedFileIds?: string[];
 }
 
 export interface Actor {
@@ -1802,8 +1807,20 @@ export class ClientUpdatesService {
       );
       const back = asked.filter((r) => r.state === 'received');
       const reason = 'Documents forwarded to the pension office';
+      const { ClientFilesService } = await import('../client-files');
       await db.transaction(async (tx: any) => {
-        for (const r of back) await acceptRequest(tx, r.id, by, reason);
+        // Only the files that were sent on count as checked. A request with
+        // others stays with staff.
+        for (const r of back)
+          if (
+            await ClientFilesService.requestForwarded(
+              tx,
+              r,
+              input.forwardedFileIds ?? [],
+              actor.id
+            )
+          )
+            await acceptRequest(tx, r.id, by, reason);
         if (!back.length && asked.length === 1)
           await closeRequest(tx, asked[0].id, by, reason);
       });
@@ -3731,7 +3748,8 @@ export class ClientUpdatesService {
     if (invalid) throw new Error(invalid);
     const ext = file.name.split('.').pop() || 'bin';
     const s3Key = `claims/${row.id}/letters/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    await uploadFile(s3Key, bytes, file.type);
     const [doc] = await db
       .insert(documents)
       .values({
@@ -3776,6 +3794,18 @@ export class ClientUpdatesService {
       row.id,
       { letterId: letter.id, documentId: doc.id }
     );
+    const { letterArrived } = await import('../drv-letters/intake');
+    await letterArrived({
+      channel: 'client_letter',
+      claimId: row.id,
+      documentId: doc.id,
+      uploadedBy: userId,
+      file: { name: file.name, type: file.type, size: file.size, s3Key },
+      bytes,
+      receivedDate: meta.receivedDate,
+      note: meta.note,
+      source: { type: 'client_letter', id: letter.id },
+    });
     return { letterId: letter.id, documentId: doc.id };
   }
 

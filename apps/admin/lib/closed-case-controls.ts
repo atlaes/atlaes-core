@@ -36,6 +36,7 @@ export const CLAIM_CONTROLS = {
   paymentReceipt: true,
   payoutTasks: true,
   clientReports: true,
+  clientFiles: true,
 } as const;
 export type ClaimControl = keyof typeof CLAIM_CONTROLS;
 

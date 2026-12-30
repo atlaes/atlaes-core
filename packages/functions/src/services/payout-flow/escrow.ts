@@ -14,7 +14,15 @@
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  notInArray,
+  sql,
+} from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
@@ -308,6 +316,8 @@ export class PayoutEscrowService {
           'The client uploaded a copy of the decision. Check it, record who received it and when, verify the notification date and the objection deadline with Vividius and publish it.',
       }
     );
+    const { decisionArrived } = await import('../drv-letters/intake');
+    await decisionArrived(view.id, userId);
     return { decisionId: view.id };
   }
 
@@ -1156,7 +1166,9 @@ export class PayoutEscrowService {
   static async resolveTasksByKind(
     claimId: string,
     kinds: PayoutTaskKind[],
-    actorId: string | null
+    actorId: string | null,
+    /** Dedupe keys of alerts that stay open. */
+    except: string[] = []
   ): Promise<void> {
     await db
       .update(payoutTasks)
@@ -1170,7 +1182,8 @@ export class PayoutEscrowService {
         and(
           eq(payoutTasks.claimId, claimId),
           eq(payoutTasks.status, 'open'),
-          inArray(payoutTasks.kind, kinds)
+          inArray(payoutTasks.kind, kinds),
+          except.length ? notInArray(payoutTasks.dedupeKey, except) : undefined
         )
       );
     await StaffTaskSources.payoutAlertsChanged(db, claimId);

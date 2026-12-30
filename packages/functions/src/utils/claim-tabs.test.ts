@@ -30,6 +30,7 @@ describe('tabs of the claim page', () => {
     expect(claimTabOf('dates', null)).toBe('overview');
     // Also with ?askLetter=<letter id>, which is no tab.
     expect(claimTabOf('client-requests', null)).toBe('documents');
+    expect(claimTabOf('client-files', null)).toBe('communication');
     expect(claimTabOf('internal-reviews', null)).toBe('overview');
     expect(claimTabOf('privacy', null)).toBe('client');
     expect(claimTabOf('review', null)).toBe('documents');

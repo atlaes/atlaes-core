@@ -255,6 +255,11 @@ export const clientTaskDocuments = claims.table(
       .notNull()
       .references(() => documents.id),
     uploadedBy: uuid('uploaded_by').references(() => users.id),
+    /** Staff checked it (0079). */
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    reviewedBy: uuid('reviewed_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
     // Staff took this file out of its round (migration 0075).
     removedAt: timestamp('removed_at', { withTimezone: true }),

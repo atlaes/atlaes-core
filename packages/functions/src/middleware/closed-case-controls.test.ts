@@ -126,6 +126,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
   clientReports: [`POST ${PAYOUT}/customer-inputs/x1/resolve`],
+  clientFiles: [
+    'POST /api/admin/claims/c1/drv-letters',
+    'POST /api/admin/claims/c1/client-files/f1/reviewed',
+  ],
 };
 
 const controls = Object.keys(CLAIM_CONTROLS) as ClaimControl[];

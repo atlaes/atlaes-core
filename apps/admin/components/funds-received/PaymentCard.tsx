@@ -23,6 +23,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnly } from '@/components/ManagerOnly';
+import { OutsideForm } from '@/components/OutsideHandoff';
 
 /**
  * One credit of Needs attention: no case fits, it may be a duplicate, its
@@ -433,6 +434,10 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
               )}
             </section>
           )}
+          {l.status === 'unmatched' &&
+            (!l.disputed || can('money.approve_difference')) && (
+              <OutsideForm item="payment" id={l.id} onChanged={refresh} />
+            )}
         </>
       )}
     </div>

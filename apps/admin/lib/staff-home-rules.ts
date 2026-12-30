@@ -181,6 +181,12 @@ export function taskTarget(
       hash: '',
       label: 'Open payments',
     };
+  if (t.source?.type === 'outside_handoff')
+    return {
+      path: '/payments?tab=attention',
+      hash: 'outside',
+      label: 'Open payment',
+    };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')
