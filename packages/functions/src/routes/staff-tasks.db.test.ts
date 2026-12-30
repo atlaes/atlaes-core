@@ -502,14 +502,17 @@ describe('roles', () => {
 
 let letterNo = 0;
 async function uploadLetter(): Promise<string> {
-  const file = new File([`letter ${tag} ${letterNo++}`], 'letter.pdf', {
-    type: 'application/pdf',
-  });
-  const { letter } = await LawFirmLettersService.upload({
+  const name = `letter-${tag}-${letterNo++}.pdf`;
+  const file = new File([name], name, { type: 'application/pdf' });
+  await LawFirmLettersService.upload({
     firmId,
     userId: ids.client,
     file,
   });
+  const [letter] = await db
+    .select({ id: lawFirmLetters.id })
+    .from(lawFirmLetters)
+    .where(eq(lawFirmLetters.fileName, name));
   return letter.id;
 }
 async function letterTask(letterId: string) {

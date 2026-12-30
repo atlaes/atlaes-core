@@ -304,7 +304,7 @@ describe('law firm rights per person', () => {
 
   it('refuses every endpoint to a member without its right, firm admin or not', async () => {
     const all = endpoints();
-    expect(all.length).toBeGreaterThanOrEqual(24);
+    expect(all.length).toBeGreaterThanOrEqual(23);
     for (const missing of LAW_FIRM_RIGHTS) {
       const who = await makeMember(
         `no-${missing}`,
@@ -349,107 +349,176 @@ describe('law firm rights per person', () => {
       .where(eq(lawFirmMembers.id, payouts.member.id));
   });
 
-  it('keeps bank data and the decision out of the case without the payout right', async () => {
-    const url = `/api/law-firm/claims/${claimId}`;
-    const who = await makeMember('filing-letters', ['filing', 'letters']);
-    const text = await (await request('GET', url, who.token)).text();
-    const body = JSON.parse(text);
-    expect(body.claim.claimant.ibanMasked).toBeNull();
-    expect(body.claim.claimant.accountHolderName).toBeNull();
-    expect(body.claim.payoutTarget).toBeNull();
-    expect(text).not.toContain('Holder Carter');
-    expect(body.correspondence.map((c: { id: string }) => c.id)).toEqual([
-      letterId,
-    ]);
-    const download = (id: string) =>
-      request('GET', `${url}/correspondence/${id}/download`, who.token);
-    expect((await download(letterId)).status).toBe(200);
-    expect((await download(decisionLetterId)).status).toBe(404);
+  /** Letters on the case itself exist for the other services only. */
+  const otherService = async (run: () => Promise<void>) => {
+    const set = (caseType: string) =>
+      db
+        .update(claimsTable)
+        .set({ caseType })
+        .where(eq(claimsTable.id, claimId));
+    await set('bav_cashout');
+    try {
+      await run();
+    } finally {
+      await set('drv_refund');
+    }
+  };
 
-    const filing = await makeMember('filing', ['filing']);
-    const own = await (await request('GET', url, filing.token)).json();
-    expect(own.correspondence).toEqual([]);
-  });
-
-  it('shows letter events only to those who may see the letter', async () => {
+  it('a DRV case shows no letter and no letter event, and takes no upload', async () => {
     const url = `/api/law-firm/claims/${claimId}`;
-    const event = (metadata: object) => ({
+    const who = await makeMember('drv-letters', LAW_FIRM_RIGHTS.slice());
+    await db.insert(claimWorkflowStates).values({
       claimId,
       state: 'submitted',
       triggeredBy: 'law_firm',
-      metadata: { type: 'law_firm_event', ...metadata },
-    });
-    await db.insert(claimWorkflowStates).values([
-      event({ event: 'downloaded', note: 'plain event' }),
-      event({
-        event: 'correspondence_uploaded',
-        correspondenceId: letterId,
-        note: 'note on a letter',
-      }),
-      event({
-        event: 'correspondence_uploaded',
-        correspondenceId: decisionLetterId,
-        note: 'Bescheid 6.768,32 EUR an Kunde',
-      }),
-      event({
+      metadata: {
+        type: 'law_firm_event',
         event: 'drv_letter_received',
         correspondenceId: decisionLetterId,
         letterType: 'refund_decision',
-      }),
-    ]);
-    const seen = async (tag: string, rights: LawFirmRight[]) => {
-      const who = await makeMember(tag, rights);
-      const body = await (await request('GET', url, who.token)).json();
-      await db
-        .delete(lawFirmMembers)
-        .where(eq(lawFirmMembers.id, who.member.id));
-      return body.events
-        .map((e: { event: string; note: string | null }) => e.note ?? e.event)
-        .sort();
-    };
-    expect(await seen('ev-filing', ['filing'])).toEqual(['plain event']);
-    expect(await seen('ev-letters', ['filing', 'letters'])).toEqual([
-      'note on a letter',
-      'plain event',
-    ]);
-    expect(await seen('ev-payouts', ['filing', 'letters', 'payouts'])).toEqual([
-      'Bescheid 6.768,32 EUR an Kunde',
-      'drv_letter_received',
-      'note on a letter',
-      'plain event',
-    ]);
-    // ATLAES still sees everything.
-    const ops = await request(
-      'GET',
-      `/api/admin/claims/${claimId}/correspondence`,
-      adminUser.token
+        note: 'only for the test',
+      },
+    });
+    const text = await (await request('GET', url, who.token)).text();
+    expect(JSON.parse(text).correspondence).toEqual([]);
+    expect(text).not.toMatch(/drv_letter_received|refund_decision/);
+    expect(
+      (
+        await request(
+          'GET',
+          `${url}/correspondence/${letterId}/download`,
+          who.token
+        )
+      ).status
+    ).toBe(404);
+    const form = new FormData();
+    form.append(
+      'file',
+      new File(['%PDF-1.4'], 'brief.pdf', { type: 'application/pdf' })
     );
-    expect((await ops.json()).events).toHaveLength(4);
+    const res = await app.request(`http://localhost${url}/correspondence`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${who.token}` },
+      body: form,
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toContain('Posteingang');
+    // One person per firm holds the payout right.
+    await db.delete(lawFirmMembers).where(eq(lawFirmMembers.id, who.member.id));
+    await db
+      .delete(claimWorkflowStates)
+      .where(eq(claimWorkflowStates.claimId, claimId));
   });
 
-  it('closes the letters together with the case after the 24 hours', async () => {
-    const who = await makeMember('late', ['filing', 'letters']);
-    const url = `/api/law-firm/claims/${claimId}/correspondence/${letterId}/download`;
-    const set = (submitted: Date | null, saved: Date | null) =>
-      db
-        .update(claimsTable)
-        .set({ lawFirmSubmittedAt: submitted, lawFirmSubmissionSavedAt: saved })
-        .where(eq(claimsTable.id, claimId));
-    try {
-      await set(new Date(), new Date());
-      expect((await request('GET', url, who.token)).status).toBe(200);
-      await set(new Date(), new Date(Date.now() - 25 * 3600_000));
-      expect((await request('GET', url, who.token)).status).toBe(404);
+  it('keeps bank data and the decision out of the case without the payout right', () =>
+    otherService(async () => {
+      const url = `/api/law-firm/claims/${claimId}`;
+      const who = await makeMember('filing-letters', ['filing', 'letters']);
+      const text = await (await request('GET', url, who.token)).text();
+      const body = JSON.parse(text);
+      expect(body.claim.claimant.ibanMasked).toBeNull();
+      expect(body.claim.claimant.accountHolderName).toBeNull();
+      expect(body.claim.payoutTarget).toBeNull();
+      expect(text).not.toContain('Holder Carter');
+      expect(body.correspondence.map((c: { id: string }) => c.id)).toEqual([
+        letterId,
+      ]);
+      const download = (id: string) =>
+        request('GET', `${url}/correspondence/${id}/download`, who.token);
+      expect((await download(letterId)).status).toBe(200);
+      expect((await download(decisionLetterId)).status).toBe(404);
+
+      const filing = await makeMember('filing', ['filing']);
+      const own = await (await request('GET', url, filing.token)).json();
+      expect(own.correspondence).toEqual([]);
+    }));
+
+  it('shows letter events only to those who may see the letter', () =>
+    otherService(async () => {
+      const url = `/api/law-firm/claims/${claimId}`;
+      const event = (metadata: object) => ({
+        claimId,
+        state: 'submitted',
+        triggeredBy: 'law_firm',
+        metadata: { type: 'law_firm_event', ...metadata },
+      });
+      await db.insert(claimWorkflowStates).values([
+        event({ event: 'downloaded', note: 'plain event' }),
+        event({
+          event: 'correspondence_uploaded',
+          correspondenceId: letterId,
+          note: 'note on a letter',
+        }),
+        event({
+          event: 'correspondence_uploaded',
+          correspondenceId: decisionLetterId,
+          note: 'Bescheid 6.768,32 EUR an Kunde',
+        }),
+        event({
+          event: 'drv_letter_received',
+          correspondenceId: decisionLetterId,
+          letterType: 'refund_decision',
+        }),
+      ]);
+      const seen = async (tag: string, rights: LawFirmRight[]) => {
+        const who = await makeMember(tag, rights);
+        const body = await (await request('GET', url, who.token)).json();
+        await db
+          .delete(lawFirmMembers)
+          .where(eq(lawFirmMembers.id, who.member.id));
+        return body.events
+          .map((e: { event: string; note: string | null }) => e.note ?? e.event)
+          .sort();
+      };
+      expect(await seen('ev-filing', ['filing'])).toEqual(['plain event']);
+      expect(await seen('ev-letters', ['filing', 'letters'])).toEqual([
+        'note on a letter',
+        'plain event',
+      ]);
+      expect(
+        await seen('ev-payouts', ['filing', 'letters', 'payouts'])
+      ).toEqual([
+        'Bescheid 6.768,32 EUR an Kunde',
+        'drv_letter_received',
+        'note on a letter',
+        'plain event',
+      ]);
+      // ATLAES still sees everything.
       const ops = await request(
         'GET',
-        `/api/admin/claims/${claimId}/correspondence/${letterId}/download`,
+        `/api/admin/claims/${claimId}/correspondence`,
         adminUser.token
       );
-      expect(ops.status).toBe(200);
-    } finally {
-      await set(null, null);
-    }
-  });
+      expect((await ops.json()).events).toHaveLength(4);
+    }));
+
+  it('closes the letters together with the case after the 24 hours', () =>
+    otherService(async () => {
+      const who = await makeMember('late', ['filing', 'letters']);
+      const url = `/api/law-firm/claims/${claimId}/correspondence/${letterId}/download`;
+      const set = (submitted: Date | null, saved: Date | null) =>
+        db
+          .update(claimsTable)
+          .set({
+            lawFirmSubmittedAt: submitted,
+            lawFirmSubmissionSavedAt: saved,
+          })
+          .where(eq(claimsTable.id, claimId));
+      try {
+        await set(new Date(), new Date());
+        expect((await request('GET', url, who.token)).status).toBe(200);
+        await set(new Date(), new Date(Date.now() - 25 * 3600_000));
+        expect((await request('GET', url, who.token)).status).toBe(404);
+        const ops = await request(
+          'GET',
+          `/api/admin/claims/${claimId}/correspondence/${letterId}/download`,
+          adminUser.token
+        );
+        expect(ops.status).toBe(200);
+      } finally {
+        await set(null, null);
+      }
+    }));
 
   it('the general document list has no law-firm files, but the person’s own uploads', async () => {
     const who = await makeMember('docs', ['filing']);
