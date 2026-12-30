@@ -393,7 +393,7 @@ const page: CountryPageData = {
         },
         {
           t: 'p',
-          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From Mexico that means paper — form V0901 goes by post, since ordinary email is not accepted for identity reasons and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body, from Mexico in practice the Embassy, or a notario público or bank where its certification is accepted for that form. In a managed claim, the analog step is a single page we prepare for you. The form is explained section by section in our V0901 guide.',
+          x: 'You may apply directly to Deutsche Rentenversicherung without using our service; the pension office charges no application fee. From Mexico that means paper — form V0901 goes by post, since ordinary email is not accepted for identity reasons and fax has been discontinued. In a self-filed claim, the official application form provides for your personal data to be certified on the form itself — so the application travels to the certifying body, from Mexico in practice the Embassy, or a notario público or bank where its certification is accepted for that form. In a managed claim, the analog step is a single page we prepare for you. In the managed route, we prepare your application, our German partner law firm reviews and submits it, and our fee is due only after a successful refund. The form is explained section by section in our V0901 guide.',
           sp: [
             {
               k: 'a',
