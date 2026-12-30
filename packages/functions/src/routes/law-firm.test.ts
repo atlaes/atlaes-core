@@ -1142,6 +1142,46 @@ describe('Law firm portal routes', () => {
           });
         });
 
+        it('the note about a cut-off sending goes once staff act', async () => {
+          const { claim, draft } = await prepared(false);
+          const cutOff = async () => {
+            await testClient`
+              UPDATE claims.client_update_tasks
+              SET status = 'sending', updated_at = now() - interval '90 minutes'
+              WHERE id = ${draft.id}::uuid`;
+            await ClientUpdatesService.runDaily();
+          };
+          const note = async () =>
+            (await drafts(claim.id))[0].variables?.__sendInterrupted;
+          const before = (await drafts(claim.id))[0];
+          await cutOff();
+          expect(await note()).toBe('true');
+          const saved = await updates('PATCH', `/tasks/${draft.id}`, {
+            draftSubject: 'Checked by staff',
+          });
+          expect(saved.status).toBe(200);
+          expect(await note()).toBeUndefined();
+          // Everything else on the draft stays.
+          expect((await drafts(claim.id))[0].variables).toEqual(
+            before.variables
+          );
+
+          await cutOff();
+          expect(await note()).toBe('true');
+          const mail = vi
+            .spyOn(clientMail, 'sendClientUpdateEmail')
+            .mockResolvedValue(true);
+          try {
+            const sent = await updates('POST', `/tasks/${draft.id}/send`, {});
+            expect(sent.status).toBe(200);
+          } finally {
+            mail.mockRestore();
+          }
+          const row = (await drafts(claim.id))[0];
+          expect(row.status).toBe('sent');
+          expect(row.variables).toEqual(before.variables);
+        });
+
         it.each([
           ['closed', `status = 'rejected'`],
           ['stopped', 'client_update_stopped_at = now()'],

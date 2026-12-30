@@ -1899,6 +1899,12 @@ export class ClientUpdatesService {
       set.draftBody = rendered.body;
       set.unresolvedPlaceholders = rendered.unresolved;
     }
+    // Staff looked at the draft: the note about the cut-off sending is done.
+    if (task.variables?.[SEND_INTERRUPTED]) {
+      const { [SEND_INTERRUPTED]: _seen, ...rest } =
+        set.variables ?? task.variables;
+      set.variables = rest;
+    }
     if (patch.draftSubject !== undefined) set.draftSubject = patch.draftSubject;
     if (patch.draftBody !== undefined && !rewrite && !patch.customerActionDue) {
       set.draftBody = patch.draftBody;
@@ -1908,8 +1914,7 @@ export class ClientUpdatesService {
         old?.date && old.date !== old.customerActionDate ? old.date : null;
       if (unchecked && !(stale && mentionsDate(patch.draftBody, stale)))
         set.variables = {
-          ...(task.variables ?? {}),
-          ...(set.variables ?? {}),
+          ...(set.variables ?? task.variables ?? {}),
           [DEADLINE_MARK]: 'true',
         };
       set.unresolvedPlaceholders = [
@@ -2198,6 +2203,7 @@ export class ClientUpdatesService {
           sentBy: actor.id,
           sentSubject: task.draftSubject,
           sentBody: task.draftBody,
+          variables: sql`${clientUpdateTasks.variables} - ${SEND_INTERRUPTED}::text`,
           promisedUpdateDate: nextDue,
           updatedAt: new Date(),
         })
