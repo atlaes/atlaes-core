@@ -21,4 +21,16 @@ WHERE c."last_customer_activity_at" IS NULL
 			WHERE d."claim_id" = c."id"
 		)
 	);--> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "claims_user_id_idx" ON "claims"."claims" USING btree ("user_id");
+CREATE INDEX IF NOT EXISTS "claims_user_id_idx" ON "claims"."claims" USING btree ("user_id");--> statement-breakpoint
+-- The account a sign-up led to. Matching by e-mail alone loses the claim
+-- when staff change the client's e-mail address.
+ALTER TABLE "gpr"."leads" ADD COLUMN IF NOT EXISTS "user_id" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "leads_user_id_idx" ON "gpr"."leads" USING btree ("user_id");--> statement-breakpoint
+-- Existing sign-ups: the account with the same address (both are stored in
+-- lower case). A link that is already there stays.
+UPDATE "gpr"."leads" l
+SET "user_id" = u."id"
+FROM "shared"."users" u
+WHERE l."user_id" IS NULL
+	AND l."type" = 'gpr-elig-signup'
+	AND u."email" = l."email";

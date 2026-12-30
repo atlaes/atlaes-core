@@ -79,6 +79,8 @@ export const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD')
   .refine((v) => {
+    // Postgres has no year 0.
+    if (v.startsWith('0000')) return false;
     const t = Date.parse(`${v}T00:00:00Z`);
     return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === v;
   }, 'Invalid date');

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
 import { claimCase } from './client-updates/case-columns';
 import { db } from '../utils/db';
@@ -734,11 +735,14 @@ function hasNewAnswer(existing: Claim, data: Partial<ClaimData>): boolean {
     ...existing,
     bankDetailsDeferred: !!existing.bankDetailsDeferredAt,
   } as unknown as Record<string, unknown>;
+  // As stored in jsonb. Compared without regard to the order of keys:
+  // Postgres returns them in its own.
   const norm = (v: unknown) =>
-    v === undefined || v === '' ? null : JSON.stringify(v);
+    v === undefined || v === '' ? null : JSON.parse(JSON.stringify(v));
   return Object.entries(data).some(
     ([key, value]) =>
-      value !== undefined && norm(value) !== norm(stored[key] ?? null)
+      value !== undefined &&
+      !isDeepStrictEqual(norm(value), norm(stored[key] ?? null))
   );
 }
 

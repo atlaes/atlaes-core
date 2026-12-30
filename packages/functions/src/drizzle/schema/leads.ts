@@ -10,6 +10,7 @@ import {
   text,
 } from 'drizzle-orm/pg-core';
 import { gpr } from './gpr';
+import { users } from './shared';
 
 /**
  * Lead capture (replaces the Google Apps Script endpoint v7.3 and its
@@ -39,6 +40,11 @@ export const leads = gpr.table(
     email: varchar('email', { length: 255 }).notNull(),
     firstName: varchar('first_name', { length: 100 }),
     lastName: varchar('last_name', { length: 100 }),
+    // The account a sign-up (gpr-elig-signup) led to (migration 0071). Kept
+    // when staff change the account's e-mail; NULL until the first sign-in.
+    userId: uuid('user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
 
     // Waiting-period reminder (§ 7 UWG: only with the explicit opt-in)
     reminderOptIn: boolean('reminder_opt_in').notNull().default(false),
@@ -115,6 +121,7 @@ export const leads = gpr.table(
   },
   (table) => ({
     emailIdx: index('leads_email_idx').on(table.email),
+    userIdx: index('leads_user_id_idx').on(table.userId),
     reminderIdx: index('leads_reminder_due_idx').on(
       table.reminderOptIn,
       table.reminderSentAt,

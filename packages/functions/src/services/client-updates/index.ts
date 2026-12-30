@@ -3001,6 +3001,8 @@ export class ClientUpdatesService {
         ...task,
         documentsReceivedAt: new Date().toISOString(),
       },
+      // Only the client gets here, for every kind of request.
+      lastCustomerActivityAt: new Date(),
     });
     if (task.source === 'review') {
       // A correction asked in the ATLAES check: back up for the check

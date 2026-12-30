@@ -4,6 +4,7 @@
  * open the list (handover v1.2 ch. 03).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { randomUUID } from 'crypto';
 import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { Hono } from 'hono';
@@ -20,7 +21,12 @@ import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { leads, type NewLead } from '../drizzle/schema/leads';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import type { StaffRole } from '../utils/staff-roles';
+import { ClaimReviewService } from '../services/claim-review';
 import { ClaimsApplicationService } from '../services/claims-application';
+import { ClientDetailsService } from '../services/client-details-admin';
+import { claimCase } from '../services/client-updates/case-columns';
+import { ClientUpdatesService } from '../services/client-updates';
+import { inheritPartnerFromLeads } from '../services/partners';
 import { adminEligibilityLeads } from './eligibility-leads';
 
 const tag = `el${Math.random().toString(36).slice(2, 9)}`;
@@ -264,12 +270,17 @@ describe('search, filters and tabs', () => {
       '?status=dormant',
       '?type=signup&status=open',
       '?from=2026-02-30',
+      // The year 0 is a date for JavaScript, but not for Postgres.
+      '?from=0000-01-01',
+      '?to=0000-12-31',
       '?from=2026-06-02&to=2026-06-01',
       '?page=0',
       '?page=x',
       '?limit=101',
     ])
       expect((await get(q)).status, q).toBe(400);
+    // The first and last days Postgres and the format both know.
+    expect((await get('?from=0001-01-01&to=9999-12-31')).status).toBe(200);
     // Empty values count as "no filter".
     expect((await get('?type=&search=&from=&status=&page=')).status).toBe(200);
   });
@@ -494,6 +505,109 @@ describe('sign-ups', () => {
     ]);
   });
 
+  describe('after staff change the e-mail of the client', () => {
+    /** A sign-up whose account has a submitted claim. */
+    const ordered = async (name: string) => {
+      const lead = await signup(name);
+      const userId = await makeUser(name);
+      const [claim] = await db
+        .insert(claimsTable)
+        .values({
+          userId,
+          caseType: 'drv_refund',
+          status: 'submitted',
+          submittedAt: new Date(),
+          lastCustomerActivityAt: new Date(),
+        })
+        .returning();
+      return { lead, userId, claim };
+    };
+    const changeEmail = (claimId: string, name: string) =>
+      ClientDetailsService.update(claimId, userIds[0], { email: mail(name) });
+    const linkedTo = async (leadId: string) => {
+      const [l] = await db
+        .select({ userId: leads.userId })
+        .from(leads)
+        .where(eq(leads.id, leadId));
+      return l.userId;
+    };
+
+    it('keeps the claim of a sign-up linked at sign-in', async () => {
+      const { lead, userId, claim } = await ordered('move');
+      await inheritPartnerFromLeads(userId, mail('move'));
+      expect(await linkedTo(lead.id)).toBe(userId);
+
+      await changeEmail(claim.id, 'fresh');
+      // By the old address, the new one, and the status filter.
+      for (const search of ['move-', 'fresh-']) {
+        const data = await list({
+          type: 'signup',
+          search,
+          status: 'order_placed',
+        });
+        expect(names(data)).toEqual(['move']);
+        expect(data.leads[0].signup).toMatchObject({
+          state: 'order_placed',
+          claimId: claim.id,
+          accountEmail: mail('fresh'),
+        });
+      }
+
+      // Somebody else who later uses the old address does not get the
+      // sign-up, and a new sign-up there is their own.
+      const other = await makeUser('move');
+      await inheritPartnerFromLeads(other, mail('move'));
+      expect(await linkedTo(lead.id)).toBe(userId);
+      expect((await row('fresh')).signup.claimId).toBe(claim.id);
+    });
+
+    it('also when the sign-up was not linked before the change', async () => {
+      const { lead, userId, claim } = await ordered('late');
+      expect(await linkedTo(lead.id)).toBeNull();
+      await changeEmail(claim.id, 'later');
+      expect(await linkedTo(lead.id)).toBe(userId);
+      expect((await row('later')).signup).toMatchObject({
+        state: 'order_placed',
+        claimId: claim.id,
+      });
+    });
+
+    it('goes back to "no account" when the account is deleted', async () => {
+      const lead = await signup('gone');
+      const userId = await makeUser('gone');
+      await inheritPartnerFromLeads(userId, mail('gone'));
+      await db.delete(users).where(eq(users.id, userId));
+      expect(await linkedTo(lead.id)).toBeNull();
+      expect((await row('gone')).signup.state).toBe('no_account');
+    });
+  });
+
+  it('counts one order per claim, but pages through every record', async () => {
+    const userId = await makeUser('twice');
+    await signup('twice', new Date(Date.now() - 5 * DAY));
+    await signup('twice', new Date(Date.now() - 4 * DAY));
+    await db.insert(claimsTable).values({
+      userId,
+      caseType: 'drv_refund',
+      status: 'submitted',
+      submittedAt: new Date(),
+    });
+    const data = await list({
+      type: 'signup',
+      search: 'twice-',
+      status: 'order_placed',
+      limit: '1',
+      page: '2',
+    });
+    expect(data.leads).toHaveLength(1);
+    expect(data).toMatchObject({
+      total: 2,
+      page: 2,
+      tabCounts: { signup: 2 },
+      statusCounts: { order_placed: 1 },
+    });
+  });
+
   it('filters by each of the four statuses', async () => {
     const started = async (name: string, at: Date) => {
       await signup(name);
@@ -610,6 +724,84 @@ describe('what counts as client activity on a claim', () => {
     ).toBe(true);
   });
 
+  it('the late spouse saved again unchanged does not', async () => {
+    const userId = await makeUser('spouse');
+    const { id } = await ClaimsApplicationService.createClaim(
+      userId,
+      undefined,
+      'drv_refund'
+    );
+    const old = new Date('2026-01-01T00:00:00Z');
+    const save = async (lastName: string) => {
+      await db
+        .update(claimsTable)
+        .set({ lastCustomerActivityAt: old })
+        .where(eq(claimsTable.id, id));
+      // Postgres returns jsonb keys in its own order, not in this one.
+      await ClaimsApplicationService.updateClaim(id, userId, {
+        lateSpouse: {
+          lastName,
+          firstName: 'Kenji',
+          nationality: 'JP',
+          dateOfBirth: '1950-02-03',
+          dateOfDeath: '2025-02-03',
+        },
+      });
+      return (await activity(id))!.getTime() > old.getTime();
+    };
+    expect(await save('Tanaka')).toBe(true);
+    expect(await save('Tanaka')).toBe(false);
+    expect(await save('Mori')).toBe(true);
+  });
+
+  it('files sent for a request after the order do; staff work does not', async () => {
+    const userId = await makeUser('upload');
+    const old = new Date('2026-01-01T00:00:00Z');
+    for (const source of ['review', 'office'] as const) {
+      const task = {
+        id: randomUUID(),
+        text: 'A clearer scan',
+        dueDate: null,
+        button: 'Upload',
+        contactLogId: null,
+        createdAt: old.toISOString(),
+        ...(source === 'review' ? { source } : {}),
+      };
+      const [claim] = await db
+        .insert(claimsTable)
+        .values({
+          userId,
+          caseType: 'drv_refund',
+          status: 'submitted',
+          submittedAt: old,
+          handlingRoute: 'law_firm',
+          reviewStatus: 'changes_requested',
+          lastCustomerActivityAt: old,
+        })
+        .returning();
+      await db
+        .update(claimCase)
+        .set({ openCustomerTask: task })
+        .where(eq(claimCase.id, claim.id));
+      await ClientUpdatesService.uploadTaskDocument(
+        userId,
+        task.id,
+        new File(['%PDF-1.4'], 'scan.pdf', { type: 'application/pdf' })
+      );
+      expect((await activity(claim.id))!.getTime(), source).toBeGreaterThan(
+        old.getTime()
+      );
+
+      if (source !== 'review') continue;
+      await db
+        .update(claimsTable)
+        .set({ lastCustomerActivityAt: old })
+        .where(eq(claimsTable.id, claim.id));
+      await ClaimReviewService.closeCorrection(claim.id, userIds[0]);
+      expect((await activity(claim.id))!.getTime()).toBe(old.getTime());
+    }
+  });
+
   it('migration 0071 dates started claims once and leaves empty drafts', async () => {
     const userId = await makeUser('mig');
     const at = new Date('2026-03-01T08:00:00Z');
@@ -629,6 +821,12 @@ describe('what counts as client activity on a claim', () => {
         { ...base, claimType: 'own_refund', lastCustomerActivityAt: sent },
       ])
       .returning();
+    const linked = await addLead('mig', { type: 'gpr-elig-signup' });
+    const stranger = await addLead('mig-none', { type: 'gpr-elig-signup' });
+    const owned = await addLead('mig', {
+      type: 'gpr-elig-signup',
+      userId: userIds[0],
+    });
     const file = await readFile(
       fileURLToPath(
         new URL(
@@ -641,6 +839,23 @@ describe('what counts as client activity on a claim', () => {
     for (let run = 0; run < 2; run++)
       for (const statement of file.split('--> statement-breakpoint'))
         await db.execute(sql.raw(statement));
+    // Sign-ups get the account of their address; a link is never replaced.
+    const links = await db
+      .select({ id: leads.id, userId: leads.userId })
+      .from(leads)
+      .where(inArray(leads.id, [linked.id, stranger.id, owned.id]));
+    expect(
+      Object.fromEntries(
+        links.map((l: { id: string; userId: string | null }) => [
+          l.id,
+          l.userId,
+        ])
+      )
+    ).toEqual({
+      [linked.id]: userId,
+      [stranger.id]: null,
+      [owned.id]: userIds[0],
+    });
     const dates = await Promise.all(
       rows.map((r: { id: string }) => activity(r.id))
     );

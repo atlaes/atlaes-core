@@ -162,6 +162,13 @@ const signupClaim = sql`lateral (
   limit 1
 ) s`;
 
+/**
+ * The account of a sign-up: the stored link, which survives a change of the
+ * account's e-mail; the e-mail only while there is no link yet.
+ */
+const signupAccount = sql`${users.id} = coalesce(${leads.userId}, (
+  select u.id from shared.users u where u.email = ${leads.email}))`;
+
 const signupState = (now: Date) => sql<SignupState>`case
   when ${users.id} is null then 'no_account'
   when s.id is null then 'registered'
@@ -187,6 +194,8 @@ export interface SignupInfo {
   /** The firm's file number, when the claim has one. */
   claimRef: string | null;
   claimName: string | null;
+  /** The account's address today, when it differs from the sign-up's. */
+  accountEmail: string | null;
 }
 
 export interface EligibilityLeadListItem extends AdminEligibilityLead {
@@ -202,7 +211,11 @@ export interface EligibilityLeadList {
   limit: number;
   /** Matches per tab for the same search, dates and source. */
   tabCounts: Record<GprEligLeadKind, number>;
-  /** Matches per status in this tab, before the status filter. */
+  /**
+   * Matches per status in this tab, before the status filter. Records, but
+   * for `order_placed`: orders (claims), each counted once, however many
+   * sign-ups the person has.
+   */
   statusCounts: Record<string, number>;
 }
 
@@ -225,7 +238,7 @@ function whereFor(kind: GprEligLeadKind, q: Filters): SQL {
   // matched from its start only: a few letters would hit most IDs.
   const haystack =
     kind === 'signup'
-      ? sql`concat_ws(' ', ${leads.email}, s.first_name, s.last_name, s.law_firm_ref)`
+      ? sql`concat_ws(' ', ${leads.email}, ${users.email}, s.first_name, s.last_name, s.law_firm_ref)`
       : sql`concat_ws(' ', ${leads.email}, ${leads.firstName}, ${leads.lastName})`;
   for (const word of (q.search ?? '').split(/\s+/).filter(Boolean)) {
     const pattern = `${word.replace(/[\\%_]/g, '\\$&')}%`;
@@ -243,20 +256,28 @@ async function statusCountsFor(
   kind: GprEligLeadKind,
   q: Filters,
   now: Date
-): Promise<Record<string, number>> {
+): Promise<{ records: Record<string, number>; orders: number }> {
   const base = db
-    .select({ status: statusOf(kind, now), n: sql<number>`count(*)::int` })
+    .select({
+      status: statusOf(kind, now),
+      n: sql<number>`count(*)::int`,
+      claims:
+        kind === 'signup'
+          ? sql<number>`count(distinct s.id)::int`
+          : sql<number>`0`,
+    })
     .from(leads);
   const joined =
     kind === 'signup'
-      ? base
-          .leftJoin(users, eq(users.email, leads.email))
-          .leftJoin(signupClaim, sql`true`)
+      ? base.leftJoin(users, signupAccount).leftJoin(signupClaim, sql`true`)
       : base;
-  const rows: { status: string; n: number }[] = await joined
+  const rows: { status: string; n: number; claims: number }[] = await joined
     .where(whereFor(kind, q))
     .groupBy(sql`1`);
-  return Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
+  return {
+    records: Object.fromEntries(rows.map((r) => [r.status, Number(r.n)])),
+    orders: Number(rows.find((r) => r.status === 'order_placed')?.claims ?? 0),
+  };
 }
 
 const sum = (counts: Record<string, number>) =>
@@ -273,10 +294,12 @@ export async function listEligibilityLeads(
     KINDS.map((k) => statusCountsFor(k, q, now))
   );
   const tabCounts = Object.fromEntries(
-    KINDS.map((k, i) => [k, sum(perKind[i])])
+    KINDS.map((k, i) => [k, sum(perKind[i].records)])
   ) as Record<GprEligLeadKind, number>;
-  const statusCounts = perKind[KINDS.indexOf(q.type)];
-  const total = q.status ? (statusCounts[q.status] ?? 0) : tabCounts[q.type];
+  const { records, orders } = perKind[KINDS.indexOf(q.type)];
+  const statusCounts = orders ? { ...records, order_placed: orders } : records;
+  // Pages hold records, so the total is records also under "Order placed".
+  const total = q.status ? (records[q.status] ?? 0) : tabCounts[q.type];
   // A page past the end (records moved to another status) shows the last one.
   const page = Math.min(q.page, Math.max(1, Math.ceil(total / q.limit)));
 
@@ -304,9 +327,12 @@ export async function listEligibilityLeads(
         claimName: sql<
           string | null
         >`nullif(concat_ws(' ', s.first_name, s.last_name), '')`,
+        accountEmail: sql<
+          string | null
+        >`nullif(${users.email}, ${leads.email})`,
       })
       .from(leads)
-      .leftJoin(users, eq(users.email, leads.email))
+      .leftJoin(users, signupAccount)
       .leftJoin(signupClaim, sql`true`)
       .where(where)
       .orderBy(...order)
@@ -325,6 +351,7 @@ export async function listEligibilityLeads(
         claimId: r.claimId,
         claimRef: r.claimRef,
         claimName: r.claimName,
+        accountEmail: r.accountEmail,
       },
     }));
   } else {
