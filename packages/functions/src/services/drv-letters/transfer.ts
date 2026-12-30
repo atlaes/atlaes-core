@@ -17,7 +17,6 @@ import { payoutDecisions } from '../../drizzle/schema/payout';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { gprClaims } from './filing';
 import {
-  decisionReplaced,
   decisionWaiting,
   readLetter,
   takeIn,
@@ -65,7 +64,6 @@ async function waiting(): Promise<LetterIntake[]> {
       .where(
         and(
           decisionWaiting(),
-          sql`not ${decisionReplaced()}`,
           ne(claimsTable.status, 'draft'),
           noLetter('payout_decision', payoutDecisions.id)
         )

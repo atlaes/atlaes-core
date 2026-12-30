@@ -26,6 +26,7 @@ import {
 } from '@/components/DecisionOverride';
 import {
   assignLetter,
+  closeAsDuplicate,
   completeLetter,
   dismissLetter,
   getLetter,
@@ -127,8 +128,7 @@ export default function LettersPage() {
   const counts = list.data?.counts;
   const letters = list.data?.letters.filter((l) => l.id !== linked.data?.id);
   const paging =
-    list.data &&
-    pageLabel(list.data.page, list.data.pageSize, list.data.total);
+    list.data && pageLabel(list.data.page, list.data.pageSize, list.data.total);
 
   return (
     <div>
@@ -495,6 +495,7 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
             </Link>
           </p>
         )}
+        {l.decisionPublishedAt && <DuplicateHint letter={l} />}
         <InternalReview letter={l} passage={passage} />
         {can.nextStep && <NextStep letter={l} />}
         {can.handOver && (
@@ -595,6 +596,32 @@ function InternalReview({
         </p>
       )}
     </section>
+  );
+}
+
+function DuplicateHint({ letter: l }: { letter: AdminLetter }) {
+  const refresh = useRefresh();
+  const close = useMutation({
+    mutationFn: () => closeAsDuplicate(l.id),
+    onSuccess: refresh,
+  });
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <p>
+        A decision was published on {formatDate(l.decisionPublishedAt)}: check
+        whether this is the same letter.
+      </p>
+      <Button
+        size="sm"
+        disabled={close.isPending}
+        onClick={() => close.mutate()}
+      >
+        Same letter: close as duplicate
+      </Button>
+      {close.isError && (
+        <ErrorText error={close.error} fallback="Could not close it" />
+      )}
+    </div>
   );
 }
 

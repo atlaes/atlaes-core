@@ -58,6 +58,8 @@ export interface AdminLetter {
   /** The same file, received another time. */
   sameFile: { id: string; channel: LetterChannel; createdAt: string }[];
   outside: OutsideHandoff | null;
+  /** Open copy of a decision while one is published: when that was. */
+  decisionPublishedAt: string | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;
@@ -140,6 +142,10 @@ export async function readLetterAgain(id: string): Promise<AdminLetter> {
   const { data } = await apiClient.post(`/admin/letters/${id}/read`);
   return data.letter;
 }
+
+/** The client's copy is the decision published on the claim. */
+export const closeAsDuplicate = (id: string) =>
+  apiClient.post(`/admin/letters/${id}/duplicate`);
 
 /** Letters clients uploaded before the queue took them. */
 export async function getLettersToTransfer(): Promise<number> {

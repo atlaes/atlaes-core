@@ -125,7 +125,7 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
-  `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|outside)`,
+  `POST /api/admin/letters/${ID}/(assign|dismiss|complete|read|duplicate|outside)`,
   `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
   // A late letter of the pension office, and checking what came in.
   `POST ${CLAIM}/drv-letters`,

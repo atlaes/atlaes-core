@@ -29,6 +29,7 @@ import {
   matchLetter,
 } from '../law-firm-letters/extract';
 import { checkKnownCase } from './known-case';
+import { closeCertainCopies } from './decision-copies';
 import {
   CASE_COLUMNS,
   deps,
@@ -411,47 +412,30 @@ export const decisionWaiting = () =>
   );
 
 /**
- * Another decision of the claim was published after this upload: the upload
- * is a copy of what the client has by now, and nobody has to check it.
- */
-export const decisionReplaced = () =>
-  sql`exists (
-    select 1 from claims.payout_decisions p
-    where p.claim_id = ${payoutDecisions.claimId}
-      and p.id <> ${payoutDecisions.id}
-      and p.published_at > ${payoutDecisions.createdAt}
-  )`;
-
-/**
- * After a client's decision was published or rejected on the claim, or
- * another copy was published: its letter is handled. One piece of work, one
- * place to do it.
+ * After a client's decision was published or rejected on the claim: its
+ * letter is handled. One piece of work, one place to do it. Copies of a
+ * decision that was published another way: ./decision-copies.ts.
  */
 export async function decisionLettersSettled(
   claimId: string,
   actorId: string | null
 ): Promise<void> {
-  const rows: { id: string; published: Date | null; waiting: boolean }[] =
-    await db
-      .select({
-        id: lawFirmLetters.id,
-        published: payoutDecisions.publishedAt,
-        waiting: sql<boolean>`(${decisionWaiting()})`,
-      })
-      .from(lawFirmLetters)
-      .innerJoin(
-        payoutDecisions,
-        eq(payoutDecisions.id, lawFirmLetters.sourceId)
+  const rows: { id: string; published: Date | null }[] = await db
+    .select({
+      id: lawFirmLetters.id,
+      published: payoutDecisions.publishedAt,
+    })
+    .from(lawFirmLetters)
+    .innerJoin(payoutDecisions, eq(payoutDecisions.id, lawFirmLetters.sourceId))
+    .where(
+      and(
+        eq(lawFirmLetters.claimId, claimId),
+        eq(lawFirmLetters.sourceType, 'payout_decision'),
+        eq(lawFirmLetters.nextStepStatus, 'pending'),
+        sql`not (${decisionWaiting()})`
       )
-      .where(
-        and(
-          eq(lawFirmLetters.claimId, claimId),
-          eq(lawFirmLetters.sourceType, 'payout_decision'),
-          eq(lawFirmLetters.nextStepStatus, 'pending'),
-          or(sql`not (${decisionWaiting()})`, decisionReplaced())
-        )
-      );
-  for (const { id, published, waiting } of rows)
+    );
+  for (const { id, published } of rows)
     await db
       .update(lawFirmLetters)
       .set({
@@ -461,9 +445,7 @@ export async function decisionLettersSettled(
         handledAt: new Date(),
         handledNote: published
           ? 'Verified and published on the claim'
-          : waiting
-            ? 'Duplicate of the decision published on the claim'
-            : 'Upload rejected on the claim',
+          : 'Upload rejected on the claim',
         updatedAt: new Date(),
       })
       .where(
@@ -472,6 +454,7 @@ export async function decisionLettersSettled(
           eq(lawFirmLetters.nextStepStatus, 'pending')
         )
       );
+  await closeCertainCopies(claimId, actorId);
 }
 
 /** The client uploaded a copy of the decision (payout step). */

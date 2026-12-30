@@ -968,7 +968,13 @@ export class PayoutFlowService {
   static async pendingClientUpload(
     claimId: string
   ): Promise<DecisionRow | null> {
-    const [d] = await db
+    return (await this.openClientUploads(claimId))[0] ?? null;
+  }
+
+  private static async openClientUploads(
+    claimId: string
+  ): Promise<DecisionRow[]> {
+    return db
       .select()
       .from(payoutDecisions)
       .where(
@@ -976,13 +982,26 @@ export class PayoutFlowService {
           eq(payoutDecisions.claimId, claimId),
           eq(payoutDecisions.source, 'client_upload'),
           isNull(payoutDecisions.publishedAt),
-          // Another copy was published since: nothing left to verify.
-          sql`not exists (select 1 from claims.payout_decisions p where p.claim_id = ${claimId} and p.published_at > ${payoutDecisions.createdAt})`
+          // Closed in the letter queue as a copy of a published decision.
+          // As JSON: before migration 0079 the column does not exist.
+          sql`not exists (
+            select 1 from claims.law_firm_letters l
+            where l.claim_id = ${claimId}
+              and l.next_step_status = 'done'
+              and to_jsonb(l)->>'source_id' = ${payoutDecisions.id}::text
+          )`,
+          // bAV uploads have no letter in the queue: a later published
+          // decision settles them.
+          sql`not exists (
+            select 1 from claims.payout_decisions p
+            join claims.claims c on c.id = p.claim_id
+            where p.claim_id = ${claimId}
+              and c.case_type = 'bav_cashout'
+              and p.published_at > ${payoutDecisions.createdAt}
+          )`
         )
       )
-      .orderBy(desc(payoutDecisions.createdAt))
-      .limit(1);
-    return d ?? null;
+      .orderBy(desc(payoutDecisions.createdAt));
   }
 
   static async publishedDecision(claimId: string): Promise<DecisionRow | null> {
@@ -2143,7 +2162,7 @@ export class PayoutFlowService {
       });
     // An unpublished decision is not a client-facing event yet.
     if (!publish) return decisionView(row, claim);
-    // A copy the client uploaded before is a duplicate from here on.
+    // The client may have uploaded the same letter before.
     await this.settleUploadTask(claimId, actor);
     await this.flagPeriods(claim, row);
     await this.onDecisionRecorded(
@@ -2604,14 +2623,24 @@ export class PayoutFlowService {
     actor: Actor
   ): Promise<void> {
     try {
+      const { decisionLettersSettled } = await import('../drv-letters/intake');
+      await decisionLettersSettled(claimId, actor.id);
+    } catch (error) {
+      logger.error('Payout: letters of the decision not closed', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+    try {
+      // An upload that may be another decision keeps its alert.
+      const open = await this.openClientUploads(claimId);
       const { PayoutEscrowService } = await import('./escrow');
       await PayoutEscrowService.resolveTasksByKind(
         claimId,
         ['decision_upload'],
-        actor.id
+        actor.id,
+        open.map((d) => `decision_upload:${d.id}`)
       );
-      const { decisionLettersSettled } = await import('../drv-letters/intake');
-      await decisionLettersSettled(claimId, actor.id);
     } catch (error) {
       logger.error('Payout: upload task not closed', {
         claimId,

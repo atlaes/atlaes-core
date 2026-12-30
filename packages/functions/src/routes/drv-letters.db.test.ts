@@ -4,10 +4,10 @@
  * letter". Handled outside platform: outside-handoffs.db.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
-import { documents, users } from '../drizzle/schema/shared';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import {
   claimCorrespondence,
   claimsTable,
@@ -21,6 +21,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { deps } from '../services/drv-letters/filing';
 import { readingDone, uploadForStaff } from '../services/drv-letters/intake';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { ClientUpdatesService } from '../services/client-updates';
@@ -265,40 +266,157 @@ describe('the client’s copy of the decision', () => {
 });
 
 describe('a decision published by staff', () => {
-  it('closes the client’s copy as a duplicate', async () => {
-    const c = await newCase();
+  // The storage gives back what was uploaded: here, by the file's name.
+  let fake: typeof deps.download;
+  beforeAll(() => {
+    fake = deps.download;
+    deps.download = async (key) => {
+      const doc = await one(documents, eq(documents.s3Key, key));
+      return Buffer.from(doc.fileName);
+    };
+  });
+  afterAll(() => {
+    deps.download = fake;
+  });
+
+  const uploaded = async (c: { userId: string }, file: File) => {
     const { decisionId } = await PayoutEscrowService.clientUploadDecision(
       c.userId,
-      [pdf(c.letter)]
+      [file]
     );
     await readingDone();
-    await PayoutFlowService.recordDecision(
-      c.id,
+    return decisionId;
+  };
+  const publish = (claimId: string, file: File, decisionDate?: string) =>
+    PayoutFlowService.recordDecision(
+      claimId,
       {
-        file: pdf(c.letter),
+        file,
         receivedAt: today,
+        decisionDate,
         refundAmountEur: 1000,
         runExtraction: false,
         confirmRefundDecision: true,
       },
       { id: w.ids.manager }
     );
+  const alertOf = (decisionId: string) =>
+    one(
+      payoutTasks,
+      eq(payoutTasks.dedupeKey, `decision_upload:${decisionId}`)
+    );
+  const logOf = (claimId: string) =>
+    one(
+      auditLogs,
+      and(
+        eq(auditLogs.resourceId, claimId),
+        eq(auditLogs.action, 'decision_copy_closed')
+      )
+    );
+
+  it('closes the client’s copy when it is the same file', async () => {
+    const c = await newCase();
+    const file = pdf(c.letter);
+    const decisionId = await uploaded(c, file);
+    await publish(c.id, file);
     expect(await letterOf(decisionId)).toMatchObject({
       nextStepStatus: 'done',
       handledNote: 'Duplicate of the decision published on the claim',
     });
-    const alert = await one(
-      payoutTasks,
-      and(
-        eq(payoutTasks.claimId, c.id),
-        eq(payoutTasks.kind, 'decision_upload')
-      )
-    );
-    expect(alert.status).not.toBe('open');
+    expect((await alertOf(decisionId)).status).toBe('done');
+    expect((await logOf(c.id)).details).toMatchObject({ how: 'same_letter' });
     // The upload is not called rejected, and the next one is not blocked.
     const d = await one(payoutDecisions, eq(payoutDecisions.id, decisionId));
     expect(d.source).toBe('client_upload');
     expect(await PayoutFlowService.pendingClientUpload(c.id)).toBeNull();
+  });
+
+  it('closes a copy with the same date and Aktenzeichen', async () => {
+    const c = await newCase();
+    const decisionId = await uploaded(c, pdf(c.letter));
+    // The firm's scan of the same letter is another file.
+    const scan = pdf(c.letter);
+    const { letterId } = await uploadForStaff(
+      { claimId: c.id, file: scan, receivedDate: today, emailFrom: 'x' },
+      w.ids.case_manager
+    );
+    await db
+      .update(lawFirmLetters)
+      .set({
+        extracted: {
+          vsnr: [],
+          az: ['06303-26'],
+          name: null,
+          letterDate: '2026-12-01',
+        },
+        fileSha256: createHash('sha256').update(scan.name).digest('hex'),
+      })
+      .where(eq(lawFirmLetters.id, letterId));
+    await db
+      .update(lawFirmLetters)
+      .set({
+        extracted: {
+          vsnr: [],
+          az: ['06303 / 26'],
+          name: null,
+          letterDate: '2026-12-01',
+        },
+      })
+      .where(eq(lawFirmLetters.sourceId, decisionId));
+    await publish(c.id, scan, '2026-12-01');
+    expect((await letterOf(decisionId)).nextStepStatus).toBe('done');
+  });
+
+  it('leaves CompanyPension uploads as they were: no queue there', async () => {
+    const c = await newCase();
+    await db
+      .update(claimsTable)
+      .set({ caseType: 'bav_cashout' })
+      .where(eq(claimsTable.id, c.id));
+    const decisionId = await uploaded(c, pdf(c.letter));
+    expect(await letterOf(decisionId)).toBeUndefined();
+    await publish(c.id, pdf(c.letter));
+    expect((await alertOf(decisionId)).status).toBe('done');
+    expect(await PayoutFlowService.pendingClientUpload(c.id)).toBeNull();
+  });
+
+  it('leaves any other copy to staff, who close it with one click', async () => {
+    const c = await newCase();
+    const decisionId = await uploaded(c, pdf(c.letter));
+    const l = await letterOf(decisionId);
+    const path = `/admin/letters/${l.id}`;
+    const close = (who: 'case_manager' | 'caller') =>
+      call(who, 'POST', `${path}/duplicate`);
+    expect((await close('case_manager')).status).toBe(409);
+    await publish(c.id, pdf(c.letter));
+
+    expect((await letterOf(decisionId)).nextStepStatus).toBe('pending');
+    expect((await alertOf(decisionId)).status).toBe('open');
+    const alert = await alertOf(decisionId);
+    expect((await taskOf(`payout_task:${alert.id}`)).status).toBe('open');
+    expect((await PayoutFlowService.pendingClientUpload(c.id))?.id).toBe(
+      decisionId
+    );
+    const review = await queue('&tab=to_review');
+    expect(
+      review.letters.find((x: { id: string }) => x.id === l.id)
+        .decisionPublishedAt
+    ).toBeTruthy();
+
+    expect((await close('caller')).status).toBe(403);
+    const done = await close('case_manager');
+    expect(done.status).toBe(200);
+    expect(done.body.letter).toMatchObject({
+      nextStepStatus: 'done',
+      decisionPublishedAt: null,
+    });
+    expect((await taskOf(`payout_task:${alert.id}`)).status).toBe('done');
+    expect(await logOf(c.id)).toMatchObject({
+      userId: w.ids.case_manager,
+      details: { how: 'staff', decisionId },
+    });
+    expect(await PayoutFlowService.pendingClientUpload(c.id)).toBeNull();
+    expect((await close('case_manager')).status).toBe(409);
   });
 });
 

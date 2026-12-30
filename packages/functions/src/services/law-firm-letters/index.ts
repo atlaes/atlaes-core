@@ -17,6 +17,7 @@
  * services/drv-letters takes those in; working on a letter is here for all.
  */
 
+import { publishedOn } from '../drv-letters/decision-copies';
 import { createHash, randomUUID } from 'crypto';
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -121,6 +122,11 @@ export interface AdminLetterView extends FirmLetterView {
   sameFile: { id: string; channel: LetterChannel; createdAt: string }[];
   /** Someone outside the platform handles it. */
   outside: OutsideView | null;
+  /**
+   * An open client's copy of a decision, and one was published on the
+   * claim: when. Staff check whether it is the same letter.
+   */
+  decisionPublishedAt: string | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;
@@ -253,6 +259,9 @@ function firmStatus(l: LetterRow): LetterStatus {
   if (l.claimId) return 'resolved';
   return l.nextStepStatus === 'pending' ? 'needs_review' : 'dismissed';
 }
+
+const isOpenDecision = (l: LetterRow) =>
+  l.channel === 'client_decision' && l.nextStepStatus === 'pending';
 
 async function sameFiles(
   shas: string[]
@@ -580,11 +589,16 @@ export class LawFirmLettersService {
       for (const id of r.letter.candidateClaimIds ?? []) caseIds.add(id);
     }
     const letterIds = (rows as Row[]).map((r) => r.letter.id);
-    const [cases, caseTypes, outside, copies] = await Promise.all([
+    const [cases, caseTypes, outside, copies, published] = await Promise.all([
       casesById([...caseIds]),
       caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
       handoffsOf('letter', letterIds),
       sameFiles((rows as Row[]).map((r) => r.letter.fileSha256)),
+      publishedOn(
+        (rows as Row[]).flatMap((r) =>
+          isOpenDecision(r.letter) ? (r.letter.claimId ?? []) : []
+        )
+      ),
     ]);
     return (rows as Row[]).map((r) => ({
       id: r.letter.id,
@@ -616,6 +630,9 @@ export class LawFirmLettersService {
           createdAt: createdAt.toISOString(),
         })),
       outside: outside.get(r.letter.id) ?? null,
+      decisionPublishedAt: isOpenDecision(r.letter)
+        ? (published.get(r.letter.claimId!) ?? null)
+        : null,
       fileType: r.letter.fileType,
       fileSize: r.letter.fileSize,
       ocrStatus: r.letter.ocrStatus,

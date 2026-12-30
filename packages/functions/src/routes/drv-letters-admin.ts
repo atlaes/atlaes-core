@@ -23,6 +23,7 @@ import {
   LetterError,
   loadLetter,
 } from '../services/law-firm-letters';
+import { closeAsCopy } from '../services/drv-letters/decision-copies';
 import { readLetter, uploadForStaff } from '../services/drv-letters/intake';
 import {
   LETTER_TABS,
@@ -175,6 +176,23 @@ letterQueue.post(
       );
     await readLetter(letter.id, { actorId: me(c) });
     return { letter: await LawFirmLettersService.getAdmin(letter.id) };
+  })
+);
+
+// The client's copy is the decision that was published: nothing to check.
+letterQueue.post(
+  '/:id/duplicate',
+  validateUuidParams('id'),
+  run('Failed to save', async (c) => {
+    const result = await closeAsCopy(id(c), me(c));
+    if (result === 'nothing_published')
+      throw new LetterError('No decision is published on this claim yet', 409);
+    if (result === 'not_open')
+      throw new LetterError(
+        'This is not an open copy of a refund decision. Please reload.',
+        409
+      );
+    return { letter: await LawFirmLettersService.getAdmin(id(c)) };
   })
 );
 
