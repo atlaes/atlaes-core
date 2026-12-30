@@ -14,13 +14,13 @@
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { documents } from '../../drizzle/schema/shared';
+import { documents, users } from '../../drizzle/schema/shared';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
@@ -60,10 +60,11 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
-import { endedCauses } from '../payout-emails/ended-claim';
+import { endedCauses, inviteDecisions } from '../payout-emails/ended-claim';
 import type { EndedCause } from '../payout-emails/planner';
+import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
-import { readinessGap, readinessGated } from './readiness';
+import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import {
   checkUpload,
   PayoutFlowError,
@@ -1136,7 +1137,8 @@ export class PayoutEscrowService {
         ? {
             status: row.status,
             invoiceNumber: row.invoiceNumber ?? null,
-            error: row.status === 'pending' ? (row.lastError ?? null) : null,
+            error:
+              row.status === 'pending' ? invoiceErrorText(row.lastError) : null,
             unconfirmed: invoiceUnconfirmed(row),
           }
         : null;
@@ -1170,7 +1172,7 @@ export class PayoutEscrowService {
       id: i.id,
       kind: i.kind,
       invoiceNumber: i.invoiceNumber ?? null,
-      error: i.lastError ?? null,
+      error: invoiceErrorText(i.lastError),
       unconfirmed: i.status === 'pending' && invoiceUnconfirmed(i),
     }));
     // Spec v1.5: GPR releases wait for the decision to be matched to them.
@@ -1203,6 +1205,21 @@ export class PayoutEscrowService {
     for (const r of releases)
       if (r.status === 'open' && r.matchedAt)
         ended.set(r.id, await endedCauses(claim, r.id));
+    const invited = await inviteDecisions(claimId);
+    // Who approved a match by hand; 'auto' and 'backfill' are no people.
+    const approverIds = releases.flatMap((r) =>
+      r.matchedBy && r.matchNote ? [r.matchedBy] : []
+    );
+    const approvers = new Map(
+      approverIds.length
+        ? (
+            await db
+              .select({ id: users.id, email: users.email })
+              .from(users)
+              .where(inArray(sql`${users.id}::text`, approverIds))
+          ).map((u) => [u.id, u.email])
+        : []
+    );
     const transferOf = (releaseId: string) =>
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
@@ -1249,6 +1266,13 @@ export class PayoutEscrowService {
       decision: published
         ? {
             decisionId: published.id,
+            // GPR: closed to the client until matched (spec v1.5).
+            openToClient:
+              !gated ||
+              releases.some(
+                (r) =>
+                  r.decisionId === published.id && releaseOpenToClient(gated, r)
+              ),
             receivedAt: published.receivedAt,
             reviewBy: published.clientReviewBy,
             reviewOutcome: published.reviewOutcome ?? null,
@@ -1430,6 +1454,15 @@ export class PayoutEscrowService {
             // Why the client is not invited although matched; [] = no such
             // reason, or a manager decided to invite anyway.
             endedCauses: ended.get(r.id) ?? [],
+            // Matched by hand, with a reason: who and why.
+            approval:
+              r.matchedAt && r.matchedBy && r.matchNote
+                ? {
+                    by: approvers.get(r.matchedBy) ?? null,
+                    reason: r.matchNote,
+                  }
+                : null,
+            inviteDecisions: invited.get(r.id) ?? [],
           },
         })),
       emails: emails.map((e) => ({

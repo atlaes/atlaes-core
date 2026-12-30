@@ -6,6 +6,14 @@ import type {
   MarkPaidResult,
 } from './types';
 
+/** Staff read this on the case, so no technical names. */
+export const LEXWARE_NOT_CONNECTED =
+  'Lexware is not connected, so no invoice can be created. A manager can enter the API key under Settings > Lexware Office.';
+
+/** Rows written before that wording carry the name of the variable. */
+export const invoiceErrorText = (error: string | null): string | null =>
+  error?.includes('LEXOFFICE_API_KEY') ? LEXWARE_NOT_CONNECTED : error;
+
 /**
  * Used when LEXOFFICE_API_KEY is not set: nothing is sent anywhere, the
  * invoice is recorded as "pending invoice" and the call is logged so ops
@@ -24,7 +32,7 @@ export class NoopInvoiceProvider implements InvoiceProvider {
       status: 'pending',
       providerId: null,
       invoiceNumber: null,
-      error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
+      error: LEXWARE_NOT_CONNECTED,
     };
   }
 
@@ -33,7 +41,7 @@ export class NoopInvoiceProvider implements InvoiceProvider {
       status: 'pending',
       providerId,
       invoiceNumber: null,
-      error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
+      error: LEXWARE_NOT_CONNECTED,
     };
   }
 
@@ -52,7 +60,7 @@ export class NoopInvoiceProvider implements InvoiceProvider {
       status: 'pending',
       providerId: null,
       invoiceNumber: null,
-      error: 'No invoice provider configured (LEXOFFICE_API_KEY unset)',
+      error: LEXWARE_NOT_CONNECTED,
     };
   }
 
@@ -61,6 +69,6 @@ export class NoopInvoiceProvider implements InvoiceProvider {
       providerId,
       paidOn,
     });
-    return { synced: false, note: 'No invoice provider configured' };
+    return { synced: false, note: 'Lexware is not connected' };
   }
 }

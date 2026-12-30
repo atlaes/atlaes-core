@@ -902,6 +902,17 @@ describe('a matched release without an invoice', () => {
       await invite('The refund was granted after all');
       expect(await invitations(id)).toBe(1);
       expect(await shown()).toEqual([]);
+      // The release says who invited the client anyway, and why.
+      const { readiness } = (await PayoutEscrowService.adminView(id))
+        .releases[0];
+      expect(readiness.inviteDecisions).toEqual([
+        {
+          at: expect.any(String),
+          by: expect.stringMatching(/@example\.com$/),
+          reason: 'The refund was granted after all',
+          causes: [cause],
+        },
+      ]);
       expect(await taskOf(id, 'ended_claim_payout')).toMatchObject([
         { status: 'done', resolvedBy: actor.id },
       ]);

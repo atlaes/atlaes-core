@@ -8,10 +8,10 @@
  * release and this cause: a withdrawal after an override asks again.
  */
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { auditLogs } from '../../drizzle/schema/shared';
+import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
 import { hasExistingWithdrawal } from '../contract-withdrawal';
@@ -49,6 +49,52 @@ export async function endedCauses(
     );
   const keys = new Set(decided.map((d) => d.key));
   return causes.filter((c) => !keys.has(inviteAnywayKey(releaseId, c)));
+}
+
+export interface InviteDecision {
+  at: string | null;
+  by: string | null;
+  reason: string;
+  causes: EndedCause[];
+}
+
+/** Managers' "Invite anyway" decisions per release, latest first. */
+export async function inviteDecisions(
+  claimId: string
+): Promise<Map<string, InviteDecision[]>> {
+  const rows = await db
+    .select({
+      at: auditLogs.createdAt,
+      by: users.email,
+      details: auditLogs.details,
+    })
+    .from(auditLogs)
+    .leftJoin(users, eq(users.id, auditLogs.userId))
+    .where(
+      and(
+        eq(auditLogs.resourceId, claimId),
+        eq(auditLogs.action, 'payout_invite_anyway')
+      )
+    )
+    .orderBy(desc(auditLogs.createdAt));
+  const out = new Map<string, InviteDecision[]>();
+  for (const { at, by, details } of rows) {
+    const d = details as {
+      releaseId: string;
+      causes: EndedCause[];
+      reason: string;
+    };
+    out.set(d.releaseId, [
+      ...(out.get(d.releaseId) ?? []),
+      {
+        at: at?.toISOString() ?? null,
+        by,
+        reason: d.reason,
+        causes: d.causes,
+      },
+    ]);
+  }
+  return out;
 }
 
 /**

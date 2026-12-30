@@ -23,6 +23,7 @@ import {
   setInvoiceProviderForTests,
   type InvoiceProvider,
 } from '.';
+import { NoopInvoiceProvider } from './noop';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let seq = 700;
@@ -206,7 +207,14 @@ describe('InvoicingService.issueForRelease', () => {
       status: 'pending',
       invoiceNumber: null,
     });
-    expect(view.releases[0].invoice?.error).toMatch(/LEXOFFICE_API_KEY/);
+    // Plain words for staff, also for rows written with the old text.
+    const error = view.releases[0].invoice?.error;
+    expect(error).toMatch(/Settings > Lexware Office/);
+    expect(error).not.toMatch(/LEXOFFICE_API_KEY/);
+    const none = await new NoopInvoiceProvider().createInvoice({
+      customer: { name: 'A. Example' },
+    } as never);
+    expect(none.error).toBe(error);
 
     setInvoiceProviderForTests(lexware);
     const calls = lexwareCalls;

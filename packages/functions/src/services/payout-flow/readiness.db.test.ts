@@ -123,6 +123,7 @@ describe('payout readiness gate (db)', () => {
       gap: 'amount_mismatch',
       decisionAmountEur: 4800,
     });
+    expect(view.decision?.openToClient).toBe(false);
     // The account page shows no decision either.
     const panel = await ClientUpdatesService.getAccountCase(userId);
     if (panel) {
@@ -153,6 +154,12 @@ describe('payout readiness gate (db)', () => {
       .where(eq(payoutReleases.id, releaseId));
     expect(rel.decisionId).toBe(decisionId);
     expect(rel.matchedBy).toBe(adminId);
+    const view = await PayoutEscrowService.adminView(claimId);
+    expect(view.decision?.openToClient).toBe(true);
+    expect(view.releases[0].readiness.approval).toEqual({
+      by: expect.stringMatching(/@example\.com$/),
+      reason: 'Law firm confirmed: interest added by DRV',
+    });
   });
 
   it('after the match: the review opens, one combined invitation', async () => {
