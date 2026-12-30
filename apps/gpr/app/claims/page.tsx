@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { claimsApi, Claim, claimNumber } from '@/lib/claims-api';
+import { newClaimPath, signInPath } from '@/lib/claim-entry';
 import { claimStatusLabel } from '@/lib/claim-status';
 import { ClaimsFrame } from '@/components/claims/ClaimsFrame';
 
@@ -24,7 +25,7 @@ export default function ClaimsPage() {
 
   useEffect(() => {
     if (!authLoading && !user) {
-      router.push('/auth?redirect=/claims');
+      router.push(signInPath('/claims', window.location.search));
       return;
     }
 
@@ -47,7 +48,7 @@ export default function ClaimsPage() {
 
   const handleCreateClaim = () => {
     // Navigate to intro screens first
-    router.push('/claims/new');
+    router.push(newClaimPath(window.location.search));
   };
 
   const getStatusIcon = (status: Claim['status']) => {

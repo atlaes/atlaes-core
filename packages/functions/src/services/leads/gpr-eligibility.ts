@@ -447,7 +447,7 @@ export async function sendEligibilityReminderDue(lead: Lead): Promise<boolean> {
   const mail = renderEligibilityReminderEmail({
     firstName: lead.firstName,
     fileFromLabel: formatFileFromLabel(fileFrom),
-    checkUrl: `${leadsConfig.siteUrl}/check/3-step`,
+    checkUrl: `${leadsConfig.siteUrl}/check/3-step?utm_medium=email`,
     siteUrl: leadsConfig.siteUrl,
     senderName: (await OpsSettingsService.payoutSigner()).teamName,
   });

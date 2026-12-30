@@ -22,6 +22,7 @@ import {
   useCompleteStepMutation,
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { employerRows, filledRows } from '@/lib/employer-list';
 import { issueDateError } from '@/lib/survivor';
 import { ClaimStepName } from '@/lib/claims-api';
 import { INTAKE_PROFILES } from '@/components/account/payout/intake-profiles';
@@ -432,10 +433,11 @@ export default function ReviewInformation({ claimId }: ReviewInformationProps) {
               </div>
               <div className="claims-review-item">
                 <span className="claims-review-label">
-                  Last employer in Germany
+                  Employers in Germany
                 </span>
                 <span className="claims-review-value">
-                  {claim?.employerName || 'Not provided (optional)'}
+                  {filledRows(employerRows(claim ?? undefined)).join(', ') ||
+                    'Not provided (optional)'}
                 </span>
               </div>
               <div className="claims-review-item">

@@ -20,6 +20,8 @@ interface Suggestion {
 
 interface EmployerInputProps {
   id?: string;
+  /** For screen readers, where no <label> points here. */
+  label?: string;
   value: string;
   onChange: (name: string) => void;
   className: string;
@@ -34,6 +36,7 @@ const DEBOUNCE_MS = 200;
 
 export function EmployerInput({
   id,
+  label,
   value,
   onChange,
   className,
@@ -128,6 +131,7 @@ export function EmployerInput({
         id={id}
         type="text"
         role="combobox"
+        aria-label={label}
         aria-autocomplete="list"
         aria-expanded={open}
         aria-controls={listId}

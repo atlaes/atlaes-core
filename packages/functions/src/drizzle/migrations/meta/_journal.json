@@ -484,6 +484,20 @@
       "when": 1799001600000,
       "tag": "0074_internal_reviews",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1799003300000,
+      "tag": "0091_employers",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1799003400000,
+      "tag": "0092_service_events",
+      "breakpoints": true
     }
   ]
 }

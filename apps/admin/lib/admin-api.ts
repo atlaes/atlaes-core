@@ -145,6 +145,8 @@ export interface ClaimDetail {
   taxId: string | null;
   healthInsuranceEndDate: string | null;
   employerName: string | null;
+  /** GPR: every employer the client named, the last one first. */
+  employerNames?: string[];
   employmentEndDate: string | null;
   employerPersonnelNumber: string | null;
   bavProviderName: string | null;

@@ -35,6 +35,7 @@ describe('menu per role', () => {
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
       ['Payments', 'Unmatched payments', 'Payouts', 'Outstanding documents'],
       ['Leads & services', 'Eligibility leads'],
+      ['Directory', 'Employers'],
     ]);
   });
 
@@ -63,6 +64,7 @@ describe('menu per role', () => {
   it('every entry has its page', () => {
     const hrefs = [
       ...menu('manager').flatMap((g) => g.entries),
+      ...menu('case_manager').flatMap((g) => g.entries),
       ...menu('caller').flatMap((g) => g.entries),
       ...SERVICES.flatMap((s) => s.entries),
     ].flatMap((e) => [e.href, ...(e.also ?? [])]);
@@ -85,6 +87,7 @@ describe('menu per role', () => {
       .flatMap((g) => g.entries)
       .find((e) => e.key === 'settings')!;
     expect(isActive(settings, '/law-firms')).toBe(true);
+    expect(isActive(settings, '/employers/1')).toBe(true);
     expect(serviceOf('/claims/1').key).toBe('gpr');
     expect(serviceOf('/providers').key).toBe('companypension');
     expect(serviceOf('/blog/x').key).toBe('content');

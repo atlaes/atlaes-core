@@ -2020,7 +2020,12 @@ describe('/auth/me', () => {
     expect(await me('case_manager')).toMatchObject({
       role: 'admin',
       staffRole: 'case_manager',
-      capabilities: ['cases.work', 'calls.work', 'customer.contact'],
+      capabilities: [
+        'cases.work',
+        'calls.work',
+        'customer.contact',
+        'employers.edit',
+      ],
     });
     const unassigned = await me('unassigned');
     expect(unassigned.staffRole).toBe('manager');

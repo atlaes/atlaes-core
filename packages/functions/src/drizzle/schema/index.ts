@@ -18,6 +18,8 @@ export * from './staff-cover';
 export * from './scheduled-runs';
 export * from './internal-reviews';
 export * from './closed-case-access';
+export * from './employer-evidence';
+export * from './service-events';
 export * from './law-firm-letters';
 export * from './blog';
 export * from './payout-emails';

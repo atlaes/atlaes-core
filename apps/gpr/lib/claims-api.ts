@@ -176,6 +176,8 @@ export interface Claim {
   // German Social Insurance
   svNummer?: string;
   employerName?: string | null;
+  /** All employers, the last one first. */
+  employerNames?: string[];
   /** Total months of German pension contributions (DRV pack). */
   germanContributionMonths?: number | null;
 
@@ -342,6 +344,8 @@ export interface CreateClaimRequest {
   /** The Terms & Conditions version the client agreed to on the claim
    * start screen (TERMS_VERSION_ID); stored with the claim. */
   termsVersion?: string;
+  /** Where the claim start was opened from (lib/claim-entry.ts). */
+  entry?: 'account' | 'email';
 }
 
 // Flat update request (matches API)
@@ -369,6 +373,7 @@ export interface UpdateClaimRequestFlat {
   currentCountry?: string;
   svNummer?: string;
   employerName?: string;
+  employerNames?: string[];
   germanContributionMonths?: number;
   germanStreet?: string;
   germanPostalCode?: string;

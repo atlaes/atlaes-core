@@ -118,8 +118,15 @@ const GPR: MenuGroup[] = [
   {
     label: 'Directory',
     entries: [
-      // To add: "Employers" (case managers), "Pension offices" (callers).
-      // Managers reach both from the Settings.
+      // Managers reach the directories from the Settings.
+      {
+        key: 'employers',
+        label: 'Employers',
+        href: '/employers',
+        needs: 'employers.edit',
+        roles: ['case_manager'],
+      },
+      // To add: "Pension offices" (callers).
     ],
   },
   {
@@ -131,7 +138,7 @@ const GPR: MenuGroup[] = [
         label: 'Settings',
         href: '/settings',
         needs: 'settings.edit',
-        also: ['/law-firms'],
+        also: ['/law-firms', '/employers'],
       },
     ],
   },

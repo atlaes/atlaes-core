@@ -22,6 +22,7 @@ import {
 } from '@/components/ui';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCard';
+import { DirectoriesCard } from '@/components/DirectoriesCard';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
@@ -84,6 +85,7 @@ function SettingsContent() {
           </h2>
           <EligibilityExclusionsCard />
         </div>
+        <DirectoriesCard />
       </div>
     </div>
   );

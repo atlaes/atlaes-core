@@ -55,6 +55,7 @@ import staffCoverAdmin from './routes/staff-cover-admin';
 import scheduledRunsAdmin from './routes/scheduled-runs-admin';
 import internalReviewsAdmin from './routes/internal-reviews-admin';
 import employersRoute from './routes/employers';
+import employersAdmin from './routes/employers-admin';
 import e2e from './routes/e2e';
 import files from './routes/files';
 
@@ -120,6 +121,7 @@ app.route('/api/admin/staff-alerts', staffAlertsAdmin);
 app.route('/api/admin/staff-cover', staffCoverAdmin);
 app.route('/api/admin/scheduled-runs', scheduledRunsAdmin);
 app.route('/api/admin/internal-reviews', internalReviewsAdmin);
+app.route('/api/admin/employers', employersAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);

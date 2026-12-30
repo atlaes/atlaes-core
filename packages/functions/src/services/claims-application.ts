@@ -44,6 +44,12 @@ import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
 import {
+  claimStartRoute,
+  recordClaimEvent,
+  type ClaimEntry,
+} from './service-events';
+import { employerPatch, employersOf } from '../utils/employers';
+import {
   buildBavPayoutRecord,
   summarizeSettlementList,
   type BavPayoutInput,
@@ -177,6 +183,8 @@ export interface ClaimBavDetails {
   taxId?: string;
   healthInsuranceEndDate?: string;
   employerName?: string;
+  /** GPR: all employers, the last one first (utils/employers.ts). */
+  employerNames?: string[];
   employmentEndDate?: string;
   employerPersonnelNumber?: string;
   bavProviderName?: string;
@@ -324,6 +332,7 @@ export interface Claim {
   taxId: string | null;
   healthInsuranceEndDate: string | null;
   employerName: string | null;
+  employerNames: string[];
   employmentEndDate: string | null;
   employerPersonnelNumber: string | null;
   bavProviderName: string | null;
@@ -557,6 +566,7 @@ function mapRowToClaim(row: any): Claim {
     taxId: row.taxId ?? null,
     healthInsuranceEndDate: row.healthInsuranceEndDate ?? null,
     employerName: row.employerName ?? null,
+    employerNames: employersOf(row),
     employmentEndDate: row.employmentEndDate ?? null,
     employerPersonnelNumber: row.employerPersonnelNumber ?? null,
     bavProviderName: row.bavProviderName ?? null,
@@ -762,7 +772,9 @@ export class ClaimsApplicationService {
     caseType?: ClaimCaseType,
     attribution?: Record<string, unknown> | null,
     initial: Pick<ClaimData, 'identityCertifyingAuthority'> = {},
-    termsAcceptance: TermsAcceptance | null = null
+    termsAcceptance: TermsAcceptance | null = null,
+    /** Where the client app was opened from, for the service events. */
+    entry: ClaimEntry | null = null
   ): Promise<Claim> {
     try {
       const terms = termsAcceptance
@@ -844,6 +856,15 @@ export class ClaimsApplicationService {
           },
           ipAddress: termsAcceptance?.ip ?? null,
         });
+        await recordClaimEvent(
+          'service_requested',
+          { id: newClaim.id, userId, caseType: resolvedCaseType },
+          {
+            route: claimStartRoute(entry, attribution),
+            source: 'claim_start',
+          },
+          tx
+        );
 
         return newClaim;
       });
@@ -949,6 +970,7 @@ export class ClaimsApplicationService {
           ...deferralPatch,
           ...caseTypePatch,
           ...(existing.caseType === 'drv_refund' ? drvPackPatch(data) : {}),
+          ...employerPatch(existing, data),
           updatedAt: new Date(),
           ...(hasNewAnswer(existing, data)
             ? { lastCustomerActivityAt: new Date() }
@@ -1744,6 +1766,15 @@ export class ClaimsApplicationService {
           },
           ipAddress: termsAcceptance?.ip ?? null,
         });
+        await recordClaimEvent(
+          'service_agreed',
+          { id: claimId, userId, caseType: current.caseType },
+          {
+            source: 'claim_submission',
+            occurredAt: submittedAt,
+          },
+          tx
+        );
 
         return updatedClaim;
       });
@@ -2497,6 +2528,13 @@ export class ClaimsApplicationService {
           actorId: adminUserId,
           reason: `Claim ${newStatus}`,
         });
+        if (newStatus === 'completed')
+          await recordClaimEvent(
+            'service_completed',
+            { id: claimId, userId: claim.userId, caseType: claim.caseType },
+            { source: 'claim_status', actorId: adminUserId },
+            tx
+          );
 
         return updatedClaim;
       });

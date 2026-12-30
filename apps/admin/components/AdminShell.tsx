@@ -9,6 +9,7 @@ import {
   CalendarClock,
   ChevronDown,
   ClipboardCheck,
+  Factory,
   FileClock,
   FileText,
   Home,
@@ -51,6 +52,7 @@ const ICONS: Record<string, LucideIcon> = {
   'outstanding-documents': FileClock,
   'eligibility-leads': ClipboardCheck,
   partners: Users,
+  employers: Factory,
   settings: Settings,
 };
 

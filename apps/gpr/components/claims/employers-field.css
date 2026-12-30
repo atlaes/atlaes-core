@@ -1,0 +1,38 @@
+.gpr-employers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.gpr-employers-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.gpr-employers-row > .gpr-cc-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.gpr-employers-remove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  color: #6b7280;
+  cursor: pointer;
+}
+.gpr-employers-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 44px;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--claims-primary);
+  cursor: pointer;
+}
+.gpr-employers-add:disabled {
+  color: #9ca3af;
+  cursor: default;
+}

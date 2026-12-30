@@ -25,6 +25,8 @@ import {
   ClaimStepName,
   ClaimWorkflowState,
 } from '../drizzle/schema/claims';
+import { MAX_CLAIM_EMPLOYERS } from '../utils/employers';
+import { CLAIM_ENTRIES } from '../services/service-events';
 import { lateSpouseSchema } from '../services/survivor-claim';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { getPresignedUrl } from '../utils/s3';
@@ -80,6 +82,8 @@ const createClaimSchema = z.object({
   attribution: attributionSchema.nullable().optional(),
   identityCertifyingAuthority: identityCertifyingAuthoritySchema,
   termsVersion: termsVersionSchema.optional(),
+  // Opened from the claims page or an e-mail link; anything else is unknown.
+  entry: z.enum(CLAIM_ENTRIES).optional().catch(undefined),
 });
 
 // Optional so clients that send no body (VBL, older GPR bundles) still submit.
@@ -205,6 +209,10 @@ const updateClaimSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   employerName: z.string().max(255).optional(),
+  employerNames: z
+    .array(z.string().max(255))
+    .max(MAX_CLAIM_EMPLOYERS)
+    .optional(),
   employmentEndDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -379,6 +387,7 @@ claims.post(
         attribution,
         identityCertifyingAuthority,
         termsVersion,
+        entry,
       } = c.req.valid('json');
 
       const claim = await ClaimsApplicationService.createClaim(
@@ -391,7 +400,8 @@ claims.post(
         }),
         attribution ?? null,
         { identityCertifyingAuthority: identityCertifyingAuthority || null },
-        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null
+        termsVersion ? { version: termsVersion, ip: clientIp(c) } : null,
+        entry ?? null
       );
 
       logger.info(`Claim created: ${claim.id} for user: ${user.id}`);
