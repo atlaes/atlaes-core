@@ -45,11 +45,16 @@ export interface LawFirmSummary {
   active: boolean;
 }
 
+/** What one person at the firm may use (backend LAW_FIRM_RIGHTS). */
+export type LawFirmRight = 'filing' | 'letters' | 'statements' | 'payouts';
+export type LawFirmRights = Record<LawFirmRight, boolean>;
+
 export interface LawFirmMembership {
   id: string;
   lawFirmId: string;
   userId: string;
   role: 'member' | 'firm_admin';
+  rights: LawFirmRights;
   active: boolean;
   firstSignInAt: string | null;
   createdAt: string | null;
@@ -90,6 +95,12 @@ export interface FirmMe {
   user: { id: string; email: string };
 }
 
+/** The claim ended after the firm downloaded the pack: do not send it. */
+export interface FirmBlock {
+  text: string;
+  reason: string;
+}
+
 export interface FirmClaimListItem {
   id: string;
   claimantName: string | null;
@@ -105,6 +116,7 @@ export interface FirmClaimListItem {
   assignedAt: string | null;
   submittedAt: string | null;
   packageReady: boolean;
+  blocked?: FirmBlock | null;
   updatedAt: string | null;
 }
 
@@ -171,6 +183,9 @@ export interface FirmCaseDetail {
     redownloadUntil?: string | null;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
+    blocked?: FirmBlock | null;
+    /** The claim ended: no pack any more. */
+    packStopped?: boolean;
     download?: { allowed: true } | { allowed: false; reason: string };
     pack?: {
       frozen: boolean;

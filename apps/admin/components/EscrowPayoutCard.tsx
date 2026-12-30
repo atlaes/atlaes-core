@@ -7,11 +7,15 @@ import {
   clearReleaseDestination,
   clearReleaseReview,
   cancelRelease,
+  inviteAnyway,
   createReleaseInvoice,
+  settleLexwareDocument,
+  type OpenLexwareDocument,
   downloadTransferMateCsv,
   getEscrow,
   matchRelease,
   publishDecision,
+  rejectDecisionUpload,
   recordOnwardTransfer,
   resolvePayoutTask,
   saveDecisionDeadline,
@@ -26,8 +30,20 @@ import {
   type EscrowRelease,
   type EscrowTransfer,
 } from '@/lib/escrow-payout-api';
+import { isNotADecision, needsDecisionConfirmation } from '@/lib/letters-api';
+import {
+  DecisionOverride,
+  OVERRIDE_REASON_MIN,
+} from '@/components/DecisionOverride';
+import { getClaimDetail } from '@/lib/admin-api';
+import {
+  ENDED_CLIENT_TEXT,
+  releaseStatus,
+  waitsForInvoice,
+} from '@/lib/release-status';
 import { DecisionAmount } from './DecisionAmount';
 import { DecisionPeriods, DecisionReports } from './DecisionReview';
+import { ManagerOnly } from './ManagerOnly';
 import { DelayNote, TransferProgress } from './TransferProgress';
 import {
   Button,
@@ -128,18 +144,32 @@ export function EscrowPayoutCard({
               </Field>
             </div>
           )}
-          <Button
-            variant={s.hold ? 'secondary' : 'danger'}
-            disabled={act.isPending || (!s.hold && !holdReason.trim())}
-            onClick={() =>
-              act.mutate(async () => {
-                await setPayoutHold(claimId, s.hold ? null : holdReason);
-                setHoldReason('');
-              })
-            }
-          >
-            {s.hold ? 'Lift hold' : 'Put payout on hold'}
-          </Button>
+          {s.hold ? (
+            <ManagerOnly
+              capability="payout_hold.release"
+              text="Only a manager can lift the hold."
+            >
+              <Button
+                disabled={act.isPending}
+                onClick={() => act.mutate(() => setPayoutHold(claimId, null))}
+              >
+                Lift hold
+              </Button>
+            </ManagerOnly>
+          ) : (
+            <Button
+              variant="danger"
+              disabled={act.isPending || !holdReason.trim()}
+              onClick={() =>
+                act.mutate(async () => {
+                  await setPayoutHold(claimId, holdReason);
+                  setHoldReason('');
+                })
+              }
+            >
+              Put payout on hold
+            </Button>
+          )}
         </div>
       </div>
 
@@ -252,6 +282,11 @@ export function EscrowPayoutCard({
             key={`${s.decision.decisionId}:${s.decision.refundAmountEur}:${JSON.stringify(s.decision.award)}`}
             claimId={claimId}
             decision={s.decision}
+            waiting={
+              (s.releases ?? []).find(
+                (r) => r.status === 'open' && !r.readiness.matchedAt
+              )?.readiness ?? null
+            }
             onDone={refresh}
           />
         )}
@@ -267,6 +302,10 @@ export function EscrowPayoutCard({
 
       <DecisionReports reports={s.reports ?? []} onDone={refresh} />
 
+      {(s.openDocuments ?? []).length > 0 && (
+        <OpenDocuments documents={s.openDocuments} onDone={refresh} />
+      )}
+
       {/* Releases: invoice number and payout-details review */}
       {(s.releases ?? []).length > 0 && (
         <div className="space-y-3">
@@ -279,6 +318,7 @@ export function EscrowPayoutCard({
               claimId={claimId}
               today={s.today}
               r={r}
+              onHold={!!s.hold}
               transfer={s.transfers.find((t) => t.releaseId === r.releaseId)}
               onDone={refresh}
             />
@@ -516,9 +556,19 @@ function DecisionDeadline({
             : `Objection deadline ${formatDate(f.date)}`}
       </StatusDot>
       <p className="text-xs text-gray-600">
-        {f.status === 'unverified'
-          ? 'The client sees “Check the objection deadline in your decision now”. Ask Vividius for both dates and enter them here.'
-          : 'The client sees this date.'}{' '}
+        {decision.openToClient
+          ? f.status === 'unverified'
+            ? 'The client sees “Check the objection deadline in your decision now”.'
+            : 'The client sees this date.'
+          : decision.endedUndecided
+            ? ENDED_CLIENT_TEXT
+            : `The client sees nothing yet: the decision opens once it is matched to the funds${
+                f.status === 'unverified'
+                  ? ', then with “Check the objection deadline in your decision now”.'
+                  : ', then with this date.'
+              }`}{' '}
+        {f.status === 'unverified' &&
+          'Ask Vividius for both dates and enter them here. '}
         Review requested by {formatDate(decision.reviewBy)}
         {decision.reviewOutcome === 'confirmed'
           ? ' · client confirmed the decision'
@@ -567,6 +617,7 @@ function PublishUpload({
     decisionId: string;
     uploadedAt: string | null;
     documentUrl: string | null;
+    rejectionWording: boolean;
   };
   onDone: () => void;
 }) {
@@ -576,6 +627,10 @@ function PublishUpload({
   const [recipient, setRecipient] = useState<DecisionRecipient>('client');
   const [notificationDate, setNotificationDate] = useState('');
   const [deadline, setDeadline] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [override, setOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [rejectReason, setRejectReason] = useState<string | null>(null);
   const publish = useMutation({
     mutationFn: () =>
       publishDecision(claimId, upload.decisionId, {
@@ -585,9 +640,20 @@ function PublishUpload({
         recipient,
         notificationDate: notificationDate || null,
         objectionDeadline: deadline || null,
+        confirmRefundDecision: confirmed,
+        decisionTypeOverride: override ? overrideReason.trim() : null,
       }),
     onSuccess: onDone,
   });
+  const reject = useMutation({
+    mutationFn: () =>
+      rejectDecisionUpload(claimId, upload.decisionId, rejectReason!.trim()),
+    onSuccess: onDone,
+  });
+  const mustConfirm = needsDecisionConfirmation(publish.error);
+  const blocked = isNotADecision(publish.error);
+  const overridden =
+    override && overrideReason.trim().length >= OVERRIDE_REASON_MIN;
   return (
     <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3">
       <p>
@@ -670,19 +736,156 @@ function PublishUpload({
           onObjectionDeadline={setDeadline}
         />
       )}
+      {upload.rejectionWording && !mustConfirm && (
+        <p className="text-sm text-red-700">
+          This letter also contains rejection wording. Check what is refused
+          before you publish.
+        </p>
+      )}
+      {(blocked || override) && (
+        <DecisionOverride
+          id={upload.decisionId}
+          open={override}
+          reason={overrideReason}
+          onOpen={setOverride}
+          onReason={setOverrideReason}
+        />
+      )}
+      {mustConfirm && (
+        <label className="flex items-start gap-2 text-sm text-gray-800">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            {upload.rejectionWording && (
+              <strong className="block text-red-700">
+                This letter also contains rejection wording. Check what is
+                refused before you confirm.
+              </strong>
+            )}
+            I opened the upload and confirm that the pension office grants the
+            refund.
+          </span>
+        </label>
+      )}
       <Button
         variant="primary"
         disabled={
           publish.isPending ||
+          (mustConfirm && !confirmed) ||
+          ((blocked || override) && !overridden) ||
           !receivedAt ||
           oneDateMissing(notificationDate, deadline)
         }
         onClick={() => publish.mutate()}
       >
         Verify and publish
-      </Button>
+      </Button>{' '}
+      {rejectReason === null ? (
+        <Button onClick={() => setRejectReason('')}>Reject this upload</Button>
+      ) : (
+        <div className="space-y-2 border-t border-amber-200 pt-2">
+          <Field
+            label="Why is this not the refund decision? (required)"
+            htmlFor="reject-upload"
+            hint="For our records only. The client sees in the account that this was not the refund decision and can upload again. No e-mail goes out."
+          >
+            <textarea
+              id="reject-upload"
+              rows={2}
+              maxLength={1000}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Button
+            disabled={reject.isPending || rejectReason.trim().length < 5}
+            onClick={() => reject.mutate()}
+          >
+            Reject this upload
+          </Button>{' '}
+          <Button onClick={() => setRejectReason(null)}>Cancel</Button>
+          {reject.isError && (
+            <ErrorText
+              error={reject.error}
+              fallback="Could not reject the upload"
+            />
+          )}
+        </div>
+      )}
       {publish.isError && (
         <ErrorText error={publish.error} fallback="Could not publish" />
+      )}
+    </div>
+  );
+}
+
+/** Lexware documents staff have to settle, outside any live release. */
+function OpenDocuments({
+  documents,
+  onDone,
+}: {
+  documents: OpenLexwareDocument[];
+  onDone: () => void;
+}) {
+  const act = useMutation({
+    mutationFn: (fn: () => Promise<unknown>) => fn(),
+    onSettled: onDone,
+  });
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+      <p className="font-medium">Lexware documents to settle</p>
+      {documents.map((d) => (
+        <div key={d.id} className="space-y-1">
+          <p className="text-xs">
+            {d.kind === 'cancellation'
+              ? 'The cancellation document of an invoice is not confirmed.'
+              : `The release was cancelled, but its invoice${d.invoiceNumber ? ` ${d.invoiceNumber}` : ''} was not.`}
+            {d.error ? ` ${d.error}` : ''}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={act.isPending}
+              onClick={() => act.mutate(() => settleLexwareDocument(d))}
+            >
+              {d.unconfirmed
+                ? 'Look it up in Lexware again'
+                : d.kind === 'cancellation'
+                  ? 'Complete the cancellation in Lexware'
+                  : 'Cancel the invoice'}
+            </Button>
+            {d.unconfirmed && (
+              <ManagerOnly
+                capability="invoices.confirm_absent"
+                text="If it is not in Lexware, only a manager can confirm that."
+              >
+                <Button
+                  variant="danger"
+                  disabled={act.isPending}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        d.kind === 'cancellation'
+                          ? 'Did you look in Lexware, and is there no cancellation document for this invoice? A new one is created now.'
+                          : 'Did you look in Lexware, and is there no invoice for this client and amount? It is closed here without a cancellation document.'
+                      )
+                    )
+                      act.mutate(() => settleLexwareDocument(d, true));
+                  }}
+                >
+                  I checked: not in Lexware
+                </Button>
+              </ManagerOnly>
+            )}
+          </div>
+        </div>
+      ))}
+      {act.isError && (
+        <ErrorText error={act.error} fallback="Could not settle it" />
       )}
     </div>
   );
@@ -704,12 +907,15 @@ function ReleaseRow({
   claimId,
   today,
   r,
+  onHold,
   transfer,
   onDone,
 }: {
   claimId: string;
   today: string;
   r: EscrowRelease;
+  /** Payout hold on the case. */
+  onHold: boolean;
   transfer: EscrowTransfer | undefined;
   onDone: () => void;
 }) {
@@ -724,9 +930,15 @@ function ReleaseRow({
   });
   const inv = r.invoice;
   const issued = inv?.status === 'issued' || inv?.status === 'paid';
-  // A number on the release with no Lexware invoice behind it was typed in
-  // by hand before this was locked down.
-  const handTyped = !!r.invoiceNumber && !issued;
+  // A number with no Lexware invoice behind it was typed in by hand before
+  // this was locked down.
+  // CompanyPension replaces such a number without asking.
+  const handTyped = !issued && !!r.typedInvoiceNumber;
+  const handNote =
+    !issued && !r.readiness.gated && !handTyped ? r.invoiceNumber : null;
+  const status = releaseStatus(r, onHold);
+  const waitsForMatch =
+    r.status === 'open' && r.readiness.gated && !r.readiness.matchedAt;
   return (
     <div className="space-y-2 rounded-md border border-gray-200 p-3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -737,16 +949,14 @@ function ReleaseRow({
           received {formatDate(r.valueDate)}
           {r.additional ? ' · additional refund' : ''}
         </span>
-        <StatusDot tone={r.status === 'signed' ? 'good' : 'wait'}>
-          {r.status === 'signed'
-            ? 'Payment instruction signed'
-            : 'Waiting for the client to sign'}
-        </StatusDot>
+        <StatusDot tone={status.tone}>{status.text}</StatusDot>
         <span className="text-gray-500">
           {issued
             ? `Invoice ${inv?.invoiceNumber ?? r.invoiceNumber}`
             : r.invoiceNeeded
-              ? 'No Lexware invoice yet'
+              ? waitsForMatch
+                ? 'Invoice follows the match with the decision'
+                : 'No Lexware invoice yet'
               : 'No invoice: the maximum fee is already paid'}
         </span>
       </div>
@@ -765,29 +975,72 @@ function ReleaseRow({
             : 'Recorded without the fees of the earlier payout, so it is held. Cancel this release and record the funds again.'}
         </p>
       )}
-      {!issued && r.invoiceNeeded && (
+      {!issued && r.invoiceNeeded && !waitsForMatch && (
         <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
           {handTyped && (
             <p>
-              The number {r.invoiceNumber} was entered by hand and does not
-              exist in Lexware.
+              The invoice number {r.typedInvoiceNumber} was entered by hand:
+              check Lexware. Only if there is no invoice there, a manager can
+              create one; it replaces this number.
             </p>
           )}
-          {inv?.error && <p className="text-xs">Lexware: {inv.error}</p>}
+          {handNote && (
+            <p>
+              The number {handNote} was entered by hand. A Lexware invoice
+              created here replaces it.
+            </p>
+          )}
+          {inv?.error && (
+            <p className="text-xs">
+              {inv.error.startsWith('Lexware') ? '' : 'Lexware: '}
+              {inv.error}
+            </p>
+          )}
           {r.status === 'open' ? (
             <>
               <p className="text-xs">
-                The client can sign the payment instruction once Lexware has
-                created the invoice. Lexware assigns the number.
+                {r.readiness.endedCauses?.length
+                  ? ENDED_CLIENT_TEXT
+                  : 'The client can sign the payment instruction once Lexware has created the invoice.'}{' '}
+                Lexware assigns the number.
               </p>
-              <Button
-                disabled={act.isPending}
-                onClick={() =>
-                  act.mutate(() => createReleaseInvoice(r.releaseId))
-                }
-              >
-                {act.isPending ? 'Creating...' : 'Create invoice in Lexware'}
-              </Button>
+              {!handTyped && (
+                <Button
+                  disabled={act.isPending}
+                  onClick={() =>
+                    act.mutate(() => createReleaseInvoice(r.releaseId))
+                  }
+                >
+                  {act.isPending
+                    ? 'Checking...'
+                    : inv?.unconfirmed
+                      ? 'Look it up in Lexware again'
+                      : 'Create invoice in Lexware'}
+                </Button>
+              )}
+              {(inv?.unconfirmed || handTyped) && (
+                <ManagerOnly
+                  capability="invoices.confirm_absent"
+                  text="If it is not in Lexware, only a manager can create a new one."
+                >
+                  <Button
+                    variant="danger"
+                    disabled={act.isPending}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Did you look in Lexware, and is there no invoice for this client and amount? A new one is created now.'
+                        )
+                      )
+                        act.mutate(() =>
+                          createReleaseInvoice(r.releaseId, true)
+                        );
+                    }}
+                  >
+                    Not in Lexware: create it
+                  </Button>
+                </ManagerOnly>
+              )}
             </>
           ) : (
             <p className="text-xs">
@@ -799,11 +1052,18 @@ function ReleaseRow({
       )}
       {r.status === 'open' && r.readiness.gated && (
         <Readiness
+          claimId={claimId}
           r={r}
           busy={act.isPending}
-          onMatch={(note) => act.mutate(() => matchRelease(r.releaseId, note))}
+          onMatch={(note, evidence) =>
+            act.mutate(() => matchRelease(r.releaseId, note, evidence))
+          }
+          onInvite={(reason) =>
+            act.mutate(() => inviteAnyway(r.releaseId, reason))
+          }
         />
       )}
+      <StaffDecisions r={r} />
       <PayoutMethodLine
         r={r}
         busy={act.isPending}
@@ -861,7 +1121,10 @@ function ReleaseRow({
         </p>
       )}
       {r.status === 'open' && (
-        <div>
+        <ManagerOnly
+          capability="money.reassign"
+          text="Only a manager can cancel this release."
+        >
           <Button
             disabled={act.isPending}
             onClick={() => {
@@ -874,7 +1137,7 @@ function ReleaseRow({
           >
             Cancel release
           </Button>
-        </div>
+        </ManagerOnly>
       )}
       {act.isError && (
         <ErrorText error={act.error} fallback="Could not save the change" />
@@ -887,6 +1150,31 @@ const euro = (n: number) =>
   new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR' }).format(
     n
   );
+
+/** What staff decided by hand on this release: who and why. */
+function StaffDecisions({ r }: { r: EscrowRelease }) {
+  const { approval, matchedAt, inviteDecisions = [] } = r.readiness;
+  if (!approval && !inviteDecisions.length) return null;
+  return (
+    <div className="space-y-1 text-xs text-gray-700">
+      {approval && (
+        <p className="break-words">
+          Match approved {formatDate(matchedAt, true)} by{' '}
+          {approval.by ?? 'staff'}: “{approval.reason}”
+        </p>
+      )}
+      {inviteDecisions.map((d, i) => (
+        <p key={i} className="break-words">
+          Invited anyway{' '}
+          {d.causes.includes('rejected')
+            ? 'although the claim is rejected'
+            : 'although the client withdrew'}
+          , {formatDate(d.at, true)} by {d.by ?? 'staff'}: “{d.reason}”
+        </p>
+      ))}
+    </div>
+  );
+}
 
 /** The law firm's transfer to the client, and the priority request. */
 function TransferLine({
@@ -1042,21 +1330,75 @@ const MATCHED_BY: Record<string, string> = {
  * task or screen) until the published decision is matched to these funds.
  */
 function Readiness({
+  claimId,
   r,
   busy,
   onMatch,
+  onInvite,
 }: {
+  claimId: string;
   r: EscrowRelease;
   busy: boolean;
-  onMatch: (note: string | null) => void;
+  onMatch: (note: string | null, evidenceDocumentId: string | null) => void;
+  onInvite: (reason: string) => void;
 }) {
   const x = r.readiness;
+  const [note, setNote] = useState('');
+  const [evidence, setEvidence] = useState('');
+  const needsReason = !x.matchedAt && !!(x.gap || x.heldReason);
+  const claim = useQuery({
+    queryKey: ['admin-claim', claimId],
+    queryFn: () => getClaimDetail(claimId),
+    enabled: needsReason,
+  });
+  const documents = (claim.data?.documents ?? []).filter((d) => d.document);
+  if (x.matchedAt && x.endedCauses?.length)
+    return (
+      <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
+        <p className="font-medium">
+          {x.endedCauses.includes('rejected')
+            ? x.endedCauses.includes('withdrawn')
+              ? 'The claim is rejected and the client withdrew'
+              : 'The claim is rejected'
+            : 'The client withdrew from the contract'}
+        </p>
+        <p className="text-xs">
+          The payout is matched, but the client gets no invitation and no
+          reminders. A manager can invite the client anyway.
+        </p>
+        <ManagerOnly capability="money.approve_difference">
+          <Field
+            label="Why should the client be invited?"
+            htmlFor={`invite-note-${r.releaseId}`}
+          >
+            <textarea
+              id={`invite-note-${r.releaseId}`}
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Button
+            variant="primary"
+            disabled={busy || !note.trim()}
+            onClick={() => onInvite(note.trim())}
+          >
+            Invite anyway
+          </Button>
+        </ManagerOnly>
+      </div>
+    );
   if (x.matchedAt)
     return (
       <p className="text-xs text-gray-500">
         Decision matched {formatDate(x.matchedAt, true)}
-        {x.matchedBy ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})` : ''}. The
-        client can open the payout; the invitation goes out once.
+        {x.matchedBy
+          ? ` (${MATCHED_BY[x.matchedBy] ?? x.matchedBy})`
+          : ''}.{' '}
+        {waitsForInvoice(r)
+          ? 'The client can open the payout; the invitation goes out once the invoice is there.'
+          : 'The client can open the payout; the invitation goes out once.'}
       </p>
     );
   const decision =
@@ -1073,32 +1415,75 @@ function Readiness({
             : x.gap === 'amount_mismatch'
               ? `The decision ${r.additional ? 'newly awards' : 'says'} ${decision}, €${r.amountReceivedEur.toFixed(2)} arrived. Check with the law firm, then match by hand with a reason or cancel the release.`
               : 'Waiting for staff to match the decision to these funds.';
+  const canMatch = x.gap !== 'decision_missing' && x.gap !== 'award_unclear';
+  const match = (
+    <Button
+      variant="primary"
+      disabled={busy || (needsReason && !note.trim())}
+      onClick={() => {
+        if (needsReason) onMatch(note.trim(), evidence || null);
+        else if (
+          window.confirm(
+            'Match the latest published decision to these funds? The client is invited once.'
+          )
+        )
+          onMatch(null, null);
+      }}
+    >
+      Match decision to these funds
+    </Button>
+  );
   return (
     <div className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900">
       <p className="font-medium">Not open to the client yet</p>
       <p className="text-xs">{text}</p>
-      {x.gap !== 'decision_missing' && x.gap !== 'award_unclear' && (
-        <Button
-          variant="primary"
-          disabled={busy}
-          onClick={() => {
-            if (x.gap) {
-              const note = window.prompt(
-                x.gap === 'decision_paid'
-                  ? 'Why does this credit belong to the decision that was already paid out?'
-                  : 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
-              );
-              if (note && note.trim()) onMatch(note.trim());
-            } else if (
-              window.confirm(
-                'Match the latest published decision to these funds? The client is invited once.'
-              )
-            )
-              onMatch(null);
-          }}
+      {x.managerNote && <p className="text-xs">{x.managerNote}</p>}
+      {canMatch && !needsReason && match}
+      {canMatch && needsReason && (
+        <ManagerOnly
+          capability="money.approve_difference"
+          text="Only a manager can approve this match."
         >
-          Match decision to these funds
-        </Button>
+          <Field
+            label={
+              x.gap === 'decision_paid'
+                ? 'Why does this credit belong to the decision that was already paid out?'
+                : x.gap
+                  ? 'The amounts do not match to the cent. Why do this decision and these funds belong together?'
+                  : `${x.heldReason} Why do you approve this match?`
+            }
+            htmlFor={`match-note-${r.releaseId}`}
+          >
+            <textarea
+              id={`match-note-${r.releaseId}`}
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          {documents.length > 0 && (
+            <Field
+              label="Document that supports it (optional)"
+              htmlFor={`match-evidence-${r.releaseId}`}
+            >
+              <select
+                id={`match-evidence-${r.releaseId}`}
+                value={evidence}
+                onChange={(e) => setEvidence(e.target.value)}
+                className={inputClass}
+              >
+                <option value="">None</option>
+                {documents.map((d) => (
+                  <option key={d.id} value={d.documentId}>
+                    {d.document?.fileName} ({formatDate(d.createdAt)})
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {match}
+        </ManagerOnly>
       )}
     </div>
   );

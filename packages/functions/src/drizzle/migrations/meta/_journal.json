@@ -414,6 +414,34 @@
       "when": 1799000400000,
       "tag": "0062_employer_directory",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1799000500000,
+      "tag": "0063_payment_safety",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1799000600000,
+      "tag": "0064_law_firm_member_rights",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1799000800000,
+      "tag": "0066_staff_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1799000900000,
+      "tag": "0067_withdrawal_not_effective",
+      "breakpoints": true
     }
   ]
 }

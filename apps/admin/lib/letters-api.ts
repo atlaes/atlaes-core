@@ -29,13 +29,15 @@ export interface AdminLetter {
   ocrStatus: string;
   ocrError: string | null;
   ocrText: string | null;
+  /** The text (also) says that something is refused. */
+  rejectionWording: boolean;
   extracted: {
     vsnr: string[];
     az: string[];
     name: string | null;
     letterDate: string | null;
   } | null;
-  matchMethod: 'vsnr_name' | 'az' | 'admin' | null;
+  matchMethod: 'vsnr_name' | 'az_name' | 'az_vsnr' | 'az' | 'admin' | null;
   candidates: CaseRef[];
   nextStepStatus: 'pending' | 'done' | null;
   nextStepAction: LetterNextStep | null;
@@ -46,11 +48,15 @@ export interface AdminLetter {
 
 export const MATCH_REASON_LABELS: Record<string, string> = {
   vsnr_name: 'VSNR and name',
-  az: 'Aktenzeichen',
+  az_name: 'Aktenzeichen and name',
+  az_vsnr: 'Aktenzeichen and VSNR',
+  az: 'Aktenzeichen only (old rule)',
+  az_only: 'Aktenzeichen found, but no name or VSNR confirms the case',
+  name_conflict: 'Aktenzeichen or VSNR fits, but the letter names someone else',
   vsnr_without_name: 'VSNR found, but the client name is not in the letter',
   name_only: 'Only the client name fits — confirm the case',
   ambiguous: 'Several cases fit',
-  conflict: 'Aktenzeichen and VSNR point at different cases',
+  conflict: 'The letter carries a number that does not belong to this case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
 };
@@ -112,6 +118,21 @@ export async function dismissLetter(
   return data.letter;
 }
 
+/**
+ * The server could not tell that the document is a refund decision: staff
+ * have to confirm they read it before it is recorded.
+ */
+export function needsDecisionConfirmation(error: unknown): boolean {
+  const e = error as { response?: { data?: { code?: string } } } | null;
+  return e?.response?.data?.code === 'decision_type_unconfirmed';
+}
+
+/** The document does not read as a refund decision: blocked by default. */
+export function isNotADecision(error: unknown): boolean {
+  const e = error as { response?: { data?: { code?: string } } } | null;
+  return e?.response?.data?.code === 'not_a_refund_decision';
+}
+
 export type CompleteInput =
   | {
       action: 'record_decision';
@@ -119,6 +140,10 @@ export type CompleteInput =
       /** Verified by Vividius; both or neither. */
       notificationDate?: string | null;
       objectionDeadline?: string | null;
+      /** Staff read the letter: it grants the refund. */
+      confirmRefundDecision?: boolean;
+      /** "This is a refund decision after all": the written reason. */
+      decisionTypeOverride?: string | null;
       note?: string | null;
     }
   | {

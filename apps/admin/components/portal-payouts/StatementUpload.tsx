@@ -270,6 +270,8 @@ function resultChip(l: StatementLine) {
 }
 
 function matchedCaseText(l: StatementLine): string {
+  if (l.status === 'unmatched' && l.resolutionNote)
+    return `— ${l.resolutionNote}`;
   if (l.matchedCase) {
     return [l.matchedCase.name, l.matchedCase.vsnr].filter(Boolean).join(' · ');
   }
@@ -348,10 +350,10 @@ function ResultCard({ result }: { result: StatementResult }) {
         </div>
       </div>
       <p className="text-[13px] leading-[1.5] text-[#8c8c8c]">
-        Matched lines create the event E1 “Funds received” on the case: fee,
-        invoice and the client’s release step start automatically. The OCR
-        amount on a Bescheid is informational only; the statement amount is
-        authoritative.
+        Matched lines create the event E1 “Funds received” on the case with its
+        fee. The invoice and the client’s release step follow automatically once
+        the decision is matched to the payment. The OCR amount on a Bescheid is
+        informational only; the statement amount is authoritative.
       </p>
     </section>
   );

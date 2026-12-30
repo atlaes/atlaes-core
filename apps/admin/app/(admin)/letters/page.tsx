@@ -4,12 +4,18 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  DecisionOverride,
+  OVERRIDE_REASON_MIN,
+} from '@/components/DecisionOverride';
+import {
   assignLetter,
   completeLetter,
   dismissLetter,
   getLetterFile,
   getLetters,
   MATCH_REASON_LABELS,
+  isNotADecision,
+  needsDecisionConfirmation,
   NEXT_STEP_LABELS,
   searchLetterCases,
   type AdminLetter,
@@ -118,6 +124,10 @@ export default function LettersPage() {
   );
 }
 
+/** Rejection wording in a letter that is not filed as a rejection. */
+const unexpectedRejection = (l: AdminLetter) =>
+  l.rejectionWording && l.letterType !== 'rejection';
+
 function LetterCard({ letter: l }: { letter: AdminLetter }) {
   const [open, setOpen] = useState(false);
   const s = stateOf(l);
@@ -143,6 +153,7 @@ function LetterCard({ letter: l }: { letter: AdminLetter }) {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {unexpectedRejection(l) && <Pill tone="bad">Rejection wording</Pill>}
           <Pill tone={TYPE_TONE[l.letterType]}>
             {LETTER_TYPE_LABELS[l.letterType]}
           </Pill>
@@ -164,6 +175,12 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
   return (
     <div className="grid gap-5 border-t border-gray-100 px-4 py-4 lg:grid-cols-2">
       <div className="min-w-0 space-y-3">
+        {unexpectedRejection(l) && (
+          <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-800">
+            This letter contains rejection wording. Open it and check what is
+            refused before you take the next step.
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-3 text-sm">
           {file.data?.url ? (
             <a
@@ -418,6 +435,9 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
   const [due, setDue] = useState('');
   const [source, setSource] = useState<'customer' | 'file'>('customer');
   const [note, setNote] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const [override, setOverride] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
 
   const complete = useMutation({
     mutationFn: () =>
@@ -429,6 +449,8 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
               receivedAt,
               notificationDate: notificationDate || null,
               objectionDeadline: objectionDeadline || null,
+              confirmRefundDecision: confirmed,
+              decisionTypeOverride: override ? overrideReason.trim() : null,
               note: note.trim() || null,
             }
           : action === 'notify_client'
@@ -443,9 +465,22 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
       ),
     onSuccess: refresh,
   });
+  // Not a decision by default: a rejection, or the extraction said so. Any
+  // other letter not clearly read as one needs a person who read it.
+  const isRejection = l.letterType === 'rejection';
+  const blocked = isRejection || isNotADecision(complete.error);
+  const overridden =
+    override && overrideReason.trim().length >= OVERRIDE_REASON_MIN;
+  const hideForm = isRejection && !override;
+  const mustConfirm =
+    l.letterType !== 'refund_decision' ||
+    needsDecisionConfirmation(complete.error);
   const ready =
     action === 'record_decision'
-      ? !!receivedAt && !notificationDate === !objectionDeadline
+      ? (!blocked || overridden) &&
+        !!receivedAt &&
+        !notificationDate === !objectionDeadline &&
+        (!mustConfirm || confirmed || overridden)
       : action === 'notify_client'
         ? !!customerAction.trim()
         : !!note.trim();
@@ -476,7 +511,23 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
           </button>
         ))}
       </div>
-      {action === 'record_decision' && (
+      {action === 'record_decision' && isRejection && (
+        <p className="text-sm text-red-700">
+          This letter reads as a rejection, so it is not recorded as a refund
+          decision. Check the reason and the objection deadline with Anna, then
+          use “Mark handled” with a note.
+        </p>
+      )}
+      {action === 'record_decision' && (blocked || override) && (
+        <DecisionOverride
+          id={l.id}
+          open={override}
+          reason={overrideReason}
+          onOpen={setOverride}
+          onReason={setOverrideReason}
+        />
+      )}
+      {action === 'record_decision' && !hideForm && (
         <>
           <p className="text-sm text-gray-600">
             Records this Bescheid on the case. Enter the notification date and
@@ -520,6 +571,26 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
               />
             </Field>
           </div>
+          {mustConfirm && !blocked && !override && (
+            <label className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-gray-800">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                {l.rejectionWording && (
+                  <strong className="block text-red-700">
+                    This letter also contains rejection wording. Check what is
+                    refused before you confirm.
+                  </strong>
+                )}
+                The letter was not clearly read as a refund decision. I opened
+                it and confirm that the pension office grants the refund.
+              </span>
+            </label>
+          )}
         </>
       )}
       {action === 'notify_client' && (
@@ -539,7 +610,11 @@ function NextStep({ letter: l }: { letter: AdminLetter }) {
             />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Due" htmlFor={`due-${l.id}`}>
+            <Field
+              label="Client has to answer by"
+              htmlFor={`due-${l.id}`}
+              hint="Shown in the e-mail. Without it the draft keeps a placeholder you have to fill in."
+            >
               <input
                 id={`due-${l.id}`}
                 type="date"

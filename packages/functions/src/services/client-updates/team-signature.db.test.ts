@@ -32,7 +32,12 @@ describe('signature of client updates', () => {
     userIds.push(u.id);
     const [c] = await db
       .insert(claimsTable)
-      .values({ userId: u.id, status: 'submitted', firstName: 'Ana' })
+      .values({
+        userId: u.id,
+        status: 'submitted',
+        caseType: 'drv_refund',
+        firstName: 'Ana',
+      })
       .returning();
     claimIds.push(c.id);
     await db

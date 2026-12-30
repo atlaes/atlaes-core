@@ -102,6 +102,7 @@ describe('payout readiness gate (db)', () => {
         receivedAt: todayBerlin(),
         refundAmountEur: 4800,
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       admin()
     );
@@ -122,6 +123,7 @@ describe('payout readiness gate (db)', () => {
       gap: 'amount_mismatch',
       decisionAmountEur: 4800,
     });
+    expect(view.decision?.openToClient).toBe(false);
     // The account page shows no decision either.
     const panel = await ClientUpdatesService.getAccountCase(userId);
     if (panel) {
@@ -137,7 +139,7 @@ describe('payout readiness gate (db)', () => {
   it('staff match needs a reason when the amounts differ', async () => {
     await expect(
       PayoutFlowService.matchRelease(releaseId, {}, admin())
-    ).rejects.toMatchObject({ status: 400, code: 'note_required' });
+    ).rejects.toMatchObject({ status: 400, code: 'reason_required' });
     await PayoutFlowService.matchRelease(
       releaseId,
       { note: 'Law firm confirmed: interest added by DRV' },
@@ -152,6 +154,12 @@ describe('payout readiness gate (db)', () => {
       .where(eq(payoutReleases.id, releaseId));
     expect(rel.decisionId).toBe(decisionId);
     expect(rel.matchedBy).toBe(adminId);
+    const view = await PayoutEscrowService.adminView(claimId);
+    expect(view.decision?.openToClient).toBe(true);
+    expect(view.releases[0].readiness.approval).toEqual({
+      by: expect.stringMatching(/@example\.com$/),
+      reason: 'Law firm confirmed: interest added by DRV',
+    });
   });
 
   it('after the match: the review opens, one combined invitation', async () => {
@@ -209,7 +217,12 @@ describe('direct route is not gated (db)', () => {
   it('the decision alone opens the review and ends the CS updates', async () => {
     const d = await PayoutFlowService.recordDecision(
       directClaim,
-      { file: pdf(), receivedAt: todayBerlin(), runExtraction: false },
+      {
+        file: pdf(),
+        receivedAt: todayBerlin(),
+        runExtraction: false,
+        confirmRefundDecision: true,
+      },
       admin()
     );
     const st = await PayoutFlowService.getClientState(directUser);

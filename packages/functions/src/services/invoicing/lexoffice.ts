@@ -20,6 +20,17 @@
  *    ATLAES's Lexware is not connected to the bank, so it would always
  *    show the invoice as open.
  *
+ *  - Lost reply: before an invoice or credit note is created again, GET
+ *    /v1/voucherlist (voucherType, voucherStatus, createdDateFrom, page,
+ *    size ≤ 250) is read completely (voucherStatus=any, so that states
+ *    Lexware adds later are included) and compared by total and creation
+ *    time. Each candidate is then read (GET /v1/invoices/{id} or
+ *    /v1/credit-notes/{id}) for our reference, which every voucher carries
+ *    in the description of its first line item (`introduction` and `remark`
+ *    would replace the organization's default texts). Older vouchers have
+ *    none and are compared by contact. The key needs read access; without
+ *    (403) nothing is concluded and staff decide.
+ *
  * Rate limit: 2 requests/second — one retry after 1 s on HTTP 429.
  */
 
@@ -27,9 +38,12 @@ import type {
   CreateHooks,
   CreateInvoiceInput,
   CreatedInvoice,
+  FoundVoucher,
   InvoiceCustomer,
   InvoiceProvider,
   MarkPaidResult,
+  VoucherKind,
+  VoucherQuery,
 } from './types';
 
 export interface LexofficeOptions {
@@ -45,6 +59,9 @@ export function lexofficeDate(isoDate: string): string {
   return `${isoDate}T00:00:00.000+01:00`;
 }
 
+const REFERENCE_LABEL = 'Referenz: ';
+const REFERENCE = /Referenz: (R-[0-9A-F]{12})\b/;
+
 export function buildLexofficeVoucher(
   input: CreateInvoiceInput,
   unitName = 'Stück'
@@ -59,6 +76,11 @@ export function buildLexofficeVoucher(
           grossAmount: input.grossAmount,
         },
       ];
+  const reference = input.reference
+    ? `${REFERENCE_LABEL}${input.reference}`
+    : null;
+  const describe = (text: string | null | undefined, index: number) =>
+    [text, index === 0 ? reference : null].filter(Boolean).join('\n');
   return {
     archived: false,
     voucherDate: lexofficeDate(input.voucherDate),
@@ -70,10 +92,12 @@ export function buildLexofficeVoucher(
       ...(customer.city ? { city: customer.city } : {}),
       countryCode: customer.countryCode,
     },
-    lineItems: lines.map((line) => ({
+    lineItems: lines.map((line, i) => ({
       type: 'custom',
       name: line.name,
-      ...(line.description ? { description: line.description } : {}),
+      ...(describe(line.description, i)
+        ? { description: describe(line.description, i) }
+        : {}),
       quantity: 1,
       unitName,
       unitPrice: {
@@ -121,6 +145,93 @@ export class LexofficeError extends Error {
   ) {
     super(message);
   }
+
+  /** Lexware refused the request, so it created nothing. */
+  get notCreated(): boolean {
+    return this.status >= 400 && this.status < 500 && this.status !== 408;
+  }
+}
+
+/** After this the outcome of a request counts as unknown. */
+const REQUEST_TIMEOUT_MS = 60_000;
+
+const VOUCHER_PAGE_SIZE = 250;
+const MAX_VOUCHER_PAGES = 40;
+/** Clocks of the two systems may differ a little. */
+const CLOCK_TOLERANCE_MS = 10 * 60_000;
+/** Finalized and not cancelled; anything else is left to staff. */
+const IN_FORCE = [
+  'open',
+  'overdue',
+  'paid',
+  'paidoff',
+  'transferred',
+  'sepadebit',
+];
+
+interface ListedVoucher {
+  id?: string;
+  voucherStatus?: string;
+  voucherNumber?: string | null;
+  createdDate?: string;
+  contactId?: string | null;
+  contactName?: string | null;
+  totalAmount?: number;
+}
+
+const sameName = (a: string, b: string) => {
+  const words = (v: string) =>
+    v
+      .normalize('NFKC')
+      .toLowerCase()
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .sort()
+      .join(' ');
+  return words(a) === words(b);
+};
+
+/**
+ * The listed vouchers that may be the one looked for. Pure. `references`
+ * holds what each voucher says when read (null or absent: no reference).
+ */
+export function matchVouchers(
+  listed: ListedVoucher[],
+  query: VoucherQuery,
+  references: Map<string, string | null> = new Map()
+): FoundVoucher[] {
+  const cents = Math.round(query.grossAmount * 100);
+  const from = query.since.getTime() - CLOCK_TOLERANCE_MS;
+  const out = new Map<string, FoundVoucher>();
+  for (const v of listed) {
+    if (!v.id) throw new Error('Lexoffice listed a voucher without an id');
+    const total = Number(v.totalAmount);
+    const known = v.totalAmount != null && Number.isFinite(total);
+    if (known && Math.abs(Math.round(total * 100)) !== cents) continue;
+    const created = Date.parse(v.createdDate ?? '');
+    if (created < from) continue;
+    if (query.exclude?.includes(v.id)) continue;
+    const reference = references.get(v.id) ?? null;
+    // Another of our documents, which only looks alike.
+    if (reference && query.reference && reference !== query.reference) continue;
+    // Without a reference: the same contact. Two clients can share a name,
+    // so the name counts only when neither side has a contact.
+    const ours = reference
+      ? reference === query.reference
+      : v.contactId || query.customer.contactId
+        ? v.contactId === query.customer.contactId
+        : !!v.contactName && sameName(v.contactName, query.customer.name);
+    out.set(v.id, {
+      providerId: v.id,
+      voucherNumber: v.voucherNumber || null,
+      certain:
+        known &&
+        ours &&
+        Number.isFinite(created) &&
+        IN_FORCE.includes(v.voucherStatus ?? ''),
+    });
+  }
+  return [...out.values()];
 }
 
 export interface LexofficeProfile {
@@ -159,6 +270,7 @@ export class LexofficeInvoiceProvider implements InvoiceProvider {
             : {}),
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     let res = await doFetch();
     if (res.status === 429) {
@@ -283,6 +395,60 @@ export class LexofficeInvoiceProvider implements InvoiceProvider {
     );
     await this.created(created.id, hooks);
     return this.readBack('credit-notes', created.id);
+  }
+
+  async readCancellation(providerId: string): Promise<CreatedInvoice> {
+    return this.readBack('credit-notes', providerId);
+  }
+
+  async findVouchers(
+    kind: VoucherKind,
+    query: VoucherQuery
+  ): Promise<FoundVoucher[]> {
+    const from = new Date(query.since.getTime() - 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const listed: ListedVoucher[] = [];
+    for (let page = 0, last = false; !last; page++) {
+      if (page >= MAX_VOUCHER_PAGES)
+        throw new Error('Too many vouchers in Lexware to check them all');
+      const params = new URLSearchParams({
+        voucherType: kind === 'invoice' ? 'invoice' : 'creditnote',
+        voucherStatus: 'any',
+        createdDateFrom: from,
+        page: String(page),
+        size: String(VOUCHER_PAGE_SIZE),
+      });
+      const res = await this.json<{
+        content?: ListedVoucher[];
+        last?: boolean;
+      }>(`/voucherlist?${params}`);
+      if (!Array.isArray(res.content) || typeof res.last !== 'boolean')
+        throw new Error('Unexpected voucher list from Lexware');
+      listed.push(...res.content);
+      last = res.last;
+    }
+    const candidates = matchVouchers(listed, query);
+    if (!query.reference || !candidates.length) return candidates;
+    const references = new Map<string, string | null>();
+    for (const { providerId } of candidates)
+      references.set(providerId, await this.referenceOf(kind, providerId));
+    return matchVouchers(listed, query, references);
+  }
+
+  /** Our reference on a voucher; null when it was created without one. */
+  private async referenceOf(
+    kind: VoucherKind,
+    id: string
+  ): Promise<string | null> {
+    const voucher = await this.json<{
+      lineItems?: { description?: string | null }[];
+    }>(`/${kind === 'invoice' ? 'invoices' : 'credit-notes'}/${id}`);
+    for (const item of voucher.lineItems ?? []) {
+      const found = REFERENCE.exec(item.description ?? '');
+      if (found) return found[1];
+    }
+    return null;
   }
 
   async createContact(customer: InvoiceCustomer): Promise<string> {

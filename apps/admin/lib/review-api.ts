@@ -8,6 +8,7 @@ import type { ClaimReviewStatus } from './admin-api';
  */
 export type ReleaseBlock =
   | 'draft'
+  | 'ended'
   | 'not_law_firm'
   | 'hold'
   | 'review_pending'

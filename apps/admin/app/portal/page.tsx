@@ -64,6 +64,11 @@ export default function PortalReleasedCasesPage() {
                     className="group flex h-full flex-col items-start gap-4 rounded-[20px] border border-[#c6c6c6] bg-white p-6 transition-colors hover:border-[#002691] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9]"
                   >
                     <Chip tone={chip.tone}>{chip.label}</Chip>
+                    {claim.blocked && (
+                      <p className="w-full rounded-[12px] bg-[#fdecea] px-3.5 py-2.5 text-[13px] font-semibold leading-[1.5] text-[#b42318]">
+                        {claim.blocked.text} {claim.blocked.reason}.
+                      </p>
+                    )}
                     <p className="text-[20px] font-bold leading-[1.3] text-[#181818]">
                       {claim.claimantName || 'Name missing'}
                     </p>

@@ -4,6 +4,13 @@ import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import {
+  denyWithout,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
@@ -13,6 +20,7 @@ import {
   CLAIM_SUBMISSION_HOLDS,
 } from '../drizzle/schema/claims';
 import { getPresignedUrl } from '../utils/s3';
+import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
 import { AdminOverviewService } from '../services/admin-overview';
 import {
@@ -153,12 +161,14 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
     const claimId = c.req.param('id');
 
-    const [claim, documents, workflow, userInfo] = await Promise.all([
-      ClaimsApplicationService.getClaimAsAdmin(claimId),
-      ClaimsApplicationService.getClaimDocumentsAsAdmin(claimId),
-      ClaimsApplicationService.getWorkflowHistoryAsAdmin(claimId),
-      ClaimsApplicationService.getClaimUserInfo(claimId),
-    ]);
+    const [claim, documents, workflow, userInfo, withdrawal] =
+      await Promise.all([
+        ClaimsApplicationService.getClaimAsAdmin(claimId),
+        ClaimsApplicationService.getClaimDocumentsAsAdmin(claimId),
+        ClaimsApplicationService.getWorkflowHistoryAsAdmin(claimId),
+        ClaimsApplicationService.getClaimUserInfo(claimId),
+        ContractWithdrawalService.view(claimId),
+      ]);
 
     if (!claim) {
       return c.json({ success: false, error: 'Claim not found' }, 404);
@@ -170,6 +180,7 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
       documents,
       workflow,
       userInfo,
+      withdrawal,
     });
   } catch (error) {
     logger.error('Admin claim detail error:', error);
@@ -664,7 +675,9 @@ admin.get('/follow-ups', async (c) => {
       success: true,
       ...(await FollowUpsService.list(
         list as FollowUpList,
-        range as FollowUpRange
+        range as FollowUpRange,
+        new Date(),
+        { caller: !can(await staffRoleOf(c), 'cases.work') }
       )),
     });
   } catch (error) {
@@ -675,10 +688,10 @@ admin.get('/follow-ups', async (c) => {
 
 admin.get('/follow-ups/counts', async (c) => {
   try {
-    return c.json({
-      success: true,
-      due: await FollowUpsService.dueCounts(),
+    const due = await FollowUpsService.dueCounts(new Date(), {
+      caller: !can(await staffRoleOf(c), 'cases.work'),
     });
+    return c.json({ success: true, due });
   } catch (error) {
     logger.error('Admin follow-up counts error', toErrorMeta(error));
     return c.json({ success: false, error: 'Failed to count follow-ups' }, 500);
@@ -865,6 +878,55 @@ admin.post(
           ? 404
           : 500;
       if (statusCode === 500) logger.error('Admin hold resolve error:', error);
+      return c.json({ success: false, error: message }, statusCode);
+    }
+  }
+);
+
+const notEffectiveSchema = z.object({
+  reason: z.string().trim().min(1).max(1000),
+});
+
+/**
+ * The client's withdrawal was not effective (e.g. after the 14 days): the
+ * claim goes on, to the firm and to its payout. Managers only, with the
+ * capability that also lifts a payout stop.
+ */
+admin.post(
+  '/claims/:id/withdrawal/not-effective',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const denied = await denyWithout(
+        c,
+        'payout_hold.release',
+        'A withdrawal recorded as not effective reopens the filing and the payout.'
+      );
+      if (denied) return denied;
+      const parsed = await parseJsonBody(c, notEffectiveSchema);
+      if (!parsed.success) {
+        return c.json({ success: false, error: 'A reason is required' }, 400);
+      }
+      const claimId = c.req.param('id') as string;
+      await ContractWithdrawalService.markNotEffective(
+        claimId,
+        c.get('user'),
+        parsed.data.reason
+      );
+      return c.json({
+        success: true,
+        withdrawal: await ContractWithdrawalService.view(claimId),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to save the decision';
+      const statusCode = message.startsWith('Invalid')
+        ? 400
+        : message === 'Claim not found'
+          ? 404
+          : 500;
+      if (statusCode === 500)
+        logger.error('Admin withdrawal error:', toErrorMeta(error));
       return c.json({ success: false, error: message }, statusCode);
     }
   }
@@ -1098,6 +1160,73 @@ admin.post(
   }
 );
 
+const postingDateSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().trim().min(1).max(1000),
+});
+
+/** What the correction form has to warn about. */
+admin.get(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const editedDrafts = await ClientUpdatesService.editedPostingDrafts(
+        c.req.param('id') as string
+      );
+      return c.json({ success: true, editedDrafts });
+    } catch (error) {
+      const missing =
+        error instanceof Error && error.message === 'Claim not found';
+      if (!missing)
+        logger.error('Admin posting date check error:', toErrorMeta(error));
+      return c.json(
+        {
+          success: false,
+          error: missing ? 'Claim not found' : 'Failed to check the drafts',
+        },
+        missing ? 404 : 500
+      );
+    }
+  }
+);
+
+/** Corrects the posting date the firm recorded; the firm cannot (ch. 11). */
+admin.post(
+  '/claims/:id/law-firm/posting-date',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const parsed = postingDateSchema.safeParse(
+        await c.req.json().catch(() => null)
+      );
+      if (!parsed.success) {
+        return c.json(
+          { success: false, error: 'A date and a reason are required' },
+          400
+        );
+      }
+      const result = await LawFirmService.correctPostingDate(
+        c.req.param('id') as string,
+        c.get('user'),
+        parsed.data
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to correct the date';
+      const statusCode = message.startsWith('Invalid')
+        ? 400
+        : message === 'Claim not found'
+          ? 404
+          : 500;
+      if (statusCode === 500)
+        logger.error('Admin posting date error:', toErrorMeta(error));
+      return c.json({ success: false, error: message }, statusCode);
+    }
+  }
+);
+
 admin.post('/law-firm/overdue-check', async (c) => {
   try {
     const sent = await LawFirmService.warnOverdueSubmissions();
@@ -1201,6 +1330,12 @@ admin.get('/law-firms', async (c) => {
   }
 });
 
+// Everything under a firm's members (invite, rights, remove): managers only.
+admin.use(
+  '/law-firms/:id/members/*',
+  requireCapability('law_firm_members.manage')
+);
+
 admin.get('/law-firms/:id/members', validateUuidParams('id'), async (c) => {
   try {
     const firm = await LawFirmService.getFirm(c.req.param('id'));
@@ -1220,6 +1355,16 @@ const inviteMemberSchema = z.object({
   firstName: z.string().min(1).max(100),
   lastName: z.string().min(1).max(100),
   role: z.enum(LAW_FIRM_MEMBER_ROLES).optional(),
+  // Payouts are not part of an invitation: a separate, deliberate step.
+  rights: z
+    .object({
+      filing: z.boolean(),
+      letters: z.boolean(),
+      statements: z.boolean(),
+    })
+    .partial()
+    .strict()
+    .optional(),
 });
 
 admin.post(
@@ -1245,6 +1390,47 @@ admin.post(
           : 500;
       if (status === 500) logger.error('Admin invite member error:', error);
       return c.json({ success: false, error: message }, status);
+    }
+  }
+);
+
+const memberRightsSchema = z
+  .object({
+    filing: z.boolean(),
+    letters: z.boolean(),
+    statements: z.boolean(),
+    payouts: z.boolean(),
+  })
+  .partial()
+  .strict()
+  .refine((r) => Object.keys(r).length > 0, 'No right given');
+
+admin.patch(
+  '/law-firms/:id/members/:memberId/rights',
+  validateUuidParams('id', 'memberId'),
+  async (c) => {
+    const parsed = memberRightsSchema.safeParse(
+      await c.req.json().catch(() => null)
+    );
+    if (!parsed.success) return c.json(parsed, 400);
+    try {
+      const member = await LawFirmService.setMemberRights(
+        c.req.param('id') as string,
+        c.req.param('memberId') as string,
+        c.get('user').id,
+        parsed.data
+      );
+      if (!member) {
+        return c.json({ success: false, error: 'Member not found' }, 404);
+      }
+      return c.json({ success: true, member });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (message.startsWith('Invalid')) {
+        return c.json({ success: false, error: message }, 409);
+      }
+      logger.error('Admin member rights error:', toErrorMeta(error));
+      return c.json({ success: false, error: 'Failed to save rights' }, 500);
     }
   }
 );

@@ -115,6 +115,19 @@ export interface PlannerRelease {
   delayUpdateBy?: IsoDate | null;
 }
 
+/** Why a matched payout has no client to invite (ended-claim.ts). */
+export type EndedCause = 'rejected' | 'withdrawn';
+
+export function endedText(causes: readonly EndedCause[]): string {
+  return causes
+    .map((c) =>
+      c === 'rejected'
+        ? 'the claim is rejected'
+        : 'the client withdrew from the contract'
+    )
+    .join(' and ');
+}
+
 export interface PlannerCase {
   claimId: string;
   product: PayoutProduct;
@@ -127,6 +140,11 @@ export interface PlannerCase {
   payoutHold: boolean;
   /** Nobody can sign (Settings): no e-mail asks for a signature. */
   signingPaused?: boolean;
+  /**
+   * Gated: the claim is rejected or withdrawn and no manager has decided to
+   * invite the client anyway. Such a case is also `signingPaused`.
+   */
+  endedCauses?: EndedCause[];
   /** Contact pause in force (before the next-contact date). */
   contactPaused: boolean;
   /** The decision is known to have gone to the client directly. */
@@ -413,6 +431,10 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       (r) => r.matched && (!d || !r.decisionId || r.decisionId === d.id)
     );
 
+  // Ended and not decided on: the client is asked for nothing, not even a
+  // review. (A signing pause alone leaves the review open.)
+  const ended = !!c.endedCauses?.length;
+
   // 0. Formal objection deadline (spec v1.5): alert staff at once,
   //    whether or not funds have arrived and despite any hold or contact
   //    pause. Internal only: it never opens the payout or causes an e-mail
@@ -594,18 +616,33 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
     !invitationNow &&
     reviewInvited &&
     reviewable &&
+    !ended &&
     !c.contactPaused &&
     diffDays(c.today, d.reviewBy) <= t.reviewReminderDaysBefore
   )
     email('E2B', `E2B:${d.id}`, null);
 
   // 6. Review due date passed: urgent admin task; silence is no acceptance.
-  if (d && reviewOpen && reviewPassed && reviewable)
+  if (d && reviewOpen && reviewPassed && reviewable && !ended)
     task(
       'review_overdue',
       `review_overdue:${d.id}`,
       `The client has not reviewed the decision; the review was due on ${d.reviewBy}. Silence is not acceptance.`,
       null,
+      true
+    );
+
+  // Not invited (or not reminded) because the case has ended: staff decide.
+  if (c.gated && open?.matched && ended)
+    task(
+      'ended_claim_payout',
+      `ended_claim_payout:${open.id}:${c.endedCauses!.join('+')}`,
+      `The payout is matched, but ${endedText(c.endedCauses!)}. ${
+        open.invitedOn
+          ? `The client was invited on ${open.invitedOn} and gets no reminders now.`
+          : 'The client is not invited.'
+      } Decide whether to invite the client. A manager can do that on the case under Escrow payout, with a reason. Close this task if the client is not to be invited.`,
+      open.id,
       true
     );
 

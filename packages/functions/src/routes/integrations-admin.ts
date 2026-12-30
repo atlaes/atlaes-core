@@ -20,6 +20,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import { requireCapability } from '../middleware/roles';
 import { logger, toErrorMeta } from '../utils/logger';
 import {
   IntegrationKeyError,
@@ -41,6 +42,13 @@ import {
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
+// Managers only, reading included (handover v1.2 ch. 02 and 12).
+for (const [path, capability] of [
+  ['lexoffice', 'integrations.edit'],
+  ['payout-accounts', 'payout_accounts.edit'],
+  ['ops-settings', 'settings.edit'],
+] as const)
+  router.use(`/${path}/*`, requireCapability(capability));
 
 const actorOf = (c: Context): Actor => {
   const fwd = c.req.header('x-forwarded-for');

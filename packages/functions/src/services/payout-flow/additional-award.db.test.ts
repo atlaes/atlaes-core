@@ -71,6 +71,7 @@ const decide = (refundAmountEur: number) =>
       decisionDate: todayBerlin(),
       refundAmountEur,
       runExtraction: false,
+      confirmRefundDecision: true,
     },
     admin()
   );

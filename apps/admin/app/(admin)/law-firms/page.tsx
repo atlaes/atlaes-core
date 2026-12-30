@@ -8,7 +8,9 @@ import {
   getLawFirms,
   inviteLawFirmMember,
   removeLawFirmMember,
+  setLawFirmMemberRights,
 } from '@/lib/admin-api';
+import type { LawFirmRight, LawFirmRights } from '@/lib/law-firm-api';
 import {
   Button,
   EmptyState,
@@ -25,8 +27,29 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnlyPage } from '@/components/ManagerOnly';
+
+const RIGHTS: { key: LawFirmRight; label: string }[] = [
+  { key: 'filing', label: 'Filing' },
+  { key: 'letters', label: 'Letters' },
+  { key: 'statements', label: 'Statements' },
+  { key: 'payouts', label: 'Payouts' },
+];
+const INVITE_RIGHTS = { filing: true, letters: true, statements: true };
 
 export default function LawFirmsPage() {
+  return (
+    <ManagerOnlyPage
+      capability="law_firm_members.manage"
+      title="Law firms"
+      message="Only managers can manage the law firm accounts"
+    >
+      <LawFirmsContent />
+    </ManagerOnlyPage>
+  );
+}
+
+function LawFirmsContent() {
   const queryClient = useQueryClient();
   const [selectedFirmId, setSelectedFirmId] = useState<string | null>(null);
   const [form, setForm] = useState({
@@ -34,6 +57,7 @@ export default function LawFirmsPage() {
     firstName: '',
     lastName: '',
     role: 'member' as 'member' | 'firm_admin',
+    rights: INVITE_RIGHTS,
   });
   const [notice, setNotice] = useState<{ email: string; magicLinkUrl?: string } | null>(null);
 
@@ -52,7 +76,7 @@ export default function LawFirmsPage() {
     mutationFn: (input: typeof form) => inviteLawFirmMember(firmId!, input),
     onSuccess: (member) => {
       setNotice({ email: member.email, magicLinkUrl: member.magicLinkUrl });
-      setForm({ email: '', firstName: '', lastName: '', role: 'member' });
+      setForm({ email: '', firstName: '', lastName: '', role: 'member', rights: INVITE_RIGHTS });
       refresh();
     },
   });
@@ -74,6 +98,12 @@ export default function LawFirmsPage() {
   const removeMutation = useMutation({
     mutationFn: (memberId: string) => removeLawFirmMember(firmId!, memberId),
     onSuccess: refresh,
+  });
+
+  const rightsMutation = useMutation({
+    mutationFn: (v: { memberId: string; rights: Partial<LawFirmRights> }) =>
+      setLawFirmMemberRights(firmId!, v.memberId, v.rights),
+    onSettled: refresh,
   });
 
   const firm = membersQuery.data?.firm;
@@ -112,15 +142,18 @@ export default function LawFirmsPage() {
             </h2>
             {membersQuery.isLoading ? (
               <Spinner />
+            ) : membersQuery.isError || firmsQuery.isError ? (
+              <ErrorText error={membersQuery.error ?? firmsQuery.error} fallback="Could not load the portal users" />
             ) : active.length === 0 ? (
               <div className="border-t border-gray-200">
                 <EmptyState title="No portal users yet" hint="Invite a named person at the firm with the form." />
               </div>
             ) : (
-              <Table minWidth={640}>
+              <Table minWidth={760}>
                 <TableHead>
                   <Th>Name</Th>
                   <Th>Role</Th>
+                  <Th>Rights</Th>
                   <Th>Access</Th>
                   <Th>Invited</Th>
                   <Th align="right"></Th>
@@ -137,6 +170,34 @@ export default function LawFirmsPage() {
                           <div className="text-xs text-gray-500">{m.email}</div>
                         </Td>
                         <Td className="text-gray-700">{m.role === 'firm_admin' ? 'Firm admin' : 'Member'}</Td>
+                        <Td>
+                          <div className="flex flex-col gap-1">
+                            {RIGHTS.map((r) => (
+                              <label key={r.key} className="flex items-center gap-2 text-sm text-gray-700">
+                                <input
+                                  type="checkbox"
+                                  checked={!!m.rights?.[r.key]}
+                                  disabled={rightsMutation.isPending}
+                                  onChange={(e) => {
+                                    const on = e.target.checked;
+                                    if (
+                                      r.key === 'payouts' &&
+                                      !window.confirm(
+                                        on
+                                          ? `Give ${m.email} access to the payouts, including bank data?`
+                                          : `Take the payout access away from ${m.email}?`
+                                      )
+                                    ) {
+                                      return;
+                                    }
+                                    rightsMutation.mutate({ memberId: m.id, rights: { [r.key]: on } });
+                                  }}
+                                />
+                                {r.label}
+                              </label>
+                            ))}
+                          </div>
+                        </Td>
                         <Td>
                           {signedIn ? (
                             <StatusDot tone="good">Signed in {formatDate(m.firstSignInAt)}</StatusDot>
@@ -176,6 +237,10 @@ export default function LawFirmsPage() {
                 </TableBody>
               </Table>
             )}
+            <p className="mt-3 text-xs text-gray-500">
+              Changes apply at once, also to a session that is already open. Only one person at the firm should have
+              the payout right; it cannot be given to a second one.
+            </p>
             {removed.length > 0 && (
               <p className="mt-3 text-xs text-gray-400">
                 Removed: {removed.map((m) => m.email).join(', ')}
@@ -189,9 +254,9 @@ export default function LawFirmsPage() {
                 )}
               </div>
             )}
-            {(resendMutation.isError || removeMutation.isError) && (
+            {(resendMutation.isError || removeMutation.isError || rightsMutation.isError) && (
               <div className="mt-2">
-                <ErrorText error={resendMutation.error ?? removeMutation.error} fallback="Action failed" />
+                <ErrorText error={rightsMutation.error ?? resendMutation.error ?? removeMutation.error} fallback="Action failed" />
               </div>
             )}
           </div>
@@ -267,6 +332,26 @@ export default function LawFirmsPage() {
                     <option value="firm_admin">Firm admin</option>
                   </select>
                 </Field>
+                <fieldset>
+                  <legend className="mb-1 text-sm font-medium text-gray-700">Rights</legend>
+                  {RIGHTS.map((r) =>
+                    r.key === 'payouts' ? null : (
+                      <label key={r.key} className="flex items-center gap-2 text-sm text-gray-700">
+                        <input
+                          type="checkbox"
+                          checked={form.rights[r.key]}
+                          onChange={(e) =>
+                            setForm({ ...form, rights: { ...form.rights, [r.key]: e.target.checked } })
+                          }
+                        />
+                        {r.label}
+                      </label>
+                    )
+                  )}
+                  <p className="mt-1 text-xs text-gray-500">
+                    The payout right is given separately in the list of portal users.
+                  </p>
+                </fieldset>
                 <Button type="submit" variant="primary" disabled={inviteMutation.isPending || !firmId} className="w-full justify-center">
                   {inviteMutation.isPending ? 'Sending…' : 'Send invitation'}
                 </Button>

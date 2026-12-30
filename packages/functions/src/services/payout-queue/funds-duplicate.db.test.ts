@@ -28,6 +28,7 @@ import { setInvoiceProviderForTests, type InvoiceProvider } from '../invoicing';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 import { FundsService } from './funds';
 import payoutAdmin from '../../routes/payout-admin';
+import { publishedDecision } from '../../test/payout';
 
 const tag = Math.random().toString(36).slice(2, 8);
 const userIds: string[] = [];
@@ -99,6 +100,7 @@ beforeAll(async () => {
     })
     .returning();
   claimId = c.id;
+  await publishedDecision(claimId, 3038.49);
 });
 
 afterAll(async () => {
@@ -309,7 +311,9 @@ describe('cancelling an unsigned release (pre-UAT P1)', () => {
       })
       .returning();
     try {
-      // Typo: 3083.49 instead of 3038.49.
+      // Typo: 3083.49 instead of 3038.49, in the decision as well, so the
+      // invoice went out.
+      await publishedDecision(c.id, 3083.49);
       const typo = await FundsService.recordFundsReceived({
         claimId: c.id,
         amountEur: 3083.49,

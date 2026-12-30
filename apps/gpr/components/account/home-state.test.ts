@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest';
+import { normalizeAccountCase } from '@/lib/account-api';
+import type { PayoutTask } from '@/lib/payout-api';
+import { HEADLINE_COPY, headline, isStopped, payoutTodo } from './home-state';
+
+const task = (kind: PayoutTask['kind']): PayoutTask => ({
+  kind,
+  id: '1',
+  title: 'Review your refund decision',
+  dueDate: '2026-12-28',
+  href: '/account/payout/review',
+});
+const payout = (...tasks: PayoutTask[]) => ({
+  tasks,
+  report: null,
+  decision: null,
+  decisionRequest: {
+    open: false,
+    uploadedAt: null,
+    rejectedAt: null,
+    notReceivedAt: null,
+  },
+});
+const home = (fields: object) =>
+  normalizeAccountCase({
+    submissionDate: '2026-09-10',
+    pensionOffice: 'DRV Bund',
+    ...fields,
+  });
+
+describe('overview headline', () => {
+  it('a decision to review is not "submitted", and nobody waits for it', () => {
+    const h = headline(
+      home({ stage: 'payout' }),
+      payout(task('review_decision'))
+    );
+    expect(h.title).toBe(HEADLINE_COPY.reviewDecision);
+    expect(h.lead).toBe(
+      'Your application was sent to DRV Bund on 10 September 2026.'
+    );
+  });
+
+  it('decision and payout stages have their own headline', () => {
+    for (const stage of ['decision', 'payout'] as const) {
+      const h = headline(home({ stage }), payout());
+      expect(h.title).toBe(HEADLINE_COPY[stage]);
+      expect(h.lead).not.toMatch(/wait for their decision/);
+    }
+  });
+
+  it('the earlier stages read as before', () => {
+    const h = headline(home({ stage: 'submitted' }), undefined);
+    expect(h.title).toBe('Your application has been submitted');
+    expect(h.lead).toMatch(/wait for their decision/);
+    expect(
+      headline(
+        home({ submissionDate: null, preparingNote: 'Checking.' }),
+        payout()
+      )
+    ).toEqual({
+      title: 'We are preparing your application',
+      lead: 'Checking.',
+    });
+  });
+
+  it('a stopped application is not being prepared and promises no update', () => {
+    const h = headline(home({ stage: 'preparing', stopped: true }), payout());
+    expect(h.title).toBe('Your application has been stopped');
+    expect(h.lead).not.toMatch(/prepar|hear from us|update/i);
+  });
+
+  it('stopped, but invited to the payout all the same: the payout comes first', () => {
+    const data = home({ stage: 'preparing', stopped: true });
+    const invited = payout(task('release_refund'));
+    expect(isStopped(data, undefined)).toBe(true);
+    expect(isStopped(data, payout())).toBe(true);
+    expect(isStopped(data, invited)).toBe(false);
+    expect(headline(data, invited).title).toBe(HEADLINE_COPY.releaseRefund);
+  });
+});
+
+describe('anything for you to do', () => {
+  it('lists every open payout step with the button of its banner', () => {
+    expect(payoutTodo(payout(task('review_decision')))).toEqual([
+      {
+        text: 'Review your refund decision',
+        href: '/account/payout/review',
+        label: 'Review my decision',
+      },
+    ]);
+    expect(payoutTodo(payout(task('confirm_receipt')))).toHaveLength(1);
+    expect(payoutTodo(payout())).toEqual([]);
+  });
+});

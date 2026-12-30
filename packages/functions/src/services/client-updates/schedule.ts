@@ -211,7 +211,8 @@ export type WarningKind =
   | 'customer_update_overdue'
   | 'office_action_overdue'
   | 'posting_date_unconfirmed'
-  | 'funds_before_decision';
+  | 'funds_before_decision'
+  | 'office_change_reported';
 
 export interface CaseWarning {
   kind: WarningKind;
@@ -224,6 +225,8 @@ export interface OfficeActionForWarnings {
   label: string;
   dueDate: IsoDate;
   status: 'open' | 'done' | 'rescheduled';
+  /** The caller's call beside it. */
+  plannedCall?: OfficeActionForWarnings | null;
 }
 
 export interface CaseForWarnings {
@@ -236,9 +239,17 @@ export interface CaseForWarnings {
   decisionReceivedAt: IsoDate | null;
   fundsReceivedAt: IsoDate | null;
   stoppedAt: IsoDate | null;
+  /** Closed case: the date the client was still promised news by. */
+  openPromise?: IsoDate | null;
   /** GPR escrow: a missing Bescheid is on the outstanding-documents list. */
   refundTracked?: boolean;
+  /** Reported on a call, no transfer recorded (office-reports.ts). */
+  reportedOffice?: { office: string; reportedOn: IsoDate } | null;
 }
+
+/** What a case manager has to do about a reported move. */
+export const officeChangeLabel = (office: string) =>
+  `The pension office says the case moved to ${office}: confirm it and record the transfer`;
 
 /**
  * Posting date unconfirmed 7 days after handoff → admin warning. Never
@@ -318,13 +329,26 @@ export function computeWarnings(
       detail: `Client update promised for ${c.nextClientUpdateDue} has not been sent.`,
     });
   }
-  if (!c.stoppedAt && isOfficeActionOverdue(c.nextOfficeAction, today)) {
+  if (isCustomerUpdateOverdue(c.openPromise ?? null, today)) {
     out.push({
-      kind: 'office_action_overdue',
-      since: addDays(c.nextOfficeAction!.dueDate, 1),
-      detail: `${c.nextOfficeAction!.label} was due on ${c.nextOfficeAction!.dueDate}.`,
+      kind: 'customer_update_overdue',
+      since: addDays(c.openPromise!, 1),
+      detail: `The case is closed, but the client was promised news by ${c.openPromise}. Write to them, or mark the promise as done.`,
     });
   }
+  // The end of the schedule ends its own actions only; one staff entered
+  // (an objection deadline, a call the caller planned) warns until done.
+  for (const action of [c.nextOfficeAction, c.nextOfficeAction?.plannedCall])
+    if (
+      action &&
+      isOfficeActionOverdue(action, today) &&
+      !(c.stoppedAt && isRoutineOfficeAction(action))
+    )
+      out.push({
+        kind: 'office_action_overdue',
+        since: addDays(action.dueDate, 1),
+        detail: `${action.label} was due on ${action.dueDate}.`,
+      });
   if (
     !c.refundTracked &&
     isDecisionMissingAfterFunds(c.decisionReceivedAt, c.fundsReceivedAt, today)
@@ -335,6 +359,12 @@ export function computeWarnings(
       detail: `Payment received (value date ${c.fundsReceivedAt}) but no Bescheid from the law firm after ${DECISION_AFTER_FUNDS_GRACE_DAYS} days: contact the pension office (letter lost or not sent?). No decision-review e-mail without a decision.`,
     });
   }
+  if (c.reportedOffice)
+    out.push({
+      kind: 'office_change_reported',
+      since: c.reportedOffice.reportedOn,
+      detail: `${officeChangeLabel(c.reportedOffice.office)}. If it did not move, save the current office on the case again.`,
+    });
   return out;
 }
 
@@ -361,8 +391,10 @@ export function stageFor(c: {
 export function isSequenceActive(c: {
   submissionDate: IsoDate | null;
   stoppedAt: IsoDate | null;
+  /** Closed case or another service: see `updatesOff` (case-columns). */
+  off?: boolean;
 }): boolean {
-  return !!c.submissionDate && !c.stoppedAt;
+  return !!c.submissionDate && !c.stoppedAt && !c.off;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +407,28 @@ export interface ScheduledOfficeAction {
   dueDate: IsoDate;
 }
 
+const SCHEDULED_ACTION_LABELS: Record<ScheduledOfficeAction['type'], string> = {
+  status_enquiry:
+    'Contact the pension office to check where the application stands',
+  written_reminder_review: 'Review whether a written reminder should be sent',
+  senior_review: 'Senior review of the case and the follow-up so far',
+};
+
+/**
+ * An office action the engine set on its own, as opposed to one staff
+ * entered. Only these disappear with the schedule; an explicit follow-up
+ * stays visible on a closed case.
+ */
+export function isRoutineOfficeAction(a: {
+  type: string;
+  label: string;
+}): boolean {
+  return (
+    a.type === 'confirm_receipt_new_office' ||
+    SCHEDULED_ACTION_LABELS[a.type as ScheduledOfficeAction['type']] === a.label
+  );
+}
+
 /** The next schedule-driven office action after `asOf` (none once past + 6). */
 export function nextScheduledOfficeAction(
   submissionDate: IsoDate,
@@ -384,17 +438,17 @@ export function nextScheduledOfficeAction(
   const all: ScheduledOfficeAction[] = [
     {
       type: 'status_enquiry',
-      label: 'Contact the pension office to check where the application stands',
+      label: SCHEDULED_ACTION_LABELS.status_enquiry,
       dueDate: m.statusEnquiryDue,
     },
     {
       type: 'written_reminder_review',
-      label: 'Review whether a written reminder should be sent',
+      label: SCHEDULED_ACTION_LABELS.written_reminder_review,
       dueDate: m.writtenReminderReviewDue,
     },
     {
       type: 'senior_review',
-      label: 'Senior review of the case and the follow-up so far',
+      label: SCHEDULED_ACTION_LABELS.senior_review,
       dueDate: m.seniorReviewDue,
     },
   ];
@@ -416,4 +470,47 @@ export function formatLongDate(date: IsoDate): string {
     year: 'numeric',
     timeZone: 'UTC',
   });
+}
+
+const MONTH_WORDS = [
+  'jan(?:uary|uar)?|jaenner|jänner',
+  'feb(?:ruary|ruar)?',
+  'mar(?:ch)?|märz|maerz|mrz',
+  'apr(?:il)?',
+  'may|mai',
+  'june?|juni',
+  'july?|juli',
+  'aug(?:ust)?',
+  'sept?(?:ember)?',
+  'o[ck]t(?:ober)?',
+  'nov(?:ember)?',
+  'de[cz](?:ember)?',
+];
+
+/**
+ * Whether a text names this date in a usual English or German form:
+ * "1 December 2026", "December 1st", "1. Dezember", "01.12.2026", "1/12/26",
+ * "2026-12-01". `date` is an ISO date or the long English form.
+ */
+export function mentionsDate(text: string, date: string): boolean {
+  const at = new Date(/^\d{4}-/.test(date) ? date : `${date} UTC`);
+  if (Number.isNaN(at.getTime())) return text.includes(date);
+  const [y, m, d] = [
+    at.getUTCFullYear(),
+    at.getUTCMonth() + 1,
+    at.getUTCDate(),
+  ];
+  const year = `(?:${y}|${String(y).slice(2)})`;
+  const word = `(?:${MONTH_WORDS[m - 1]})\\.?`;
+  const day = `0?${d}(?:st|nd|rd|th)?`;
+  // Without a year it is this date too; another year is not.
+  const rest = `(?!,?\\s*(?!${year}\\b)\\d{4})(?![\\d\\p{L}])`;
+  return [
+    `${day}\\.?\\s*(?:of\\s+)?${word}${rest}`,
+    `${word}\\s*${day}${rest}`,
+    `0?${d}\\s*[./-]\\s*0?${m}\\s*[./-]\\s*${year}(?!\\d)`,
+    `0?${d}\\.\\s?0?${m}\\.(?!\\s?\\d)`,
+    `0?${m}/0?${d}/${year}(?!\\d)`,
+    `${y}-0?${m}-0?${d}(?!\\d)`,
+  ].some((p) => new RegExp(`(?<![\\d\\p{L}])${p}`, 'iu').test(text));
 }

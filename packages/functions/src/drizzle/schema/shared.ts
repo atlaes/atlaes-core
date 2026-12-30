@@ -165,6 +165,17 @@ export const lawFirms = shared.table('law_firms', {
 export const LAW_FIRM_MEMBER_ROLES = ['member', 'firm_admin'] as const;
 export type LawFirmMemberRole = (typeof LAW_FIRM_MEMBER_ROLES)[number];
 
+// What one person at the firm may use in the portal (0064). Independent of
+// each other and of the role; `payouts` is meant for one named person.
+export const LAW_FIRM_RIGHTS = [
+  'filing', // released cases, pack download, posting date
+  'letters', // DRV letters and Bescheide
+  'statements', // bank statement upload, incoming funds
+  'payouts', // payout queue, transfers, payout documents
+] as const;
+export type LawFirmRight = (typeof LAW_FIRM_RIGHTS)[number];
+export type LawFirmRights = Record<LawFirmRight, boolean>;
+
 export const lawFirmMembers = shared.table('law_firm_members', {
   id: uuid('id').defaultRandom().primaryKey(),
   lawFirmId: uuid('law_firm_id')
@@ -175,6 +186,10 @@ export const lawFirmMembers = shared.table('law_firm_members', {
     .unique()
     .references(() => users.id),
   role: varchar('role', { length: 20 }).notNull().default('member'),
+  rightFiling: boolean('right_filing').notNull().default(true),
+  rightLetters: boolean('right_letters').notNull().default(true),
+  rightStatements: boolean('right_statements').notNull().default(true),
+  rightPayouts: boolean('right_payouts').notNull().default(false),
   invitedBy: uuid('invited_by').references(() => users.id),
   active: boolean('active').notNull().default(true),
   // Set on the member's first magic-link sign-in; null = invited, not in yet.

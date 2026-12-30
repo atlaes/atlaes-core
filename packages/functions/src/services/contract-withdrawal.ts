@@ -1,7 +1,8 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
   claimsTable,
+  claimWorkflowStates,
   contractWithdrawals,
   ClaimStatus,
 } from '../drizzle/schema/claims';
@@ -214,13 +215,44 @@ function buildContractDetails(
   };
 }
 
-async function hasExistingWithdrawal(claimId: string): Promise<boolean> {
+/** On file at all, effective or not: there is no second one. */
+export async function hasExistingWithdrawal(claimId: string): Promise<boolean> {
   const [existing] = await db
     .select({ id: contractWithdrawals.id })
     .from(contractWithdrawals)
     .where(eq(contractWithdrawals.claimId, claimId))
     .limit(1);
   return !!existing;
+}
+
+/**
+ * The withdrawal counts: nothing is filed, nobody is asked to sign. One a
+ * manager recorded as not effective does not.
+ */
+export async function hasEffectiveWithdrawal(
+  claimId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: contractWithdrawals.id })
+    .from(contractWithdrawals)
+    .where(
+      and(
+        eq(contractWithdrawals.claimId, claimId),
+        isNull(contractWithdrawals.notEffectiveAt)
+      )
+    )
+    .limit(1);
+  return !!row;
+}
+
+/** The withdrawal on file, for the admin claim page. */
+export interface WithdrawalView {
+  receivedAt: string;
+  contractDate: string | null;
+  /** Days from the contract to the withdrawal. */
+  days: number | null;
+  withinWindow: boolean | null;
+  notEffective: { at: string; by: string | null; reason: string } | null;
 }
 
 export class ContractWithdrawalService {
@@ -415,9 +447,28 @@ export class ContractWithdrawalService {
       throw error;
     }
 
+    if (!applicationAlreadySubmitted) {
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onCaseClosed(
+          resolved.claim.id,
+          'withdrawal'
+        );
+      } catch (error) {
+        logger.error('Client-update close hook failed', toErrorMeta(error));
+      }
+    }
+
     logger.info(
       `Contract withdrawal confirmed for claim ${resolved.claim.id} (path: ${path}, submitted: ${applicationAlreadySubmitted})`
     );
+    const { LawFirmService } = await import('./law-firm');
+    await LawFirmService.withdrawEnded(
+      resolved.claim.id,
+      resolved.claim.userId,
+      'client withdrew from the contract'
+    );
+
     const brand = mailBrandForClaim(resolved.claim);
     await notifyOpsOfWithdrawal({
       brand,
@@ -435,6 +486,107 @@ export class ContractWithdrawalService {
       revocationRequired: applicationAlreadySubmitted,
       brand,
     };
+  }
+
+  static async view(claimId: string): Promise<WithdrawalView | null> {
+    const [row] = await db
+      .select({ w: contractWithdrawals, by: users.email })
+      .from(contractWithdrawals)
+      .leftJoin(users, eq(users.id, contractWithdrawals.notEffectiveBy))
+      .where(eq(contractWithdrawals.claimId, claimId))
+      .limit(1);
+    if (!row) return null;
+    const { w, by } = row;
+    return {
+      receivedAt: w.receivedAt.toISOString(),
+      contractDate: w.contractDate?.toISOString() ?? null,
+      ...withdrawalWindow(w.contractDate, w.receivedAt),
+      notEffective: w.notEffectiveAt
+        ? {
+            at: w.notEffectiveAt.toISOString(),
+            by,
+            reason: w.notEffectiveReason ?? '',
+          }
+        : null,
+    };
+  }
+
+  /**
+   * ATLAES Admin (manager): the withdrawal was not effective, so the claim
+   * goes on. The withdrawal stays on file. A hold and a rejected status are
+   * separate and stay until staff change them.
+   */
+  static async markNotEffective(
+    claimId: string,
+    actor: { id: string; email?: string },
+    reason: string
+  ): Promise<void> {
+    const note = reason.trim();
+    if (!note) throw new Error('Invalid withdrawal change: give the reason');
+    const now = new Date();
+    const claim = await db.transaction(async (tx: any) => {
+      const [row]: (typeof claimsTable.$inferSelect)[] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (!row) throw new Error('Claim not found');
+      const marked = await tx
+        .update(contractWithdrawals)
+        .set({
+          notEffectiveAt: now,
+          notEffectiveBy: actor.id,
+          notEffectiveReason: note,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(contractWithdrawals.claimId, claimId),
+            isNull(contractWithdrawals.notEffectiveAt)
+          )
+        )
+        .returning({ id: contractWithdrawals.id });
+      if (!marked.length)
+        throw new Error(
+          'Invalid withdrawal change: there is no withdrawal on this claim, or this was recorded already'
+        );
+      const state = row.status ?? 'submitted';
+      await tx.insert(claimWorkflowStates).values({
+        claimId,
+        state,
+        previousState: state,
+        triggeredBy: 'admin',
+        metadata: {
+          action: 'withdrawal_not_effective',
+          note,
+          adminUserId: actor.id,
+        },
+      });
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'contract_withdrawal_not_effective',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { reason: note, withdrawalId: marked[0].id },
+      });
+      return row;
+    });
+    // What waited for this alone goes on now: the release to the firm and
+    // the payout. The daily runs repeat both, so a failure is only logged.
+    try {
+      const { LawFirmService } = await import('./law-firm');
+      await LawFirmService.releaseAfterHoldCleared(claimId, actor.id);
+      const { readinessGated } = await import('./payout-flow/readiness');
+      if (readinessGated(claim)) {
+        const { PayoutFlowService } = await import('./payout-flow');
+        await PayoutFlowService.recheckOpenRelease(claimId, actor);
+      }
+    } catch (error) {
+      logger.error('Claim not continued after its withdrawal was cleared', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
   }
 }
 

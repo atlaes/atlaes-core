@@ -26,6 +26,8 @@ export interface ReadinessDecision {
   /** Further decision: what its amount stands for (0056). */
   awardBasis?: string | null;
   priorAwardEur?: string | number | null;
+  /** The manager who recorded them (0066). */
+  awardApprovedBy?: string | null;
 }
 
 export interface ReadinessRelease {

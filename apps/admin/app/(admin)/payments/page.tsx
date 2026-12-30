@@ -3,12 +3,15 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCan } from '@/contexts/AuthContext';
 import {
   assignPayment,
+  assignQuestion,
   dismissPayment,
   getUnmatchedPayments,
   searchPaymentCases,
   UNMATCHED_PAYMENTS_KEY,
+  type AssignConfirmation,
   type ReconciliationCase,
   type UnmatchedPayment,
 } from '@/lib/reconciliation-api';
@@ -23,12 +26,14 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnly } from '@/components/ManagerOnly';
 
 /**
  * Reconciliation queue: escrow receipts from the firms' account statements
  * that matched no case automatically (no VSNR / Aktenzeichen, or several
- * cases fit). Assigning one records E1 "Funds received" on the case — fee,
- * invoice and the client's release step start from there.
+ * cases fit), possible duplicates, and credits whose booking failed or was
+ * interrupted. Assigning one records E1 "Funds received" on the case with
+ * the fee; the GPR invoice waits for the match with the decision.
  */
 
 const eur = (n: number | null) =>
@@ -54,7 +59,7 @@ export default function PaymentsPage() {
     <div>
       <PageHeader
         title="Unmatched payments"
-        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and starts the fee, invoice and client release step) or dismiss it if it is not a refund."
+        subtitle="Refunds on the escrow account that no case could be matched to from the payment reference. Assign each to its case (this records “Funds received” and fixes the fee; the invoice and the client’s invitation follow once the published decision is matched to these funds, for CompanyPension right away) or dismiss it if it is not a refund."
       />
       {lines.isLoading && <Spinner />}
       {lines.isError && (
@@ -103,6 +108,7 @@ function PaymentCard({ line: l }: { line: UnmatchedPayment }) {
 }
 
 function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
+  const can = useCan();
   const qc = useQueryClient();
   const refresh = () =>
     qc.invalidateQueries({ queryKey: UNMATCHED_PAYMENTS_KEY });
@@ -114,10 +120,23 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
     queryFn: () => searchPaymentCases(l.id, q),
     enabled: q.trim().length >= 2,
   });
-  const assign = useMutation({
-    mutationFn: (claimId: string) => assignPayment(l.id, claimId, note.trim()),
+  const assign = useMutation<
+    void,
+    Error & { response?: { data?: { error?: string } } },
+    { claimId: string; confirmation?: AssignConfirmation }
+  >({
+    mutationFn: (v) =>
+      assignPayment(l.id, v.claimId, note.trim(), v.confirmation),
     onSuccess: refresh,
   });
+  const [reason, setReason] = useState('');
+  const question = assign.isError ? assignQuestion(assign.error) : null;
+  const confirm = (more: AssignConfirmation) =>
+    assign.variables &&
+    assign.mutate({
+      claimId: assign.variables.claimId,
+      confirmation: { ...assign.variables.confirmation, ...more },
+    });
   const dismiss = useMutation({
     mutationFn: () => dismissPayment(l.id, dismissNote.trim()),
     onSuccess: refresh,
@@ -139,7 +158,10 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         size="sm"
         variant="primary"
         disabled={assign.isPending}
-        onClick={() => assign.mutate(c.claimId)}
+        onClick={() => {
+          setReason('');
+          assign.mutate({ claimId: c.claimId });
+        }}
       >
         Assign {eur(l.amount)} to this case
       </Button>
@@ -153,6 +175,11 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
           <span className="text-gray-500">Payer:</span> {l.payer}
         </p>
       )}
+      {l.resolutionNote && (
+        <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          {l.resolutionNote}
+        </p>
+      )}
       {l.firmSuggestion && (
         <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           <span className="font-medium">The firm suggests:</span>{' '}
@@ -160,79 +187,163 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         </p>
       )}
 
-      <section className="space-y-2">
-        <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
-          Assign to a case
-        </h3>
-        {l.suggestions.length > 0 && (
-          <div>
-            <p className="text-xs text-gray-500">
-              Cases that fit the reference
-            </p>
-            <ul className="divide-y divide-gray-100">
-              {l.suggestions.map(pick)}
-            </ul>
-          </div>
-        )}
-        <Field
-          label={`Search ${l.firm?.name ?? 'the firm'}'s cases`}
-          htmlFor={`q-${l.id}`}
+      {l.bookedBefore && !can('money.reassign') ? (
+        <ManagerOnly
+          capability="money.reassign"
+          text="This credit was booked before and came back when its release was cancelled. Only a manager can assign or dismiss it."
         >
-          <input
-            id={`q-${l.id}`}
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Name, VSNR or Aktenzeichen"
-            className={inputClass}
-          />
-        </Field>
-        {search.data && (
-          <ul className="divide-y divide-gray-100">
-            {search.data.length === 0 && (
-              <li className="py-2 text-sm text-gray-500">No case found.</li>
+          {null}
+        </ManagerOnly>
+      ) : (
+        <>
+          <section className="space-y-2">
+            <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
+              Assign to a case
+            </h3>
+            {l.suggestions.length > 0 && (
+              <div>
+                <p className="text-xs text-gray-500">
+                  Cases that fit the reference
+                </p>
+                <ul className="divide-y divide-gray-100">
+                  {l.suggestions.map(pick)}
+                </ul>
+              </div>
             )}
-            {search.data.map(pick)}
-          </ul>
-        )}
-        <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
-          <input
-            id={`note-${l.id}`}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g. AZ in the reference, checked against the Bescheid"
-            className={inputClass}
-          />
-        </Field>
-        {assign.isError && (
-          <ErrorText error={assign.error} fallback="Could not assign" />
-        )}
-      </section>
+            <Field
+              label={`Search ${l.firm?.name ?? 'the firm'}'s cases`}
+              htmlFor={`q-${l.id}`}
+            >
+              <input
+                id={`q-${l.id}`}
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Name, VSNR or Aktenzeichen"
+                className={inputClass}
+              />
+            </Field>
+            {search.data && (
+              <ul className="divide-y divide-gray-100">
+                {search.data.length === 0 && (
+                  <li className="py-2 text-sm text-gray-500">No case found.</li>
+                )}
+                {search.data.map(pick)}
+              </ul>
+            )}
+            <Field label="Note (optional)" htmlFor={`note-${l.id}`}>
+              <input
+                id={`note-${l.id}`}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="e.g. AZ in the reference, checked against the Bescheid"
+                className={inputClass}
+              />
+            </Field>
+            {question === 'second_payment_waits' && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                {assign.error?.response?.data?.error}
+              </p>
+            )}
+            {assign.isError && question !== 'second_payment_waits' && (
+              <ErrorText error={assign.error} fallback="Could not assign" />
+            )}
+            {question === 'recorded_on_other_case' && (
+              <ManagerOnly capability="money.reassign">
+                <div className="space-y-2">
+                  <Field
+                    label="Why does this credit belong to this case?"
+                    htmlFor={`moved-${l.id}`}
+                  >
+                    <input
+                      id={`moved-${l.id}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="e.g. two credits on the bank statement, or typed on the wrong case"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={reason.trim().length < 3 || assign.isPending}
+                    onClick={() => {
+                      confirm({
+                        confirmOtherCase: true,
+                        reassignmentReason: reason.trim(),
+                      });
+                      setReason('');
+                    }}
+                  >
+                    I checked: assign it to this case
+                  </Button>
+                </div>
+              </ManagerOnly>
+            )}
+            {question === 'funds_already_recorded' && (
+              <ManagerOnly
+                capability="money.approve_difference"
+                text="Only a manager can book it as a second, separate payment."
+              >
+                <div className="space-y-2">
+                  <Field
+                    label="Why is this a second, separate payment?"
+                    htmlFor={`separate-${l.id}`}
+                  >
+                    <input
+                      id={`separate-${l.id}`}
+                      value={reason}
+                      onChange={(e) => setReason(e.target.value)}
+                      placeholder="e.g. two credits on the bank statement, confirmed by the firm"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={reason.trim().length < 3 || assign.isPending}
+                    onClick={() => confirm({ separateReason: reason.trim() })}
+                  >
+                    Book as a second, separate payment
+                  </Button>
+                </div>
+              </ManagerOnly>
+            )}
+          </section>
 
-      <section className="space-y-2 border-t border-gray-100 pt-3">
-        <Field
-          label="Not a refund? Dismiss with a note"
-          htmlFor={`dismiss-${l.id}`}
-        >
-          <input
-            id={`dismiss-${l.id}`}
-            value={dismissNote}
-            onChange={(e) => setDismissNote(e.target.value)}
-            placeholder="e.g. bank fee refund, wrong booking"
-            className={inputClass}
-          />
-        </Field>
-        <Button
-          size="sm"
-          variant="danger"
-          disabled={!dismissNote.trim() || dismiss.isPending}
-          onClick={() => dismiss.mutate()}
-        >
-          Dismiss
-        </Button>
-        {dismiss.isError && (
-          <ErrorText error={dismiss.error} fallback="Could not dismiss" />
-        )}
-      </section>
+          <section className="space-y-2 border-t border-gray-100 pt-3">
+            <Field
+              label="Not a refund? Dismiss with a note"
+              htmlFor={`dismiss-${l.id}`}
+            >
+              <input
+                id={`dismiss-${l.id}`}
+                value={dismissNote}
+                onChange={(e) => setDismissNote(e.target.value)}
+                placeholder="e.g. bank fee refund, wrong booking"
+                className={inputClass}
+              />
+            </Field>
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={!dismissNote.trim() || dismiss.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Dismiss this payment for good? It cannot be assigned to a case afterwards, and uploading the statement again only marks it as a duplicate. If it was a refund after all, a manager has to record the funds by hand on the case, as an additional payment if the case has one already.'
+                  )
+                )
+                  dismiss.mutate();
+              }}
+            >
+              Dismiss
+            </Button>
+            {dismiss.isError && (
+              <ErrorText error={dismiss.error} fallback="Could not dismiss" />
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }

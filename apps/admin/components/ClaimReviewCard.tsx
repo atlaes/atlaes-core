@@ -25,6 +25,8 @@ import {
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
 const BLOCK_HINT: Record<string, string> = {
+  ended:
+    'The claim is rejected, completed or withdrawn. It is not released to the firm.',
   survivor_pack:
     'Checked. The paperwork for a surviving-spouse claim is prepared by hand; the claim is not released to the firm.',
   hold: 'Resolve the hold first; the case goes to the firm once it is cleared.',

@@ -22,6 +22,10 @@ export interface UnmatchedPayment {
   matchReason: MatchReason | null;
   matchReasonText: string | null;
   firmSuggestion: string | null;
+  /** Why it waits: possible duplicate, booking failed or interrupted. */
+  resolutionNote: string | null;
+  /** Booked once and back after a cancelled release: managers only. */
+  bookedBefore?: boolean;
   importId: string;
   fileName: string;
   firm: { id: string; name: string } | null;
@@ -48,14 +52,44 @@ export async function searchPaymentCases(
   return data.cases;
 }
 
+/** What staff confirmed after the server found money that looks the same. */
+export interface AssignConfirmation {
+  /** Known from another case; a manager books it here, with the reason. */
+  confirmOtherCase?: boolean;
+  reassignmentReason?: string;
+  /** Why this is a second, separate payment for the same case. */
+  separateReason?: string;
+}
+
+/**
+ * Refusals with a next step: the first two take an AssignConfirmation, the
+ * third is a second payment that has to wait for the client's signature.
+ */
+export type AssignQuestion =
+  | 'recorded_on_other_case'
+  | 'funds_already_recorded'
+  | 'second_payment_waits';
+
+export function assignQuestion(error: unknown): AssignQuestion | null {
+  const code = (error as { response?: { data?: { code?: string } } } | null)
+    ?.response?.data?.code;
+  return code === 'recorded_on_other_case' ||
+    code === 'funds_already_recorded' ||
+    code === 'second_payment_waits'
+    ? code
+    : null;
+}
+
 export async function assignPayment(
   lineId: string,
   claimId: string,
-  note?: string
+  note?: string,
+  confirmation: AssignConfirmation = {}
 ): Promise<void> {
   await apiClient.post(`${BASE}/${lineId}/assign`, {
     claimId,
     note: note || undefined,
+    ...confirmation,
   });
 }
 

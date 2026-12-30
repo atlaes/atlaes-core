@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpRight, CalendarClock } from 'lucide-react';
+import { useCan } from '@/contexts/AuthContext';
 import { CASE_TYPE_LABELS } from '@/lib/admin-api';
 import {
   FOLLOW_UP_COUNTS_KEY,
@@ -58,7 +59,9 @@ const RANGES: { key: FollowUpRange; label: string }[] = [
 const KIND_LABEL: Record<FollowUpItem['kind'], string> = {
   office_action: 'Office action',
   decision_missing: 'No Bescheid',
+  office_change: 'New office reported',
   client_update: 'Client update',
+  client_promise: 'Promise to client',
   customer_task: 'Client task',
 };
 
@@ -78,12 +81,16 @@ function Urgency({ days }: { days: number }) {
 }
 
 export default function FollowUpsPage() {
+  const casework = useCan()('cases.work');
   const router = useRouter();
   const params = useSearchParams();
   const pick = <T extends string>(v: string | null, all: readonly T[], d: T) =>
     all.includes(v as T) ? (v as T) : d;
+  // Callers work on the office list only.
   const [list, setList] = useState<FollowUpList>(() =>
-    pick(params.get('list'), ['office', 'client'] as const, 'office')
+    casework
+      ? pick(params.get('list'), ['office', 'client'] as const, 'office')
+      : 'office'
   );
   const [range, setRange] = useState<FollowUpRange>(() =>
     pick(params.get('range'), ['due', 'week', 'all'] as const, 'due')
@@ -121,7 +128,7 @@ export default function FollowUpsPage() {
       <PageHeader title="Follow-ups" subtitle={current.hint} />
 
       <div className="mb-3 flex flex-wrap gap-1 border-b border-gray-200">
-        {LISTS.map((l) => {
+        {LISTS.filter((l) => casework || l.key === 'office').map((l) => {
           const n = counts.data?.[l.key];
           const active = l.key === list;
           return (
@@ -198,20 +205,20 @@ export default function FollowUpsPage() {
             }
             hint={
               list === 'office'
-                ? 'Set the next office action on a case (client-updates card) to schedule a follow-up.'
+                ? 'A follow-up appears here once a next office action is set on a case.'
                 : 'Client updates are scheduled automatically from the submission date.'
             }
           />
         </div>
       ) : (
-        <Table minWidth={820}>
+        <Table minWidth={640}>
           <TableHead>
             <Th>Due</Th>
             <Th>Claimant</Th>
             <Th>What to do</Th>
             {list === 'office' && <Th>Pension office</Th>}
             <Th>Owner</Th>
-            <Th align="right"></Th>
+            {casework && <Th align="right"></Th>}
           </TableHead>
           <TableBody>
             {items.map((i) => (
@@ -224,31 +231,37 @@ export default function FollowUpsPage() {
                     <Urgency days={i.overdueDays} />
                   </div>
                 </Td>
-                <Td>
+                <Td nowrap={false}>
                   <div className="font-medium text-gray-900">{i.claimant}</div>
                   <div className="text-xs text-gray-500">
                     {CASE_TYPE_LABELS[i.caseType]}
                     {i.lawFirmRef ? ` · AZ ${i.lawFirmRef}` : ''}
                   </div>
                 </Td>
-                <Td>
+                <Td nowrap={false} className="break-words">
                   <div className="text-xs font-medium uppercase tracking-wide text-gray-500">
                     {KIND_LABEL[i.kind]}
                   </div>
                   <div className="text-gray-900">{i.label}</div>
                 </Td>
                 {list === 'office' && (
-                  <Td className="text-gray-700">{i.pensionOffice ?? '—'}</Td>
+                  <Td nowrap={false} className="text-gray-700">
+                    {i.pensionOffice ?? '—'}
+                  </Td>
                 )}
-                <Td className="text-gray-700">{i.owner ?? '—'}</Td>
-                <Td align="right">
-                  <Link
-                    href={`/claims/${i.claimId}`}
-                    className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark"
-                  >
-                    Open <ArrowUpRight className="h-3 w-3" />
-                  </Link>
+                <Td nowrap={false} className="text-gray-700">
+                  {i.owner ?? '—'}
                 </Td>
+                {casework && (
+                  <Td align="right">
+                    <Link
+                      href={`/claims/${i.claimId}`}
+                      className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark"
+                    >
+                      Open <ArrowUpRight className="h-3 w-3" />
+                    </Link>
+                  </Td>
+                )}
               </tr>
             ))}
           </TableBody>

@@ -1,4 +1,14 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { readFile } from 'fs/promises';
 import { Hono } from 'hono';
 import postgres from 'postgres';
 import { eq } from 'drizzle-orm';
@@ -13,7 +23,15 @@ import {
 import { claimsTable } from '../drizzle/schema/claims';
 import lawFirm from './law-firm';
 import admin from './admin';
+import clientUpdatesAdmin from './client-updates-admin';
 import { AuthService } from '../utils/auth';
+import { ClaimsApplicationService } from '../services/claims-application';
+import { ClientUpdatesService } from '../services/client-updates';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
+import { LawFirmService } from '../services/law-firm';
+import * as mail from '../services/email';
+import * as clientMail from '../services/client-updates/emails/send';
+import { OpsSettingsService } from '../services/ops-settings';
 
 // Firm-scoped portal routes against a real database. Mirrors
 // claims-stop.test.ts so it runs in isolation:
@@ -111,6 +129,17 @@ function request(
   });
 }
 
+const insertWithdrawal = (
+  client: Pick<typeof testClient, 'unsafe'>,
+  claimId: string
+) =>
+  client.unsafe(
+    `INSERT INTO claims.contract_withdrawals
+       (claim_id, user_id, policy_version, declaration_text)
+     SELECT id, user_id, 'test', 'test' FROM claims.claims WHERE id = $1`,
+    [claimId]
+  );
+
 describe('Law firm portal routes', () => {
   let firmA: typeof lawFirms.$inferSelect;
   let firmB: typeof lawFirms.$inferSelect;
@@ -134,6 +163,7 @@ describe('Law firm portal routes', () => {
 
     app = new Hono();
     app.route('/api/law-firm', lawFirm);
+    app.route('/api/admin/client-updates', clientUpdatesAdmin);
     app.route('/api/admin', admin);
 
     firmA = await makeFirm(`Firm A ${stamp}`);
@@ -144,7 +174,12 @@ describe('Law firm portal routes', () => {
     adminUser = await makeUser('admin', 'admin');
     claimant = await makeUser('user', 'claimant');
     await testDb.insert(lawFirmMembers).values([
-      { lawFirmId: firmA.id, userId: memberA.user.id, role: 'member' },
+      {
+        lawFirmId: firmA.id,
+        userId: memberA.user.id,
+        role: 'member',
+        rightPayouts: true,
+      },
       { lawFirmId: firmB.id, userId: memberB.user.id, role: 'member' },
     ]);
 
@@ -437,6 +472,1199 @@ describe('Law firm portal routes', () => {
       const until = new Date(body.claim.rereleasedUntil).getTime();
       expect(until - Date.now()).toBeGreaterThan(23.9 * 3600_000);
       expect(until - Date.now()).toBeLessThanOrEqual(24 * 3600_000);
+    });
+
+    it('records the posting once: a repeat neither extends access nor changes the date', async () => {
+      const claim = await makeClaim(claimant.user.id, {
+        handlingRoute: 'law_firm',
+        lawFirmId: firmA.id,
+        lawFirmCaseState: 'downloaded',
+        lawFirmAssignedAt: new Date(),
+        lawFirmReleasedAt: new Date(),
+        submissionPackS3Key: 'claims/test/submission-pack.pdf',
+      });
+      const post = (date: string) =>
+        request(
+          'POST',
+          `/api/law-firm/claims/${claim.id}/events`,
+          memberA.token,
+          { event: 'submitted', date }
+        );
+      const row = async () =>
+        (
+          await testDb
+            .select()
+            .from(claimsTable)
+            .where(eq(claimsTable.id, claim.id))
+        )[0];
+      const events = async () =>
+        Number(
+          (
+            await testClient`
+              SELECT count(*) AS n FROM shared.audit_logs
+              WHERE resource_id = ${claim.id}::uuid
+                AND action = 'law_firm_case_submitted'`
+          )[0].n
+        );
+
+      // Not a calendar day, and not in the future (Berlin calendar).
+      const bad = await post('2026-02-31');
+      expect(bad.status).toBe(400);
+      expect((await bad.json()).error).toMatch(/not a valid date/);
+      const tomorrow = await post(
+        new Date(Date.now() + 26 * 3600_000).toISOString().slice(0, 10)
+      );
+      expect(tomorrow.status).toBe(400);
+      expect((await tomorrow.json()).error).toMatch(/in the future/);
+      expect((await row()).lawFirmSubmittedAt).toBeNull();
+
+      // Two saves at the same moment are one posting.
+      const both = await Promise.all([post('2026-09-10'), post('2026-09-10')]);
+      expect(both.map((r) => r.status)).toEqual([200, 200]);
+      expect(await events()).toBe(1);
+
+      const savedAt = new Date(Date.now() - 23 * 3600_000);
+      await testDb
+        .update(claimsTable)
+        .set({ lawFirmSubmissionSavedAt: savedAt })
+        .where(eq(claimsTable.id, claim.id));
+      expect((await post('2026-09-10')).status).toBe(200);
+      const other = await post('2026-09-11');
+      expect(other.status).toBe(400);
+      expect((await other.json()).error).toMatch(/2026-09-10 is already/);
+      const after = await row();
+      expect(after.lawFirmSubmissionSavedAt?.getTime()).toBe(savedAt.getTime());
+      expect(after.lawFirmSubmittedAt?.toISOString().slice(0, 10)).toBe(
+        '2026-09-10'
+      );
+      expect(await events()).toBe(1);
+
+      // After the 24 hours a repeat does not bring the case back; the
+      // re-release by ATLAES does, without a second posting.
+      const old = new Date(Date.now() - 25 * 3600_000);
+      await testDb
+        .update(claimsTable)
+        .set({ lawFirmSubmissionSavedAt: old })
+        .where(eq(claimsTable.id, claim.id));
+      await post('2026-09-10');
+      const open = () =>
+        request('GET', `/api/law-firm/claims/${claim.id}`, memberA.token);
+      expect((await open()).status).toBe(404);
+      const again = await request(
+        'POST',
+        `/api/admin/claims/${claim.id}/law-firm/rerelease`,
+        adminUser.token
+      );
+      expect(again.status).toBe(200);
+      expect((await open()).status).toBe(200);
+      expect((await row()).lawFirmSubmissionSavedAt?.getTime()).toBe(
+        old.getTime()
+      );
+      expect(await events()).toBe(1);
+    });
+
+    describe('a claim that ended before the firm filed it', () => {
+      const released = (overrides = {}) =>
+        makeClaim(claimant.user.id, {
+          status: 'processing',
+          caseType: 'drv_refund',
+          handlingRoute: 'law_firm',
+          lawFirmId: firmA.id,
+          lawFirmCaseState: 'downloaded',
+          lawFirmRef: '12345-26',
+          lawFirmAssignedAt: new Date(),
+          lawFirmReleasedAt: new Date(),
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
+          ...overrides,
+        });
+      const load = async (id: string) =>
+        (
+          await testDb.select().from(claimsTable).where(eq(claimsTable.id, id))
+        )[0];
+      /** What the firm gets: in the list, opened, and saved as filed. */
+      const firmSees = async (id: string) => {
+        const list = await request(
+          'GET',
+          '/api/law-firm/claims?limit=100',
+          memberA.token
+        );
+        const open = await request(
+          'GET',
+          `/api/law-firm/claims/${id}`,
+          memberA.token
+        );
+        const pack = await request(
+          'GET',
+          `/api/law-firm/claims/${id}/package`,
+          memberA.token
+        );
+        const filed = await request(
+          'POST',
+          `/api/law-firm/claims/${id}/events`,
+          memberA.token,
+          { event: 'submitted', date: '2026-09-10' }
+        );
+        return {
+          listed: JSON.stringify(await list.json()).includes(id),
+          open: open.status,
+          pack: pack.status,
+          filed: filed.status,
+        };
+      };
+      const nothing = { listed: false, open: 404, pack: 404, filed: 400 };
+
+      it('rejected by staff: taken back from the firm, not released again', async () => {
+        const claim = await released();
+        await ClaimsApplicationService.updateClaimStatus(
+          claim.id,
+          'rejected',
+          adminUser.user.id
+        );
+        const row = await load(claim.id);
+        expect(row.lawFirmReleasedAt).toBeNull();
+        expect(row.submissionPackS3Key).toBeNull();
+        expect(await firmSees(claim.id)).toEqual(nothing);
+        await testDb
+          .update(claimsTable)
+          .set({ reviewStatus: 'approved' })
+          .where(eq(claimsTable.id, claim.id));
+        expect(await LawFirmService.releaseIfReady(claim.id, null)).toEqual({
+          released: false,
+          block: 'ended',
+        });
+      });
+
+      it.each(['rejected', 'completed'])(
+        '%s with the release still set: not offered either',
+        async (status) => {
+          const claim = await released({ status });
+          expect(await firmSees(claim.id)).toEqual(nothing);
+          expect((await load(claim.id)).lawFirmSubmittedAt).toBeNull();
+        }
+      );
+
+      it('withdrawn by the client: taken back, not released again', async () => {
+        const claim = await released();
+        await ContractWithdrawalService.confirm({
+          claimId: claim.id,
+          actorUserId: claimant.user.id,
+        });
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
+        expect(await firmSees(claim.id)).toEqual(nothing);
+        await testDb
+          .update(claimsTable)
+          .set({ reviewStatus: 'approved', submissionHold: null })
+          .where(eq(claimsTable.id, claim.id));
+        expect(await LawFirmService.releaseIfReady(claim.id, null)).toEqual({
+          released: false,
+          block: 'ended',
+        });
+      });
+
+      describe('once the firm has downloaded the pack', () => {
+        const TEXT =
+          'Versand gesperrt · Bitte versenden Sie diesen Antrag nicht.';
+        const downloadedAt = new Date('2026-09-08T09:00:00Z');
+        const downloaded = (overrides = {}) =>
+          released({
+            lawFirmDownloadedAt: downloadedAt,
+            submissionPackManifest: { totalPages: 12 },
+            copyPdfS3Key: 'claims/test/copy.pdf',
+            ...overrides,
+          });
+        let notices: { subject: string; summary: string }[] = [];
+        let mails: string[] = [];
+        beforeEach(() => {
+          notices = [];
+          mails = [];
+          vi.spyOn(mail, 'sendOpsLawFirmActivityEmail').mockImplementation(
+            async (m) => {
+              notices.push(m);
+              return true;
+            }
+          );
+          vi.spyOn(mail, 'sendLawFirmInviteEmail').mockImplementation(
+            async () => {
+              mails.push('firm');
+              return true;
+            }
+          );
+        });
+        afterEach(() => vi.restoreAllMocks());
+
+        const get = (path: string) => request('GET', path, memberA.token);
+        const post = (id: string, date = '2026-09-10') =>
+          request('POST', `/api/law-firm/claims/${id}/events`, memberA.token, {
+            event: 'submitted',
+            date,
+          });
+        const inList = async (id: string) =>
+          (
+            (await (await get('/api/law-firm/claims?limit=100')).json()) as any
+          ).claims.find((x: any) => x.id === id);
+        const detail = async (id: string) =>
+          ((await (await get(`/api/law-firm/claims/${id}`)).json()) as any)
+            .claim;
+        const setStatus = (id: string, status: 'rejected' | 'completed') =>
+          ClaimsApplicationService.updateClaimStatus(
+            id,
+            status,
+            adminUser.user.id
+          );
+        const withdraw = (id: string) =>
+          ContractWithdrawalService.confirm({
+            claimId: id,
+            actorUserId: claimant.user.id,
+          });
+
+        it.each([
+          [
+            'rejected',
+            'Antrag abgelehnt',
+            (id: string) => setStatus(id, 'rejected'),
+          ],
+          [
+            'completed',
+            'Antrag abgeschlossen',
+            (id: string) => setStatus(id, 'completed'),
+          ],
+          ['withdrawn', 'Widerruf des Auftrags', withdraw],
+        ] as const)(
+          '%s: stays with the firm, blocked; a posting can still be recorded',
+          async (ended, reason, end) => {
+            const claim = await downloaded();
+            await end(claim.id);
+            // Nothing the firm relies on is touched.
+            expect(await load(claim.id)).toMatchObject({
+              lawFirmReleasedAt: claim.lawFirmReleasedAt,
+              lawFirmDownloadedAt: downloadedAt,
+              submissionPackS3Key: 'claims/test/submission-pack.pdf',
+              submissionPackManifest: { totalPages: 12 },
+              lawFirmCaseState: 'downloaded',
+            });
+            const blocked = { text: TEXT, reason };
+            expect((await inList(claim.id)).blocked).toEqual(blocked);
+            expect(await detail(claim.id)).toMatchObject({
+              blocked,
+              packStopped: true,
+              download: { allowed: false, reason: `${TEXT} ${reason}.` },
+            });
+            for (const kind of ['package', 'copy'])
+              expect(
+                (await get(`/api/law-firm/claims/${claim.id}/${kind}`)).status,
+                kind
+              ).toBe(400);
+            const about = notices.filter((n) => /has the pack/.test(n.subject));
+            expect(about).toHaveLength(1);
+            expect(about[0].summary).toMatch(
+              /already downloaded the pack on 2026-09-08 and may have posted it/
+            );
+
+            expect((await post(claim.id)).status).toBe(200);
+            const row = await load(claim.id);
+            expect(row.lawFirmSubmittedAt?.toISOString().slice(0, 10)).toBe(
+              '2026-09-10'
+            );
+            const [dates] = await testClient`
+              SELECT submission_date::text AS posted,
+                (SELECT count(*)::int FROM claims.client_update_tasks t
+                  WHERE t.claim_id = c.id) AS drafts
+              FROM claims.claims c WHERE id = ${claim.id}::uuid`;
+            // The date is kept; no "we sent your application" to the client.
+            expect(dates).toMatchObject({ posted: '2026-09-10', drafts: 0 });
+            const last = notices.at(-1)!;
+            expect(last.subject).toMatch(/^Posted although ended/);
+            expect(last.summary).toMatch(new RegExp(`the claim is ${ended}`));
+            // Recorded: no block any more, but no pack either.
+            expect(await detail(claim.id)).toMatchObject({
+              blocked: null,
+              packStopped: true,
+            });
+            expect(
+              (await get(`/api/law-firm/claims/${claim.id}/package`)).status
+            ).toBe(400);
+            expect((await post(claim.id)).status).toBe(200);
+            expect(mails).toEqual([]);
+          }
+        );
+
+        it.each(['rejected', 'completed'] as const)(
+          '%s before the download: taken back, and staff are told',
+          async (status) => {
+            const claim = await released();
+            await setStatus(claim.id, status);
+            expect(await load(claim.id)).toMatchObject({
+              lawFirmReleasedAt: null,
+              submissionPackS3Key: null,
+            });
+            expect(await inList(claim.id)).toBeUndefined();
+            expect(notices).toHaveLength(1);
+            expect(notices[0].summary).toMatch(/was taken out of the portal/);
+          }
+        );
+
+        it('a hold alone still refuses the posting', async () => {
+          const claim = await downloaded({
+            submissionHold: 'manual_submission_required',
+          });
+          expect((await post(claim.id)).status).toBe(400);
+          expect((await inList(claim.id)).blocked).toBeNull();
+        });
+
+        it('a withdrawal recorded as not effective: the case goes on', async () => {
+          const claim = await downloaded({ reviewStatus: 'approved' });
+          await withdraw(claim.id);
+          await ContractWithdrawalService.markNotEffective(
+            claim.id,
+            { id: adminUser.user.id },
+            'Received after the 14 days'
+          );
+          // Not free to post while the withdrawal hold is still on.
+          expect((await inList(claim.id)).blocked).toMatchObject({
+            text: TEXT,
+          });
+          await ClaimsApplicationService.resolveSubmissionHold(
+            claim.id,
+            adminUser.user.id,
+            'Outside the 14 days'
+          );
+          expect(await detail(claim.id)).toMatchObject({
+            blocked: null,
+            packStopped: false,
+            download: { allowed: true },
+          });
+          expect(await inList(claim.id)).toMatchObject({ blocked: null });
+        });
+      });
+
+      it('not downloaded, withdrawn in vain: released again without the hold', async () => {
+        const claim = await released({ reviewStatus: 'approved' });
+        await ContractWithdrawalService.confirm({
+          claimId: claim.id,
+          actorUserId: claimant.user.id,
+        });
+        const lift = () =>
+          ClaimsApplicationService.resolveSubmissionHold(
+            claim.id,
+            adminUser.user.id,
+            'Outside the 14 days'
+          );
+        await lift();
+        // Lifting the hold alone does not undo the withdrawal.
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
+        const mark = (reason: string) =>
+          ContractWithdrawalService.markNotEffective(
+            claim.id,
+            { id: adminUser.user.id },
+            reason
+          );
+        await expect(mark('  ')).rejects.toThrow(/give the reason/);
+        await mark('Received after the 14 days');
+        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        await expect(mark('again')).rejects.toThrow(/recorded already/);
+        const [trail] = await testClient`
+          SELECT
+            (SELECT metadata->>'note' FROM claims.claim_workflow_states
+              WHERE claim_id = ${claim.id}::uuid
+                AND metadata->>'action' = 'withdrawal_not_effective') AS note,
+            (SELECT details->>'reason' FROM shared.audit_logs
+              WHERE resource_id = ${claim.id}
+                AND action = 'contract_withdrawal_not_effective') AS audit`;
+        expect(trail).toMatchObject({
+          note: 'Received after the 14 days',
+          audit: 'Received after the 14 days',
+        });
+      });
+
+      it('migration 0067 can run again and keeps what is recorded', async () => {
+        const claim = await released();
+        await insertWithdrawal(testClient, claim.id);
+        await testClient`UPDATE claims.contract_withdrawals
+          SET not_effective_at = now(), not_effective_reason = 'late'
+          WHERE claim_id = ${claim.id}::uuid`;
+        const file = await readFile(
+          'src/drizzle/migrations/0067_withdrawal_not_effective.sql',
+          'utf8'
+        );
+        for (const stmt of file.split('--> statement-breakpoint'))
+          await testClient.unsafe(stmt);
+        const [row] = await testClient`
+          SELECT not_effective_reason AS reason FROM claims.contract_withdrawals
+          WHERE claim_id = ${claim.id}::uuid`;
+        expect(row.reason).toBe('late');
+      });
+
+      it('a withdrawal next to another block is refused without repeating', async () => {
+        // Not approved: the first block the release gate names is another one.
+        const claim = await released({ reviewStatus: null });
+        await insertWithdrawal(testClient, claim.id);
+        const real = LawFirmService.recordCaseEvent.bind(LawFirmService);
+        const calls = vi
+          .spyOn(LawFirmService, 'recordCaseEvent')
+          .mockImplementation(async (...args) => {
+            if (calls.mock.calls.length > 5) throw new Error('repeats');
+            return real(...args);
+          });
+        try {
+          const res = await request(
+            'POST',
+            `/api/law-firm/claims/${claim.id}/events`,
+            memberA.token,
+            { event: 'submitted', date: '2026-09-10' }
+          );
+          expect(res.status).toBe(400);
+          expect(calls.mock.calls.length).toBeLessThanOrEqual(2);
+        } finally {
+          calls.mockRestore();
+        }
+      });
+
+      it('a withdrawal being saved at the same moment stops the filing', async () => {
+        const claim = await released();
+        let filing: Promise<Response>;
+        await testClient.begin(async (tx) => {
+          await insertWithdrawal(tx, claim.id);
+          filing = request(
+            'POST',
+            `/api/law-firm/claims/${claim.id}/events`,
+            memberA.token,
+            { event: 'submitted', date: '2026-09-10' }
+          );
+          await new Promise((r) => setTimeout(r, 400));
+        });
+        expect((await filing!).status).toBe(400);
+        expect((await load(claim.id)).lawFirmSubmittedAt).toBeNull();
+      });
+
+      it('a filing saved while the case is taken back keeps its pack', async () => {
+        const claim = await released();
+        const now = new Date();
+        await testDb
+          .update(claimsTable)
+          .set({ lawFirmSubmittedAt: now, lawFirmSubmissionSavedAt: now })
+          .where(eq(claimsTable.id, claim.id));
+        // Read just before the filing was saved.
+        const read = vi
+          .spyOn(LawFirmService as any, 'getClaimRow')
+          .mockResolvedValueOnce(claim);
+        try {
+          await expect(
+            LawFirmService.withdrawRelease(claim.id, null, 'test')
+          ).rejects.toThrow(/already sent/);
+        } finally {
+          read.mockRestore();
+        }
+        expect(await load(claim.id)).toMatchObject({
+          lawFirmReleasedAt: claim.lawFirmReleasedAt,
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
+        });
+      });
+
+      it('filed first: the case stays as it is', async () => {
+        const now = new Date();
+        const claim = await released({
+          lawFirmCaseState: 'submitted',
+          lawFirmSubmittedAt: now,
+          lawFirmSubmissionSavedAt: now,
+        });
+        await ClaimsApplicationService.updateClaimStatus(
+          claim.id,
+          'rejected',
+          adminUser.user.id
+        );
+        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        expect(await firmSees(claim.id)).toMatchObject({
+          listed: true,
+          open: 200,
+        });
+      });
+    });
+
+    describe('around the posting', () => {
+      const day = (offset: number) =>
+        new Date(Date.now() + offset * 24 * 3600_000)
+          .toISOString()
+          .slice(0, 10);
+      const postable = () =>
+        makeClaim(claimant.user.id, {
+          caseType: 'drv_refund',
+          handlingRoute: 'law_firm',
+          lawFirmId: firmA.id,
+          lawFirmCaseState: 'downloaded',
+          lawFirmAssignedAt: new Date(),
+          lawFirmReleasedAt: new Date(),
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
+        });
+      const event = (id: string, body: object) =>
+        request(
+          'POST',
+          `/api/law-firm/claims/${id}/events`,
+          memberA.token,
+          body
+        );
+      const post = (id: string, date: string) =>
+        event(id, { event: 'submitted', date });
+      const load = async (id: string) =>
+        (
+          await testClient`
+            SELECT *, submission_date::text AS posted,
+              next_client_update_due::text AS due
+            FROM claims.claims WHERE id = ${id}::uuid`
+        )[0];
+      const drafts = (id: string) =>
+        testClient`
+          SELECT * FROM claims.client_update_tasks
+          WHERE claim_id = ${id}::uuid AND template_key = 'M0'
+          ORDER BY created_at`;
+      const correct = (id: string, body: object, token = adminUser.token) =>
+        request(
+          'POST',
+          `/api/admin/claims/${id}/law-firm/posting-date`,
+          token,
+          body
+        );
+
+      it('a same-date repeat starts the client updates when the first save could not', async () => {
+        const claim = await postable();
+        const start = vi
+          .spyOn(ClientUpdatesService, 'onSubmitted')
+          .mockRejectedValueOnce(new Error('database away'));
+        try {
+          expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+          const failed = await load(claim.id);
+          expect(failed.posted).toBeNull();
+
+          const repeats = await Promise.all([
+            post(claim.id, '2026-09-10'),
+            post(claim.id, '2026-09-10'),
+          ]);
+          expect(repeats.map((r) => r.status)).toEqual([200, 200]);
+          const healed = await load(claim.id);
+          expect(healed.posted).toBe('2026-09-10');
+          expect(healed.due).toBe('2026-10-08');
+          expect(await drafts(claim.id)).toHaveLength(1);
+          // No new access.
+          expect(healed.law_firm_submission_saved_at).toEqual(
+            failed.law_firm_submission_saved_at
+          );
+          await post(claim.id, '2026-09-10');
+          expect(await drafts(claim.id)).toHaveLength(1);
+        } finally {
+          start.mockRestore();
+        }
+      });
+
+      // The database pool has 10 connections: more parallel saves than that
+      // must not leave the API waiting for itself.
+      const answers = async (all: Promise<Response>[]) => {
+        const late = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('the API hangs')), 8000)
+        );
+        const res = await Promise.race([Promise.all(all), late]);
+        expect(res.map((r) => r.status)).toEqual(all.map(() => 200));
+        const other = await Promise.race([
+          request('GET', '/api/law-firm/claims', memberA.token),
+          late,
+        ]);
+        expect(other.status).toBe(200);
+      };
+
+      it('survives 15 parallel saves on one case', async () => {
+        const claim = await postable();
+        const save = () =>
+          Array.from({ length: 15 }, () => post(claim.id, '2026-09-10'));
+        await answers(save());
+        await answers(save());
+        // Also when the schedule is still to be started.
+        await testClient`DELETE FROM claims.client_update_tasks WHERE claim_id = ${claim.id}::uuid`;
+        await testClient`UPDATE claims.claims SET submission_date = NULL WHERE id = ${claim.id}::uuid`;
+        await answers(save());
+        expect((await load(claim.id)).posted).toBe('2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+      }, 30_000);
+
+      it('survives 15 parallel first postings on different cases', async () => {
+        const claims = await Promise.all(
+          Array.from({ length: 15 }, () => postable())
+        );
+        await answers(claims.map((c) => post(c.id, '2026-09-10')));
+        for (const c of claims) {
+          expect((await load(c.id)).posted).toBe('2026-09-10');
+          expect(await drafts(c.id)).toHaveLength(1);
+        }
+      }, 30_000);
+
+      it('a repeat repairs a first e-mail that could not be drafted', async () => {
+        const claim = await postable();
+        const name = `no_draft_${stamp}`;
+        await testClient.unsafe(`
+          CREATE FUNCTION claims.${name}() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no draft'; END $$;
+          CREATE TRIGGER ${name} BEFORE INSERT ON claims.client_update_tasks
+            FOR EACH ROW WHEN (NEW.claim_id = '${claim.id}')
+            EXECUTE FUNCTION claims.${name}()`);
+        try {
+          expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        } finally {
+          await testClient.unsafe(`DROP FUNCTION claims.${name}() CASCADE`);
+        }
+        // Date and draft are saved together or not at all.
+        expect((await load(claim.id)).posted).toBeNull();
+        await post(claim.id, '2026-09-10');
+        expect((await load(claim.id)).posted).toBe('2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+
+        // A case left without the draft by the earlier version.
+        await testClient`DELETE FROM claims.client_update_tasks WHERE claim_id = ${claim.id}::uuid`;
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+        // Sent or cancelled counts as drafted.
+        await testClient`UPDATE claims.client_update_tasks SET status = 'cancelled' WHERE claim_id = ${claim.id}::uuid`;
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(1);
+      });
+
+      it('refuses the posting on a case that is not released', async () => {
+        const claim = await postable();
+        const release = (at: Date | null) =>
+          testDb
+            .update(claimsTable)
+            .set({ lawFirmReleasedAt: at })
+            .where(eq(claimsTable.id, claim.id));
+        await release(null);
+        const refused = await post(claim.id, '2026-09-10');
+        expect(refused.status).toBe(400);
+        expect((await refused.json()).error).toMatch(/not released/);
+        expect((await load(claim.id)).law_firm_submitted_at).toBeNull();
+        await release(new Date());
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+      });
+
+      it('refuses the posting while ATLAES holds the case', async () => {
+        const claim = await postable();
+        const hold = (value: string | null) =>
+          testClient`UPDATE claims.claims SET submission_hold = ${value} WHERE id = ${claim.id}::uuid`;
+        await hold('manual_submission_required');
+        const refused = await post(claim.id, '2026-09-10');
+        expect(refused.status).toBe(400);
+        expect((await refused.json()).error).toMatch(/on hold/);
+        expect((await load(claim.id)).law_firm_submitted_at).toBeNull();
+
+        await hold(null);
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        // Already posted: the date stands, a repeat is still answered.
+        await hold('manual_submission_required');
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+      });
+
+      it('refuses a response dated in the future', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const future = await event(claim.id, {
+          event: 'response_received',
+          date: day(3),
+        });
+        expect(future.status).toBe(400);
+        expect((await future.json()).error).toMatch(/in the future/);
+        expect((await load(claim.id)).law_firm_response_at).toBeNull();
+        const ok = await event(claim.id, {
+          event: 'response_received',
+          date: '2026-10-01',
+        });
+        expect(ok.status).toBe(200);
+      });
+
+      it('ATLAES corrects the posting date with a reason, without opening the case', async () => {
+        const claim = await postable();
+        expect(
+          (await correct(claim.id, { date: '2026-09-01', reason: 'Beleg' }))
+            .status
+        ).toBe(400); // nothing recorded yet
+        await post(claim.id, '2026-09-10');
+        await testDb
+          .update(claimsTable)
+          .set({
+            lawFirmSubmissionSavedAt: new Date(Date.now() - 25 * 3600_000),
+          })
+          .where(eq(claimsTable.id, claim.id));
+        // Fixed here: which milestone is next depends on today.
+        const action = {
+          id: 'a1',
+          type: 'senior_review',
+          label: 'Senior review',
+          dueDate: '2027-03-10',
+          owner: 'Trixie',
+          status: 'open',
+        };
+        await testClient`
+          UPDATE claims.claims SET next_office_action = ${testClient.json(action)}
+          WHERE id = ${claim.id}::uuid`;
+        const before = await load(claim.id);
+
+        const reason = 'Posting receipt shows 1 September';
+        for (const bad of [
+          { date: '2026-09-01' },
+          { date: '2026-09-01', reason: '   ' },
+          { date: '2026-02-31', reason },
+          { date: day(3), reason },
+          { date: '2026-09-10', reason },
+        ]) {
+          expect((await correct(claim.id, bad)).status).toBe(400);
+        }
+        expect(
+          (
+            await correct(
+              claim.id,
+              { date: '2026-09-01', reason },
+              memberA.token
+            )
+          ).status
+        ).toBe(403);
+
+        const res = await correct(claim.id, { date: '2026-09-01', reason });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          nextClientUpdateDue: '2026-09-29',
+          promiseKept: false,
+        });
+        const after = await load(claim.id);
+        expect(String(after.law_firm_submitted_at).slice(0, 10)).toBe(
+          '2026-09-01'
+        );
+        expect(after.posted).toBe('2026-09-01');
+        expect(after.due).toBe('2026-09-29');
+        expect(after.next_office_action.dueDate).toBe('2027-03-01');
+
+        // The unsent first mail carries the corrected dates.
+        const mails = await drafts(claim.id);
+        expect(mails).toHaveLength(1);
+        expect(mails[0].draft_body).toContain('1 September 2026');
+        expect(mails[0].draft_body).toContain('29 September 2026');
+        expect(mails[0].draft_body).not.toContain('10 September 2026');
+
+        // Access is as before: over.
+        expect(after.law_firm_submission_saved_at).toEqual(
+          before.law_firm_submission_saved_at
+        );
+        expect(after.law_firm_rereleased_until).toBeNull();
+        expect(
+          (
+            await request(
+              'GET',
+              `/api/law-firm/claims/${claim.id}`,
+              memberA.token
+            )
+          ).status
+        ).toBe(404);
+
+        const [log] = await testClient`
+          SELECT * FROM shared.audit_logs
+          WHERE resource_id = ${claim.id}::uuid
+            AND action = 'law_firm_posting_date_corrected'`;
+        expect(log.user_id).toBe(adminUser.user.id);
+        expect(log.details).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          reason,
+        });
+        const states = await testClient`
+          SELECT metadata FROM claims.claim_workflow_states
+          WHERE claim_id = ${claim.id}::uuid`;
+        expect(
+          states.find((s) => s.metadata.type === 'posting_date_corrected')
+            ?.metadata
+        ).toMatchObject({
+          previousDate: '2026-09-10',
+          correctedDate: '2026-09-01',
+          reason,
+          adminEmail: adminUser.user.email,
+        });
+      });
+
+      it('a correction leaves an edited draft alone and blocks it until checked', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        const updates = (method: string, path: string, body?: object) =>
+          request(
+            method,
+            `/api/admin/client-updates${path}`,
+            adminUser.token,
+            body
+          );
+        const preview = async () =>
+          (
+            await request(
+              'GET',
+              `/api/admin/claims/${claim.id}/law-firm/posting-date`,
+              adminUser.token
+            )
+          ).json();
+        expect(await preview()).toMatchObject({ editedDrafts: 0 });
+        const text = `${draft.draft_body}\n\nPS: written by hand.`;
+        await updates('PATCH', `/tasks/${draft.id}`, { draftBody: text });
+        expect(await preview()).toMatchObject({ editedDrafts: 1 });
+
+        const res = await correct(claim.id, {
+          date: '2026-09-01',
+          reason: 'Posting receipt',
+        });
+        expect(await res.json()).toMatchObject({
+          draftsRebuilt: 0,
+          draftsToCheck: 1,
+        });
+        expect((await drafts(claim.id))[0].draft_body).toBe(text);
+        const [log] = await testClient`
+          SELECT details FROM shared.audit_logs
+          WHERE resource_id = ${claim.id}::uuid
+            AND action = 'client_updates_draft_posting_date_changed'`;
+        expect(log.details).toMatchObject({
+          taskId: draft.id,
+          edited: true,
+          previousBody: text,
+        });
+
+        const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+        const blocked = await send();
+        expect(blocked.status).toBe(409);
+        expect((await blocked.json()).problems.join()).toMatch(
+          /Posting date changed from 10 September 2026 to 1 September 2026/
+        );
+        // Saving text is not the confirmation.
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          draftBody: text.replaceAll('10 September', '1 September'),
+        });
+        expect((await send()).status).toBe(409);
+        expect(
+          (await updates('POST', `/tasks/${draft.id}/confirm-dates`)).status
+        ).toBe(200);
+        expect((await (await send()).json()).problems ?? []).not.toContainEqual(
+          expect.stringMatching(/Posting date changed/)
+        );
+      });
+
+      it('a correction keeps a client date that was already promised', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        await testClient`
+          UPDATE claims.client_update_tasks
+          SET status = 'sent', promised_update_date = '2026-10-08'
+          WHERE claim_id = ${claim.id}::uuid AND template_key = 'M0'`;
+        const res = await correct(claim.id, {
+          date: '2026-09-14',
+          reason: 'Typing mistake',
+        });
+        expect(await res.json()).toMatchObject({ promiseKept: true });
+        const row = await load(claim.id);
+        expect(row.posted).toBe('2026-09-14');
+        expect(row.due).toBe('2026-10-08');
+      });
+
+      const updates = (method: string, path: string, body?: object) =>
+        request(
+          method,
+          `/api/admin/client-updates${path}`,
+          adminUser.token,
+          body
+        );
+      const submitted = (id: string, body: object) =>
+        updates('POST', `/claims/${id}/submitted`, body);
+      const audits = (id: string, action: string) =>
+        testClient`
+          SELECT * FROM shared.audit_logs
+          WHERE resource_id = ${id}::uuid AND action = ${action}
+          ORDER BY created_at`;
+
+      it('ops cannot give a firm case a second posting date', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        for (const body of [
+          { submissionDate: '2026-09-01' },
+          { submissionDate: '2026-09-01', reason: 'Posting receipt' },
+        ]) {
+          const refused = await submitted(claim.id, body);
+          expect(refused.status).toBe(400);
+          expect((await refused.json()).error).toMatch(/Correct posting date/);
+        }
+        const row = await load(claim.id);
+        expect(row.posted).toBe('2026-09-10');
+        expect(row.due).toBe('2026-10-08');
+        expect(await drafts(claim.id)).toHaveLength(1);
+        expect(
+          (await submitted(claim.id, { submissionDate: '2026-09-10' })).status
+        ).toBe(200);
+        expect(await drafts(claim.id)).toHaveLength(1);
+      });
+
+      it('ops move a date they recorded themselves, with a reason', async () => {
+        const claim = await postable();
+        expect(
+          (await submitted(claim.id, { submissionDate: '2026-09-10' })).status
+        ).toBe(200);
+        const [first] = await audits(claim.id, 'client_updates_submitted');
+        expect(first.user_id).toBe(adminUser.user.id);
+
+        const reason = 'Posting receipt';
+        for (const bad of [
+          { submissionDate: '2026-09-01' },
+          { submissionDate: '2026-09-01', reason: '  ' },
+          { submissionDate: '2026-02-31', reason },
+          { submissionDate: day(3), reason },
+        ]) {
+          expect((await submitted(claim.id, bad)).status).toBe(400);
+        }
+        const moved = await submitted(claim.id, {
+          submissionDate: '2026-09-01',
+          reason,
+        });
+        expect(moved.status).toBe(200);
+        expect(await moved.json()).toMatchObject({
+          submissionDate: '2026-09-01',
+          nextClientUpdateDue: '2026-09-29',
+        });
+        const mails = await drafts(claim.id);
+        expect(mails).toHaveLength(1);
+        expect(mails[0].draft_body).toContain('29 September 2026');
+        const [log] = await audits(claim.id, 'client_updates_submission_moved');
+        expect(log.user_id).toBe(adminUser.user.id);
+        expect(log.details).toMatchObject({
+          previousSubmissionDate: '2026-09-10',
+          submissionDate: '2026-09-01',
+          reason,
+        });
+
+        // The firm's own posting then moves the same draft, too.
+        expect((await post(claim.id, '2026-09-03')).status).toBe(200);
+        expect((await load(claim.id)).posted).toBe('2026-09-03');
+        const after = await drafts(claim.id);
+        expect(after).toHaveLength(1);
+        expect(after[0].draft_body).toContain('1 October 2026');
+      });
+
+      it('a request cannot clear the block on an edited draft', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          draftBody: `${draft.draft_body}\n\nPS: written by hand.`,
+        });
+        await correct(claim.id, { date: '2026-09-01', reason: 'Receipt' });
+        await updates('PATCH', `/tasks/${draft.id}`, {
+          variables: { __postingDateChanged: null, __other: 'x' },
+        });
+        const [after] = await drafts(claim.id);
+        expect(after.variables.__postingDateChanged).toBe(
+          '10 September 2026 to 1 September 2026'
+        );
+        expect(after.variables).not.toHaveProperty('__other');
+        expect(
+          (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+        ).toBe(409);
+      });
+
+      it('a first e-mail moved to another template is not drafted again', async () => {
+        const claim = await postable();
+        await post(claim.id, '2026-09-10');
+        const [draft] = await drafts(claim.id);
+        expect(
+          (await updates('PATCH', `/tasks/${draft.id}`, { templateKey: 'M1' }))
+            .status
+        ).toBe(200);
+        await post(claim.id, '2026-09-10');
+        expect(await drafts(claim.id)).toHaveLength(0);
+      });
+
+      describe('a correction while the e-mail is being sent', () => {
+        const prepared = async (edited: boolean) => {
+          const claim = await postable();
+          await testClient`
+            UPDATE claims.claims SET pension_office = 'DRV Bund'
+            WHERE id = ${claim.id}::uuid`;
+          await post(claim.id, '2026-09-10');
+          const [draft] = await drafts(claim.id);
+          expect(draft.unresolved_placeholders).toEqual([]);
+          if (edited)
+            await updates('PATCH', `/tasks/${draft.id}`, {
+              draftBody: `${draft.draft_body}\n\nPS: written by hand.`,
+            });
+          return { claim, draft };
+        };
+        const fix = async (id: string) => {
+          const res = await correct(id, {
+            date: '2026-09-01',
+            reason: 'Receipt',
+          });
+          expect(res.status).toBe(200);
+        };
+
+        it.each([true, false])(
+          'saved just before it leaves: the old text stays here (edited: %s)',
+          async (edited) => {
+            const { claim, draft } = await prepared(edited);
+            const mail = vi.spyOn(clientMail, 'sendClientUpdateEmail');
+            const signer = OpsSettingsService.payoutSigner;
+            const late = vi
+              .spyOn(OpsSettingsService, 'payoutSigner')
+              .mockImplementationOnce(async () => {
+                await fix(claim.id);
+                return signer.call(OpsSettingsService);
+              });
+            try {
+              const res = await updates('POST', `/tasks/${draft.id}/send`, {});
+              expect(res.status).toBe(409);
+              expect((await res.json()).problems.join()).toMatch(
+                edited ? /Posting date changed/ : /draft changed/
+              );
+              expect(mail).not.toHaveBeenCalled();
+              expect((await drafts(claim.id))[0].status).toBe('open');
+            } finally {
+              late.mockRestore();
+              mail.mockRestore();
+            }
+          }
+        );
+
+        it('saved while it leaves: a failed delivery comes back flagged', async () => {
+          const { claim, draft } = await prepared(true);
+          const mail = vi
+            .spyOn(clientMail, 'sendClientUpdateEmail')
+            .mockImplementationOnce(async () => {
+              // A second click meanwhile does not send it twice.
+              expect(
+                (await updates('POST', `/tasks/${draft.id}/send`, {})).status
+              ).toBe(400);
+              await fix(claim.id);
+              return false;
+            });
+          try {
+            const send = () => updates('POST', `/tasks/${draft.id}/send`, {});
+            const failed = await send();
+            expect(failed.status).toBe(409);
+            expect((await failed.json()).problems.join()).toMatch(
+              /delivery failed/
+            );
+            expect((await drafts(claim.id))[0].status).toBe('open');
+            expect((await (await send()).json()).problems.join()).toMatch(
+              /Posting date changed/
+            );
+            expect(mail).toHaveBeenCalledTimes(1);
+
+            // An error on the way also gives the draft back.
+            await updates('POST', `/tasks/${draft.id}/confirm-dates`);
+            mail.mockRejectedValueOnce(new Error('mail server away'));
+            expect((await send()).status).toBe(500);
+            expect((await drafts(claim.id))[0].status).toBe('open');
+          } finally {
+            mail.mockRestore();
+          }
+        });
+
+        it('the daily run gives back a draft a crash left in sending', async () => {
+          const { claim, draft } = await prepared(false);
+          const leave = (minutes: number) =>
+            testClient`
+              UPDATE claims.client_update_tasks
+              SET status = 'sending',
+                updated_at = now() - ${minutes} * interval '1 minute'
+              WHERE id = ${draft.id}::uuid`;
+          await leave(5);
+          await ClientUpdatesService.runDaily();
+          expect((await drafts(claim.id))[0].status).toBe('sending');
+          await leave(90);
+          await ClientUpdatesService.runDaily();
+          expect((await drafts(claim.id))[0].status).toBe('open');
+          expect(
+            await audits(claim.id, 'client_updates_send_interrupted')
+          ).toHaveLength(1);
+          // The admin app shows a note on it.
+          expect((await drafts(claim.id))[0].variables).toMatchObject({
+            __sendInterrupted: 'true',
+          });
+        });
+
+        it('the note about a cut-off sending goes once staff act', async () => {
+          const { claim, draft } = await prepared(false);
+          const cutOff = async () => {
+            await testClient`
+              UPDATE claims.client_update_tasks
+              SET status = 'sending', updated_at = now() - interval '90 minutes'
+              WHERE id = ${draft.id}::uuid`;
+            await ClientUpdatesService.runDaily();
+          };
+          const note = async () =>
+            (await drafts(claim.id))[0].variables?.__sendInterrupted;
+          const before = (await drafts(claim.id))[0];
+          await cutOff();
+          expect(await note()).toBe('true');
+          const saved = await updates('PATCH', `/tasks/${draft.id}`, {
+            draftSubject: 'Checked by staff',
+          });
+          expect(saved.status).toBe(200);
+          expect(await note()).toBeUndefined();
+          // Everything else on the draft stays.
+          expect((await drafts(claim.id))[0].variables).toEqual(
+            before.variables
+          );
+
+          await cutOff();
+          expect(await note()).toBe('true');
+          const mail = vi
+            .spyOn(clientMail, 'sendClientUpdateEmail')
+            .mockResolvedValue(true);
+          try {
+            const sent = await updates('POST', `/tasks/${draft.id}/send`, {});
+            expect(sent.status).toBe(200);
+          } finally {
+            mail.mockRestore();
+          }
+          const row = (await drafts(claim.id))[0];
+          expect(row.status).toBe('sent');
+          expect(row.variables).toEqual(before.variables);
+        });
+
+        it.each([
+          ['closed', `status = 'rejected'`],
+          ['stopped', 'client_update_stopped_at = now()'],
+        ])(
+          'a routine draft of a case %s meanwhile is not offered again',
+          async (_name, set) => {
+            const { claim, draft } = await prepared(false);
+            const end = () =>
+              testClient.unsafe(
+                `UPDATE claims.claims SET ${set} WHERE id = '${claim.id}'`
+              );
+            const mail = vi
+              .spyOn(clientMail, 'sendClientUpdateEmail')
+              .mockImplementationOnce(async () => {
+                await end();
+                return false;
+              });
+            try {
+              await updates('POST', `/tasks/${draft.id}/send`, {});
+              expect((await drafts(claim.id))[0].status).toBe('cancelled');
+              // The same after a crash; an answer to a contact stays.
+              await testClient`
+                UPDATE claims.client_update_tasks
+                SET status = 'sending', updated_at = now() - interval '2 hours'
+                WHERE id = ${draft.id}::uuid`;
+              await ClientUpdatesService.runDaily();
+              expect((await drafts(claim.id))[0].status).toBe('cancelled');
+              await testClient`
+                UPDATE claims.client_update_tasks
+                SET status = 'sending', trigger = 'contact',
+                  updated_at = now() - interval '2 hours'
+                WHERE id = ${draft.id}::uuid`;
+              await ClientUpdatesService.runDaily();
+              expect((await drafts(claim.id))[0].status).toBe('open');
+              expect(mail).toHaveBeenCalledTimes(1);
+            } finally {
+              mail.mockRestore();
+            }
+          }
+        );
+      });
     });
 
     it('cannot record events on another firm’s case', async () => {

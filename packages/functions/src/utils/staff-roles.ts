@@ -1,0 +1,80 @@
+/**
+ * Staff roles and what each may do (handover v1.2 ch. 02). Pure.
+ *
+ * `users.role = 'admin'` still decides who gets into the admin at all;
+ * the staff role narrows what an admin may do there. To restrict a new
+ * action: add a capability here, give it to the roles that have it, and
+ * put `requireCapability('…')` (middleware/roles.ts) on its route.
+ */
+
+export const STAFF_ROLES = ['manager', 'case_manager', 'caller'] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
+  manager: 'Manager',
+  case_manager: 'Case manager',
+  caller: 'Caller',
+};
+
+/** Capability → what it allows, worded to follow "Only a manager can". */
+export const CAPABILITIES = {
+  /** The admin in general. Without it only the caller routes are open. */
+  'cases.work': 'work on claims, letters and payments',
+  /** Pension office calls: list, contact history, result, next action. */
+  'calls.work': 'work on pension office calls',
+  'customer.contact': 'write to clients or set a task in their account',
+  'staff.manage': 'manage staff roles and reset authenticators',
+  /** Portal members, their rights and the firm's IP allowlist. */
+  'law_firm_members.manage': 'manage law firm members and their rights',
+  'settings.edit': 'open or change the settings',
+  'payout_accounts.edit': 'open or change the payout accounts',
+  'integrations.edit': 'open or change the integrations',
+  'partners.manage': 'manage partners and introductions',
+  'payout_hold.release': 'lift a payout hold',
+  'money.reassign': 'reassign money that was already booked',
+  'money.approve_difference':
+    'approve an amount difference or a further payment',
+  /** A rejection by its wording, published as a refund decision after all. */
+  'decision.override_type': 'overrule the type of a letter',
+  /** Creates the invoice although Lexware may already hold one. */
+  'invoices.confirm_absent': 'confirm that a document is not in Lexware',
+  'finance.view': 'see financial totals and settlement exports',
+  /** No route yet: original bank statement files are not served to staff. */
+  'statements.download': 'download original bank statements',
+} as const;
+export type Capability = keyof typeof CAPABILITIES;
+
+const CASE_MANAGER: readonly Capability[] = [
+  'cases.work',
+  'calls.work',
+  'customer.contact',
+];
+
+export const ROLE_CAPABILITIES: Record<StaffRole, readonly Capability[]> = {
+  manager: Object.keys(CAPABILITIES) as Capability[],
+  case_manager: CASE_MANAGER,
+  caller: ['calls.work'],
+};
+
+export function isStaffRole(value: unknown): value is StaffRole {
+  return (STAFF_ROLES as readonly unknown[]).includes(value);
+}
+
+export function can(role: StaffRole, capability: Capability): boolean {
+  return ROLE_CAPABILITIES[role].includes(capability);
+}
+
+/**
+ * Admins nobody assigned a role: full access, as before roles existed. A
+ * manager sets the other roles under Settings.
+ */
+export const DEFAULT_STAFF_ROLE: StaffRole = 'manager';
+
+export function forbiddenMessage(capability: Capability): string {
+  const who =
+    ROLE_CAPABILITIES.case_manager.includes(capability) &&
+    !ROLE_CAPABILITIES.caller.includes(capability)
+      ? 'a manager or case manager'
+      : 'a manager';
+  return `Only ${who} can ${CAPABILITIES[capability]}. Please ask a manager.`;
+}

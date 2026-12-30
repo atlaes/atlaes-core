@@ -508,6 +508,46 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
     expect(emails(at({ releases: [release()], gated: false }))).toEqual([]);
   });
 
+  it('ended case: one staff task, invited or not, instead of silence', () => {
+    const at = (over: Partial<PlannerCase>) =>
+      planPayoutActions(
+        gpr({ signingPaused: true, endedCauses: ['rejected'], ...over })
+      );
+    const plan = at({ releases: [release()] });
+    expect(emails(plan)).toEqual([]);
+    expect(tasks(plan)).toContain('ended_claim_payout');
+    const late = at({
+      today: '2026-12-13',
+      releases: [release({ invitedOn: '2026-11-03' })],
+      sent: new Set(['E1:r1', 'RI:d1']),
+    });
+    expect(tasks(late)).toContain('ended_claim_payout');
+    expect(tasks(late)).not.toContain('no_signature');
+    // The review is not asked for either: no reminder, no overdue task.
+    expect(tasks(late)).not.toContain('review_overdue');
+    const reviewDue = (over: Partial<PlannerCase>) =>
+      emails(
+        planPayoutActions(
+          gpr({
+            today: '2026-11-22',
+            releases: [release({ invitedOn: '2026-11-21' })],
+            sent: new Set(['E1:r1', 'RI:d1']),
+            ...over,
+          })
+        )
+      );
+    expect(reviewDue({ signingPaused: true })).toEqual(['E2B']);
+    expect(
+      reviewDue({ signingPaused: true, endedCauses: ['rejected'] })
+    ).toEqual([]);
+    for (const quiet of [
+      { releases: [release({ matched: false })] },
+      { releases: [release()], endedCauses: [] },
+      { releases: [release()], gated: false },
+    ])
+      expect(tasks(at(quiet))).not.toContain('ended_claim_payout');
+  });
+
   it('reminders after the invitation use E2R, never the escrow wording', () => {
     const a = planPayoutActions(
       gpr({

@@ -32,6 +32,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnlyPage } from '@/components/ManagerOnly';
 
 /**
  * Partner introductions (Johannes, 16 Dec 2026, "GPR partner attribution"
@@ -61,6 +62,18 @@ const SEARCH_DELAY_MS = 300;
 const today = () => new Date().toISOString().slice(0, 10);
 
 export default function PartnersPage() {
+  return (
+    <ManagerOnlyPage
+      capability="partners.manage"
+      title="Partners"
+      message="Only managers can open the partner introductions"
+    >
+      <PartnersContent />
+    </ManagerOnlyPage>
+  );
+}
+
+function PartnersContent() {
   const queryClient = useQueryClient();
   const register = useQuery({
     queryKey: ['admin-partner-register'],

@@ -88,6 +88,7 @@ import {
   type PayoutProduct,
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
+import { alertEndedPayout, endedCauses } from './ended-claim';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -148,6 +149,8 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   review_overdue: 'Decision review overdue',
   review_issue: 'Client reported an issue with the decision',
   no_signature: 'No payment instruction 30 days after the invitation',
+  ended_claim_payout:
+    'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
   transfer_record_incomplete: 'Record the TransferMate onward payment',
   payment_not_received: 'Client reports the payment has not arrived',
   email_fields_missing: 'Payout e-mail blocked: data missing',
@@ -169,6 +172,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
 /** Open while the state of the case calls for them (retireStateTasks). */
 const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   ...DEADLINE_TASK_KINDS,
+  'ended_claim_payout',
   'preparation_check',
   'delay_update_due',
   'confirmation_pending',
@@ -218,6 +222,32 @@ export class PayoutEmailService {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
+            if (a.task === 'ended_claim_payout') {
+              // Until staff decide or close the task.
+              const [open] = await db
+                .select({ id: payoutTasks.id })
+                .from(payoutTasks)
+                .where(
+                  and(
+                    eq(payoutTasks.dedupeKey, a.key),
+                    eq(payoutTasks.status, 'open')
+                  )
+                )
+                .limit(1);
+              if (open) await alertEndedPayout(snap.claim, a.detail, now);
+            }
+            // The same task, but what is left to do can change: amounts
+            // corrected, now waiting for a manager.
+            if (!opened && a.task === 'award_mismatch')
+              await db
+                .update(payoutTasks)
+                .set({ detail: a.detail })
+                .where(
+                  and(
+                    eq(payoutTasks.dedupeKey, a.key),
+                    eq(payoutTasks.status, 'open')
+                  )
+                );
             if (
               a.escalate &&
               (await RefundDocumentsService.markEscalated(a.key, a.detail))
@@ -454,6 +484,11 @@ export class PayoutEmailService {
       };
     });
 
+    const openRelease = releases.find((r) => r.status === 'open');
+    // GPR: nobody is asked to sign on a rejected or withdrawn claim unless
+    // a manager decided so.
+    const ended = openRelease ? await endedCauses(claim, openRelease.id) : [];
+
     const contactPaused =
       !!claim.contactPausedAt &&
       (!claim.nextContactDate || today < claim.nextContactDate);
@@ -487,7 +522,9 @@ export class PayoutEmailService {
         pendingUpload,
         releases: plannerReleases,
         payoutHold: !!claim.payoutHoldAt,
-        signingPaused: await OpsSettingsService.signingPaused(),
+        signingPaused:
+          (await OpsSettingsService.signingPaused()) || ended.length > 0,
+        endedCauses: ended,
         contactPaused,
         decisionDirectToClient: !!claim.decisionDirectToClientAt,
         sent: new Set(sentRows.map((r) => r.key)),
@@ -651,6 +688,8 @@ export class PayoutEmailService {
       .onConflictDoNothing({ target: payoutTasks.dedupeKey })
       .returning({ id: payoutTasks.id });
     if (!row) return false;
+    // Ops get their own mail for these, every day (alertEndedPayout).
+    if (a.task === 'ended_claim_payout') return true;
     const name =
       [snap.claim.firstName, snap.claim.lastName].filter(Boolean).join(' ') ||
       snap.claim.id.slice(0, 8);

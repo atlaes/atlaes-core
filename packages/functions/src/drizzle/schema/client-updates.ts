@@ -93,6 +93,7 @@ export type ClientUpdateTaskKind = (typeof CLIENT_UPDATE_TASK_KINDS)[number];
 
 export const CLIENT_UPDATE_TASK_STATUSES = [
   'open',
+  'sending', // claimed by a send that is under way; back to open if it fails
   'sent',
   'superseded',
   'cancelled',
@@ -140,6 +141,11 @@ export interface NextOfficeAction {
   reason?: string | null; // required when rescheduled
   completedAt?: string | null;
   contactLogId?: string | null;
+  /**
+   * A call planned by the caller while a written reminder is open. Both are
+   * on the pension office list; the reminder stays as it is.
+   */
+  plannedCall?: Omit<NextOfficeAction, 'plannedCall'> | null;
 }
 
 /** Full contact history; latest entry shown in the overview. */

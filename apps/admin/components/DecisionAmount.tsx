@@ -6,7 +6,9 @@ import {
   saveDecisionAmount,
   type AwardBasis,
   type EscrowDecision,
+  type EscrowRelease,
 } from '@/lib/escrow-payout-api';
+import { ENDED_CLIENT_TEXT } from '@/lib/release-status';
 import {
   Button,
   ErrorText,
@@ -23,6 +25,17 @@ const text = (n: number | null) => (n === null ? '' : n.toFixed(2));
 const amount = (v: string): number | null =>
   v.trim() === '' || !Number.isFinite(Number(v)) ? null : Number(v);
 
+/** What opens the payout, by the funds that wait for this decision. */
+function opensBy(waiting: EscrowRelease['readiness'] | null): string {
+  if (waiting?.heldReason)
+    return 'The funds that wait are held for a manager, who has to match them with a reason. This amount alone does not open the payout.';
+  if (waiting?.gap === 'award_unclear')
+    return 'Funds are waiting already. The payout opens only if a manager saves this and the credit is exactly this amount; otherwise a manager has to match them, with a reason.';
+  if (waiting)
+    return 'Funds are waiting already. If they are exactly this amount, the payout opens as soon as you save this; otherwise a manager has to match them, with a reason.';
+  return 'The payout opens by itself if the credit is exactly this amount.';
+}
+
 /**
  * Refund amount of the published decision. After an earlier payout of the
  * case it also needs to be clear whether the decision states the additional
@@ -32,10 +45,13 @@ const amount = (v: string): number | null =>
 export function DecisionAmount({
   claimId,
   decision,
+  waiting,
   onDone,
 }: {
   claimId: string;
   decision: EscrowDecision;
+  /** The open release that is not matched yet, if there is one. */
+  waiting: EscrowRelease['readiness'] | null;
   onDone: () => void;
 }) {
   const a = decision.award;
@@ -99,7 +115,12 @@ export function DecisionAmount({
       {a?.figures && !open && (
         <p className="text-xs text-gray-600">
           Awarded before {euro.format(a.figures.priorEur)} · new total{' '}
-          {euro.format(a.figures.totalEur)}. The client sees all three amounts.
+          {euro.format(a.figures.totalEur)}.{' '}
+          {decision.openToClient
+            ? 'The client sees all three amounts.'
+            : decision.endedUndecided
+              ? ENDED_CLIENT_TEXT
+              : 'The client sees nothing yet; once the payout is open, all three amounts.'}
         </p>
       )}
       {open ? (
@@ -149,7 +170,7 @@ export function DecisionAmount({
               className={`text-xs ${additional > 0 ? 'text-gray-600' : 'text-red-700'}`}
             >
               {additional > 0
-                ? `Newly payable: ${euro.format(additional)}. The payout opens by itself if the credit is exactly this amount.`
+                ? `Newly payable: ${euro.format(additional)}. ${opensBy(waiting)}`
                 : 'The revised total has to be higher than the amount awarded before.'}
             </p>
           )}

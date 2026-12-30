@@ -20,6 +20,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
@@ -27,6 +28,7 @@ import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
+import { StaffRolesCard } from '@/components/StaffRolesCard';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -35,6 +37,18 @@ const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
 };
 
 export default function SettingsPage() {
+  return (
+    <ManagerOnlyPage
+      capability="settings.edit"
+      title="Settings"
+      message="Only managers can open the settings"
+    >
+      <SettingsContent />
+    </ManagerOnlyPage>
+  );
+}
+
+function SettingsContent() {
   return (
     <div>
       <PageHeader
@@ -50,6 +64,7 @@ export default function SettingsPage() {
         <WorkingCalendarCard />
         <RefundDocumentsCard />
         <LexwareCard />
+        <StaffRolesCard />
       </div>
     </div>
   );
@@ -97,8 +112,9 @@ function LexwareCard() {
             Lexware Office
           </h2>
           <p className="mt-0.5 text-xs text-gray-500">
-            Creates the ATLAES invoice when funds arrive. Without a key,
-            invoices stay pending.
+            Creates the ATLAES invoice once the published decision is matched to
+            the funds (CompanyPension: when the funds are recorded). Without a
+            key, invoices stay pending.
           </p>
         </div>
         {s && (

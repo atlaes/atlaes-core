@@ -9,6 +9,7 @@ import {
   isFortnightlyPhase,
   isPostingDateUnconfirmed,
   latestNextUpdate,
+  mentionsDate,
   milestones,
   nextScheduledOfficeAction,
   nextUpdateDueAfterSend,
@@ -240,22 +241,26 @@ describe('computeWarnings', () => {
     ).toEqual([]);
   });
 
-  it('a stopped sequence raises no update/office warnings', () => {
-    const kinds = computeWarnings(
-      {
-        ...base,
-        stoppedAt: '2026-09-25',
-        decisionReceivedAt: '2026-09-25',
-        nextOfficeAction: {
-          type: 'status_enquiry',
-          label: 'x',
-          dueDate: '2026-09-20',
-          status: 'open',
+  it('a stopped sequence warns only about an action staff entered', () => {
+    const kinds = (label: string) =>
+      computeWarnings(
+        {
+          ...base,
+          stoppedAt: '2026-09-25',
+          decisionReceivedAt: '2026-09-25',
+          nextOfficeAction: {
+            type: 'status_enquiry',
+            label,
+            dueDate: '2026-09-20',
+            status: 'open',
+          },
         },
-      },
-      '2026-10-10'
-    );
-    expect(kinds).toEqual([]);
+        '2026-10-10'
+      ).map((w) => w.kind);
+    expect(
+      kinds('Contact the pension office to check where the application stands')
+    ).toEqual([]);
+    expect(kinds('Objection deadline')).toEqual(['office_action_overdue']);
   });
 });
 
@@ -312,5 +317,41 @@ describe('office actions and stage', () => {
         fundsReceivedAt: '2026-12-05',
       })
     ).toBe('payout');
+  });
+});
+
+describe('mentionsDate', () => {
+  it.each([
+    '1 December 2026',
+    '1st of December 2026',
+    '01 Dec 2026',
+    'December 1, 2026',
+    'December 1st',
+    '1. Dezember 2026',
+    '1. Dez. 2026',
+    '01.12.2026',
+    '1.12.26',
+    '1.12.',
+    '01/12/2026',
+    '12/01/2026',
+    '2026-12-01',
+  ])('%s is 1 December 2026', (text) => {
+    expect(mentionsDate(`Reply by ${text}, please.`, '1 December 2026')).toBe(
+      true
+    );
+  });
+
+  it.each([
+    '11 December 2026',
+    '1 December 2027',
+    '1 January 2027',
+    '21.12.2026',
+    '01.12.2027',
+    'December 15, 2026',
+    '2026-12-10',
+  ])('%s is another date', (text) => {
+    expect(mentionsDate(`Reply by ${text}, please.`, '1 December 2026')).toBe(
+      false
+    );
   });
 });

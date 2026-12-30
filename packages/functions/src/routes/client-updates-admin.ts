@@ -10,6 +10,16 @@ import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import {
+  denyCaller,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import {
+  callerActionProblem,
+  callerContactProblem,
+} from '../middleware/caller-routes';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClientUpdatesService } from '../services/client-updates';
 import { PayoutFlowService } from '../services/payout-flow';
@@ -123,6 +133,7 @@ const draftPatchSchema = z.object({
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
   includeBlockB: z.boolean().optional(),
+  customerActionDue: isoDate.optional(),
   draftSubject: z.string().max(300).optional(),
   draftBody: z.string().max(20000).optional(),
 });
@@ -143,6 +154,23 @@ router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   }
 });
 
+/** POST /tasks/:taskId/confirm-dates — checked after a posting-date change. */
+router.post(
+  '/tasks/:taskId/confirm-dates',
+  validateUuidParams('taskId'),
+  async (c) => {
+    try {
+      const task = await ClientUpdatesService.confirmDraftDates(
+        c.req.param('taskId') as string,
+        actorOf(c)
+      );
+      return c.json({ success: true, task });
+    } catch (error) {
+      return fail(c, error, 'Client-update date check');
+    }
+  }
+);
+
 const sendSchema = z.object({
   promisedUpdateDate: isoDate.nullable().optional(),
   routineAcknowledgement: z.boolean().optional(),
@@ -153,23 +181,28 @@ const sendSchema = z.object({
  * POST /tasks/:taskId/send — sends the draft to the client. 409 with
  * `problems` when a pre-send check fails; the task stays open.
  */
-router.post('/tasks/:taskId/send', validateUuidParams('taskId'), async (c) => {
-  const parsed = await parseJson(c, sendSchema);
-  if (!parsed.ok) return parsed.res;
-  try {
-    const result = await ClientUpdatesService.sendTask(
-      c.req.param('taskId'),
-      actorOf(c),
-      parsed.data
-    );
-    if (!result.sent) {
-      return c.json({ success: false, ...result }, 409);
+router.post(
+  '/tasks/:taskId/send',
+  validateUuidParams('taskId'),
+  requireCapability('customer.contact'),
+  async (c) => {
+    const parsed = await parseJson(c, sendSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = await ClientUpdatesService.sendTask(
+        c.req.param('taskId'),
+        actorOf(c),
+        parsed.data
+      );
+      if (!result.sent) {
+        return c.json({ success: false, ...result }, 409);
+      }
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return fail(c, error, 'Client-update send');
     }
-    return c.json({ success: true, ...result });
-  } catch (error) {
-    return fail(c, error, 'Client-update send');
   }
-});
+);
 
 const completeSchema = z.object({
   complaintFiled: z.boolean(),
@@ -214,6 +247,31 @@ router.post('/run-daily', async (c) => {
 router.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
     const data = await ClientUpdatesService.getAdminCase(c.req.param('id'));
+    // The caller gets the call side of the case: no client e-mails, letters,
+    // uploads or payment dates.
+    if (!can(await staffRoleOf(c), 'cases.work')) {
+      const k = data.case;
+      return c.json({
+        success: true,
+        case: {
+          claimId: k.claimId,
+          claimant: k.claimant,
+          pensionOffice: k.pensionOffice,
+          submissionDate: k.submissionDate,
+          communicationOwner: k.communicationOwner,
+          nextClientUpdateDue: k.nextClientUpdateDue,
+          nextOfficeAction: k.nextOfficeAction,
+          milestones: k.milestones,
+        },
+        warnings: [],
+        latestContact: data.latestContact,
+        contacts: data.contacts,
+        tasks: [],
+        letters: [],
+        taskDocuments: [],
+        templates: [],
+      });
+    }
     return c.json({ success: true, ...data });
   } catch (error) {
     return fail(c, error, 'Client-update case');
@@ -261,14 +319,48 @@ router.patch('/claims/:id', validateUuidParams('id'), async (c) => {
   }
 });
 
-/** POST /claims/:id/submitted { submissionDate } — ops confirm the posting date. */
+/** POST /claims/:id/promise-settled { note } — closed case: news given. */
+router.post(
+  '/claims/:id/promise-settled',
+  validateUuidParams('id'),
+  async (c) => {
+    const parsed = await parseJson(
+      c,
+      z.object({ note: z.string().trim().min(3).max(1000) })
+    );
+    if (!parsed.ok) return parsed.res;
+    try {
+      await ClientUpdatesService.settlePromise(
+        c.req.param('id') as string,
+        parsed.data.note,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Client-update promise');
+    }
+  }
+);
+
+/**
+ * POST /claims/:id/submitted { submissionDate, reason? } — ops confirm the
+ * posting date. Another date than the recorded one needs a reason; a date
+ * the law firm recorded is corrected on the claim page instead.
+ */
 router.post('/claims/:id/submitted', validateUuidParams('id'), async (c) => {
-  const parsed = await parseJson(c, z.object({ submissionDate: isoDate }));
+  const parsed = await parseJson(
+    c,
+    z.object({
+      submissionDate: isoDate,
+      reason: z.string().max(2000).nullable().optional(),
+    })
+  );
   if (!parsed.ok) return parsed.res;
   try {
-    const result = await ClientUpdatesService.onSubmitted(
+    const result = await ClientUpdatesService.recordSubmission(
       c.req.param('id'),
-      parsed.data.submissionDate
+      { date: parsed.data.submissionDate, reason: parsed.data.reason },
+      actorOf(c)
     );
     return c.json({ success: true, ...result });
   } catch (error) {
@@ -351,10 +443,18 @@ const officeActionSchema = z.object({
 router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, officeActionSchema);
   if (!parsed.ok) return parsed.res;
+  const denied = await denyCaller(c, () =>
+    callerActionProblem(c.req.param('id') as string, parsed.data)
+  );
+  if (denied) return denied;
   try {
     const action = await ClientUpdatesService.setOfficeAction(
       c.req.param('id'),
-      parsed.data,
+      {
+        ...parsed.data,
+        // The caller never replaces a written reminder or a review.
+        besideOther: !can(await staffRoleOf(c), 'cases.work'),
+      },
       actorOf(c)
     );
     return c.json({ success: true, nextOfficeAction: action });
@@ -394,23 +494,28 @@ const messageSchema = z.object({
  * records the message on the claim timeline. 409 with `problems` when it
  * was not sent (empty text, placeholder left, no address, SES failure).
  */
-router.post('/claims/:id/messages', validateUuidParams('id'), async (c) => {
-  const parsed = await parseJson(c, messageSchema);
-  if (!parsed.ok) return parsed.res;
-  try {
-    const result = await ClientMessagesService.send(
-      c.req.param('id'),
-      actorOf(c),
-      parsed.data
-    );
-    if (!result.sent) {
-      return c.json({ success: false, ...result }, 409);
+router.post(
+  '/claims/:id/messages',
+  validateUuidParams('id'),
+  requireCapability('customer.contact'),
+  async (c) => {
+    const parsed = await parseJson(c, messageSchema);
+    if (!parsed.ok) return parsed.res;
+    try {
+      const result = await ClientMessagesService.send(
+        c.req.param('id'),
+        actorOf(c),
+        parsed.data
+      );
+      if (!result.sent) {
+        return c.json({ success: false, ...result }, 409);
+      }
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return fail(c, error, 'Client message send');
     }
-    return c.json({ success: true, ...result });
-  } catch (error) {
-    return fail(c, error, 'Client message send');
   }
-});
+);
 
 // ---------------------------------------------------------------------------
 // Contact log CRUD
@@ -449,10 +554,15 @@ router.get('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
 router.post('/claims/:id/contacts', validateUuidParams('id'), async (c) => {
   const parsed = await parseJson(c, contactSchema);
   if (!parsed.ok) return parsed.res;
+  const denied = await denyCaller(c, () => callerContactProblem(parsed.data));
+  if (denied) return denied;
   try {
     const result = await ClientUpdatesService.logContact(
       c.req.param('id'),
-      parsed.data,
+      // A caller logs under their own name.
+      can(await staffRoleOf(c), 'cases.work')
+        ? parsed.data
+        : { ...parsed.data, loggedByName: null },
       actorOf(c)
     );
     return c.json({ success: true, ...result }, 201);

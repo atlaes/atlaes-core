@@ -9,6 +9,7 @@ import {
   type DecisionReport,
   type EscrowDecision,
 } from '@/lib/escrow-payout-api';
+import { ENDED_CLIENT_TEXT } from '@/lib/release-status';
 import {
   Button,
   ErrorText,
@@ -100,9 +101,17 @@ export function DecisionPeriods({
             : 'No periods on file'}
       </StatusDot>
       <p className="text-xs text-gray-600">
+        {!decision.openToClient &&
+          (decision.endedUndecided
+            ? `${ENDED_CLIENT_TEXT} `
+            : 'The client sees nothing yet. ')}
         {decision.periodsCheck === 'ok'
-          ? 'The client sees the table.'
-          : 'The client sees the decision and the approved amount, but no table.'}{' '}
+          ? decision.openToClient
+            ? 'The client sees the table.'
+            : 'Once the payout is open, the client sees the table.'
+          : decision.openToClient
+            ? 'The client sees the decision and the approved amount, but no table.'
+            : 'Once the payout is open, the client sees the decision and the approved amount, but no table.'}{' '}
         Contributions {euro.format(sum)} · approved{' '}
         {approved === null ? 'amount missing' : euro.format(approved)}
         {decision.documentUrl && (

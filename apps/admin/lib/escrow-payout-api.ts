@@ -110,6 +110,8 @@ export interface EscrowRelease {
     } | null;
   } | null;
   invoiceNumber: string | null;
+  /** Entered by hand; no Lexware document of ours has it. */
+  typedInvoiceNumber?: string | null;
   /** false once earlier payouts used up the fee cap. */
   invoiceNeeded: boolean;
   /** Latest Lexware invoice for the release; null until one was attempted. */
@@ -117,6 +119,8 @@ export interface EscrowRelease {
     status: 'pending' | 'issued' | 'paid' | 'cancelled';
     invoiceNumber: string | null;
     error: string | null;
+    /** No answer from Lexware: the invoice may exist there. */
+    unconfirmed: boolean;
   } | null;
   reviewPending: boolean;
   reviewReasons: { kind: string; detail: string }[];
@@ -173,6 +177,21 @@ export interface EscrowRelease {
       | null;
     /** Additional award: the newly payable amount. */
     decisionAmountEur: number | null;
+    /** The difference that was seen, also after a correction. */
+    heldReason?: string | null;
+    /** Set while only a manager may match, with the reason. */
+    managerNote?: string | null;
+    /** Matched, but not invited: a manager has to decide. */
+    endedCauses?: ('rejected' | 'withdrawn')[];
+    /** Matched by hand with a reason: who (e-mail) and why. */
+    approval?: { by: string | null; reason: string } | null;
+    /** "Invite anyway" by a manager, latest first. */
+    inviteDecisions?: {
+      at: string | null;
+      by: string | null;
+      reason: string;
+      causes: ('rejected' | 'withdrawn')[];
+    }[];
   };
 }
 
@@ -186,6 +205,10 @@ export type AwardBasis = 'additional' | 'cumulative';
 
 export interface EscrowDecision {
   decisionId: string;
+  /** False until the payout is matched, or while `endedUndecided`. */
+  openToClient: boolean;
+  /** Matched, but the claim ended and no manager decided to go on. */
+  endedUndecided: boolean;
   receivedAt: string;
   /** Review date requested from the client (separate from the deadline). */
   reviewBy: string;
@@ -241,6 +264,8 @@ export interface EscrowView {
     decisionId: string;
     uploadedAt: string | null;
     documentUrl: string | null;
+    /** The text (also) says that something is refused. */
+    rejectionWording: boolean;
   } | null;
   hold: { reason: string | null; at: string | null } | null;
   contactPause: {
@@ -251,9 +276,25 @@ export interface EscrowView {
   decisionDirectToClientAt: string | null;
   decisionNotReceivedAt: string | null;
   transfers: EscrowTransfer[];
+  /** Lexware documents to settle that no live release shows. */
+  openDocuments: OpenLexwareDocument[];
   releases: EscrowRelease[];
   emails: EscrowEmail[];
   tasks: EscrowTask[];
+}
+
+/** Not the refund decision: the client is asked in the account again. */
+export async function rejectDecisionUpload(
+  claimId: string,
+  decisionId: string,
+  reason: string
+) {
+  await apiClient.post(
+    `${base(claimId)}/decision/${decisionId}/reject-upload`,
+    {
+      reason,
+    }
+  );
 }
 
 export type DecisionRecipient = 'law_firm' | 'client' | 'atlaes';
@@ -290,6 +331,10 @@ export async function publishDecision(
     recipient: DecisionRecipient | null;
     notificationDate?: string | null;
     objectionDeadline?: string | null;
+    /** Staff read the upload: it grants the refund. */
+    confirmRefundDecision?: boolean;
+    /** "This is a refund decision after all": the written reason. */
+    decisionTypeOverride?: string | null;
   }
 ) {
   await apiClient.post(
@@ -504,8 +549,43 @@ export async function setExpectedArrival(
  * Creates the release's invoice in Lexware, or re-runs one that stayed
  * pending. Lexware assigns the number; it cannot be typed in.
  */
-export async function createReleaseInvoice(releaseId: string) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/invoice`);
+export async function createReleaseInvoice(
+  releaseId: string,
+  /** Staff looked in Lexware: an unconfirmed invoice is not there. */
+  confirmedAbsent = false
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/invoice`, {
+    confirmedAbsent,
+  });
+}
+
+/** Lexware document of the case that no live release shows. */
+export interface OpenLexwareDocument {
+  id: string;
+  kind: 'invoice' | 'cancellation';
+  invoiceNumber: string | null;
+  error: string | null;
+  unconfirmed: boolean;
+}
+
+/**
+ * Settles one: looks a cancellation document up in Lexware (and creates it
+ * if it is missing), or cancels the invoice of a cancelled release.
+ */
+export async function settleLexwareDocument(
+  d: OpenLexwareDocument,
+  confirmedAbsent = false
+) {
+  if (d.kind === 'cancellation')
+    await apiClient.post(`/admin/payouts/invoices/${d.id}/retry`, {
+      confirmedAbsent,
+    });
+  else
+    await apiClient.post(`/admin/payouts/invoices/${d.id}/cancel`, {
+      reason: 'Release cancelled',
+      reissue: false,
+      confirmedAbsent,
+    });
 }
 
 /** Clears "payout details need review"; a signed release is then queued. */
@@ -524,8 +604,15 @@ export async function clearReleaseReview(
  * client is then invited once. A reason is required when the amounts
  * differ.
  */
-export async function matchRelease(releaseId: string, note: string | null) {
-  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, { note });
+export async function matchRelease(
+  releaseId: string,
+  note: string | null,
+  evidenceDocumentId: string | null = null
+) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/match`, {
+    note,
+    evidenceDocumentId,
+  });
 }
 
 /** Managed conversion is available for the country and currency asked for. */
@@ -549,6 +636,13 @@ export async function setReleasePriority(
 /** Splits a transfer that needs more than two days at the daily limit. */
 export async function setTransferPlan(releaseId: string) {
   await apiClient.post(`/admin/payouts/releases/${releaseId}/transfer-plan`);
+}
+
+/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+export async function inviteAnyway(releaseId: string, reason: string) {
+  await apiClient.post(`/admin/payout/releases/${releaseId}/invite-anyway`, {
+    reason,
+  });
 }
 
 /**

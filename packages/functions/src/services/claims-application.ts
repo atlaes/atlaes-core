@@ -463,6 +463,11 @@ export interface WorkflowStateEntry {
   createdAt: Date | null;
 }
 
+export type OwnerWorkflowEntry = Omit<
+  WorkflowStateEntry,
+  'triggeredBy' | 'metadata'
+>;
+
 /** What ops enter for a bAV letter recipient (admin claim page). */
 export interface BavRecipientInput {
   addresseeType: BavAddresseeType;
@@ -1387,12 +1392,13 @@ export class ClaimsApplicationService {
   }
 
   /**
-   * Get workflow history for a claim
+   * Workflow history for the claim's owner. The metadata holds internal
+   * notes, staff names and firm data, so it stays in the admin version.
    */
   static async getWorkflowHistory(
     claimId: string,
     userId: string
-  ): Promise<WorkflowStateEntry[]> {
+  ): Promise<OwnerWorkflowEntry[]> {
     try {
       const existing = await this.getClaim(claimId, userId);
       if (!existing) {
@@ -1405,13 +1411,16 @@ export class ClaimsApplicationService {
         .where(eq(claimWorkflowStates.claimId, claimId))
         .orderBy(sql`${claimWorkflowStates.createdAt} DESC`);
 
-      return result.map((row) => ({
+      // The client's own view: staff reasons on uploads and letters stay out.
+      const internal = ['decision_type_overridden', 'decision_upload_rejected'];
+      const shown = result.filter(
+        (row) => !internal.includes(String((row.metadata as any)?.action))
+      );
+      return shown.map((row) => ({
         id: row.id,
         claimId: row.claimId,
         state: row.state,
         previousState: row.previousState,
-        triggeredBy: row.triggeredBy,
-        metadata: row.metadata as Record<string, unknown> | null,
         createdAt: row.createdAt,
       }));
     } catch (error) {
@@ -2123,6 +2132,14 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
+      // Client-update engine: no routine "still waiting" mail on a closed
+      // claim. Non-fatal; the engine also checks the status itself.
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onCaseClosed(claimId, 'client_stopped');
+      } catch (error) {
+        logger.error('Client-update close hook failed', { claimId, error });
+      }
       logger.info(
         `Claim stopped at confirm step: ${claimId} (reasons: ${reasons.join(', ')})`
       );
@@ -2441,6 +2458,24 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
+      if (newStatus === 'rejected' || newStatus === 'completed') {
+        const { LawFirmService } = await import('./law-firm');
+        await LawFirmService.withdrawEnded(
+          claimId,
+          adminUserId,
+          `claim ${newStatus}`
+        );
+      }
+
+      // Client-update engine: no routine "still waiting" mail on a closed
+      // claim, and a reopened one starts again. Non-fatal; the engine also
+      // checks the status itself.
+      try {
+        const { ClientUpdatesService } = await import('./client-updates');
+        await ClientUpdatesService.onStatusChanged(claimId, newStatus);
+      } catch (error) {
+        logger.error('Client-update status hook failed', { claimId, error });
+      }
       logger.info(
         `Claim ${claimId} status updated: ${currentStatus} -> ${newStatus} by admin ${adminUserId}`
       );

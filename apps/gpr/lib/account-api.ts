@@ -107,6 +107,8 @@ export interface AccountStep {
 export interface AccountCase {
   caseId: string;
   stage: AccountStage;
+  /** The client ended the application: no work and no updates follow. */
+  stopped: boolean;
   /**
    * While preparing: where the ATLAES check stands (checking, waiting for
    * a correction, waiting for the filing date, with the law firm).
@@ -379,6 +381,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
   return {
     caseId: str(r.caseId) || str(r.claimId) || '',
     stage,
+    stopped: r.stopped === true,
     preparingNote: str(r.preparingNote),
     pensionOffice: str(r.pensionOffice),
     submissionDate: isoDate(r.submissionDate),

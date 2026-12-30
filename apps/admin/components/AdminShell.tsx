@@ -19,9 +19,10 @@ import {
   CalendarClock,
   Users,
   Send,
+  type LucideIcon,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useAuth } from '@/contexts/AuthContext';
+import { useAuth, useCan } from '@/contexts/AuthContext';
 import { getStats } from '@/lib/admin-api';
 import { getLetterCount } from '@/lib/letters-api';
 import {
@@ -34,6 +35,22 @@ import {
   getOutstandingRefundCount,
 } from '@/lib/refund-documents-api';
 
+interface NavItem {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  count: number | undefined;
+  active: boolean;
+}
+
+/** Pages with their own capability; every other one is case work. */
+const NEEDS: Record<string, string> = {
+  '/follow-ups': 'calls.work',
+  '/partners': 'partners.manage',
+  '/law-firms': 'law_firm_members.manage',
+  '/settings': 'settings.edit',
+};
+
 /**
  * Persistent left rail for the ops side. Queues carry their count; the
  * portal link only shows for admins who hold a firm membership (checked by
@@ -42,15 +59,24 @@ import {
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { user, logout } = useAuth();
-  const stats = useQuery({ queryKey: ['admin-stats'], queryFn: getStats });
+  const can = useCan();
+  // Counters of pages the role cannot open are not requested.
+  const casework = can('cases.work');
+  const stats = useQuery({
+    queryKey: ['admin-stats'],
+    queryFn: getStats,
+    enabled: casework,
+  });
   const letters = useQuery({
     queryKey: ['admin-letter-count'],
     queryFn: getLetterCount,
+    enabled: casework,
     refetchInterval: 60_000,
   });
   const payments = useQuery({
     queryKey: UNMATCHED_PAYMENTS_KEY,
     queryFn: getUnmatchedPayments,
+    enabled: casework,
     refetchInterval: 60_000,
   });
   const followUps = useQuery({
@@ -61,13 +87,14 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const outstanding = useQuery({
     queryKey: OUTSTANDING_COUNT_KEY,
     queryFn: getOutstandingRefundCount,
+    enabled: casework,
     refetchInterval: 60_000,
   });
   const followUpsDue = followUps.data
-    ? followUps.data.office + followUps.data.client
+    ? followUps.data.office + (followUps.data.client ?? 0)
     : 0;
 
-  const items = [
+  const pages: NavItem[] = [
     {
       href: '/home',
       label: 'Home',
@@ -160,12 +187,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       active: pathname.startsWith('/settings'),
     },
   ];
+  const items = pages.filter((it) => can(NEEDS[it.href] ?? 'cases.work'));
 
   return (
     <div className="flex min-h-screen">
       <aside className="hidden w-56 flex-none flex-col border-r border-gray-200 bg-white md:flex">
         <div className="border-b border-gray-200 px-4 py-4">
-          <Link href="/home" className="block">
+          <Link href={casework ? '/home' : '/follow-ups'} className="block">
             <span className="block text-sm font-semibold text-brand-dark">
               CompanyPension
             </span>
@@ -194,13 +222,15 @@ export function AdminShell({ children }: { children: ReactNode }) {
               )}
             </Link>
           ))}
-          <Link
-            href="/portal"
-            className="mt-2 flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-gray-700 hover:bg-gray-50"
-          >
-            <ExternalLink className="h-4 w-4" />
-            Partner portal
-          </Link>
+          {casework && (
+            <Link
+              href="/portal"
+              className="mt-2 flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-gray-700 hover:bg-gray-50"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Partner portal
+            </Link>
+          )}
         </nav>
         <div className="border-t border-gray-200 px-4 py-3">
           <p className="truncate text-xs text-gray-500" title={user?.email}>
@@ -224,49 +254,17 @@ export function AdminShell({ children }: { children: ReactNode }) {
           </span>
           {/* Scrolls on its own rather than widening the page. */}
           <nav className="flex min-w-0 gap-3 overflow-x-auto whitespace-nowrap text-sm">
-            <Link href="/home" className="text-gray-700">
-              Home
-            </Link>
-            <Link href="/claims" className="text-gray-700">
-              Claims
-            </Link>
-            <Link href="/letters" className="text-gray-700">
-              DRV letters
-              {letters.data ? ` (${letters.data})` : ''}
-            </Link>
-            <Link href="/follow-ups" className="text-gray-700">
-              Follow-ups
-              {followUpsDue ? ` (${followUpsDue})` : ''}
-            </Link>
-            <Link href="/outstanding-documents" className="text-gray-700">
-              Outstanding documents
-              {outstanding.data ? ` (${outstanding.data})` : ''}
-            </Link>
-            <Link href="/payments" className="text-gray-700">
-              Unmatched payments
-              {payments.data?.length ? ` (${payments.data.length})` : ''}
-            </Link>
-            <Link href="/eligibility-leads" className="text-gray-700">
-              Eligibility leads
-            </Link>
-            <Link href="/partners" className="text-gray-700">
-              Partners
-            </Link>
-            <Link href="/law-firms" className="text-gray-700">
-              Law firms
-            </Link>
-            <Link href="/providers" className="text-gray-700">
-              bAV providers
-            </Link>
-            <Link href="/blog" className="text-gray-700">
-              Blog
-            </Link>
-            <Link href="/settings" className="text-gray-700">
-              Settings
-            </Link>
-            <Link href="/portal" className="text-gray-700">
-              Portal
-            </Link>
+            {items.map((it) => (
+              <Link key={it.href} href={it.href} className="text-gray-700">
+                {it.label}
+                {it.count ? ` (${it.count})` : ''}
+              </Link>
+            ))}
+            {casework && (
+              <Link href="/portal" className="text-gray-700">
+                Portal
+              </Link>
+            )}
             <button onClick={logout} className="text-gray-500">
               Sign out
             </button>

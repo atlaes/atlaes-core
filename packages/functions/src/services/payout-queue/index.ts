@@ -20,6 +20,7 @@ import {
   isNull,
   lt,
   ne,
+  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
@@ -28,7 +29,11 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
-import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
+import {
+  payoutDecisions,
+  payoutReleases,
+  UPLOAD_REJECTED,
+} from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
   invoices,
@@ -409,9 +414,10 @@ export class PayoutQueueService {
   /** Recorded debits per actual transfer date, each counted once. */
   private static async usage(
     firmId: string,
-    from: IsoDate
+    from: IsoDate,
+    tx: Pick<typeof db, 'select'> = db
   ): Promise<{ queue: Map<string, number>; other: QueueDebit[] }> {
-    const rows = await db
+    const rows = await tx
       .select({
         paidOn: payoutLines.paidOn,
         total: sql<string>`SUM(${payoutLines.amount})`,
@@ -425,7 +431,7 @@ export class PayoutQueueService {
         )
       )
       .groupBy(payoutLines.paidOn);
-    const debits = await db
+    const debits = await tx
       .select()
       .from(lawFirmDebits)
       .where(
@@ -449,9 +455,11 @@ export class PayoutQueueService {
 
   static async paidTodayEur(
     firmId: string,
-    today = todayIso()
+    today = todayIso(),
+    /** Inside a transaction: its own connection, never a second one. */
+    tx: Pick<typeof db, 'select'> = db
   ): Promise<number> {
-    const { queue, other } = await this.usage(firmId, today);
+    const { queue, other } = await this.usage(firmId, today, tx);
     return round2(
       (queue.get(today) ?? 0) +
         other
@@ -1061,7 +1069,7 @@ export class PayoutQueueService {
         sql`SELECT pg_advisory_xact_lock(hashtext(${`payout-day:${input.firmId}:${paidOn}`}))`
       );
       const after = round2(
-        (await this.paidTodayEur(input.firmId, paidOn)) + n(line.amount)
+        (await this.paidTodayEur(input.firmId, paidOn, tx)) + n(line.amount)
       );
       if (after > limit && !input.confirmOverrun)
         throw new PayoutQueueError(
@@ -1473,7 +1481,21 @@ export class PayoutQueueService {
           .where(
             and(
               eq(claimDocuments.claimId, input.claimId),
-              eq(claimDocuments.documentRole, 'drv_refund_decision')
+              eq(claimDocuments.documentRole, 'drv_refund_decision'),
+              // Not a client upload staff rejected.
+              notInArray(
+                claimDocuments.documentId,
+                db
+                  .select({ id: payoutDecisions.documentId })
+                  .from(payoutDecisions)
+                  .where(
+                    and(
+                      eq(payoutDecisions.claimId, input.claimId),
+                      eq(payoutDecisions.source, UPLOAD_REJECTED),
+                      isNotNull(payoutDecisions.documentId)
+                    )
+                  )
+              )
             )
           )
           .orderBy(desc(claimDocuments.createdAt))

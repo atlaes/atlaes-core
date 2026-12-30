@@ -13,6 +13,7 @@ import type { Context, Next } from 'hono';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { requireRole } from '../middleware/roles';
+import { requireFirmRight } from '../middleware/firm-rights';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
 import {
@@ -55,8 +56,16 @@ function fail(c: Context, error: unknown, fallback: string) {
           ? 400
           : 500;
   if (status === 500) logger.error(`${fallback}:`, toErrorMeta(error));
+  const code =
+    error instanceof LetterError || error instanceof PayoutFlowError
+      ? error.code
+      : undefined;
   return c.json(
-    { success: false, error: status === 500 ? fallback : message },
+    {
+      success: false,
+      error: status === 500 ? fallback : message,
+      ...(code ? { code } : {}),
+    },
     status
   );
 }
@@ -104,13 +113,16 @@ lawFirmLetters.use(
   authMiddleware,
   requireRole('law_firm', 'admin'),
   firmScope,
-  requirePortalSecurity
+  requirePortalSecurity,
+  requireFirmRight('letters')
 );
 
 lawFirmLetters.get('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
-    const letters = await LawFirmLettersService.listForFirm(firm.id);
+    const { firm, membership } = c.get('firm');
+    const letters = await LawFirmLettersService.listForFirm(firm.id, {
+      hidePayoutDocuments: !membership.rights.payouts,
+    });
     return c.json({ success: true, letters });
   } catch (error) {
     return fail(c, error, 'Failed to load letters');
@@ -120,7 +132,7 @@ lawFirmLetters.get('/', async (c) => {
 // One file per request; the page sends a batch two at a time.
 lawFirmLetters.post('/', async (c) => {
   try {
-    const { firm } = c.get('firm');
+    const { firm, membership } = c.get('firm');
     const form = await c.req.formData();
     const file = form.get('file');
     if (!file || !(file instanceof File)) {
@@ -134,6 +146,7 @@ lawFirmLetters.post('/', async (c) => {
       userId: c.get('user').id,
       file,
       ip: portalClientIp(c),
+      hidePayoutDocuments: !membership.rights.payouts,
     });
     return c.json({ success: true, ...result }, result.duplicate ? 200 : 201);
   } catch (error) {
@@ -232,6 +245,8 @@ const completeSchema = z.discriminatedUnion('action', [
     receivedAt: isoDate.nullable().optional(),
     notificationDate: isoDate.nullable().optional(),
     objectionDeadline: isoDate.nullable().optional(),
+    confirmRefundDecision: z.boolean().optional(),
+    decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
     note: note.nullable().optional(),
   }),
   z.object({

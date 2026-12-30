@@ -58,6 +58,8 @@ function resultText(l: FirmLetter): string {
   const c = caseLine(l);
   if (c) return `Case ${c}`;
   if (l.status === 'dismissed') return 'ATLAES: not a case letter';
+  // Refund decision already on a case, for someone without the payout right.
+  if (l.status !== 'needs_review') return 'Filed to its case';
   return 'With ATLAES — no safe match';
 }
 

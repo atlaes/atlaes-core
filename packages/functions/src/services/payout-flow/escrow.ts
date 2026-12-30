@@ -14,13 +14,13 @@
  * Every change re-runs the payout e-mail planner for the case.
  */
 
-import { and, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
-import { documents } from '../../drizzle/schema/shared';
+import { documents, users } from '../../drizzle/schema/shared';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
@@ -60,7 +60,11 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
-import { readinessGap, readinessGated } from './readiness';
+import { endedCauses, inviteDecisions } from '../payout-emails/ended-claim';
+import type { EndedCause } from '../payout-emails/planner';
+import { invoiceErrorText } from '../invoicing/noop';
+import { isMatchHeld, matchHeldNote } from './match-hold';
+import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
 import {
   checkUpload,
   PayoutFlowError,
@@ -137,6 +141,18 @@ async function updateClaim(
   return row;
 }
 
+/** Pending without an answer from Lexware: it may exist there. */
+const invoiceUnconfirmed = (i: {
+  status: string;
+  provider: string;
+  providerId: string | null;
+  createOutcome: string | null;
+}) =>
+  i.status === 'pending' &&
+  !i.providerId &&
+  i.provider !== 'none' &&
+  i.createOutcome !== 'not_created';
+
 export class PayoutEscrowService {
   // ---------------- client ----------------
 
@@ -155,6 +171,7 @@ export class PayoutEscrowService {
     decisionRequest: {
       open: boolean;
       uploadedAt: string | null;
+      rejectedAt: string | null;
       notReceivedAt: string | null;
     };
     transfer: ClientTransferView | null;
@@ -166,16 +183,25 @@ export class PayoutEscrowService {
     // known to have gone to the client).
     const log = await PayoutEmailService.log(claim.id);
     const requested = log.some((l) => l.template === 'EM');
+    // A rejected upload asks for a new one on every case: the client
+    // started it, so this is no early payout contact.
+    const rejected =
+      decisionPublished || pending
+        ? null
+        : await PayoutFlowService.rejectedClientUpload(claim.id);
     const open =
-      !gated &&
-      !decisionPublished &&
-      live.length > 0 &&
-      (requested || !!claim.decisionDirectToClientAt);
+      !!rejected ||
+      (!gated &&
+        !decisionPublished &&
+        live.length > 0 &&
+        (requested || !!claim.decisionDirectToClientAt));
     if (open && !pending) {
       tasks.push({
         kind: 'upload_decision',
-        id: live[0].id,
-        title: 'Upload your decision letter',
+        id: rejected?.id ?? live[0].id,
+        title: rejected
+          ? 'Your upload was not the refund decision. Please upload it again'
+          : 'Upload your decision letter',
         dueDate: null,
         href: '/account/payout/decision',
       });
@@ -200,11 +226,23 @@ export class PayoutEscrowService {
         });
       }
     }
+    // Settled by a copy published since (the firm's): nothing to check.
+    const published = pending
+      ? await PayoutFlowService.publishedDecision(claim.id)
+      : null;
+    const checking =
+      pending &&
+      !(
+        published?.publishedAt &&
+        pending.createdAt &&
+        published.publishedAt > pending.createdAt
+      );
     return {
       tasks,
       decisionRequest: {
         open,
-        uploadedAt: pending ? iso(pending.createdAt) : null,
+        uploadedAt: checking ? iso(pending.createdAt) : null,
+        rejectedAt: rejected ? iso(rejected.updatedAt) : null,
         notReceivedAt: iso(claim.decisionNotReceivedAt),
       },
       transfer,
@@ -1078,7 +1116,11 @@ export class PayoutEscrowService {
     const invoiceRows = releases.length
       ? await db
           .select({
+            id: invoices.id,
             releaseId: fundsReceipts.payoutReleaseId,
+            provider: invoices.provider,
+            providerId: invoices.providerId,
+            createOutcome: invoices.createOutcome,
             status: invoices.status,
             invoiceNumber: invoices.invoiceNumber,
             lastError: invoices.lastError,
@@ -1106,10 +1148,44 @@ export class PayoutEscrowService {
         ? {
             status: row.status,
             invoiceNumber: row.invoiceNumber ?? null,
-            error: row.status === 'pending' ? (row.lastError ?? null) : null,
+            error:
+              row.status === 'pending' ? invoiceErrorText(row.lastError) : null,
+            unconfirmed: invoiceUnconfirmed(row),
           }
         : null;
     };
+    // Documents no live release shows: a cancellation Lexware has not
+    // confirmed, or the invoice of a cancelled release that is still open.
+    const cancelled = new Set(
+      releases.filter((r) => r.status === 'cancelled').map((r) => r.id)
+    );
+    const openDocuments = [
+      ...invoiceRows
+        .filter(
+          (i) =>
+            ['pending', 'issued'].includes(i.status) &&
+            cancelled.has(i.releaseId ?? '')
+        )
+        .map((i) => ({ ...i, kind: 'invoice' as const })),
+      ...(
+        await db
+          .select()
+          .from(invoices)
+          .where(
+            and(
+              eq(invoices.claimId, claimId),
+              eq(invoices.kind, 'cancellation'),
+              eq(invoices.status, 'pending')
+            )
+          )
+      ).map((i) => ({ ...i, kind: 'cancellation' as const })),
+    ].map((i) => ({
+      id: i.id,
+      kind: i.kind,
+      invoiceNumber: i.invoiceNumber ?? null,
+      error: invoiceErrorText(i.lastError),
+      unconfirmed: i.status === 'pending' && invoiceUnconfirmed(i),
+    }));
     // Spec v1.5: GPR releases wait for the decision to be matched to them.
     const gated = readinessGated(claim);
     const decisions = await db
@@ -1131,6 +1207,30 @@ export class PayoutEscrowService {
       .where(
         and(eq(payoutLines.claimId, claimId), eq(payoutLines.kind, 'client'))
       );
+    const { InvoicingService } = await import('../invoicing');
+    const typedNumbers = new Map<string, string | null>();
+    for (const r of releases)
+      typedNumbers.set(r.id, await InvoicingService.handTypedNumber(r.id));
+    // Matched, but the claim is rejected or withdrawn: a manager decides.
+    const ended = new Map<string, EndedCause[]>();
+    for (const r of releases)
+      if (r.status === 'open' && r.matchedAt)
+        ended.set(r.id, await endedCauses(claim, r.id));
+    const invited = await inviteDecisions(claimId);
+    // Who approved a match by hand; 'auto' and 'backfill' are no people.
+    const approverIds = releases.flatMap((r) =>
+      r.matchedBy && r.matchNote ? [r.matchedBy] : []
+    );
+    const approvers = new Map(
+      approverIds.length
+        ? (
+            await db
+              .select({ id: users.id, email: users.email })
+              .from(users)
+              .where(inArray(sql`${users.id}::text`, approverIds))
+          ).map((u) => [u.id, u.email])
+        : []
+    );
     const transferOf = (releaseId: string) =>
       clientTransfer(
         clientLines.filter((l) => l.payoutReleaseId === releaseId)
@@ -1168,12 +1268,28 @@ export class PayoutEscrowService {
             decisionId: pending.id,
             uploadedAt: iso(pending.createdAt),
             documentUrl: await urlOf(pending.documentId),
+            rejectionWording:
+              (pending.extraction as { rejectionWording?: boolean } | null)
+                ?.rejectionWording === true,
           }
         : null,
       // The published decision and its verified deadline (editable).
       decision: published
         ? {
             decisionId: published.id,
+            // GPR: closed to the client until matched (spec v1.5), and on
+            // an ended claim until a manager decided (as getClientState).
+            openToClient:
+              !gated ||
+              releases.some(
+                (r) =>
+                  r.decisionId === published.id &&
+                  releaseOpenToClient(gated, r) &&
+                  !ended.get(r.id)?.length
+              ),
+            endedUndecided: releases.some(
+              (r) => r.decisionId === published.id && !!ended.get(r.id)?.length
+            ),
             receivedAt: published.receivedAt,
             reviewBy: published.clientReviewBy,
             reviewOutcome: published.reviewOutcome ?? null,
@@ -1292,6 +1408,7 @@ export class PayoutEscrowService {
             ),
           }))
       ),
+      openDocuments,
       // Every live release, for the admin controls that unblock it: the
       // Lexware invoice (its number is needed before the client can sign)
       // and the payout-details review (holds the
@@ -1309,6 +1426,7 @@ export class PayoutEscrowService {
             : null,
           clientAmountEur: Number(r.clientAmountEur),
           invoiceNumber: r.invoiceNumber ?? null,
+          typedInvoiceNumber: typedNumbers.get(r.id) ?? null,
           invoiceNeeded: needsInvoice(r),
           invoice: invoiceOf(r.id),
           reviewPending: r.reviewRequired && !r.reviewClearedAt,
@@ -1341,6 +1459,27 @@ export class PayoutEscrowService {
                   : null,
             gap: gated ? readinessGap(published ?? null, r, releases) : null,
             decisionAmountEur: award?.payableEur ?? publishedAmount,
+            // The difference that was seen, also after a correction.
+            heldReason: gated && isMatchHeld(r) ? r.matchHeldReason : null,
+            // Set while only a manager may match (match-hold.ts).
+            managerNote:
+              gated &&
+              isMatchHeld(r) &&
+              readinessGap(published ?? null, r, releases) === null
+                ? matchHeldNote(r)
+                : null,
+            // Why the client is not invited although matched; [] = no such
+            // reason, or a manager decided to invite anyway.
+            endedCauses: ended.get(r.id) ?? [],
+            // Matched by hand, with a reason: who and why.
+            approval:
+              r.matchedAt && r.matchedBy && r.matchNote
+                ? {
+                    by: approvers.get(r.matchedBy) ?? null,
+                    reason: r.matchNote,
+                  }
+                : null,
+            inviteDecisions: invited.get(r.id) ?? [],
           },
         })),
       emails: emails.map((e) => ({

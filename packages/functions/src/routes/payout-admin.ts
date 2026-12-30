@@ -54,6 +54,12 @@ import { PayoutOverviewService } from '../services/payout-flow/overview';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
+import {
+  denyWithout,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowService } from '../services/payout-flow';
 import { AWARD_BASES } from '../services/payout-flow/additional-award';
@@ -68,6 +74,11 @@ import {
   PAYOUT_TASK_LABELS,
 } from '../services/payout-emails';
 import { FundsService } from '../services/payout-queue/funds';
+import {
+  auditReassignment,
+  bookedElsewhere,
+  type BookedElsewhere,
+} from '../services/payout-queue/booked-elsewhere';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import {
   DECISION_RECIPIENTS,
@@ -151,6 +162,12 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
     const amount = amountRaw ? Number(amountRaw.replace(',', '.')) : null;
     if (amount !== null && !(amount >= 0))
       return bad(c, { refundAmountEur: 'number' });
+    const decisionTypeOverride = str('decisionTypeOverride');
+    if (
+      decisionTypeOverride &&
+      (decisionTypeOverride.length < 5 || decisionTypeOverride.length > 1000)
+    )
+      return bad(c, { decisionTypeOverride: '5 to 1000 characters' });
     let periods: PayoutDecisionPeriod[] | null = null;
     const periodsRaw = str('periods');
     if (periodsRaw) {
@@ -176,10 +193,13 @@ router.post('/claims/:id/decision', validateUuidParams('id'), async (c) => {
         // Admin uploads are verified on entry; publish=false keeps a draft.
         publish: str('publish') !== 'false',
         source: 'admin',
+        confirmRefundDecision: str('confirmRefundDecision') === 'true',
+        decisionTypeOverride,
       },
       actorOf(c)
     );
-    return c.json({ success: true, decision }, 201);
+    const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+    return c.json({ success: true, decision, note }, 201);
   } catch (error) {
     return payoutFail(c, error, 'Admin payout decision');
   }
@@ -215,7 +235,8 @@ router.patch(
         parsed.data,
         actorOf(c)
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin payout decision correction');
     }
@@ -227,13 +248,38 @@ const fundsSchema = z.object({
   valueDate: isoDate,
   reference: z.string().max(500).nullable().optional(),
   confirmAdditionalPayment: z.boolean().optional(),
+  // Managers: this credit is known elsewhere and moves to this case.
+  confirmReassignment: z.boolean().optional(),
+  reassignmentReason: z.string().trim().max(1000).nullish(),
 });
+
+/** Undoes the booking of a credit that is known from another case. */
+class KnownElsewhere extends Error {
+  constructor(readonly known: BookedElsewhere) {
+    super('Credit known from another case');
+  }
+}
 
 router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
   const parsed = fundsSchema.safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Overrides the duplicate-payment warning.
+  if (parsed.data.confirmAdditionalPayment) {
+    const denied = await denyWithout(c, 'money.approve_difference');
+    if (denied) return denied;
+  }
+  const credit = {
+    amountEur: parsed.data.amountEur,
+    valueDate: parsed.data.valueDate,
+    reference: parsed.data.reference ?? null,
+  };
+  const { confirmReassignment, reassignmentReason } = parsed.data;
+  let known: BookedElsewhere | null = null;
+  // Asked for before the booking: nothing else may run inside it.
+  const mayNotMove = await denyWithout(c, 'money.reassign');
   try {
-    // Through P3's FundsService: funds receipt + this flow's hook + invoice.
+    // Through P3's FundsService: funds receipt + this flow's hook; the
+    // invoice follows the match with the decision.
     const result = await FundsService.recordFundsReceived({
       claimId: pid(c, 'id'),
       amountEur: parsed.data.amountEur,
@@ -241,6 +287,29 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       statementReference: parsed.data.reference ?? null,
       actorId: actorOf(c).id,
       confirmAdditionalPayment: parsed.data.confirmAdditionalPayment,
+      beforeBooking: async (tx) => {
+        known = await bookedElsewhere(tx, {
+          claimId: pid(c, 'id'),
+          ...credit,
+          typed: true,
+        });
+        if (
+          known &&
+          (mayNotMove || !confirmReassignment || !reassignmentReason)
+        )
+          throw new KnownElsewhere(known);
+      },
+      onBooked: async (tx, releaseId) => {
+        if (known)
+          await auditReassignment(tx, {
+            from: known,
+            toClaimId: pid(c, 'id'),
+            toReleaseId: releaseId,
+            ...credit,
+            reason: reassignmentReason!,
+            actorId: actorOf(c).id,
+          });
+      },
     });
     return c.json(
       {
@@ -253,6 +322,32 @@ router.post('/claims/:id/funds', validateUuidParams('id'), async (c) => {
       201
     );
   } catch (error) {
+    if (error instanceof KnownElsewhere) {
+      const reason =
+        error.known.kind === 'returned_line'
+          ? 'This credit was already booked once and came back when its release was cancelled.'
+          : 'A credit of this amount is already recorded on another case, on the same day, with the same reference or within 60 days.';
+      if (mayNotMove)
+        return (await denyWithout(c, 'money.reassign', reason)) ?? mayNotMove;
+      if (!confirmReassignment)
+        return c.json(
+          {
+            success: false,
+            error: `${reason} Confirm the reassignment, with a reason, to record it on this case.`,
+            code: 'confirm_reassignment',
+            otherClaimId: error.known.claimId,
+          },
+          409
+        );
+      return c.json(
+        {
+          success: false,
+          error: 'Give the reason for moving this credit to another case.',
+          code: 'reason_required',
+        },
+        400
+      );
+    }
     return payoutFail(c, error, 'Admin payout funds');
   }
 });
@@ -285,9 +380,20 @@ router.put(
 // Lexware assigns the number; there is no way to enter one by hand.
 router.post('/releases/:id/invoice', validateUuidParams('id'), async (c) => {
   try {
+    // confirmedAbsent: staff looked in Lexware, the invoice that got no
+    // answer is not there.
+    const input = z
+      .object({ confirmedAbsent: z.boolean().optional() })
+      .safeParse((await c.req.json().catch(() => null)) ?? {});
+    if (!input.success) return bad(c, input.error.flatten());
+    if (input.data.confirmedAbsent) {
+      const denied = await denyWithout(c, 'invoices.confirm_absent');
+      if (denied) return denied;
+    }
     const invoice = await InvoicingService.issueForRelease(
       pid(c, 'id'),
-      actorOf(c).id
+      actorOf(c).id,
+      input.data
     );
     return c.json({
       success: true,
@@ -344,10 +450,25 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   try {
     const body = (await c.req.json().catch(() => ({}))) as {
       note?: unknown;
+      evidenceDocumentId?: unknown;
     };
+    const evidence = z
+      .string()
+      .uuid()
+      .nullish()
+      .safeParse(body.evidenceDocumentId);
+    if (!evidence.success)
+      return bad(c, { evidenceDocumentId: 'Document id required' });
     await PayoutFlowService.matchRelease(
       pid(c, 'id'),
-      { note: typeof body.note === 'string' ? body.note : null },
+      {
+        note: typeof body.note === 'string' ? body.note : null,
+        evidenceDocumentId: evidence.data ?? null,
+        mayApproveDifference: can(
+          await staffRoleOf(c),
+          'money.approve_difference'
+        ),
+      },
       actorOf(c)
     );
     return c.json({ success: true });
@@ -356,21 +477,46 @@ router.post('/releases/:id/match', validateUuidParams('id'), async (c) => {
   }
 });
 
-router.post('/releases/:id/cancel', validateUuidParams('id'), async (c) => {
-  try {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      reason?: unknown;
-    };
-    await PayoutFlowService.cancelRelease(
-      pid(c, 'id'),
-      { reason: typeof body.reason === 'string' ? body.reason : '' },
-      actorOf(c)
-    );
-    return c.json({ success: true });
-  } catch (error) {
-    return payoutFail(c, error, 'Admin payout cancel release');
+/** Rejected or withdrawn claim: a manager lets the invitation go out. */
+router.post(
+  '/releases/:id/invite-anyway',
+  validateUuidParams('id'),
+  requireCapability('money.approve_difference'),
+  async (c) => {
+    try {
+      const body = (await json(c)) as { reason?: unknown } | null;
+      await PayoutFlowService.inviteAnyway(
+        pid(c, 'id'),
+        { reason: typeof body?.reason === 'string' ? body.reason : '' },
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout invite anyway');
+    }
   }
-});
+);
+
+router.post(
+  '/releases/:id/cancel',
+  validateUuidParams('id'),
+  requireCapability('money.reassign'),
+  async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as {
+        reason?: unknown;
+      };
+      await PayoutFlowService.cancelRelease(
+        pid(c, 'id'),
+        { reason: typeof body.reason === 'string' ? body.reason : '' },
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout cancel release');
+    }
+  }
+);
 
 router.get('/customer-inputs', async (c) => {
   try {
@@ -425,6 +571,8 @@ const publishSchema = z.object({
   // Verified by Vividius; entered together or not at all.
   notificationDate: isoDate.nullish(),
   objectionDeadline: isoDate.nullish(),
+  confirmRefundDecision: z.boolean().optional(),
+  decisionTypeOverride: z.string().trim().min(5).max(1000).nullish(),
 });
 
 router.post(
@@ -440,9 +588,33 @@ router.post(
         parsed.data,
         actorOf(c)
       );
-      return c.json({ success: true, decision });
+      const note = await PayoutFlowService.managerMatchNote(pid(c, 'id'));
+      return c.json({ success: true, decision, note });
     } catch (error) {
       return payoutFail(c, error, 'Admin publish decision');
+    }
+  }
+);
+
+/** The client uploaded something else; they are asked in the account again. */
+router.post(
+  '/claims/:id/decision/:decisionId/reject-upload',
+  validateUuidParams('id', 'decisionId'),
+  async (c) => {
+    const parsed = z
+      .object({ reason: z.string().trim().min(5).max(1000) })
+      .safeParse(await json(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      await PayoutFlowService.rejectUpload(
+        pid(c, 'id'),
+        pid(c, 'decisionId'),
+        parsed.data.reason,
+        actorOf(c)
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin reject decision upload');
     }
   }
 );
@@ -452,6 +624,11 @@ router.put('/claims/:id/hold', validateUuidParams('id'), async (c) => {
     .object({ reason: z.string().trim().max(1000).nullable() })
     .safeParse(await json(c));
   if (!parsed.success) return bad(c, parsed.error.flatten());
+  // Anyone may set a hold; an empty reason lifts it.
+  if (!parsed.data.reason) {
+    const denied = await denyWithout(c, 'payout_hold.release');
+    if (denied) return denied;
+  }
   try {
     await PayoutEscrowService.setPayoutHold(
       pid(c, 'id'),

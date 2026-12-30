@@ -4,22 +4,55 @@
  * a case by VSNR/name in the payment reference. A match records "funds
  * received" (amount and value date authoritative) via FundsService;
  * unmatched credits go to the ATLAES reconciliation queue.
+ *
+ * An import can stop at any point and be repeated: a line is 'matched'
+ * only together with its booked funds (one transaction). Until then it
+ * waits in the queue, and a repeated upload books it, but only while it is
+ * marked as started (`booking_started_at`): the booking was interrupted or
+ * failed technically. Once it was refused, or staff may have recorded the
+ * money by hand, only an action of staff books it. Uploads of one firm are
+ * stored one after the other, so the same credit in two files at the same
+ * time is still one credit.
  */
 
-import { and, desc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { randomUUID } from 'crypto';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { uploadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import {
+  fundsReceipts,
   statementImports,
   statementLines,
   type StatementImportRow,
   type StatementLineRow,
   type StatementLineStatus,
 } from '../../drizzle/schema/payout-queue';
-import { FundsService } from '../payout-queue/funds';
+import { forbiddenMessage } from '../../utils/staff-roles';
+import { StaffRolesService } from '../staff-roles';
+import {
+  auditReassignment,
+  bookedElsewhere,
+  HAND_RECORD_DAYS,
+  type BookedElsewhere,
+} from '../payout-queue/booked-elsewhere';
+import { FundsService, LINE_RESOLVED } from '../payout-queue/funds';
+import { PayoutFlowError, PayoutFlowService } from '../payout-flow';
 import {
   extractRows,
   findHeaderRow,
@@ -88,6 +121,54 @@ export interface LastUpload {
 
 const nameOf = (c: { firstName: string | null; lastName: string | null }) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim();
+
+/** Note on a line between storing it and booking its funds. */
+const NOT_BOOKED =
+  'Matched to a case, but the funds are not booked yet. If this does not change within a few minutes, the import was interrupted: check the case, then assign the payment.';
+const POSSIBLE_DUPLICATE =
+  'Possible duplicate: another credit with the same date, amount, reference and payer was already imported. Check whether two payments arrived before assigning or dismissing it.';
+
+/** What the firm reads instead: notes are written for ATLAES staff. */
+const FIRM_NOTE = 'ATLAES is checking this payment.';
+
+interface HandRecord {
+  claimId: string;
+  releaseId: string | null;
+  /** Of its release; null when it has none. */
+  status: string | null;
+  text: string;
+}
+
+const listHand = (records: HandRecord[]) =>
+  records.map((r) => r.text).join('; ');
+
+const unbookedNote = (hand: HandRecord[]) =>
+  `No booking is linked to this line; it may have been recorded by hand. Check the case before you assign it.${hand.length ? ` Recorded by hand: ${listHand(hand)}.` : ''}`;
+
+/** Handover ch. 07: a disputed duplicate, or money that moves, is a manager's. */
+type MoneyRight = 'money.approve_difference' | 'money.reassign';
+
+const notAllowed = (capability: MoneyRight, found?: string) =>
+  new PayoutFlowError(
+    [found, forbiddenMessage(capability)].filter(Boolean).join(' '),
+    403,
+    'role_forbidden'
+  );
+
+async function assertMay(
+  adminId: string,
+  capability: MoneyRight
+): Promise<void> {
+  if (!(await StaffRolesService.staffCan(adminId, capability)))
+    throw notAllowed(capability);
+}
+
+const MOVED_CREDIT =
+  'A credit of this amount with the same reference or value date was booked before, on another case or on a release that was cancelled.';
+
+/** Lines that stand for a credit of their own, not for one seen before. */
+const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
+  !['duplicate', 'debit', 'invalid'].includes(l.status);
 
 export interface ReconciliationCase {
   claimId: string;
@@ -208,35 +289,10 @@ export class StatementImportService {
     const candidates = await this.candidates(input.firmId);
 
     const hashes = parsed.rows.map((r) => statementLineHash(input.firmId, r));
-    const known = new Set(
-      hashes.length
-        ? (
-            await db
-              .select({ h: statementLines.dedupeHash })
-              .from(statementLines)
-              .where(
-                and(
-                  eq(statementLines.lawFirmId, input.firmId),
-                  inArray(statementLines.dedupeHash, hashes)
-                )
-              )
-          ).map((r) => r.h)
-        : []
-    );
-
-    const [imp] = await db
-      .insert(statementImports)
-      .values({
-        lawFirmId: input.firmId,
-        uploadedBy: input.userId,
-        fileName: input.fileName.slice(0, 255),
-        fileKind: kind,
-        columnMap,
-        lineCount: parsed.rows.length,
-      })
-      .returning();
-
-    const s3Key = `law-firm/${input.firmId}/statements/${imp.id}/${input.fileName.replace(/[^\w.\-]+/g, '_')}`;
+    const importId = randomUUID();
+    const safeName = input.fileName.replace(/[^\w.\-]+/g, '_').slice(-200);
+    let s3Key: string | null =
+      `law-firm/${input.firmId}/statements/${importId}/${safeName}`;
     try {
       await uploadFile(
         s3Key,
@@ -246,83 +302,338 @@ export class StatementImportService {
           : 'text/csv'
       );
     } catch (error) {
+      // The money matters more than the copy: import without it.
       logger.error('[Statement] file upload failed', toErrorMeta(error));
+      s3Key = null;
     }
 
-    const seenInFile = new Set<string>();
-    const values = parsed.rows.map((r, i) => {
-      const hash = hashes[i];
-      let status: StatementLineStatus;
-      let match: ReturnType<typeof matchStatementLine> | null = null;
-      if (r.amount == null || r.valueDate == null) status = 'invalid';
-      else if (r.amount <= 0) status = 'debit';
-      else if (known.has(hash) || seenInFile.has(hash)) status = 'duplicate';
-      else {
-        match = matchStatementLine(r.reference, candidates, r.payer);
-        status = match.claimId ? 'matched' : 'unmatched';
-      }
-      seenInFile.add(hash);
-      return {
-        importId: imp.id,
+    const { stored, earlier } = await db.transaction(async (tx: any) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`statement-import:${input.firmId}`}, 0))`
+      );
+      const sameLines: StatementLineRow[] = hashes.length
+        ? await tx
+            .select()
+            .from(statementLines)
+            .where(
+              and(
+                eq(statementLines.lawFirmId, input.firmId),
+                inArray(statementLines.dedupeHash, [...new Set(hashes)])
+              )
+            )
+        : [];
+      const known = sameLines.filter(isOwnCredit);
+      const seen = new Map<string, number>();
+      for (const l of known)
+        seen.set(l.dedupeHash, (seen.get(l.dedupeHash) ?? 0) + 1);
+      const inFile = new Map<string, number>();
+
+      await tx.insert(statementImports).values({
+        id: importId,
         lawFirmId: input.firmId,
-        lineNo: r.line,
-        valueDate: r.valueDate,
-        amount: r.amount == null ? null : r.amount.toFixed(2),
-        reference: r.reference,
-        payer: r.payer.slice(0, 255) || null,
-        raw: r.raw,
-        status,
-        matchReason: match?.reason ?? null,
-        claimId: match?.claimId ?? null,
-        suggestedClaimIds: match?.suggestions.length ? match.suggestions : null,
-        dedupeHash: hash,
-      };
+        uploadedBy: input.userId,
+        fileName: input.fileName.slice(0, 255),
+        fileKind: kind,
+        s3Key,
+        columnMap,
+        lineCount: parsed.rows.length,
+      });
+      const values = parsed.rows.map((r, i) => {
+        const hash = hashes[i];
+        let status: StatementLineStatus;
+        let match: ReturnType<typeof matchStatementLine> | null = null;
+        let claimId: string | null = null;
+        let suggestions: string[] = [];
+        let note: string | null = null;
+        if (r.amount == null || r.valueDate == null) status = 'invalid';
+        else if (r.amount <= 0) status = 'debit';
+        else {
+          // Identical lines in one file are separate payments. As many of
+          // them as were imported before are those same payments again.
+          const nth = (inFile.get(hash) ?? 0) + 1;
+          inFile.set(hash, nth);
+          if (nth <= (seen.get(hash) ?? 0)) status = 'duplicate';
+          else {
+            status = 'unmatched';
+            match = matchStatementLine(r.reference, candidates, r.payer);
+            suggestions = match.claimId ? [match.claimId] : match.suggestions;
+            // Staff decide on a second one; nothing is booked for it.
+            if (nth > 1) note = POSSIBLE_DUPLICATE;
+            else if (match.claimId) {
+              claimId = match.claimId;
+              note = NOT_BOOKED;
+            }
+          }
+        }
+        return {
+          importId,
+          lawFirmId: input.firmId,
+          lineNo: r.line,
+          valueDate: r.valueDate,
+          amount: r.amount == null ? null : r.amount.toFixed(2),
+          reference: r.reference,
+          payer: r.payer.slice(0, 255) || null,
+          raw: r.raw,
+          status,
+          matchReason: match?.reason ?? null,
+          claimId,
+          suggestedClaimIds: suggestions.length ? suggestions : null,
+          resolutionNote: note,
+          bookingStartedAt: claimId ? new Date() : null,
+          dedupeHash: hash,
+        };
+      });
+      const rows: StatementLineRow[] = values.length
+        ? await tx.insert(statementLines).values(values).returning()
+        : [];
+      await this.refreshCounts(importId, tx);
+      return { stored: rows, earlier: known };
     });
-    const lineRows = values.length
-      ? await db.insert(statementLines).values(values).returning()
-      : [];
 
-    // E1 per matched line.
-    for (const line of lineRows.filter((l) => l.status === 'matched')) {
-      try {
-        await FundsService.recordFundsReceived({
-          claimId: line.claimId!,
-          amountEur: Number(line.amount),
-          valueDate: line.valueDate!,
-          statementLineId: line.id,
-          statementReference: line.reference,
-          actorId: input.userId,
-        });
-      } catch (error) {
-        logger.error('[Statement] recording funds failed', toErrorMeta(error));
-        await db
-          .update(statementLines)
-          .set({
-            status: 'unmatched',
-            resolutionNote: `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`,
-          })
-          .where(eq(statementLines.id, line.id));
-      }
-    }
+    for (const line of stored)
+      if (line.claimId) await this.bookLine(line, input.userId);
+    // The same credits from an earlier upload that stopped halfway.
+    await this.finishEarlier(earlier, input.userId);
 
-    await this.refreshCounts(imp.id);
+    await this.refreshCounts(importId);
     await db.insert(auditLogs).values({
       userId: input.userId,
       action: 'law_firm_statement_upload',
       resource: 'law_firm',
       resourceId: input.firmId,
       details: {
-        importId: imp.id,
+        importId,
         fileName: input.fileName,
         lines: parsed.rows.length,
+        originalStored: !!s3Key,
       },
       ipAddress: input.ip ?? null,
     });
-    return (await this.getImport(input.firmId, imp.id))!;
+    return (await this.getImport(input.firmId, importId))!;
   }
 
-  private static async refreshCounts(importId: string): Promise<void> {
-    const lines = await db
+  /**
+   * Books the funds of a line on the case it was matched to; the line
+   * becomes 'matched' in the same transaction. When staff recorded what may
+   * be the same money by hand, it goes to them instead. On failure it stays
+   * in the queue with the reason: for good when the booking was refused,
+   * until the next upload when it failed technically.
+   */
+  private static async bookLine(
+    line: StatementLineRow,
+    actorId: string
+  ): Promise<void> {
+    let forStaff: string | null = null;
+    try {
+      await FundsService.recordFundsReceived({
+        claimId: line.claimId!,
+        amountEur: Number(line.amount),
+        valueDate: line.valueDate!,
+        statementLineId: line.id,
+        statementLine: {
+          // Exactly the state it was read in: staff may have resolved it.
+          from: [line.status as StatementLineStatus],
+          started: true,
+          set: {
+            status: 'matched',
+            claimId: line.claimId,
+            bookingStartedAt: null,
+            suggestedClaimIds: null,
+            resolutionNote: null,
+          },
+        },
+        statementReference: line.reference,
+        actorId,
+        beforeBooking: async (tx) => {
+          const hand = await this.handRecorded(line, line.claimId, tx);
+          if (hand.length) forStaff = unbookedNote(hand);
+          // The same rule as for staff: an upload never moves booked money.
+          else if (await this.movedCredit(tx, line, line.claimId!))
+            forStaff = `${MOVED_CREDIT} A manager has to decide which case it belongs to.`;
+          if (forStaff) throw new PayoutFlowError(forStaff, 409);
+        },
+      });
+    } catch (error) {
+      if (forStaff) {
+        await this.leaveToStaff(line, forStaff);
+        return;
+      }
+      if ((error as { code?: string }).code === LINE_RESOLVED) return;
+      logger.error('[Statement] recording funds failed', toErrorMeta(error));
+      const note = `Recording funds failed: ${error instanceof Error ? error.message : 'error'}`;
+      if (error instanceof PayoutFlowError) await this.leaveToStaff(line, note);
+      else
+        await db
+          .update(statementLines)
+          .set({ resolutionNote: note })
+          .where(
+            and(
+              eq(statementLines.id, line.id),
+              eq(statementLines.status, line.status),
+              isNotNull(statementLines.bookingStartedAt)
+            )
+          );
+    }
+  }
+
+  /**
+   * Puts an unbooked line in front of staff without a case (only as a
+   * suggestion), so that nothing but an action of staff can book it.
+   */
+  private static async leaveToStaff(
+    line: StatementLineRow,
+    note: string
+  ): Promise<void> {
+    await db
+      .update(statementLines)
+      .set({
+        status: 'unmatched',
+        claimId: null,
+        bookingStartedAt: null,
+        suggestedClaimIds: [line.claimId!],
+        resolutionNote: note,
+      })
+      .where(
+        and(
+          eq(statementLines.id, line.id),
+          eq(statementLines.status, line.status),
+          // Booked by a parallel upload meanwhile: leave it alone.
+          notExists(
+            db
+              .select({ id: fundsReceipts.id })
+              .from(fundsReceipts)
+              .where(eq(fundsReceipts.statementLineId, line.id))
+          )
+        )
+      );
+  }
+
+  /**
+   * Funds of the same firm and amount that staff recorded by hand around
+   * the same time: they may be the money of this line. With `caseId` also
+   * other amounts on that case (a typing error).
+   */
+  private static async handRecorded(
+    line: StatementLineRow,
+    caseId: string | null = null,
+    tx: any = db
+  ): Promise<HandRecord[]> {
+    if (line.amount == null || !line.valueDate) return [];
+    const rows: (Omit<HandRecord, 'text'> & {
+      firstName: string | null;
+      lastName: string | null;
+      lawFirmRef: string | null;
+      amount: string;
+      valueDate: string;
+    })[] = await tx
+      .select({
+        claimId: claimsTable.id,
+        firstName: claimsTable.firstName,
+        lastName: claimsTable.lastName,
+        lawFirmRef: claimsTable.lawFirmRef,
+        amount: fundsReceipts.amountReceived,
+        valueDate: fundsReceipts.valueDate,
+        releaseId: payoutReleases.id,
+        status: payoutReleases.status,
+      })
+      .from(fundsReceipts)
+      .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
+      .leftJoin(
+        payoutReleases,
+        eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
+      )
+      .where(
+        and(
+          isNull(fundsReceipts.statementLineId),
+          eq(claimsTable.lawFirmId, line.lawFirmId),
+          or(
+            eq(fundsReceipts.amountReceived, line.amount),
+            caseId ? eq(fundsReceipts.claimId, caseId) : undefined
+          ),
+          sql`abs(${fundsReceipts.valueDate} - ${line.valueDate}::date) <= ${HAND_RECORD_DAYS}`,
+          sql`${payoutReleases.status} is distinct from 'cancelled'`
+        )
+      )
+      .orderBy(asc(fundsReceipts.createdAt));
+    return rows.map((r) => ({
+      claimId: r.claimId,
+      releaseId: r.releaseId,
+      status: r.status,
+      text: `EUR ${r.amount}, value date ${r.valueDate}, case ${nameOf(r) || r.claimId}${r.lawFirmRef ? ` (${r.lawFirmRef})` : ''}`,
+    }));
+  }
+
+  /** This credit is known from another case, or came back from one. */
+  private static movedCredit(
+    tx: any,
+    line: StatementLineRow,
+    claimId: string
+  ): Promise<BookedElsewhere | null> {
+    return bookedElsewhere(tx, {
+      claimId,
+      amountEur: Number(line.amount),
+      valueDate: line.valueDate!,
+      reference: line.reference,
+    });
+  }
+
+  /**
+   * Lines of earlier uploads that turned up again: books those whose
+   * booking was started and never finished, and lets booked ones finish
+   * their match and invoice. All others stay as they are: a line in the
+   * staff queue is booked by staff only.
+   */
+  private static async finishEarlier(
+    earlier: StatementLineRow[],
+    actorId: string
+  ): Promise<void> {
+    const lines = earlier.filter(
+      (l) =>
+        l.claimId && ['matched', 'assigned', 'unmatched'].includes(l.status)
+    );
+    if (!lines.length) return;
+    const receipts = await db
+      .select({ id: fundsReceipts.statementLineId })
+      .from(fundsReceipts)
+      .where(
+        inArray(
+          fundsReceipts.statementLineId,
+          lines.map((l) => l.id)
+        )
+      );
+    const booked = new Set(receipts.map((r) => r.id));
+    for (const line of lines) {
+      if (booked.has(line.id)) {
+        await PayoutFlowService.recheckOpenRelease(line.claimId!, {
+          id: actorId,
+        }).catch((error: unknown) =>
+          logger.error('[Statement] recheck failed', toErrorMeta(error))
+        );
+      } else {
+        // Shown as booked by an import from before Dec 2026 that stopped.
+        const old = line.status !== 'unmatched';
+        if (old ? this.isRunning(line) : !line.bookingStartedAt) continue;
+        if (old)
+          await this.leaveToStaff(
+            line,
+            unbookedNote(await this.handRecorded(line, line.claimId))
+          );
+        else await this.bookLine(line, actorId);
+        await this.refreshCounts(line.importId);
+      }
+    }
+  }
+
+  private static isRunning(line: StatementLineRow): boolean {
+    const since = line.resolvedAt ?? line.createdAt;
+    return !!since && Date.now() - since.getTime() < 10 * 60_000;
+  }
+
+  private static async refreshCounts(
+    importId: string,
+    tx: any = db
+  ): Promise<void> {
+    const lines: StatementLineRow[] = await tx
       .select()
       .from(statementLines)
       .where(eq(statementLines.importId, importId));
@@ -331,7 +642,7 @@ export class StatementImportService {
     );
     const unmatched = lines.filter((l) => l.status === 'unmatched');
     const total = matched.reduce((s, l) => s + Number(l.amount ?? 0), 0);
-    await db
+    await tx
       .update(statementImports)
       .set({
         matchedCount: matched.length,
@@ -342,7 +653,8 @@ export class StatementImportService {
   }
 
   private static async viewLines(
-    lines: StatementLineRow[]
+    lines: StatementLineRow[],
+    forFirm: boolean
   ): Promise<StatementLineView[]> {
     const claimIds = [
       ...new Set(lines.map((l) => l.claimId).filter(Boolean)),
@@ -377,7 +689,11 @@ export class StatementImportService {
             ? { claimId: c.id, name: nameOf(c), vsnr: c.vsnr }
             : null,
           firmSuggestion: l.firmSuggestion,
-          resolutionNote: l.resolutionNote,
+          resolutionNote: !forFirm
+            ? l.resolutionNote
+            : l.status === 'unmatched' && l.resolutionNote
+              ? FIRM_NOTE
+              : null,
         };
       });
   }
@@ -415,7 +731,7 @@ export class StatementImportService {
       matchedCount: row.matchedCount,
       unmatchedCount: row.unmatchedCount,
       matchedTotal: Number(row.matchedTotal),
-      lines: await this.viewLines(lines),
+      lines: await this.viewLines(lines, !!firmId),
     };
   }
 
@@ -427,6 +743,8 @@ export class StatementImportService {
       /** ATLAES view only (firmId null): whose escrow account received it. */
       firm: { id: string; name: string } | null;
       suggestions: ReconciliationCase[];
+      /** ATLAES view only: only a manager may assign or dismiss it. */
+      bookedBefore?: boolean;
     })[]
   > {
     const rows = await db
@@ -450,7 +768,10 @@ export class StatementImportService {
           : eq(statementLines.status, 'unmatched')
       )
       .orderBy(desc(statementLines.createdAt));
-    const views = await this.viewLines(rows.map((r) => r.line));
+    const views = await this.viewLines(
+      rows.map((r) => r.line),
+      !!firmId
+    );
     const suggestionIds = [
       ...new Set(rows.flatMap((r) => r.line.suggestedClaimIds ?? [])),
     ];
@@ -467,10 +788,14 @@ export class StatementImportService {
             .from(claimsTable)
             .where(inArray(claimsTable.id, suggestionIds))
         : [];
+    const booked = firmId
+      ? []
+      : await this.bookedBefore(views.map((v) => v.id));
     return views.map((v) => {
       const r = rows.find((x) => x.line.id === v.id)!;
       return {
         ...v,
+        ...(firmId ? {} : { bookedBefore: booked.includes(v.id) }),
         importId: r.line.importId,
         fileName: r.fileName,
         firm: firmId
@@ -559,13 +884,30 @@ export class StatementImportService {
     });
   }
 
-  /** ATLAES assigns an unmatched receipt to a case → E1 on that case. */
+  /**
+   * ATLAES assigns an unmatched receipt to a case → E1 on that case. Money
+   * that looks recorded already is refused with a code, and booked only
+   * with the matching confirmation:
+   *  - `recorded_on_other_case`: recorded by hand on another case of the
+   *    firm, or known from another booking (payout-queue/booked-elsewhere)
+   *    → `confirmOtherCase` with `reassignmentReason`;
+   *  - `funds_already_recorded`: recorded on this case → `separateReason`,
+   *    why this is a second, separate payment;
+   *  - `second_payment_waits`: the first payout is not signed yet, so a
+   *    second payment has to wait.
+   * Both confirmations are a manager's; anyone else is refused.
+   */
   static async assign(input: {
     lineId: string;
     claimId: string;
     adminId: string;
     note?: string | null;
+    confirmOtherCase?: boolean;
+    reassignmentReason?: string | null;
+    separateReason?: string | null;
   }): Promise<void> {
+    const reason = input.reassignmentReason?.trim() || null;
+    const separate = input.separateReason?.trim() || null;
     const [line] = await db
       .select()
       .from(statementLines)
@@ -585,45 +927,142 @@ export class StatementImportService {
         'Invalid claim: the case is not handled by the firm whose account received the funds'
       );
     }
-    const [claimed] = await db
-      .update(statementLines)
-      .set({
-        status: 'assigned',
-        claimId: claim.id,
-        resolvedBy: input.adminId,
-        resolvedAt: new Date(),
-        resolutionNote: input.note ?? null,
-      })
-      .where(
-        and(
-          eq(statementLines.id, line.id),
-          eq(statementLines.status, 'unmatched')
-        )
-      )
-      .returning();
-    if (!claimed) throw new Error('Invalid state: line already resolved');
+    if (separate) await assertMay(input.adminId, 'money.approve_difference');
+    if (input.confirmOtherCase)
+      await assertMay(input.adminId, 'money.reassign');
+    const mayReassign = await StaffRolesService.staffCan(
+      input.adminId,
+      'money.reassign'
+    );
+    let other: HandRecord[] = [];
+    // Where the money was booked before, each case once.
+    let from: BookedElsewhere[] = [];
+    const check = async (tx: any) => {
+      const hand = await this.handRecorded(line, null, tx);
+      // An open release is refused below, with what to do about it.
+      const same = hand.filter(
+        (r) => r.claimId === claim.id && r.status !== 'open'
+      );
+      if (same.length && !separate)
+        throw new PayoutFlowError(
+          `These funds may already be recorded for this case: ${listHand(same)}. If it is the same money, dismiss this line; if not, confirm a second, separate payment`,
+          409,
+          'funds_already_recorded'
+        );
+      other = hand.filter((r) => r.claimId !== claim.id);
+      const moved = await this.movedCredit(tx, line, claim.id);
+      from = moved ? [moved] : [];
+      for (const r of other)
+        if (!from.some((f) => f.claimId === r.claimId))
+          from.push({
+            kind: 'other_case',
+            claimId: r.claimId,
+            releaseId: r.releaseId,
+            statementLineId: null,
+          });
+      if (from.length) {
+        const found = other.length
+          ? `The same amount was recorded by hand on another case of this firm: ${listHand(other)}.`
+          : MOVED_CREDIT;
+        if (!mayReassign) throw notAllowed('money.reassign', found);
+        if (!input.confirmOtherCase)
+          throw new PayoutFlowError(
+            `${found} Check whether it is the same money, then confirm with a reason`,
+            409,
+            'recorded_on_other_case'
+          );
+        if (!reason)
+          throw new PayoutFlowError(
+            'Give the reason for booking this credit on this case',
+            400,
+            'reason_required'
+          );
+      }
+    };
     try {
       await FundsService.recordFundsReceived({
         claimId: claim.id,
         amountEur: Number(line.amount),
         valueDate: line.valueDate!,
         statementLineId: line.id,
+        // Assigned together with the booking, or not at all.
+        statementLine: {
+          from: ['unmatched'],
+          set: {
+            status: 'assigned',
+            claimId: claim.id,
+            resolvedBy: input.adminId,
+            resolvedAt: new Date(),
+            bookingStartedAt: null,
+            resolutionNote:
+              [
+                input.note?.trim(),
+                separate && `Second, separate payment: ${separate}`,
+              ]
+                .filter(Boolean)
+                .join(' ') || null,
+          },
+        },
+        confirmSeparatePayment: !!separate,
         statementReference: line.reference,
         actorId: input.adminId,
+        beforeBooking: check,
+        onBooked: async (tx, toReleaseId) => {
+          for (const f of from)
+            await auditReassignment(tx, {
+              from: f,
+              toClaimId: claim.id,
+              toReleaseId,
+              amountEur: Number(line.amount),
+              valueDate: line.valueDate!,
+              reference: line.reference,
+              reason: reason!,
+              actorId: input.adminId,
+            });
+          if (separate || other.length)
+            await tx.insert(auditLogs).values({
+              userId: input.adminId,
+              action: 'statement_line_confirmed',
+              resource: 'claim',
+              resourceId: claim.id,
+              details: {
+                lineId: line.id,
+                amount: line.amount,
+                separatePaymentReason: separate,
+                recordedByHandElsewhere: other.map((r) => r.text),
+              },
+            });
+        },
       });
     } catch (error) {
-      await db
-        .update(statementLines)
-        .set({
-          status: 'unmatched',
-          claimId: null,
-          resolvedAt: null,
-          resolvedBy: null,
-        })
-        .where(eq(statementLines.id, line.id));
+      if ((error as { code?: string }).code === LINE_RESOLVED)
+        throw new Error('Invalid state: line already resolved');
       throw error;
     }
     await this.refreshCounts(line.importId);
+  }
+
+  /**
+   * The credit was booked to a case and came back when its release was
+   * cancelled (PayoutFlowService.cancelRelease lists the lines it reopens;
+   * the line itself keeps no trace).
+   */
+  static async wasBookedBefore(lineId: string): Promise<boolean> {
+    return (await this.bookedBefore([lineId])).length > 0;
+  }
+
+  private static async bookedBefore(lineIds: string[]): Promise<string[]> {
+    if (!lineIds.length) return [];
+    const rows = await db
+      .select({ id: statementLines.id })
+      .from(statementLines)
+      .where(
+        and(
+          inArray(statementLines.id, lineIds),
+          sql`exists (select 1 from ${auditLogs} where ${auditLogs.action} = 'payout_release_cancelled' and ${auditLogs.details}->'statementLinesReopened' @> to_jsonb(array[${statementLines.id}::text]))`
+        )
+      );
+    return rows.map((r) => r.id);
   }
 
   /** ATLAES: not a refund receipt (e.g. fee refund, wrong booking). */
@@ -636,6 +1075,7 @@ export class StatementImportService {
       .update(statementLines)
       .set({
         status: 'dismissed',
+        bookingStartedAt: null,
         resolvedBy: input.adminId,
         resolvedAt: new Date(),
         resolutionNote: input.note,

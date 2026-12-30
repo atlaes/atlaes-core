@@ -5,11 +5,14 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { AlertTriangle } from 'lucide-react';
 import {
   ClaimDetail,
+  ClaimWithdrawal,
   SUBMISSION_HOLD_LABELS,
+  markWithdrawalNotEffective,
   resolveSubmissionHold,
   saveBavRecipient,
 } from '@/lib/admin-api';
 import { listBavProviders, providerLabel } from '@/lib/bav-api';
+import { ManagerOnly } from '@/components/ManagerOnly';
 import {
   Button,
   ErrorText,
@@ -26,7 +29,7 @@ const HOLD_HELP: Record<string, string> = {
   package_generation_failed:
     'The claim package could not be built after submission, so nothing was sent. Fix the data and regenerate, or resolve the hold once it has been handled otherwise.',
   withdrawal_received:
-    'The client withdrew from the contract after the application was submitted. Check the 14-day window, revoke the application with the provider (or the law firm) if required, then resolve the hold with a note.',
+    'The client withdrew from the contract after the application was submitted. Check the 14-day window, revoke the application with the provider (or the law firm) if required, then resolve the hold with a note. If the withdrawal was not effective, a manager records that below first.',
 };
 
 /** Banner for a claim on a submission hold, with the matching action. */
@@ -142,6 +145,117 @@ export function SubmissionHoldBanner({
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The client's withdrawal. While it counts, the claim is neither filed nor
+ * paid out; a manager can record that it was not effective.
+ */
+export function WithdrawalBanner({
+  claim,
+  withdrawal: w,
+  onChanged,
+}: {
+  claim: ClaimDetail;
+  withdrawal: ClaimWithdrawal | null | undefined;
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const mutation = useMutation({
+    mutationFn: () => markWithdrawalNotEffective(claim.id, reason.trim()),
+    onSuccess: () => {
+      setOpen(false);
+      setReason('');
+      onChanged();
+    },
+  });
+  if (!w) return null;
+  if (w.notEffective)
+    return (
+      <p
+        className="mt-4 rounded-md border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700"
+        data-testid="withdrawal-not-effective"
+      >
+        The withdrawal of {formatDate(w.receivedAt)} was recorded as not
+        effective on {formatDate(w.notEffective.at)}
+        {w.notEffective.by ? ` by ${w.notEffective.by}` : ''}. Reason:{' '}
+        {w.notEffective.reason}
+      </p>
+    );
+  const waiting = [
+    claim.submissionHold ? 'the hold is resolved' : null,
+    claim.status === 'rejected' ? 'the status is no longer rejected' : null,
+  ].filter(Boolean);
+
+  return (
+    <div
+      className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-3"
+      data-testid="withdrawal"
+    >
+      <p className="text-sm font-semibold text-amber-900">
+        The client withdrew from the contract on {formatDate(w.receivedAt)}
+      </p>
+      <p className="mt-1 text-sm text-amber-900">
+        {w.days === null
+          ? 'The contract date is unknown; check the 14-day window by hand.'
+          : `${w.days} days after the contract, ${w.withinWindow ? 'within' : 'outside'} the 14-day window.`}{' '}
+        While the withdrawal counts, the claim is not filed and no payout is
+        offered to the client.
+      </p>
+      <div className="mt-2">
+        <ManagerOnly
+          capability="payout_hold.release"
+          text="Only a manager can record that the withdrawal was not effective."
+        >
+          {open ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-[240px] flex-1">
+                <Field
+                  label="Why was it not effective? (kept in the timeline)"
+                  htmlFor="withdrawal-reason"
+                  hint={
+                    waiting.length
+                      ? `The claim can go to the law firm once ${waiting.join(' and ')}.`
+                      : 'The claim goes on at once: it can go to the firm, and a matched payout is offered to the client.'
+                  }
+                >
+                  <input
+                    id="withdrawal-reason"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    className={inputClass}
+                    maxLength={1000}
+                    autoFocus
+                  />
+                </Field>
+              </div>
+              <Button
+                variant="primary"
+                disabled={!reason.trim() || mutation.isPending}
+                onClick={() => mutation.mutate()}
+              >
+                {mutation.isPending ? 'Saving…' : 'Record as not effective'}
+              </Button>
+              <Button variant="ghost" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+          ) : (
+            <Button onClick={() => setOpen(true)}>
+              Withdrawal not effective…
+            </Button>
+          )}
+          {mutation.isError && (
+            <ErrorText
+              error={mutation.error}
+              fallback="Could not save the decision"
+            />
+          )}
+        </ManagerOnly>
+      </div>
     </div>
   );
 }

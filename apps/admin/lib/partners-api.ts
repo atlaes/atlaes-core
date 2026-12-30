@@ -7,7 +7,8 @@ import apiClient from './api';
 export interface PartnerDef {
   id: string;
   label: string;
-  terms: 'paid' | 'track' | 'manual';
+  /** Managers only. */
+  terms?: 'paid' | 'track' | 'manual';
 }
 
 export interface AttributionTouch {

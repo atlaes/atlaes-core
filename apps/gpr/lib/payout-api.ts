@@ -136,6 +136,8 @@ export interface PayoutState {
   decisionRequest: {
     open: boolean;
     uploadedAt: string | null;
+    /** Our team rejected the last upload: not the refund decision. */
+    rejectedAt: string | null;
     notReceivedAt: string | null;
   };
   /** GPR journey of 18 Dec 2026; CompanyPension keeps the earlier one. */

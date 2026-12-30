@@ -155,6 +155,7 @@ describe('outstanding refund documents (db)', () => {
         receivedAt: '2026-11-19',
         refundAmountEur: 4300,
         runExtraction: false,
+        confirmRefundDecision: true,
       },
       { id: adminId }
     );
@@ -179,7 +180,13 @@ describe('outstanding refund documents (db)', () => {
       { refundAmountEur: 4250 },
       { id: adminId }
     );
-    await PayoutEmailService.run(claimId);
+    // The amounts differed before: a manager approves the match.
+    const [waiting] = await PayoutFlowService.releases(claimId);
+    await PayoutFlowService.matchRelease(
+      waiting.id,
+      { note: 'Misread, the letter says 4250' },
+      { id: adminId }
+    );
     open = (await tasks()).filter((t) => t.status === 'open');
     expect(open.filter((t) => t.kind === 'award_mismatch')).toEqual([]);
     expect(await mine('2026-11-20')).toEqual([]);

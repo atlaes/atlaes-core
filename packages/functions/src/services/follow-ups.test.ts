@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import {
+  SEND_RESPONSE_LABEL,
+  shownOfficeAction,
+} from './client-updates/case-columns';
 import { buildFollowUps, type FollowUpCase } from './follow-ups';
 
 const base: FollowUpCase = {
@@ -56,6 +60,75 @@ describe('buildFollowUps', () => {
     expect(ids('due')).toEqual(['past', 'today']);
     expect(ids('week')).toEqual(['past', 'today', 'soon']);
     expect(ids('all')).toEqual(['past', 'today', 'soon', 'later']);
+  });
+
+  it('updates off (closed or another service): only explicit follow-ups stay', () => {
+    const routine = {
+      ...officeAction('2026-12-01'),
+      label: 'Contact the pension office to check where the application stands',
+    };
+    const off: FollowUpCase = {
+      ...base,
+      updatesOff: true,
+      nextOfficeAction: routine,
+      nextClientUpdateDue: '2026-12-10',
+    };
+    expect(buildFollowUps([off], 'office', 'all', today)).toEqual([]);
+    expect(buildFollowUps([off], 'client', 'all', today)).toEqual([]);
+    expect(
+      buildFollowUps([{ ...off, updatesOff: false }], 'office', 'all', today)
+    ).toHaveLength(1);
+    const explicit = {
+      ...off,
+      rejected: true,
+      nextOfficeAction: officeAction('2026-12-15'),
+    };
+    expect(
+      buildFollowUps([explicit], 'office', 'all', today).map((i) => i.kind)
+    ).toEqual(['office_action']);
+  });
+
+  it('keeps a planned call when the action it stands beside has ended', () => {
+    const kind = { caseType: 'drv_refund', pensionType: null } as const;
+    const plannedCall = {
+      ...officeAction(today),
+      id: 'p1',
+      label: 'Call Ms K.',
+    };
+    const response = {
+      ...officeAction('2026-12-10'),
+      type: 'send_response' as const,
+      label: SEND_RESPONSE_LABEL,
+      plannedCall,
+    };
+    const listed = (status: string, stop: string | null) => {
+      const row = {
+        ...kind,
+        applicationId: null,
+        status,
+        clientUpdateStopReason: stop,
+      } as Parameters<typeof shownOfficeAction>[0];
+      return buildFollowUps(
+        [
+          {
+            ...base,
+            nextOfficeAction: shownOfficeAction(row, response),
+            updatesOff: status !== 'submitted',
+            rejected: status === 'rejected',
+          },
+        ],
+        'office',
+        'all',
+        today
+      ).map((i) => i.label);
+    };
+    expect(listed('submitted', null)).toEqual([
+      SEND_RESPONSE_LABEL,
+      'Call Ms K.',
+    ]);
+    // The client stopped: no answer to the office is due any more.
+    expect(listed('submitted', 'client_stopped')).toEqual(['Call Ms K.']);
+    expect(listed('rejected', 'withdrawal')).toEqual(['Call Ms K.']);
   });
 
   it('drops done office actions', () => {

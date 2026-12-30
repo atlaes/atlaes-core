@@ -16,12 +16,14 @@ import { FundsService } from '../payout-queue/funds';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
+import { publishedDecision } from '../../test/payout';
 import {
   InvoicingError,
   InvoicingService,
   setInvoiceProviderForTests,
   type InvoiceProvider,
 } from '.';
+import { NoopInvoiceProvider } from './noop';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let seq = 700;
@@ -130,11 +132,12 @@ const withContacts: InvoiceProvider = {
 
 let userId = '';
 
-async function claimWithFunds(n: number) {
+async function claimWithFunds(n: number, caseType?: 'bav_cashout') {
   const [claim] = await db
     .insert(claimsTable)
     .values({
       userId,
+      ...(caseType ? { caseType } : {}),
       firstName: 'Amara',
       lastName: `Dlamini${tag}${n}`,
       vsnr: `${20 + n}150390D${600 + n}`,
@@ -144,6 +147,7 @@ async function claimWithFunds(n: number) {
     })
     .returning();
   setInvoiceProviderForTests(notConnected);
+  await publishedDecision(claim.id, 4200);
   const funds = await FundsService.recordFundsReceived({
     claimId: claim.id,
     amountEur: 4200,
@@ -203,7 +207,14 @@ describe('InvoicingService.issueForRelease', () => {
       status: 'pending',
       invoiceNumber: null,
     });
-    expect(view.releases[0].invoice?.error).toMatch(/LEXOFFICE_API_KEY/);
+    // Plain words for staff, also for rows written with the old text.
+    const error = view.releases[0].invoice?.error;
+    expect(error).toMatch(/Settings > Lexware Office/);
+    expect(error).not.toMatch(/LEXOFFICE_API_KEY/);
+    const none = await new NoopInvoiceProvider().createInvoice({
+      customer: { name: 'A. Example' },
+    } as never);
+    expect(none.error).toBe(error);
 
     setInvoiceProviderForTests(lexware);
     const calls = lexwareCalls;
@@ -213,7 +224,7 @@ describe('InvoicingService.issueForRelease', () => {
     expect(lexwareCalls).toBe(calls + 1);
     expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
 
-    // The superseded pending row is cancelled; one live invoice remains.
+    // One live invoice remains.
     const live = await db
       .select()
       .from(invoices)
@@ -233,12 +244,32 @@ describe('InvoicingService.issueForRelease', () => {
     expect(lexwareCalls).toBe(calls + 1);
   });
 
-  it('replaces a number typed in by hand on an open release', async () => {
+  it('replaces a number typed in by hand once staff looked in Lexware', async () => {
     const { releaseId } = await claimWithFunds(3);
     // How releases got numbers before the admin field was removed.
     await PayoutFlowService.setInvoiceNumber(releaseId, 'HAND-123');
     expect((await release(releaseId)).invoiceNumber).toBe('HAND-123');
 
+    setInvoiceProviderForTests(lexware);
+    await expect(
+      InvoicingService.issueForRelease(releaseId, null)
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await release(releaseId)).invoiceNumber).toBe('HAND-123');
+    const inv = await InvoicingService.issueForRelease(releaseId, null, {
+      confirmedAbsent: true,
+    });
+    expect(inv.status).toBe('issued');
+    expect((await release(releaseId)).invoiceNumber).toBe(inv.invoiceNumber);
+  });
+
+  it('CompanyPension: replaces such a number without asking', async () => {
+    const { claimId, releaseId } = await claimWithFunds(12, 'bav_cashout');
+    await PayoutFlowService.setInvoiceNumber(releaseId, 'HAND-123');
+    const view = await PayoutEscrowService.adminView(claimId);
+    expect(view.releases[0]).toMatchObject({
+      invoiceNumber: 'HAND-123',
+      typedInvoiceNumber: null,
+    });
     setInvoiceProviderForTests(lexware);
     const inv = await InvoicingService.issueForRelease(releaseId, null);
     expect(inv.status).toBe('issued');
