@@ -343,6 +343,8 @@ export interface AccountPanel {
   closed: boolean;
   /** Closed, and on file that it was not the client who ended it. */
   closedByUs: boolean;
+  /** Rejected or completed, also while its decision is shown. */
+  updatesEnded: boolean;
   /** ATLAES check / filing date / with the firm (preparing stage only). */
   preparingNote: string | null;
   heading: string;
@@ -2593,24 +2595,28 @@ export class ClientUpdatesService {
 
   // ---------------- client account ----------------
 
-  /** The client's case: the latest non-draft claim of this user. */
+  /**
+   * The client's case, of their claims that are not drafts:
+   * 1. DRV refunds before other case types (as PayoutFlowService.claimForUser);
+   * 2. open claims before closed ones (`isClosedCase`);
+   * 3. of open claims, one with something for the client to do first, so a
+   *    task on an older claim (e.g. own + spouse) is not hidden. A task on a
+   *    closed claim is a leftover and does not count;
+   * 4. the newest.
+   */
   static async findCaseForUser(userId: string): Promise<ClaimCaseRow | null> {
-    const [row] = await db
+    const rows: ClaimCaseRow[] = await db
       .select()
       .from(claimCase)
       .where(
         and(eq(claimCase.userId, userId), sql`${claimCase.status} <> 'draft'`)
       )
-      // Rejected claims last: their stored task is a leftover. Then a claim
-      // with something for the client to do, so a task on an older claim
-      // (e.g. own + spouse) is not hidden.
-      .orderBy(
-        sql`(${claimCase.status} = 'rejected')`,
-        sql`(${claimCase.status} <> 'rejected' and ${claimCase.openCustomerTask} is not null) desc`,
-        desc(claimCase.updatedAt)
-      )
-      .limit(1);
-    return row ?? null;
+      .orderBy(desc(claimCase.updatedAt));
+    const rank = (r: ClaimCaseRow) =>
+      (isClientUpdateCase(r) ? 0 : 3) +
+      (isClosedCase(r) ? 2 : r.openCustomerTask ? 0 : 1);
+    // The sort is stable: the newest stays first within a rank.
+    return rows.sort((a, b) => rank(a) - rank(b))[0] ?? null;
   }
 
   /**
@@ -2906,6 +2912,7 @@ export class ClientUpdatesService {
       stopped,
       closed,
       closedByUs: status === 'closed',
+      updatesEnded: isClosedCase(row),
       // Where a submitted application stands before the firm posts it.
       preparingNote:
         stage === 'preparing' && !stopped && !closed

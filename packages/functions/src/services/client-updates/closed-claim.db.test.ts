@@ -237,6 +237,7 @@ describe('a decision of the pension office on a rejected claim', () => {
       stage: 'decision',
       closed: false,
       stopped: false,
+      updatesEnded: true,
     });
     expect(await c.listed()).toBe('decision');
     expect(await c.opened()).toBe('decision');
@@ -319,6 +320,44 @@ describe('a client with several claims sees', () => {
       { ...rejected, updatedAt: daysAgo(0) }
     );
     expect(r.panel).toMatchObject({ claimId: r.b, closed: true });
+  });
+
+  const completed = { status: 'completed' };
+  const vbl = { caseType: 'vbl_refund' };
+
+  it.each([
+    ['a newer completed one', { ...completed, updatedAt: daysAgo(0) }],
+    [
+      'an older completed one with a leftover task',
+      { ...completed, openCustomerTask: task, updatedAt: daysAgo(9) },
+    ],
+    ['a newer VBL one', { ...vbl, updatedAt: daysAgo(0) }],
+  ])('the open DRV claim, not %s', async (_name, other) => {
+    const r = await both(other, { updatedAt: daysAgo(5) });
+    expect(r.panel).toMatchObject({ claimId: r.b, updatesEnded: false });
+  });
+
+  it('the newly rejected one, not an old completed one', async () => {
+    const r = await both(
+      { ...completed, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...rejected, updatedAt: daysAgo(0) }
+    );
+    expect(r.panel.claimId).toBe(r.b);
+  });
+
+  it('the rejected DRV claim, not an older open VBL one', async () => {
+    const r = await both(
+      { ...vbl, openCustomerTask: task, updatedAt: daysAgo(5) },
+      { ...rejected, updatedAt: daysAgo(0) }
+    );
+    expect(r.panel.claimId).toBe(r.b);
+  });
+
+  it('their only claim, whatever it is', async () => {
+    for (const fields of [vbl, { ...vbl, ...rejected }, completed, rejected]) {
+      const c = await newClaim(fields);
+      expect((await c.panel())?.claimId).toBe(c.claimId);
+    }
   });
 
   it('of two open ones, the one with a task, as before', async () => {

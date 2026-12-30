@@ -134,6 +134,13 @@ export default function ClaimWizardPage() {
           <div className="claims-wizard-submitted-content">
             <h2>{notice.title}</h2>
             <p>{notice.body}</p>
+            {notice.account ? (
+              <p>
+                <Link href="/account" className="claims-link">
+                  Go to your account
+                </Link>
+              </p>
+            ) : null}
             {notice.contact ? (
               <p>
                 <Link href="/contact-us" className="claims-link">

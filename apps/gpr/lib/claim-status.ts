@@ -33,10 +33,11 @@ const ENDED_LABELS: Record<ClaimEnding, string> = {
 const STATUS_LABELS: Partial<Record<ClaimStatus, string>> = {
   submitted: 'Submitted',
   processing: 'Under Review',
+  rejected: 'Requires Attention',
 };
 
 export function claimStatusLabel(claim: StatusFields): string {
-  const ended = endedAs(claim);
+  const ended = claim.accountStatus && endedAs(claim);
   if (ended) return ENDED_LABELS[ended];
   if (claim.status === 'draft') return 'In Progress';
   if (claim.status === 'completed') return 'Completed';
@@ -51,6 +52,8 @@ export interface ClaimNotice {
   body: string;
   /** Show the contact link below the text. */
   contact?: boolean;
+  /** Show the link to the account below the text. */
+  account?: boolean;
 }
 
 const NOTICES: Record<
@@ -78,7 +81,15 @@ const NOTICES: Record<
 /** With ATLAES or the law firm, not yet with the pension office. */
 const PREPARING_NOTICE: ClaimNotice = {
   title: 'We are preparing your application',
-  body: 'We have received your claim and are preparing your application for the pension office. You will receive updates by email.',
+  body: 'We have received your claim and are preparing your application for the pension office. You can follow the progress in your account.',
+  account: true,
+};
+
+/** Decision or payout stage; the account has the details. */
+const NEWS_NOTICE: ClaimNotice = {
+  title: 'There is news on your application',
+  body: 'You can see the details in your account.',
+  account: true,
 };
 
 /** Rejected, but the account shows the pension office's decision. */
@@ -115,8 +126,10 @@ export function claimNotice(claim: StatusFields): ClaimNotice {
     claim.accountStatus &&
     (claim.status === 'submitted' || claim.status === 'processing')
   )
-    return claim.accountStatus === 'preparing'
-      ? PREPARING_NOTICE
-      : NOTICES.processing;
+    return isDecided(claim.accountStatus)
+      ? NEWS_NOTICE
+      : claim.accountStatus === 'preparing'
+        ? PREPARING_NOTICE
+        : NOTICES.processing;
   return NOTICES[claim.status as keyof typeof NOTICES] ?? NOTICES.submitted;
 }

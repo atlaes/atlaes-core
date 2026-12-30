@@ -341,9 +341,15 @@ export function HomePanel({ data }: { data: AccountCase }) {
             <p>{HOME_COPY.howLong.approved}</p>
           </Card>
 
-          <Card title={HOME_COPY.howWeKeepYouUpdated.heading} as="h3" size="sm">
-            <p>{HOME_COPY.howWeKeepYouUpdated.text}</p>
-          </Card>
+          {data.updatesEnded ? null : (
+            <Card
+              title={HOME_COPY.howWeKeepYouUpdated.heading}
+              as="h3"
+              size="sm"
+            >
+              <p>{HOME_COPY.howWeKeepYouUpdated.text}</p>
+            </Card>
+          )}
 
           <LetterCard />
 
