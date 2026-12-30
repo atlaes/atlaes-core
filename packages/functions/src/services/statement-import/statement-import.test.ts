@@ -381,6 +381,62 @@ describe('matching', () => {
       expect(matchStatementLine(text, withAz(az)).claimId, az).toBeNull();
   });
 
+  it('a short or date-like AZ books only together with the name or the VSNR', () => {
+    const withAz = (lawFirmRef: string) => [
+      {
+        claimId: 'ref',
+        firstName: 'Ana',
+        lastName: 'Silva',
+        vsnr: '10140388S501',
+        lawFirmRef,
+      },
+    ];
+    for (const [text, az] of [
+      ['Miete 10704 Berlin', '10704'],
+      ['Rechnung 7', '7'],
+      ['Erstattung vom 20.12.2026', '20.12.2026'],
+      ['Erstattung vom 20/12/2026', '20/12/2026'],
+      ['Erstattung 2026-12-20', '2026-12-20'],
+      ['Rente 12/2026', '12/2026'],
+    ]) {
+      const alone = matchStatementLine(text, withAz(az));
+      expect(alone, az).toEqual({
+        claimId: null,
+        reason: 'az_only',
+        suggestions: ['ref'],
+      });
+      // The last name alone is not enough either.
+      expect(
+        matchStatementLine(`${text} Silva`, withAz(az)).claimId,
+        az
+      ).toBeNull();
+      expect(
+        matchStatementLine(`${text} Silva, Ana`, withAz(az))
+      ).toMatchObject({ claimId: 'ref', reason: 'az+name' });
+      expect(
+        matchStatementLine(`${text} 10 140388 S 501`, withAz(az)).claimId,
+        az
+      ).toBe('ref');
+    }
+    // The usual format is sure on its own, as before.
+    for (const az of ['06152-26', '12345-26'])
+      expect(matchStatementLine(`Zahlung ${az}`, withAz(az))).toMatchObject({
+        claimId: 'ref',
+        reason: 'az',
+      });
+  });
+
+  it('one AZ on two cases matches neither', () => {
+    const two = ['a', 'b'].map((claimId) => ({
+      claimId,
+      firstName: 'Ana',
+      lastName: claimId === 'a' ? 'Silva' : 'Costa',
+      vsnr: null,
+      lawFirmRef: '06152-26',
+    }));
+    expect(matchStatementLine('Zahlung 06152-26', two).claimId).toBeNull();
+  });
+
   it('does not match a last name inside another word', () => {
     expect(matchStatementLine('CHENNAI MEI TRANSFER', cases).reason).toBe(
       'none'

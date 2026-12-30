@@ -80,6 +80,7 @@ export const MATCH_REASONS: Record<string, string> = {
   az: 'Aktenzeichen im Verwendungszweck',
   'vsnr+name': 'Versicherungsnummer und Name im Verwendungszweck',
   vsnr: 'Versicherungsnummer im Verwendungszweck',
+  az_only: 'nur ein kurzes Aktenzeichen gefunden',
   name_only: 'nur der Name gefunden',
   ambiguous: 'mehrere Mandate passen',
   none: 'keine Versicherungsnummer und kein Name im Verwendungszweck',

@@ -378,6 +378,8 @@ function reconciliationText(l: ReconciliationLine): string {
     'ATLAES übernimmt die Zuordnung. Bis dahin bleibt der Betrag offen.';
   if (l.matchReason === 'name_only')
     return `Im Verwendungszweck steht ein Name, aber keine Versicherungsnummer. ${tail}`;
+  if (l.matchReason === 'az_only')
+    return `Das Aktenzeichen allein ist hier nicht eindeutig. ${tail}`;
   if (l.matchReason === 'ambiguous')
     return `Der Verwendungszweck passt zu mehreren Mandaten. ${tail}`;
   return `Im Verwendungszweck stehen weder Versicherungsnummer noch Name. ${tail}`;

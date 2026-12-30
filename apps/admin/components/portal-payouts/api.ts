@@ -118,6 +118,7 @@ export type MatchReason =
   | 'az'
   | 'vsnr+name'
   | 'vsnr'
+  | 'az_only'
   | 'name_only'
   | 'ambiguous'
   | 'none';

@@ -9,6 +9,9 @@
  *    or "az"), unless a VSNR in the reference points at a different case
  *    (then "ambiguous"). DRV puts the firm's AZ on its refund payments and
  *    test cases often carry a dummy VSNR, so this is the surest key.
+ *  - An Aktenzeichen of five digits or fewer, or one that reads as a date,
+ *    turns up in payment references by chance: it counts only together
+ *    with the client's full name or VSNR, alone it is a suggestion.
  *  - VSNR found in the reference (spaces ignored) for exactly one case →
  *    matched ("vsnr+name" when the case's last name is also there, else
  *    "vsnr").
@@ -34,6 +37,7 @@ export type MatchReason =
   | 'az'
   | 'vsnr+name'
   | 'vsnr'
+  | 'az_only'
   | 'name_only'
   | 'ambiguous'
   | 'none';
@@ -94,6 +98,18 @@ export function containsRef(normRef: string, ref: string | null | undefined) {
   return normRef.includes(norm);
 }
 
+/** "10704", "20.12.2026", "2026-12-20", "12/2026": see the rules above. */
+export function isWeakRef(ref: string | null | undefined): boolean {
+  const r = (ref ?? '').trim();
+  const day = '(0?[1-9]|[12]\\d|3[01])';
+  const month = '(0?[1-9]|1[0-2])';
+  const year = '(19|20)\\d{2}';
+  const s = '\\s*[./ -]\\s*';
+  return new RegExp(
+    `^(\\d{1,5}|${day}${s}${month}${s}${year}|${year}${s}${month}${s}${day}|${month}${s}${year})$`
+  ).test(r);
+}
+
 export function matchStatementLine(
   reference: string,
   candidates: MatchCandidate[],
@@ -108,7 +124,18 @@ export function matchStatementLine(
     return v.length >= 10 && compactRef.includes(v);
   });
 
-  const byAz = candidates.filter((c) => containsRef(normRef, c.lawFirmRef));
+  const weakAz = candidates.filter(
+    (c) =>
+      isWeakRef(c.lawFirmRef) && normRef.includes(normalizeText(c.lawFirmRef!))
+  );
+  const byAz = candidates.filter((c) =>
+    isWeakRef(c.lawFirmRef)
+      ? weakAz.includes(c) &&
+        (byVsnr.includes(c) ||
+          (containsName(normRef, c.lastName) &&
+            containsName(normRef, c.firstName)))
+      : containsRef(normRef, c.lawFirmRef)
+  );
   if (byAz.length === 1) {
     const c = byAz[0];
     if (byVsnr.length && !byVsnr.some((v) => v.claimId === c.claimId)) {
@@ -168,6 +195,12 @@ export function matchStatementLine(
       suggestions: byName.map((c) => c.claimId),
     };
   }
+  if (weakAz.length)
+    return {
+      claimId: null,
+      reason: weakAz.length === 1 ? 'az_only' : 'ambiguous',
+      suggestions: weakAz.map((c) => c.claimId),
+    };
   return { claimId: null, reason: 'none', suggestions: [] };
 }
 
@@ -176,6 +209,7 @@ export const MATCH_REASON_TEXT: Record<MatchReason, string> = {
   az: 'Aktenzeichen in reference',
   'vsnr+name': 'VSNR and name in reference',
   vsnr: 'VSNR in reference',
+  az_only: 'Short or date-like Aktenzeichen only — needs ATLAES confirmation',
   name_only: 'Name only — needs ATLAES confirmation',
   ambiguous: 'Several cases fit',
   none: 'no VSNR or name in reference',
