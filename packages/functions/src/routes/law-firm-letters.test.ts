@@ -153,6 +153,17 @@ async function letterNamed(fileName: string) {
   return LawFirmLettersService.getAdmin(rows[0].id);
 }
 
+/** A German reader read the original: the letter can be closed. */
+const readOriginal = async (id: string, token: string) => {
+  const res = await request(
+    'POST',
+    `/api/admin/letters/${id}/original-checked`,
+    token,
+    { outcome: 'checked', note: 'Read the original' }
+  );
+  expect(res.status).toBe(200);
+};
+
 describe('Return channel', () => {
   let firmA: typeof lawFirms.$inferSelect;
   let firmB: typeof lawFirms.$inferSelect;
@@ -529,6 +540,7 @@ describe('Return channel', () => {
     });
 
     it('notify client: logs the info request and drafts the E2A update', async () => {
+      await readOriginal(nameOnlyId, adminUser.token);
       const res = await request(
         'POST',
         `/api/admin/letters/${nameOnlyId}/complete`,
@@ -562,6 +574,7 @@ describe('Return channel', () => {
     });
 
     it('record decision: hands the Bescheid to the payout flow', async () => {
+      await readOriginal(matchedId, adminUser.token);
       deps.download = async () =>
         Buffer.from(
           await specimenLetterPdf(SPECIMEN_LETTERS.refundDecision.text)
@@ -699,6 +712,7 @@ describe('Return channel', () => {
         'fix-no-due.pdf'
       );
       expect(letter.case?.claimId).toBe(c.id);
+      await readOriginal(letter.id, adminUser.token);
       const res = await complete(letter.id, {
         action: 'notify_client',
         customerAction: 'Upload a copy of your passport',
@@ -742,6 +756,7 @@ describe('Return channel', () => {
         'fix-rejection.pdf'
       );
       expect(letter.letterType).toBe('rejection');
+      await readOriginal(letter.id, adminUser.token);
       const res = await complete(letter.id, {
         action: 'record_decision',
         confirmRefundDecision: true,
@@ -785,6 +800,7 @@ describe('Return channel', () => {
         'Herrn\nNils Verhoeven\nVSNR 12010190V515\nWir haben Ihre Unterlagen erhalten.';
       const letter = await letterText(text, 'fix-receipt.pdf');
       expect(letter.letterType).toBe('other');
+      await readOriginal(letter.id, adminUser.token);
       deps.download = async () => Buffer.from(await specimenLetterPdf(text));
       // Not read as a decision: staff have to confirm first …
       const first = await complete(letter.id, { action: 'record_decision' });

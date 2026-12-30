@@ -18,6 +18,14 @@
  */
 
 import { publishedOn } from '../drv-letters/decision-copies';
+import { originalBlock } from '../drv-letters/original-check';
+import { letterBadges, type LetterBadge } from '../drv-letters/facts';
+import {
+  expectText,
+  startTranslation,
+  storeText,
+} from '../drv-letters/translation';
+import { joinOcrPages } from '../drv-refund-decision-extraction';
 import { createHash, randomUUID } from 'crypto';
 import { and, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -133,6 +141,8 @@ export interface AdminLetterView extends LetterView {
    * claim: when. Staff check whether it is the same letter.
    */
   decisionPublishedAt: string | null;
+  /** Read deadline, and whether a German reader is needed; null: no text. */
+  reading: LetterBadge | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;
@@ -345,9 +355,11 @@ export class LawFirmLettersService {
     await uploadFile(s3Key, buf, file.type);
 
     let text: string | null = null;
+    let pages: string[] = [];
     let ocrError: string | null = null;
     try {
-      text = await deps.ocr({ buf, name: fileName, type: file.type });
+      pages = [await deps.ocr({ buf, name: fileName, type: file.type })].flat();
+      text = joinOcrPages(pages);
     } catch (error) {
       ocrError = error instanceof Error ? error.message : String(error);
       logger.warn('Return channel: OCR failed', { firmId, ocrError });
@@ -375,6 +387,7 @@ export class LawFirmLettersService {
       }
     }
 
+    let stored: string | null = null;
     const receipt = await db.transaction(async (tx: any) => {
       // The same file sent twice at the same moment (a retry while the first
       // is still being read) is one letter.
@@ -448,12 +461,16 @@ export class LawFirmLettersService {
         },
         ipAddress: input.ip ?? null,
       });
+      await expectText(tx, row.id);
+      await storeText(tx, row.id, text ? pages : null);
       await StaffTaskSources.letterReceived(tx, row.id);
+      stored = row.id;
       return {
         duplicate: false,
         receivedAt: row.createdAt.toISOString(),
       };
     });
+    if (stored) startTranslation(stored);
     if (receipt.duplicate)
       await deleteFile(s3Key).catch((error) =>
         logger.warn('Return channel: second copy not removed', {
@@ -565,17 +582,19 @@ export class LawFirmLettersService {
       for (const id of r.letter.candidateClaimIds ?? []) caseIds.add(id);
     }
     const letterIds = (rows as Row[]).map((r) => r.letter.id);
-    const [cases, caseTypes, outside, copies, published] = await Promise.all([
-      casesById([...caseIds]),
-      caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
-      handoffsOf('letter', letterIds),
-      sameFiles((rows as Row[]).map((r) => r.letter.fileSha256)),
-      publishedOn(
-        (rows as Row[]).flatMap((r) =>
-          isOpenDecision(r.letter) ? (r.letter.claimId ?? []) : []
-        )
-      ),
-    ]);
+    const [cases, caseTypes, outside, copies, published, badges] =
+      await Promise.all([
+        casesById([...caseIds]),
+        caseTypesById((rows as Row[]).flatMap((r) => r.letter.claimId ?? [])),
+        handoffsOf('letter', letterIds),
+        sameFiles((rows as Row[]).map((r) => r.letter.fileSha256)),
+        publishedOn(
+          (rows as Row[]).flatMap((r) =>
+            isOpenDecision(r.letter) ? (r.letter.claimId ?? []) : []
+          )
+        ),
+        letterBadges((rows as Row[]).map((r) => r.letter)),
+      ]);
     return (rows as Row[]).map((r) => ({
       id: r.letter.id,
       fileName: r.letter.fileName,
@@ -609,6 +628,7 @@ export class LawFirmLettersService {
       decisionPublishedAt: isOpenDecision(r.letter)
         ? (published.get(r.letter.claimId!) ?? null)
         : null,
+      reading: badges.get(r.letter.id) ?? null,
       fileType: r.letter.fileType,
       fileSize: r.letter.fileSize,
       ocrStatus: r.letter.ocrStatus,
@@ -848,6 +868,8 @@ export class LawFirmLettersService {
     if (letter.nextStepStatus !== 'pending') {
       throw new LetterError('Invalid: the next step was already released', 409);
     }
+    const block = await originalBlock(letter, input.action);
+    if (block) throw new LetterError(block, 409, 'original_unchecked');
     const claimId = letter.claimId;
     let result: Record<string, unknown> = {};
 

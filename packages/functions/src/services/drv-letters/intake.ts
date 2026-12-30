@@ -29,7 +29,10 @@ import {
   matchLetter,
 } from '../law-firm-letters/extract';
 import { checkKnownCase } from './known-case';
+import { joinOcrPages } from '../drv-refund-decision-extraction';
 import { closeCertainCopies } from './decision-copies';
+import { syncOriginalTask } from './original-check';
+import { expectText, startTranslation, storeText } from './translation';
 import {
   CASE_COLUMNS,
   deps,
@@ -158,6 +161,8 @@ export async function takeIn(input: LetterIntake): Promise<string | null> {
         emailFrom: input.emailFrom?.trim() || null,
       },
     });
+    // Older letters (the transfer) are worked as they always were.
+    if (!input.createdAt) await expectText(tx, row.id);
     await StaffTaskSources.letterReceived(tx, row.id);
     return row.id as string;
   });
@@ -180,15 +185,18 @@ export async function readLetter(
   if (!letter) return;
 
   let text: string | null = null;
+  let pages: string[] | null = null;
   let ocrError: string | null = null;
   try {
     const buf = opts.bytes ?? Buffer.from(await deps.download(letter.s3Key));
-    text =
-      (await deps.ocr({
+    pages = [
+      await deps.ocr({
         buf,
         name: letter.fileName,
         type: letter.fileType,
-      })) || null;
+      }),
+    ].flat();
+    text = joinOcrPages(pages) || null;
   } catch (error) {
     ocrError = error instanceof Error ? error.message : String(error);
     logger.warn('DRV letter not read', { letterId, ocrError });
@@ -288,12 +296,19 @@ export async function readLetter(
         resourceId: letterId,
         details: { read: !!text, ocrError, claimId },
       });
+    await storeText(tx, letterId, text ? pages : null);
     if (waiting)
       await StaffTaskSources.letterChanged(tx, letterId, {
         actorId: opts.actorId ?? null,
         reason: claimId ? 'Matched to a claim' : 'Read, not matched',
       });
+    else
+      await syncOriginalTask(tx, letterId, {
+        actorId: opts.actorId ?? null,
+        reason: 'Read',
+      });
   });
+  startTranslation(letterId);
 }
 
 const reading = new Set<Promise<void>>();

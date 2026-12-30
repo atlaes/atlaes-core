@@ -20,6 +20,10 @@ export const SCHEDULED_JOBS = {
     label: 'Retention trial runs (a list only, nothing is deleted)',
     dailyAtUtc: '05:30',
   },
+  letter_reading: {
+    label: 'DRV letters whose reading or translation got stuck',
+    dailyAtUtc: '05:45',
+  },
 } as const satisfies Record<string, { label: string; dailyAtUtc: string }>;
 export type ScheduledJob = keyof typeof SCHEDULED_JOBS;
 export const SCHEDULED_JOB_KEYS = Object.keys(SCHEDULED_JOBS) as ScheduledJob[];
@@ -44,6 +48,10 @@ export function itemProblems(
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;
+  }
+  if (job === 'letter_reading') {
+    const failed = count(result?.failed);
+    return failed ? `${failed} letters could not be taken up` : null;
   }
   if (job === 'payout_emails') {
     const invoices = result?.invoices as Record<string, unknown> | null;

@@ -169,6 +169,10 @@ describe('one queue for every route', () => {
     expect(res.status).toBe(200);
     expect(res.body.letter).toMatchObject({ id: l.id, status: 'matched' });
     // Handled: a retry must not undo it.
+    await call('manager', 'POST', `${path}/original-checked`, {
+      outcome: 'checked',
+      note: 'Read',
+    });
     await call('case_manager', 'POST', `${path}/complete`, {
       action: 'mark_handled',
       note: 'Read',

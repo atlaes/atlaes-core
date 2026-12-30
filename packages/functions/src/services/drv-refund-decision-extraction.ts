@@ -86,7 +86,7 @@ const FIELD_NAMES = [
 // Canonical spellings of the DRV carriers, matched case-insensitively
 // against the OCR'd office name so the letter always cites the official
 // name.
-const DRV_OFFICES = [
+export const DRV_OFFICES = [
   'Deutsche Rentenversicherung Bund',
   'Deutsche Rentenversicherung Knappschaft-Bahn-See',
   'Deutsche Rentenversicherung Baden-Württemberg',
@@ -160,11 +160,12 @@ export async function extractDrvRefundDecisionDetails({
 }
 
 /**
- * Mistral OCR only, no field extraction: the letter text as markdown
- * (return channel, services/law-firm-letters). Throws the config/provider
- * errors above.
+ * Mistral OCR only, no field extraction: the letter text as markdown, one
+ * text per page and uncut (services/drv-letters). A page without readable
+ * text stays, empty: staff have to see that it is there. Throws the
+ * config/provider errors above.
  */
-export async function ocrDocumentText({
+export async function ocrDocumentPages({
   fileBuffer,
   fileName,
   mimeType,
@@ -176,14 +177,14 @@ export async function ocrDocumentText({
   mimeType: string;
   apiKey?: string;
   ocrModel?: string;
-}): Promise<string> {
+}): Promise<string[]> {
   if (!apiKey) {
     throw new DrvRefundDecisionExtractionConfigError(
       'MISTRAL_API_KEY is not configured'
     );
   }
   try {
-    return await requestMistralOcr({
+    return await requestMistralOcrPages({
       fileBuffer,
       fileName,
       mimeType,
@@ -200,7 +201,19 @@ export async function ocrDocumentText({
   }
 }
 
-async function requestMistralOcr({
+/** The pages as one text, for the rules and extractions that read it. */
+export function joinOcrPages(pages: string[]): string {
+  const rawText = pages.filter(Boolean).join('\n\n').trim();
+  return rawText.length > MAX_OCR_TEXT_CHARS
+    ? rawText.slice(0, MAX_OCR_TEXT_CHARS)
+    : rawText;
+}
+
+const requestMistralOcr = async (
+  input: Parameters<typeof requestMistralOcrPages>[0]
+): Promise<string> => joinOcrPages(await requestMistralOcrPages(input));
+
+async function requestMistralOcrPages({
   fileBuffer,
   fileName,
   mimeType,
@@ -215,7 +228,7 @@ async function requestMistralOcr({
   ocrModel: string;
   /** The upload's shared Mistral time budget, if any. */
   deadline?: MistralDeadline;
-}): Promise<string> {
+}): Promise<string[]> {
   const dataUrl = `data:${mimeType};base64,${fileBuffer.toString('base64')}`;
   const document =
     mimeType === 'application/pdf'
@@ -256,23 +269,16 @@ async function requestMistralOcr({
     );
   }
 
-  const pages = Array.isArray(responseJson?.pages) ? responseJson.pages : [];
-  const rawText = pages
-    .map((page: { markdown?: unknown }) =>
-      typeof page?.markdown === 'string' ? page.markdown : ''
-    )
-    .filter(Boolean)
-    .join('\n\n')
-    .trim();
-
-  if (!rawText) {
+  const raw = Array.isArray(responseJson?.pages) ? responseJson.pages : [];
+  const pages: string[] = raw.map((page: { markdown?: unknown }) =>
+    typeof page?.markdown === 'string' ? page.markdown : ''
+  );
+  if (!pages.join('').trim()) {
     throw new DrvRefundDecisionExtractionProviderError(
       'DRV refund decision OCR returned no readable text'
     );
   }
-  return rawText.length > MAX_OCR_TEXT_CHARS
-    ? rawText.slice(0, MAX_OCR_TEXT_CHARS)
-    : rawText;
+  return pages;
 }
 
 async function requestMistralExtraction({

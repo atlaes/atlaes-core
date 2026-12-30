@@ -20,7 +20,7 @@ import {
   type LetterChannel,
   type LetterMatchMethod,
 } from '../../drizzle/schema/law-firm-letters';
-import { ocrDocumentText } from '../drv-refund-decision-extraction';
+import { ocrDocumentPages } from '../drv-refund-decision-extraction';
 import { firmClaimScope } from '../law-firm';
 import { isSurvivorClaim } from '../survivor-claim';
 import {
@@ -34,8 +34,13 @@ export type LetterRow = typeof lawFirmLetters.$inferSelect;
 export const OCR_TEXT_MAX = 20_000;
 
 export const deps = {
-  ocr: (file: { buf: Buffer; name: string; type: string }) =>
-    ocrDocumentText({
+  /** One text per page, or one text when the pages are not known. */
+  ocr: (file: {
+    buf: Buffer;
+    name: string;
+    type: string;
+  }): Promise<string | string[]> =>
+    ocrDocumentPages({
       fileBuffer: file.buf,
       fileName: file.name,
       mimeType: file.type,

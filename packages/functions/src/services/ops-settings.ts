@@ -42,6 +42,8 @@
  *   and to which (same chapter). No manager by default: to all of them.
  * - "statement_warning": calendar days without a bank statement from the law
  *   firm until Funds received warns about it (same handover, ch. 07).
+ * - "letter_translation": English translation of DRV letters (`enabled`,
+ *   default off) and who may check a German original (`german_readers`).
  * - "statement_import": `confirm_every_file` (default on): nothing of a bank
  *   statement is booked before a person confirmed its summary
  *   (services/statement-import/confirm.ts).
@@ -307,6 +309,18 @@ export type PayoutCompletionSetting = z.output<
 export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
   payoutCompletionSettingSchema.parse({});
 
+export const letterTranslationSettingSchema = z.object({
+  /** Off: no letter text is sent to the translation service. */
+  enabled: z.boolean().default(false),
+  /** Staff who may check a German original, besides the managers. */
+  german_readers: z.array(z.string().uuid()).max(50).default([]),
+});
+export type LetterTranslationSetting = z.output<
+  typeof letterTranslationSettingSchema
+>;
+export const DEFAULT_LETTER_TRANSLATION: LetterTranslationSetting =
+  letterTranslationSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -324,6 +338,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   upload_check: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  /** A German reader: a manager, or named in `letter_translation`. */
+  letter_original: taskOwner,
   outside_payment: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
@@ -358,6 +374,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   upload_check: taskTarget('upload_check'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
+  letter_original: taskTarget('letter_original'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
@@ -595,6 +612,11 @@ const SETTINGS = {
     label: 'Bank statements: a person confirms every file',
     schema: statementImportSettingSchema,
     fallback: DEFAULT_STATEMENT_IMPORT as unknown,
+  },
+  letter_translation: {
+    label: 'DRV letters: English translation and German readers',
+    schema: letterTranslationSettingSchema,
+    fallback: DEFAULT_LETTER_TRANSLATION as unknown,
   },
 } as const;
 
@@ -839,6 +861,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('Ops setting load failed', toErrorMeta(error));
       return DEFAULT_STATEMENT_IMPORT;
+    }
+  }
+
+  /** When the setting cannot be read, nothing is sent for translation. */
+  static async letterTranslation(): Promise<LetterTranslationSetting> {
+    try {
+      return view('letter_translation', await load())
+        .value as LetterTranslationSetting;
+    } catch (error) {
+      logger.error('Ops setting load failed', toErrorMeta(error));
+      return DEFAULT_LETTER_TRANSLATION;
     }
   }
 
