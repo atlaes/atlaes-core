@@ -50,6 +50,7 @@ import { readinessGated } from '../payout-flow/readiness';
 import {
   clientContactLog,
   clientLetters,
+  clientTaskDocumentColumns,
   clientTaskDocuments,
   clientUpdateTasks,
   type ClientUpdateTemplate,
@@ -2565,7 +2566,7 @@ export class ClientUpdatesService {
         .where(eq(clientLetters.claimId, claimId))
         .orderBy(desc(clientLetters.createdAt)),
       db
-        .select({ doc: clientTaskDocuments, document: documents })
+        .select({ doc: clientTaskDocumentColumns, document: documents })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(eq(clientTaskDocuments.claimId, claimId))
@@ -2783,7 +2784,7 @@ export class ClientUpdatesService {
         .innerJoin(documents, eq(documents.id, clientLetters.documentId))
         .where(eq(clientLetters.claimId, row.id)),
       db
-        .select({ doc: clientTaskDocuments, document: documents })
+        .select({ doc: clientTaskDocumentColumns, document: documents })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(eq(clientTaskDocuments.claimId, row.id)),

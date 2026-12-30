@@ -3,15 +3,37 @@
  * the staff routes, the client's account, the staff tasks, earlier
  * versions of a document and the take-over of the single task before it.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { randomUUID } from 'crypto';
 import { Hono } from 'hono';
 import { and, eq, inArray, sql } from 'drizzle-orm';
+
+// What would have gone out; nothing does.
+const mails = vi.hoisted(() => ({
+  sent: [] as { to: string; text: string }[],
+  works: true,
+}));
+vi.mock('../services/email', async (original) => {
+  const send = async (to: string, d: object) => {
+    if (mails.works) mails.sent.push({ to, text: JSON.stringify(d) });
+    return mails.works;
+  };
+  return {
+    ...(await original<object>()),
+    sendClientMessageEmail: send,
+    sendClaimCorrectionRequestEmail: send,
+  };
+});
+
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimsTable,
+  claimWorkflowStates,
+} from '../drizzle/schema/claims';
 import {
   claimDocumentVersions,
   clientRequestEvents,
@@ -24,11 +46,17 @@ import {
   profiles,
   users,
 } from '../drizzle/schema/shared';
+import { clientTaskDocuments } from '../drizzle/schema/client-updates';
 import { staffRoles } from '../drizzle/schema/staff-roles';
+import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
 import { openRequest } from '../services/client-requests';
 import { ClientUpdatesService } from '../services/client-updates';
+import {
+  OpsSettingsService,
+  clearOpsSettingsCache,
+} from '../services/ops-settings';
 import { E2eCleanupService } from '../services/e2e-cleanup';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import type { StaffRole } from '../utils/staff-roles';
@@ -53,6 +81,9 @@ const today = todayBerlin();
 const inDays = (n: number) => addDaysIso(today, n);
 /** The day itself, or the next Berlin working day. */
 const workday = (day: string) => taskDueDate('client_request', day, [], 0);
+/** The day itself, or the last Berlin working day before it. */
+const workdayBefore = (day: string): string =>
+  workday(day) === day ? day : workdayBefore(addDaysIso(day, -1));
 
 async function makeUser(who: string, staffRole?: StaffRole, email?: string) {
   const role = staffRole ? 'admin' : 'user';
@@ -601,6 +632,17 @@ describe('"I need help" and "I need more time"', () => {
       dueDate: workday(today),
     });
     await help(c.who, id, 'And in English?');
+    // Pressed again: nothing new. Too many: they are told we have it.
+    await help(c.who, id, 'And in English?');
+    await help(c.who, id);
+    const asked = async () =>
+      (await list(c.claimId)).requests
+        .find((r: any) => r.id === id)
+        .history.filter((h: any) => h.action === 'help_asked').length;
+    expect(await asked()).toBe(2);
+    for (let i = 3; i <= 10; i++) await help(c.who, id, `Question ${i}`);
+    expect((await help(c.who, id, 'One more')).status).toBe(409);
+    expect(await asked()).toBe(10);
     expect(
       (await tasksOf(c.claimId)).filter((t) => t.type === 'client_request')
     ).toHaveLength(1);
@@ -662,10 +704,20 @@ describe('"I need help" and "I need more time"', () => {
 
     // Later than the office allows: amber, and the same task moves.
     await moreTime(c.who, id, inDays(20));
+    // The office moves its date: the look at it moves with it.
+    const dates = (officeDeadline: string) =>
+      act(id, 'dates', { officeDeadline, reason: 'New letter' });
+    expect((await dates(inDays(8))).status).toBe(200);
+    expect(await taskOf(c.claimId, key)).toMatchObject({
+      dueDate: workdayBefore(inDays(8)),
+    });
+    expect((await dates(inDays(15))).status).toBe(200);
     expect(await view()).toMatchObject({ lateForOffice: true });
     expect(await taskOf(c.claimId, key)).toMatchObject({
       id: task.id,
-      dueDate: workday(inDays(20)),
+      // Not after the office's date.
+      dueDate: workdayBefore(inDays(15)),
+      hardDeadline: inDays(15),
     });
     // The client is not told of the office's date by it.
     expect(JSON.stringify(await toDo(c.who))).not.toContain(inDays(15));
@@ -678,6 +730,46 @@ describe('"I need help" and "I need more time"', () => {
     });
     expect(await view()).toMatchObject({ expectedDate: null });
     expect((await moreTime(c.who, id, inDays(10))).body.code).toBe('received');
+  });
+
+  it('more time ends: asking again does not start a new count', async () => {
+    const c = await newCase();
+    const [id] = await ask(c.claimId, [{ text: 'A file' }]);
+    const until = async () => (await toDo(c.who)).tasks[0].moreTimeUntil;
+    expect(await until()).toBe(inDays(180));
+    expect((await moreTime(c.who, id, inDays(30))).status).toBe(200);
+    // The first time was 100 days ago.
+    await db
+      .update(clientRequestEvents)
+      .set({ createdAt: new Date(Date.now() - 100 * 86400000) })
+      .where(
+        and(
+          eq(clientRequestEvents.requestId, id),
+          eq(clientRequestEvents.action, 'more_time')
+        )
+      );
+    expect(await until()).toBe(inDays(80));
+    expect((await moreTime(c.who, id, inDays(81))).status).toBe(400);
+    expect((await moreTime(c.who, id, inDays(80))).status).toBe(200);
+    // The setting decides.
+    await OpsSettingsService.set(
+      'client_more_time',
+      { maxDays: 90 },
+      { id: ids.manager }
+    );
+    try {
+      expect(await until()).toBeNull();
+      expect((await moreTime(c.who, id, inDays(1))).status).toBe(400);
+    } finally {
+      await db
+        .delete(opsSettings)
+        .where(eq(opsSettings.key, 'client_more_time'));
+      clearOpsSettingsCache();
+    }
+    // ATLAES asks again: a new round, a new count.
+    await upload(c.who, id);
+    await act(id, 'reopen', { reason: 'The other side' });
+    expect(await until()).toBe(inDays(180));
   });
 
   it('staff settle the date; the request counts from its own again', async () => {
@@ -772,7 +864,6 @@ describe('the single task before migration 0075', () => {
     const second = randomUUID();
     const review = await newCase({ reviewStatus: 'changes_requested' });
     const office = await newCase();
-    const broken = await newCase();
     await setTask(review.claimId, {
       id: first,
       text: 'A clearer scan',
@@ -792,7 +883,6 @@ describe('the single task before migration 0075', () => {
       createdAt: '2026-12-11T08:00:00.000Z',
       documentsReceivedAt: '2026-12-12T08:00:00.000Z',
     });
-    await setTask(broken.claimId, { id: 'x', text: 'No id' });
     const before = await claimRow(office.claimId);
     await backfill();
     const read = () =>
@@ -800,11 +890,7 @@ describe('the single task before migration 0075', () => {
         .select()
         .from(clientRequests)
         .where(
-          inArray(clientRequests.claimId, [
-            review.claimId,
-            office.claimId,
-            broken.claimId,
-          ])
+          inArray(clientRequests.claimId, [review.claimId, office.claimId])
         )
         .orderBy(clientRequests.createdAt);
     expect(await read()).toMatchObject([
@@ -842,6 +928,371 @@ describe('the single task before migration 0075', () => {
     expect(events).toHaveLength(1);
     // The link in the e-mail already sent still works.
     expect((await upload(office.who, second)).status).toBe(200);
+  });
+
+  it('a value that cannot be read never stops it: empty, noted, counted', async () => {
+    const cases: [string, unknown, object][] = [
+      [
+        'an impossible date',
+        { id: randomUUID(), text: 'A', dueDate: '2026-02-30' },
+        { text: 'A', dueDate: null, importNote: 'due date 2026-02-30' },
+      ],
+      [
+        'a date in words',
+        { id: randomUUID(), text: 'B', dueDate: 'next week' },
+        { text: 'B', dueDate: null, importNote: 'due date next week' },
+      ],
+      [
+        'no usable id',
+        { id: 'x', text: 'C' },
+        { text: 'C', importNote: 'id x' },
+      ],
+      [
+        'impossible times, but an answer',
+        {
+          id: randomUUID(),
+          text: 'D',
+          createdAt: 'some day',
+          documentsReceivedAt: '2026-13-01T00:00:00Z',
+        },
+        {
+          state: 'received',
+          receivedAt: expect.any(Date),
+          importNote: 'created some day; received 2026-13-01T00:00:00Z',
+        },
+      ],
+      [
+        'no text',
+        { id: randomUUID(), text: ' ' },
+        { text: 'Upload requested documents', importNote: 'no text' },
+      ],
+      ['not a task', 'hello', { importNote: expect.stringContaining('hello') }],
+      ['nothing wrong', { id: randomUUID(), text: 'E' }, { importNote: null }],
+    ];
+    const made = [];
+    for (const [, task] of cases) {
+      const c = await newCase();
+      await setTask(c.claimId, task);
+      made.push(c.claimId);
+    }
+    await backfill();
+    // The stand-in for an id is the same again.
+    await backfill();
+    const read = await db
+      .select()
+      .from(clientRequests)
+      .where(inArray(clientRequests.claimId, made));
+    for (const [n, [what, , expected]] of cases.entries()) {
+      const rows = read.filter(
+        (r: { claimId: string }) => r.claimId === made[n]
+      );
+      expect(rows, what).toHaveLength(1);
+      expect(rows[0], what).toMatchObject(expected);
+    }
+    // Staff see what could not be read.
+    expect((await list(made[0])).requests[0].importNote).toBe(
+      'due date 2026-02-30'
+    );
+  });
+
+  it('two claims with the same id keep a request each', async () => {
+    const id = randomUUID();
+    const a = await newCase();
+    const b = await newCase();
+    for (const c of [a, b]) await setTask(c.claimId, { id, text: 'Same' });
+    await backfill();
+    for (const c of [a, b])
+      expect((await list(c.claimId)).requests).toHaveLength(1);
+  });
+
+  it('until it has run, the pages show the task and nothing is lost', async () => {
+    const c = await newCase({ reviewStatus: 'changes_requested' });
+    const id = randomUUID();
+    await setTask(c.claimId, {
+      id,
+      text: 'A clearer scan',
+      dueDate: inDays(4),
+      button: 'Upload',
+      source: 'review',
+      documentRole: 'passport',
+    });
+    const passport = await attach(c.claimId, c.who, 'passport');
+    await db.insert(clientTaskDocuments).values({
+      claimId: c.claimId,
+      customerTaskId: id,
+      documentId: passport,
+      uploadedBy: ids[c.who],
+    });
+    const names = [
+      'TABLE claims.client_requests RENAME TO client_requests',
+      'TABLE claims.client_request_events RENAME TO client_request_events',
+      'TABLE claims.claim_document_versions RENAME TO claim_document_versions',
+      'TABLE claims.client_task_documents RENAME COLUMN round TO round',
+      'TABLE claims.client_task_documents RENAME COLUMN removed_at TO removed_at',
+    ];
+    const hide = async (yes: boolean) => {
+      for (const n of names) {
+        const [, head, name] = /^(.*?)(\w+)$/.exec(n)!;
+        await db.execute(
+          sql.raw(
+            yes
+              ? `ALTER ${head}${name}_later`
+              : `ALTER ${head}${name}`.replace(
+                  /(\w+)( RENAME TO)|(COLUMN \w+)/,
+                  (_, t, r, col) => (col ? `${col}_later` : `${t}_later${r}`)
+                )
+          )
+        );
+      }
+    };
+    await hide(true);
+    try {
+      const shown = await list(c.claimId);
+      expect(shown.requests).toMatchObject([
+        { id, text: 'A clearer scan', state: 'open', dueDate: inDays(4) },
+      ]);
+      expect(shown.versions).toEqual([]);
+      expect((await toDo(c.who)).tasks).toMatchObject([
+        { id, text: 'A clearer scan', files: ['passport-old.pdf'] },
+      ]);
+      const page = await ClientUpdatesService.getAdminCase(c.claimId);
+      expect(page?.taskDocuments).toHaveLength(1);
+      const { corrections } = await ClaimReviewService.getState(c.claimId);
+      expect(corrections).toMatchObject([{ taskId: id }]);
+
+      // Nothing is half stored: the client keeps the file and is told.
+      const docs = async () =>
+        (
+          await db
+            .select({ id: documents.id })
+            .from(documents)
+            .where(eq(documents.userId, ids[c.who]))
+        ).length;
+      const before = await docs();
+      for (const r of [
+        await upload(c.who, id),
+        await send(c.who, 'POST', `/api/account/tasks/${id}/help`, {}),
+        await act(id, 'close', { reason: 'x' }),
+        await send('case_manager', 'POST', `${BASE}/claims/${c.claimId}`, {
+          items: [{ text: 'New' }],
+        }),
+        await send(
+          'case_manager',
+          'POST',
+          `/api/admin/review/claims/${c.claimId}/request-correction`,
+          { message: 'New' }
+        ),
+      ]) {
+        expect(r.status, JSON.stringify(r.body)).toBe(503);
+        expect(r.body.error).toMatch(/Nothing was saved/);
+      }
+      expect(await docs()).toBe(before);
+    } finally {
+      await hide(false);
+    }
+    await backfill();
+    expect((await upload(c.who, id)).status).toBe(200);
+  });
+});
+
+describe('two at the same moment', () => {
+  it('both corrections come back: the claim is to be checked', async () => {
+    const c = await newCase();
+    const { taskIds } = await ClaimReviewService.requestCorrection(
+      c.claimId,
+      ids.case_manager,
+      {
+        items: [
+          { message: 'Passport', documentRole: 'passport' },
+          { message: 'Payslip', documentRole: 'payslip' },
+        ],
+      }
+    );
+    // Something else holds the claim, so both are under way together.
+    let sent: Promise<{ status: number }[]> = Promise.resolve([]);
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, c.claimId))
+        .for('update');
+      sent = Promise.all(taskIds.map((id) => upload(c.who, id)));
+      await new Promise((r) => setTimeout(r, 700));
+    });
+    expect((await sent).map((r) => r.status)).toEqual([200, 200]);
+    expect(await reviewOf(c.claimId)).toBe('pending');
+  });
+});
+
+describe('one e-mail per round of a request', () => {
+  const message = { subject: 'Your claim', body: 'Please look' };
+  const to = (who: string) =>
+    mails.sent.filter((m) => m.to === `request-${who}-${tag}@example.com`)
+      .length;
+
+  it('the same ask twice is one request and one e-mail', async () => {
+    const c = await newCase();
+    const again = () =>
+      send('case_manager', 'POST', `${BASE}/claims/${c.claimId}`, {
+        items: [{ text: 'Your contract' }],
+        message,
+      });
+    const [a, b] = await Promise.all([again(), again()]);
+    expect(b.body.requestIds).toEqual(a.body.requestIds);
+    expect([a, b].filter((r) => r.body.emailed)).toHaveLength(1);
+    expect([a, b].filter((r) => r.body.emailedBefore)).toHaveLength(1);
+    expect((await list(c.claimId)).requests).toHaveLength(1);
+    expect(to(c.who)).toBe(1);
+    // Something else is a request of its own.
+    expect(await ask(c.claimId, [{ text: 'Your payslip' }])).not.toEqual(
+      a.body.requestIds
+    );
+  });
+
+  it('asked again twice is one round and one e-mail', async () => {
+    const c = await newCase();
+    const [id] = await ask(c.claimId, [{ text: 'A file' }]);
+    await upload(c.who, id);
+    const again = () => act(id, 'reopen', { reason: 'Page 2', message });
+    const both = await Promise.all([again(), again()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(to(c.who)).toBe(1);
+    expect((await list(c.claimId)).requests[0].round).toBe(2);
+    // The next round has its own.
+    await upload(c.who, id);
+    expect((await again()).body.emailed).toBe(true);
+    expect(to(c.who)).toBe(2);
+  });
+
+  it('a correction: the same words once, other words again', async () => {
+    const c = await newCase();
+    const correct = (text: string) =>
+      ClaimReviewService.requestCorrection(c.claimId, ids.case_manager, {
+        message: text,
+        documentRole: 'passport',
+      });
+    const [a, b] = await Promise.all([correct('Clearer'), correct('Clearer')]);
+    expect(b.taskId).toBe(a.taskId);
+    expect([a, b].filter((r) => r.emailedBefore)).toHaveLength(1);
+    expect(to(c.who)).toBe(1);
+    expect((await list(c.claimId)).requests[0].round).toBe(1);
+    expect((await correct('The other side')).emailed).toBe(true);
+    expect(to(c.who)).toBe(2);
+    // From the card, with the client already.
+    expect((await act(a.taskId, 'reopen', { reason: 'x' })).status).toBe(409);
+    expect(to(c.who)).toBe(2);
+  });
+
+  it('an e-mail that did not go out can be sent by asking again', async () => {
+    const c = await newCase();
+    const correct = () =>
+      ClaimReviewService.requestCorrection(c.claimId, ids.case_manager, {
+        message: 'Clearer',
+        documentRole: 'passport',
+      });
+    mails.works = false;
+    try {
+      expect(await correct()).toMatchObject({ emailed: false });
+    } finally {
+      mails.works = true;
+    }
+    expect(to(c.who)).toBe(0);
+    expect(await correct()).toMatchObject({ emailed: true });
+    expect(to(c.who)).toBe(1);
+  });
+});
+
+describe('one wrong file', () => {
+  const remove = (id: string, documentId: string, who = 'case_manager') =>
+    send(who, 'POST', `${BASE}/${id}/files/${documentId}/remove`, {
+      reason: 'Somebody else’s letter',
+    });
+
+  it('goes out of the round and of the documents, and is kept', async () => {
+    const c = await newCase();
+    const [id] = await ask(c.claimId, [
+      { text: 'All pages', documentRole: 'payslip' },
+    ]);
+    for (const n of ['a.pdf', 'wrong.pdf', 'b.pdf']) await upload(c.who, id, n);
+    const row = async () => (await list(c.claimId)).requests[0];
+    const idOf = async (name: string) =>
+      (await row()).files.find((f: any) => f.fileName === name).documentId;
+    const wrong = await idOf('wrong.pdf');
+    expect((await remove(id, wrong, 'caller')).status).toBe(403);
+    expect((await remove(id, randomUUID())).status).toBe(404);
+    expect((await remove(id, wrong)).status).toBe(200);
+    expect((await remove(id, wrong)).status).toBe(404);
+    const after = await row();
+    expect(after.files.map((f: any) => [f.fileName, f.removed])).toEqual([
+      ['a.pdf', false],
+      ['wrong.pdf', true],
+      ['b.pdf', false],
+    ]);
+    expect(after.history.at(-1)).toMatchObject({
+      action: 'file_removed',
+      text: 'Somebody else’s letter',
+      details: { fileName: 'wrong.pdf' },
+    });
+    expect((await toDo(c.who)).tasks[0].files).toEqual(['a.pdf', 'b.pdf']);
+
+    // Not put in place with the others; after that it can go from there too.
+    await act(id, 'accept', { makeCurrent: true });
+    expect(await currentOf(c.claimId, 'payslip')).toEqual(['a.pdf', 'b.pdf']);
+    expect((await remove(id, await idOf('b.pdf'))).status).toBe(200);
+    expect(await currentOf(c.claimId, 'payslip')).toEqual(['a.pdf']);
+    expect((await list(c.claimId)).versions).toMatchObject([
+      { fileName: 'b.pdf', reason: 'Somebody else’s letter' },
+    ]);
+    const last = await remove(id, await idOf('a.pdf'));
+    expect([last.status, last.body.code]).toEqual([409, 'only_file']);
+  });
+
+  it('not from the documents of a case the firm has sent', async () => {
+    const c = await newCase();
+    const [id] = await ask(c.claimId, [
+      { text: 'All pages', documentRole: 'payslip' },
+    ]);
+    await upload(c.who, id, 'a.pdf');
+    await upload(c.who, id, 'b.pdf');
+    await act(id, 'accept', { makeCurrent: true });
+    await db
+      .update(claimsTable)
+      .set({ lawFirmSubmittedAt: new Date() })
+      .where(eq(claimsTable.id, c.claimId));
+    const { files } = (await list(c.claimId)).requests[0];
+    expect((await remove(id, files[1].documentId)).body.code).toBe('filed');
+    expect(await currentOf(c.claimId, 'payslip')).toEqual(['a.pdf', 'b.pdf']);
+  });
+});
+
+it('a correction settled on the card is in the history of the claim', async () => {
+  const c = await newCase();
+  const { taskIds } = await ClaimReviewService.requestCorrection(
+    c.claimId,
+    ids.case_manager,
+    {
+      items: [
+        { message: 'Passport', documentRole: 'passport' },
+        { message: 'Payslip', documentRole: 'payslip' },
+      ],
+    }
+  );
+  await upload(c.who, taskIds[0]);
+  await act(taskIds[0], 'accept', { note: 'Readable' });
+  await act(taskIds[1], 'close', { reason: 'Not needed' });
+  const rows: { metadata: any }[] = await db
+    .select({ metadata: claimWorkflowStates.metadata })
+    .from(claimWorkflowStates)
+    .where(eq(claimWorkflowStates.claimId, c.claimId));
+  const line = (action: string) =>
+    rows.map((r) => r.metadata).find((m) => m?.action === action);
+  expect(line('review_correction_accepted')).toMatchObject({
+    taskId: taskIds[0],
+    note: 'Readable',
+  });
+  expect(line('review_correction_closed')).toMatchObject({
+    taskId: taskIds[1],
+    note: 'Not needed',
   });
 });
 

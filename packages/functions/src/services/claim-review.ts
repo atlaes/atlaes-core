@@ -35,7 +35,10 @@ import type { ClientRequestRow } from '../drizzle/schema/client-requests';
 import { putCurrentDocument } from './claim-document-versions';
 import {
   activeRequests,
+  claimEmail,
   closeRequests,
+  forgetEmail,
+  mustBeMigrated,
   openRequest,
   reopenRequest,
 } from './client-requests/store';
@@ -467,6 +470,7 @@ export class ClaimReviewService {
     emailed: boolean;
     withdrawn: boolean;
     channel: 'account' | 'email';
+    emailedBefore?: boolean;
   }> {
     const row = await this.row(claimId);
     this.mustBeCorrectable(row);
@@ -491,19 +495,37 @@ export class ClaimReviewService {
     if (single && items.length > 1)
       throw new Error('Invalid review: ask for one correction at a time');
 
+    await mustBeMigrated();
     const withdrawn = await this.takeBack(claimId, adminUserId);
     const by = { actorId: adminUserId };
     const note = items.map((i) => i.message).join('\n');
     const asked = await db.transaction(async (tx: any) => {
       await this.changesRequested(tx, claimId, note);
       const requests: ClientRequestRow[] = [];
+      let changed = false;
       for (const i of items) {
-        const there = (await activeRequests(claimId, tx)).find(
+        const active = (await activeRequests(claimId, tx)).filter(
+          (r) => r.kind === 'correction' && !requests.some((x) => x.id === r.id)
+        );
+        // With the client exactly like this: the same call came twice.
+        const same = active.find(
           (r) =>
-            r.kind === 'correction' &&
-            !requests.some((x) => x.id === r.id) &&
-            (single ||
-              (!!i.role && r.documentRole === i.role && r.part === i.part))
+            r.state === 'open' &&
+            (r.reopenReason ?? r.text) === i.message &&
+            r.documentRole === i.role &&
+            r.part === i.part &&
+            r.dueDate === due &&
+            r.accepts === (i.accepts ?? r.accepts)
+        );
+        if (same) {
+          requests.push(same);
+          continue;
+        }
+        changed = true;
+        const there = active.find(
+          (r) =>
+            single ||
+            (!!i.role && r.documentRole === i.role && r.part === i.part)
         );
         const request =
           there && there.documentRole === i.role
@@ -512,6 +534,7 @@ export class ClaimReviewService {
                 part: i.part,
                 accepts: i.accepts,
                 dueDate: due,
+                replacesOpen: true,
               })
             : null;
         if (there && !request)
@@ -543,11 +566,12 @@ export class ClaimReviewService {
             ).request
         );
       }
-      await this.recordChangesRequested(tx, row, adminUserId, {
-        note,
-        requests,
-        withdrawn,
-      });
+      if (changed)
+        await this.recordChangesRequested(tx, row, adminUserId, {
+          note,
+          requests,
+          withdrawn,
+        });
       return requests;
     });
     const sent = await this.sendCorrectionRequest(row, asked);
@@ -657,8 +681,13 @@ export class ClaimReviewService {
   /** One e-mail for all of them. */
   private static async sendCorrectionRequest(
     row: ClaimRow,
-    requests: ClientRequestRow[]
-  ): Promise<{ emailed: boolean; channel: 'account' | 'email' }> {
+    asked: ClientRequestRow[]
+  ): Promise<{
+    emailed: boolean;
+    channel: 'account' | 'email';
+    /** The client has an e-mail about all of this already. */
+    emailedBefore?: boolean;
+  }> {
     const { ClientMessagesService } = await import('./client-messages');
     const ctx = await ClientMessagesService.getContext(row.id);
     // Only GPR clients have an account with tasks and uploads (apps/gpr).
@@ -667,6 +696,10 @@ export class ClaimReviewService {
     const channel: 'account' | 'email' =
       mailBrandForClaim(row) === 'gpr' ? 'account' : 'email';
     if (!ctx?.to) return { emailed: false, channel };
+    const mine = await claimEmail(asked.map((r) => r.id));
+    const requests = asked.filter((r) => mine.includes(r.id));
+    if (!requests.length)
+      return { emailed: false, channel, emailedBefore: true };
     const survivor = isSurvivorClaim(row);
     const label = (r: ClientRequestRow) =>
       isReplaceableRole(r.documentRole, survivor)
@@ -697,6 +730,7 @@ export class ClaimReviewService {
       replyTo: ctx.replyTo,
       brand: ctx.brand,
     }).catch(() => false);
+    if (!emailed) await forgetEmail(mine);
     return { emailed, channel };
   }
 

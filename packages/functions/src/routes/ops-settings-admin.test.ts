@@ -107,6 +107,7 @@ describe('admin ops settings', () => {
       'summitfx_stall',
       'staff_task_owners',
       'staff_task_targets',
+      'client_more_time',
       'staff_overdue_alert',
     ]);
     expect(body.settings[0]).toMatchObject({

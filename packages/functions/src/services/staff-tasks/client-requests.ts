@@ -3,7 +3,8 @@
  *
  *   correction_review  something came back      → accepted, closed, reopened
  *   client_request     "I need help"            → settled, or request done
- *   client_request     "I need more time"       → due on the client's date;
+ *   client_request     "I need more time"       → due on the client's date,
+ *                                                 at the latest on the office's;
  *                                                 sent, settled or done
  *
  * One of each per request at most: the same record opens again. GPR claims
@@ -116,6 +117,7 @@ export async function syncRequestTasks(
         detail: about,
         dueDate: r.expectedDate,
         moveDueDate: opts.movedDate === r.id,
+        notAfterDeadline: true,
         hardDeadline: r.officeDeadline,
         receivedAt: new Date(),
         rule: 'client_needs_time',

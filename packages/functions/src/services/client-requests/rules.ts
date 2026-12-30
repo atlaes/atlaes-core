@@ -43,6 +43,7 @@ export type RequestAccepts = 'files' | 'text' | 'both';
 export type RequestAction =
   | 'opened'
   | 'uploaded'
+  | 'file_removed'
   | 'answered'
   | 'accepted'
   | 'closed'
@@ -67,8 +68,15 @@ export const LIMITS = {
   help: 2000,
 } as const;
 
-/** The handover gives no limit; a date further away is a typing mistake. */
+/**
+ * "I need more time": days in all per round of a request, counted from the
+ * first time the client asked. The handover gives neither a number of days
+ * nor how often; Settings hold the number (`client_more_time`).
+ */
 export const MORE_TIME_MAX_DAYS = 180;
+
+/** Messages the client can add while the same call for help is open. */
+export const HELP_MESSAGES_MAX = 10;
 
 type IsoDate = string;
 
@@ -79,16 +87,26 @@ export function isRealDate(value: string): boolean {
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(value);
 }
 
+/** The last day a client can choose. `firstAsked`: in this round, if ever. */
+export function moreTimeUntil(
+  firstAsked: IsoDate | null,
+  today: IsoDate,
+  maxDays: number = MORE_TIME_MAX_DAYS
+): IsoDate {
+  const last = new Date(`${firstAsked ?? today}T00:00:00Z`);
+  last.setUTCDate(last.getUTCDate() + maxDays);
+  return last.toISOString().slice(0, 10);
+}
+
 /** Why this date cannot be taken; null when it can. */
 export function moreTimeProblem(
   expected: IsoDate,
-  today: IsoDate
+  today: IsoDate,
+  last: IsoDate = moreTimeUntil(null, today)
 ): string | null {
   if (!isRealDate(expected)) return 'Please choose a date.';
   if (expected <= today) return 'Please choose a date after today.';
-  const last = new Date(`${today}T00:00:00Z`);
-  last.setUTCDate(last.getUTCDate() + MORE_TIME_MAX_DAYS);
-  if (expected > last.toISOString().slice(0, 10))
+  if (expected > last)
     return 'This date is too far away. Please choose an earlier one.';
   return null;
 }

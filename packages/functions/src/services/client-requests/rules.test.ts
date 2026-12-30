@@ -6,6 +6,7 @@ import {
   isRealDate,
   lateForOffice,
   moreTimeProblem,
+  moreTimeUntil,
   remindersPaused,
 } from './rules';
 
@@ -27,6 +28,14 @@ describe('"I need more time"', () => {
       expect(moreTimeProblem(bad, today), bad).toBeTruthy();
     expect(isRealDate('2028-02-29')).toBe(true);
     expect(isRealDate('2027-02-29')).toBe(false);
+  });
+
+  it('counts from the first time asked', () => {
+    expect(moreTimeUntil(null, today)).toBe('2027-06-28');
+    const until = moreTimeUntil('2026-12-01', today, 60);
+    expect(until).toBe('2027-01-30');
+    expect(moreTimeProblem('2027-01-30', today, until)).toBeNull();
+    expect(moreTimeProblem('2027-01-31', today, until)).toBeTruthy();
   });
 
   it('pauses reminders before that day, not on it', () => {

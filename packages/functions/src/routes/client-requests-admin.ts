@@ -13,6 +13,8 @@
  *                                  formDocumentId?, message? }
  *   POST /claims/:claimId/form   multipart: file, a form to fill in
  *   POST /:id/accept             { note?, makeCurrent? }
+ *   POST /:id/files/:documentId/remove  { reason }: one wrong file out of
+ *                                  this round
  *   POST /:id/close              { reason }
  *   POST /:id/reopen             { reason, part?, accepts?, dueDate?,
  *                                  officeDeadline?, message? }
@@ -20,7 +22,8 @@
  *   POST /:id/settle             { what: help | more_time, note }
  *
  * `message` { subject, body }: the e-mail staff checked; without it nothing
- * is sent (a correction sends its own when it is reopened).
+ * is sent (a correction sends its own when it is reopened). One e-mail per
+ * round of a request: a repeated call answers `emailedBefore`.
  */
 
 import { Hono, type Context } from 'hono';
@@ -175,6 +178,20 @@ router.post('/:id/accept', validateUuidParams('id'), mayContact, (c) =>
   withBody(c, acceptSchema, (d) =>
     StaffRequests.accept(param(c, 'id'), d, actorOf(c))
   )
+);
+router.post(
+  '/:id/files/:documentId/remove',
+  validateUuidParams('id', 'documentId'),
+  mayContact,
+  (c) =>
+    withBody(c, closeSchema, (d) =>
+      StaffRequests.removeFile(
+        param(c, 'id'),
+        param(c, 'documentId'),
+        d,
+        actorOf(c)
+      )
+    )
 );
 router.post('/:id/close', validateUuidParams('id'), mayContact, (c) =>
   withBody(c, closeSchema, (d) =>

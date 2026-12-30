@@ -74,6 +74,10 @@ export const clientRequests = claims.table(
     helpAskedAt: timestamp('help_asked_at', { withTimezone: true }),
     /** "I need more time": reminders for this request pause until then. */
     expectedDate: date('expected_date'),
+    /** Staff only: what of the old task could not be read (0075). */
+    importNote: text('import_note'),
+    /** The last round the client was e-mailed about: one e-mail per round. */
+    emailedRound: integer('emailed_round').notNull().default(0),
     requestedBy: uuid('requested_by').references(() => users.id, {
       onDelete: 'set null',
     }),

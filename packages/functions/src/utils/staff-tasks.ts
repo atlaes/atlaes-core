@@ -208,6 +208,20 @@ export function taskDueDate(
     : businessDayOnOrAfter(receivedOn, closed);
 }
 
+/** This day, or the last Berlin working day before it. */
+export function taskDayOnOrBefore(day: IsoDate, closures: Closures): IsoDate {
+  const at = (back: number) => {
+    const d = new Date(`${day}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - back);
+    return d.toISOString().slice(0, 10);
+  };
+  for (let back = 0; back < 14; back++) {
+    const d = at(back);
+    if (businessDayOnOrAfter(d, berlinClosures(d, closures)) === d) return d;
+  }
+  return day;
+}
+
 /**
  * The morning a manager is alerted: after `fullDays` whole working days on
  * which the task was already overdue. Due Tuesday, overdue Wednesday, one

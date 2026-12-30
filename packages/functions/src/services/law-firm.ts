@@ -55,7 +55,10 @@ import {
   type LawFirmSubmissionChannel,
 } from '../drizzle/schema/claims';
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
-import { clientTaskDocuments } from '../drizzle/schema/client-updates';
+import {
+  clientTaskDocumentColumns,
+  clientTaskDocuments,
+} from '../drizzle/schema/client-updates';
 import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import { endedState, type EndedState } from './claim-ended';
@@ -2135,7 +2138,8 @@ export class LawFirmService {
         createdAt: claimDocuments.createdAt,
         // Set when the client sent it for a request.
         requestId: clientTaskDocuments.customerTaskId,
-        round: clientTaskDocuments.round,
+        round: clientTaskDocumentColumns.round,
+        sentAt: clientTaskDocuments.createdAt,
       })
       .from(claimDocuments)
       .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
@@ -2164,7 +2168,11 @@ export class LawFirmService {
               r.requestId === latest.requestId &&
               r.round === latest.round
           )
-          .reverse();
+          .sort(
+            // As the client sent them, whenever they were put in place.
+            (a: Row, b: Row) =>
+              (a.sentAt?.getTime() ?? 0) - (b.sentAt?.getTime() ?? 0)
+          );
       },
     };
   }

@@ -6,7 +6,7 @@
  */
 
 import { randomUUID } from 'crypto';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { getPresignedUrl, uploadFile } from '../../utils/s3';
@@ -16,17 +16,24 @@ import {
   clientRequests,
   type ClientRequestRow,
 } from '../../drizzle/schema/client-requests';
-import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
+import {
+  clientTaskDocumentColumns,
+  clientTaskDocuments,
+} from '../../drizzle/schema/client-updates';
 import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { adminClaimUrl } from '../claim-holds';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { OpsSettingsService } from '../ops-settings';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { requestsBeforeMigration } from './before-migration';
 import {
+  HELP_MESSAGES_MAX,
   clientOrder,
   isActive,
   moreTimeProblem,
+  moreTimeUntil,
   type RequestAccepts,
   type RequestKind,
 } from './rules';
@@ -35,6 +42,7 @@ import {
   activeRequests,
   addEvent,
   lockRequest,
+  notMigratedYet,
   patchRequest,
   returnRequest,
 } from './store';
@@ -50,7 +58,7 @@ async function ownRequest(
   userId: string,
   requestId: string
 ): Promise<{ request: ClientRequestRow; claim: ClaimRow }> {
-  const [row] = await whenTableExists(
+  const rows = await whenTableExists(
     () =>
       db
         .select({ request: clientRequests, claim: claimsTable })
@@ -60,8 +68,12 @@ async function ownRequest(
           and(eq(clientRequests.id, requestId), eq(claimsTable.userId, userId))
         )
         .limit(1),
-    []
+    null
   );
+  // Nothing is stored yet, and the client keeps the file and is told so.
+  if (!rows && (await requestsBeforeMigration({ requestId, userId })).length)
+    throw notMigratedYet();
+  const [row] = rows ?? [];
   if (!row || (row.claim.status ?? 'draft') === 'draft') throw notFound();
   return row;
 }
@@ -146,7 +158,8 @@ async function answered(
           .where(
             and(
               eq(clientTaskDocuments.customerTaskId, saved.id),
-              eq(clientTaskDocuments.round, saved.round)
+              eq(clientTaskDocuments.round, saved.round),
+              isNull(clientTaskDocuments.removedAt)
             )
           );
         sameRound = before.map((d) => d.id);
@@ -252,6 +265,30 @@ export async function askForHelp(
   await db.transaction(async (tx: any) => {
     const now = await lockRequest(tx, request.id);
     if (!isActive(now.state)) throw notFound();
+    if (now.helpAskedAt) {
+      // Asked before: only a new message says something new.
+      if (!message) return;
+      const before: { text: string | null; at: Date }[] = await tx
+        .select({
+          text: clientRequestEvents.text,
+          at: clientRequestEvents.createdAt,
+        })
+        .from(clientRequestEvents)
+        .where(
+          and(
+            eq(clientRequestEvents.requestId, now.id),
+            eq(clientRequestEvents.action, 'help_asked')
+          )
+        );
+      const sinceThen = before.filter((e) => e.at >= now.helpAskedAt!);
+      if (sinceThen.some((e) => e.text === message)) return;
+      if (sinceThen.length >= HELP_MESSAGES_MAX)
+        throw new ClientRequestError(
+          'We have your messages and will get back to you.',
+          409,
+          'help_asked'
+        );
+    }
     const row = now.helpAskedAt
       ? now
       : await patchRequest(tx, now.id, { helpAskedAt: new Date() });
@@ -285,8 +322,7 @@ export async function askForMoreTime(
   expectedDate: string
 ): Promise<{ taskId: string; expectedDate: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
-  const problem = moreTimeProblem(expectedDate, todayBerlin());
-  if (problem) throw new ClientRequestError(problem, 400, 'date');
+  const { maxDays } = await OpsSettingsService.clientMoreTime();
   await db.transaction(async (tx: any) => {
     const now = await lockRequest(tx, request.id);
     if (now.state !== 'open')
@@ -295,6 +331,26 @@ export async function askForMoreTime(
         409,
         'received'
       );
+    const asked: { round: number; createdAt: Date }[] = await tx
+      .select({
+        round: clientRequestEvents.round,
+        createdAt: clientRequestEvents.createdAt,
+      })
+      .from(clientRequestEvents)
+      .where(
+        and(
+          eq(clientRequestEvents.requestId, now.id),
+          eq(clientRequestEvents.action, 'more_time')
+        )
+      )
+      .orderBy(asc(clientRequestEvents.createdAt));
+    const today = todayBerlin();
+    const problem = moreTimeProblem(
+      expectedDate,
+      today,
+      moreTimeUntil(firstDay(asked, now.round), today, maxDays)
+    );
+    if (problem) throw new ClientRequestError(problem, 400, 'date');
     const row = await patchRequest(tx, now.id, { expectedDate });
     await addEvent(
       tx,
@@ -319,6 +375,15 @@ export async function askForMoreTime(
   return { taskId: request.id, expectedDate };
 }
 
+/** The day the client first asked for more time in this round. */
+const firstDay = (
+  events: { round: number; createdAt: Date }[],
+  round: number
+): string | null => {
+  const first = events.find((e) => e.round === round);
+  return first ? todayBerlin(first.createdAt) : null;
+};
+
 /** One request as the account shows it. No staff-only date or note. */
 export interface AccountRequest {
   id: string;
@@ -339,6 +404,8 @@ export interface AccountRequest {
   documentRole: string | null;
   helpAskedAt: string | null;
   expectedDate: string | null;
+  /** The last day the client can choose; null: no more time to give. */
+  moreTimeUntil: string | null;
   /** The form to fill in, to download. */
   form: { fileName: string; url: string | null } | null;
   /** The client's written answers in this round. */
@@ -360,21 +427,26 @@ export async function accountRequests(
   const formIds = rows.flatMap((r) =>
     r.formDocumentId ? [r.formDocumentId] : []
   );
-  const [events, files, forms] = await Promise.all([
-    db
-      .select()
-      .from(clientRequestEvents)
-      .where(
-        and(
-          inArray(clientRequestEvents.requestId, ids),
-          eq(clientRequestEvents.action, 'answered')
-        )
-      )
-      .orderBy(asc(clientRequestEvents.createdAt)),
+  const [events, files, forms, { maxDays }] = await Promise.all([
+    whenTableExists(
+      () =>
+        db
+          .select()
+          .from(clientRequestEvents)
+          .where(
+            and(
+              inArray(clientRequestEvents.requestId, ids),
+              inArray(clientRequestEvents.action, ['answered', 'more_time'])
+            )
+          )
+          .orderBy(asc(clientRequestEvents.createdAt)),
+      []
+    ),
     db
       .select({
         requestId: clientTaskDocuments.customerTaskId,
-        round: clientTaskDocuments.round,
+        round: clientTaskDocumentColumns.round,
+        removed: clientTaskDocumentColumns.removed,
         fileName: documents.fileName,
       })
       .from(clientTaskDocuments)
@@ -384,7 +456,9 @@ export async function accountRequests(
     formIds.length
       ? db.select().from(documents).where(inArray(documents.id, formIds))
       : [],
+    OpsSettingsService.clientMoreTime(),
   ]);
+  const today = todayBerlin();
   return Promise.all(
     rows.map(async (r) => {
       const form = forms.find(
@@ -392,6 +466,14 @@ export async function accountRequests(
       );
       const thisRound = (x: { requestId: string; round: number }) =>
         x.requestId === r.id && x.round === r.round;
+      const mine = events.filter(thisRound);
+      const of = (action: string) =>
+        mine.filter((e: (typeof events)[number]) => e.action === action);
+      const until = moreTimeUntil(
+        firstDay(of('more_time'), r.round),
+        today,
+        maxDays
+      );
       return {
         id: r.id,
         kind: r.kind,
@@ -409,18 +491,19 @@ export async function accountRequests(
         documentRole: r.documentRole,
         helpAskedAt: r.helpAskedAt?.toISOString() ?? null,
         expectedDate: r.expectedDate,
+        moreTimeUntil: until > today ? until : null,
         form: form
           ? {
               fileName: form.fileName,
               url: await getPresignedUrl(form.s3Key, 900).catch(() => null),
             }
           : null,
-        answers: events.filter(thisRound).map((e: (typeof events)[number]) => ({
+        answers: of('answered').map((e: (typeof events)[number]) => ({
           text: e.text ?? '',
           at: e.createdAt.toISOString(),
         })),
         files: files
-          .filter(thisRound)
+          .filter((f: (typeof files)[number]) => thisRound(f) && !f.removed)
           .map((f: (typeof files)[number]) => f.fileName),
         uploadUrl: `/api/account/tasks/${r.id}/documents`,
       };

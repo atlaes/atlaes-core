@@ -25,7 +25,7 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { claims, claimsTable } from './claims';
 import { documents, users } from './shared';
 
@@ -252,6 +252,8 @@ export const clientTaskDocuments = claims.table(
       .references(() => documents.id),
     uploadedBy: uuid('uploaded_by').references(() => users.id),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+    // Staff took this file out of its round (migration 0075).
+    removedAt: timestamp('removed_at', { withTimezone: true }),
   },
   (table) => ({
     claimIdx: index('client_task_documents_claim_id_idx').on(table.claimId),
@@ -260,6 +262,20 @@ export const clientTaskDocuments = claims.table(
     ),
   })
 );
+
+/**
+ * The columns before and since migration 0075, for pages that must also
+ * work in the minutes between a deploy and its migrations.
+ */
+const taskDocument = sql.raw('to_jsonb("client_task_documents")');
+export const clientTaskDocumentColumns = {
+  id: clientTaskDocuments.id,
+  customerTaskId: clientTaskDocuments.customerTaskId,
+  documentId: clientTaskDocuments.documentId,
+  createdAt: clientTaskDocuments.createdAt,
+  round: sql<number>`coalesce((${taskDocument}->>'round')::int, 1)`,
+  removed: sql<boolean>`(${taskDocument}->>'removed_at') is not null`,
+};
 
 export const clientContactLogRelations = relations(
   clientContactLog,

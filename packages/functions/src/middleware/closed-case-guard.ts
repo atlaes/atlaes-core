@@ -32,6 +32,7 @@ import {
   restrictedClaims,
   type JsonValue,
 } from '../services/closed-cases';
+import { whenTableExists } from '../utils/missing-table';
 import { isUuid } from './validate-uuid';
 
 type WithClaim = PgTable & { id: PgColumn; claimId: PgColumn };
@@ -57,11 +58,16 @@ export async function claimOfPath(path: string): Promise<string | null> {
   for (const [re, table] of BY_RECORD) {
     const id = re.exec(path)?.[1];
     if (!id || !isUuid(id)) continue;
-    const [row] = await db
-      .select({ claimId: table.claimId })
-      .from(table as PgTable)
-      .where(eq(table.id, id))
-      .limit(1);
+    // Between a deploy and its migration there is no such record yet.
+    const [row] = await whenTableExists<{ claimId: unknown }[]>(
+      () =>
+        db
+          .select({ claimId: table.claimId })
+          .from(table as PgTable)
+          .where(eq(table.id, id))
+          .limit(1),
+      []
+    );
     return (row?.claimId as string | null | undefined) ?? null;
   }
   return null;

@@ -14,6 +14,7 @@ import {
 import {
   STAFF_TASK_TYPES,
   mayOwn,
+  taskDayOnOrBefore,
   taskDueDate,
   type StaffTaskAction,
   type StaffTaskPriority,
@@ -274,6 +275,8 @@ export interface SourceTask {
   /** Also moves a task that is open already to `dueDate`. */
   moveDueDate?: boolean;
   hardDeadline?: IsoDate | null;
+  /** Due on the last working day up to `hardDeadline` at the latest. */
+  notAfterDeadline?: boolean;
 }
 
 /**
@@ -288,7 +291,7 @@ export async function openForSource(
   const { owners, targets, closures } =
     await OpsSettingsService.forStaffTasks(tx);
   const title = t.title ?? STAFF_TASK_TYPES[t.type].label;
-  const dueDate = t.dueDate
+  const wanted = t.dueDate
     ? taskDueDate(t.type, t.dueDate, closures, 0)
     : taskDueDate(
         t.type,
@@ -296,6 +299,10 @@ export async function openForSource(
         closures,
         (targets as Partial<Record<StaffTaskType, number>>)[t.type]
       );
+  const dueDate =
+    t.notAfterDeadline && t.hardDeadline && wanted > t.hardDeadline
+      ? taskDayOnOrBefore(t.hardDeadline, closures)
+      : wanted;
   const ownerId = await eligibleOwner(
     tx,
     t.type,

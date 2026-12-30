@@ -32,6 +32,7 @@
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
  *   type. Counts for tasks opened from then on.
+ * - "client_more_time": how many days a client can add to a request.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
  *
@@ -46,6 +47,7 @@ import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
+import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 
 const line = (max: number) =>
   z
@@ -270,6 +272,16 @@ export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
 
+export const clientMoreTimeSettingSchema = z.object({
+  /** In all per round of a request, from the first time the client asks. */
+  maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
+});
+export type ClientMoreTimeSetting = z.output<
+  typeof clientMoreTimeSettingSchema
+>;
+export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
+  clientMoreTimeSettingSchema.parse({});
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
@@ -436,6 +448,11 @@ const SETTINGS = {
     label: 'Targets for automatic tasks',
     schema: staffTaskTargetsSettingSchema,
     fallback: DEFAULT_STAFF_TASK_TARGETS as unknown,
+  },
+  client_more_time: {
+    label: '“I need more time”: how long (GPR)',
+    schema: clientMoreTimeSettingSchema,
+    fallback: DEFAULT_CLIENT_MORE_TIME as unknown,
   },
   staff_overdue_alert: {
     label: 'Alert for overdue staff tasks',
@@ -627,6 +644,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_SUMMITFX_STALL;
+    }
+  }
+
+  static async clientMoreTime(): Promise<ClientMoreTimeSetting> {
+    try {
+      return view('client_more_time', await load())
+        .value as ClientMoreTimeSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_CLIENT_MORE_TIME;
     }
   }
 

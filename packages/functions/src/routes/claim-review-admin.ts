@@ -29,7 +29,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
 import { ClaimReviewService } from '../services/claim-review';
-import { LIMITS } from '../services/client-requests/rules';
+import { ClientRequestError, LIMITS } from '../services/client-requests';
 
 const router = new Hono();
 router.use('*', authMiddleware, adminMiddleware);
@@ -39,6 +39,9 @@ const id = (c: Context) => c.req.param('id') as string;
 
 function fail(c: Context, error: unknown, label: string) {
   const message = error instanceof Error ? error.message : `${label} failed`;
+  if (error instanceof ClientRequestError) {
+    return c.json({ success: false, error: message }, error.status);
+  }
   if (message === 'Claim not found') {
     return c.json({ success: false, error: message }, 404);
   }

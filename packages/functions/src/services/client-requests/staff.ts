@@ -5,22 +5,31 @@
  */
 
 import { randomUUID } from 'crypto';
-import { asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { uploadFile } from '../../utils/s3';
-import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import {
+  claimDocuments,
+  claimWorkflowStates,
+  claimsTable,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import {
   clientRequestEvents,
   clientRequests,
   type ClientRequestRow,
 } from '../../drizzle/schema/client-requests';
-import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
+import {
+  clientTaskDocumentColumns,
+  clientTaskDocuments,
+} from '../../drizzle/schema/client-updates';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
 import {
   earlierVersions,
+  makeEarlier,
   putCurrentDocument,
   type EarlierVersion,
 } from '../claim-document-versions';
@@ -32,6 +41,7 @@ import {
 import { todayBerlin } from '../payout-flow/deadlines';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { isSurvivorClaim } from '../survivor-claim';
+import { requestsBeforeMigration } from './before-migration';
 import {
   REQUEST_KIND_LABELS,
   isActive,
@@ -46,9 +56,15 @@ import {
 import {
   ClientRequestError,
   acceptRequest,
+  activeRequests,
   addEvent,
+  alreadyOpen,
+  claimEmail,
   closeRequest,
+  forgetEmail,
+  lockClaim,
   lockRequest,
+  onceMigrated,
   openRequest,
   patchRequest,
   reopenRequest,
@@ -90,12 +106,16 @@ export interface RequestView {
   closedAt: string | null;
   closedBy: string | null;
   closeReason: string | null;
+  /** What of the old task could not be read when it was taken over. */
+  importNote: string | null;
   files: {
     documentId: string;
     fileName: string;
     fileType: string;
     round: number;
     at: string | null;
+    /** Taken out by staff; kept to look at. */
+    removed: boolean;
   }[];
   history: {
     action: RequestAction;
@@ -142,11 +162,9 @@ async function goingOn(claimId: string): Promise<ClaimRow> {
 }
 
 async function requestOf(id: string): Promise<ClientRequestRow> {
-  const [row] = await db
-    .select()
-    .from(clientRequests)
-    .where(eq(clientRequests.id, id))
-    .limit(1);
+  const [row] = await onceMigrated<ClientRequestRow[]>(() =>
+    db.select().from(clientRequests).where(eq(clientRequests.id, id)).limit(1)
+  );
   if (!row) throw new ClientRequestError('Request not found', 404);
   return row;
 }
@@ -173,16 +191,55 @@ const audit = (
     details: { requestId: r.id, ...details },
   });
 
-/** A message staff wrote or checked; it goes out as they left it. */
+/** A step of the ATLAES check: also a line in the history of the claim. */
+const checkHistory = async (
+  tx: any,
+  claim: Pick<ClaimRow, 'workflowState' | 'status'>,
+  r: Pick<ClientRequestRow, 'id' | 'claimId' | 'kind' | 'documentRole'>,
+  action: string,
+  note: string | null
+) => {
+  if (r.kind !== 'correction') return;
+  const state = claim.workflowState ?? claim.status ?? 'submitted';
+  await tx.insert(claimWorkflowStates).values({
+    claimId: r.claimId,
+    state,
+    previousState: state,
+    triggeredBy: 'admin',
+    metadata: { action, taskId: r.id, documentRole: r.documentRole, note },
+  });
+};
+
+/**
+ * A message staff wrote or checked; it goes out as they left it, once per
+ * round of what it is about.
+ */
 async function send(
   claimId: string,
   actor: StaffActor,
+  requestIds: string[],
   message: { subject: string; body: string } | null | undefined
-): Promise<{ emailed: boolean; emailProblems: string[] }> {
+): Promise<MailResult> {
   if (!message) return { emailed: false, emailProblems: [] };
-  const { ClientMessagesService } = await import('../client-messages');
-  const r = await ClientMessagesService.send(claimId, actor, message);
-  return { emailed: r.sent, emailProblems: r.sent ? [] : r.problems };
+  const mine = await claimEmail(requestIds);
+  if (!mine.length)
+    return { emailed: false, emailProblems: [], emailedBefore: true };
+  let sent = false;
+  try {
+    const { ClientMessagesService } = await import('../client-messages');
+    const r = await ClientMessagesService.send(claimId, actor, message);
+    sent = r.sent;
+    return { emailed: r.sent, emailProblems: r.sent ? [] : r.problems };
+  } finally {
+    if (!sent) await forgetEmail(mine);
+  }
+}
+
+export interface MailResult {
+  emailed: boolean;
+  emailProblems: string[];
+  /** The client has an e-mail about this round already; no second one. */
+  emailedBefore?: boolean;
 }
 
 export interface AskInput {
@@ -223,15 +280,18 @@ export class StaffRequests {
     const survivor = isSurvivorClaim(claim);
     const label = (role: string | null) =>
       isReplaceableRole(role, survivor) ? DOCUMENT_ROLE_LABELS[role] : null;
-    const rows: ClientRequestRow[] = await whenTableExists(
+    const stored: ClientRequestRow[] | null = await whenTableExists(
       () =>
         db
           .select()
           .from(clientRequests)
           .where(eq(clientRequests.claimId, claimId))
           .orderBy(desc(clientRequests.createdAt)),
-      []
+      null
     );
+    // Before the migration there is only the task itself to show.
+    const rows =
+      stored ?? (await requestsBeforeMigration({ claimIds: [claimId] }));
     const versions = (await earlierVersions(claimId)).map((v) => ({
       ...v,
       documentLabel: label(v.documentRole) ?? v.documentRole,
@@ -244,31 +304,37 @@ export class StaffRequests {
       return { applicable: true, requests: [], versions, documentRoles };
     const ids = rows.map((r) => r.id);
     const [events, files, forms, closers] = await Promise.all([
+      !stored
+        ? []
+        : db
+            .select({ e: clientRequestEvents, email: users.email })
+            .from(clientRequestEvents)
+            .leftJoin(users, eq(users.id, clientRequestEvents.actorId))
+            .where(inArray(clientRequestEvents.requestId, ids))
+            .orderBy(asc(clientRequestEvents.createdAt)),
       db
-        .select({ e: clientRequestEvents, email: users.email })
-        .from(clientRequestEvents)
-        .leftJoin(users, eq(users.id, clientRequestEvents.actorId))
-        .where(inArray(clientRequestEvents.requestId, ids))
-        .orderBy(asc(clientRequestEvents.createdAt)),
-      db
-        .select({ d: clientTaskDocuments, document: documents })
+        .select({ d: clientTaskDocumentColumns, document: documents })
         .from(clientTaskDocuments)
         .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
         .where(inArray(clientTaskDocuments.customerTaskId, ids))
         .orderBy(asc(clientTaskDocuments.createdAt)),
-      db
-        .select({ id: documents.id, fileName: documents.fileName })
-        .from(documents)
-        .innerJoin(
-          clientRequests,
-          eq(clientRequests.formDocumentId, documents.id)
-        )
-        .where(eq(clientRequests.claimId, claimId)),
-      db
-        .select({ id: users.id, email: users.email })
-        .from(users)
-        .innerJoin(clientRequests, eq(clientRequests.closedBy, users.id))
-        .where(eq(clientRequests.claimId, claimId)),
+      !stored
+        ? []
+        : db
+            .select({ id: documents.id, fileName: documents.fileName })
+            .from(documents)
+            .innerJoin(
+              clientRequests,
+              eq(clientRequests.formDocumentId, documents.id)
+            )
+            .where(eq(clientRequests.claimId, claimId)),
+      !stored
+        ? []
+        : db
+            .select({ id: users.id, email: users.email })
+            .from(users)
+            .innerJoin(clientRequests, eq(clientRequests.closedBy, users.id))
+            .where(eq(clientRequests.claimId, claimId)),
     ]);
     const today = todayBerlin();
     const requests = rows.map(
@@ -302,6 +368,7 @@ export class StaffRequests {
           closers.find((u: { id: string }) => u.id === r.closedBy)?.email ??
           null,
         closeReason: r.closeReason,
+        importNote: r.importNote,
         files: files
           .filter((f: (typeof files)[number]) => f.d.customerTaskId === r.id)
           .map((f: (typeof files)[number]) => ({
@@ -310,6 +377,7 @@ export class StaffRequests {
             fileType: f.document.fileType,
             round: f.d.round,
             at: f.d.createdAt?.toISOString() ?? null,
+            removed: f.d.removed,
           })),
         history: events
           .filter((x: (typeof events)[number]) => x.e.requestId === r.id)
@@ -367,17 +435,14 @@ export class StaffRequests {
   /**
    * Information or documents, without a contact with the office or a letter
    * behind it if there is none. One request per item, each settled on its
-   * own; the e-mail, if any, is one.
+   * own; the e-mail, if any, is one. What the client has in front of them
+   * already is not asked a second time (a repeated call, two of the staff).
    */
   static async ask(
     claimId: string,
     input: AskInput,
     actor: StaffActor
-  ): Promise<{
-    requestIds: string[];
-    emailed: boolean;
-    emailProblems: string[];
-  }> {
+  ): Promise<{ requestIds: string[] } & MailResult> {
     const claim = await goingOn(claimId);
     const survivor = isSurvivorClaim(claim);
     const dueDate = realDate(input.dueDate, 'Date for the client');
@@ -415,7 +480,27 @@ export class StaffRequests {
     }
     const requestIds = await db.transaction(async (tx: any) => {
       const ids: string[] = [];
+      await lockClaim(tx, claimId);
+      const open = (await activeRequests(claimId, tx)).filter(
+        (r) => r.kind === 'evidence' && r.state === 'open'
+      );
       for (const i of input.items) {
+        const same = open.find(
+          (r) =>
+            r.text === i.text.trim() &&
+            r.accepts === i.accepts &&
+            r.documentRole === (i.documentRole ?? null) &&
+            r.part === (i.part?.trim() || null) &&
+            r.dueDate === dueDate &&
+            r.officeDeadline === officeDeadline &&
+            r.letterId === (input.letterId ?? null) &&
+            // The same form again is a second upload of it.
+            !r.formDocumentId === !input.formDocumentId
+        );
+        if (same) {
+          ids.push(same.id);
+          continue;
+        }
         const { request } = await openRequest(
           tx,
           {
@@ -446,7 +531,10 @@ export class StaffRequests {
       }
       return ids;
     });
-    return { requestIds, ...(await send(claimId, actor, input.message)) };
+    return {
+      requestIds,
+      ...(await send(claimId, actor, requestIds, input.message)),
+    };
   }
 
   /**
@@ -487,7 +575,11 @@ export class StaffRequests {
           .select({ id: clientTaskDocuments.documentId })
           .from(clientTaskDocuments)
           .where(
-            sql`${clientTaskDocuments.customerTaskId} = ${id} and ${clientTaskDocuments.round} = ${r.round}`
+            and(
+              eq(clientTaskDocuments.customerTaskId, id),
+              eq(clientTaskDocuments.round, r.round),
+              isNull(clientTaskDocuments.removedAt)
+            )
           )
           .orderBy(asc(clientTaskDocuments.createdAt));
         const all = files.map((f) => f.id);
@@ -504,6 +596,13 @@ export class StaffRequests {
         replaced = all.length > 0;
       }
       await audit(tx, actor, 'client_request_accepted', r, { replaced });
+      await checkHistory(
+        tx,
+        claim,
+        r,
+        'review_correction_accepted',
+        r.closeReason
+      );
       return replaced;
     });
     if (replaced) {
@@ -516,17 +615,124 @@ export class StaffRequests {
     }
   }
 
+  /**
+   * One file sent by mistake: out of its round, and out of the claim's
+   * documents if it is there. It stays with the request to look at. The
+   * last file of a round cannot go: that is asking again.
+   */
+  static async removeFile(
+    id: string,
+    documentId: string,
+    input: { reason: string },
+    actor: StaffActor
+  ): Promise<void> {
+    const claim = await claimOf((await requestOf(id)).claimId);
+    const wasCurrent = await db.transaction(async (tx: any) => {
+      const r = await lockRequest(tx, id);
+      const files: { documentId: string; fileName: string }[] = await tx
+        .select({
+          documentId: clientTaskDocuments.documentId,
+          fileName: documents.fileName,
+        })
+        .from(clientTaskDocuments)
+        .innerJoin(documents, eq(documents.id, clientTaskDocuments.documentId))
+        .where(
+          and(
+            eq(clientTaskDocuments.customerTaskId, id),
+            eq(clientTaskDocuments.round, r.round),
+            isNull(clientTaskDocuments.removedAt)
+          )
+        );
+      const file = files.find((f) => f.documentId === documentId);
+      if (!file || (r.state !== 'received' && r.state !== 'accepted'))
+        throw new ClientRequestError('File not found', 404);
+      if (files.length === 1)
+        throw new ClientRequestError(
+          'This is the only file. Ask the client again instead.',
+          409,
+          'only_file'
+        );
+      const [current] = await tx
+        .select({ role: claimDocuments.documentRole })
+        .from(claimDocuments)
+        .where(
+          and(
+            eq(claimDocuments.claimId, r.claimId),
+            eq(claimDocuments.documentId, documentId)
+          )
+        )
+        .limit(1);
+      if (current) {
+        const [now] = await tx
+          .select({ filed: claimsTable.lawFirmSubmittedAt })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, r.claimId));
+        if (now.filed)
+          throw new ClientRequestError(
+            'The firm already sent this case: its documents cannot change',
+            409,
+            'filed'
+          );
+        await makeEarlier(tx, {
+          claimId: r.claimId,
+          documentId,
+          by: actor.id,
+          reason: input.reason,
+          requestId: r.id,
+        });
+      }
+      await tx
+        .update(clientTaskDocuments)
+        .set({ removedAt: new Date() })
+        .where(
+          and(
+            eq(clientTaskDocuments.customerTaskId, id),
+            eq(clientTaskDocuments.documentId, documentId)
+          )
+        );
+      await addEvent(
+        tx,
+        r,
+        'file_removed',
+        { actorId: actor.id },
+        input.reason,
+        { documentId, fileName: file.fileName }
+      );
+      await audit(tx, actor, 'client_request_file_removed', r, {
+        documentId,
+        reason: input.reason,
+        wasCurrent: !!current,
+      });
+      return !!current;
+    });
+    if (wasCurrent) {
+      const { LawFirmService } = await import('../law-firm');
+      await LawFirmService.resetSubmissionPack(
+        claim.id,
+        actor.id,
+        'A file of the client was taken out by ATLAES'
+      );
+    }
+  }
+
   static async close(
     id: string,
     input: { reason: string },
     actor: StaffActor
   ): Promise<void> {
-    await claimOf((await requestOf(id)).claimId);
+    const claim = await claimOf((await requestOf(id)).claimId);
     await db.transaction(async (tx: any) => {
       const r = await closeRequest(tx, id, { actorId: actor.id }, input.reason);
       await audit(tx, actor, 'client_request_closed', r, {
         reason: input.reason,
       });
+      await checkHistory(
+        tx,
+        claim,
+        r,
+        'review_correction_closed',
+        input.reason
+      );
     });
   }
 
@@ -546,8 +752,9 @@ export class StaffRequests {
       message?: { subject: string; body: string } | null;
     },
     actor: StaffActor
-  ): Promise<{ emailed: boolean; emailProblems: string[] }> {
+  ): Promise<MailResult> {
     const request = await requestOf(id);
+    if (request.state === 'open') throw alreadyOpen();
     await goingOn(request.claimId);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     if (request.kind === 'correction') {
@@ -590,7 +797,7 @@ export class StaffRequests {
         reason: input.reason,
       });
     });
-    return send(request.claimId, actor, input.message);
+    return send(request.claimId, actor, [id], input.message);
   }
 
   /** Move the client's date, or correct the office's. */
@@ -631,10 +838,13 @@ export class StaffRequests {
         dates
       );
       await audit(tx, actor, 'client_request_dates_changed', r, dates);
-      await StaffTaskSources.requestsChanged(tx, r.claimId, {
-        actorId: actor.id,
-        reason: input.reason,
-      });
+      await StaffTaskSources.requestsChanged(
+        tx,
+        r.claimId,
+        { actorId: actor.id, reason: input.reason },
+        // The look at it is never due after the office's date.
+        r.officeDeadline !== before.officeDeadline ? { movedDate: r.id } : {}
+      );
     });
   }
 
