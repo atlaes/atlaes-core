@@ -1,6 +1,6 @@
 /**
  * Test helpers: what staff do once per layout before files are booked, and
- * leaving out what a manager confirms per file (gate.db.test.ts tests it).
+ * leaving out what a manager confirms per file (funds-gate.db.test.ts tests it).
  */
 import { vi } from 'vitest';
 import { db } from '../../utils/db';
@@ -10,6 +10,7 @@ import {
   suggestColumnMap,
   type StatementColumnMap,
 } from './columns';
+import { OpsSettingsService } from '../ops-settings';
 import * as gate from './gate';
 import { layoutHash } from './layouts';
 
@@ -37,8 +38,16 @@ export async function confirmLayout(
     .onConflictDoNothing();
 }
 
+/** `statement_import.confirm_every_file` off. */
+export function confirmOff(): void {
+  vi.spyOn(OpsSettingsService, 'statementImport').mockResolvedValue({
+    confirm_every_file: false,
+  });
+}
+
 /** For tests about other things: files without outgoing rows are booked. */
 export function trustFiles(): void {
+  confirmOff();
   vi.spyOn(gate, 'needsManager').mockReturnValue([]);
   vi.spyOn(gate, 'misfits').mockReturnValue([]);
 }

@@ -1,10 +1,19 @@
 /**
- * A refused bank statement: only a manager can have it booked, with a
+ * With `statement_import.confirm_every_file` off (funds-confirm.db.test.ts has
+ * it on). A refused bank statement: only a manager can have it booked, with a
  * written reason and the figures of the file. A file that looks different
  * from the ones a saved answer was confirmed on, or whose balance does not
  * add up, is not booked on its own.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { readFileSync } from 'node:fs';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import app from '../index';
@@ -21,6 +30,7 @@ import {
 import { setInvoiceProviderForTests } from '../services/invoicing';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
 import { StatementImportService } from '../services/statement-import';
+import { confirmOff } from '../services/statement-import/test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 type Who = 'manager' | 'case_manager';
@@ -140,6 +150,8 @@ afterAll(() => {
   vi.restoreAllMocks();
   setInvoiceProviderForTests(null);
 });
+
+beforeEach(confirmOff);
 
 describe('a file without an outgoing row', () => {
   it('waits for a manager each time, and the reason stays with every booking', async () => {

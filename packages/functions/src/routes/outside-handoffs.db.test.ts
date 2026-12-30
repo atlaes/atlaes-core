@@ -2,7 +2,7 @@
  * "Handled outside platform" (migration 0080) against PostgreSQL, for DRV
  * letters and for payments of the statement import: responsibility only.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { auditLogs } from '../drizzle/schema/shared';
@@ -20,6 +20,7 @@ import { StatementImportService } from '../services/statement-import';
 import { undoUpload } from '../services/statement-import/bookings';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { letterWorld } from '../test/letters';
+import { trustFiles } from '../services/statement-import/test-layout';
 
 const today = todayBerlin();
 const w = letterWorld();
@@ -48,6 +49,8 @@ afterAll(async () => {
     .where(eq(statementLayouts.lawFirmId, w.firmId()));
   await w.stop();
 });
+
+beforeEach(trustFiles);
 
 describe('letters', () => {
   it('stay open until the acknowledgement and start nothing', async () => {

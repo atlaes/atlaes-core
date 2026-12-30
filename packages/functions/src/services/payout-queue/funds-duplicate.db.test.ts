@@ -100,7 +100,7 @@ beforeAll(async () => {
     })
     .returning();
   claimId = c.id;
-  await publishedDecision(claimId, 3038.49);
+  await publishedDecision(claimId, 3174.63);
 });
 
 afterAll(async () => {
@@ -124,7 +124,7 @@ describe('funds received twice', () => {
   it('records once, then refuses with 409 while the release is open', async () => {
     const first = await FundsService.recordFundsReceived({
       claimId,
-      amountEur: 3038.49,
+      amountEur: 3174.63,
       valueDate: '2026-09-18',
       statementReference: `BEITRAGSERSTATTUNG ${tag}`,
       actorId: adminId,
@@ -136,7 +136,7 @@ describe('funds received twice', () => {
     await expect(
       FundsService.recordFundsReceived({
         claimId,
-        amountEur: 3038.49,
+        amountEur: 3174.63,
         valueDate: '2026-09-19',
         statementReference: `BEITRAGSERSTATTUNG ${tag}`,
         actorId: null,
@@ -152,7 +152,7 @@ describe('funds received twice', () => {
           Authorization: `Bearer ${adminToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ amountEur: 3038.49, valueDate: '2026-09-19' }),
+        body: JSON.stringify({ amountEur: 3174.63, valueDate: '2026-09-19' }),
       }
     );
     expect(res.status).toBe(409);
@@ -214,7 +214,7 @@ describe('funds received again after signing (pre-UAT P0 #3)', () => {
     await expect(
       FundsService.recordFundsReceived({
         claimId,
-        amountEur: 3038.49,
+        amountEur: 3174.63,
         valueDate: '2026-09-25',
         statementReference: null,
         actorId: null,
@@ -225,7 +225,7 @@ describe('funds received again after signing (pre-UAT P0 #3)', () => {
     await expect(
       FundsService.recordFundsReceived({
         claimId,
-        amountEur: 3038.49,
+        amountEur: 3174.63,
         valueDate: '2026-12-01',
         statementReference: `BEITRAGSERSTATTUNG ${tag}`,
         actorId: adminId,
@@ -245,7 +245,7 @@ describe('funds received again after signing (pre-UAT P0 #3)', () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          amountEur: 3038.49,
+          amountEur: 3174.63,
           valueDate: '2026-09-25',
           confirmAdditionalPayment: true,
         }),
@@ -311,12 +311,12 @@ describe('cancelling an unsigned release (pre-UAT P1)', () => {
       })
       .returning();
     try {
-      // Typo: 3083.49 instead of 3038.49, in the decision as well, so the
+      // Typo: 3147.63 instead of 3174.63, in the decision as well, so the
       // invoice went out.
-      await publishedDecision(c.id, 3083.49);
+      await publishedDecision(c.id, 3147.63);
       const typo = await FundsService.recordFundsReceived({
         claimId: c.id,
-        amountEur: 3083.49,
+        amountEur: 3147.63,
         valueDate: '2026-09-18',
         actorId: adminId,
       });
@@ -366,7 +366,7 @@ describe('cancelling an unsigned release (pre-UAT P1)', () => {
       // The correct amount can now be recorded.
       const fixed = await FundsService.recordFundsReceived({
         claimId: c.id,
-        amountEur: 3038.49,
+        amountEur: 3174.63,
         valueDate: '2026-09-18',
         actorId: adminId,
       });

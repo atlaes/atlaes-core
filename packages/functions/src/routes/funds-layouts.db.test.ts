@@ -29,7 +29,10 @@ import {
   statementLines,
 } from '../drizzle/schema/payout-queue';
 import { setInvoiceProviderForTests } from '../services/invoicing';
-import { trustFiles } from '../services/statement-import/test-layout';
+import {
+  confirmOff,
+  trustFiles,
+} from '../services/statement-import/test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 const NIL = '00000000-0000-4000-8000-000000000000';
@@ -338,6 +341,7 @@ describe('a wrong saved answer', () => {
 describe('before staff confirm', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    confirmOff();
   });
 
   it('they see what the answers do to the whole file', async () => {
