@@ -545,6 +545,12 @@ export const claimsTable = claims.table(
 
     // Employment with the German employer that granted the bAV
     employerName: varchar('employer_name', { length: 255 }), // → employer_name
+    // GPR: every employer the client named, the last one first; the first is
+    // also in employer_name. Empty on older claims (migration 0091).
+    employerNames: text('employer_names')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     employmentEndDate: date('employment_end_date'), // → employment_end_date
     employerPersonnelNumber: varchar('employer_personnel_number', {
       length: 50,

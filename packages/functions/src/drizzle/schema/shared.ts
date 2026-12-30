@@ -266,6 +266,14 @@ export const employers = shared.table(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /** Type (utils/employers.ts); null = not recorded. */
+    kind: varchar('kind', { length: 30 }),
+    /** Id in the client's file, for a repeat import (migration 0091). */
+    seedId: varchar('seed_id', { length: 100 }),
+    /** Name in that file, kept when staff rename the entry. */
+    seedName: varchar('seed_name', { length: 255 }),
+    /** Set when staff add or change the entry: imports then leave it. */
+    staffEditedAt: timestamp('staff_edited_at', { withTimezone: true }),
     /** False hides it from the suggestions. */
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -273,5 +281,6 @@ export const employers = shared.table(
   },
   (t) => ({
     nameIdx: uniqueIndex('employers_name_idx').on(sql`lower(${t.name})`),
+    seedIdIdx: uniqueIndex('employers_seed_id_uq').on(t.seedId),
   })
 );
