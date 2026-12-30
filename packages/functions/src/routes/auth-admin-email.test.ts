@@ -41,6 +41,14 @@ describe('isAutoAdminEmail', () => {
     expect(adminRoleUsable('kkalibuas+casemanager@gmail.com', 'production')).toBe(
       false
     );
+    for (const tester of [
+      'kkalibuas+caller@gmail.com',
+      'kkalibuas+manager2@gmail.com',
+    ]) {
+      expect(isAutoAdminEmail(tester, 'staging')).toBe(true);
+      expect(isAutoAdminEmail(tester, 'production')).toBe(false);
+      expect(adminRoleUsable(tester, 'production')).toBe(false);
+    }
     expect(isAutoAdminEmail(' KKalibuas@Gmail.com ', 'staging')).toBe(true);
     expect(isAutoAdminEmail('kkalibuas@gmail.com', undefined)).toBe(false);
     expect(isAutoAdminEmail('kkalibuas@gmail.com', '')).toBe(false);

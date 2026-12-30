@@ -29,13 +29,15 @@ const NON_PRODUCTION_ADMIN_DOMAINS = [
 ];
 
 /**
- * Non-production only: single extra addresses. The second one is a test
- * account for staff roles (case manager): it shares the developer's inbox
- * and never exists on production.
+ * Non-production only: single extra addresses. All but the first are test
+ * accounts for staff roles (case manager, caller, a second manager): they
+ * share the developer's inbox and never exist on production.
  */
 const NON_PRODUCTION_ADMIN_EMAILS = [
   'kkalibuas@gmail.com',
   'kkalibuas+casemanager@gmail.com',
+  'kkalibuas+caller@gmail.com',
+  'kkalibuas+manager2@gmail.com',
 ];
 
 function normalize(email: string): string {
