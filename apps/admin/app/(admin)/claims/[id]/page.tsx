@@ -31,6 +31,7 @@ import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurcharg
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
+import { SentUpdateLink } from '@/components/ClientUpdateTools';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
@@ -129,6 +130,8 @@ interface TimelineItem {
   title: string;
   body?: string | null;
   actor?: string | null;
+  /** Client update: opens the text as sent. */
+  sentTaskId?: string | null;
 }
 
 /** Flat label/value row, Stripe-style: label left in grey, value right. */
@@ -263,6 +266,7 @@ export default function ClaimDetailPage() {
       const meta = (entry.metadata ?? {}) as Record<string, any>;
       if (meta.type === 'admin_note') return { id: entry.id, at: entry.createdAt, kind: 'note', title: 'Note', body: meta.note, actor: 'ops' };
       if (meta.type === 'client_message') return { id: entry.id, at: entry.createdAt, kind: 'message', title: `E-mail to the client: ${meta.subject}`, body: meta.body, actor: meta.adminEmail ?? 'ops' };
+      if (meta.type === 'client_update') return { id: entry.id, at: entry.createdAt, kind: 'message', title: `Client update sent: ${meta.subject}`, body: meta.promisedUpdateDate ? `Next update promised by ${formatDate(meta.promisedUpdateDate)}` : null, actor: meta.adminEmail ?? 'ops', sentTaskId: meta.taskId };
       if (meta.type === 'law_firm_event') {
         return {
           id: entry.id, at: entry.createdAt, kind: 'firm',
@@ -578,6 +582,7 @@ export default function ClaimDetailPage() {
                       <div className="min-w-0">
                         <p className="text-sm text-gray-900">{item.title}</p>
                         {item.body && <p className="whitespace-pre-line text-sm text-gray-600">{item.body}</p>}
+                        {item.sentTaskId && <SentUpdateLink taskId={item.sentTaskId} />}
                         <p className="text-xs text-gray-400">{formatDate(item.at, true)}{item.actor ? ` · ${item.actor}` : ''}</p>
                       </div>
                     </li>

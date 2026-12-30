@@ -104,7 +104,7 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'internal_reviews',
     label: 'Internal reviews',
-    types: ['internal_review'],
+    types: ['internal_review', 'senior_review'],
     managersOnly: true,
   },
 ];

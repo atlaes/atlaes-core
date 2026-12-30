@@ -36,6 +36,8 @@ export interface StaffTaskOwnersSetting {
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** A manager; reviews cases six months without a decision. */
+  senior_review: string | null;
 }
 
 /** Berlin working days until a new automatic task is due. */

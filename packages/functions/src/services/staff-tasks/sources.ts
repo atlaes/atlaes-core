@@ -42,6 +42,7 @@ import {
   lawFirmLetters,
   type LetterType,
 } from '../../drizzle/schema/law-firm-letters';
+import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { leads, type Lead } from '../../drizzle/schema/leads';
 import {
@@ -74,12 +75,14 @@ export type AutomaticTaskType =
   | (typeof REVIEW_TYPES)[number]
   | 'eligibility_review'
   | 'drv_letter'
-  | 'payout_alert';
+  | 'payout_alert'
+  | 'senior_review';
 const AUTOMATIC_TASK_TYPES: readonly AutomaticTaskType[] = [
   ...REVIEW_TYPES,
   'eligibility_review',
   'drv_letter',
   'payout_alert',
+  'senior_review',
 ];
 
 export interface BackfillResult {
@@ -245,6 +248,7 @@ async function openPendingReview(
 
 const letterKey = (id: string) => `drv_letter:${id}`;
 const leadKey = (id: string) => `eligibility_review:${id}`;
+const reviewKey = (id: string) => `senior_review:${id}`;
 const payoutKey = (id: string) => `payout_task:${id}`;
 
 const LETTER_TITLES: Record<LetterType, string> = {
@@ -534,6 +538,43 @@ export class StaffTaskSources {
     });
   }
 
+  // --------------------------------------------------- six-month review
+
+  /** Due, finished or cancelled (client_update_tasks, senior_review). */
+  static seniorReviewChanged(
+    exec: Executor,
+    reviewId: string,
+    by: By
+  ): Promise<void> {
+    return guarded(exec, 'six-month review', { reviewId }, async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(clientUpdateTasks)
+        .where(
+          and(
+            eq(clientUpdateTasks.id, reviewId),
+            eq(clientUpdateTasks.kind, 'senior_review')
+          )
+        )
+        .limit(1);
+      if (r?.status === 'open')
+        return openForSource(tx, {
+          type: 'senior_review',
+          dedupeKey: reviewKey(reviewId),
+          source: { type: 'senior_review', id: reviewId },
+          claimId: r.claimId,
+          receivedAt: r.createdAt ?? new Date(),
+          rule: 'six_months_without_decision',
+        });
+      await closeForSource(
+        tx,
+        { dedupeKeys: [reviewKey(reviewId)] },
+        by,
+        r?.status === 'done' ? 'done' : 'cancelled'
+      );
+    });
+  }
+
   // -------------------------------------------------------------- owners
 
   /** This person's role changed: they let go of what they may not own. */
@@ -630,6 +671,29 @@ export class StaffTaskSources {
           open: () => this.reviewRequested(db, lead),
         });
     }
+    if (wanted('senior_review')) {
+      const rows: { id: string }[] = await db
+        .select({ id: clientUpdateTasks.id })
+        .from(clientUpdateTasks)
+        .where(
+          and(
+            eq(clientUpdateTasks.kind, 'senior_review'),
+            eq(clientUpdateTasks.status, 'open'),
+            since ? gte(clientUpdateTasks.createdAt, since) : undefined,
+            noOpenTask('senior_review:', clientUpdateTasks.id)
+          )
+        )
+        .orderBy(clientUpdateTasks.createdAt);
+      for (const r of rows)
+        found.push({
+          type: 'senior_review',
+          open: () =>
+            this.seniorReviewChanged(db, r.id, {
+              actorId: null,
+              reason: 'Still open',
+            }),
+        });
+    }
     if (wanted('payout_alert')) {
       const rows: PayoutTaskRow[] = await db
         .select()
@@ -719,6 +783,8 @@ export class StaffTaskSources {
           by
         );
       }
+      case 'senior_review':
+        return this.seniorReviewChanged(exec, sourceId, by);
       case 'payout_task': {
         const [alert] = await exec
           .select({ claimId: payoutTasks.claimId })
@@ -763,7 +829,7 @@ export class StaffTaskSources {
 
   /**
    * The daily check: closes stale tasks, releases owners who lost the right
-   * to a task, and opens a missing task of the two sources that write it
+   * to a task, and opens a missing task of the sources that write it
    * after their own record. Only for work newer than the first task there
    * is: older work is the manager's decision (`backfill`). Last, tasks
    * overdue too long are shown to a manager; `alerted` is null when only
@@ -797,7 +863,10 @@ export class StaffTaskSources {
         .orderBy(staffTasks.createdAt)
         .limit(1);
       const missing = first
-        ? await this.missing(['eligibility_review', 'payout_alert'], first.at)
+        ? await this.missing(
+            ['eligibility_review', 'payout_alert', 'senior_review'],
+            first.at
+          )
         : [];
       for (const m of missing) await m.open();
       return missing.length;
@@ -818,6 +887,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   lead: 'It closes when the enquiry is marked as replied or closed.',
   payout_task: 'It closes when the alert is done in the payout section.',
+  senior_review:
+    'It closes when the six-month review is finished under “Client e-mails” on the claim.',
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
 };

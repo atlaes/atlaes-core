@@ -58,6 +58,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'internal_reviews.answer',
     targetWorkingDays: 1,
   },
+  // Six months without a decision (services/client-updates/senior-review.ts).
+  senior_review: {
+    label: 'Six-month review',
+    capability: 'internal_reviews.answer',
+    targetWorkingDays: 1,
+  },
   // Created by a person
   pension_office_call: {
     label: 'Call the pension office',
@@ -96,7 +102,8 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
-  | 'internal_review';
+  | 'internal_review'
+  | 'senior_review';
 
 export type StaffTaskAction =
   | 'created'

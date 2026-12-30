@@ -18,6 +18,7 @@ const ROWS: [Row, string][] = [
   ['drv_letter', 'DRV letter from the law firm'],
   ['payout_alert', 'Payment check'],
   ['internal_review', 'Internal review: preselected manager'],
+  ['senior_review', 'Six-month review'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -64,7 +65,8 @@ export function StaffTaskOwnersCard() {
             const current = value[key];
             // Asked by a person, answered by a manager only.
             const review = key === 'internal_review';
-            const choices = review ? reviewers.data : people.data;
+            const choices =
+              review || key === 'senior_review' ? reviewers.data : people.data;
             const known = choices.some((p) => p.id === current);
             return (
               <Field key={key} label={label} htmlFor={`task-owner-${key}`}>
