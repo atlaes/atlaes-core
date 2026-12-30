@@ -47,12 +47,15 @@ const none = <span className="text-gray-400">—</span>;
 export function LateSpouseCard({
   claimId,
   version,
+  restrictedDocuments,
   wrap,
   onPreview,
 }: {
   claimId: string;
   /** The claim's updatedAt: a changed claim loads the details again. */
   version: string;
+  /** Closed case: document ids this person may not open. */
+  restrictedDocuments: ReadonlySet<string>;
   wrap: (body: ReactNode) => ReactNode;
   onPreview: (doc: ViewerDoc) => void;
 }) {
@@ -173,6 +176,12 @@ export function LateSpouseCard({
             <Button
               key={d.role}
               size="sm"
+              disabled={restrictedDocuments.has(d.documentId)}
+              title={
+                restrictedDocuments.has(d.documentId)
+                  ? 'Closed case: this document is restricted.'
+                  : undefined
+              }
               onClick={() =>
                 onPreview({
                   title: d.fileName,

@@ -1,0 +1,142 @@
+/**
+ * The claim page's rule for closed cases (apps/admin has no test runner),
+ * held against the guard: what the page offers is what the server takes.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  CLAIM_CONTROLS,
+  CLOSED_CASE_REASON,
+  closedCaseBlock,
+  type ClaimControl,
+} from '../../../../apps/admin/lib/closed-case-controls';
+import { changeAllowedOnClosedCase } from './closed-case-guard';
+
+const CLAIM = '/api/admin/claims/c1';
+const UPDATES = '/api/admin/client-updates';
+const PAYOUT = '/api/admin/payout';
+const RELEASE = `${PAYOUT}/claims/c1/releases/r1`;
+
+/** Every change the claim page sends, as in apps/admin/lib/*-api.ts. */
+const REQUESTS: Record<ClaimControl, string[]> = {
+  status: [`PUT ${CLAIM}/status`],
+  handling: [`PUT ${CLAIM}/routing`],
+  package: [`POST ${CLAIM}/package/regenerate`],
+  firmRelease: [
+    `POST ${CLAIM}/law-firm/release`,
+    `POST ${CLAIM}/law-firm/rerelease`,
+  ],
+  postingDate: [`POST ${CLAIM}/law-firm/posting-date`],
+  hold: [`POST ${CLAIM}/submission-hold/resolve`],
+  review: [
+    'POST /api/admin/review/claims/c1/approve',
+    'POST /api/admin/review/claims/c1/request-correction',
+    'POST /api/admin/review/claims/c1/close-correction',
+    'PUT /api/admin/review/claims/c1/file-from',
+    'POST /api/admin/review/claims/c1/documents/replace',
+    'POST /api/admin/review/claims/c1/reset-pack',
+  ],
+  clientDetails: [`PUT ${CLAIM}/client-details`],
+  packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
+  v0901: [`PUT ${CLAIM}/v0901-answers`],
+  directSubmission: [
+    'POST /api/admin/direct-submission/claims/c1/generate',
+    'POST /api/admin/direct-submission/claims/c1/release',
+    'POST /api/admin/direct-submission/claims/c1/release/withdraw',
+    'POST /api/admin/direct-submission/claims/c1/dispatch',
+    'POST /api/admin/direct-submission/claims/c1/payment-confirmed',
+    'PUT /api/admin/direct-submission/claims/c1/benefit',
+    `POST ${CLAIM}/documents`,
+    `DELETE ${CLAIM}/documents/d1`,
+  ],
+  surcharge: [`PUT ${PAYOUT}/claims/c1/deregistration-surcharge`],
+  payoutHold: [`PUT ${PAYOUT}/claims/c1/hold`],
+  payoutDecision: [
+    `PUT ${PAYOUT}/claims/c1/decision-direct`,
+    `POST ${PAYOUT}/claims/c1/decision/d1/publish`,
+    `POST ${PAYOUT}/claims/c1/decision/d1/reject-upload`,
+    `PATCH ${PAYOUT}/claims/c1/decision/d1`,
+  ],
+  payoutInvoices: [
+    'POST /api/admin/payouts/invoices/i1/retry',
+    'POST /api/admin/payouts/invoices/i1/cancel',
+  ],
+  payoutRelease: [
+    `POST ${PAYOUT}/releases/r1/invoice`,
+    `POST ${PAYOUT}/releases/r1/match`,
+    `POST ${PAYOUT}/releases/r1/invite-anyway`,
+    `POST ${PAYOUT}/releases/r1/clear-review`,
+    `POST ${PAYOUT}/releases/r1/clear-destination`,
+    `POST ${PAYOUT}/releases/r1/cancel`,
+    'PUT /api/admin/payouts/releases/r1/priority',
+    'POST /api/admin/payouts/releases/r1/transfer-plan',
+    `PUT ${RELEASE}/delay`,
+  ],
+  payoutTransfer: [
+    `POST ${RELEASE}/onward`,
+    `POST ${RELEASE}/onward-returned`,
+    `PUT ${RELEASE}/arrival`,
+    `POST ${RELEASE}/summary`,
+    `POST ${RELEASE}/summary/withdraw`,
+    `POST ${RELEASE}/confirmations`,
+    `POST ${RELEASE}/confirmations/x1/publish`,
+    `POST ${RELEASE}/confirmations/x1/withdraw`,
+  ],
+  notes: [`POST ${CLAIM}/notes`],
+  staffTasks: [
+    'POST /api/admin/staff-tasks',
+    ...[
+      'assign',
+      'due-date',
+      'hard-deadline',
+      'priority',
+      'edit',
+      'close',
+      'reopen',
+    ].map((a) => `POST /api/admin/staff-tasks/t1/${a}`),
+  ],
+  clientEmails: [
+    `POST ${UPDATES}/claims/c1/messages`,
+    `POST ${UPDATES}/claims/c1/promise-settled`,
+    `PATCH ${UPDATES}/tasks/t1`,
+    `POST ${UPDATES}/tasks/t1/confirm-dates`,
+    `POST ${UPDATES}/tasks/t1/send`,
+    `POST ${UPDATES}/tasks/t1/complete`,
+  ],
+  contactPause: [`PUT ${PAYOUT}/claims/c1/contact-pause`],
+  paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
+  payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
+  clientReports: [`POST ${PAYOUT}/customer-inputs/x1/resolve`],
+};
+
+const controls = Object.keys(CLAIM_CONTROLS) as ClaimControl[];
+const closed = { access: null };
+const restored = { access: { at: '2026-12-30', by: null, reason: 'x' } };
+
+describe('controls on a closed case', () => {
+  it('blocks for a case manager exactly what the guard refuses', () => {
+    expect(Object.keys(REQUESTS).sort()).toEqual([...controls].sort());
+    for (const control of controls)
+      for (const request of REQUESTS[control]) {
+        const [method, path] = request.split(' ');
+        expect([
+          request,
+          closedCaseBlock(control, closed, false) === null,
+        ]).toEqual([request, changeAllowedOnClosedCase(method, path)]);
+      }
+  });
+
+  it('says why, and leaves notes and tasks open', () => {
+    expect(closedCaseBlock('status', closed, false)).toBe(CLOSED_CASE_REASON);
+    expect(closedCaseBlock('notes', closed, false)).toBeNull();
+    expect(closedCaseBlock('staffTasks', closed, false)).toBeNull();
+  });
+
+  it('blocks nothing for a manager, with restored access or on an open case', () => {
+    for (const control of controls) {
+      expect(closedCaseBlock(control, closed, true)).toBeNull();
+      expect(closedCaseBlock(control, restored, false)).toBeNull();
+      expect(closedCaseBlock(control, null, false)).toBeNull();
+      expect(closedCaseBlock(control, undefined, false)).toBeNull();
+    }
+  });
+});
