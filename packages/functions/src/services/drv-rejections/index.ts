@@ -1026,6 +1026,17 @@ export class RejectionsService {
   ): Promise<RejectionView> {
     mustBeAble(actor, 'rejections.decide');
     const { row, letter } = await db.transaction(async (tx: any) => {
+      // The letter first, as in `record`.
+      const [mail]: LetterRow[] = await tx
+        .select()
+        .from(lawFirmLetters)
+        .where(
+          eq(
+            lawFirmLetters.id,
+            sql`(select ${drvRejections.letterId} from ${drvRejections} where ${drvRejections.id} = ${id})`
+          )
+        )
+        .for('update');
       const now = await lockRejection(tx, { id });
       if (!now) throw notFound();
       refuseStale(now, input.version);
@@ -1042,15 +1053,9 @@ export class RejectionsService {
         .where(eq(drvRejections.id, input.of))
         .for('share')
         .limit(1);
-      const [mail]: LetterRow[] = now.letterId
-        ? await tx
-            .select()
-            .from(lawFirmLetters)
-            .where(eq(lawFirmLetters.id, now.letterId))
-            .for('update')
-        : [];
       if (
         !mail?.claimId ||
+        mail.id !== now.letterId ||
         first?.id === id ||
         first?.state !== 'recorded' ||
         first.claimId !== mail.claimId
