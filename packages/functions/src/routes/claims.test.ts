@@ -608,6 +608,23 @@ describe('Claims Routes', () => {
 
       expect(res.status).toBe(404);
     });
+
+    it('saves several employers and refuses too many', async () => {
+      const { token } = await createTestUserWithToken();
+      const auth = { Authorization: `Bearer ${token}` };
+      const created = await request('POST', '/api/claims', {}, auth);
+      const { claim } = await created.json();
+      createdClaimIds.push(claim.id);
+      const put = (employerNames: string[]) =>
+        request('PUT', `/api/claims/${claim.id}`, { employerNames }, auth);
+      const saved = await put(['Randstad', 'Unknown Firm']);
+      expect(saved.status).toBe(200);
+      expect((await saved.json()).claim).toMatchObject({
+        employerNames: ['Randstad', 'Unknown Firm'],
+        employerName: 'Randstad',
+      });
+      expect((await put(Array(21).fill('A'))).status).toBe(400);
+    });
   });
 
   // ============================================================

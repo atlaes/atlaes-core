@@ -51,6 +51,7 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { lawFirmIpAllowlist } from '../drizzle/schema/two-factor';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { serviceEvents } from '../drizzle/schema/service-events';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 
 /**
@@ -416,6 +417,9 @@ export class E2eCleanupService {
           .returning({ id: auditLogs.id });
         result.auditLogs = deletedAudits.length;
 
+        await tx
+          .delete(serviceEvents)
+          .where(inArray(serviceEvents.userId, userIds));
         await tx
           .delete(lawFirmMembers)
           .where(inArray(lawFirmMembers.userId, userIds));

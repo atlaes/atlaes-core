@@ -25,6 +25,7 @@ import {
   ClaimStepName,
   ClaimWorkflowState,
 } from '../drizzle/schema/claims';
+import { MAX_CLAIM_EMPLOYERS } from '../utils/employers';
 import { lateSpouseSchema } from '../services/survivor-claim';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { getPresignedUrl } from '../utils/s3';
@@ -205,6 +206,10 @@ const updateClaimSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
   employerName: z.string().max(255).optional(),
+  employerNames: z
+    .array(z.string().max(255))
+    .max(MAX_CLAIM_EMPLOYERS)
+    .optional(),
   employmentEndDate: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
