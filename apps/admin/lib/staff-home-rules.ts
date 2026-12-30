@@ -217,6 +217,21 @@ export function countdown(
   return seconds === null ? null : Math.max(0, seconds - 1);
 }
 
+/** The task the bar shows; `open` null: not loaded yet. */
+export interface BarTask {
+  id: string;
+  open: boolean | null;
+}
+
+/**
+ * Whether the cards on the page that show tasks have to load again: the
+ * bar's task was closed, or the bar went on to another task. Two tasks of
+ * one claim share a page, which then stays as it was.
+ */
+export const cardsAreStale = (before: BarTask | null, now: BarTask): boolean =>
+  !!before &&
+  (before.id !== now.id || (before.open === true && now.open === false));
+
 /** Of the fields typed in: is one still on the page with text in it? */
 export const holdsText = (
   fields: Iterable<{ isConnected: boolean; text: string }>
