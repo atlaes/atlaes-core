@@ -16,63 +16,58 @@ import {
   type FirmCaseDetail,
   type FirmCopyField,
 } from '@/lib/law-firm-api';
-import { Spinner, formatBytes } from '@/components/ui';
+import { Spinner } from '@/components/ui';
 import {
   Chip,
   CopyIcon,
   DataRow,
+  DateInput,
   Note,
   PillButton,
   PortalCard,
   PortalColumn,
   PortalField,
-  apiError,
-  caseIdentifierLabel,
-  caseTypeChip,
   copyText,
-  fmtDay,
-  fmtDayTime,
-  fmtDotted,
-  parseDotted,
   portalInputClass,
 } from '@/components/portal/ui';
+import {
+  DO_NOT_SEND,
+  caseState,
+  referenceChanged,
+} from '@/lib/portal/case-state';
+import {
+  DOCUMENT_UNAVAILABLE,
+  LOAD_FAILED,
+  PACK_FAILED,
+  SAVE_FAILED,
+  portalError,
+} from '@/lib/portal/errors';
+import {
+  count,
+  fmtBytes,
+  fmtDate,
+  fmtDateTime,
+  todayBerlin,
+} from '@/lib/portal/format';
+import {
+  BAV_DOCUMENTS,
+  DRV_DOCUMENTS,
+  documentLabel,
+  identifierLabel,
+  missingDataText,
+} from '@/lib/portal/labels';
 
 /**
- * Case screen of the law-firm portal (Figma section A):
- *   03 before AZ (1032:5127) → 04 AZ saved (1033:5127) → 05 submitted
- *   (1034:5127). Platform brief Part 1: AZ mandatory (12345-YY), download
- *   disabled until it is saved, saving the submission date creates the
- *   event "Submitted"; the frozen pack stays downloadable for 24 hours
- *   from that moment, then the case leaves the firm's view (owner's
- *   answer 20 Oct 2026).
+ * Case screen of the law-firm portal (Figma section A; wording from the
+ * launch handover, chapter 11). The firm copies the data into its own
+ * software, saves its Aktenzeichen (any format, up to 100 characters),
+ * downloads the pack and records the posting date. A changed Aktenzeichen
+ * replaces the pack until the application is posted. After the posting
+ * date is saved the case stays for 24 hours.
  */
 
-const AZ_PATTERN = /^\d{5}-\d{2}$/;
-
+const AZ_MAX_LENGTH = 100;
 const REDOWNLOAD_HOURS = 24;
-const VISIBILITY_TEXT =
-  'Case appears on “Ready for submission”. After the submission date is saved, the pack can be re-downloaded for 24 hours; then the case disappears from the firm’s view. No submission date after 7 days → warning to ATLAES, case stays visible. ATLAES Admin can re-release a submitted case for 24 hours.';
-const FROZEN_TEXT =
-  'The generated PDF is stored on the case as the frozen submitted version; later client-data corrections do not change it. Re-download allowed for 24 hours after the submission date is saved.';
-
-/** DRV refund print order (brief Part 1; labels as in Figma). */
-const DRV_PACK_CONTENTS = [
-  'Cover letter (with AZ)',
-  'V0901 — Antrag auf Beitragserstattung',
-  'A1310 — Zahlungserklärung',
-  'Power of attorney (PoA)',
-  'A1002 — Lebensbescheinigung',
-  'Reply to refund (Rückantwort)',
-  'Copy of payslip',
-  'Copy of the client’s ID',
-];
-const BAV_PACK_CONTENTS = [
-  'Cover letter (with AZ)',
-  'Power of attorney (PoA)',
-  'Enclosures',
-];
-
-const todayIso = () => new Date().toISOString().slice(0, 10);
 
 type Claim = FirmCaseDetail['claim'];
 
@@ -119,7 +114,7 @@ export default function PortalCasePage() {
       queryClient.invalidateQueries({ queryKey: ['firm-case', id] });
       refreshLists();
     },
-    onError: (e) => setAzError(apiError(e, 'The AZ could not be saved.')),
+    onError: (e) => setAzError(portalError(e, SAVE_FAILED)),
   });
 
   const submitMutation = useMutation({
@@ -132,11 +127,13 @@ export default function PortalCasePage() {
       queryClient.invalidateQueries({ queryKey: ['firm-case', id] });
       refreshLists();
     },
-    onError: (e) =>
-      setSubError(apiError(e, 'The submission date could not be saved.')),
+    onError: (e) => setSubError(portalError(e, SAVE_FAILED)),
   });
 
-  const open = async (fn: () => Promise<{ downloadUrl: string | null }>) => {
+  const open = async (
+    fn: () => Promise<{ downloadUrl: string | null }>,
+    failed = PACK_FAILED
+  ) => {
     setDownloadError(null);
     try {
       const r = await fn();
@@ -144,42 +141,59 @@ export default function PortalCasePage() {
         window.open(r.downloadUrl, '_blank', 'noopener');
         queryClient.invalidateQueries({ queryKey: ['firm-case', id] });
       } else {
-        setDownloadError('No download is available in this environment.');
+        setDownloadError(DOCUMENT_UNAVAILABLE);
       }
     } catch (e) {
-      setDownloadError(apiError(e, 'Download failed.'));
+      setDownloadError(portalError(e, failed));
     }
   };
 
   if (caseQuery.isLoading) return <Spinner full />;
   if (caseQuery.error || !caseQuery.data) {
+    const status = (
+      caseQuery.error as { response?: { status?: number } } | null
+    )?.response?.status;
+    const gone = status === 404;
     return (
       <PortalColumn>
         <BackLink />
         <h1 className="text-[32px] font-extrabold leading-[1.15] tracking-[-0.32px] text-[#181818]">
-          Case not available
+          {gone ? 'Mandat nicht verfügbar' : 'Mandat'}
         </h1>
         <p className="text-[15px] leading-[1.5] text-[#4b4f58]">
-          This case is no longer released to your firm. If you need it back, ask
-          ATLAES to re-release it.
+          {gone
+            ? 'Dieses Mandat ist für Ihre Kanzlei nicht mehr freigegeben. Falls Sie es noch einmal benötigen, wenden Sie sich bitte an ATLAES.'
+            : portalError(caseQuery.error, LOAD_FAILED)}
         </p>
+        {!gone && (
+          <PillButton
+            variant="outline"
+            size="md"
+            className="self-start"
+            onClick={() => caseQuery.refetch()}
+          >
+            Erneut versuchen
+          </PillButton>
+        )}
       </PortalColumn>
     );
   }
 
   const { claim, events, correspondence } = caseQuery.data;
   const canUploadLetters = !!meQuery.data?.membership.rights?.letters;
-  const chip = caseTypeChip(claim.caseType);
   const isBav = claim.caseType === 'bav_cashout';
   const az = claim.lawFirmRef;
-  const azValid = claim.aktenzeichenValid ?? AZ_PATTERN.test(az ?? '');
+  const azValid = claim.aktenzeichenValid ?? !!az?.trim();
   const showAzForm = !azValid || azEditing;
   const submittedDate = submittedLocal?.date ?? claim.firmSubmittedAt ?? null;
   const isSubmitted = !!submittedDate;
   const rereleased = claim.visibility === 'rereleased';
   const releasedAt = claim.releasedAt ?? claim.assignedAt;
 
-  const redownloadUntil =
+  // End of the firm's access: 24 hours after the first save, or later when
+  // ATLAES opened the case again.
+  const availableUntil =
+    claim.availableUntil ??
     claim.redownloadUntil ??
     (submittedLocal
       ? new Date(
@@ -191,19 +205,29 @@ export default function PortalCasePage() {
   const stopped = !!claim.packStopped;
   const inRedownloadWindow =
     !stopped &&
-    !!redownloadUntil &&
-    new Date(redownloadUntil).getTime() > Date.now();
+    !!availableUntil &&
+    new Date(availableUntil).getTime() > Date.now();
   const downloadAllowed =
     (claim.download ? claim.download.allowed : azValid && claim.packageReady) &&
     !showAzForm &&
     (!isSubmitted || rereleased || inRedownloadWindow);
   const downloadReason = stopped
-    ? 'The pack of this case can no longer be downloaded'
-    : claim.download && !claim.download.allowed
-      ? 'Enter and save the Aktenzeichen first'
-      : !azValid || showAzForm
-        ? 'Enter and save the Aktenzeichen first'
+    ? 'Die Antragsunterlagen stehen für dieses Mandat nicht mehr zur Verfügung.'
+    : !azValid || showAzForm
+      ? 'Bitte speichern Sie zuerst das Aktenzeichen.'
+      : claim.download && !claim.download.allowed
+        ? 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.'
         : null;
+  const stateInput = {
+    lawFirmRef: az,
+    blocked,
+    onHold: claim.onHold,
+    downloadedAt: claim.downloadedAt,
+    packFrozen: claim.pack?.frozen,
+    firmSubmittedAt: submittedDate,
+    availableUntil,
+  };
+  const state = caseState(stateInput);
 
   const azSavedAt = events.find((e) => e.event === 'reference_set')?.createdAt;
   const submittedEvent = events.find((e) => e.event === 'submitted');
@@ -213,8 +237,8 @@ export default function PortalCasePage() {
   const saveAz = (e: React.FormEvent) => {
     e.preventDefault();
     const v = azValue.trim();
-    if (!AZ_PATTERN.test(v)) {
-      setAzError('Format 12345-YY, e.g. 06152-26');
+    if (!v) {
+      setAzError('Bitte geben Sie ein Aktenzeichen ein.');
       return;
     }
     azMutation.mutate(v);
@@ -222,16 +246,15 @@ export default function PortalCasePage() {
 
   const saveSubmission = (e: React.FormEvent) => {
     e.preventDefault();
-    const iso = parseDotted(subDate);
-    if (!iso) {
-      setSubError('Enter the date as DD.MM.YYYY.');
+    if (!subDate) {
+      setSubError('Bitte geben Sie ein gültiges Versanddatum ein.');
       return;
     }
-    if (iso > todayIso()) {
-      setSubError('The submission date cannot be in the future.');
+    if (subDate > todayBerlin()) {
+      setSubError('Das Versanddatum darf nicht in der Zukunft liegen.');
       return;
     }
-    submitMutation.mutate(iso);
+    submitMutation.mutate(subDate);
   };
 
   const rows = caseDataRows(claim, isSubmitted);
@@ -253,15 +276,15 @@ export default function PortalCasePage() {
 
   const caseData = (
     <PortalCard
-      title="Case data"
+      title="Mandantendaten"
       action={
         <PillButton variant="outline" size="sm" onClick={copyAll}>
           {copied === 'all' ? (
             <>
-              <CopyIcon /> Copied
+              <CopyIcon /> Kopiert
             </>
           ) : (
-            'Copy all'
+            'Alle Daten kopieren'
           )}
         </PillButton>
       }
@@ -279,10 +302,11 @@ export default function PortalCasePage() {
                     <button
                       type="button"
                       onClick={() => copy(r.key, r.copy!)}
-                      aria-label={`Copy ${r.label}`}
+                      title={`${r.label} kopieren`}
+                      aria-label={`${r.label} kopieren`}
                       className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold text-[#8c8c8c] hover:bg-[#f1f1f1] hover:text-[#002691]"
                     >
-                      {copied === r.key ? 'Copied' : <CopyIcon />}
+                      {copied === r.key ? 'Kopiert' : <CopyIcon />}
                     </button>
                   )}
                 </span>
@@ -293,21 +317,14 @@ export default function PortalCasePage() {
       </dl>
       {copied === 'fail' && (
         <Note tone="error">
-          Copying is blocked in this browser. Select the fields and copy them
-          manually.
-        </Note>
-      )}
-      {!azValid && !isSubmitted && (
-        <Note>
-          Read-only. Copy each field on its own, or “Copy all” to copy the
-          values one per line in the order shown.
+          Kopieren fehlgeschlagen. Bitte kopieren Sie den Wert manuell.
         </Note>
       )}
     </PortalCard>
   );
 
   const packContents = (
-    <PortalCard title="Pack contents">
+    <PortalCard title="Enthaltene Dokumente">
       <ol className="flex w-full flex-col gap-2.5 leading-[1.5]">
         {packContentLabels(claim, isBav).map((label, i) => (
           <li key={`${i}-${label}`} className="flex w-full items-start gap-2.5">
@@ -320,12 +337,6 @@ export default function PortalCasePage() {
           </li>
         ))}
       </ol>
-      {!azValid && (
-        <Note>
-          Merged into one PDF in print order. Generated at download time with
-          the AZ on the cover letter.
-        </Note>
-      )}
     </PortalCard>
   );
 
@@ -339,16 +350,18 @@ export default function PortalCasePage() {
               className={`flex flex-col gap-0.5 py-2.5 ${i > 0 ? 'border-t border-[#f1f1f1]' : ''}`}
             >
               <span className="text-[13px] font-semibold text-[#181818]">
-                Submission pack · v1
+                Antragsunterlagen
               </span>
               <span className="text-[12px] text-[#8c8c8c]">
-                {fmtDayTime(d.createdAt)}
+                {fmtDateTime(d.createdAt)}
               </span>
             </li>
           ))}
         </ul>
         {!isSubmitted && (
-          <Note>Every download is logged (user, time, IP).</Note>
+          <Note>
+            Jeder Download wird protokolliert (Benutzer, Zeit, IP-Adresse).
+          </Note>
         )}
       </PortalCard>
     ) : null;
@@ -363,40 +376,37 @@ export default function PortalCasePage() {
             ●
           </span>
           <p className="flex-1 text-[15px] font-semibold">
-            {inRedownloadWindow && !rereleased
-              ? `Submitted on ${fmtDay(submittedDate)} — re-download available until ${fmtDayTime(redownloadUntil)}, then the case disappears from your view`
-              : `Submitted on ${fmtDay(submittedDate)} — this case will disappear from your view`}
+            {submittedLocal && availableUntil
+              ? `Versanddatum gespeichert. Der Antrag ist noch bis ${fmtDateTime(availableUntil)} verfügbar.`
+              : [state.label, state.detail].filter(Boolean).join(' · ')}
           </p>
         </div>
       )}
 
-      {blocked && (
+      {state.kind === 'stopped' && (
         <div
           role="alert"
           className="flex w-full flex-col gap-1 rounded-[12px] bg-[#fdecea] px-5 py-3.5 leading-[1.5] text-[#b42318]"
         >
           <p className="text-[16px] font-bold">
-            {blocked.text} {blocked.reason}.
+            {state.label} · {state.detail ?? DO_NOT_SEND}
           </p>
           <p className="text-[14px]">
-            Already posted? Save the actual submission date below, so that
-            ATLAES knows.
+            {blocked
+              ? 'Falls Sie den Antrag bereits versandt haben, tragen Sie bitte unten das Versanddatum ein.'
+              : 'Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'}
           </p>
         </div>
       )}
 
       <header className="flex flex-col items-start gap-2.5">
-        <div className="flex gap-2">
-          <Chip tone={chip.tone}>{chip.label}</Chip>
-          {isSubmitted && <Chip tone="green">Submitted</Chip>}
-        </div>
+        <Chip tone={state.tone}>{state.label}</Chip>
         <h1 className="text-[32px] font-extrabold leading-[1.15] tracking-[-0.32px] text-[#181818]">
-          {claim.claimant.name ?? 'Name missing'}
+          {claim.claimant.name ?? 'Name fehlt'}
         </h1>
         <p className="text-[15px] leading-[1.5] text-[#4b4f58]">
-          {isSubmitted
-            ? `Released ${fmtDay(releasedAt)} · Submitted ${fmtDay(submittedDate)}${az ? ` · AZ ${az}` : ''}`
-            : `Released ${fmtDay(releasedAt)} · ${blocked ? 'Do not send' : 'Ready for submission'} · Route: via law firm`}
+          Freigegeben am {fmtDate(releasedAt)}
+          {az ? ` · AZ ${az}` : ''}
         </p>
       </header>
 
@@ -405,14 +415,14 @@ export default function PortalCasePage() {
         <div className="flex w-full min-w-0 flex-col gap-6 lg:w-[640px] lg:shrink-0">
           {isSubmitted ? (
             <>
-              <PortalCard title="Submission pack — frozen version">
+              <PortalCard title="Antragsunterlagen">
                 <div className="flex w-full flex-wrap items-center gap-4 rounded-[12px] bg-[#f1f1f1] px-5 py-4">
                   <span className="flex h-11 w-9 shrink-0 items-center justify-center rounded-[6px] border border-[#c6c6c6] bg-white text-[9px] font-bold leading-none text-[#002691]">
                     PDF
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5 leading-[1.4]">
                     <span className="text-[15px] font-semibold text-[#181818]">
-                      Submission pack · v1 (submitted)
+                      Versandte Fassung
                     </span>
                     <span className="truncate text-[13px] text-[#8c8c8c]">
                       {packSummary(claim)}
@@ -424,41 +434,31 @@ export default function PortalCasePage() {
                     disabled={!downloadAllowed}
                     onClick={() => open(() => getFirmDownload(id, 'package'))}
                   >
-                    Re-download
+                    Herunterladen
                   </PillButton>
                 </div>
                 {downloadError && <Note tone="error">{downloadError}</Note>}
-                {rereleased && claim.rereleasedUntil ? (
-                  <Note>
-                    Available until {fmtDayTime(claim.rereleasedUntil)}{' '}
-                    (re-released by ATLAES).
-                  </Note>
-                ) : inRedownloadWindow ? (
-                  <Note>
-                    Available until {fmtDayTime(redownloadUntil)} — 24 hours
-                    after the submission date was saved.
-                  </Note>
-                ) : null}
-                {!stopped && <Note>{FROZEN_TEXT}</Note>}
+                {inRedownloadWindow && (
+                  <Note>Verfügbar bis {fmtDateTime(availableUntil)}</Note>
+                )}
               </PortalCard>
 
-              <PortalCard title="Submission">
+              <PortalCard title="Versand">
                 <div className="flex w-full flex-col gap-6 sm:flex-row">
                   <ReadonlyField
-                    label="Submission date"
-                    value={fmtDotted(submittedDate)}
+                    label="Versanddatum"
+                    value={fmtDate(submittedDate)}
                   />
                   <ReadonlyField label="Aktenzeichen (AZ)" value={az ?? ''} />
                 </div>
                 <Note>
-                  Saved{' '}
-                  {fmtDayTime(
+                  Gespeichert am{' '}
+                  {fmtDateTime(
                     submittedLocal?.savedAt ??
                       claim.submissionSavedAt ??
                       submittedEvent?.createdAt
                   )}
-                  {submittedLocal && user?.email ? ` by ${user.email}` : ''} ·
-                  event “Submitted” recorded on the case.
+                  {submittedLocal && user?.email ? ` · ${user.email}` : ''}
                 </Note>
               </PortalCard>
 
@@ -477,13 +477,13 @@ export default function PortalCasePage() {
                   >
                     <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
                       <PortalField
-                        label="Aktenzeichen"
+                        label="Aktenzeichen (AZ)"
                         htmlFor="az-input"
                         hint={
                           azError ? (
                             <span className="text-[#b42318]">{azError}</span>
                           ) : (
-                            'Format 12345-YY, e.g. 06152-26'
+                            'Bitte tragen Sie das Aktenzeichen aus Ihrer Kanzleisoftware ein.'
                           )
                         }
                       >
@@ -494,9 +494,8 @@ export default function PortalCasePage() {
                             setAzValue(e.target.value);
                             setAzError(null);
                           }}
-                          placeholder="06152-26"
-                          inputMode="numeric"
-                          maxLength={8}
+                          maxLength={AZ_MAX_LENGTH}
+                          spellCheck={false}
                           autoComplete="off"
                           aria-invalid={!!azError}
                           className={portalInputClass}
@@ -507,7 +506,9 @@ export default function PortalCasePage() {
                           type="submit"
                           disabled={azMutation.isPending}
                         >
-                          {azMutation.isPending ? 'Saving…' : 'Save'}
+                          {azMutation.isPending
+                            ? 'Wird gespeichert …'
+                            : 'Aktenzeichen speichern'}
                         </PillButton>
                         {azEditing && azValid && (
                           <PillButton
@@ -517,27 +518,26 @@ export default function PortalCasePage() {
                               setAzError(null);
                             }}
                           >
-                            Cancel
+                            Abbrechen
                           </PillButton>
                         )}
                       </div>
                     </div>
-                    <Note>
-                      Mandatory. Download is disabled until the AZ is saved.
-                    </Note>
                   </form>
                 ) : (
                   <div className="flex w-full flex-wrap items-center gap-3">
-                    <span className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-[#dcecdf] py-2 pl-3.5 pr-4 font-bold leading-[1.4] text-[#1f5f31]">
+                    <span className="inline-flex min-w-0 items-center gap-2 rounded-[20px] bg-[#dcecdf] py-2 pl-3.5 pr-4 font-bold leading-[1.4] text-[#1f5f31]">
                       <span className="text-[14px]">✓</span>
-                      <span className="text-[15px]">AZ {az}</span>
+                      <span className="min-w-0 break-words text-[15px]">
+                        Aktenzeichen {az} gespeichert
+                      </span>
                     </span>
                     {azSavedAt && (
                       <span className="text-[13px] leading-[1.4] text-[#8c8c8c]">
-                        Saved {fmtDayTime(azSavedAt)}
+                        {fmtDateTime(azSavedAt)}
                       </span>
                     )}
-                    {!claim.pack?.frozen && (
+                    {!stopped && (
                       <button
                         type="button"
                         onClick={() => {
@@ -546,57 +546,57 @@ export default function PortalCasePage() {
                         }}
                         className="ml-auto text-[14px] font-semibold leading-[1.4] text-[#002691] hover:underline"
                       >
-                        Edit
+                        Bearbeiten
                       </button>
                     )}
                   </div>
                 )}
               </PortalCard>
 
-              <PortalCard title="Submission pack">
+              <PortalCard title="Antragsunterlagen">
+                {referenceChanged(stateInput, events) && !stopped && (
+                  <p
+                    role="status"
+                    className="w-full rounded-[12px] bg-[#fbefc7] px-5 py-3.5 text-[14px] font-semibold leading-[1.5] text-[#6b4d00]"
+                  >
+                    Das Aktenzeichen wurde geändert. Bitte laden Sie die
+                    Unterlagen erneut herunter und verwenden Sie nur die neue
+                    Fassung.
+                  </p>
+                )}
                 <div className="flex flex-col items-start gap-2">
                   <PillButton
                     disabled={!downloadAllowed}
                     onClick={() => open(() => getFirmDownload(id, 'package'))}
                   >
-                    Download submission pack
+                    Antragsunterlagen herunterladen
                     {downloadAllowed && <span aria-hidden>→</span>}
                   </PillButton>
-                  <p
-                    className={`text-[13px] leading-[1.5] ${downloadAllowed ? 'text-[#4b4f58]' : 'text-[#8c8c8c]'}`}
-                  >
-                    {downloadAllowed
-                      ? claim.pack?.frozen
-                        ? `Re-downloads the frozen pack with AZ ${az} on the cover letter`
-                        : `Generates the pack now with AZ ${az} on the cover letter`
-                      : (downloadReason ??
-                        (!claim.packageReady
-                          ? 'The pack is still being prepared by ATLAES'
-                          : 'Download is not available for this case'))}
-                  </p>
+                  {!downloadAllowed && (
+                    <Note>
+                      {downloadReason ??
+                        'ATLAES bereitet die Antragsunterlagen noch vor.'}
+                    </Note>
+                  )}
                   {claim.copyReady && downloadAllowed && (
                     <button
                       type="button"
                       onClick={() => open(() => getFirmDownload(id, 'copy'))}
                       className="text-[14px] font-semibold leading-[1.4] text-[#002691] hover:underline"
                     >
-                      Download copy for the other party (PDF)
+                      Kopie für die Gegenseite herunterladen (PDF)
                     </button>
                   )}
                   {downloadError && <Note tone="error">{downloadError}</Note>}
                   {!claim.pack?.frozen &&
                     (claim.pack?.missingData.length ?? 0) > 0 && (
                       <Note tone="error">
-                        Data missing for the pack:{' '}
-                        {claim.pack!.missingData.join(', ')}. ATLAES has been
-                        asked to complete it.
+                        Für die Antragsunterlagen fehlen noch Angaben:{' '}
+                        {missingDataText(claim.pack!.missingData)}. ATLAES wurde
+                        informiert.
                       </Note>
                     )}
                 </div>
-
-                {azValid && !showAzForm && !stopped && (
-                  <Note>{FROZEN_TEXT}</Note>
-                )}
 
                 <form
                   onSubmit={saveSubmission}
@@ -607,28 +607,26 @@ export default function PortalCasePage() {
                     className={`flex w-full flex-col gap-3 ${azValid && !showAzForm ? 'sm:flex-row sm:items-end' : ''}`}
                   >
                     <PortalField
-                      label="Submission date"
+                      label="Versanddatum"
                       htmlFor="submission-date"
                       disabled={!azValid || showAzForm}
                       hint={
                         subError ? (
                           <span className="text-[#b42318]">{subError}</span>
-                        ) : azValid && !showAzForm ? (
-                          'Saving it creates the event “Submitted” and removes the case from your view.'
-                        ) : undefined
+                        ) : isBav ? (
+                          'An welchem Tag haben Sie den Antrag versandt?'
+                        ) : (
+                          'An welchem Tag haben Sie den Antrag an die Rentenversicherung versandt?'
+                        )
                       }
                     >
-                      <input
+                      <DateInput
                         id="submission-date"
                         value={subDate}
-                        onChange={(e) => {
-                          setSubDate(e.target.value);
+                        onChange={(iso) => {
+                          setSubDate(iso);
                           setSubError(null);
                         }}
-                        placeholder="DD.MM.YYYY"
-                        inputMode="numeric"
-                        maxLength={10}
-                        autoComplete="off"
                         disabled={!azValid || showAzForm}
                         aria-invalid={!!subError}
                         className={`${portalInputClass} ${!azValid || showAzForm ? 'bg-[#f1f1f1]' : ''}`}
@@ -642,8 +640,8 @@ export default function PortalCasePage() {
                       }
                     >
                       {submitMutation.isPending
-                        ? 'Saving…'
-                        : 'Save submission date'}
+                        ? 'Wird gespeichert …'
+                        : 'Versanddatum speichern'}
                     </PillButton>
                   </div>
                 </form>
@@ -656,16 +654,6 @@ export default function PortalCasePage() {
         <aside className="flex w-full min-w-0 flex-1 flex-col gap-6">
           {isSubmitted ? (
             <>
-              <PortalCard title="Re-release window" tone="blue">
-                <p className="text-[14px] font-semibold leading-[1.5] text-[#002691]">
-                  ATLAES Admin can re-release a submitted case for 24 hours.
-                </p>
-                <p className="text-[14px] leading-[1.5] text-[#002691]">
-                  {rereleased && claim.rereleasedUntil
-                    ? `Re-released until ${fmtDayTime(claim.rereleasedUntil)}. After that the case disappears again.`
-                    : 'If you need the pack again after the 24-hour re-download window, ask ATLAES to re-release the case. It will show here again for 24 hours with the same frozen pack.'}
-                </p>
-              </PortalCard>
               {downloadsCard}
               {canUploadLetters && (
                 <ReturnChannelCard
@@ -685,13 +673,6 @@ export default function PortalCasePage() {
             <>
               {azValid && !showAzForm && downloadsCard}
               {packContents}
-              {!stopped && (
-                <PortalCard title="Visibility" tone="blue">
-                  <p className="text-[14px] leading-[1.5] text-[#002691]">
-                    {VISIBILITY_TEXT}
-                  </p>
-                </PortalCard>
-              )}
             </>
           )}
         </aside>
@@ -708,7 +689,7 @@ function BackLink() {
       href="/portal"
       className="self-start text-[14px] font-semibold leading-[1.4] text-[#002691] hover:underline"
     >
-      ← Released cases
+      ← Zurück zum Postausgang
     </Link>
   );
 }
@@ -736,7 +717,9 @@ function counterparty(claim: Claim): {
     const employer = bav.addresseeType === 'employer';
     const r = bav.recipient;
     return {
-      label: employer ? 'Responsible employer' : 'Responsible pension provider',
+      label: employer
+        ? 'Zuständiger Arbeitgeber'
+        : 'Zuständiger Versorgungsträger',
       name: (employer ? bav.employerName : bav.providerName) ?? r.name,
       mailing: [
         r.name,
@@ -748,7 +731,7 @@ function counterparty(claim: Claim): {
   }
   const recipient = claim.pack?.manifest?.recipient;
   return {
-    label: 'Responsible DRV office',
+    label: 'Empfänger',
     name: recipient?.carrierName ?? bav.drvOffice,
     mailing: recipient?.mailingAddress ?? [],
   };
@@ -766,7 +749,9 @@ interface CaseRow {
 const fieldRow = (f: FirmCopyField): CaseRow => ({
   key: f.key,
   label: f.label,
-  value: f.value,
+  value: f.value ? (
+    <span className="whitespace-pre-line">{f.value}</span>
+  ) : null,
   copy: f.value?.trim() ? f.value.trim() : null,
 });
 
@@ -780,66 +765,71 @@ function fallbackCopyFields(claim: Claim) {
   });
   return {
     address: [
-      f('firstName', 'First name', c.firstName),
-      f('lastName', 'Last name', c.lastName),
-      f('street', 'Street', c.address.line1),
-      f('houseNumber', 'House number', null),
-      f('postalCode', 'Postal code', c.address.postalCode),
-      f('city', 'City', c.address.city),
-      f('country', 'Country', c.address.country),
+      f('firstName', 'Vorname', c.firstName),
+      f('lastName', 'Nachname', c.lastName),
+      f('street', 'Straße', c.address.line1),
+      f('houseNumber', 'Hausnummer', null),
+      f('postalCode', 'PLZ', c.address.postalCode),
+      f('city', 'Ort', c.address.city),
+      f('country', 'Land', c.address.country),
     ],
     details: [
-      f('dateOfBirth', 'Date of birth', c.dateOfBirth),
-      f('nationality', 'Nationality', c.nationality),
+      f('dateOfBirth', 'Geburtsdatum', c.dateOfBirth),
+      f('nationality', 'Staatsangehörigkeit', c.nationality),
       ...(claim.caseIdentifier
         ? [
             f(
               'identifier',
-              caseIdentifierLabel(claim.caseIdentifier.label),
+              identifierLabel(claim.caseIdentifier.label),
               claim.caseIdentifier.value
             ),
           ]
         : []),
     ],
-    german: [f('aktenzeichen', 'Aktenzeichen', claim.lawFirmRef)],
+    german: [f('aktenzeichen', 'Aktenzeichen (AZ)', claim.lawFirmRef)],
   };
 }
 
 /**
- * Rows of the case-data card in the order agreed with the owner (20 Oct
- * 2026): first name, last name, street, house number, postal code, city,
- * country (German), then date of birth, nationality, case identifier,
- * responsible office and its mailing address, last German address, date
- * of leaving Germany, AZ. After submission only the names, identifier and
- * office remain.
+ * Rows of the Mandantendaten in the order of the launch handover (chapter
+ * 11). After posting only the names, the identifier and the recipient
+ * remain.
  */
 function caseDataRows(claim: Claim, compact: boolean): CaseRow[] {
   const fields = claim.copyFields ?? fallbackCopyFields(claim);
   const cp = counterparty(claim);
-  const office: CaseRow[] = [
-    { key: 'office', label: cp.label, value: cp.name, copy: cp.name },
-    {
-      key: 'mailing',
-      label: 'Mailing address',
-      value:
-        cp.mailing.length > 0 ? (
-          <>
-            {cp.mailing.map((l, i) => (
-              <span key={i} className="block">
-                {l}
-              </span>
-            ))}
-          </>
-        ) : null,
-      copy: cp.mailing.length > 0 ? cp.mailing.join(', ') : null,
-    },
-  ];
+  // DRV cases carry the insurance carrier in the copy fields.
+  const hasCarrier = fields.details.some((f) => f.key === 'carrier');
+  const office: CaseRow[] = hasCarrier
+    ? []
+    : [
+        { key: 'office', label: cp.label, value: cp.name, copy: cp.name },
+        {
+          key: 'mailing',
+          label: 'Versandanschrift',
+          value:
+            cp.mailing.length > 0 ? (
+              <>
+                {cp.mailing.map((l, i) => (
+                  <span key={i} className="block">
+                    {l}
+                  </span>
+                ))}
+              </>
+            ) : null,
+          copy: cp.mailing.length > 0 ? cp.mailing.join(', ') : null,
+        },
+      ];
   if (compact) {
     return [
       ...fields.address
         .filter((f) => f.key === 'firstName' || f.key === 'lastName')
         .map(fieldRow),
-      ...fields.details.filter((f) => f.key === 'identifier').map(fieldRow),
+      ...fields.details
+        .filter((f) =>
+          ['identifier', 'carrier', 'carrierAddress'].includes(f.key)
+        )
+        .map(fieldRow),
       ...office,
     ];
   }
@@ -853,18 +843,20 @@ function caseDataRows(claim: Claim, compact: boolean): CaseRow[] {
 
 function packContentLabels(claim: Claim, isBav: boolean): string[] {
   const docs = claim.pack?.manifest?.documents;
-  if (Array.isArray(docs) && docs.length > 0) return docs.map((d) => d.label);
-  return isBav ? BAV_PACK_CONTENTS : DRV_PACK_CONTENTS;
+  if (Array.isArray(docs) && docs.length > 0) return docs.map(documentLabel);
+  return isBav ? BAV_DOCUMENTS : DRV_DOCUMENTS;
 }
 
 function packSummary(claim: Claim): string {
   const m = claim.pack?.manifest;
   const parts = [
-    `Generated ${fmtDayTime(claim.pack?.generatedAt ?? m?.generatedAt ?? claim.downloadedAt)}`,
+    `Erstellt am ${fmtDateTime(claim.pack?.generatedAt ?? m?.generatedAt ?? claim.downloadedAt)}`,
   ];
   if (claim.lawFirmRef) parts.push(`AZ ${claim.lawFirmRef}`);
   if (Array.isArray(m?.documents) && m!.documents!.length > 0)
-    parts.push(`${m!.documents!.length} documents, 1 PDF`);
+    parts.push(
+      `${count(m!.documents!.length, 'Dokument', 'Dokumente')}, 1 PDF`
+    );
   return parts.join(' · ');
 }
 
@@ -878,12 +870,15 @@ function ReturnChannelCard({
   claimId: string;
   isBav: boolean;
   incoming: FirmCaseDetail['correspondence'];
-  onOpen: (fn: () => Promise<{ downloadUrl: string | null }>) => void;
+  onOpen: (
+    fn: () => Promise<{ downloadUrl: string | null }>,
+    failed?: string
+  ) => void;
   onUploaded: () => void;
 }) {
   const [openForm, setOpenForm] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const [received, setReceived] = useState(todayIso());
+  const [received, setReceived] = useState(todayBerlin());
   const [note, setNote] = useState('');
   const [uploaded, setUploaded] = useState<FirmCaseDetail['correspondence']>(
     []
@@ -899,7 +894,7 @@ function ReturnChannelCard({
       setUploaded((u) => [item, ...u]);
       setFile(null);
       setNote('');
-      setReceived(todayIso());
+      setReceived(todayBerlin());
       setOpenForm(false);
       onUploaded();
     },
@@ -911,21 +906,20 @@ function ReturnChannelCard({
   ];
 
   return (
-    <PortalCard title="Return channel">
+    <PortalCard title="Schreiben zu diesem Mandat">
       <p className="text-[14px] leading-[1.5] text-[#4b4f58]">
         {isBav
-          ? 'Upload letters from the pension provider or employer for this case here, one letter per file. They are filed to the case and ATLAES is notified.'
-          : 'Upload DRV letters and Bescheide for this case here, one letter per file. They are filed to the case and ATLAES is notified.'}
+          ? 'Laden Sie hier Schreiben des Versorgungsträgers oder Arbeitgebers zu diesem Mandat hoch. Bitte fassen Sie alle Seiten eines Dokuments in einer Datei zusammen.'
+          : 'Laden Sie hier Schreiben und Bescheide der Deutschen Rentenversicherung zu diesem Mandat hoch. Bitte fassen Sie alle Seiten eines Dokuments in einer Datei zusammen.'}
       </p>
       <p className="text-[13px] leading-[1.5] text-[#4b4f58]">
-        Several letters for different cases?{' '}
+        Schreiben zu mehreren Mandaten?{' '}
         <Link
           href="/portal/letters"
           className="font-semibold text-[#002691] hover:underline"
         >
-          Use the letter upload
+          Zum Posteingang
         </Link>
-        .
       </p>
 
       {letters.length > 0 && (
@@ -937,22 +931,25 @@ function ReturnChannelCard({
             >
               <div className="min-w-0 leading-[1.5]">
                 <p className="truncate text-[13px] font-semibold text-[#181818]">
-                  {c.document?.fileName ?? 'Letter'}
+                  {c.document?.fileName ?? 'Schreiben'}
                 </p>
                 <p className="text-[12px] text-[#8c8c8c]">
-                  Received {fmtDay(c.receivedDate ?? c.createdAt)}
-                  {c.document ? ` · ${formatBytes(c.document.fileSize)}` : ''}
+                  Eingang am {fmtDate(c.receivedDate ?? c.createdAt)}
+                  {c.document ? ` · ${fmtBytes(c.document.fileSize)}` : ''}
                 </p>
               </div>
               {c.document && (
                 <button
                   type="button"
                   onClick={() =>
-                    onOpen(() => getFirmCorrespondenceDownload(claimId, c.id))
+                    onOpen(
+                      () => getFirmCorrespondenceDownload(claimId, c.id),
+                      DOCUMENT_UNAVAILABLE
+                    )
                   }
                   className="shrink-0 text-[13px] font-semibold text-[#002691] hover:underline"
                 >
-                  Open
+                  Ansehen
                 </button>
               )}
             </li>
@@ -969,28 +966,35 @@ function ReturnChannelCard({
           }}
         >
           <PortalField
-            label="Letter (PDF, JPG, PNG, max. 10 MB)"
+            label="PDF, JPG oder PNG · Max. 10 MB"
             htmlFor="letter-file"
           >
-            <input
-              id="letter-file"
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="block w-full text-[13px] text-[#4b4f58] file:mr-3 file:rounded-full file:border file:border-[#002691] file:bg-white file:px-4 file:py-1.5 file:text-[13px] file:font-bold file:text-[#002691]"
-            />
+            {/* The browser's own file field speaks the browser's language. */}
+            <label className="flex cursor-pointer flex-wrap items-center gap-3 rounded-full text-[13px] text-[#4b4f58] focus-within:ring-2 focus-within:ring-[#5e8cd9]">
+              <span className="rounded-full border border-[#002691] bg-white px-4 py-1.5 font-bold text-[#002691]">
+                Datei auswählen
+              </span>
+              <span className="min-w-0 break-all">
+                {file?.name ?? 'Keine Datei ausgewählt'}
+              </span>
+              <input
+                id="letter-file"
+                type="file"
+                accept="application/pdf,image/jpeg,image/png"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="sr-only"
+              />
+            </label>
           </PortalField>
-          <PortalField label="Received on" htmlFor="letter-received">
-            <input
+          <PortalField label="Eingangsdatum" htmlFor="letter-received">
+            <DateInput
               id="letter-received"
-              type="date"
               value={received}
-              max={todayIso()}
-              onChange={(e) => setReceived(e.target.value)}
+              onChange={setReceived}
               className={portalInputClass}
             />
           </PortalField>
-          <PortalField label="Note (optional)" htmlFor="letter-note">
+          <PortalField label="Vermerk (optional)" htmlFor="letter-note">
             <textarea
               id="letter-note"
               rows={2}
@@ -1001,22 +1005,32 @@ function ReturnChannelCard({
             />
           </PortalField>
           {upload.isError && (
-            <Note tone="error">{apiError(upload.error, 'Upload failed.')}</Note>
+            <Note tone="error">
+              {portalError(
+                upload.error,
+                `${file?.name ?? 'Die Datei'} konnte nicht hochgeladen werden. Bitte versuchen Sie es erneut.`
+              )}
+            </Note>
           )}
           <div className="flex flex-wrap gap-3">
             <PillButton
               type="submit"
               size="md"
-              disabled={!file || upload.isPending}
+              disabled={
+                !file ||
+                !received ||
+                received > todayBerlin() ||
+                upload.isPending
+              }
             >
-              {upload.isPending ? 'Uploading…' : 'Upload'}
+              {upload.isPending ? 'Wird hochgeladen …' : 'Hochladen'}
             </PillButton>
             <PillButton
               variant="outline"
               size="md"
               onClick={() => setOpenForm(false)}
             >
-              Cancel
+              Abbrechen
             </PillButton>
           </div>
         </form>
@@ -1027,7 +1041,7 @@ function ReturnChannelCard({
           className="self-start"
           onClick={() => setOpenForm(true)}
         >
-          Upload a letter
+          Schreiben hochladen
         </PillButton>
       )}
     </PortalCard>

@@ -2,13 +2,15 @@
 
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { apiError, fmtDayTime, PortalColumn } from '@/components/portal/ui';
+import { PortalColumn } from '@/components/portal/ui';
+import { LOAD_FAILED, portalError } from '@/lib/portal/errors';
+import { count, fmtDate, fmtDateTime } from '@/lib/portal/format';
+import { LETTER_TYPES } from '@/lib/portal/labels';
 import { PageHead, SmallChip } from '@/components/portal-payouts/bits';
 import {
   getLetters,
   LETTER_ACCEPT,
   LETTER_MAX_BYTES,
-  LETTER_TYPE_LABELS,
   uploadLetter,
   type FirmLetter,
 } from './api';
@@ -46,53 +48,53 @@ const caseLine = (l: FirmLetter) =>
 
 function resultChip(l: FirmLetter) {
   if (l.status === 'matched')
-    return <SmallChip tone="green">Matched</SmallChip>;
+    return <SmallChip tone="green">Zugeordnet</SmallChip>;
   if (l.status === 'resolved')
-    return <SmallChip tone="green">Filed by ATLAES</SmallChip>;
+    return <SmallChip tone="green">Von ATLAES zugeordnet</SmallChip>;
   if (l.status === 'dismissed')
-    return <SmallChip tone="gray">Not filed</SmallChip>;
-  return <SmallChip tone="warn">Needs review</SmallChip>;
+    return <SmallChip tone="gray">Nicht zugeordnet</SmallChip>;
+  return <SmallChip tone="warn">Prüfung durch ATLAES</SmallChip>;
 }
 
 function resultText(l: FirmLetter): string {
   const c = caseLine(l);
-  if (c) return `Case ${c}`;
-  if (l.status === 'dismissed') return 'ATLAES: not a case letter';
+  if (c) return `Mandat ${c}`;
+  if (l.status === 'dismissed') return 'Gehört laut ATLAES zu keinem Mandat';
   // Refund decision already on a case, for someone without the payout right.
-  if (l.status !== 'needs_review') return 'Filed to its case';
-  return 'With ATLAES — no safe match';
+  if (l.status !== 'needs_review') return 'Dem Mandat zugeordnet';
+  return 'Keine eindeutige Zuordnung';
 }
 
 function itemStatus(it: Item) {
   switch (it.state.kind) {
     case 'waiting':
-      return { chip: <SmallChip tone="gray">Waiting</SmallChip>, text: '' };
+      return { chip: <SmallChip tone="gray">Wartet</SmallChip>, text: '' };
     case 'uploading':
       return {
-        chip: <SmallChip tone="blue">Uploading…</SmallChip>,
+        chip: <SmallChip tone="blue">Wird hochgeladen …</SmallChip>,
         text: '',
       };
     case 'processing':
       return {
-        chip: <SmallChip tone="blue">Processing…</SmallChip>,
-        text: 'Reading the letter and looking for the case',
+        chip: <SmallChip tone="blue">Wird verarbeitet …</SmallChip>,
+        text: '',
       };
     case 'failed':
       return {
-        chip: <SmallChip tone="warn">Not uploaded</SmallChip>,
+        chip: <SmallChip tone="warn">Nicht hochgeladen</SmallChip>,
         text: it.state.error,
       };
     case 'done': {
       const l = it.state.letter;
       if (it.state.duplicate) {
         return {
-          chip: <SmallChip tone="gray">Already uploaded</SmallChip>,
-          text: `Uploaded ${fmtDayTime(l.createdAt)} · ${resultText(l)}`,
+          chip: <SmallChip tone="gray">Bereits hochgeladen</SmallChip>,
+          text: `Diese Datei wurde bereits am ${fmtDate(l.createdAt)} hochgeladen. · ${resultText(l)}`,
         };
       }
       return {
         chip: resultChip(l),
-        text: `${LETTER_TYPE_LABELS[l.letterType]} · ${resultText(l)}`,
+        text: `${LETTER_TYPES[l.letterType] ?? LETTER_TYPES.other} · ${resultText(l)}`,
       };
     }
   }
@@ -141,11 +143,10 @@ function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
         </span>
       </span>
       <p className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-        Drop scanned DRV letters here
+        Schreiben und Bescheide hier ablegen
       </p>
       <p className="text-[14px] leading-[1.5] text-[#8c8c8c]">
-        or browse your files · PDF, JPG or PNG · max. 10 MB each · one letter
-        per file, as many files as you like
+        PDF, JPG oder PNG · Max. 10 MB pro Datei · Mehrere Dateien möglich
       </p>
       <input
         ref={input}
@@ -154,7 +155,7 @@ function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
         accept={LETTER_ACCEPT}
         className="sr-only"
         tabIndex={-1}
-        aria-label="Choose letters"
+        aria-label="Dateien auswählen"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           if (files.length) onFiles(files);
@@ -166,7 +167,7 @@ function DropZone({ onFiles }: { onFiles: (files: File[]) => void }) {
         onClick={() => input.current?.click()}
         className="inline-flex h-11 items-center rounded-full border border-[#002691] bg-white px-[22px] text-[14px] font-bold leading-[1.4] text-[#002691] hover:bg-[#f3f6fc]"
       >
-        Choose files
+        Dateien auswählen
       </button>
     </div>
   );
@@ -232,7 +233,10 @@ export function LetterUpload() {
         .catch((e) =>
           patch(it.key, {
             kind: 'failed',
-            error: apiError(e, 'Upload failed. Try again.'),
+            error: portalError(
+              e,
+              `${it.file.name} konnte nicht hochgeladen werden. Bitte versuchen Sie es erneut.`
+            ),
           })
         )
         .finally(() => {
@@ -252,14 +256,20 @@ export function LetterUpload() {
         return {
           key,
           file,
-          state: { kind: 'failed', error: 'Only PDF, JPG or PNG files' },
+          state: {
+            kind: 'failed',
+            error: 'Bitte wählen Sie eine PDF-, JPG- oder PNG-Datei aus.',
+          },
         };
       }
       if (file.size > LETTER_MAX_BYTES) {
         return {
           key,
           file,
-          state: { kind: 'failed', error: 'Larger than 10 MB' },
+          state: {
+            kind: 'failed',
+            error: 'Die Datei ist zu groß. Maximal 10 MB pro Datei.',
+          },
         };
       }
       return { key, file, state: { kind: 'waiting' } };
@@ -282,12 +292,10 @@ export function LetterUpload() {
 
   return (
     <PortalColumn>
-      <PageHead eyebrow="Return channel" title="Letter upload" wide>
-        Upload the letters the Deutsche Rentenversicherung sends you for our
-        clients — Bescheide, requests for documents, rejections. You do not need
-        to pick the case: each letter is read and filed to the case by VSNR plus
-        client name, or by your Aktenzeichen. Letters without a safe match go to
-        ATLAES for review.
+      <PageHead title="Posteingang" wide>
+        Laden Sie hier Schreiben und Bescheide der Deutschen Rentenversicherung
+        hoch. Bitte fassen Sie alle Seiten eines Dokuments in einer Datei
+        zusammen.
       </PageHead>
 
       <DropZone onFiles={addFiles} />
@@ -296,23 +304,24 @@ export function LetterUpload() {
         <section className="flex w-full flex-col gap-4 rounded-[20px] border border-[#c6c6c6] bg-white p-5 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-              This upload
+              Dieser Upload
             </h2>
             {busy && (
               <span className="text-[13px] text-[#8c8c8c]">
-                Keep this page open until every letter is processed.
+                Dateien werden hochgeladen … Bitte lassen Sie diese Seite
+                geöffnet.
               </span>
             )}
           </div>
           <div className="flex flex-wrap gap-3">
             <SmallChip tone="green" size={12}>
-              {matched} matched
+              {matched} zugeordnet
             </SmallChip>
             <SmallChip tone="warn" size={12}>
-              {review} with ATLAES
+              {review} in Prüfung bei ATLAES
             </SmallChip>
             <SmallChip tone="gray" size={12}>
-              {items.length} files
+              {count(items.length, 'Datei', 'Dateien')}
             </SmallChip>
           </div>
           <ul className="flex w-full flex-col">
@@ -334,13 +343,20 @@ export function LetterUpload() {
 
       <section className="flex w-full flex-col gap-4 rounded-[20px] border border-[#c6c6c6] bg-white p-5 sm:p-7">
         <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-          Recent uploads
+          Letzte Uploads
         </h2>
         {recent.isLoading && (
-          <p className="text-[13px] text-[#8c8c8c]">Loading…</p>
+          <p className="text-[13px] text-[#8c8c8c]">Wird geladen …</p>
+        )}
+        {recent.isError && (
+          <p className="text-[13px] text-[#b42318]">
+            {portalError(recent.error, LOAD_FAILED)}
+          </p>
         )}
         {recent.data && recent.data.length === 0 && (
-          <p className="text-[13px] text-[#8c8c8c]">No letters uploaded yet.</p>
+          <p className="text-[13px] text-[#8c8c8c]">
+            Noch keine Schreiben hochgeladen.
+          </p>
         )}
         {recent.data && recent.data.length > 0 && (
           <ul className="flex w-full flex-col">
@@ -349,11 +365,11 @@ export function LetterUpload() {
                 key={l.id}
                 first={i === 0}
                 title={l.fileName}
-                meta={`${fmtDayTime(l.createdAt)}${
+                meta={`${fmtDateTime(l.createdAt)}${
                   l.uploadedBy ? ` · ${l.uploadedBy}` : ''
                 }`}
                 chip={resultChip(l)}
-                detail={`${LETTER_TYPE_LABELS[l.letterType]} · ${resultText(l)}`}
+                detail={`${LETTER_TYPES[l.letterType] ?? LETTER_TYPES.other} · ${resultText(l)}`}
               />
             ))}
           </ul>
@@ -362,13 +378,13 @@ export function LetterUpload() {
 
       <section className="flex w-full flex-col gap-2 rounded-[20px] bg-[#fbefc7] p-5 sm:p-7">
         <h2 className="text-[18px] font-bold leading-[1.3] text-[#181818]">
-          How letters are matched
+          So werden Schreiben zugeordnet
         </h2>
         <p className="text-[13px] leading-[1.5] text-[#6b4d00]">
-          A letter is filed to a case only when its VSNR and client name, or
-          your Aktenzeichen, point at exactly one of your cases. A client name
-          alone is never enough. Everything else goes to the ATLAES review
-          queue; ATLAES files it and decides the next step with the client.
+          Ein Schreiben wird nur zugeordnet, wenn Versicherungsnummer und Name
+          oder Ihr Aktenzeichen eindeutig zu einem Mandat passen. Ein Name
+          allein reicht nicht aus. Alle übrigen Schreiben prüft und bearbeitet
+          ATLAES.
         </p>
       </section>
     </PortalColumn>

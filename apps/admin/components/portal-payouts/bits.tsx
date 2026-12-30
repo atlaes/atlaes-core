@@ -6,30 +6,27 @@ import { CopyIcon, copyText } from '@/components/portal/ui';
 const cx = (...c: (string | false | null | undefined)[]) =>
   c.filter(Boolean).join(' ');
 
-/** Figma page header: eyebrow · H1 · lead (frames 06/07). */
+/** Figma page header: H1 · lead (frames 06/07). */
 export function PageHead({
-  eyebrow,
   title,
   wide,
   children,
 }: {
-  eyebrow: string;
   title: string;
   /** Lead spans the column (07) instead of 720px (06). */
   wide?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <div
       className={cx('flex w-full flex-col gap-2.5', !wide && 'max-w-[720px]')}
     >
-      <p className="text-[12px] font-bold uppercase leading-[1.4] tracking-[0.08em] text-[#5e8cd9]">
-        {eyebrow}
-      </p>
       <h1 className="text-[32px] font-extrabold leading-[1.15] tracking-[-0.01em] text-[#181818]">
         {title}
       </h1>
-      <p className="text-[15px] leading-[1.5] text-[#4b4f58]">{children}</p>
+      {children && (
+        <p className="text-[15px] leading-[1.5] text-[#4b4f58]">{children}</p>
+      )}
     </div>
   );
 }
@@ -77,22 +74,21 @@ export function CopyCell({
   strong?: boolean;
   label: string;
 }) {
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<'ok' | 'fail' | null>(null);
   return (
     <button
       type="button"
-      title={`Copy ${label}`}
-      aria-label={`Copy ${label}: ${copy}`}
+      title={`${label} kopieren`}
+      aria-label={`${label} kopieren: ${copy}`}
       onClick={async () => {
-        if (await copyText(copy)) {
-          setDone(true);
-          window.setTimeout(() => setDone(false), 1200);
-        }
+        const ok = await copyText(copy);
+        setDone(ok ? 'ok' : 'fail');
+        window.setTimeout(() => setDone(null), ok ? 1200 : 4000);
       }}
       className="group flex w-full min-w-0 items-start gap-1 rounded-sm text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#5e8cd9]"
     >
       <span className="mt-[2.5px] flex size-3 shrink-0 items-center justify-center">
-        {done ? (
+        {done === 'ok' ? (
           <span className="text-[11px] font-bold leading-none text-[#1f5f31]">
             ✓
           </span>
@@ -108,15 +104,16 @@ export function CopyCell({
       >
         {value}
       </span>
-      <span aria-live="polite" className="sr-only">
-        {done ? 'Copied' : ''}
+      <span
+        aria-live="polite"
+        className={done === 'fail' ? 'text-[11px] text-[#b42318]' : 'sr-only'}
+      >
+        {done === 'ok'
+          ? 'Kopiert'
+          : done === 'fail'
+            ? 'Kopieren fehlgeschlagen. Bitte kopieren Sie den Wert manuell.'
+            : ''}
       </span>
     </button>
   );
 }
-
-export const todayIso = () => {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-};

@@ -117,6 +117,16 @@ export interface FirmClaimListItem {
   submittedAt: string | null;
   packageReady: boolean;
   blocked?: FirmBlock | null;
+  /** Stopped by ATLAES without the claim having ended. */
+  onHold?: boolean;
+  releasedAt?: string | null;
+  downloadedAt?: string | null;
+  /** The pack the firm downloaded is still the current one. */
+  packFrozen?: boolean;
+  /** Posting date the firm recorded. */
+  firmSubmittedAt?: string | null;
+  /** End of the firm's access after the posting date was saved. */
+  availableUntil?: string | null;
   updatedAt: string | null;
 }
 
@@ -181,6 +191,9 @@ export interface FirmCaseDetail {
     submissionSavedAt?: string | null;
     /** End of the 24-hour re-download window after saving it. */
     redownloadUntil?: string | null;
+    /** End of the firm's access: re-download window or re-release. */
+    availableUntil?: string | null;
+    onHold?: boolean;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
     blocked?: FirmBlock | null;

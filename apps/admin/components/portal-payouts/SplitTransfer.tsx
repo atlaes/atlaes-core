@@ -2,9 +2,10 @@
 
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { DateInput } from '@/components/portal/ui';
+import { SAVE_FAILED, portalError } from '@/lib/portal/errors';
+import { amountDe, euro } from '@/lib/portal/format';
 import {
-  apiError,
-  money,
   splitLine,
   type QueueLine,
   type QueueView,
@@ -33,21 +34,23 @@ export function SplitTransfer({
 }) {
   const qc = useQueryClient();
   const total = Math.round(parts.reduce((s, p) => s + p.amount, 0) * 100) / 100;
-  const [first, setFirst] = useState(money(parts[0].amount));
+  const [first, setFirst] = useState(amountDe(parts[0].amount));
   const [dates, setDates] = useState([parts[0].date, parts[1].date]);
   const one = parseEuro(first);
   const two = one === null ? null : Math.round((total - one) * 100) / 100;
   const limit = view.dailyLimitEur;
   const problem =
     one === null || two === null
-      ? 'Enter the first amount.'
+      ? 'Bitte geben Sie den ersten Betrag ein.'
       : two <= 0
-        ? `The first transfer must be less than €${money(total)}.`
+        ? `Die erste Überweisung muss unter ${euro(total)} liegen.`
         : one > limit || two > limit
-          ? `Each transfer can be at most €${money(limit)}.`
-          : !dates[0] || !dates[1] || dates[1] <= dates[0]
-            ? 'The second transfer needs a later day.'
-            : null;
+          ? `Jede Überweisung darf höchstens ${euro(limit)} betragen.`
+          : !dates[0] || !dates[1] || dates[0] < view.today
+            ? 'Bitte geben Sie ein gültiges Ausführungsdatum ein.'
+            : dates[1] <= dates[0]
+              ? 'Die zweite Überweisung braucht einen späteren Tag.'
+              : null;
   const m = useMutation({
     mutationFn: () =>
       splitLine(line.id, [
@@ -61,30 +64,26 @@ export function SplitTransfer({
   });
   const row = (n: 0 | 1) => (
     <div className="flex flex-wrap items-center gap-3">
-      <span className="w-[78px] font-semibold">Part {n + 1} of 2</span>
+      <span className="w-[120px] font-semibold">Teilzahlung {n + 1} von 2</span>
       {n === 0 ? (
         <input
           className={`${field} w-[130px] text-right tabular-nums`}
-          aria-label="Amount of part 1 in euros"
+          aria-label="Betrag der Teilzahlung 1 in Euro"
           inputMode="decimal"
           value={first}
           onChange={(e) => setFirst(e.target.value)}
         />
       ) : (
         <span className="w-[130px] pr-2 text-right font-semibold tabular-nums">
-          {two !== null && two > 0 ? money(two) : '—'}
+          {two !== null && two > 0 ? euro(two) : '—'}
         </span>
       )}
-      <input
-        className={field}
-        type="date"
-        aria-label={`Day of part ${n + 1}`}
+      <DateInput
+        className={`${field} w-[110px]`}
+        aria-label={`Ausführungsdatum der Teilzahlung ${n + 1}`}
         value={dates[n]}
-        min={view.today}
-        onChange={(e) =>
-          setDates(
-            n === 0 ? [e.target.value, dates[1]] : [dates[0], e.target.value]
-          )
+        onChange={(iso) =>
+          setDates(n === 0 ? [iso, dates[1]] : [dates[0], iso])
         }
       />
     </div>
@@ -98,14 +97,15 @@ export function SplitTransfer({
       }}
     >
       <p>
-        €{money(total)} is over the daily limit. Send it as two transfers on
-        different working days. The client’s signed instruction covers both.
+        {euro(total)} liegen über dem Tageslimit. Bitte führen Sie zwei
+        Überweisungen an verschiedenen Bankarbeitstagen aus. Die
+        Zahlungsanweisung gilt für beide.
       </p>
       {row(0)}
       {row(1)}
       {(problem || m.isError) && (
         <p role="alert" className="text-[12px] text-[#b42318]">
-          {problem ?? apiError(m.error, 'Could not save')}
+          {problem ?? portalError(m.error, SAVE_FAILED)}
         </p>
       )}
       <div className="flex items-center gap-4">
@@ -114,14 +114,14 @@ export function SplitTransfer({
           disabled={!!problem || m.isPending}
           className="h-9 rounded-full bg-[#002691] px-4 text-[13px] font-bold text-white hover:bg-[#001d70] disabled:bg-[#c6c6c6]"
         >
-          {m.isPending ? 'Saving…' : 'Confirm two transfers'}
+          {m.isPending ? 'Wird gespeichert …' : 'Zwei Überweisungen bestätigen'}
         </button>
         <button
           type="button"
           onClick={onClose}
           className="text-[13px] font-semibold text-[#002691] hover:underline"
         >
-          Cancel
+          Abbrechen
         </button>
       </div>
     </form>
