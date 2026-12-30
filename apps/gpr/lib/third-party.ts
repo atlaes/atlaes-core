@@ -7,8 +7,9 @@
  *   loads CookieScript's staging copy (unpublished changes), as sent.
  * - ProvenExpert: the floating rating seal on the marketing pages, with
  *   the settings of the old site (same widget, colours and position).
- *   `googleStars: true` also adds the rating markup that puts the stars
- *   under the Google results, so no API key is needed on the site.
+ *   `googleStars` is the switch for the widget's own rating markup (stars
+ *   under the Google results). It is off: the homepage handover of
+ *   30 Dec 2026 asks to keep the badge and avoid importing that markup.
  */
 
 export const COOKIESCRIPT_ID = '27711ba3a5985082e75394ddfa30d59b';
@@ -36,7 +37,7 @@ export const PROVENEXPERT_SEAL = {
   hideOnMobile: false,
   bottom: '70px',
   stickyToSide: 'right',
-  googleStars: true,
+  googleStars: false,
   zIndex: '9999',
   displayReviewerLastName: false,
 } as const;

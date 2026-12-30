@@ -1,13 +1,15 @@
 import Link from 'next/link';
 import {
+  COUNTRY_DIRECTORY,
+  countryDirectory,
   countryHref,
-  footerCountryIndex,
+  directoryLabel,
+  findCountry,
 } from '@/content/registries/countries';
 import { EXTERNAL } from '@/content/registries/links';
 import {
   COPYRIGHT,
   DISCLAIMER_ID02,
-  FOOTER_COUNTRY_FOOTNOTE,
   FOOTER_FORMS,
   FOOTER_LEGAL,
   FOOTER_SERVICE,
@@ -65,30 +67,45 @@ function LinkGroup({ title, links }: { title: string; links: FooterLink[] }) {
   );
 }
 
+/** The A–Z list of the directory page, between its two overview links. */
 function CountryIndex() {
-  const entries = footerCountryIndex();
+  const general = findCountry('other-countries');
   return (
     <div className="mk-footer-group mk-footer-countries">
       <h2 className="mk-footer-h">Refund rules by country</h2>
+      <p className="mk-footer-countries-all">
+        <SmartLink
+          href={COUNTRY_DIRECTORY.path}
+          className="mk-footer-link"
+          darkClassName="mk-footer-link mk-dark"
+        >
+          <strong>{COUNTRY_DIRECTORY.linkText}</strong>
+        </SmartLink>
+      </p>
       <ul>
-        {entries.map((c) => (
+        {countryDirectory().map((c) => (
           <li key={c.slug}>
             <SmartLink
               href={countryHref(c)}
               className="mk-footer-link"
               darkClassName="mk-footer-link mk-dark"
             >
-              {c.slug === 'other-countries' ? (
-                <strong>{c.name}</strong>
-              ) : (
-                c.name
-              )}
+              {directoryLabel(c)}
             </SmartLink>
-            {c.footnote ? <sup>†</sup> : null}
           </li>
         ))}
       </ul>
-      <p className="mk-footer-fine">{FOOTER_COUNTRY_FOOTNOTE}</p>
+      {general ? (
+        <p className="mk-footer-countries-general">
+          <SmartLink
+            href={countryHref(general)}
+            className="mk-footer-link"
+            darkClassName="mk-footer-link mk-dark"
+          >
+            {general.name}
+          </SmartLink>
+        </p>
+      ) : null}
     </div>
   );
 }
