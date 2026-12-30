@@ -74,6 +74,7 @@ import {
   type ExportRow,
   type RouteCode,
 } from './lines';
+import { firmLineText } from './firm-text';
 
 export * from './lines';
 export { FundsService } from './funds';
@@ -217,19 +218,19 @@ function queueLine(
   return {
     id: l.id,
     kind: l.kind as QueueLine['kind'],
-    recipient: l.recipient,
+    recipient: firmLineText(l.recipient),
     amount: n(l.amount),
-    account: l.account,
+    account: firmLineText(l.account),
     bic: l.bic,
     bank: l.bank,
     transferMethod: l.transferMethod,
-    reference: l.reference,
+    reference: firmLineText(l.reference),
     currency: l.currency,
     route: l.route,
     bankAddress,
     status: l.status as QueueLine['status'],
     paidOn: l.paidOn,
-    remarks: remarks.filter(Boolean).join(' · ') || null,
+    remarks: firmLineText(remarks.filter(Boolean).join(' · ') || null),
     part: l.part,
     parts: l.parts,
     plannedOn: l.plannedOn,
@@ -1381,12 +1382,15 @@ export class PayoutQueueService {
           reference: l.reference,
           status:
             l.status === 'paid'
-              ? `paid ${l.paidOn ?? ''}`.trim()
+              ? `überwiesen ${l.paidOn ?? ''}`.trim()
               : l.needsPlan || l.proposal
-                ? 'to be split'
-                : 'open',
+                ? 'aufzuteilen'
+                : 'offen',
           remarks:
-            [l.parts > 1 ? `Part ${l.part} of ${l.parts}` : null, l.remarks]
+            [
+              l.parts > 1 ? `Teilzahlung ${l.part} von ${l.parts}` : null,
+              l.remarks,
+            ]
               .filter(Boolean)
               .join(' · ') || null,
         });

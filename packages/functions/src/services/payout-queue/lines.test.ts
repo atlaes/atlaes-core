@@ -258,7 +258,7 @@ describe('payout lines (brief §5)', () => {
         remarks: null,
       },
     ]);
-    expect(csv.startsWith('﻿Client name;ZE;Value date')).toBe(true);
+    expect(csv.startsWith('﻿Mandant/in;ZE;Wertstellung')).toBe(true);
     expect(csv).toContain(
       '"Okafor; Joseph";✓;2026-09-19;29.601,90;178,50;2.321,50;✓;ATLAES GmbH;2.321,50;DE02;;;SEPA;RE-2026-0415;open;'
     );

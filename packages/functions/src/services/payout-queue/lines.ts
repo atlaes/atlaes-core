@@ -291,22 +291,22 @@ const deNum = (n: number) =>
 
 export function exportCsv(rows: ExportRow[]): string {
   const header = [
-    'Client name',
+    'Mandant/in',
     'ZE',
-    'Value date',
-    'Total received',
-    'Law-firm fee',
-    'ATLAES share',
-    'Sum',
-    'Recipient',
-    'Amount',
-    'IBAN / account',
+    'Wertstellung',
+    'Zahlungseingang',
+    'Kanzleigebühr',
+    'Anteil ATLAES',
+    'Summe',
+    'Empfänger',
+    'Betrag',
+    'IBAN / Kontonummer',
     'BIC',
     'Bank',
     'SEPA/SWIFT',
     'Verwendungszweck',
     'Status',
-    'Remarks',
+    'Bemerkungen',
   ];
   const lines = rows.map((r) =>
     [
