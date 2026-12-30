@@ -409,6 +409,12 @@ export interface AccountPanel {
 // Service
 // ---------------------------------------------------------------------------
 
+/** The limit of the settings is for GPR; other services keep 7 days. */
+const postingLimit = (
+  row: Pick<ClaimCaseRow, 'caseType' | 'pensionType' | 'applicationId'>,
+  days: number
+) => (resolveCaseType(row) === 'drv_refund' ? days : undefined);
+
 export class ClientUpdatesService {
   // ---------------- case access ----------------
 
@@ -2435,7 +2441,7 @@ export class ClientUpdatesService {
       for (const w of computeWarnings(
         warningInput(row, reported.get(row.id)),
         today,
-        postingDays
+        postingLimit(row, postingDays)
       )) {
         const warning = {
           ...w,
@@ -2498,7 +2504,7 @@ export class ClientUpdatesService {
       for (const w of computeWarnings(
         warningInput(row, reported.get(row.id)),
         today,
-        postingDays
+        postingLimit(row, postingDays)
       )) {
         out.push({ ...w, claimId: row.id, claimant: claimantName(row) });
       }
@@ -2551,7 +2557,7 @@ export class ClientUpdatesService {
     const warnings = computeWarnings(
       warningInput(row, reported.get(row.id)),
       today,
-      postingDays
+      postingLimit(row, postingDays)
     );
     return {
       case: {

@@ -14,6 +14,7 @@ import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import admin from '../routes/admin';
 import { ClientUpdatesService } from './client-updates';
 import * as email from './email';
+import { OpsSettingsService } from './ops-settings';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from './law-firm';
 
 const app = new Hono();
@@ -133,6 +134,20 @@ describe('delay mails', () => {
     );
     expect(call[0].subject).toContain(`${call[0].detailLines!.length} warning`);
   });
+});
+
+it('the posting limit of the settings is for GPR only', async () => {
+  const gpr = await makeClaim('Limit', atFirm);
+  const bav = await makeClaim('Limit', { ...atFirm, caseType: 'bav_cashout' });
+  const spy = vi
+    .spyOn(OpsSettingsService, 'lawFirmMonitor')
+    .mockResolvedValue({ postingDays: 60, lettersDays: 7, statementsDays: 7 });
+  const late = (await ClientUpdatesService.listWarnings())
+    .filter((w) => w.kind === 'posting_date_unconfirmed')
+    .map((w) => w.claimId);
+  spy.mockRestore();
+  expect(late).toContain(bav);
+  expect(late).not.toContain(gpr);
 });
 
 describe('direct filing', () => {
