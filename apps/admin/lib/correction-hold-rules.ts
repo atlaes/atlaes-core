@@ -45,14 +45,26 @@ const ENDED = {
   route_changed: 'Ended by the change to direct filing',
 };
 
+const by = (p: { name: string | null; email: string } | null) =>
+  p ? (p.name ?? p.email) : 'former staff member';
+
+/** Shown before and after "posted" is changed to "not posted". */
+export function postedLine(
+  h: CorrectionHold,
+  date: (iso: string) => string
+): string | null {
+  const p = h.postedRecorded;
+  return p ? `“Posted” was recorded ${date(p.at)} by ${by(p.by)}` : null;
+}
+
 /** One line per event of a hold, oldest first. */
 export function holdLines(
   h: CorrectionHold,
   date: (iso: string) => string
 ): string[] {
-  const by = (p: { name: string | null; email: string } | null) =>
-    p ? (p.name ?? p.email) : 'former staff member';
   const lines = [`Held ${date(h.openedAt)} by ${by(h.openedBy)}`];
+  const before = h.firmAnswer === 'not_posted' && postedLine(h, date);
+  if (before) lines.push(before);
   if (h.firmAnswer && h.firmAnsweredAt)
     lines.push(
       `Law firm: ${answerText(h)} (${date(h.firmAnsweredAt)}, ${by(h.firmAnsweredBy)}). ${h.firmAnswerNote ?? ''}`.trim()

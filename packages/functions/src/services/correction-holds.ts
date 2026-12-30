@@ -19,7 +19,7 @@
  * touched. Nobody writes to the law firm: staff get a task.
  */
 
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { whenTableExists } from '../utils/missing-table';
 import {
@@ -35,6 +35,7 @@ import {
   type HoldEnd,
   type HoldFilingState,
 } from '../drizzle/schema/correction-holds';
+import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { auditLogs } from '../drizzle/schema/shared';
 import { can, forbiddenMessage, type Capability } from '../utils/staff-roles';
 import type { TaskViewer } from '../utils/staff-tasks';
@@ -72,6 +73,8 @@ export interface CorrectionHoldView {
   firmAnswerNote: string | null;
   firmAnsweredBy: TaskPerson | null;
   firmAnsweredAt: string | null;
+  /** Who recorded "posted" last, also after it was taken back. */
+  postedRecorded: { by: TaskPerson | null; at: string } | null;
   endKind: HoldEnd | null;
   endNote: string | null;
   endedBy: TaskPerson | null;
@@ -194,9 +197,10 @@ function answerBlock(hold: CorrectionHoldRow): string | null {
 }
 
 /** The same checks as before the first release. */
-async function gateBlock(claim: ClaimRow): Promise<string | null> {
+async function gateBlock(claim: ClaimRow, tx?: any): Promise<string | null> {
   // MERGE: call gprGateOf here
   const block = await releaseBlockOf(claim, new Date(), {
+    tx,
     duringCorrection: true,
   });
   return block
@@ -205,6 +209,48 @@ async function gateBlock(claim: ClaimRow): Promise<string | null> {
         (_, c: string) => c.toUpperCase()
       )
     : null;
+}
+
+/** The last "posted" staff recorded per hold; the row keeps one answer. */
+async function postedAnswers(
+  claimId: string
+): Promise<Map<string, { by: string | null; at: Date }>> {
+  const rows = await db
+    .select({
+      by: auditLogs.userId,
+      at: auditLogs.createdAt,
+      holdId: sql<string>`${auditLogs.details}->>'holdId'`,
+    })
+    .from(auditLogs)
+    .where(
+      and(
+        eq(auditLogs.resourceId, claimId),
+        eq(auditLogs.action, 'correction_hold_firm_answer'),
+        sql`${auditLogs.details}->>'answer' = 'posted'`
+      )
+    )
+    .orderBy(auditLogs.createdAt);
+  return new Map(rows.map((r) => [r.holdId, { by: r.by, at: r.at! }]));
+}
+
+/** An approval was given for data that changed since. */
+export async function checkAgain(
+  tx: any,
+  claimId: string,
+  actorId: string
+): Promise<void> {
+  const again = await tx
+    .update(claimsTable)
+    .set({
+      reviewStatus: 'pending',
+      reviewStatusAt: new Date(),
+      reviewApprovedBy: null,
+    })
+    .where(
+      and(eq(claimsTable.id, claimId), eq(claimsTable.reviewStatus, 'approved'))
+    )
+    .returning({ id: claimsTable.id });
+  if (again.length) await StaffTaskSources.reviewStarted(tx, claimId, actorId);
 }
 
 export class CorrectionHoldsService {
@@ -222,9 +268,13 @@ export class CorrectionHoldsService {
           .orderBy(desc(holds.openedAt)),
       []
     );
-    const who = await people(
-      rows.flatMap((r) => [r.openedBy, r.firmAnsweredBy, r.endedBy])
-    );
+    const postings = rows.length
+      ? await postedAnswers(claimId)
+      : new Map<string, { by: string | null; at: Date }>();
+    const who = await people([
+      ...rows.flatMap((r) => [r.openedBy, r.firmAnsweredBy, r.endedBy]),
+      ...[...postings.values()].map((p) => p.by),
+    ]);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const views = rows.map((r) => ({
       id: r.id,
@@ -240,6 +290,12 @@ export class CorrectionHoldsService {
       firmAnswerNote: r.firmAnswerNote,
       firmAnsweredBy: person(r.firmAnsweredBy),
       firmAnsweredAt: r.firmAnsweredAt?.toISOString() ?? null,
+      postedRecorded: postings.has(r.id)
+        ? {
+            by: person(postings.get(r.id)!.by),
+            at: postings.get(r.id)!.at.toISOString(),
+          }
+        : null,
       endKind: r.endKind,
       endNote: r.endNote,
       endedBy: person(r.endedBy),
@@ -476,6 +532,27 @@ export class CorrectionHoldsService {
         postedVersion: version,
         note,
       });
+      // Corrected while the pack counted as posted: that left the approval
+      // alone, but now a new pack is due.
+      if (hold.firmAnswer === 'posted' && !posted) {
+        const [corrected] = await tx
+          .select({ id: identityCorrections.id })
+          .from(identityCorrections)
+          .where(
+            and(
+              eq(identityCorrections.holdId, hold.id),
+              eq(identityCorrections.stage, 'posted')
+            )
+          )
+          .limit(1);
+        if (corrected) {
+          await tx
+            .update(holds)
+            .set({ cause: 'correction' })
+            .where(eq(holds.id, hold.id));
+          await checkAgain(tx, claimId, actor.id);
+        }
+      }
       const by = { actorId: actor.id, reason: 'The law firm answered' };
       if ((posted || input.copiesSetAside) && claim.lawFirmStoppedAt)
         await closeForSource(
@@ -503,9 +580,6 @@ export class CorrectionHoldsService {
     actor: TaskViewer
   ): Promise<CorrectionHoldState> {
     mustBeAble(actor, 'correction_holds.manage');
-    // Before the transaction, which uses its own connection only. What can
-    // change until then (check, hold on filing) endStop asks again.
-    const gate = await gateBlock(await gprClaim(claimId));
     await db.transaction(async (tx: any) => {
       const { claim, hold } = await lockHold(tx, claimId, input.holdId);
       if (claim.lawFirmSubmittedAt)
@@ -513,7 +587,7 @@ export class CorrectionHoldsService {
           'The application was posted, so there is nothing to resume.',
           'filing_state_changed'
         );
-      const block = answerBlock(hold) ?? gate;
+      const block = answerBlock(hold) ?? (await gateBlock(claim, tx));
       if (block) throw conflict(block, 'not_ready');
       await this.end(tx, hold, 'resumed', null, actor.id);
       // As after a pack that was replaced: the firm starts with a new

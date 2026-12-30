@@ -18,6 +18,8 @@ export interface CorrectionHold {
   firmAnswerNote: string | null;
   firmAnsweredBy: TaskPerson | null;
   firmAnsweredAt: string | null;
+  /** Who recorded "posted" last, also after it was taken back. */
+  postedRecorded: { by: TaskPerson | null; at: string } | null;
   endKind: 'resumed' | 'settled' | 'route_changed' | null;
   endNote: string | null;
   endedBy: TaskPerson | null;

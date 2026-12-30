@@ -564,7 +564,21 @@ describe('posted after all', () => {
     await admin(id, '/answer', { holdId, answer: 'posted', note: 'Mail' });
     const back = { holdId, ...notPosted };
     expect((await admin(id, '/answer', back)).status).toBe(403);
-    expect((await admin(id, '/answer', back, managerToken)).status).toBe(200);
+    expect(
+      (await admin(id, '/answer', { ...back, note: ' ' }, managerToken)).status
+    ).toBe(400);
+    const before = (await admin(id)).body.correctionHold.open;
+    expect(before.postedRecorded).toEqual({
+      by: before.firmAnsweredBy,
+      at: expect.any(String),
+    });
+    const taken = await admin(id, '/answer', back, managerToken);
+    expect(taken.status).toBe(200);
+    // Still shown who had recorded it.
+    expect(taken.body.correctionHold.open).toMatchObject({
+      firmAnswer: 'not_posted',
+      postedRecorded: before.postedRecorded,
+    });
     expect((await post(id)).status).toBe(400);
   });
 
@@ -668,13 +682,15 @@ describe('stopped for another reason after the download', () => {
     expect((await resume()).body.error).toMatch(/whether the law firm posted/);
     await admin(id, '/answer', { holdId: open.id, ...notPosted });
     expect((await resume()).status).toBe(200);
-    // Nothing was corrected, so the portal does not say so.
+    // The copy it has is not valid any more, until it has the new pack.
     expect((await firm(id)).body.claim).toMatchObject({
       onHold: false,
-      dataCorrected: false,
+      dataCorrected: true,
       download: { allowed: true },
     });
     expect((await post(id, 1)).status).toBe(400);
+    await download(id);
+    expect((await firm(id)).body.claim.dataCorrected).toBe(false);
   });
 
   it('the firm records the posting itself: no second pack', async () => {

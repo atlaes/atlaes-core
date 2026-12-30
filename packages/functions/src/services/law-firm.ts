@@ -488,18 +488,18 @@ export async function releaseBlockOf(
   },
   now = new Date(),
   opts: {
-    /** Reads the two blocks of a correction in this transaction. */
+    /** Everything is read in this transaction. */
     tx?: Tx;
     /** Asked by "Resume submission" itself (correction-holds.ts). */
     duringCorrection?: boolean;
   } = {}
 ): Promise<ReleaseBlock | null> {
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
-    missing: (await missingPapersOf(claim)).length,
-    unchecked: (await openUncheckedUploads(claim)).length,
+    missing: (await missingPapersOf(claim, opts.tx)).length,
+    unchecked: (await openUncheckedUploads(claim, opts.tx)).length,
   });
   if (block) return block;
-  if (await hasEffectiveWithdrawal(claim.id)) return 'ended';
+  if (await hasEffectiveWithdrawal(claim.id, opts.tx)) return 'ended';
   if (await signaturesMissing(claim.id, opts.tx)) return 'signatures_missing';
   return !opts.duringCorrection && (await waitsForFirm(claim.id, opts.tx))
     ? 'correction_hold'
@@ -1551,7 +1551,7 @@ export class LawFirmService {
         /** On hold after a download; a posting can still be recorded. */
         dataCheck: isStopped(claim),
         postingOpen: !postingRefused(hold, !!ended),
-        /** Corrected after an earlier download: compare, download again. */
+        /** Resumed after an earlier download: that copy is not valid. */
         dataCorrected:
           !isStopped(claim) &&
           !claim.lawFirmSubmittedAt &&

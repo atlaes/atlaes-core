@@ -252,9 +252,10 @@ export async function hasExistingWithdrawal(claimId: string): Promise<boolean> {
  * manager recorded as not effective does not.
  */
 export async function hasEffectiveWithdrawal(
-  claimId: string
+  claimId: string,
+  exec: any = db
 ): Promise<boolean> {
-  const [row] = await db
+  const [row] = await exec
     .select({ id: contractWithdrawals.id })
     .from(contractWithdrawals)
     .where(

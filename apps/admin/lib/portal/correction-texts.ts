@@ -9,6 +9,6 @@ export const CORRECTION_TEXTS_VERSION = 'gpr-portal-correction-2026-12-31';
 export const DATA_CHECK =
   'Bitte versenden Sie den Antrag vorerst nicht. Wir prüfen die Mandantendaten. Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.';
 
-/** Resumed, and the firm had downloaded an earlier version. */
+/** Resumed after any stop, and the firm had downloaded an earlier version. */
 export const DATA_CORRECTED =
   'Die Mandantendaten wurden korrigiert. Bitte gleichen Sie die Angaben mit Ihrer Kanzleisoftware ab. Laden Sie die Antragsunterlagen erneut herunter und verwenden Sie nur die neue Fassung.';

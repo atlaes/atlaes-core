@@ -24,6 +24,7 @@ const hold = (x: Partial<CorrectionHold> = {}): CorrectionHold => ({
   firmAnswerNote: null,
   firmAnsweredBy: null,
   firmAnsweredAt: null,
+  postedRecorded: null,
   endKind: null,
   endNote: null,
   endedBy: null,
@@ -114,4 +115,22 @@ it('answerBody waits for an answer, a note and a version', () => {
     copiesSetAside: true,
     note: 'By phone',
   });
+});
+
+it('names who had recorded "posted" after it was taken back', () => {
+  const posted = {
+    postedRecorded: {
+      by: { id: 'u', name: null, email: 'case@example.com' },
+      at: '2026-12-30',
+    },
+    firmAnsweredAt: '2026-12-31',
+  };
+  const line = '“Posted” was recorded 2026-12-30 by case@example.com';
+  const same = (iso: string) => iso;
+  expect(
+    holdLines(hold({ ...posted, firmAnswer: 'not_posted' }), same)
+  ).toContain(line);
+  expect(
+    holdLines(hold({ ...posted, firmAnswer: 'posted' }), same)
+  ).not.toContain(line);
 });

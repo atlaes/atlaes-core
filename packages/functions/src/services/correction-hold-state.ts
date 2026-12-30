@@ -172,8 +172,8 @@ export const FIRM_HAS_PACK =
   'the law firm has the pack and its portal shows the case as stopped. Record its answer under “Hold for a correction” first: not posted, and all copies set aside';
 
 /**
- * The hold was ended, the firm had a pack before it and has not fetched a
- * new one since: it has to compare the data and download again.
+ * The case was resumed, whatever stopped it, the firm had a pack before and
+ * has not fetched a new one since: its copy is not valid any more.
  */
 export async function mustDownloadAgain(claimId: string): Promise<boolean> {
   return whenTableExists(async () => {
@@ -183,12 +183,7 @@ export async function mustDownloadAgain(claimId: string): Promise<boolean> {
       .where(eq(correctionHolds.claimId, claimId))
       .orderBy(desc(correctionHolds.openedAt))
       .limit(1);
-    if (
-      last?.cause !== 'correction' ||
-      last.endKind !== 'resumed' ||
-      !last.downloadedVersion
-    )
-      return false;
+    if (last?.endKind !== 'resumed' || !last.downloadedVersion) return false;
     const [fresh] = await db
       .select({ id: submissionPackVersions.id })
       .from(submissionPackVersions)

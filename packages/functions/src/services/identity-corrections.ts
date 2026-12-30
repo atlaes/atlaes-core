@@ -43,7 +43,7 @@ import {
   type CorrectionHoldRow,
 } from '../drizzle/schema/correction-holds';
 import { openCorrectionHold } from './correction-hold-state';
-import { CorrectionHoldsService } from './correction-holds';
+import { checkAgain, CorrectionHoldsService } from './correction-holds';
 import { addFirmTask } from './firm-task';
 import {
   affectedPapers,
@@ -65,7 +65,6 @@ import { attachmentUsable } from './law-firm-pack';
 import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
-import { StaffTaskSources } from './staff-tasks/sources';
 import { isSurvivorClaim } from './survivor-claim';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -507,37 +506,13 @@ export class IdentityCorrectionsService {
         evidenceDocumentId: evidence.documentId,
         holdId,
       });
-      if (!packStays(stage)) await this.checkAgain(tx, claim.id, actor.id);
+      if (!packStays(stage)) await checkAgain(tx, claim.id, actor.id);
       await this.tasks(tx, claim, row, actor.id);
       return opened?.stopped ? claim : null;
     });
     // An internal e-mail; the firm is not told.
     if (stopped) await LawFirmService.notifyOpsOfCaseUpdate(stopped, 'stopped');
     return this.state(claimId, actor);
-  }
-
-  /** An approval was given for the old data. */
-  private static async checkAgain(
-    tx: any,
-    claimId: string,
-    actorId: string
-  ): Promise<void> {
-    const again = await tx
-      .update(claimsTable)
-      .set({
-        reviewStatus: 'pending',
-        reviewStatusAt: new Date(),
-        reviewApprovedBy: null,
-      })
-      .where(
-        and(
-          eq(claimsTable.id, claimId),
-          eq(claimsTable.reviewStatus, 'approved')
-        )
-      )
-      .returning({ id: claimsTable.id });
-    if (again.length)
-      await StaffTaskSources.reviewStarted(tx, claimId, actorId);
   }
 
   private static async tasks(

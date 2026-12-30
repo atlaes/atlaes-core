@@ -786,6 +786,41 @@ describe('posted, and the date is still missing', () => {
     expect(await openTasks(id)).toContain(TASK);
   });
 
+  it('taken back after a correction: a new ATLAES check before resuming', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    const hold = (path: string, body: object) =>
+      call(
+        `/api/admin/correction-holds/claims/${id}/${path}`,
+        { method: 'POST', body: JSON.stringify(body) },
+        managerToken
+      );
+    const opened = await hold('open', { reason: 'x' });
+    const holdId = opened.body.correctionHold.open.id;
+    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    await answer(id, holdId, { answer: 'posted' });
+    const { history } = await saved(id, newName);
+    expect((await claimOf(id)).reviewStatus).toBe('approved');
+
+    const no = { answer: 'not_posted', copiesSetAside: true };
+    expect((await answer(id, holdId, no)).status).toBe(200);
+    expect(await claimOf(id)).toMatchObject({
+      reviewStatus: 'pending',
+      reviewApprovedBy: null,
+    });
+    const missing = (await admin(id)).body.identity.history[0].signed;
+    expect(missing.length).toBeGreaterThan(0);
+    for (const { key } of missing)
+      expect((await confirm(id, history[0].id, key)).status).toBe(200);
+    const early = await hold('resume', { holdId });
+    expect(early.status).toBe(409);
+    expect(early.body.error).toMatch(/ATLAES check/);
+    await ClaimReviewService.approve(id, managerId, { checklist: {} });
+    // The same answer again does not start another check.
+    await answer(id, holdId, no);
+    expect((await hold('resume', { holdId })).status).toBe(200);
+  });
+
   it('the recorded posting closes the task', async () => {
     const id = await makeClaim({ signatureId: await sign() });
     await firm(id, '/package');

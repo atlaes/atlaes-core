@@ -8,7 +8,12 @@ import {
   type CorrectionHold,
   type FirmAnswer,
 } from '@/lib/correction-holds-api';
-import { answerBody, holdLines, holdStatus } from '@/lib/correction-hold-rules';
+import {
+  answerBody,
+  holdLines,
+  holdStatus,
+  postedLine,
+} from '@/lib/correction-hold-rules';
 import {
   Button,
   ErrorText,
@@ -235,6 +240,7 @@ function AnswerForm({
     String(hold.downloadedVersion ?? '')
   );
   const [note, setNote] = useState('');
+  const takeBack = hold.firmAnswer === 'posted' && answer === 'not_posted';
   const body = answerBody({
     holdId: hold.id,
     answer,
@@ -269,6 +275,11 @@ function AnswerForm({
           </label>
         ))}
       </fieldset>
+      {takeBack && (
+        <p className="text-amber-900">
+          {postedLine(hold, (iso) => formatDate(iso, true))}
+        </p>
+      )}
       {answer === 'not_posted' && (
         <label className="flex items-start gap-2">
           <input
@@ -294,7 +305,11 @@ function AnswerForm({
         </Field>
       )}
       <Field
-        label="Who at the law firm answered, when and how?"
+        label={
+          takeBack
+            ? 'Why is it “not posted” now? Who at the law firm said so, and when?'
+            : 'Who at the law firm answered, when and how?'
+        }
         htmlFor="correction-hold-note"
       >
         <textarea
