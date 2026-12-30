@@ -321,8 +321,11 @@ export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
 export const a1002ValiditySettingSchema = z.object({
   /** Whole calendar months after the certification, that day included. */
   months: z.number().int().min(1).max(12).default(3),
-  /** No date recorded: count from the upload, or staff record it first. */
-  withoutDate: z.enum(['upload', 'staff']).default('upload'),
+  /**
+   * No date recorded: staff record it first (the handover), or count from
+   * the upload (against the handover: "The upload date has no bearing").
+   */
+  withoutDate: z.enum(['upload', 'staff']).default('staff'),
 });
 export type A1002ValiditySetting = z.output<typeof a1002ValiditySettingSchema>;
 export const DEFAULT_A1002_VALIDITY: A1002ValiditySetting =

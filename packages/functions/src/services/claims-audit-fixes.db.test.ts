@@ -48,6 +48,7 @@ import { reviewChecklistFor } from './claim-review-rules';
 import {
   allTicks,
   checkApproveRelease,
+  dateA1002,
   passChecks,
 } from '../test/review-checks';
 import { drvPackClientFromClaim } from './law-firm-pack';
@@ -938,15 +939,7 @@ describe('ATLAES check before the law firm', () => {
     await ClaimReviewService.runDaily(new Date('2099-03-01T08:00:00Z'));
     expect((await row(claimId)).lawFirmReleasedAt).toBeNull();
     // A certificate that is still young enough on that day.
-    await db
-      .update(documents)
-      .set({ createdAt: new Date('2099-02-01T08:00:00Z') })
-      .where(
-        eq(
-          documents.id,
-          (await claimDocs(claimId, 'certified_id_form'))[0].documentId
-        )
-      );
+    await dateA1002(claimId, new Date('2099-02-01T08:00:00Z'));
     const day = new Date('2099-03-01T08:00:00Z');
     expect((await releaseByPerson(claimId, admin.id, day)).released).toBe(true);
     expect((await row(claimId)).lawFirmReleasedAt).not.toBeNull();

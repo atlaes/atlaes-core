@@ -85,12 +85,21 @@ function Form({ value }: { value: A1002ValiditySetting }) {
             )
           }
         >
-          <option value="upload">Count from the day of the upload</option>
           <option value="staff">
             Do not release until staff entered the date
           </option>
+          <option value="upload">
+            Count from the day of the upload (differs from the handover)
+          </option>
         </select>
       </Field>
+      {withoutDate === 'upload' && (
+        <p className="text-xs text-amber-700">
+          This differs from the handover, which says that the upload date has no
+          bearing on validity. A form certified long before its upload would
+          pass.
+        </p>
+      )}
       <Button type="submit" variant="primary" disabled={save.isPending}>
         {save.isPending ? 'Saving…' : 'Save'}
       </Button>

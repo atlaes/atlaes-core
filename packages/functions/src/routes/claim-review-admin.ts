@@ -40,6 +40,7 @@ import { adminMiddleware } from '../middleware/admin';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { logger, toErrorMeta } from '../utils/logger';
 import { ClaimReviewService } from '../services/claim-review';
+import { recheckA1002 } from '../services/a1002-watch';
 import { answerCheck, recordCertificationDate } from '../services/claim-checks';
 import { ClientRequestError, LIMITS } from '../services/client-requests';
 import { verifyUpload } from '../services/unchecked-uploads';
@@ -141,6 +142,7 @@ router.put('/claims/:id/a1002-date', validateUuidParams('id'), async (c) => {
   if (!parsed.success) return badRequest(c, parsed.error);
   try {
     await recordCertificationDate(id(c), userId(c), parsed.data);
+    await recheckA1002(id(c));
     return c.json({ success: true, review: await state(id(c)) });
   } catch (error) {
     return fail(c, error, 'Saving the certification date');

@@ -121,6 +121,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
+import { recheckA1002 } from './a1002-watch';
 import {
   gprGateOf,
   releaseByPerson,
@@ -3211,6 +3212,9 @@ export class LawFirmService {
       }).catch(() => false);
     }
 
+    // Never refuses the posting; staff get a task (a1002-watch.ts).
+    if (input.event === 'submitted' && input.date)
+      await recheckA1002(claimId, input.date);
     if (input.event === 'submitted' && input.date && ended !== 'withdrawn') {
       await this.startClientUpdates(claimId, input.date);
     }
@@ -3383,6 +3387,7 @@ export class LawFirmService {
       return { previousDate, schedule };
     });
 
+    await recheckA1002(claimId, date);
     // The schedule never started (see startClientUpdates): start it now.
     if (!saved.schedule) await this.startClientUpdates(claimId, date, true);
     return {

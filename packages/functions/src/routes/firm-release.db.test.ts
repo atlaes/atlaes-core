@@ -19,6 +19,7 @@ import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
 import * as mail from '../services/email';
 import { AuthService } from '../utils/auth';
+import { recheckA1002 } from '../services/a1002-watch';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { claimWorkflowStates } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
@@ -36,6 +37,7 @@ import {
   todayIso,
 } from '../services/client-updates/schedule';
 import { releaseByPerson } from '../services/firm-release';
+import { earlierVersions } from '../services/claim-document-versions';
 import { DEFAULT_LAW_FIRM_ID, LawFirmService } from '../services/law-firm';
 import { addDaysIso } from '../services/payout-flow/deadlines';
 import {
@@ -43,6 +45,7 @@ import {
   allTicks,
   checkApproveRelease,
   checksFor,
+  dateA1002,
   passChecks,
 } from '../test/review-checks';
 import admin from './admin';
@@ -64,7 +67,9 @@ const at = (iso: string) => new Date(`${iso}T10:00:00Z`);
 
 async function makeClaim(
   extra: Partial<typeof claimsTable.$inferInsert> = {},
-  a1002At = new Date()
+  a1002At = new Date(),
+  /** The certification date staff recorded; null = nobody did. */
+  certifiedOn: string | null = today
 ): Promise<string> {
   const [claim] = await db
     .insert(claimsTable)
@@ -100,6 +105,7 @@ async function makeClaim(
   claimIds.push(claim.id);
   await addClaimFile(claim.id, 'passport', a1002At);
   await addClaimFile(claim.id, 'certified_id_form', a1002At);
+  if (certifiedOn) await dateA1002(claim.id, at(certifiedOn));
   return claim.id;
 }
 
@@ -499,7 +505,7 @@ describe('release to the law firm (task 51)', () => {
         approvedBy: ids.case_manager,
         office: expect.any(String),
         documents: (await checksFor(id)).documentVersion,
-        a1002: { basis: 'upload' },
+        a1002: { basis: 'form', date: today },
       },
     });
     expect(await steps(id, 'released_to_firm')).toHaveLength(1);
@@ -600,11 +606,23 @@ describe('release to the law firm (task 51)', () => {
 
 describe('the certified A1002 is three months old (task 97)', () => {
   const oldest = addCalendarMonths(today, -3);
-  const approved = (uploaded: Date) =>
-    makeClaim({ reviewStatus: 'approved' }, uploaded);
+  const approved = (
+    certifiedOn: string | null,
+    extra: Partial<typeof claimsTable.$inferInsert> = {}
+  ) =>
+    makeClaim({ reviewStatus: 'approved', ...extra }, new Date(), certifiedOn);
+  const tasksOf = async (id: string) =>
+    (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.createdByRule === 'a1002_date');
+  const setValidity = (value: object) =>
+    db
+      .insert(opsSettings)
+      .values({ key: 'a1002_validity', value })
+      .onConflictDoUpdate({ target: opsSettings.key, set: { value } });
 
-  it('blocks the release and asks the client once; nothing is rejected', async () => {
-    const id = await approved(at(addDaysIso(oldest, -5)));
+  it('older than three months: blocked, the client is asked once', async () => {
+    const id = await approved(addDaysIso(oldest, -5));
     const r = await release(id);
     expect(r.body).toMatchObject({
       released: false,
@@ -623,82 +641,162 @@ describe('the certified A1002 is three months old (task 97)', () => {
     expect((await release(id)).body.block).toBe('review_changes_requested');
     expect(await corrections(id)).toHaveLength(1);
     expect(correctionMail).toHaveBeenCalledTimes(1);
-    // The certificate stays on the claim until the new one is there.
-    expect((await checksFor(id)).a1002.version).not.toBe('');
   });
 
-  it('goes by the date on the form when staff recorded it', async () => {
-    // Uploaded today, certified long ago.
-    const id = await approved(new Date());
-    expect((await setDate(id, addDaysIso(oldest, -5))).status).toBe(200);
-    expect((await release(id)).body.block).toBe('a1002_too_old');
-
-    // Uploaded long ago cannot be younger than its upload, but the date
-    // staff read on the form is what counts.
-    const other = await approved(at(addDaysIso(oldest, -5)));
-    await setDate(other, today);
-    expect((await release(other)).body.released).toBe(true);
+  it('exactly three months is released, one day older is not', async () => {
+    const day = '2027-02-15';
+    const exact = await approved('2026-11-15');
+    expect(await releaseByPerson(exact, ids.manager, at(day))).toMatchObject({
+      released: true,
+    });
+    const older = await approved('2026-11-14');
+    expect(await releaseByPerson(older, ids.manager, at(day))).toMatchObject({
+      released: false,
+      block: 'a1002_too_old',
+    });
   });
 
-  it('refuses a date in the future and one for a replaced form', async () => {
-    const id = await approved(new Date());
-    expect((await setDate(id, addDaysIso(today, 1))).status).toBe(400);
-    const seen = (await checksFor(id)).a1002.version;
-    await setDate(id, today);
+  it('an unknown date goes to staff; the upload date does not count', async () => {
+    const id = await approved(null);
+    expect((await release(id)).body).toMatchObject({
+      released: false,
+      block: 'a1002_date_unknown',
+      asked: null,
+    });
+    await ClaimReviewService.runDaily();
+    await ClaimReviewService.runDaily();
+    expect(await tasksOf(id)).toMatchObject([
+      {
+        status: 'open',
+        title: 'Certification date of the A1002 is missing',
+      },
+    ]);
+    // The deploy and the daily job release nothing and write to nobody.
+    expect(await row(id)).toMatchObject({
+      reviewStatus: 'approved',
+      lawFirmReleasedAt: null,
+    });
+    expect(await corrections(id)).toEqual([]);
+    expect(correctionMail).not.toHaveBeenCalled();
+
+    expect((await setDate(id, today)).status).toBe(200);
+    expect(await tasksOf(id)).toMatchObject([{ status: 'done' }]);
+    expect((await release(id)).body.released).toBe(true);
+  });
+
+  it('crosses the limit after the filing date is postponed', async () => {
+    const id = await approved('2026-12-01', { fileFrom: '2027-02-20' });
+    await ClaimReviewService.runDaily(at('2027-01-10'));
+    expect(await tasksOf(id)).toEqual([]);
     await db
-      .delete(claimDocuments)
-      .where(
-        and(
-          eq(claimDocuments.claimId, id),
-          eq(claimDocuments.documentRole, 'certified_id_form')
-        )
-      );
-    await addClaimFile(id, 'certified_id_form');
-    expect((await checksFor(id)).a1002.certifiedOn).toBeNull();
+      .update(claimsTable)
+      .set({ fileFrom: '2027-03-02' })
+      .where(eq(claimsTable.id, id));
+    // The card says so at once, the task comes with the daily job.
+    expect((await ClaimReviewService.getState(id)).a1002).toMatchObject({
+      validUntil: '2027-03-01',
+      tooOldWhenFiled: true,
+    });
+    await ClaimReviewService.runDaily(at('2027-01-10'));
+    expect(await tasksOf(id)).toMatchObject([
+      {
+        status: 'open',
+        title: 'Certified A1002 will be too old on the filing date',
+      },
+    ]);
+    expect(correctionMail).not.toHaveBeenCalled();
+    expect(
+      await releaseByPerson(id, ids.manager, at('2027-03-02'))
+    ).toMatchObject({ released: false, block: 'a1002_too_old' });
+  });
+
+  it('no task while a new form would be too old as well', async () => {
+    const id = await approved('2026-12-01', { fileFrom: '2027-11-01' });
+    await ClaimReviewService.runDaily(at('2027-01-10'));
+    expect(await tasksOf(id)).toEqual([]);
+  });
+
+  it('is checked again while the case waits with the firm', async () => {
+    const id = await approved('2026-12-01', {
+      lawFirmReleasedAt: at('2027-01-10'),
+    });
+    await ClaimReviewService.runDaily(at('2027-03-01'));
+    expect(await tasksOf(id)).toEqual([]);
+    await ClaimReviewService.runDaily(at('2027-03-02'));
+    await ClaimReviewService.runDaily(at('2027-03-03'));
+    expect(await tasksOf(id)).toMatchObject([
+      {
+        status: 'open',
+        title: 'Certified A1002 too old before the firm posted the case',
+      },
+    ]);
+    expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
+    expect(correctionMail).not.toHaveBeenCalled();
+  });
+
+  it('is checked again when the firm posts it', async () => {
+    const posted = '2027-03-02';
+    const withFirm = { lawFirmReleasedAt: at('2027-01-10') };
+    const old = await approved('2026-12-01', withFirm);
+    await recheckA1002(old, posted);
+    expect(await tasksOf(old)).toMatchObject([
+      { title: 'Posted with a certified A1002 that was too old' },
+    ]);
+    const unknown = await approved(null, withFirm);
+    await recheckA1002(unknown, posted);
+    expect(await tasksOf(unknown)).toMatchObject([
+      { title: 'Posted without a recorded A1002 certification date' },
+    ]);
+    const fine = await approved('2026-12-02', withFirm);
+    await recheckA1002(fine, posted);
+    expect(await tasksOf(fine)).toEqual([]);
+  });
+
+  it('a new form needs a new date; the old one is kept', async () => {
+    const id = await approved(addDaysIso(today, -10));
+    const old = (await checksFor(id)).a1002.version;
+    await ClaimReviewService.replaceDocument(
+      id,
+      ids.case_manager,
+      new File(['%PDF-1.4'], 'new.pdf', { type: 'application/pdf' }),
+      'certified_id_form'
+    );
+    const now = (await checksFor(id)).a1002;
+    expect(now.version).not.toBe(old);
+    expect(now).toMatchObject({ certifiedOn: null, basis: null });
+    expect(await earlierVersions(id)).toMatchObject([
+      { documentId: old, documentRole: 'certified_id_form' },
+    ]);
+    const dates = await db
+      .select()
+      .from(reviewChecks)
+      .where(eq(reviewChecks.claimId, id));
+    expect(dates).toContainEqual(
+      expect.objectContaining({
+        documentVersion: old,
+        certifiedOn: addDaysIso(today, -10),
+      })
+    );
     const late = await call(
       'manager',
       'PUT',
       `/review/claims/${id}/a1002-date`,
-      {
-        certifiedOn: today,
-        seen,
-      }
+      { certifiedOn: today, seen: old }
     );
     expect(late.status).toBe(400);
+    expect((await setDate(id, addDaysIso(today, 1))).status).toBe(400);
   });
 
-  it('follows the setting', async () => {
-    const set = (value: object) =>
-      db
-        .insert(opsSettings)
-        .values({ key: 'a1002_validity', value })
-        .onConflictDoUpdate({ target: opsSettings.key, set: { value } });
-    const id = await approved(at(addDaysIso(oldest, -5)));
-    await set({ months: 6, withoutDate: 'staff' });
+  it('counts from the upload only when a manager chose that', async () => {
+    const id = await approved(null);
+    await setValidity({ months: 3 });
     expect((await release(id)).body.block).toBe('a1002_date_unknown');
-    expect(await corrections(id)).toEqual([]);
-    await set({ months: 6, withoutDate: 'upload' });
+    await setValidity({ months: 3, withoutDate: 'upload' });
     expect((await release(id)).body.released).toBe(true);
+    const older = await approved(addDaysIso(oldest, -5));
+    await setValidity({ months: 6 });
+    expect((await release(older)).body.released).toBe(true);
     await db.delete(opsSettings).where(eq(opsSettings.key, 'a1002_validity'));
-  });
-
-  it('a case already with the firm stays there; staff get one task', async () => {
-    const id = await approved(at(addDaysIso(oldest, -5)));
-    await db
-      .update(claimsTable)
-      .set({ lawFirmReleasedAt: at('2026-11-01') })
-      .where(eq(claimsTable.id, id));
-    await ClaimReviewService.runDaily();
-    await ClaimReviewService.runDaily();
-    const tasks = await db
-      .select()
-      .from(staffTasks)
-      .where(eq(staffTasks.claimId, id));
-    expect(tasks.map((t) => t.createdByRule)).toEqual([
-      'a1002_too_old_with_firm',
-    ]);
-    expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
-    expect(correctionMail).not.toHaveBeenCalled();
   });
 
   it('the whole way works with a young certificate', async () => {
