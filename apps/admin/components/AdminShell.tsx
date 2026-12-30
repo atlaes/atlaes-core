@@ -14,6 +14,7 @@ import {
   Inbox,
   Newspaper,
   Building2,
+  Factory,
   ClipboardCheck,
   Banknote,
   CalendarClock,
@@ -48,6 +49,7 @@ const NEEDS: Record<string, string> = {
   '/home': 'calls.work',
   '/follow-ups': 'calls.work',
   '/partners': 'partners.manage',
+  '/employers': 'employers.edit',
   '/law-firms': 'law_firm_members.manage',
   '/settings': 'settings.edit',
 };
@@ -165,6 +167,13 @@ export function AdminShell({ children }: { children: ReactNode }) {
       icon: Scale,
       count: stats.data?.lawFirm,
       active: pathname.startsWith('/law-firms'),
+    },
+    {
+      href: '/employers',
+      label: 'Employers',
+      icon: Factory,
+      count: undefined,
+      active: pathname.startsWith('/employers'),
     },
     {
       href: '/providers',
