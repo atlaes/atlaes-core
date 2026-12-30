@@ -16,8 +16,9 @@ export const CLAIM_TABS = [
 export type ClaimTab = (typeof CLAIM_TABS)[number]['key'];
 
 /**
- * Sections other pages link to with #…. A new block that is the target of a
- * link gets its id here, otherwise the link opens the Overview.
+ * Sections other pages link to with #…. A section that is not here is still
+ * found once it is on the page (tabOfElement); listed, its tab opens at
+ * once, before the section has its data.
  */
 const SECTION_TABS: Record<string, ClaimTab> = {
   tasks: 'overview',
@@ -30,26 +31,57 @@ const SECTION_TABS: Record<string, ClaimTab> = {
 };
 
 const RELEASE = 'release-';
+const PAYOUT = 'payout-';
+
+/** The same for ids that end in the id of a record: "payout-<releaseId>". */
+const PREFIX_TABS: [prefix: string, tab: ClaimTab][] = [
+  [RELEASE, 'payout'],
+  [PAYOUT, 'payout'],
+];
 
 /** The id of one payout on the claim page. */
 export const releaseAnchor = (releaseId: string) => `${RELEASE}${releaseId}`;
 
 /** The payout the address names, or null. */
-export const releaseOfHash = (hash: string): string | null =>
-  hash.startsWith(RELEASE) ? hash.slice(RELEASE.length) || null : null;
+export const releaseOfHash = (hash: string): string | null => {
+  const prefix = [RELEASE, PAYOUT].find((p) => hash.startsWith(p));
+  return (prefix && hash.slice(prefix.length)) || null;
+};
 
 /** Opens exactly this payout on its claim. */
 export const payoutHref = (claimId: string, releaseId: string) =>
   `/claims/${claimId}?tab=payout#${releaseAnchor(releaseId)}`;
 
+const PANEL = 'claim-panel-';
+
+/** The id of the element that holds the sections of a tab. */
+export const panelId = (tab: ClaimTab) => `${PANEL}${tab}`;
+
+/** The tab an element of the page is on; null outside the tabs. */
+export function tabOfElement(
+  element: Pick<Element, 'closest'> | null
+): ClaimTab | null {
+  const id = element?.closest(`[id^="${PANEL}"]`)?.id;
+  return CLAIM_TABS.find((t) => panelId(t.key) === id)?.key ?? null;
+}
+
 /**
  * The tab of an address: a section (#…, given without the #) decides before
- * ?tab=. Overview when neither is known.
+ * ?tab=. `found` is where the section really is (tabOfElement), null while
+ * it is not on the page. Overview when nothing is known.
  */
-export function claimTabOf(hash: string, tab: string | null): ClaimTab {
-  if (releaseOfHash(hash)) return 'payout';
+export function claimTabOf(
+  hash: string,
+  tab: string | null,
+  found: ClaimTab | null = null
+): ClaimTab {
+  if (found) return found;
   if (Object.prototype.hasOwnProperty.call(SECTION_TABS, hash))
     return SECTION_TABS[hash];
+  const prefix = PREFIX_TABS.find(
+    ([p]) => hash.startsWith(p) && hash.length > p.length
+  );
+  if (prefix) return prefix[1];
   return CLAIM_TABS.find((t) => t.key === tab)?.key ?? 'overview';
 }
 

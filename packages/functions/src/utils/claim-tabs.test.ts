@@ -4,7 +4,9 @@ import {
   claimTabOf,
   claimTabQuery,
   payoutHref,
+  panelId,
   releaseOfHash,
+  tabOfElement,
 } from '../../../../apps/admin/lib/claim-tabs';
 
 describe('tabs of the claim page', () => {
@@ -40,6 +42,35 @@ describe('tabs of the claim page', () => {
     expect(releaseOfHash('release-r1')).toBe('r1');
     expect(releaseOfHash('release-')).toBeNull();
     expect(releaseOfHash('payout')).toBeNull();
+  });
+
+  it('the link of the payout list opens Refund & payout', () => {
+    expect(claimTabOf('payout-r1', null)).toBe('payout');
+    expect(claimTabOf('payout-r1', 'history')).toBe('payout');
+    expect(releaseOfHash('payout-r1')).toBe('r1');
+    expect(claimTabOf('payout-', null)).toBe('overview');
+  });
+
+  it('any other section opens the tab it is found on', () => {
+    // A section inside the panel of a tab, as the browser would answer.
+    const inside = (id: string | null) => ({
+      closest: (selector: string) => {
+        expect(selector).toBe('[id^="claim-panel-"]');
+        return id === null ? null : ({ id } as Element);
+      },
+    });
+    expect(tabOfElement(inside(panelId('communication')))).toBe(
+      'communication'
+    );
+    expect(tabOfElement(inside(null))).toBeNull();
+    expect(tabOfElement(inside('claim-panel-other'))).toBeNull();
+    expect(tabOfElement(null)).toBeNull();
+
+    // Not on the page yet: ?tab= counts. Found: the section counts.
+    expect(claimTabOf('call-log', 'history')).toBe('history');
+    expect(claimTabOf('call-log', 'history', 'communication')).toBe(
+      'communication'
+    );
   });
 
   it('keeps the task of "Save and next" when another tab is selected', () => {

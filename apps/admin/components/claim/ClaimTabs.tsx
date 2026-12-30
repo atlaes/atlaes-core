@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { CLAIM_TABS, type ClaimTab } from '@/lib/claim-tabs';
+import { CLAIM_TABS, panelId, type ClaimTab } from '@/lib/claim-tabs';
 
 /** The row of tabs below the header of the claim. */
 export function ClaimTabBar({
@@ -35,7 +35,7 @@ export function ClaimTabBar({
           role="tab"
           id={`claim-tab-${t.key}`}
           aria-selected={tab === t.key}
-          aria-controls={`claim-panel-${t.key}`}
+          aria-controls={panelId(t.key)}
           tabIndex={tab === t.key ? 0 : -1}
           onClick={() => onSelect(t.key)}
           className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
@@ -68,7 +68,7 @@ export function ClaimTabPanel({
   return (
     <div
       role="tabpanel"
-      id={`claim-panel-${tab}`}
+      id={panelId(tab)}
       aria-labelledby={`claim-tab-${tab}`}
       hidden={tab !== open}
       className="space-y-8"

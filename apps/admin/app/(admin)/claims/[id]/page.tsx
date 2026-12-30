@@ -231,9 +231,9 @@ export default function ClaimDetailPage() {
   const [editingRecipient, setEditingRecipient] = useState(false);
 
   const detailQuery = useQuery({ queryKey: ['admin-claim', id], queryFn: () => getClaimDetail(id), enabled: !!id });
-  const { tab, releaseId: openRelease, setTab } = useClaimTab(id);
+  const { tab, hash, releaseId: openRelease, setTab } = useClaimTab(id, !!detailQuery.data);
   // Links from Home name the section of the task; useClaimTab opens its tab.
-  useScrollToHash(!!detailQuery.data, `${id}:${useSearchParams().get('task')}`);
+  useScrollToHash(!!detailQuery.data, `${id}:${useSearchParams().get('task')}:${hash}`);
   const isLawFirmClaim = detailQuery.data?.claim.handlingRoute === 'law_firm';
   const exchangeQuery = useQuery({ queryKey: ['admin-claim-correspondence', id], queryFn: () => getClaimCorrespondence(id), enabled: !!id && isLawFirmClaim });
 
