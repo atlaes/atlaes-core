@@ -26,6 +26,12 @@ import {
   type SignupState,
 } from '@/lib/eligibility-leads-api';
 import {
+  changeQuery,
+  changeTab,
+  NO_FILTERS,
+  signupCountsNote,
+} from '@/lib/eligibility-leads-filters';
+import {
   Button,
   EmptyState,
   ErrorText,
@@ -96,15 +102,6 @@ const SIGNUP_TONE: Record<SignupState, Tone> = {
   ended: 'bad',
 };
 
-const NO_FILTERS: Omit<EligibilityLeadQuery, 'type'> = {
-  search: '',
-  from: '',
-  to: '',
-  source: '',
-  status: '',
-  page: 1,
-};
-
 const blockLabel = (code: string | null) =>
   code ? (BLOCK_REASON_LABELS[code] ?? code) : null;
 
@@ -125,9 +122,8 @@ export default function EligibilityLeadsPage() {
   });
   const [searchInput, setSearchInput] = useState('');
   const kind = query.type;
-  /** Any change but the page itself starts at page 1 again. */
   const patch = (p: Partial<EligibilityLeadQuery>) =>
-    setQuery((q) => ({ ...q, page: 1, ...p }));
+    setQuery((q) => changeQuery(q, p));
 
   const leads = useQuery({
     queryKey: ['admin-eligibility-leads', query],
@@ -179,9 +175,7 @@ export default function EligibilityLeadsPage() {
         {TABS.map((t) => (
           <button
             key={t.kind}
-            // Search, dates and source carry over; a status belongs to its
-            // tab, and a source may not occur in the next one.
-            onClick={() => patch({ type: t.kind, status: '' })}
+            onClick={() => setQuery((q) => changeTab(q, t.kind))}
             className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
               kind === t.kind
                 ? 'border-brand-dark font-medium text-brand-dark'
@@ -287,7 +281,9 @@ export default function EligibilityLeadsPage() {
           )
         )}
         {kind === 'signup' && data && (
-          <OtherSignups counts={data.statusCounts} />
+          <span className="text-xs text-gray-500">
+            {signupCountsNote(data.statusCounts)}
+          </span>
         )}
       </div>
 
@@ -325,22 +321,6 @@ export default function EligibilityLeadsPage() {
         </div>
       )}
     </div>
-  );
-}
-
-/** Rows under "All" that none of the four sign-up statuses describes. */
-function OtherSignups({ counts }: { counts: Record<string, number> }) {
-  const parts = [
-    counts.no_account
-      ? `${counts.no_account} did not open the sign-in link yet`
-      : null,
-    counts.ended ? `${counts.ended} stopped before an order` : null,
-  ].filter(Boolean);
-  if (!parts.length) return null;
-  return (
-    <span className="text-xs text-gray-500">
-      Only under All: {parts.join(', ')}.
-    </span>
   );
 }
 
@@ -429,9 +409,9 @@ function SignupLine({
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-3 text-xs text-gray-600">
       <span>Last activity: {formatDate(s.lastActivityAt, true)}</span>
       <span>Last completed step: {s.lastStep?.label ?? 'none'}</span>
+      {s.accountEmail && <span>E-mail now: {s.accountEmail}</span>}
       {/* GAP, to-do 43: the e-mails after 24 hours and 7 days do not exist
-          yet, so no application has had one. Show their status here. */}
-      <span>Application reminders: none sent</span>
+          yet. Show their status here once they do. */}
       {s.claimId ? (
         <Link
           href={`/claims/${s.claimId}`}
@@ -475,9 +455,6 @@ function LeadDetail({
           )}
           {/* GAP, to-do 39: the task of this enquiry (owner, due date, who
               replied) comes from the shared task list. */}
-          <p className="rounded-md border border-dashed border-gray-300 px-3 py-2 text-xs text-gray-500">
-            Task owner and due date: not available yet.
-          </p>
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={`mailto:${l.email}`}

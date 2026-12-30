@@ -71,6 +71,8 @@ export interface EligibilityLeadListItem extends EligibilityLead {
     claimId: string | null;
     claimRef: string | null;
     claimName: string | null;
+    /** The account's address today, when it differs from the sign-up's. */
+    accountEmail: string | null;
   } | null;
 }
 
@@ -92,7 +94,7 @@ export interface EligibilityLeadList {
   limit: number;
   /** Matches per tab for the same search, dates and source. */
   tabCounts: Record<EligibilityLeadKind, number>;
-  /** Matches per status in this tab, before the status filter. */
+  /** Records per status in this tab; for order_placed: orders (claims). */
   statusCounts: Record<string, number>;
 }
 
