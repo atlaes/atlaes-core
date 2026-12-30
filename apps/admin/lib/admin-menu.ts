@@ -33,7 +33,13 @@ const GPR: MenuGroup[] = [
   {
     label: 'Start',
     entries: [
-      { key: 'home', label: 'Home', href: '/home', needs: 'calls.work' },
+      {
+        key: 'home',
+        label: 'Home',
+        href: '/home',
+        needs: 'calls.work',
+        also: ['/law-firm-monitor'],
+      },
     ],
   },
   {
@@ -184,5 +190,6 @@ export const serviceOf = (path: string) =>
 /** Pages the caller may open. */
 export const isCallerPage = (path: string): boolean =>
   menuFor((c) => c === 'calls.work', 'caller').some((g) =>
-    g.entries.some((e) => isActive(e, path))
+    // Not `also`: those pages have rules of their own.
+    g.entries.some((e) => under(path, e.href))
   );

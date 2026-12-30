@@ -90,3 +90,12 @@ describe('menu per role', () => {
     expect(serviceOf('/blog/x').key).toBe('content');
   });
 });
+
+it('the law firm figures belong to Home, but not for the caller', () => {
+  const home = menuFor(() => true, 'manager')
+    .flatMap((g) => g.entries)
+    .find((e) => e.href === '/home')!;
+  expect(isActive(home, '/law-firm-monitor')).toBe(true);
+  expect(isCallerPage('/home')).toBe(true);
+  expect(isCallerPage('/law-firm-monitor')).toBe(false);
+});
