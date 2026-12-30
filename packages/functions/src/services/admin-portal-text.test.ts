@@ -4,7 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  CORRECTION_TEXTS_VERSION,
   DATA_CHECK,
+  DATA_CORRECTED,
+} from '../../../../apps/admin/lib/portal/correction-texts';
+import {
   caseState,
   referenceChanged,
   type CaseStateInput,
@@ -171,6 +175,13 @@ describe('case card state', () => {
   it('a stop after the download uses the handover text (chapter 11)', () => {
     expect(DATA_CHECK).toBe(
       'Bitte versenden Sie den Antrag vorerst nicht. Wir prüfen die Mandantendaten. Falls Sie den Antrag bereits versandt haben, teilen Sie ATLAES bitte das Versanddatum mit.'
+    );
+  });
+
+  it('a corrected case uses the handover text; a new text needs a version', () => {
+    expect(CORRECTION_TEXTS_VERSION).toBe('gpr-portal-correction-2026-12-31');
+    expect(DATA_CORRECTED).toBe(
+      'Die Mandantendaten wurden korrigiert. Bitte gleichen Sie die Angaben mit Ihrer Kanzleisoftware ab. Laden Sie die Antragsunterlagen erneut herunter und verwenden Sie nur die neue Fassung.'
     );
   });
 });
