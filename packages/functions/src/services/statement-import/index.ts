@@ -47,6 +47,7 @@ import { forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import {
   auditReassignment,
+  OUTSIDE_CREDIT,
   bookedElsewhere,
   HAND_RECORD_DAYS,
   type BookedElsewhere,
@@ -165,6 +166,9 @@ async function assertMay(
 
 const MOVED_CREDIT =
   'A credit of this amount with the same reference or value date was booked before, on another case or on a release that was cancelled.';
+
+const movedText = (b: BookedElsewhere) =>
+  b.kind === 'outside' ? OUTSIDE_CREDIT : MOVED_CREDIT;
 
 /** Lines that stand for a credit of their own, not for one seen before. */
 const isOwnCredit = (l: Pick<StatementLineRow, 'status'>) =>
@@ -448,8 +452,11 @@ export class StatementImportService {
           const hand = await this.handRecorded(line, line.claimId, tx);
           if (hand.length) forStaff = unbookedNote(hand);
           // The same rule as for staff: an upload never moves booked money.
-          else if (await this.movedCredit(tx, line, line.claimId!))
-            forStaff = `${MOVED_CREDIT} A manager has to decide which case it belongs to.`;
+          else {
+            const moved = await this.movedCredit(tx, line, line.claimId!);
+            if (moved)
+              forStaff = `${movedText(moved)} A manager has to decide which case it belongs to.`;
+          }
           if (forStaff) throw new PayoutFlowError(forStaff, 409);
         },
       });
@@ -513,7 +520,7 @@ export class StatementImportService {
    * the same time: they may be the money of this line. With `caseId` also
    * other amounts on that case (a typing error).
    */
-  private static async handRecorded(
+  static async handRecorded(
     line: StatementLineRow,
     caseId: string | null = null,
     tx: any = db
@@ -629,10 +636,7 @@ export class StatementImportService {
     return !!since && Date.now() - since.getTime() < 10 * 60_000;
   }
 
-  static async refreshCounts(
-    importId: string,
-    tx: any = db
-  ): Promise<void> {
+  static async refreshCounts(importId: string, tx: any = db): Promise<void> {
     const lines: StatementLineRow[] = await tx
       .select()
       .from(statementLines)
@@ -966,7 +970,7 @@ export class StatementImportService {
       if (from.length) {
         const found = other.length
           ? `The same amount was recorded by hand on another case of this firm: ${listHand(other)}.`
-          : MOVED_CREDIT;
+          : movedText(moved!);
         if (!mayReassign) throw notAllowed('money.reassign', found);
         if (!input.confirmOtherCase)
           throw new PayoutFlowError(

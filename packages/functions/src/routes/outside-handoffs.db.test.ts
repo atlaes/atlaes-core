@@ -3,8 +3,9 @@
  * letters and for payments of the statement import: responsibility only.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
+import { auditLogs } from '../drizzle/schema/shared';
 import { claimsTable } from '../drizzle/schema/claims';
 import { outsideHandoffs } from '../drizzle/schema/outside-handoffs';
 import { payoutReleases } from '../drizzle/schema/payout';
@@ -13,6 +14,7 @@ import {
   statementImports,
   statementLines,
 } from '../drizzle/schema/payout-queue';
+import { outsidePayments } from '../services/outside-handoffs/view';
 import { StatementImportService } from '../services/statement-import';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import { letterWorld } from '../test/letters';
@@ -26,14 +28,14 @@ const has = (page: any, id: string) =>
 
 beforeAll(w.start);
 afterAll(async () => {
-  const lines = await db
-    .select({ id: statementLines.id })
-    .from(statementLines)
-    .where(eq(statementLines.lawFirmId, w.firmId()));
+  const claims = await db
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.lawFirmId, w.firmId()));
   await db.delete(fundsReceipts).where(
     inArray(
-      fundsReceipts.statementLineId,
-      lines.map((l: { id: string }) => l.id)
+      fundsReceipts.claimId,
+      claims.map((c: { id: string }) => c.id)
     )
   );
   await db
@@ -56,9 +58,6 @@ describe('letters', () => {
       );
       expect(res.status, field).toBe(400);
     }
-    const late = handoff({ deadline: addDaysIso(today, -1) });
-    expect((await call('case_manager', 'POST', path, late)).status).toBe(400);
-
     const res = await call('case_manager', 'POST', path, handoff());
     expect(res.body.letter).toMatchObject({
       status: 'outside',
@@ -128,6 +127,42 @@ describe('letters', () => {
     expect(
       await one(outsideHandoffs, eq(outsideHandoffs.letterId, l.id))
     ).toMatchObject({ reversedReason: reason });
+  });
+});
+
+describe('the deadline', () => {
+  const mark = async (over: object) => {
+    const l = await clientLetter(await newCase(), null);
+    const before = (await taskOf(`drv_letter:${l.id}`)).dueDate;
+    const res = await call(
+      'case_manager',
+      'POST',
+      `/admin/letters/${l.id}/outside`,
+      handoff(over)
+    );
+    expect(res.status).toBe(200);
+    const task = await taskOf(`drv_letter:${l.id}`);
+    return { outside: res.body.letter.outside, before, task };
+  };
+
+  it('may have passed, and shows as missed', async () => {
+    const deadline = addDaysIso(today, -3);
+    const { outside, task } = await mark({ deadline });
+    expect(outside).toMatchObject({ deadline, deadlineMissed: true });
+    expect(task).toMatchObject({ status: 'open', dueDate: deadline });
+  });
+
+  it('may be missing, with the reason; the task keeps its day', async () => {
+    const { outside, before, task } = await mark({
+      deadline: null,
+      noDeadlineReason: 'For information only',
+    });
+    expect(outside).toMatchObject({
+      deadline: null,
+      noDeadlineReason: 'For information only',
+      deadlineMissed: false,
+    });
+    expect(task).toMatchObject({ status: 'open', dueDate: before });
   });
 });
 
@@ -207,6 +242,95 @@ describe('payments', () => {
     expect((await back('manager')).status).toBe(200);
     expect((await lineOf(id)).status).toBe('unmatched');
     expect(await waiting()).toBe(1);
+  });
+
+  const record = (
+    who: 'case_manager' | 'manager',
+    claimId: string,
+    body: object
+  ) => call(who, 'POST', `/admin/payout/claims/${claimId}/funds`, body);
+  const confirmed = (claimId: string, action: string) =>
+    one(
+      auditLogs,
+      and(eq(auditLogs.resourceId, claimId), eq(auditLogs.action, action))
+    );
+
+  it('are not recorded by hand on a claim after that', async () => {
+    const r = await upload(
+      `23.12.26;23.12.26;ERSTATTUNG NACH ${w.tag};DRV Bund;611,11`,
+      'konto4.csv'
+    );
+    const { id } = r.lines[0];
+    await call(
+      'case_manager',
+      'POST',
+      `/admin/payouts/reconciliation/${id}/outside`,
+      handoff()
+    );
+    expect(await outsidePayments(eq(statementLines.id, id))).toMatchObject([
+      {
+        statementLineId: id,
+        amountEur: 611.11,
+        handoff: { externalReference: `MAN-${w.tag}` },
+      },
+    ]);
+    const c = await newCase();
+    // Another day and no reference: still the same money.
+    const credit = { amountEur: 611.11, valueDate: '2026-12-28' };
+    expect((await record('case_manager', c.id, credit)).status).toBe(403);
+    const asked = await record('manager', c.id, credit);
+    expect(asked.status).toBe(409);
+    expect(asked.body.code).toBe('confirm_reassignment');
+    expect(asked.body.error).toMatch(/handled outside/);
+    const yes = { ...credit, confirmReassignment: true };
+    expect((await record('manager', c.id, yes)).status).toBe(400);
+    expect(
+      await one(fundsReceipts, eq(fundsReceipts.claimId, c.id))
+    ).toBeUndefined();
+    const done = await record('manager', c.id, {
+      ...yes,
+      reassignmentReason: 'A second credit on the statement',
+    });
+    expect(done.status).toBe(201);
+    expect(
+      (await confirmed(c.id, 'payout_funds_reassigned')).details
+    ).toMatchObject({
+      statementLineId: id,
+      reason: 'A second credit on the statement',
+    });
+  });
+
+  it('are not marked when the money was recorded by hand', async () => {
+    const c = await newCase();
+    const first = await record('manager', c.id, {
+      amountEur: 722.22,
+      valueDate: '2026-12-22',
+    });
+    expect(first.status).toBe(201);
+    const r = await upload(
+      `24.12.26;24.12.26;ERSTATTUNG VOR ${w.tag};DRV Bund;722,22`,
+      'konto5.csv'
+    );
+    const { id } = r.lines[0];
+    const mark = (who: 'case_manager' | 'manager', over: object = {}) =>
+      call(
+        who,
+        'POST',
+        `/admin/payouts/reconciliation/${id}/outside`,
+        handoff(over)
+      );
+    const reason = { recordedReason: 'Another client, same amount' };
+    expect((await mark('case_manager')).status).toBe(403);
+    expect((await mark('case_manager', reason)).status).toBe(403);
+    const asked = await mark('manager');
+    expect(asked.status).toBe(409);
+    expect(asked.body.code).toBe('recorded_by_hand');
+    expect((await lineOf(id)).status).toBe('unmatched');
+    expect((await mark('manager', reason)).status).toBe(200);
+    expect((await lineOf(id)).status).toBe('outside');
+    expect(
+      (await confirmed(c.id, 'payout_funds_outside_confirmed')).details
+    ).toMatchObject({ statementLineId: id, reason: reason.recordedReason });
   });
 
   it('are refused when booked to a case', async () => {

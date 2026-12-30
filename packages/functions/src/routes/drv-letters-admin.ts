@@ -67,9 +67,7 @@ const run =
           {
             success: false,
             error: error.message,
-            ...(error instanceof LetterError && error.code
-              ? { code: error.code }
-              : {}),
+            ...('code' in error && error.code ? { code: error.code } : {}),
           },
           error.status
         );
@@ -92,14 +90,33 @@ const text = (label: string, max: number) =>
 const day = (label: string) =>
   text(label, 10).refine(isIsoDate, `${label}: use YYYY-MM-DD`);
 
-const outsideInput = z.object({
+const outsideFields = {
   externalReference: text('The reference outside the platform', 200),
   responsiblePerson: text('The responsible person', 200),
-  deadline: day('The deadline').refine(
-    (d) => d >= todayBerlin(),
-    'The deadline is in the past'
-  ),
+  // A deadline that has passed is recorded as it is, and shown as missed.
+  deadline: z
+    .string()
+    .trim()
+    .refine((d) => !d || isIsoDate(d), 'The deadline: use YYYY-MM-DD')
+    .nullish()
+    .transform((d) => d || null),
+  noDeadlineReason: z
+    .string()
+    .trim()
+    .max(500, 'The reason is too long')
+    .nullish()
+    .transform((r) => r || null),
   handoffNote: text('What was handed over', 2000),
+};
+const outsideInput = z
+  .object(outsideFields)
+  .refine((o) => o.deadline || o.noDeadlineReason, {
+    message: 'Give the deadline, or say why there is none',
+  })
+  .transform((o) => (o.deadline ? { ...o, noDeadlineReason: null } : o));
+/** Payments: a manager says why it is not the money recorded by hand. */
+const recordedInput = z.object({
+  recordedReason: z.string().trim().min(3).max(2000).optional(),
 });
 const noteInput = z.object({ note: text('A note', 2000) });
 const reasonInput = z.object({ reason: text('A reason', 2000) });
@@ -282,20 +299,34 @@ outsidePayments.post(
   '/reconciliation/:id/outside',
   validateUuidParams('id'),
   run('Failed to save', async (c) => {
-    const input = outsideInput.parse(await json(c));
+    const body = await json(c);
+    const input = outsideInput.parse(body);
+    const { recordedReason } = recordedInput.parse(body);
     // Money that was booked before is a manager's, as for assigning it.
-    if (await StatementImportService.wasBookedBefore(id(c))) {
-      const denied = await denyWithout(c, 'money.reassign');
-      if (denied) return denied;
+    const denied = await denyWithout(c, 'money.reassign');
+    if (denied && (await StatementImportService.wasBookedBefore(id(c))))
+      return denied;
+    try {
+      return {
+        outside: await OutsideHandoffService.handOver(
+          'statement_line',
+          id(c),
+          input,
+          me(c),
+          { recordedReason: denied ? null : recordedReason }
+        ),
+      };
+    } catch (error) {
+      if (
+        denied &&
+        error instanceof OutsideError &&
+        error.code === 'recorded_by_hand'
+      )
+        return (
+          (await denyWithout(c, 'money.reassign', error.message)) ?? denied
+        );
+      throw error;
     }
-    return {
-      outside: await OutsideHandoffService.handOver(
-        'statement_line',
-        id(c),
-        input,
-        me(c)
-      ),
-    };
   })
 );
 

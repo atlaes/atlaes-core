@@ -52,11 +52,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 2,
   },
-  // A payment of a case outside the platform; due on the agreed day.
+  // A payment of a case outside the platform; due on the agreed day, and
+  // without one on the next working day.
   outside_payment: {
     label: 'Payment handled outside: get the acknowledgement',
     capability: 'cases.work',
-    targetWorkingDays: 0,
+    targetWorkingDays: 1,
   },
   // Something already went wrong: due the day it is found.
   payout_alert: {

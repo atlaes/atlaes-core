@@ -526,8 +526,10 @@ export class StaffTaskSources {
           .from(lawFirmLetters)
           .where(eq(lawFirmLetters.id, h.letterId))
           .limit(1);
-        if (waiting) await redate(tx, task, h.deadline, by);
-        else if (h.reversedAt && l)
+        if (waiting) {
+          // Without a deadline the letter keeps its own target.
+          if (h.deadline) await redate(tx, task, h.deadline, by);
+        } else if (h.reversedAt && l)
           await redate(tx, task, await letterDue(tx, l), by);
         return;
       }
@@ -540,7 +542,7 @@ export class StaffTaskSources {
           claimId: null,
           detail: `Reference outside the platform: ${h.externalReference}`,
           receivedAt: h.createdAt,
-          dueDate: h.deadline,
+          dueDate: h.deadline ?? undefined,
           rule: 'payment_handled_outside',
           actorId: by.actorId,
         });
@@ -588,6 +590,13 @@ export class StaffTaskSources {
         return;
       }
       if (task?.status === 'open' || !(await isGprClaim(tx, claimId))) return;
+      // The request is checked with its own task: one upload, one task.
+      const [own] = await tx
+        .select({ id: staffTasks.id })
+        .from(staffTasks)
+        .where(eq(staffTasks.dedupeKey, `correction_review:${customerTaskId}`))
+        .limit(1);
+      if (own) return;
       await openForSource(tx, {
         type: 'returned_document',
         dedupeKey: returnedKey(customerTaskId),

@@ -1,13 +1,16 @@
 /** Reading the "Handled outside platform" records; rules in ./index.ts. */
 
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
+import { statementLines } from '../../drizzle/schema/payout-queue';
 import {
   outsideHandoffs,
   type OutsideHandoffRow,
 } from '../../drizzle/schema/outside-handoffs';
+
+import { todayBerlin } from '../payout-flow/deadlines';
 
 export type OutsideItem = 'letter' | 'statement_line';
 
@@ -15,7 +18,11 @@ export interface OutsideView {
   id: string;
   externalReference: string;
   responsiblePerson: string;
-  deadline: string;
+  /** Null: there is none, see `noDeadlineReason`. */
+  deadline: string | null;
+  noDeadlineReason: string | null;
+  /** The deadline passed without an acknowledgement. */
+  deadlineMissed: boolean;
   handoffNote: string;
   createdAt: string;
   createdBy: string | null;
@@ -32,7 +39,8 @@ export const itemColumn = (item: OutsideItem) =>
 /** The record in force per item; reversed ones are history. */
 export async function handoffsOf(
   item: OutsideItem,
-  ids: string[]
+  ids: string[],
+  exec: any = db
 ): Promise<Map<string, OutsideView>> {
   if (!ids.length) return new Map();
   const ack = alias(users, 'ack');
@@ -40,7 +48,7 @@ export async function handoffsOf(
     row: OutsideHandoffRow;
     createdBy: string | null;
     acknowledgedBy: string | null;
-  }[] = await db
+  }[] = await exec
     .select({
       row: outsideHandoffs,
       createdBy: users.email,
@@ -60,6 +68,9 @@ export async function handoffsOf(
         externalReference: row.externalReference,
         responsiblePerson: row.responsiblePerson,
         deadline: row.deadline,
+        noDeadlineReason: row.noDeadlineReason,
+        deadlineMissed:
+          !!row.deadline && !row.acknowledgedAt && row.deadline < todayBerlin(),
         handoffNote: row.handoffNote,
         createdAt: row.createdAt.toISOString(),
         createdBy,
@@ -69,4 +80,46 @@ export async function handoffsOf(
       },
     ])
   );
+}
+
+export interface OutsidePayment {
+  statementLineId: string;
+  lawFirmId: string;
+  amountEur: number | null;
+  valueDate: string | null;
+  reference: string | null;
+  /** Who has it; null only when the record is missing. */
+  handoff: OutsideView | null;
+}
+
+/**
+ * THE way to ask which bank credits are handled outside the platform, for
+ * every money screen: statement lines with the status 'outside', newest
+ * first, with their record. `where`: conditions on `statementLines`. `exec`:
+ * the transaction that is about to book.
+ */
+export async function outsidePayments(
+  where?: SQL,
+  exec: any = db
+): Promise<OutsidePayment[]> {
+  const lines: (typeof statementLines.$inferSelect)[] = await exec
+    .select()
+    .from(statementLines)
+    .where(and(eq(statementLines.status, 'outside'), where))
+    .orderBy(desc(statementLines.valueDate));
+  // Read apart: without such a line the records are not needed, and money
+  // can be booked before migration 0080 ran.
+  const handoffs = await handoffsOf(
+    'statement_line',
+    lines.map((l) => l.id),
+    exec
+  );
+  return lines.map((l) => ({
+    statementLineId: l.id,
+    lawFirmId: l.lawFirmId,
+    amountEur: l.amount == null ? null : Number(l.amount),
+    valueDate: l.valueDate,
+    reference: l.reference,
+    handoff: handoffs.get(l.id) ?? null,
+  }));
 }

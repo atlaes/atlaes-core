@@ -8,7 +8,7 @@ import type {
 import type {
   LetterChannel,
   LetterTab,
-  OutsideForm,
+  OutsideInput,
 } from './letter-queue-rules';
 
 // Client for /api/admin/letters, the one queue for DRV letters of every
@@ -20,8 +20,10 @@ export type LetterStatus = FirmLetterStatus | 'outside';
 export type { CaseRef, LetterType };
 
 /** Who took over an item whose case is not on the platform. */
-export interface OutsideHandoff extends OutsideForm {
+export interface OutsideHandoff extends OutsideInput {
   id: string;
+  /** It passed without an acknowledgement. */
+  deadlineMissed: boolean;
   createdAt: string;
   createdBy: string | null;
   acknowledgedAt: string | null;
@@ -98,7 +100,7 @@ export const MATCH_REASON_LABELS: Record<string, string> = {
   conflict: 'The letter carries a number that does not belong to this case',
   none: 'No VSNR, Aktenzeichen or client name found',
   ocr_failed: 'The file could not be read',
-  known_case: 'Handed in for this case, and the letter confirms it',
+  known_case: 'Handed in as the decision of this case; checked there',
   known_case_unconfirmed:
     'Handed in for this case, but nothing in the letter confirms it',
 };
@@ -162,8 +164,14 @@ export const outsidePath = (item: 'letter' | 'payment', id: string) =>
     ? `/admin/letters/${id}/outside`
     : `/admin/payouts/reconciliation/${id}/outside`;
 
-export const handOver = (path: string, input: OutsideForm) =>
-  apiClient.post(path, input);
+/** `recordedReason`: a manager checked it is not the money recorded by hand. */
+export const handOver = (
+  path: string,
+  input: OutsideInput & { recordedReason?: string }
+) => apiClient.post(path, input);
+export const isRecordedByHand = (error: unknown): boolean =>
+  (error as { response?: { data?: { code?: string } } } | null)?.response?.data
+    ?.code === 'recorded_by_hand';
 export const acknowledgeOutside = (path: string, note: string) =>
   apiClient.post(`${path}/acknowledge`, { note });
 export const reverseOutside = (path: string, reason: string) =>

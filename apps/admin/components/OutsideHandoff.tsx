@@ -5,11 +5,13 @@ import { useMutation } from '@tanstack/react-query';
 import {
   acknowledgeOutside,
   handOver,
+  isRecordedByHand,
   outsidePath,
   reverseOutside,
   type OutsideHandoff,
 } from '@/lib/letters-api';
 import { outsideInput, type OutsideForm } from '@/lib/letter-queue-rules';
+import { ManagerOnly } from '@/components/ManagerOnly';
 import {
   Button,
   ErrorText,
@@ -18,12 +20,12 @@ import {
   inputClass,
 } from '@/components/ui';
 
-const todayBerlin = () =>
-  new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Berlin' });
 const EMPTY: OutsideForm = {
   externalReference: '',
   responsiblePerson: '',
   deadline: '',
+  noDeadline: false,
+  noDeadlineReason: '',
   handoffNote: '',
 };
 
@@ -37,13 +39,15 @@ interface Item {
 export function OutsideForm({ item, id, onChanged }: Item) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY);
-  const input = outsideInput(form, todayBerlin());
+  const [recordedReason, setRecordedReason] = useState('');
+  const input = outsideInput(form);
   const save = useMutation({
-    mutationFn: () => handOver(outsidePath(item, id), input!),
+    mutationFn: (recordedReason?: string) =>
+      handOver(outsidePath(item, id), { ...input!, recordedReason }),
     onSuccess: onChanged,
   });
   const field = (
-    key: keyof OutsideForm,
+    key: Exclude<keyof OutsideForm, 'noDeadline'>,
     label: string,
     placeholder?: string
   ) => (
@@ -51,7 +55,6 @@ export function OutsideForm({ item, id, onChanged }: Item) {
       <input
         id={`outside-${key}-${id}`}
         type={key === 'deadline' ? 'date' : 'text'}
-        min={key === 'deadline' ? todayBerlin() : undefined}
         value={form[key]}
         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
         placeholder={placeholder}
@@ -74,7 +77,19 @@ export function OutsideForm({ item, id, onChanged }: Item) {
           </p>
           {field('externalReference', 'Reference outside the platform')}
           {field('responsiblePerson', 'Responsible person')}
-          {field('deadline', 'Deadline')}
+          {form.noDeadline
+            ? field('noDeadlineReason', 'Why is there no deadline?')
+            : field('deadline', 'Deadline, also one that has passed')}
+          <label className="flex items-center gap-2 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={form.noDeadline}
+              onChange={(e) =>
+                setForm({ ...form, noDeadline: e.target.checked })
+              }
+            />
+            There is no deadline
+          </label>
           {field(
             'handoffNote',
             'What was handed over, and how',
@@ -84,7 +99,7 @@ export function OutsideForm({ item, id, onChanged }: Item) {
             <Button
               variant="primary"
               disabled={!input || save.isPending}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(undefined)}
             >
               Save as handled outside
             </Button>
@@ -94,6 +109,33 @@ export function OutsideForm({ item, id, onChanged }: Item) {
           </div>
           {save.isError && (
             <ErrorText error={save.error} fallback="Could not save" />
+          )}
+          {isRecordedByHand(save.error) && (
+            <ManagerOnly capability="money.reassign">
+              <div className="space-y-2">
+                <Field
+                  label="Why is this another payment?"
+                  htmlFor={`recorded-${id}`}
+                >
+                  <input
+                    id={`recorded-${id}`}
+                    value={recordedReason}
+                    onChange={(e) => setRecordedReason(e.target.value)}
+                    className={inputClass}
+                  />
+                </Field>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  disabled={
+                    !input || recordedReason.trim().length < 3 || save.isPending
+                  }
+                  onClick={() => save.mutate(recordedReason.trim())}
+                >
+                  I checked: handled outside
+                </Button>
+              </div>
+            </ManagerOnly>
           )}
         </>
       )}
@@ -132,7 +174,12 @@ export function OutsideStatus({
         <dt className="text-gray-500">Responsible</dt>
         <dd className="break-words">{o.responsiblePerson}</dd>
         <dt className="text-gray-500">Deadline</dt>
-        <dd>{formatDate(o.deadline)}</dd>
+        <dd className="break-words">
+          {o.deadline ? formatDate(o.deadline) : `None: ${o.noDeadlineReason}`}
+          {o.deadlineMissed && (
+            <span className="ml-2 font-medium text-red-700">Missed</span>
+          )}
+        </dd>
         <dt className="text-gray-500">Handed over</dt>
         <dd className="break-words">
           {o.handoffNote}

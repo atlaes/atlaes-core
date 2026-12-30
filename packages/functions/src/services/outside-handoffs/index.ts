@@ -11,8 +11,13 @@
  * reversed by a manager first.
  *
  * For the later money-received screens (tasks 99–109): the marker of a
- * payment is statement_lines.status = 'outside' plus its row here, read
- * with `handoffsOf('statement_line', ids)`.
+ * payment is statement_lines.status = 'outside' plus its row here. Read it
+ * with `outsidePayments(where, tx)` of ./view.ts, nowhere else.
+ *
+ * One credit is either booked or outside. Recording it on a claim after it
+ * was marked is stopped by `bookedElsewhere`; marking it after it was
+ * recorded by hand is stopped here. A manager can confirm either, with a
+ * reason, when they are two credits.
  */
 
 import { and, desc, eq, isNull } from 'drizzle-orm';
@@ -29,6 +34,7 @@ import {
   statementLines,
 } from '../../drizzle/schema/payout-queue';
 import { StatementImportService } from '../statement-import';
+import { lockCredit } from '../payout-queue/booked-elsewhere';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { clientLetterReviewed } from '../law-firm-letters';
 import {
@@ -43,7 +49,8 @@ export type { OutsideItem, OutsideView };
 export class OutsideError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 409
+    readonly status: 400 | 404 | 409 = 409,
+    readonly code?: 'recorded_by_hand'
   ) {
     super(message);
   }
@@ -53,7 +60,9 @@ export interface OutsideInput {
   externalReference: string;
   /** Free text: they need no account here. */
   responsiblePerson: string;
-  deadline: string;
+  /** Also a day that has passed. Null: none, with the reason. */
+  deadline: string | null;
+  noDeadlineReason: string | null;
   handoffNote: string;
 }
 
@@ -89,8 +98,18 @@ async function markLetter(
 
 async function markLine(
   tx: any,
-  id: string
+  id: string,
+  actorId: string,
+  /** A manager checked that it is not the money recorded by hand. */
+  recordedReason: string | null
 ): Promise<{ status: string; nextStepStatus: null }> {
+  const [seen]: (typeof statementLines.$inferSelect)[] = await tx
+    .select()
+    .from(statementLines)
+    .where(eq(statementLines.id, id));
+  // Before the line, in the order of a booking.
+  if (seen?.amount != null)
+    await lockCredit(tx, seen.lawFirmId, Number(seen.amount));
   const [l]: (typeof statementLines.$inferSelect)[] = await tx
     .select()
     .from(statementLines)
@@ -112,6 +131,26 @@ async function markLine(
     throw new OutsideError(
       'Only a payment that waits for a case can be marked.'
     );
+  const byHand = await StatementImportService.handRecorded(l, null, tx);
+  if (byHand.length && !recordedReason)
+    throw new OutsideError(
+      `The same amount was recorded by hand on a claim: ${byHand.map((r) => r.text).join('; ')}. If it is the same money, it is not handled outside: assign or dismiss this payment. If it is another payment, a manager can confirm that with a reason.`,
+      409,
+      'recorded_by_hand'
+    );
+  for (const claimId of new Set(byHand.map((r) => r.claimId)))
+    await tx.insert(auditLogs).values({
+      userId: actorId,
+      action: 'payout_funds_outside_confirmed',
+      resource: 'claim',
+      resourceId: claimId,
+      details: {
+        statementLineId: id,
+        amountEur: Number(l.amount),
+        valueDate: l.valueDate,
+        reason: recordedReason,
+      },
+    });
   await tx
     .update(statementLines)
     .set({ status: 'outside', claimId: null, bookingStartedAt: null })
@@ -160,11 +199,14 @@ export class OutsideHandoffService {
     item: OutsideItem,
     id: string,
     input: OutsideInput,
-    actorId: string
+    actorId: string,
+    opts: { recordedReason?: string | null } = {}
   ): Promise<OutsideView> {
     await db.transaction(async (tx: any) => {
       const previous =
-        item === 'letter' ? await markLetter(tx, id) : await markLine(tx, id);
+        item === 'letter'
+          ? await markLetter(tx, id)
+          : await markLine(tx, id, actorId, opts.recordedReason ?? null);
       const [row] = await tx
         .insert(outsideHandoffs)
         .values({
@@ -174,7 +216,10 @@ export class OutsideHandoffService {
           createdBy: actorId,
         })
         .returning();
-      await audit(tx, item, id, 'handoff_recorded', actorId, { ...input });
+      await audit(tx, item, id, 'handoff_recorded', actorId, {
+        ...input,
+        ...(opts.recordedReason ? { recordedReason: opts.recordedReason } : {}),
+      });
       await StaffTaskSources.outsideChanged(tx, row, {
         actorId,
         reason: 'Handled outside the platform',

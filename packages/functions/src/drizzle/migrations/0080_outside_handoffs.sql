@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS "claims"."outside_handoffs" (
 	"statement_line_id" uuid,
 	"external_reference" varchar(200) NOT NULL,
 	"responsible_person" varchar(200) NOT NULL,
-	"deadline" date NOT NULL,
+	"deadline" date,
+	"no_deadline_reason" text,
 	"handoff_note" text NOT NULL,
 	"previous" jsonb,
 	"created_by" uuid,
@@ -54,6 +55,12 @@ END $$;
 --> statement-breakpoint
 DO $$ BEGIN
  ALTER TABLE "claims"."outside_handoffs" ADD CONSTRAINT "outside_handoffs_one_item_check" CHECK (("letter_id" IS NULL) <> ("statement_line_id" IS NULL));
+EXCEPTION
+ WHEN duplicate_object THEN null;
+END $$;
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "claims"."outside_handoffs" ADD CONSTRAINT "outside_handoffs_deadline_check" CHECK ("deadline" IS NOT NULL OR "no_deadline_reason" IS NOT NULL);
 EXCEPTION
  WHEN duplicate_object THEN null;
 END $$;

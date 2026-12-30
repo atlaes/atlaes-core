@@ -38,7 +38,9 @@ export const outsideHandoffs = claims.table(
     ),
     externalReference: varchar('external_reference', { length: 200 }).notNull(),
     responsiblePerson: varchar('responsible_person', { length: 200 }).notNull(),
-    deadline: date('deadline').notNull(),
+    /** Also a day that has passed. Null: none, with the reason. */
+    deadline: date('deadline'),
+    noDeadlineReason: text('no_deadline_reason'),
     handoffNote: text('handoff_note').notNull(),
     /** Letters: the state to go back to when it is reversed. */
     previous: jsonb('previous').$type<{

@@ -60,19 +60,28 @@ describe('DRV letters page', () => {
     expect(pageLabel(3, 25, 61)).toBe('51–61 of 61');
   });
 
-  it('wants all four details, and no day in the past', () => {
+  it('wants all four details, or a reason instead of the deadline', () => {
     const form = {
       externalReference: ' X-1 ',
       responsiblePerson: 'Someone',
-      deadline: '2026-12-31',
+      deadline: '2026-01-31',
+      noDeadline: false,
+      noDeadlineReason: '',
       handoffNote: 'Scan sent',
     };
-    expect(outsideInput(form, '2026-12-30')).toMatchObject({
+    // Also a day that has passed.
+    expect(outsideInput(form)).toMatchObject({
       externalReference: 'X-1',
+      deadline: '2026-01-31',
     });
-    expect(outsideInput(form, '2027-01-01')).toBeNull();
     for (const key of ['externalReference', 'responsiblePerson', 'handoffNote'])
-      expect(outsideInput({ ...form, [key]: ' ' }, '2026-12-30')).toBeNull();
-    expect(outsideInput({ ...form, deadline: '' }, '2026-12-30')).toBeNull();
+      expect(outsideInput({ ...form, [key]: ' ' })).toBeNull();
+    expect(outsideInput({ ...form, deadline: '' })).toBeNull();
+    const none = { ...form, noDeadline: true };
+    expect(outsideInput(none)).toBeNull();
+    expect(outsideInput({ ...none, noDeadlineReason: 'Info' })).toMatchObject({
+      deadline: null,
+      noDeadlineReason: 'Info',
+    });
   });
 });

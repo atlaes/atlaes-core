@@ -27,6 +27,7 @@ import type { StaffRole } from '../utils/staff-roles';
 import admin from '../routes/admin';
 import lawFirmLettersRoutes, { adminLetters } from '../routes/law-firm-letters';
 import { adminPayouts } from '../routes/law-firm-payouts';
+import payoutAdmin from '../routes/payout-admin';
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client' | 'firm';
 
@@ -35,6 +36,7 @@ export function letterWorld() {
   const app = new Hono();
   app.route('/api/admin/letters', adminLetters);
   app.route('/api/admin/payouts', adminPayouts);
+  app.route('/api/admin/payout', payoutAdmin);
   app.route('/api/admin', admin);
   app.route('/api/law-firm/letters', lawFirmLettersRoutes);
 

@@ -74,21 +74,34 @@ export interface OutsideForm {
   externalReference: string;
   responsiblePerson: string;
   deadline: string;
+  /** Instead of a deadline: why there is none. */
+  noDeadline: boolean;
+  noDeadlineReason: string;
+  handoffNote: string;
+}
+
+export interface OutsideInput {
+  externalReference: string;
+  responsiblePerson: string;
+  deadline: string | null;
+  noDeadlineReason: string | null;
   handoffNote: string;
 }
 
 /** Null while something is missing; else what is sent. */
-export function outsideInput(
-  form: OutsideForm,
-  today: string
-): OutsideForm | null {
+export function outsideInput(form: OutsideForm): OutsideInput | null {
+  const reason = form.noDeadlineReason.trim();
   const input = {
     externalReference: form.externalReference.trim(),
     responsiblePerson: form.responsiblePerson.trim(),
-    deadline: form.deadline,
+    deadline: form.noDeadline ? null : form.deadline || null,
+    noDeadlineReason: form.noDeadline ? reason || null : null,
     handoffNote: form.handoffNote.trim(),
   };
-  return Object.values(input).every(Boolean) && input.deadline >= today
+  return input.externalReference &&
+    input.responsiblePerson &&
+    input.handoffNote &&
+    (input.deadline || input.noDeadlineReason)
     ? input
     : null;
 }
