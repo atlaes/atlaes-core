@@ -1634,7 +1634,10 @@ export class LawFirmService {
       await this.notifyOpsOnce(claim, 'reference_cut', claim.lawFirmRef!, {
         subject: `Aktenzeichen too long for the V0901: ${claimantName(claim) ?? claim.id.slice(0, 8)}`,
         summary: 'The Aktenzeichen of the law firm does not fit into the V0901',
-        detailLines: [`Aktenzeichen: ${claim.lawFirmRef}`, AKTENZEICHEN_CUT_WARNING],
+        detailLines: [
+          `Aktenzeichen: ${claim.lawFirmRef}`,
+          AKTENZEICHEN_CUT_WARNING,
+        ],
       });
     return key;
   }
@@ -2337,7 +2340,9 @@ export class LawFirmService {
         subject: `Law firm: no submission date for ${name} after 7 days`,
         summary: `The firm downloaded the pack for ${name} on ${claim.lawFirmDownloadedAt!.toISOString().slice(0, 10)} and has not saved a submission date.`,
         detailLines: [
-          claim.lawFirmRef ? `Aktenzeichen: ${claim.lawFirmRef}` : 'No AZ recorded.',
+          claim.lawFirmRef
+            ? `Aktenzeichen: ${claim.lawFirmRef}`
+            : 'No AZ recorded.',
           (await this.endedStateOf(claim.id))
             ? 'The claim has ended and is marked “Versand gesperrt” for the firm. Ask the firm whether the pack was posted.'
             : 'The case stays visible to the firm.',
