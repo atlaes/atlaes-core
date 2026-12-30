@@ -1,4 +1,5 @@
 import type { ClaimCaseType } from './admin-api';
+import type { LetterBadge } from './letter-review-api';
 import apiClient from './api';
 import type {
   CaseRef,
@@ -60,6 +61,8 @@ export interface AdminLetter {
   outside: OutsideHandoff | null;
   /** Open copy of a decision while one is published: when that was. */
   decisionPublishedAt: string | null;
+  /** The read deadline and what holds the letter up; null: an older one. */
+  reading: LetterBadge | null;
   fileType: string;
   fileSize: number;
   ocrStatus: string;

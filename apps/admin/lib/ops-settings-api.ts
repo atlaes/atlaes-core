@@ -20,7 +20,8 @@ export type OpsSettingKey =
   | 'office_call_rules'
   | 'client_more_time'
   | 'statement_warning'
-  | 'statement_import';
+  | 'statement_import'
+  | 'letter_translation';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -33,6 +34,13 @@ export interface LawFirmMonitorSetting {
 /** Bank statements: nothing is booked before a person confirmed the file. */
 export interface StatementImportSetting {
   confirm_every_file: boolean;
+}
+
+/** English translation of DRV letters; off by default. */
+export interface LetterTranslationSetting {
+  enabled: boolean;
+  /** Staff who may check a German original, besides the managers. */
+  german_readers: string[];
 }
 
 export interface StatementWarningSetting {
@@ -64,6 +72,8 @@ export interface StaffTaskOwnersSetting {
   upload_check: string | null;
   eligibility_review: string | null;
   drv_letter: string | null;
+  /** A German reader. */
+  letter_original: string | null;
   outside_payment: string | null;
   payout_alert: string | null;
   /** A manager. */
@@ -268,6 +278,10 @@ export async function saveOpsSetting(
   value: StatementImportSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'letter_translation',
+  value: LetterTranslationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_warning',
   value: StatementWarningSetting
 ): Promise<OpsSetting>;
@@ -293,6 +307,7 @@ export async function saveOpsSetting(
     | ClientMoreTimeSetting
     | StatementWarningSetting
     | StatementImportSetting
+    | LetterTranslationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,
