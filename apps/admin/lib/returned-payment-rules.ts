@@ -33,11 +33,17 @@ export function retryText(v: ReturnedPaymentView): string {
   if (r.location === 'summitfx')
     return 'SummitFX may send the payment again. The platform works out no new amount and no exchange loss: agree it with SummitFX and record the new payment once SummitFX confirms it.';
   const lost = r.chargesEur ?? 0;
-  const start = `${eur(v.proposedEur)} goes back into the law firm’s queue. The law firm sends it; the platform never does.`;
+  const signed =
+    v.signedEur === null
+      ? ''
+      : v.signedEur === v.proposedEur
+        ? ` The client signed for ${eur(v.signedEur)}.`
+        : ` The client signed for ${eur(v.signedEur)} before the payment came back.`;
+  const start = `${eur(v.proposedEur)} goes back into the law firm’s queue. The law firm sends it; the platform never does.${signed}`;
   if (!lost) return start;
   return r.atlaesError
     ? `${start} ATLAES covers the missing ${eur(lost)}, so the client gets the full amount.`
-    : `${start} The charges of ${eur(lost)} are not paid again.`;
+    : `${start} ${eur(r.sentEur)} was sent and ${eur(r.sentEur - lost)} came back. The missing ${eur(lost)} is not paid again; the client sees this in the account.`;
 }
 
 export interface CheckForm {

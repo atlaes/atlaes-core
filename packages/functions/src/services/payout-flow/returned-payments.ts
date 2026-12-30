@@ -43,15 +43,18 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { lockRelease } from './bank-change';
 import { PayoutConfirmationService } from './confirmations';
 import { isIsoDate, todayBerlin, type IsoDate } from './deadlines';
+import { clientDueCents, signedCents } from './due';
 import { PayoutMissingService } from './missing-payment';
 import { readinessGated } from './readiness';
+import { clearHeldAt } from './release-holds';
 import {
   authoriseProblem,
+  authorisedCents,
   checkProblem,
   mistakeProblem,
   notSentProblem,
-  retryAmountCents,
   sentAgainProblem,
+  shortfallCents,
   type ReturnCheck,
 } from './return-rules';
 import { PayoutSummaryService } from './summary';
@@ -100,6 +103,8 @@ export interface ReturnedPaymentView {
   returnable: { lineId: string | null; label: string }[];
   /** What a new transfer would be, from the check. */
   proposedEur: number | null;
+  /** What the client signed for in the instruction in force. */
+  signedEur: number | null;
   /** Why the step is not possible now, in words for staff; null = it is. */
   blocked: {
     authorise: string | null;
@@ -155,6 +160,8 @@ function facts(
     linesOpen: mine.length > 0 && mine.every((l) => l.status === 'open'),
     linesPaid: mine.length > 0 && mine.every((l) => l.status === 'paid'),
     changedInstruction: s.release.instructionVersion !== row.instructionVersion,
+    signedCents: signedCents(s.release),
+    dueCents: clientDueCents(s.release),
   };
 }
 
@@ -277,6 +284,7 @@ export class ReturnedPaymentService {
           .returning();
         id = row.id as string;
       }
+      await this.saveShortfall(tx, releaseId);
       if (line)
         await tx
           .update(payoutLines)
@@ -431,6 +439,7 @@ export class ReturnedPaymentService {
         })
         .where(eq(payoutReturns.id, current.id))
         .returning();
+      await this.saveShortfall(tx, releaseId);
       await PayoutFlowService.audit(
         actor,
         'payout_return_checked',
@@ -494,19 +503,19 @@ export class ReturnedPaymentService {
           'The payment instruction has changed since you opened this page. Reload it and check the new one.',
           'instruction_changed'
         );
-      const problem = authoriseProblem(row, facts(s, row), coverOn);
+      const f = facts(s, row);
+      const problem = authoriseProblem(row, f, coverOn);
       if (problem) throw refuse(problem, 'authorise_not_possible');
-      const retry = retryAmountCents(row);
+      const retry = authorisedCents(row, f);
       if (retry !== cents(input.seen.retryEur))
         throw refuse(
           'The amount has changed since you opened this page. Reload it.',
           'amount_changed'
         );
-      const lost = cents(row.sentEur) - retry;
       // The new transfer is what came back. After a bank change the lines
       // are gone; the queue then creates them from the same figures.
-      if (row.location === 'law_firm' && facts(s, row).linesKept) {
-        let left = lost;
+      if (row.location === 'law_firm' && f.linesKept) {
+        let left = shortfallCents(row);
         for (const line of queueLines(s.lines, row).reverse()) {
           if (!left) break;
           const take = Math.min(left, cents(line.amount) - 1);
@@ -519,18 +528,6 @@ export class ReturnedPaymentService {
         if (left)
           throw refuse('The amount to send again is too small.', 'too_small');
       }
-      const now = new Date();
-      await tx
-        .update(payoutReleases)
-        .set({
-          heldAt: null,
-          returnShortfallEur: eur(
-            cents(s.release.returnShortfallEur) +
-              (row.location === 'law_firm' ? lost : 0)
-          ),
-          updatedAt: now,
-        })
-        .where(eq(payoutReleases.id, releaseId));
       await this.end(tx, row, {
         outcome: 'retry',
         note,
@@ -538,6 +535,7 @@ export class ReturnedPaymentService {
         coverOn,
         retryEur: eur(retry),
       });
+      await clearHeldAt(tx, releaseId);
       await PayoutFlowService.audit(
         actor,
         'payout_return_authorised',
@@ -595,10 +593,7 @@ export class ReturnedPaymentService {
       }[input.outcome](row, facts(s, row));
       if (problem) throw refuse(problem, 'close_not_possible');
       const now = new Date();
-      const set: Partial<typeof payoutReleases.$inferInsert> = {
-        heldAt: null,
-        updatedAt: now,
-      };
+      const set: Partial<typeof payoutReleases.$inferInsert> = {};
       if (input.outcome === 'mistake') {
         if (row.leg === 'line')
           for (const t of row.transfers)
@@ -632,11 +627,9 @@ export class ReturnedPaymentService {
             .where(eq(claimPayoutColumns.id, claimId));
         await this.restoreNotices(tx, releaseId);
       }
-      await tx
-        .update(payoutReleases)
-        .set(set)
-        .where(eq(payoutReleases.id, releaseId));
       await this.end(tx, row, { outcome: input.outcome, note, actor });
+      await clearHeldAt(tx, releaseId, set);
+      await this.saveShortfall(tx, releaseId);
       await PayoutFlowService.audit(
         actor,
         'payout_return_closed',
@@ -730,6 +723,7 @@ export class ReturnedPaymentService {
           )
         : null;
       const none = 'No returned payment is open.';
+      const signed = signedCents(r);
       out[r.id] = {
         open: open ? viewOf(open, by) : null,
         history: own.filter((x) => x.closedAt).map((x) => viewOf(x, by)),
@@ -753,8 +747,9 @@ export class ReturnedPaymentService {
                   })),
         proposedEur:
           open?.checkedAt && open.location !== 'unknown'
-            ? retryAmountCents(open) / 100
+            ? authorisedCents(open, f!) / 100
             : null,
+        signedEur: signed === null ? null : signed / 100,
         blocked: {
           // The day ATLAES's money arrived is asked for in the form.
           authorise:
@@ -784,6 +779,29 @@ export class ReturnedPaymentService {
       .limit(1);
     if (!row) throw new PayoutFlowError('Returned payment not found', 404);
     return row;
+  }
+
+  /**
+   * What is missing goes on the release as soon as it is known, before the
+   * client signs again. A signature that is under way then fails.
+   */
+  private static async saveShortfall(
+    tx: any,
+    releaseId: string
+  ): Promise<void> {
+    const rows: PayoutReturn[] = await tx
+      .select()
+      .from(payoutReturns)
+      .where(eq(payoutReturns.releaseId, releaseId));
+    await tx
+      .update(payoutReleases)
+      .set({
+        returnShortfallEur: eur(
+          rows.reduce((n, r) => n + shortfallCents(r), 0)
+        ),
+        updatedAt: new Date(),
+      })
+      .where(eq(payoutReleases.id, releaseId));
   }
 
   private static async end(

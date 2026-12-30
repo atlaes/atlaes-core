@@ -64,6 +64,7 @@ import {
   type PayoutRouteChoiceLog,
   type PayoutRouting,
 } from '../../drizzle/schema/payout';
+import { payoutReturns } from '../../drizzle/schema/payout-holds';
 import {
   fundsReceipts,
   invoices,
@@ -128,6 +129,7 @@ import {
   type FormalDeadline,
   type IsoDate,
 } from './deadlines';
+import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
   figureProblems,
@@ -596,6 +598,7 @@ export function releaseFigures(r: ReleaseRow): ReleaseFigures {
     smallRefund: r.smallRefund,
     additional: !!r.previousReleaseId,
     prior: r.priorFees ?? null,
+    notReturned: Number(r.returnShortfallEur ?? 0),
   };
 }
 
@@ -727,6 +730,20 @@ async function refuseEnded(c: ClaimRow, releaseId: string): Promise<void> {
     );
 }
 
+async function returnUnchecked(releaseId: string): Promise<boolean> {
+  const [open] = await db
+    .select({ at: payoutReturns.checkedAt, where: payoutReturns.location })
+    .from(payoutReturns)
+    .where(
+      and(
+        eq(payoutReturns.releaseId, releaseId),
+        isNull(payoutReturns.closedAt)
+      )
+    )
+    .limit(1);
+  return !!open && (!open.at || open.where === 'unknown');
+}
+
 async function signingBlockers(
   c: ClaimRow,
   r: ReleaseRow,
@@ -741,6 +758,8 @@ async function signingBlockers(
   // Spec v1.5: a GPR release waits until the decision is matched to it.
   if (readinessGated(c) && !r.matchedAt) out.push('not_matched');
   if (c.payoutHoldAt) out.push('payout_hold');
+  // A payment that came back: how much is paid out has to be known first.
+  if (await returnUnchecked(r.id)) out.push('return_check');
   // Rejected or withdrawn, and no manager decided "Invite anyway".
   if ((await endedCauses(c, r.id)).length) out.push('ended_claim');
   if (await OpsSettingsService.signingPaused()) out.push('signing_paused');
@@ -3355,7 +3374,7 @@ export class PayoutFlowService {
           decisionDate: d?.decisionDate ?? null,
           amountEur:
             signed || !(await releaseFigureProblems(r)).length
-              ? Number(r.clientAmountEur)
+              ? clientDueEur(r)
               : null,
           open:
             signed || (await endedCauses(claim, r.id)).length
@@ -3473,7 +3492,7 @@ export class PayoutFlowService {
     releaseId: string
   ): Promise<PayoutOptionsView> {
     const { claim, release } = await this.openRelease(userId, releaseId);
-    const amountEur = Number(release.clientAmountEur);
+    const amountEur = clientDueEur(release);
     const destination = destinationOf(claim, release);
     if (!destination)
       return {
@@ -3598,7 +3617,7 @@ export class PayoutFlowService {
         release: await releaseView(claim, release, atlaesIban),
       };
     }
-    const amountEur = Number(release.clientAmountEur);
+    const amountEur = clientDueEur(release);
     const quote =
       route === 'B'
         ? buildQuote(
@@ -3772,7 +3791,7 @@ export class PayoutFlowService {
     const old = choice.quote ?? null;
     const currency = (read.account as PayoutAccount | null)?.currency ?? '';
     const quote = buildQuote(
-      Number(read.clientAmountEur),
+      clientDueEur(read),
       currency,
       await ecbReferenceRate(currency)
     );
@@ -3817,7 +3836,7 @@ export class PayoutFlowService {
     const choice = row.routeChoice as PayoutRouteChoiceLog | null;
     if (row.route !== 'B' || !choice) return [row];
     const terms = buildQuote(
-      Number(row.clientAmountEur),
+      clientDueEur(row),
       (row.account as PayoutAccount | null)?.currency ?? '',
       null
     );
@@ -3839,7 +3858,7 @@ export class PayoutFlowService {
       route === 'B'
         ? await PayoutAccountsService.get('summitfx_collection')
         : null;
-    const sent = Number(release.clientAmountEur);
+    const sent = clientDueEur(release);
     const limit = dailyTransferLimitEur();
     return {
       firstName: claim.firstName ?? '',
@@ -3889,6 +3908,7 @@ export class PayoutFlowService {
         release.deregistrationSurchargeEur ?? 0
       ),
       priorFees: release.previousReleaseId ? release.priorFees : null,
+      notReturnedEur: Number(release.returnShortfallEur ?? 0),
     };
   }
 
@@ -3960,7 +3980,7 @@ export class PayoutFlowService {
   }> {
     const { claim, release } = await this.releaseForUser(userId, releaseId);
     const d = await this.draftZe(claim, release);
-    const sent = Number(release.clientAmountEur);
+    const sent = clientDueEur(release);
     const limit = dailyTransferLimitEur();
     return {
       text: d.text,
@@ -4084,6 +4104,8 @@ export class PayoutFlowService {
       documentVersion: version,
       route: release.route,
       figures: text.split,
+      // Differs from the split after a payment that came back short.
+      payoutEur: clientDueEur(release),
       invoiceNumber: release.invoiceNumber,
       decisionId: release.decisionId,
       matchedAt: release.matchedAt,

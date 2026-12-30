@@ -71,7 +71,7 @@ export interface PayoutReport {
 }
 
 export interface BreakdownRow {
-  kind: 'refund' | 'fee' | 'deregistration' | 'total';
+  kind: 'refund' | 'fee' | 'deregistration' | 'not_returned' | 'total';
   label: string;
   amount: string;
   value: number;
@@ -198,6 +198,8 @@ export interface PayoutTransfer {
   receiptStatusOn: string | null;
   signedAt: string | null;
   amountEur: number;
+  /** Not in it: missing after an earlier transfer came back. */
+  notReturnedEur?: number;
   bank: string | null;
   accountEnding: string | null;
   payoutCurrency: string | null;

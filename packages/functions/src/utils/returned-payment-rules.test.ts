@@ -13,8 +13,10 @@ import type {
 } from '../../../../apps/admin/lib/returned-payments-api';
 import {
   authoriseProblem,
+  authorisedCents,
   checkProblem,
   retryAmountCents,
+  shortfallCents,
   type ReturnFacts,
 } from '../services/payout-flow/return-rules';
 
@@ -24,6 +26,7 @@ const ret = (over: Partial<PaymentReturn> = {}) =>
     leg: 'line',
     location: 'law_firm',
     checkedAt: '2026-12-01T10:00:00Z',
+    sentEur: 10_000,
     chargesEur: 50,
     atlaesError: false,
     ...over,
@@ -36,6 +39,7 @@ const view = (
   instructionVersion: 1,
   returnable: [],
   proposedEur: null,
+  signedEur: 10_000,
   blocked: { authorise: null, notSent: null, mistake: null, sentAgain: null },
   ...over,
 });
@@ -63,7 +67,7 @@ describe('the panel', () => {
 
   it('says what is sent and who bears the charges', () => {
     expect(retryText(view({ open: ret(), proposedEur: 9950 }))).toMatch(
-      /€9,950\.00 goes back .*charges of €50\.00 are not paid again/
+      /€9,950\.00 goes back .*signed for €10,000\.00 before.*€10,000\.00 was sent and €9,950\.00 came back.*€50\.00 is not paid again/
     );
     const error = ret({ atlaesError: true });
     expect(needsCover(error)).toBe(true);
@@ -112,6 +116,8 @@ describe('the server', () => {
     linesOpen: true,
     linesPaid: false,
     changedInstruction: false,
+    signedCents: 1_000_000,
+    dueCents: 995_000,
   };
   it('works out the new transfer to the cent', () => {
     expect(retryAmountCents(row)).toBe(995_000);
@@ -137,6 +143,26 @@ describe('the server', () => {
     expect(
       authoriseProblem({ ...row, atlaesError: true }, facts, null)
     ).toMatch(/covers the difference/);
+  });
+  it('authorises only the amount of the new instruction', () => {
+    const changed = { ...facts, linesKept: false, changedInstruction: true };
+    expect(authorisedCents(row, changed)).toBe(995_000);
+    expect(authoriseProblem(row, changed, null)).toMatch(
+      /signed for EUR 10000\.00, but EUR 9950\.00/
+    );
+    expect(
+      authoriseProblem(row, { ...changed, signedCents: 995_000 }, null)
+    ).toBeNull();
+  });
+  it('takes off only what a checked return is short of', () => {
+    const r = { ...row, closedAt: null, outcome: null };
+    expect(shortfallCents(r)).toBe(5_000);
+    expect(shortfallCents({ ...r, checkedAt: null })).toBe(0);
+    expect(shortfallCents({ ...r, atlaesError: true })).toBe(0);
+    expect(shortfallCents({ ...r, location: 'unknown' })).toBe(0);
+    const closedAt = new Date();
+    expect(shortfallCents({ ...r, closedAt, outcome: 'retry' })).toBe(5_000);
+    expect(shortfallCents({ ...r, closedAt, outcome: 'sent_again' })).toBe(0);
   });
   it('takes only a possible check', () => {
     const c = {

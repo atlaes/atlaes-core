@@ -13,7 +13,7 @@ import { PayoutFrame } from './PayoutFrame';
 import { RefundDocuments } from './RefundDocuments';
 import { RefundHistory } from './RefundHistory';
 import { ReportAcknowledgement } from './ReportAcknowledgement';
-import { SIGN_COPY, eur, money, rateText } from './copy';
+import { SIGN_COPY, eur, money, notReturnedText, rateText } from './copy';
 import {
   RECEIVED_COPY,
   payoutStatus,
@@ -166,6 +166,7 @@ export function PayoutProgress({
   const status = payoutStatus(t);
   const preparing = status.key === 'preparing';
   const chip = CHIP[status.key];
+  const lessThanSigned = notReturnedText(t);
   const additional = !!data.history.find((h) => h.releaseId === t.releaseId)
     ?.additional;
 
@@ -234,6 +235,10 @@ export function PayoutProgress({
           </dl>
         </section>
       ))}
+
+      {lessThanSigned ? (
+        <p className="pay-body-text">{lessThanSigned}</p>
+      ) : null}
 
       <RefundDocuments
         releaseId={t.releaseId}

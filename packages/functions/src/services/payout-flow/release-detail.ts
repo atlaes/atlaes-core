@@ -27,6 +27,7 @@ import { maskNumber } from '../closed-cases';
 import { payoutFeeConfig } from '../payout-queue/config';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import { BankChangeService } from './bank-change';
+import { clientDueEur } from './due';
 import { payoutMethodName } from './method-names';
 import { PayoutMissingService } from './missing-payment';
 import { PayoutOverviewService } from './overview';
@@ -268,7 +269,7 @@ export class PayoutReleaseDetailService {
         : null,
       figures: {
         grossEur: Number(r.amountReceivedEur),
-        netEur: Number(r.clientAmountEur),
+        netEur: clientDueEur(r),
         receivedOn: r.valueDate,
         breakdown: buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
         invoiceNumber: r.invoiceNumber ?? null,

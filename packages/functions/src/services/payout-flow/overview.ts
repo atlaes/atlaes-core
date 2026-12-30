@@ -321,7 +321,7 @@ export class PayoutOverviewService {
         releaseId: r.id,
         payoutId: r.id.slice(0, 8),
         clientName: [c.firstName, c.lastName].filter(Boolean).join(' ') || '—',
-        netEur: Number(r.clientAmountEur),
+        netEur: clientDueEur(r),
         signedAt: r.signedAt ? r.signedAt.toISOString() : null,
         method,
         methodName: signed ? payoutMethodName(r.route) : null,

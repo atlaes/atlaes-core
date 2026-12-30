@@ -37,6 +37,8 @@ export interface ReturnedPaymentView {
   instructionVersion: number;
   returnable: { lineId: string | null; label: string }[];
   proposedEur: number | null;
+  /** What the client signed for in the instruction in force. */
+  signedEur: number | null;
   /** Why the server would refuse the step; null = possible. */
   blocked: {
     authorise: string | null;

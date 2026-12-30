@@ -30,6 +30,10 @@ export interface ReturnFacts {
   linesOpen: boolean;
   linesPaid: boolean;
   changedInstruction: boolean;
+  /** What the client signed for in the instruction in force; null: open. */
+  signedCents: number | null;
+  /** `clientDueCents` of the release. */
+  dueCents: number;
 }
 
 type Row = Pick<
@@ -43,6 +47,7 @@ type Row = Pick<
 >;
 
 const cents = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
+const eur = (c: number | null) => ((c ?? 0) / 100).toFixed(2);
 
 /**
  * Euros of the new transfer: what came back, or all of it when ATLAES
@@ -52,6 +57,34 @@ const cents = (v: string | number | null) => Math.round(Number(v ?? 0) * 100);
 export function retryAmountCents(r: Row): number {
   if (r.location === 'summitfx' || r.atlaesError) return cents(r.sentEur);
   return cents(r.returnedAmount);
+}
+
+/**
+ * What this return takes off the payout, in cents: nothing until it is
+ * checked, nothing while the money is not with the law firm, nothing when
+ * it ended without a new transfer. `payout_releases.return_shortfall_eur`
+ * is the sum over the returns of a release.
+ */
+export function shortfallCents(
+  r: Row & Pick<PayoutReturn, 'closedAt' | 'outcome'>
+): number {
+  if (!r.checkedAt || r.location !== 'law_firm') return 0;
+  if (r.closedAt && r.outcome !== 'retry') return 0;
+  return cents(r.sentEur) - retryAmountCents(r);
+}
+
+/**
+ * The amount a manager authorises, in cents. After a bank change there is
+ * no transfer left to repeat: it is what the client signed for, the whole
+ * payout.
+ */
+export function authorisedCents(
+  r: Row,
+  f: Pick<ReturnFacts, 'linesKept' | 'dueCents'>
+): number {
+  return r.location === 'law_firm' && !f.linesKept
+    ? f.dueCents
+    : retryAmountCents(r);
 }
 
 export function checkProblem(
@@ -97,6 +130,9 @@ export function authoriseProblem(
   if (f.otherHold)
     return 'A bank change is under way. Finish it first: the client signs the new instruction and a manager lifts that hold.';
   if (!f.signed) return 'The client has not signed the new instruction yet.';
+  // The instruction from before the return names what was sent then.
+  if (f.changedInstruction && f.signedCents !== f.dueCents)
+    return `The client signed for EUR ${eur(f.signedCents)}, but EUR ${eur(f.dueCents)} is to be sent. Reopen the instruction with a bank change, so that the client signs the new amount.`;
   if (f.claimHeld)
     return 'The whole case has a payout hold. A manager lifts that one first.';
   if (f.reviewOpen)

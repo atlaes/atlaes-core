@@ -394,7 +394,18 @@ describe('a direct payment came back', () => {
     });
     if (saved.release.reviewRequired)
       await PayoutFlowService.clearReview(p.id, staff);
+    // What the client confirms: the figure that is sent, and why it is less.
     const preview = await PayoutFlowService.previewZe(p.userId, p.id);
+    const text = JSON.stringify(preview.text);
+    expect(text).toContain('Auszahlung des Restbetrags · 27.450,00 EUR');
+    expect(text).toContain('27.500,00 EUR – 50,00 EUR = 27.450,00 EUR');
+    expect(text).toMatch(/Payout of the remaining amount · €27,450\.00/);
+    expect(text).toMatch(/An earlier transfer came back and €50\.00/);
+    const shown = await PayoutFlowService.getClientState(p.userId);
+    expect(shown.release!.breakdown!.rows.slice(-2)).toMatchObject([
+      { kind: 'not_returned', value: 50 },
+      { kind: 'total', value: 27_450 },
+    ]);
     await PayoutFlowService.sign(p.userId, p.id, {
       signatureDataUrl: signaturePng(),
       ip: null,
@@ -417,7 +428,17 @@ describe('a direct payment came back', () => {
     // The returned payment still stops it.
     expect(lifted.remaining).toContain('release_hold');
     expect(await clientLines(p.id)).toEqual([]);
-    await authorise(p);
+    expect(await view(p)).toMatchObject({
+      signedEur: 27_450,
+      proposedEur: 27_450,
+    });
+    // Found out later that less came back: signed again first.
+    await check(p, 27_440);
+    await expect(authorise(p)).rejects.toThrow(
+      /signed for EUR 27450\.00, but EUR 27440\.00/
+    );
+    await check(p, 27_450);
+    expect(await authorise(p)).toMatchObject({ retryEur: 27_450 });
     expect(await clientLines(p.id)).toMatchObject([
       {
         status: 'open',
@@ -425,6 +446,39 @@ describe('a direct payment came back', () => {
         account: expect.stringMatching(/^DE02/),
       },
     ]);
+  });
+
+  it('nothing can be signed before it is known how much came back', async () => {
+    const p = await release(
+      { amountReceivedEur: '30000.00', clientAmountEur: '27500.00' },
+      true
+    );
+    await payClient(p);
+    await returnedByFirm(p);
+    await BankChangeService.request(
+      p.claimId,
+      p.id,
+      { reason: 'The old account is closed', execution: 'not_started' },
+      staff
+    );
+    await BankChangeService.reopen(
+      p.claimId,
+      p.id,
+      { note: 'Called the client back' },
+      staff
+    );
+    const blockers = async () =>
+      (await PayoutFlowService.previewZe(p.userId, p.id)).blockers;
+    expect(await blockers()).toContain('return_check');
+    await check(p, 27_450);
+    expect(await blockers()).not.toContain('return_check');
+    // Managed conversion works with the same figure.
+    const options = await PayoutFlowService.chooseDestination(p.userId, p.id, {
+      country: 'IN',
+      currency: 'INR',
+    });
+    expect(options.amountEur).toBe(27_450);
+    expect(options.quote).toMatchObject({ amountEur: 27_450 });
   });
 
   it('a mistake is undone without a second e-mail to the client', async () => {
@@ -512,6 +566,41 @@ describe('a SummitFX payment came back', () => {
   };
   const record = (p: P) =>
     PayoutEscrowService.recordOnwardTransfer(p.claimId, p.id, onward, staff);
+
+  it('a return recorded in the same moment is not overwritten', async () => {
+    const p = await release(INR);
+    await payClient(p);
+    await record(p);
+    const correction = { ...onward, amount: 900_001 };
+    let late: Promise<unknown> = Promise.resolve();
+    await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: payoutReleases.id })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, p.id))
+        .for('update');
+      // Read the payment as sent, and now waits for the row.
+      late = PayoutEscrowService.recordOnwardTransfer(
+        p.claimId,
+        p.id,
+        correction,
+        staff
+      );
+      late.catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 400));
+      await tx
+        .update(payoutReleases)
+        .set({
+          heldAt: new Date(),
+          onwardAmount: null,
+          onwardCurrency: null,
+          onwardTransferDate: null,
+        })
+        .where(eq(payoutReleases.id, p.id));
+    });
+    await expect(late).rejects.toMatchObject({ code: 'payout_hold' });
+    expect((await row(p.id)).onwardTransferDate).toBeNull();
+  });
 
   it('still with SummitFX: no euros move, a new payment needs the authority', async () => {
     const p = await release(INR);

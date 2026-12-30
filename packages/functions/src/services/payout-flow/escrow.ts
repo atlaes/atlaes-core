@@ -57,6 +57,7 @@ import {
   todayBerlin,
   type IsoDate,
 } from './deadlines';
+import { clientDueEur } from './due';
 import { normaliseCurrency } from './currency-routing';
 import { clientTransfer } from '../payout-queue/lines';
 import { dailyTransferLimitEur } from '../payout-queue/config';
@@ -794,8 +795,8 @@ export class PayoutEscrowService {
     const row: ReleaseRow = await db.transaction(async (tx: any) => {
       if (gated) {
         // Exclusive first: two of these at once must not both hold a share.
-        await tx
-          .select({ id: payoutReleases.id })
+        const [locked] = await tx
+          .select({ onwardOn: payoutReleases.onwardTransferDate })
           .from(payoutReleases)
           .where(eq(payoutReleases.id, r.id))
           .for('update');
@@ -806,8 +807,9 @@ export class PayoutEscrowService {
             409,
             'instruction_changed'
           );
-        // Correcting a payment that is already recorded stays possible.
-        if (state.held && !input.duringHold && !r.onwardTransferDate)
+        // Correcting a payment that is already recorded stays possible. The
+        // locked row decides: a return may have taken the record away since.
+        if (state.held && !input.duringHold && !locked.onwardOn)
           throw new PayoutFlowError(
             'This payout is on hold. Nothing may be sent; if the payment had already gone out, a manager records it on the hold.',
             409,
@@ -1540,7 +1542,7 @@ export class PayoutEscrowService {
           additional: r.previousReleaseId
             ? { priorFees: r.priorFees ?? null }
             : null,
-          clientAmountEur: Number(r.clientAmountEur),
+          clientAmountEur: clientDueEur(r),
           invoiceNumber: r.invoiceNumber ?? null,
           typedInvoiceNumber: typedNumbers.get(r.id) ?? null,
           invoiceNeeded: needsInvoice(r),
