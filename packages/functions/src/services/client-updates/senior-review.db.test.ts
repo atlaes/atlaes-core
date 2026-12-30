@@ -612,6 +612,53 @@ describe('after a decision, before the payout invitation', () => {
     );
   });
 
+  it('the account shows no promised date once it has passed', async () => {
+    const due = async (nextClientUpdateDue: string) => {
+      await db
+        .update(claimCase)
+        .set({ nextClientUpdateDue })
+        .where(eq(claimCase.id, id));
+      return (await ClientUpdatesService.getAccountCase(
+        (await row(id)).userId
+      ))!.nextUpdate;
+    };
+    const id = await claim(addDays(today, -60), { nextClientUpdateDue: today });
+    await ClientUpdatesService.runDaily();
+    const [t] = await updates(id);
+    await ClientUpdatesService.discardDraft(t.id, 'Phoned them', manager);
+
+    const past = addDays(today, -1);
+    expect(await due(past)).toMatchObject({ date: null, text: null });
+    // Staff still see it as overdue.
+    const admin = await ClientUpdatesService.getAdminCase(id);
+    expect(admin.case.nextClientUpdateDue).toBe(past);
+    expect(admin.warnings.map((w) => w.detail).join()).toContain(past);
+    // The next real date is shown.
+    const next = addDays(today, 5);
+    expect((await due(next)).date).toBe(next);
+  });
+
+  it('while a decision waits, staff are not offered "still waiting" texts', async () => {
+    const id = await claim(addDays(today, -60));
+    const t = await draft(id, 'M1');
+    const before = await ClientUpdatesService.getAdminCase(id);
+    expect(before.applicableTemplates).toContain('M2');
+    expect(before.templatesHeldReason).toBeNull();
+    await db.insert(payoutDecisions).values({
+      claimId: id,
+      source: 'admin',
+      receivedAt: today,
+      objectionDeadline: addDays(today, 30),
+      clientReviewBy: addDays(today, 7),
+    } as typeof payoutDecisions.$inferInsert);
+    const held = await ClientUpdatesService.getAdminCase(id);
+    expect(held.applicableTemplates).not.toContain('M2');
+    expect(held.templatesHeldReason).toContain('waits to be checked');
+    await expect(
+      ClientUpdatesService.updateTaskDraft(t.id, { templateKey: 'M2' }, manager)
+    ).rejects.toThrow('waits to be checked');
+  });
+
   it('an old six-month review can be finished or closed', async () => {
     const decidedLater = async () => {
       const id = await claim();

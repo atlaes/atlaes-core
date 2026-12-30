@@ -88,6 +88,8 @@ export interface ClientUpdateCase {
   templates: ClientUpdateTemplateInfo[];
   /** Templates what is on file supports. */
   applicableTemplates: string[];
+  /** Why some are not offered now; null: nothing is held back. */
+  templatesHeldReason?: string | null;
 }
 
 const BASE = '/admin/client-updates';

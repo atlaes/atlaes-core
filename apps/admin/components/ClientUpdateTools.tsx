@@ -9,7 +9,7 @@ import {
   type ClientUpdateTask,
   type ClientUpdateTemplateInfo,
 } from '@/lib/client-emails-api';
-import { switchNeedsConfirm, templateChoices } from '@/lib/client-update-rules';
+import { switchNeedsConfirm, templateChoices, templateHint } from '@/lib/client-update-rules';
 import { Button, ErrorText, Field, Spinner, formatDate, inputClass } from '@/components/ui';
 
 /** Another text for this update, among those the case supports. */
@@ -17,12 +17,14 @@ export function TemplateSwitch({
   task,
   templates,
   applicable,
+  heldReason,
   unsaved,
   onChanged,
 }: {
   task: ClientUpdateTask;
   templates: ClientUpdateTemplateInfo[];
   applicable: string[];
+  heldReason?: string | null;
   unsaved: boolean;
   onChanged: () => void;
 }) {
@@ -40,7 +42,7 @@ export function TemplateSwitch({
   };
   return (
     <div className="space-y-2">
-      <Field label="Template" htmlFor={`task-template-${task.id}`} hint="Only texts that fit what is on file.">
+      <Field label="Template" htmlFor={`task-template-${task.id}`} hint={templateHint(heldReason)}>
         <select id={`task-template-${task.id}`} value={asked ?? task.templateKey ?? ''} disabled={change.isPending || choices.length < 2} onChange={(e) => pick(e.target.value)} className={`${inputClass} max-w-md`}>
           {choices.map((t) => (
             <option key={t.key} value={t.key}>{t.key} · {t.title}</option>
@@ -73,7 +75,7 @@ export function DiscardDraft({ task, label = 'Discard draft', onChanged }: { tas
       <Button size="sm" disabled={reason.trim().length < 3 || discard.isPending} onClick={() => discard.mutate()}>Discard</Button>
       <Button size="sm" variant="ghost" onClick={() => setReason(null)}>Cancel</Button>
       {task.trigger === 'scheduled' && (
-        <p className="w-full text-xs text-gray-600">No new draft is written for this period. The date promised to the client stays open.</p>
+        <p className="w-full text-xs text-gray-600">No new draft is written for this period. The date promised to the client stays open here; once it has passed, the client&apos;s account no longer shows it.</p>
       )}
       {discard.isError && <ErrorText error={discard.error} fallback="Could not discard the draft" />}
     </div>

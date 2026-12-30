@@ -218,7 +218,7 @@ function DraftTask({
           {confirm.isError && <ErrorText error={confirm.error} fallback="Could not save" />}
         </div>
       )}
-      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} unsaved={dirty} onChanged={onChanged} />
+      <TemplateSwitch task={task} templates={data.templates} applicable={data.applicableTemplates} heldReason={data.templatesHeldReason} unsaved={dirty} onChanged={onChanged} />
       {(task.templateKey === 'M5' || task.templateKey === 'M6B') && (
         <DraftReviewer task={task} reviewerName={data.case.reviewerName} reviewerRole={data.case.reviewerRole} disabled={dirty} onChanged={onChanged} />
       )}

@@ -11,12 +11,14 @@ import {
 import {
   dispatchProblems,
   invalidLinks,
+  saysWaiting,
   staleDates,
   type DispatchCheckInput,
 } from './send-checks';
 import { putReviewer } from './senior-review';
 import { dueAfterDiscard } from './schedule';
 import { renderTemplate } from './templates';
+import { TEMPLATES } from './emails/templates';
 
 const today = '2027-01-15';
 const contact = (over: Partial<ContactEvidence>): ContactEvidence => ({
@@ -33,6 +35,7 @@ const facts = (over: Partial<TemplateFacts> = {}): TemplateFacts => ({
   submissionDate: '2026-11-01',
   handedOver: true,
   decisionOnFile: false,
+  decisionWaiting: false,
   contacts: [],
   review: null,
   sent: ['M0'],
@@ -108,6 +111,28 @@ describe('which template fits the case', () => {
     for (const t of ['M1', 'M2', 'M3_ONWARD', 'M6B', 'M6_ONWARD'] as const)
       expect(draftProblem(t, decided)).toBeNull();
     expect(draftProblem('M6A', decided)).toContain('no complaint');
+  });
+
+  it('no "still waiting" text is offered while a decision waits for its check', () => {
+    const waits = facts({
+      decisionWaiting: true,
+      contacts: [
+        contact({}),
+        contact({ type: 'written_reminder' }),
+        contact({ type: 'complaint' }),
+      ],
+    });
+    const offered = applicableTemplates(waits);
+    expect(offered).toEqual(['M3A', 'M4']);
+    for (const t of offered)
+      expect(saysWaiting(TEMPLATES[t].paragraphs.join('\n')), t).toBe(false);
+    expect(applicableTemplates({ ...waits, decisionWaiting: false })).toEqual(
+      expect.arrayContaining(['M2', 'M5', 'M6A'])
+    );
+    expect(templateProblem('M1', waits)).toContain('waits to be checked');
+    // The daily draft is written as before, and held when it is sent.
+    expect(supportedScheduled('M1', waits)).toBe('M1');
+    expect(draftProblem('M1', waits)).toBeNull();
   });
 
   it('M0 only until the first update after posting is due', () => {

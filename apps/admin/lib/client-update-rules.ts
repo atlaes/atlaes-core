@@ -12,6 +12,11 @@ export function templateChoices<T extends { key: string; title: string }>(
   ];
 }
 
+/** The line under the template list: why texts are missing, if they are. */
+export function templateHint(heldReason?: string | null): string {
+  return heldReason || 'Only texts that fit what is on file.';
+}
+
 /** Changing the template throws away what staff wrote: ask first. */
 export function switchNeedsConfirm(
   task: { edited?: boolean },
