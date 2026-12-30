@@ -105,7 +105,9 @@ export function RejectionMessageEditor({
             {m.subject}
           </summary>
           <p className="mt-2 text-xs text-gray-500">
-            In the account: “{m.clientStatus}”
+            {m.status === 'withdrawn'
+              ? 'Taken back: the account no longer shows it'
+              : `In the account: “${m.clientStatus}”`}
             {m.promisedDate
               ? ` · news promised by ${formatDate(m.promisedDate)}`
               : ''}

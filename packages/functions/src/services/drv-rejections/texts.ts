@@ -10,7 +10,7 @@
 
 import type { NextAction, RejectionReason } from '../../utils/rejections';
 
-export const TEXT_VERSION = 'rejection-texts-2026-12-31';
+export const TEXT_VERSION = 'rejection-texts-2026-12-31b';
 
 export const MESSAGE_KINDS = [
   'waiting_period',
@@ -41,6 +41,18 @@ export const NOTHING_TO_DO = "You don't need to do anything right now.";
 export const SOMETHING_TO_DO =
   'Please also see what we have asked you for in your account.';
 
+/** W1 says it this way. */
+const NOTHING_AT_THIS_STAGE = 'There is nothing you need to do at this stage.';
+
+const NOTHING = [
+  /\bnothing (?:else |more )?(?:for you|you need|you have) to (?:do|send|find|upload)/i,
+  /\b(?:don't|do not) (?:need|have) to (?:do|send) anything/i,
+  /\bno action (?:is )?(?:needed|required)/i,
+];
+/** Any wording of it, also one staff wrote. */
+export const saysNothingToDo = (text: string): boolean =>
+  NOTHING.some((r) => r.test(text.replace(/[’‘]/g, "'")));
+
 type Source = 'handover' | 'own';
 
 export interface MessageText {
@@ -64,8 +76,19 @@ const DISAGREE =
 const DECISION_IN_ACCOUNT =
   "We've added the official decision to your account.";
 const NO_FEE_EMAIL = 'As promised, there is no refund service fee to pay.';
-const CLOSED_ACCOUNT =
-  'Your refund application is now closed. As you have not received a refund, you will not be charged our refund service fee.';
+const CLOSED = 'Your refund application is now closed.';
+const NO_FEE_ACCOUNT =
+  'As you have not received a refund, you will not be charged our refund service fee.';
+/**
+ * Closings that say there is no fee. The handover's rule covers them all:
+ * "Our service fee is only payable if your pension refund is successful."
+ */
+export const NO_FEE_KINDS: readonly MessageKind[] = [
+  'pension_entitlement',
+  'previous_refund',
+  'no_contributions',
+  'closed_other',
+];
 
 export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
   waiting_period: {
@@ -148,7 +171,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     email: [
       "Our partner law firm has formally submitted an objection (Widerspruch) against the German pension office's decision on your behalf.",
       'The pension office will now review its decision and consider the reasons we have provided.',
-      'Please be aware that this process can take several months. There is nothing you need to do at this stage.',
+      'Please be aware that this process can take several months. {todoAtThisStage}',
       "We'll keep you informed of any developments and get back to you by {promisedDate}, even if we haven't received a response by then.",
       '{button}',
     ],
@@ -170,7 +193,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
       'Unfortunately, your application has been declined because you have already qualified for a future German pension.',
       "We understand that you were hoping to receive a refund, and we're sorry that we couldn't achieve that outcome for you.",
       'However, there is some good news. Your contributions have secured a future pension entitlement in Germany.',
-      NO_FEE_EMAIL,
+      '{noFee}',
       DECISION_IN_ACCOUNT,
       '{button}',
       DISAGREE,
@@ -181,7 +204,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
       'The German pension office has reviewed your application and confirmed that you have qualified for a future German pension.',
       'Unfortunately, this means that your application for a contribution refund has been declined.',
       'We understand that this may be disappointing news. However, your contributions have secured a future pension entitlement in Germany.',
-      CLOSED_ACCOUNT,
+      '{closed}',
     ],
     accountSource: 'handover',
     promise: false,
@@ -194,7 +217,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
       "We've received the pension office's decision on your refund application.",
       'Unfortunately, your application has been declined because, according to the pension office, your contributions have already been refunded.',
       "We understand that you were hoping to receive a refund, and we're sorry that we couldn't achieve that outcome for you.",
-      NO_FEE_EMAIL,
+      '{noFee}',
       DECISION_IN_ACCOUNT,
       '{button}',
       DISAGREE,
@@ -203,7 +226,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     heading: 'Your contributions were already refunded',
     account: [
       'The German pension office has reviewed your application and declined it. According to its records, your contributions have already been refunded.',
-      CLOSED_ACCOUNT,
+      '{closed}',
     ],
     accountSource: 'own',
     promise: false,
@@ -216,7 +239,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
       "We've received the pension office's decision on your refund application.",
       'Unfortunately, your application has been declined because the pension office found no contributions that can be refunded.',
       "We understand that you were hoping to receive a refund, and we're sorry that we couldn't achieve that outcome for you.",
-      NO_FEE_EMAIL,
+      '{noFee}',
       DECISION_IN_ACCOUNT,
       '{button}',
       'If you have payslips or insurance records that show contributions to the German pension insurance, please reply to this email as soon as possible.',
@@ -226,7 +249,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     account: [
       'The German pension office has reviewed your application and declined it because it found no contributions that can be refunded.',
       'If you have payslips or insurance records that show contributions, please contact us as soon as possible.',
-      CLOSED_ACCOUNT,
+      '{closed}',
     ],
     accountSource: 'own',
     promise: false,
@@ -239,7 +262,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
       "We've received the pension office's decision on your refund application.",
       'Unfortunately, your application has been declined. {reason}',
       "We understand that you were hoping to receive a refund, and we're sorry that we couldn't achieve that outcome for you.",
-      NO_FEE_EMAIL,
+      '{noFee}',
       DECISION_IN_ACCOUNT,
       '{button}',
       DISAGREE,
@@ -248,7 +271,7 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     heading: "The pension office's decision on your application",
     account: [
       'The German pension office has reviewed your application and declined it. {reason}',
-      CLOSED_ACCOUNT,
+      '{closed}',
     ],
     accountSource: 'own',
     promise: false,
@@ -306,6 +329,7 @@ export interface MessageFacts {
 
 export function writeMessage(kind: MessageKind, facts: MessageFacts) {
   const text = MESSAGE_TEXTS[kind];
+  const noFee = NO_FEE_KINDS.includes(kind);
   const values: Record<string, string> = {
     resubmitFrom: facts.resubmitFrom ?? '[date]',
     promisedDate: facts.promisedDate ?? '[date]',
@@ -313,6 +337,11 @@ export function writeMessage(kind: MessageKind, facts: MessageFacts) {
     needed: facts.needed ?? '[What we need from the client]',
     reason: REASON_SENTENCES[facts.reason],
     todo: facts.somethingToDo ? SOMETHING_TO_DO : NOTHING_TO_DO,
+    todoAtThisStage: facts.somethingToDo
+      ? SOMETHING_TO_DO
+      : NOTHING_AT_THIS_STAGE,
+    noFee: noFee ? NO_FEE_EMAIL : '',
+    closed: noFee ? `${CLOSED} ${NO_FEE_ACCOUNT}` : CLOSED,
     button: `${BUTTON_LABEL}: ${facts.accountUrl}`,
   };
   const fill = (s: string) => s.replace(/\{(\w+)\}/g, (_m, k) => values[k]);
@@ -320,7 +349,7 @@ export function writeMessage(kind: MessageKind, facts: MessageFacts) {
     subject: fill(text.subject),
     body: [
       facts.firstName ? `Hi ${facts.firstName},` : 'Hello,',
-      ...text.email.map(fill),
+      ...text.email.map(fill).filter(Boolean),
       `Best regards,\n${facts.signOff || SIGN_OFF}`,
     ].join('\n\n'),
     accountHeading: fill(text.heading),

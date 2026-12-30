@@ -193,6 +193,20 @@ router.post(
     ),
   }))
 );
+router.post(
+  '/:id/duplicate',
+  id,
+  decides,
+  run(async (c, viewer) => ({
+    rejection: await Service.duplicate(
+      param(c, 'id'),
+      z
+        .object({ version, of: z.string().uuid('Choose the first letter') })
+        .parse(await json(c)),
+      viewer
+    ),
+  }))
+);
 router.put(
   '/:id/deadline',
   id,

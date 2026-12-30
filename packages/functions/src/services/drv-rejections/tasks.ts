@@ -8,7 +8,8 @@
  * GPR only, and only for letters that came in after migration 0107.
  */
 
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import {
   drvRejectionEvents,
@@ -24,6 +25,7 @@ import {
   isUrgent,
   type DeadlineAlert,
 } from '../../utils/rejections';
+import { whenTableExists } from '../../utils/missing-table';
 import { hasRejectionWording } from '../law-firm-letters/extract';
 import {
   addDaysIso,
@@ -144,7 +146,16 @@ export async function syncRejectionOfLetter(
       await logEvent(tx, row.id, 'found', null, { letterType: l.letterType });
     } else {
       const set: Partial<typeof drvRejections.$inferInsert> = {};
-      if (row.claimId !== claimId) set.claimId = claimId;
+      if (row.claimId !== claimId) {
+        set.claimId = claimId;
+        // On another claim it is no copy of that decision: check it again.
+        if (row.duplicateOf)
+          Object.assign(set, {
+            state: 'possible',
+            dismissedReason: null,
+            duplicateOf: null,
+          });
+      }
       if (other && row.state === 'possible')
         Object.assign(set, {
           state: 'dismissed',
@@ -305,4 +316,45 @@ export async function refreshRejection(
       'cancelled'
     );
   });
+}
+
+/**
+ * The daily check for lost alarms: a record nobody has decided on, whose
+ * task is gone or closed, gets it back. The key is unique, so there are
+ * never two. Returns how many were missing.
+ */
+export async function rebuildRejectionTasks(): Promise<number> {
+  const rows = await whenTableExists<DrvRejectionRow[]>(
+    () =>
+      db
+        .select()
+        .from(drvRejections)
+        .where(inArray(drvRejections.state, ['possible', 'recorded'])),
+    []
+  );
+  const today = todayBerlin();
+  const wanted = rows.flatMap((r) => [
+    ...(r.state === 'possible' ? [[rejectionReviewKey(r.id), r.id]] : []),
+    ...(deadlineAlert(r, today) !== 'closed'
+      ? [[objectionDeadlineKey(r.id), r.id]]
+      : []),
+  ]);
+  if (!wanted.length) return 0;
+  const open: { key: string | null }[] = await db
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.status, 'open'),
+        inArray(
+          staffTasks.dedupeKey,
+          wanted.map(([key]) => key)
+        )
+      )
+    );
+  const there = new Set(open.map((t) => t.key));
+  const missing = wanted.filter(([key]) => !there.has(key));
+  for (const id of new Set(missing.map(([, id]) => id)))
+    await refreshRejection(db, id);
+  return missing.length;
 }

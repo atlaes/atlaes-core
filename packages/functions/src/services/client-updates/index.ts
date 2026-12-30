@@ -83,7 +83,10 @@ import {
   updatesOff,
   type ClaimCaseRow,
 } from './case-columns';
-import { hasRecordedRejection } from '../drv-rejections/lookup';
+import {
+  hasRecordedRejection,
+  rejectionIsInternal,
+} from '../drv-rejections/lookup';
 import { publishedRejections } from '../drv-rejections/published';
 import type { ClientStatus } from '../drv-rejections/texts';
 import { claimEndings, type ClaimEnding } from './ended-by';
@@ -130,10 +133,15 @@ import {
   supportedScheduled,
   switchVariables,
   templateProblem,
+  REJECTED_HELD,
   WAITING_HELD,
   type TemplateFacts,
 } from './applicable-templates';
-import { EVIDENCE_CHECKED, dispatchProblems } from './send-checks';
+import {
+  EVIDENCE_CHECKED,
+  OFFICE_REJECTED,
+  dispatchProblems,
+} from './send-checks';
 import {
   putReviewer,
   resolveReviewer,
@@ -608,6 +616,7 @@ export class ClientUpdatesService {
       handedOver: !!(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
       decisionOnFile: !!row.decisionReceivedAt,
       decisionWaiting: await decisionWaits(row),
+      officeRejected: await hasRecordedRejection(row.id),
       contacts,
       // Reviews finished before 30 Dec 2026 did not record the outcome.
       review: review
@@ -2666,7 +2675,9 @@ export class ClientUpdatesService {
       return {
         sent: false,
         problems: [
-          'The waiting sequence has stopped (decision/funds recorded); use the A1–A3 mails',
+          row.clientUpdateStopReason === OFFICE_REJECTION_STOP
+            ? OFFICE_REJECTED
+            : 'The waiting sequence has stopped (decision/funds recorded); use the A1–A3 mails',
         ],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
@@ -2738,6 +2749,7 @@ export class ClientUpdatesService {
       customerTaskOpen,
       decisionOnFile: facts.decisionOnFile,
       decisionWaiting: facts.decisionWaiting,
+      officeRejected: facts.officeRejected,
       otherDrafts: tasks.filter(
         (t) =>
           t.id !== task.id &&
@@ -3317,7 +3329,11 @@ export class ClientUpdatesService {
       /** Templates staff may switch a draft to (what is on file). */
       applicableTemplates: applicableTemplates(facts),
       /** Why the "still waiting" texts are missing from that list. */
-      templatesHeldReason: facts.decisionWaiting ? WAITING_HELD : null,
+      templatesHeldReason: facts.decisionWaiting
+        ? facts.officeRejected
+          ? REJECTED_HELD
+          : WAITING_HELD
+        : null,
       case: {
         claimId: row.id,
         claimant: claimantName(row),
@@ -3722,8 +3738,13 @@ export class ClientUpdatesService {
       (await identityStepOpen(row));
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it.
+    // What a recorded rejection changes shows once the client was told, or a
+    // manager settled the objection deadline.
+    const internal =
+      row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
+      (await rejectionIsInternal(row.id));
     const nextUpdateDate =
-      row.clientUpdateStoppedAt ||
+      (row.clientUpdateStoppedAt && !internal) ||
       updatesOff(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin()
         ? null

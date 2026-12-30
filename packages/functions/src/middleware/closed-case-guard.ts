@@ -172,6 +172,8 @@ const MANAGERS_ONLY: RegExp[] = [
   `(POST|DELETE) ${CLAIM}/closed-access`,
   `POST ${CLAIM}/withdrawal/not-effective`,
   `POST /api/admin/eligibility-decisions/claims/${ID}/(decisions|reopen)`,
+  // The explanation may have closed the claim: a wrong entry is still undone.
+  `POST /api/admin/rejections/${ID}/(not-a-rejection|duplicate)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** What the guard lets through to a closed claim; the rest is refused. */

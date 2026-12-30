@@ -14,7 +14,8 @@ export interface RejectionMessage {
   version: number;
   label: string;
   clientStatus: string;
-  status: 'draft' | 'sending' | 'sent';
+  /** withdrawn: sent, but the entry was wrong; the account dropped it. */
+  status: 'draft' | 'sending' | 'sent' | 'withdrawn';
   /** The sending broke off: a person has to say whether it went out. */
   interrupted: boolean;
   /** The record changed since: read the text and save it again. */
@@ -56,6 +57,8 @@ export interface Rejection {
   recordedBy: TaskPerson | null;
   recordedAt: string | null;
   dismissedReason: string | null;
+  /** The recorded rejection this letter is another copy of. */
+  duplicateOf: string | null;
   deadline: {
     alert: DeadlineAlert;
     notificationDate: string | null;
@@ -124,6 +127,12 @@ export const notARejection = (
   id: string,
   body: { version: number; reason: string }
 ) => apiClient.post(`${BASE}/${id}/not-a-rejection`, body);
+
+/** Another copy of the decision recorded as `of`. */
+export const markDuplicate = (
+  id: string,
+  body: { version: number; of: string }
+) => apiClient.post(`${BASE}/${id}/duplicate`, body);
 
 export const saveDeadline = (
   id: string,

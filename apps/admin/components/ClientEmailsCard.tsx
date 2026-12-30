@@ -22,6 +22,7 @@ import {
   type ClientUpdateTemplateInfo,
   type SendOutcome,
 } from '@/lib/client-emails-api';
+import { stopText } from '@/lib/update-stops';
 import {
   Button,
   ErrorText,
@@ -371,7 +372,7 @@ export function ClientEmailsCard({
             <div><dt className="inline text-gray-500">Last update sent </dt><dd className="inline text-gray-900">{formatDate(data.case.lastClientUpdateSent)}</dd></div>
             <div><dt className="inline text-gray-500">Owner </dt><dd className="inline text-gray-900">{data.case.communicationOwner}</dd></div>
             {data.case.sequenceStoppedAt && (
-              <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{data.case.sequenceStopReason ? ` (${data.case.sequenceStopReason})` : ''}</StatusDot></div>
+              <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{stopText(data.case.sequenceStopReason)}</StatusDot></div>
             )}
           </dl>
           {data.case.openPromise && (

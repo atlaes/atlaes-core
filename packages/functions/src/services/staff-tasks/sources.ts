@@ -82,6 +82,7 @@ import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
 import { alertOverdue } from './overdue';
 import {
+  rebuildRejectionTasks,
   refreshRejection,
   syncRejectionOfLetter,
 } from '../drv-rejections/tasks';
@@ -1089,12 +1090,13 @@ export class StaffTaskSources {
       for (const m of missing) await m.open();
       return missing.length;
     });
+    const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
     });
     if (errors.length) throw errors[0];
-    return { closed, released, opened, alerted };
+    return { closed, released, opened: opened + rebuilt, alerted };
   }
 }
 

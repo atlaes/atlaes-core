@@ -52,6 +52,7 @@ import {
 } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { ClientUpdatesService } from '../client-updates';
+import { claimCase } from '../client-updates/case-columns';
 import { receivedOn } from '../drv-letters/filing';
 import { clientLetterReviewed } from '../law-firm-letters';
 import { PayoutFlowService } from '../payout-flow';
@@ -169,6 +170,8 @@ export interface RejectionView {
   recordedBy: TaskPerson | null;
   recordedAt: string | null;
   dismissedReason: string | null;
+  /** The recorded rejection this letter is another copy of. */
+  duplicateOf: string | null;
   deadline: {
     alert: DeadlineAlert;
     notificationDate: IsoDate | null;
@@ -349,6 +352,109 @@ function checked(input: RecordInput, today: IsoDate): RecordInput {
   };
 }
 
+/** Of a decision that was withdrawn: nothing of it holds for a new record. */
+const NO_DECISION = {
+  notificationDate: null,
+  objectionDeadline: null,
+  deadlineVerifiedAt: null,
+  deadlineVerifiedBy: null,
+  disposition: null,
+  dispositionReason: null,
+  dispositionAt: null,
+  dispositionBy: null,
+  objectionFiledOn: null,
+  objectionEvidenceId: null,
+};
+
+export const DUPLICATE_REASON = 'Duplicate of the recorded decision';
+
+/** The letter needs no next step any more. */
+async function letterHandled(
+  tx: any,
+  letter: LetterRow,
+  actorId: string,
+  handledNote: string
+): Promise<void> {
+  if (letter.nextStepStatus !== 'pending') return;
+  await tx
+    .update(lawFirmLetters)
+    .set({
+      nextStepStatus: 'done',
+      nextStepAction: 'mark_handled',
+      handledBy: actorId,
+      handledAt: new Date(),
+      handledNote,
+      updatedAt: new Date(),
+    })
+    .where(eq(lawFirmLetters.id, letter.id));
+  await clientLetterReviewed(tx, letter, actorId);
+}
+
+/** The claim's own owner, or who told the client, or the next step's. */
+async function correctionOwner(
+  tx: any,
+  row: DrvRejectionRow,
+  sentBy: string | null
+): Promise<string | null> {
+  const [owner] = await tx
+    .select({ id: users.id })
+    .from(claimCase)
+    .innerJoin(
+      users,
+      sql`lower(${users.email}) = lower(${claimCase.communicationOwnerEmail})`
+    )
+    .where(eq(claimCase.id, row.claimId!))
+    .limit(1);
+  for (const id of [owner?.id, sentBy, row.ownerId]) {
+    const eligible = await eligibleOwner(tx, 'general', id);
+    if (eligible) return eligible;
+  }
+  return null;
+}
+
+/**
+ * The client read about a rejection that was none: the account drops it,
+ * and a person tells them. No e-mail goes out here.
+ */
+async function withdrawMessages(
+  tx: any,
+  row: DrvRejectionRow,
+  actorId: string
+): Promise<boolean> {
+  const sent: DrvRejectionMessageRow[] = await tx
+    .update(drvRejectionMessages)
+    .set({ status: 'withdrawn', updatedAt: new Date() })
+    .where(
+      and(
+        eq(drvRejectionMessages.rejectionId, row.id),
+        eq(drvRejectionMessages.status, 'sent')
+      )
+    )
+    .returning();
+  if (!sent.length) return false;
+  const last = sent.reduce((a, b) => (a.sentAt! > b.sentAt! ? a : b));
+  await insertTask(tx, {
+    claimId: row.claimId,
+    type: 'general',
+    title: 'Tell the client the rejection entry was wrong',
+    detail: [
+      'The client was told that the pension office rejected the application. That entry was wrong and was taken back; their account no longer shows it. No e-mail about this was sent: write to the client or call.',
+      sent.some((m) => m.closesClaim)
+        ? 'If the claim was closed with that message, a manager opens it again under Eligibility.'
+        : null,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    priority: 'urgent',
+    ownerId: await correctionOwner(tx, row, last.sentBy),
+    dueDate: todayBerlin(),
+    dedupeKey: `rejection_correction:${last.id}`,
+    createdBy: actorId,
+    rule: 'drv_rejection',
+  });
+  return true;
+}
+
 export const nextStepKey = (id: string) => `rejection_next:${id}`;
 
 /** The next step as a task of its owner; done by hand. */
@@ -492,13 +598,15 @@ function messageOf(
       sentBy: person(m.sentBy),
     };
   };
-  const draft = messages.find((m) => m.status !== 'sent');
+  const draft = messages.find((m) => ['draft', 'sending'].includes(m.status));
   return {
     fits,
     promise: MESSAGE_TEXTS[fits].promise,
     to,
     draft: draft ? view(draft) : null,
-    sent: messages.filter((m) => m.status === 'sent').map(view),
+    sent: messages
+      .filter((m) => ['sent', 'withdrawn'].includes(m.status))
+      .map(view),
   };
 }
 
@@ -614,6 +722,7 @@ export class RejectionsService {
           recordedBy: person(r.recordedBy),
           recordedAt: iso(r.recordedAt),
           dismissedReason: r.dismissedReason,
+          duplicateOf: r.duplicateOf,
           deadline: {
             alert: deadlineAlert(r, today),
             notificationDate: r.notificationDate,
@@ -799,11 +908,14 @@ export class RejectionsService {
         );
       const before = row.state;
       row = await save(tx, row, {
+        // Recorded again after "not a rejection": a decision of its own.
+        ...(before === 'dismissed' ? NO_DECISION : {}),
         ...input,
         claimId,
         documentId: now.documentId,
         state: 'recorded',
         dismissedReason: null,
+        duplicateOf: null,
         recordedBy: actor.id,
         recordedAt: new Date(),
         closingApprovedBy: approveClosing ? actor.id : null,
@@ -820,20 +932,12 @@ export class RejectionsService {
         reason: input.reason,
         nextAction: input.nextAction,
       });
-      if (now.nextStepStatus === 'pending') {
-        await tx
-          .update(lawFirmLetters)
-          .set({
-            nextStepStatus: 'done',
-            nextStepAction: 'mark_handled',
-            handledBy: actor.id,
-            handledAt: new Date(),
-            handledNote: 'Recorded as a rejection by the pension office',
-            updatedAt: new Date(),
-          })
-          .where(eq(lawFirmLetters.id, letterId));
-        await clientLetterReviewed(tx, now, actor.id);
-      }
+      await letterHandled(
+        tx,
+        now,
+        actor.id,
+        'Recorded as a rejection by the pension office'
+      );
       await syncNextStep(tx, row, actor.id);
       const by = { actorId: actor.id, reason: 'Rejection recorded' };
       await syncRejectionTasks(tx, row, by);
@@ -910,7 +1014,71 @@ export class RejectionsService {
     });
   }
 
-  /** The letter is none, or the record was a mistake. */
+  /**
+   * Another copy of a decision that is recorded on the claim. Only this
+   * letter is settled: the record, its deadline, the updates and the
+   * client's account stay as they are.
+   */
+  static async duplicate(
+    id: string,
+    input: { version: number; of: string },
+    actor: TaskViewer
+  ): Promise<RejectionView> {
+    mustBeAble(actor, 'rejections.decide');
+    const { row, letter } = await db.transaction(async (tx: any) => {
+      const now = await lockRejection(tx, { id });
+      if (!now) throw notFound();
+      refuseStale(now, input.version);
+      if (now.state === 'recorded')
+        throw conflict(
+          'This letter has a record of its own. Mark that as “Not a rejection” first.',
+          'recorded'
+        );
+      if (now.duplicateOf)
+        throw conflict('This is already marked as a duplicate.');
+      const [first]: DrvRejectionRow[] = await tx
+        .select()
+        .from(drvRejections)
+        .where(eq(drvRejections.id, input.of))
+        .for('share')
+        .limit(1);
+      const [mail]: LetterRow[] = now.letterId
+        ? await tx
+            .select()
+            .from(lawFirmLetters)
+            .where(eq(lawFirmLetters.id, now.letterId))
+            .for('update')
+        : [];
+      if (
+        !mail?.claimId ||
+        first?.id === id ||
+        first?.state !== 'recorded' ||
+        first.claimId !== mail.claimId
+      )
+        throw invalid('Choose the rejection recorded on the same claim');
+      const next = await save(tx, now, {
+        state: 'dismissed',
+        dismissedReason: DUPLICATE_REASON,
+        duplicateOf: first.id,
+      });
+      const details = { duplicateOf: first.id };
+      await logEvent(tx, id, 'duplicate', actor.id, details);
+      await audit(tx, next, 'duplicate', actor, details);
+      await letterHandled(tx, mail, actor.id, DUPLICATE_REASON);
+      const by = { actorId: actor.id, reason: DUPLICATE_REASON };
+      await syncRejectionTasks(tx, next, by);
+      await StaffTaskSources.letterChanged(tx, mail.id, by);
+      return { row: next, letter: mail };
+    });
+    if (letter.sourceType === 'payout_decision' && letter.sourceId)
+      await this.retireUpload(letter.claimId!, letter.sourceId, actor);
+    return (await this.views([row]))[0];
+  }
+
+  /**
+   * The letter is none, or the record was a mistake; also after the client
+   * was told, when a person has to correct it with them.
+   */
   static async notARejection(
     id: string,
     input: { version: number; reason: string },
@@ -925,11 +1093,12 @@ export class RejectionsService {
       refuseStale(now, input.version);
       if (now.state === 'dismissed')
         throw conflict('This is already marked as no rejection.');
-      if (await hasMessage(tx, id, ['sending', 'sent']))
+      if (await hasMessage(tx, id, ['sending']))
         throw conflict(
-          'The client was already told about this rejection, so it stays on record. Record what changed instead.',
-          'already_sent'
+          'The explanation is being sent. Finish that first.',
+          'being_sent'
         );
+      const clientWasTold = await withdrawMessages(tx, now, actor.id);
       await tx
         .update(drvRejectionMessages)
         .set({ status: 'replaced', updatedAt: new Date() })
@@ -945,8 +1114,18 @@ export class RejectionsService {
         closingApprovedBy: null,
         closingApprovedAt: null,
       });
-      await logEvent(tx, id, 'not_a_rejection', actor.id, { reason });
-      await audit(tx, next, 'dismissed', actor, { reason });
+      // With what was decided so far: a new record starts without it.
+      await logEvent(tx, id, 'not_a_rejection', actor.id, {
+        reason,
+        clientWasTold,
+        notificationDate: now.notificationDate,
+        objectionDeadline: now.objectionDeadline,
+        disposition: now.disposition,
+        dispositionReason: now.dispositionReason,
+        objectionFiledOn: now.objectionFiledOn,
+        objectionEvidenceId: now.objectionEvidenceId,
+      });
+      await audit(tx, next, 'dismissed', actor, { reason, clientWasTold });
       const by = { actorId: actor.id, reason: `No rejection: ${reason}` };
       await syncRejectionTasks(tx, next, by);
       await closeForSource(

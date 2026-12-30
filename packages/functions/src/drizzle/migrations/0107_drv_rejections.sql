@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS "claims"."drv_rejections" (
 	"recorded_by" uuid,
 	"recorded_at" timestamp with time zone,
 	"dismissed_reason" text,
+	"duplicate_of" uuid,
 	"notification_date" date,
 	"objection_deadline" date,
 	"deadline_verified_at" timestamp with time zone,
@@ -49,6 +50,12 @@ CREATE TABLE IF NOT EXISTS "claims"."drv_rejection_events" (
 	"actor_id" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
+--> statement-breakpoint
+DO $$ BEGIN
+ ALTER TABLE "claims"."drv_rejections" ADD CONSTRAINT "drv_rejections_duplicate_of_drv_rejections_id_fk" FOREIGN KEY ("duplicate_of") REFERENCES "claims"."drv_rejections"("id") ON DELETE set null ON UPDATE no action;
+EXCEPTION
+ WHEN duplicate_object THEN null;
+END $$;
 --> statement-breakpoint
 DO $$ BEGIN
  ALTER TABLE "claims"."drv_rejections" ADD CONSTRAINT "drv_rejections_letter_id_law_firm_letters_id_fk" FOREIGN KEY ("letter_id") REFERENCES "claims"."law_firm_letters"("id") ON DELETE set null ON UPDATE no action;

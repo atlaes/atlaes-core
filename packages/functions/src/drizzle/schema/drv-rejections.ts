@@ -1,4 +1,5 @@
 import {
+  type AnyPgColumn,
   boolean,
   date,
   index,
@@ -83,6 +84,11 @@ export const drvRejections = claims.table(
     }),
     recordedAt: timestamp('recorded_at', { withTimezone: true }),
     dismissedReason: text('dismissed_reason'),
+    /** Dismissed as another copy of this recorded decision. */
+    duplicateOf: uuid('duplicate_of').references(
+      (): AnyPgColumn => drvRejections.id,
+      { onDelete: 'set null' }
+    ),
 
     /** Entered by a person, never calculated. */
     notificationDate: date('notification_date'),
@@ -154,13 +160,15 @@ export type RejectionMessageStatus =
   | 'sending'
   /** Sent, and with it visible in the client's account. */
   | 'sent'
+  /** Was sent; the entry behind it was wrong and the account dropped it. */
+  | 'withdrawn'
   /** Another draft took its place before it was sent. */
   | 'replaced';
 
 /**
  * The explanation for the client (migration 0108): e-mail, text in the
  * account, the pension office's PDF and the next step, released together.
- * A sent row is the publication and never changes.
+ * A sent row is the publication; its texts never change.
  */
 export const drvRejectionMessages = claims.table(
   'drv_rejection_messages',

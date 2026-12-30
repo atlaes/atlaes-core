@@ -3,11 +3,14 @@ import { describe, expect, it } from 'vitest';
 import * as admin from '../../../../apps/admin/lib/rejection-rules';
 import { claimTabOf } from '../../../../apps/admin/lib/claim-tabs';
 import { taskTarget } from '../../../../apps/admin/lib/staff-home-rules';
+import { stopText } from '../../../../apps/admin/lib/update-stops';
 import * as rules from './rejections';
 import {
   MESSAGE_KINDS,
   MESSAGE_TEXTS,
+  NO_FEE_KINDS,
   messageKind,
+  saysNothingToDo,
   writeMessage,
 } from '../services/drv-rejections/texts';
 
@@ -92,6 +95,14 @@ describe('admin forms', () => {
     );
   });
 
+  it('name why the updates stopped in words, never as a code', () => {
+    expect(stopText('office_rejection')).toBe(
+      ': the pension office rejected the application'
+    );
+    expect(stopText('something_new')).toBe(': something new');
+    expect(stopText(null)).toBe('');
+  });
+
   it('are where the task leads', () => {
     expect(claimTabOf('rejection', null)).toBe('communication');
     const target = (claim: object | null) =>
@@ -145,6 +156,24 @@ describe('client texts', () => {
       writeMessage('waiting_period', { ...facts, somethingToDo }).accountBody;
     expect(text(false)).toContain("You don't need to do anything right now.");
     expect(text(true)).not.toContain("don't need to do anything");
+  });
+
+  it('name the open request instead, also in the objection e-mail', () => {
+    const body = (somethingToDo: boolean) =>
+      writeMessage('objection_submitted', { ...facts, somethingToDo }).body;
+    expect(saysNothingToDo(body(false))).toBe(true);
+    expect(saysNothingToDo(body(true))).toBe(false);
+    expect(body(true)).toContain('what we have asked you for');
+  });
+
+  it('say that there is no fee exactly where NO_FEE_KINDS has it', () => {
+    for (const kind of MESSAGE_KINDS) {
+      const m = writeMessage(kind, facts);
+      const closing = MESSAGE_TEXTS[kind].status === 'closed';
+      expect(NO_FEE_KINDS.includes(kind)).toBe(closing);
+      expect(m.body.includes('no refund service fee')).toBe(closing);
+      expect(m.accountBody.includes('will not be charged')).toBe(closing);
+    }
   });
 
   it('follow the reason, the next step and the filed objection', () => {

@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getClaimRejections,
   getLetterRejection,
+  markDuplicate,
   notARejection,
   recordRejection,
   saveDeadline,
@@ -224,7 +225,7 @@ export function LetterRejectionPanel({
   );
 }
 
-type OpenForm = 'record' | 'deadline' | 'decide' | 'none';
+type OpenForm = 'record' | 'deadline' | 'decide' | 'none' | 'duplicate';
 
 function RejectionItem({
   rejection: r,
@@ -247,13 +248,66 @@ function RejectionItem({
   };
   const props = { rejection: r, onSaved: saved, onClose: () => setForm(null) };
   const alert = DEADLINE_TEXT[r.deadline.alert];
-  if (r.state === 'dismissed')
+  const recordForm = form === 'record' && data && r.letter && (
+    <RecordForm
+      letterId={r.letter.id}
+      data={data}
+      existing={r}
+      onSaved={saved}
+      onClose={() => setForm(null)}
+    />
+  );
+  // Recorded on the same claim: this letter may be another copy of one.
+  const recorded = (data?.rejections ?? []).filter(
+    (x) => x.state === 'recorded' && x.id !== r.id
+  );
+  const duplicateForm = form === 'duplicate' && (
+    <DuplicateForm {...props} recorded={recorded} />
+  );
+  const duplicateButton = recorded.length > 0 && (
+    <Button size="sm" variant="ghost" onClick={() => setForm('duplicate')}>
+      Duplicate of a recorded decision
+    </Button>
+  );
+  if (r.state === 'dismissed') {
+    const name = r.letter?.fileName ?? 'A letter';
+    const first = r.duplicateOf && recorded.find((x) => x.id === r.duplicateOf);
     return (
-      <p className="text-sm text-gray-600">
-        {r.letter?.fileName ?? 'A letter'} is no rejection: {r.dismissedReason}
-      </p>
+      <div className="space-y-2">
+        <p className="break-words text-sm text-gray-600">
+          {r.duplicateOf ? (
+            <>
+              {name}: duplicate of the recorded decision
+              {first && first.letter && (
+                <>
+                  {' '}
+                  <Link
+                    href={`/letters?letter=${first.letter.id}`}
+                    className="font-medium text-brand-dark hover:underline"
+                  >
+                    {first.letter.fileName}
+                  </Link>
+                </>
+              )}
+            </>
+          ) : (
+            `${name} is no rejection: ${r.dismissedReason}`
+          )}
+        </p>
+        {recordForm}
+        {duplicateForm}
+        {!form && allowed.decide && r.claimId && data && r.letter && (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setForm('record')}>
+              Record it as a rejection after all
+            </Button>
+            {!r.duplicateOf && duplicateButton}
+          </div>
+        )}
+      </div>
     );
-  const told = !!r.message?.sent.length;
+  }
+  const told = !!r.message?.sent.some((m) => m.status === 'sent');
   const draft = r.message?.draft;
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
@@ -314,18 +368,11 @@ function RejectionItem({
         )}
       </div>
       {r.state === 'recorded' && <Facts rejection={r} />}
-      {form === 'record' && data && r.letter && (
-        <RecordForm
-          letterId={r.letter.id}
-          data={data}
-          existing={r}
-          onSaved={saved}
-          onClose={() => setForm(null)}
-        />
-      )}
+      {recordForm}
+      {duplicateForm}
       {form === 'deadline' && <DeadlineForm {...props} />}
       {form === 'decide' && <DispositionForm {...props} data={data} />}
-      {form === 'none' && <DismissForm {...props} />}
+      {form === 'none' && <DismissForm {...props} told={told} />}
       {!form && allowed.decide && (
         <div className="flex flex-wrap gap-2">
           {data && r.letter && (
@@ -347,11 +394,10 @@ function RejectionItem({
               Decide on an objection
             </Button>
           )}
-          {!told && (
-            <Button size="sm" variant="ghost" onClick={() => setForm('none')}>
-              Not a rejection
-            </Button>
-          )}
+          {r.state === 'possible' && duplicateButton}
+          <Button size="sm" variant="ghost" onClick={() => setForm('none')}>
+            {told ? 'Take back this wrong entry' : 'Not a rejection'}
+          </Button>
         </div>
       )}
       {!r.claimId && r.state === 'possible' && (
@@ -802,11 +848,55 @@ function DispositionForm({
   );
 }
 
-function DismissForm({ rejection: r, onSaved, onClose }: FormProps) {
+function DuplicateForm({
+  rejection: r,
+  recorded,
+  onSaved,
+  onClose,
+}: FormProps & { recorded: Rejection[] }) {
+  const [of, setOf] = useState(recorded.length === 1 ? recorded[0].id : '');
+  return (
+    <Shell
+      label="Mark as duplicate"
+      ready={!!of}
+      save={() => markDuplicate(r.id, { version: r.version, of })}
+      onSaved={onSaved}
+      onClose={onClose}
+    >
+      <Field label="The recorded decision" htmlFor={`duplicate-${r.id}`}>
+        <select
+          id={`duplicate-${r.id}`}
+          className={inputClass}
+          value={of}
+          onChange={(e) => setOf(e.target.value)}
+        >
+          <option value="">Choose…</option>
+          {recorded.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.letter?.fileName ?? 'Letter'} · decision of{' '}
+              {formatDate(x.decisionDate!)}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <p className="text-xs text-gray-500">
+        Only for another copy of the same decision. It ends the alarms for this
+        copy and changes nothing else.
+      </p>
+    </Shell>
+  );
+}
+
+function DismissForm({
+  rejection: r,
+  told,
+  onSaved,
+  onClose,
+}: FormProps & { told: boolean }) {
   const [reason, setReason] = useState('');
   return (
     <Shell
-      label="Not a rejection"
+      label={told ? 'Take back the entry' : 'Not a rejection'}
       danger
       ready={!!reason.trim()}
       save={() =>
@@ -827,6 +917,8 @@ function DismissForm({ rejection: r, onSaved, onClose }: FormProps) {
       <p className="text-xs text-gray-500">
         The alarms for this letter end and the letter waits for its next step
         again.
+        {told &&
+          ' The client was already told: their account drops the rejection, the updates go on, and a task to correct it with the client is created. No e-mail is sent.'}
       </p>
     </Shell>
   );

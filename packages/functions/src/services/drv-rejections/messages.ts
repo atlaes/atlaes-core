@@ -50,9 +50,9 @@ import { lockRejection, logEvent } from './tasks';
 import {
   BUTTON_LABEL,
   MESSAGE_TEXTS,
-  NOTHING_TO_DO,
   TEXT_VERSION,
   messageKind,
+  saysNothingToDo,
   writeMessage,
   type MessageKind,
 } from './texts';
@@ -124,7 +124,6 @@ async function claimOf(claimId: string) {
 }
 
 const written = (d: IsoDate | null) => (d ? formatLongDate(d) : null);
-const straight = (s: string) => s.replace(/[’‘]/g, "'");
 
 /** What has to be right before the client reads it. */
 async function problemsOf(
@@ -159,9 +158,9 @@ async function problemsOf(
     out.push(
       ...checkBeforeSend({ subject, body, customerTaskOpen: busy }).problems
     );
-  if (busy && all.some((s) => straight(s).includes(NOTHING_TO_DO)))
+  if (busy && all.some(saysNothingToDo))
     out.push(
-      'The text says there is nothing to do while something is asked of the client'
+      'The text says there is nothing to do while a request to the client is open: write the message again, or correct the text'
     );
   const promises = MESSAGE_TEXTS[kind].promise;
   if (promises && !m.promisedDate)
