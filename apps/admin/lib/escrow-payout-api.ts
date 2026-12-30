@@ -99,6 +99,8 @@ export interface EscrowRelease {
   releaseId: string;
   status: 'open' | 'signed';
   amountReceivedEur: number;
+  /** Its bank statement was refused; a manager had it booked. */
+  statementOverride?: { reason: string; by: string | null } | null;
   valueDate: string | null;
   clientAmountEur: number;
   /** Additional refund: fees the earlier payouts already charged. */

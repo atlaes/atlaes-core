@@ -82,6 +82,7 @@ const answers = (m: StatementColumnMap) =>
     m.reference,
     m.payer ?? null,
     m.amountSigned ?? null,
+    m.incomingColumn ?? null,
     Object.entries(m.meanings ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
   ]);
 
@@ -92,6 +93,8 @@ export async function saveLayout(
     firmId: string;
     headers: string[];
     columnMap: StatementColumnMap;
+    /** Of this file (./gate.ts); added to those confirmed before. */
+    profile: string[];
     actorId: string;
     importId: string;
   }
@@ -100,8 +103,23 @@ export async function saveLayout(
   if (
     now &&
     answers(now.columnMap as StatementColumnMap) === answers(input.columnMap)
-  )
+  ) {
+    const before = now.profile ?? [];
+    const added = input.profile.filter((f) => !before.includes(f));
+    if (!added.length) return now.id;
+    await tx
+      .update(statementLayouts)
+      .set({ profile: [...before, ...added] })
+      .where(eq(statementLayouts.id, now.id));
+    await tx.insert(auditLogs).values({
+      userId: input.actorId,
+      action: 'statement_layout_confirmed',
+      resource: 'law_firm',
+      resourceId: input.firmId,
+      details: { layoutId: now.id, importId: input.importId, added },
+    });
     return now.id;
+  }
   if (now)
     await tx
       .update(statementLayouts)
@@ -118,6 +136,7 @@ export async function saveLayout(
       layout: layoutKey(input.headers),
       layoutHash: layoutHash(input.headers),
       columnMap: input.columnMap,
+      profile: input.profile,
       confirmedBy: input.actorId,
     })
     .returning({ id: statementLayouts.id });
@@ -241,6 +260,7 @@ export async function withdrawLayout(input: {
         c.amount,
         c.reference,
         ...(c.payer ? [c.payer] : []),
+        ...(c.incomingColumn ? [c.incomingColumn] : []),
         ...Object.keys(c.meanings ?? {}),
       ].find((h) => !headers.includes(h))
     : undefined;

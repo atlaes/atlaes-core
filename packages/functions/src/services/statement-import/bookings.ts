@@ -9,7 +9,7 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { auditLogs } from '../../drizzle/schema/shared';
+import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
@@ -17,6 +17,8 @@ import {
   statementImports,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
+
+import type { OverrideNote } from './gate';
 
 export interface StatementBooking {
   lineId: string;
@@ -31,9 +33,49 @@ export interface StatementBooking {
   releaseId: string | null;
   /** Why it cannot be undone with its upload; null if it can. */
   blocked: string | null;
+  /** The file was refused and a manager had it booked. */
+  override: OverrideNote | null;
 }
 
 const SIGNED = 'The client has already signed the payment instruction.';
+
+export const overrideNote = (
+  reason: string | null,
+  by: string | null,
+  at: Date | null
+): OverrideNote | null =>
+  reason ? { reason, by, at: at?.toISOString() ?? null } : null;
+
+/** For the releases of a case: which ones come from an overridden file. */
+export async function overridesOfReleases(
+  releaseIds: string[]
+): Promise<Map<string, OverrideNote>> {
+  if (!releaseIds.length) return new Map();
+  const rows = await db
+    .select({
+      releaseId: fundsReceipts.payoutReleaseId,
+      reason: statementImports.overrideReason,
+      at: statementImports.overrideAt,
+      by: users.email,
+    })
+    .from(fundsReceipts)
+    .innerJoin(
+      statementLines,
+      eq(statementLines.id, fundsReceipts.statementLineId)
+    )
+    .innerJoin(
+      statementImports,
+      eq(statementImports.id, statementLines.importId)
+    )
+    .leftJoin(users, eq(users.id, statementImports.overrideBy))
+    .where(inArray(fundsReceipts.payoutReleaseId, releaseIds));
+  return new Map(
+    rows.flatMap((r) => {
+      const note = overrideNote(r.reason, r.by, r.at);
+      return note && r.releaseId ? [[r.releaseId, note] as const] : [];
+    })
+  );
+}
 
 export async function bookingsOf(
   importIds: string[]
@@ -53,6 +95,9 @@ export async function bookingsOf(
       lastName: claimsTable.lastName,
       releaseId: payoutReleases.id,
       status: payoutReleases.status,
+      overrideReason: statementImports.overrideReason,
+      overrideAt: statementImports.overrideAt,
+      overrideBy: users.email,
     })
     .from(fundsReceipts)
     .innerJoin(
@@ -64,6 +109,7 @@ export async function bookingsOf(
       eq(statementImports.id, statementLines.importId)
     )
     .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
+    .leftJoin(users, eq(users.id, statementImports.overrideBy))
     .leftJoin(
       payoutReleases,
       eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
@@ -80,26 +126,37 @@ export async function bookingsOf(
         .from(fundsReceipts)
         .where(inArray(fundsReceipts.payoutReleaseId, releaseIds))
     : [];
-  return rows.map(({ firstName, lastName, status, ...r }) => ({
-    ...r,
-    amount: Number(r.amount),
-    reference: r.reference ?? '',
-    name: [firstName, lastName].filter(Boolean).join(' '),
-    blocked:
-      status === 'signed'
-        ? SIGNED
-        : status !== 'open'
-          ? 'There is no open payment instruction for it.'
-          : inRelease.some(
-                (x) =>
-                  x.releaseId === r.releaseId &&
-                  !rows.some(
-                    (o) => o.lineId === x.lineId && o.importId === r.importId
-                  )
-              )
-            ? 'Its payment instruction also covers money that is not from this file.'
-            : null,
-  }));
+  return rows.map(
+    ({
+      firstName,
+      lastName,
+      status,
+      overrideReason,
+      overrideAt,
+      overrideBy,
+      ...r
+    }) => ({
+      ...r,
+      override: overrideNote(overrideReason, overrideBy, overrideAt),
+      amount: Number(r.amount),
+      reference: r.reference ?? '',
+      name: [firstName, lastName].filter(Boolean).join(' '),
+      blocked:
+        status === 'signed'
+          ? SIGNED
+          : status !== 'open'
+            ? 'There is no open payment instruction for it.'
+            : inRelease.some(
+                  (x) =>
+                    x.releaseId === r.releaseId &&
+                    !rows.some(
+                      (o) => o.lineId === x.lineId && o.importId === r.importId
+                    )
+                )
+              ? 'Its payment instruction also covers money that is not from this file.'
+              : null,
+    })
+  );
 }
 
 export interface UndoResult {

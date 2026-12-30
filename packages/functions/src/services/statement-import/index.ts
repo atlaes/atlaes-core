@@ -78,7 +78,16 @@ import {
   type MatchReason,
 } from './match';
 import type { DirectionQuestion } from './direction';
-import { implausible, layoutEffect, type LayoutEffect } from './effect';
+import { layoutEffect, type LayoutEffect } from './effect';
+import {
+  misfits,
+  needsManager,
+  profileOf,
+  refusalsOf,
+  waitsFor,
+  type Override,
+  type OverrideDetails,
+} from './gate';
 import { activeLayout, correctionFor, saveLayout } from './layouts';
 import { readStatementGrid, statementLineHash } from './parse';
 import { lockStatements, receiveStatement } from './receive';
@@ -116,7 +125,7 @@ export interface StatementPreview {
   suggestedMap: Partial<StatementColumnMap>;
   /** For this choice of columns (default: the suggested one). */
   questions: DirectionQuestion[];
-  /** Why this choice is not accepted. */
+  /** Why this choice is not accepted, except from a manager (./gate.ts). */
   refusals: string[];
   /** Of the whole file; null while a question is open. */
   effect: LayoutEffect | null;
@@ -179,17 +188,6 @@ const similarNote = (credits: SimilarCredit[]) =>
 
 const directionNote = (amount: number, reason: string | null) =>
   `The file does not say for certain whether these EUR ${amount.toFixed(2)} came in or went out, so nothing was booked. ${reason ?? ''} Compare it with the bank statement: record it on the case by hand if it came in, dismiss this row if it went out.`;
-
-/** Why the file waits until staff have looked at its columns. */
-const waitsFor = (questions: DirectionQuestion[]) =>
-  [
-    'Nothing was booked: this file does not say clearly which payments came in and which went out.',
-    ...questions.map((q) =>
-      q.kind === 'signed'
-        ? 'Say how it shows outgoing payments.'
-        : `Say what the column "${q.header}" means (${q.values.join(', ')}).`
-    ),
-  ].join(' ');
 
 const usableMap = (map: unknown): StatementColumnMap | null =>
   isCompleteMap(map as Partial<StatementColumnMap> | null)
@@ -346,13 +344,18 @@ export class StatementImportService {
       questions: usable
         ? extractRows(
             grid,
-            { ...usable, amountSigned: undefined, meanings: undefined },
+            {
+              ...usable,
+              amountSigned: undefined,
+              meanings: undefined,
+              incomingColumn: undefined,
+            },
             headerRowIndex
           ).questions
         : [],
       refusals:
         usable && parsed
-          ? implausible(grid, headerRowIndex, usable, parsed)
+          ? refusalsOf(grid, headerRowIndex, usable, parsed, needsManager)
           : [],
       effect:
         parsed && !parsed.questions.length ? layoutEffect(parsed.rows) : null,
@@ -429,7 +432,8 @@ export class StatementImportService {
    * Turns a stored file into statement lines and books what is matched.
    * Can be repeated at any time: the rows of a file are written once, a
    * second run only finishes bookings that stopped halfway. Returns why the
-   * given columns were refused, else null.
+   * given columns were refused, else null. A refused file is booked only with
+   * the `override` of a manager.
    */
   static async process(
     importId: string,
@@ -437,8 +441,10 @@ export class StatementImportService {
     given: {
       buf?: Buffer;
       columnMap?: Partial<StatementColumnMap> | null;
+      override?: Override | null;
     } = {}
   ): Promise<string | null> {
+    if (given.override) await assertMay(actorId, 'money.reassign');
     const imp = await this.importRow(importId);
     if (imp.state === 'done') {
       await this.finishImport(importId, actorId);
@@ -485,26 +491,63 @@ export class StatementImportService {
         payer: map.payer ?? null,
         amountSigned: map.amountSigned,
         meanings: map.meanings,
+        incomingColumn: map.incomingColumn,
         layout: layoutKey(headers),
       };
       const parsed = extractRows(grid, columnMap, headerRowIndex);
-      const refusals = implausible(grid, headerRowIndex, columnMap, parsed);
-      if (refusals.length) {
-        const why = `Nothing was booked. ${refusals.join(' ')}`;
+      const refusals = refusalsOf(
+        grid,
+        headerRowIndex,
+        columnMap,
+        parsed,
+        needsManager
+      );
+      const waits = parsed.questions.length > 0;
+      if (refusals.length && (waits || !given.override)) {
+        const why = `Nothing was booked. ${refusals.join(' ')} A manager can have it booked with a written reason.`;
         await notDone('needs_columns', why);
         return saved ? null : why;
       }
-      if (parsed.questions.length) {
+      if (waits) {
         await notDone('needs_columns', waitsFor(parsed.questions));
         return null;
       }
+      const profile = profileOf(grid, headerRowIndex, columnMap, parsed);
+      const differs = saved ? misfits(saved.profile, profile) : [];
+      if (differs.length) {
+        await notDone(
+          'needs_columns',
+          `Nothing was booked: this file differs from those the saved answer was confirmed on. ${differs.join(' ')} Check the columns and confirm them again.`
+        );
+        return null;
+      }
+      const seen = given.override?.incoming;
+      const { incoming, outgoing, unclear, period } = layoutEffect(parsed.rows);
+      if (
+        refusals.length &&
+        (incoming.count !== seen?.count || incoming.total !== seen.total)
+      )
+        return 'Nothing was booked: the figures of the file are not the ones you confirmed. Check them again.';
+      const override =
+        refusals.length && given.override
+          ? {
+              reason: given.override.reason,
+              details: {
+                refusals,
+                incoming: { count: incoming.count, total: incoming.total },
+                outgoing: { count: outgoing.count, total: outgoing.total },
+                unclear: unclear.count,
+                period,
+              },
+            }
+          : null;
       const head = grid
         .slice(0, headerRowIndex)
         .map((r) => (r ?? []).map(cellText).filter(Boolean).join(' '));
       const rows = await this.storeLines(
         imp,
         { fileKind: kind, columnMap },
-        { headers, savedId: saved?.id ?? null, actorId },
+        { headers, savedId: saved?.id ?? null, actorId, profile, override },
         parsed.rows,
         head,
         countFile(
@@ -570,7 +613,13 @@ export class StatementImportService {
     imp: StatementImportRow,
     file: { fileKind: string; columnMap: StatementColumnMap },
     /** Without `savedId` the answers are new and are saved with the rows. */
-    answer: { headers: string[]; savedId: string | null; actorId: string },
+    answer: {
+      headers: string[];
+      savedId: string | null;
+      actorId: string;
+      profile: string[];
+      override: { reason: string; details: OverrideDetails } | null;
+    },
     parsedRows: StatementRow[],
     head: string[],
     inFileItself: FileCount
@@ -617,8 +666,22 @@ export class StatementImportService {
           firmId,
           headers: answer.headers,
           columnMap: file.columnMap,
+          profile: answer.profile,
           actorId: answer.actorId,
           importId,
+        });
+      if (answer.override)
+        await tx.insert(auditLogs).values({
+          userId: answer.actorId,
+          action: 'statement_refusal_overridden',
+          resource: 'law_firm',
+          resourceId: firmId,
+          details: {
+            importId,
+            fileName: imp.fileName,
+            reason: answer.override.reason,
+            ...answer.override.details,
+          },
         });
       const sameLines: StatementLineRow[] = hashes.length
         ? await tx
@@ -696,6 +759,14 @@ export class StatementImportService {
         .set({
           ...file,
           layoutId,
+          ...(answer.override
+            ? {
+                overrideReason: answer.override.reason,
+                overrideBy: answer.actorId,
+                overrideAt: new Date(),
+                overrideDetails: answer.override.details,
+              }
+            : {}),
           state: 'done',
           error: null,
           processedAt: new Date(),

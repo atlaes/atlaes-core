@@ -216,11 +216,15 @@ export const effectGroups = (e: ColumnEffect) => [
   },
 ];
 
-/** Often right, but also what a wrong answer looks like. */
-export const effectWarning = (e: ColumnEffect): string | null =>
-  e.incoming.count > 0 && e.outgoing.count === 0
-    ? 'No row would count as outgoing. Check on the bank statement that the file really holds incoming payments only.'
-    : null;
+/** "Bookings from 01.12.2026 to 05.12.2026." */
+export const effectPeriod = (e: ColumnEffect): string =>
+  e.period
+    ? `Bookings from ${day(e.period.from)} to ${day(e.period.to)}.`
+    : 'No row has a date.';
+
+/** On everything booked from a file that was refused. */
+export const overrideText = (reason: string, by?: string | null): string =>
+  `The bank statement was refused and booked by a manager${by ? ` (${by})` : ''}: ${reason}`;
 
 /** A saved answer in sentences. */
 export function layoutText(m: ColumnMap): string[] {
@@ -233,6 +237,9 @@ export function layoutText(m: ColumnMap): string[] {
             ? 'Outgoing amounts have a minus; every other amount came in.'
             : 'The file does not show outgoing payments; every row waits.',
         ]),
+    ...(m.incomingColumn
+      ? [`Incoming payments are in the column "${m.incomingColumn}".`]
+      : []),
     ...Object.entries(m.meanings ?? {}).map(([header, meaning]) =>
       meaning === 'marks'
         ? `"${header}" says whether the payment came in or went out.`

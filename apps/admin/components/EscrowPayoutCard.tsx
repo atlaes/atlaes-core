@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { overrideText } from '@/lib/funds-received-rules';
 import {
   clearReleaseDestination,
   clearReleaseReview,
@@ -973,6 +974,11 @@ function ReleaseRow({
               : 'No invoice: the maximum fee is already paid'}
         </span>
       </div>
+      {r.statementOverride && (
+        <p className="break-words text-xs text-amber-900">
+          {overrideText(r.statementOverride.reason, r.statementOverride.by)}
+        </p>
+      )}
       {r.additional && (
         <p className="text-xs text-gray-500">
           {r.additional.priorFees

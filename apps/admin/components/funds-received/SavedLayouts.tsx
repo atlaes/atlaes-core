@@ -261,6 +261,26 @@ function WithdrawForm({
               <option value="false">Are not shown: every row waits</option>
             </select>
           </Field>
+          <Field label="Incoming payments are in" htmlFor={`fix-in-${l.id}`}>
+            <select
+              id={`fix-in-${l.id}`}
+              className={inputClass}
+              value={map.incomingColumn ?? ''}
+              onChange={(e) =>
+                setMap((m) => ({
+                  ...m,
+                  incomingColumn: e.target.value || undefined,
+                }))
+              }
+            >
+              <option value="">The amount column</option>
+              {l.headers.map((h) => (
+                <option key={h} value={h}>
+                  {h}
+                </option>
+              ))}
+            </select>
+          </Field>
           {Object.entries(map.meanings ?? {}).map(([header, meaning]) => (
             <Field
               key={header}

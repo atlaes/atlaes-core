@@ -16,6 +16,7 @@ import {
   type DirectionQuestion,
   type DirectionRule,
 } from './direction';
+import { balanceLine } from './balance-line';
 import type { CellValue } from './xlsx';
 
 export const STATEMENT_FIELDS = [
@@ -150,7 +151,9 @@ export function tableHeaders(
 /**
  * A row below the header that is a heading again: a second table, perhaps
  * with its columns in another order. Reading it with the first heading would
- * swap Soll and Haben, so such a file is refused as a whole.
+ * swap Soll and Haben, so such a file is refused as a whole. A heading is
+ * known by its labels, or by words where the other rows have their amounts
+ * and dates.
  */
 export function refuseSecondTable(
   grid: CellValue[][],
@@ -164,8 +167,39 @@ export function refuseSecondTable(
       .map(normalizeLabel)
       .filter(Boolean)
   );
+  const isValue = (c: CellValue | undefined) =>
+    !!parseStatementDate(c) || parseAmount(c) != null;
+  const isWords = (c: CellValue | undefined) =>
+    /\p{L}{2}/u.test(cellText(c)) && !isValue(c);
+  const below = grid.slice(headerRowIndex + 1).map((r) => r ?? []);
+  /** Columns in which at least half of the cells are read by `reads`. */
+  const columnsOf = (reads: (c: CellValue | undefined) => boolean) =>
+    tableHeaders(grid, headerRowIndex).flatMap((_, i) => {
+      const cells = below.map((r) => r[i]).filter((c) => cellText(c));
+      return cells.length && cells.filter(reads).length * 2 >= cells.length
+        ? [i]
+        : [];
+    });
+  const amounts = columnsOf((c) => parseAmount(c) != null);
+  const values = [
+    ...new Set([...amounts, ...columnsOf((c) => !!parseStatementDate(c))]),
+  ];
+  const firstPayment = below.findIndex((r) => r.some(isValue));
+  const secondTable = (r: number, cells: CellValue[]) =>
+    new Error(
+      `Invalid file: it holds more than one table. Row ${r + 1} is a heading again (${cells.map(cellText).join(', ')}). Nothing was booked. Upload each table as a file of its own.`
+    );
   for (let r = headerRowIndex + 1; r < grid.length; r++) {
-    const cells = (grid[r] ?? []).filter((c) => cellText(c));
+    const row = grid[r] ?? [];
+    const cells = row.filter((c) => cellText(c));
+    if (
+      firstPayment >= 0 &&
+      r > headerRowIndex + 1 + firstPayment &&
+      amounts.some((i) => isWords(row[i])) &&
+      values.filter((i) => isWords(row[i])).length >
+        values.filter((i) => isValue(row[i])).length
+    )
+      throw secondTable(r, cells);
     // A payment has a date and an amount, a heading has neither.
     if (cells.some((c) => parseStatementDate(c) || parseAmount(c) != null))
       continue;
@@ -175,10 +209,7 @@ export function refuseSecondTable(
         .filter((c) => own.has(normalizeLabel(c)) || isKnownHeading(c))
         .map((c) => normalizeLabel(c) || c)
     );
-    if (labels.size >= 2)
-      throw new Error(
-        `Invalid file: it holds more than one table. Row ${r + 1} is a heading again (${cells.map(cellText).join(', ')}). Nothing was booked. Upload each table as a file of its own.`
-      );
+    if (labels.size >= 2) throw secondTable(r, cells);
   }
 }
 
@@ -351,6 +382,7 @@ export interface ParsedStatement {
   headerRowIndex: number;
   /** Where the amounts are: the chosen column, then separate Soll/Haben. */
   amountColumns: number[];
+  pair: [string, string] | null;
   /** Staff have to answer these before any row counts. */
   questions: DirectionQuestion[];
   rows: StatementRow[];
@@ -404,6 +436,14 @@ export function extractRows(
       line,
       valueDate: parseStatementDate(cells[iDate]),
       ...direction.read(cells),
+      ...(balanceLine(cells)
+        ? {
+            direction: 'unknown' as const,
+            amount: null,
+            rule: null,
+            reason: 'This row is a balance, not a payment.',
+          }
+        : {}),
       reference: cellText(cells[iRef]).replace(/\s+/g, ' '),
       payer: iPayer >= 0 ? cellText(cells[iPayer]).replace(/\s+/g, ' ') : '',
       raw,
@@ -413,6 +453,7 @@ export function extractRows(
     headers,
     headerRowIndex,
     amountColumns: direction.amountColumns,
+    pair: direction.pair,
     questions: direction.questions,
     rows,
   };

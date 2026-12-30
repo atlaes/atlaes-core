@@ -9,7 +9,13 @@ import {
   FUNDS_KEY,
   getPayments,
 } from '@/lib/funds-received-api';
-import { day, eur, LINE_STATES, payoutText } from '@/lib/funds-received-rules';
+import {
+  day,
+  eur,
+  LINE_STATES,
+  overrideText,
+  payoutText,
+} from '@/lib/funds-received-rules';
 import {
   Button,
   EmptyState,
@@ -124,6 +130,11 @@ export function AllPaymentsTab() {
                     <StatusDot tone={LINE_STATES[p.status].tone}>
                       {LINE_STATES[p.status].label}
                     </StatusDot>
+                    {p.overrideReason && (
+                      <span className="block whitespace-normal break-words text-xs text-amber-900">
+                        {overrideText(p.overrideReason)}
+                      </span>
+                    )}
                   </Td>
                   <Td nowrap={false}>
                     {p.case ? (

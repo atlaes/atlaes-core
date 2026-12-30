@@ -89,6 +89,8 @@ export const statementLayouts = claims.table('statement_layouts', {
   withdrawReason: text('withdraw_reason'),
   /** The right answer by the manager who withdrew it; only a suggestion. */
   correction: jsonb('correction'),
+  /** Facts about the files it was confirmed on (statement-import/gate.ts). */
+  profile: jsonb('profile').$type<string[]>(),
 });
 
 export const statementImports = claims.table(
@@ -137,6 +139,14 @@ export const statementImports = claims.table(
       'rows' | 'file' | 'staff'
     >(),
     periodNote: text('period_note'),
+    // Migration 0096: a manager had the file booked although it was refused.
+    overrideReason: text('override_reason'),
+    overrideBy: uuid('override_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    overrideAt: timestamp('override_at', { withTimezone: true }),
+    /** The refusals and the figures the manager confirmed. */
+    overrideDetails: jsonb('override_details'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   },
   (t) => ({

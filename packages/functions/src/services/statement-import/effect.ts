@@ -1,18 +1,18 @@
 /**
  * What the answers of staff about a layout would do to the whole file,
- * shown before they confirm, and the answers that cannot be true. Those are
- * refused by the server, whoever gives them, and a saved answer that cannot
- * be true for a later file is not used for it.
+ * shown before they confirm, and amount columns that cannot be right. What
+ * else is refused, and who gets past it: ./gate.ts.
  */
 
 import {
+  bookingDateOf,
   parseAmount,
   tableHeaders,
-  type ParsedStatement,
   type StatementColumnMap,
   type StatementRow,
 } from './columns';
 import { isBalanceHeading, isDebitHeading } from './direction';
+import type { Period } from './coverage';
 import type { CellValue } from './xlsx';
 
 export const EFFECT_SAMPLE = 5;
@@ -37,6 +37,8 @@ export interface LayoutEffect {
   incoming: EffectGroup;
   outgoing: EffectGroup;
   unclear: Omit<EffectGroup, 'total'>;
+  /** First and last booking in the file. */
+  period: Period | null;
 }
 
 const NO_DATE = 'The value date could not be read.';
@@ -61,7 +63,11 @@ export function layoutEffect(rows: StatementRow[]): LayoutEffect {
   const unclear = (r: StatementRow) =>
     r.direction === 'unknown' || r.amount == null || !r.valueDate;
   const { count, rows: first } = group(rows.filter(unclear));
+  const days = rows
+    .flatMap((r) => bookingDateOf(r.raw) ?? r.valueDate ?? [])
+    .sort();
   return {
+    period: days.length ? { from: days[0], to: days[days.length - 1] } : null,
     incoming: group(
       rows.filter((r) => !unclear(r) && r.direction === 'credit')
     ),
@@ -102,12 +108,11 @@ export function isRunningBalance(
   );
 }
 
-/** Why this choice of columns and answers cannot be right; empty if it can. */
+/** Why the chosen amount column cannot be right; empty if it can. */
 export function implausible(
   grid: CellValue[][],
   headerRowIndex: number,
-  map: StatementColumnMap,
-  parsed: ParsedStatement
+  map: StatementColumnMap
 ): string[] {
   const headers = tableHeaders(grid, headerRowIndex);
   const rows = grid.slice(headerRowIndex + 1);
@@ -130,20 +135,6 @@ export function implausible(
   if (isDebitHeading(map.amount))
     return [
       `The column "${map.amount}" holds outgoing payments. Choose the column with the incoming amounts.`,
-    ];
-  // An empty debit column is normal in a file with incoming payments only.
-  const debit = headers.find(
-    (h, i) =>
-      others.includes(i) && isDebitHeading(h) && rows.some((r) => cents(r?.[i]))
-  );
-  if (
-    debit &&
-    !parsed.questions.length &&
-    parsed.rows.some((r) => r.direction === 'credit') &&
-    !parsed.rows.some((r) => r.direction === 'debit')
-  )
-    return [
-      `Every payment would count as incoming, but the column "${debit}" shows outgoing ones. Check the columns and answers.`,
     ];
   return [];
 }

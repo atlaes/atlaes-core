@@ -505,6 +505,13 @@
       "when": 1799003700000,
       "tag": "0095_statement_layouts",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1799003800000,
+      "tag": "0096_statement_overrides",
+      "breakpoints": true
     }
   ]
 }

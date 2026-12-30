@@ -1219,6 +1219,9 @@ export class PayoutEscrowService {
       if (r.status === 'open' && r.matchedAt)
         ended.set(r.id, await endedCauses(claim, r.id));
     const invited = await inviteDecisions(claimId);
+    const { overridesOfReleases } =
+      await import('../statement-import/bookings');
+    const overrides = await overridesOfReleases(releases.map((r) => r.id));
     // Who approved a match by hand; 'auto' and 'backfill' are no people.
     const approverIds = releases.flatMap((r) =>
       r.matchedBy && r.matchNote ? [r.matchedBy] : []
@@ -1420,6 +1423,8 @@ export class PayoutEscrowService {
         .map((r) => ({
           releaseId: r.id,
           status: r.status,
+          // Its bank statement was refused and a manager had it booked.
+          statementOverride: overrides.get(r.id) ?? null,
           amountReceivedEur: Number(r.amountReceivedEur),
           valueDate: r.valueDate ?? null,
           // Additional refund: what earlier payouts already charged.

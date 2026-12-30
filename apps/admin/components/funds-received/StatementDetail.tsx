@@ -27,9 +27,10 @@ import {
   canProcess,
   day,
   effectGroups,
-  effectWarning,
+  effectPeriod,
   eur,
   LINE_STATES,
+  overrideText,
   PERIOD_SOURCES,
   periodText,
   questionsToAsk,
@@ -47,7 +48,6 @@ import {
   Th,
   inputClass,
 } from '@/components/ui';
-
 import { UndoForm } from './UndoForm';
 
 /** One bank statement: what became of every row, and what staff can do. */
@@ -74,6 +74,16 @@ export function StatementDetail({ id }: { id: string }) {
         <p className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
           {problem}
         </p>
+      )}
+      {s.override && (
+        <div className="break-words rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p>{overrideText(s.override.reason, s.override.by)}</p>
+          {s.override.refusals.map((text) => (
+            <p key={text} className="mt-1 text-xs">
+              {text}
+            </p>
+          ))}
+        </div>
       )}
       <Original statement={s} />
       {canProcess(s) && <ProcessForm key={s.state} statement={s} />}
@@ -132,19 +142,32 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
     retry: false,
   });
   const shown = suggested.data && (tried.data ?? suggested.data);
-  const ready =
-    !suggested.data ||
-    (chosen &&
-      !tried.isPlaceholderData &&
-      !!tried.data?.effect &&
-      !tried.data.refusals.length);
+  const checked = chosen && !tried.isPlaceholderData ? tried.data : undefined;
+  const effect = checked?.effect;
+  const refused = !!checked?.refusals.length;
+  const ready = !suggested.data || (!!effect && !refused);
   const setMeaning = (header: string, meaning: ColumnMeaning) =>
     setPicked((p) => ({
       ...p,
       meanings: { ...map.meanings, ...p.meanings, [header]: meaning },
     }));
+  const manager = useCan()('money.reassign');
+  const [reason, setReason] = useState('');
   const run = useMutation({
-    mutationFn: () => processStatement(s.id, shown ? answer : undefined),
+    mutationFn: () =>
+      processStatement(
+        s.id,
+        shown ? answer : undefined,
+        refused && effect
+          ? {
+              reason: reason.trim(),
+              incoming: {
+                count: effect.incoming.count,
+                total: effect.incoming.total ?? 0,
+              },
+            }
+          : undefined
+      ),
     onSettled: () => qc.invalidateQueries({ queryKey: [FUNDS_KEY] }),
   });
   if (suggested.isLoading || tried.isLoading) return <Spinner />;
@@ -237,6 +260,32 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
                   </option>
                 </select>
               </Field>
+            ) : q.kind === 'pair' ? (
+              <Field
+                key="pair"
+                label="Which column holds the incoming payments?"
+                htmlFor={`pair-${s.id}`}
+              >
+                <select
+                  id={`pair-${s.id}`}
+                  required
+                  className={inputClass}
+                  value={map.incomingColumn ?? ''}
+                  onChange={(e) =>
+                    setPicked((p) => ({
+                      ...p,
+                      incomingColumn: e.target.value || undefined,
+                    }))
+                  }
+                >
+                  <option value="">Choose</option>
+                  {q.headers.map((h) => (
+                    <option key={h} value={h}>
+                      {h}
+                    </option>
+                  ))}
+                </select>
+              </Field>
             ) : (
               <Field
                 key={`column-${q.header}`}
@@ -269,7 +318,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               fallback="Could not check the columns"
             />
           )}
-          {tried.data?.refusals.map((text) => (
+          {checked?.refusals.map((text) => (
             <p
               key={text}
               role="alert"
@@ -278,9 +327,30 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               {text}
             </p>
           ))}
-          {chosen && tried.data?.effect && !tried.data.refusals.length && (
-            <Effect effect={tried.data.effect} />
-          )}
+          {effect && <Effect effect={effect} />}
+          {refused &&
+            effect &&
+            (manager ? (
+              <Field
+                label="Why is it right all the same? Compare the figures with the bank statement first. The reason is kept with every booking."
+                htmlFor={`override-${s.id}`}
+              >
+                <input
+                  id={`override-${s.id}`}
+                  required
+                  minLength={3}
+                  maxLength={500}
+                  className={inputClass}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </Field>
+            ) : (
+              <p className="text-sm text-gray-700">
+                Check the columns and answers. If they are right, a manager has
+                to confirm this file.
+              </p>
+            ))}
           <p className="text-xs text-gray-500">
             Your answers are kept for later files with exactly these columns.
             Rows that do not say clearly whether the money came in are not
@@ -292,12 +362,14 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         type="submit"
         size="sm"
         variant="primary"
-        disabled={run.isPending || !ready}
+        disabled={run.isPending || !(ready || (refused && effect && manager))}
       >
         {run.isPending
           ? 'Processing…'
           : shown
-            ? 'Confirm and process'
+            ? refused && manager
+              ? 'Book it with this reason'
+              : 'Confirm and process'
             : 'Process again'}
       </Button>
       {run.isError && (
@@ -309,17 +381,12 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
 
 /** What confirming would do to the whole file, worked out by the server. */
 function Effect({ effect }: { effect: ColumnEffect }) {
-  const warning = effectWarning(effect);
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
       <h3 className="text-sm font-medium text-gray-900">
         If you confirm, this is how the whole file is read
       </h3>
-      {warning && (
-        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {warning}
-        </p>
-      )}
+      <p className="text-sm text-gray-700">{effectPeriod(effect)}</p>
       {effectGroups(effect).map((g) => (
         <div key={g.key}>
           <p className="text-sm font-medium text-gray-800">{g.label}</p>

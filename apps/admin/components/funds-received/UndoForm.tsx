@@ -11,7 +11,7 @@ import {
   type BankStatement,
   type StatementBooking,
 } from '@/lib/funds-received-api';
-import { day, eur } from '@/lib/funds-received-rules';
+import { day, eur, overrideText } from '@/lib/funds-received-rules';
 import { Button, ErrorText, Field, inputClass } from '@/components/ui';
 
 /** Managers: take back everything this upload booked. */
@@ -164,6 +164,8 @@ export function BookingList({
               </>
             )}
             {b.blocked && ` · ${b.blocked}`}
+            {b.override &&
+              ` · ${overrideText(b.override.reason, b.override.by)}`}
           </li>
         ))}
       </ul>
