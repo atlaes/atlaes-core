@@ -69,6 +69,7 @@ import {
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
 import { PayoutSummaryService } from '../payout-flow/summary';
+import { PayoutCompletionService } from '../payout-flow/completion';
 import {
   executionStage,
   holdStep,
@@ -154,7 +155,7 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   review_late_document: 'Review due soon: decision received late',
   review_overdue: 'Decision review overdue',
   review_issue: 'Client reported an issue with the decision',
-  no_signature: 'No payment instruction 30 days after the invitation',
+  no_signature: 'Payment instruction still not signed',
   ended_claim_payout:
     'Payout matched on a rejected/withdrawn claim: decide whether to invite the client',
   transfer_record_incomplete: 'Record the TransferMate onward payment',
@@ -188,6 +189,8 @@ const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
   'confirmation_pending',
   'summary_pending',
   'bank_change_hold',
+  // GPR only, see retireStateTasks.
+  'no_signature',
   ...REFUND_TASK_KINDS,
 ];
 
@@ -211,6 +214,7 @@ export class PayoutEmailService {
     claimId: string,
     now: Date = new Date()
   ): Promise<PlannedAction[]> {
+    await PayoutCompletionService.sync(claimId, now);
     try {
       let snap = await this.snapshot(claimId, now);
       if (!snap) return [];
@@ -225,7 +229,7 @@ export class PayoutEmailService {
       )
         snap = (await this.snapshot(claimId, now)) ?? snap;
       const actions = planPayoutActions(snap.plan);
-      await this.retireStateTasks(claimId, actions, !!snap.decision);
+      await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
       for (const a of actions) {
         try {
@@ -500,6 +504,8 @@ export class PayoutEmailService {
         forecastOn: forecast.get(r.id) ?? null,
         delayUpdateBy: activeDelay(r)?.updateBy ?? null,
         version: r.instructionVersion,
+        completed: !!r.completedAt,
+        oldReminders: r.oldReminders,
         hold: hold
           ? {
               step: holdStep(
@@ -582,8 +588,9 @@ export class PayoutEmailService {
   private static async retireStateTasks(
     claimId: string,
     actions: PlannedAction[],
-    decisionOnFile: boolean
+    snap: Snapshot
   ): Promise<void> {
+    const decisionOnFile = !!snap.decision;
     const current = new Set(
       actions.flatMap((a) =>
         a.kind === 'task' && STATE_TASK_KINDS.includes(a.task) ? [a.key] : []
@@ -601,6 +608,13 @@ export class PayoutEmailService {
       );
     for (const row of rows) {
       if (current.has(row.dedupeKey)) continue;
+      // CompanyPension keeps this one until staff close it.
+      // Closed by staff it stays closed: one follow-up per instruction.
+      if (
+        row.kind === 'no_signature' &&
+        (!snap.plan.gated || row.status !== 'open')
+      )
+        continue;
       // Opened by the client ("I have not received it"), not by the
       // planner: over when a decision is on file.
       if (!decisionOnFile && row.dedupeKey.startsWith('decision_not_received:'))

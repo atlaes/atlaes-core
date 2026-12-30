@@ -116,9 +116,19 @@ export interface PlannerRelease {
   delayUpdateBy?: IsoDate | null;
   /** Above 1: the client signs again after a bank change. */
   version?: number;
+  /** Invited before the reminders on days 3, 7 and 14 (GPR). */
+  oldReminders?: boolean;
+  /** Payout completed (payout-flow/completion.ts). */
+  completed?: boolean;
   /** Hold on this release: what staff do next (null: the client's turn). */
   hold?: { step: HoldStep; since: IsoDate } | null;
 }
+
+/** GPR payouts invited before the launch schedule finish on the old one. */
+export const OLD_SIGNING_REMINDERS = {
+  reminderDays: [7, 14],
+  followUpDays: 30,
+} as const;
 
 /** Part of the event keys: a new instruction has its own reminders. */
 const instructionKey = (r: Pick<PlannerRelease, 'id' | 'version'>): string =>
@@ -395,6 +405,7 @@ function planSignedPayout(
   const arrival = expectedArrival(r, c.timers);
   if (
     arrival &&
+    !r.completed &&
     (has(`E4:${r.id}`) || has(`E4D:${r.id}`)) &&
     c.today >= addWorkingDays(arrival, c.timers.arrivalCheckWorkingDays)
   )
@@ -587,21 +598,26 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
 
   // 4. Payout reminders on day 7 / 14 after the invitation. Several due
   //    at once (after a pause) → only the latest goes; the rest settle.
+  //    GPR (launch handover ch. 08): days 3, 7 and 14; the first one is the
+  //    gentle reminder.
   let combinedReview = false;
+  const signing =
+    c.gated && open?.oldReminders
+      ? OLD_SIGNING_REMINDERS
+      : { reminderDays: t.reminderDays, followUpDays: t.followUpDays };
+  const schedule = [...signing.reminderDays].sort((a, b) => a - b);
   //    Gated: not while the release is held for staff; the client could
   //    neither see the amounts nor sign.
-  if (
-    open &&
-    open.invitedOn &&
+  const canSign =
     !c.payoutHold &&
     !c.signingPaused &&
     !c.contactPaused &&
-    (!c.gated || (open.matched && open.signable))
-  ) {
+    (!c.gated || (!!open?.matched && open.signable));
+  if (open && open.invitedOn && canSign) {
     const elapsed = diffDays(open.invitedOn, c.today);
-    const due = [...t.reminderDays]
-      .sort((a, b) => a - b)
-      .filter((n) => n > 0 && elapsed >= n && elapsed < t.followUpDays);
+    const due = schedule.filter(
+      (n) => n > 0 && elapsed >= n && elapsed < signing.followUpDays
+    );
     const latest = due[due.length - 1];
     if (latest !== undefined && !has(`E2:${instructionKey(open)}:${latest}`)) {
       const earlier = due
@@ -613,7 +629,13 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
         diffDays(c.today, d!.reviewBy) <= t.reviewReminderDaysBefore;
       combinedReview = reviewReminderDue;
       email(
-        c.gated ? 'E2R' : reviewOpen ? 'E2A' : 'E2C',
+        c.gated
+          ? latest === schedule[0] && !open.oldReminders
+            ? 'E2G'
+            : 'E2R'
+          : reviewOpen
+            ? 'E2A'
+            : 'E2C',
         `E2:${instructionKey(open)}:${latest}`,
         open.id,
         {
@@ -668,16 +690,17 @@ export function planPayoutActions(c: PlannerCase): PlannedAction[] {
       true
     );
 
-  // 7. No signature 30 days after the invitation: personal follow-up.
+  // 7. Still no signature (GPR: day 21): one personal follow-up. GPR: not
+  //    while the client could not sign or must not be contacted.
   if (
     open &&
     open.invitedOn &&
-    !c.signingPaused &&
-    diffDays(open.invitedOn, c.today) >= t.followUpDays
+    (c.gated ? canSign : !c.signingPaused) &&
+    diffDays(open.invitedOn, c.today) >= signing.followUpDays
   )
     task(
       'no_signature',
-      `no_signature:${open.id}`,
+      `no_signature:${instructionKey(open)}`,
       `The payment instruction is still unsigned ${diffDays(open.invitedOn, c.today)} days after the payout invitation. Contact the client personally and set the next contact date.`,
       open.id
     );

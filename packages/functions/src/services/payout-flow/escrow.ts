@@ -53,6 +53,7 @@ import {
   type ReceiptSource,
 } from './missing-payment';
 import { checkPeriods } from './periods';
+import { PayoutCompletionService } from './completion';
 import { REFUND_TASK_KINDS } from './refund-documents';
 import {
   awardFigures,
@@ -218,7 +219,12 @@ export class PayoutEscrowService {
         gated,
         log.some((l) => l.template === 'E4B' && l.releaseId === signed.id)
       );
-      if (transfer.stage === 'sent' && !signed.receiptStatus) {
+      // Completed without an answer: no open task; the page still takes one.
+      if (
+        transfer.stage === 'sent' &&
+        !signed.receiptStatus &&
+        !signed.completedAt
+      ) {
         tasks.push({
           kind: 'confirm_receipt',
           id: signed.id,
@@ -446,6 +452,12 @@ export class PayoutEscrowService {
       }
     );
     if (readinessGated(claim)) {
+      if (status === 'confirmed')
+        await PayoutCompletionService.receiptConfirmed(r.id, {
+          by: ctx.by,
+          source: ctx.source,
+          actorId: ctx.actor.id,
+        });
       if (status === 'confirmed')
         await PayoutMissingService.closed(claim.id, r.id, {
           source: ctx.source,
@@ -1383,6 +1395,9 @@ export class PayoutEscrowService {
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,
             receiptStatusAt: iso(r.receiptStatusAt),
+            completedAt: iso(r.completedAt),
+            completionReason: r.completionReason ?? null,
+            completion: r.completion ?? null,
             accountEnding: accountEnding(r.account ?? null),
             partsToConfirm: partsToConfirm(r, transferOf(r.id)),
             // Handover v1.6: the platform's summary, every version, and

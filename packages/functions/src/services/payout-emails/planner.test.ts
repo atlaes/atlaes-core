@@ -12,8 +12,6 @@ import {
 } from './planner';
 import { DEFAULT_PAYOUT_TIMERS } from '../ops-settings';
 
-const timers = DEFAULT_PAYOUT_TIMERS.gpr;
-
 const decision = {
   id: 'd1',
   atlaesReceivedAt: '2026-11-02',
@@ -52,7 +50,7 @@ function kase(over: Partial<PlannerCase> = {}): PlannerCase {
     contactPaused: false,
     decisionDirectToClient: false,
     sent: new Set(),
-    timers,
+    timers: DEFAULT_PAYOUT_TIMERS[over.gated ? 'gpr' : 'bav'],
     // The 30 Oct 2026 flow (CompanyPension); GPR's v1.5 gate is below.
     gated: false,
     ...over,
@@ -557,6 +555,75 @@ describe('GPR readiness gate (refund decision & payout release v1.5)', () => {
       })
     );
     expect(emails(a)).toEqual(['E2R']);
+  });
+
+  describe('signing reminders on days 3, 7 and 14, follow-up on day 21', () => {
+    const invited = '2026-11-06'; // a Friday
+    const run = (
+      today: string,
+      r: Partial<PlannerRelease> = {},
+      sent: string[] = [],
+      over: Partial<PlannerCase> = {}
+    ) => {
+      const a = planPayoutActions(
+        gpr({
+          today,
+          decision: { ...decision, reviewOutcome: 'confirmed' },
+          releases: [release({ invitedOn: invited, ...r })],
+          sent: new Set(['E1:r1', 'RI:d1', ...sent]),
+          ...over,
+        })
+      );
+      return [...emails(a), ...tasks(a)];
+    };
+
+    it('one mail per step, the first one is the gentle one', () => {
+      expect(run('2026-11-08')).toEqual([]);
+      expect(run('2026-11-09')).toEqual(['E2G']); // Monday
+      expect(run('2026-11-12', {}, ['E2:r1:3'])).toEqual([]);
+      expect(run('2026-11-13', {}, ['E2:r1:3'])).toEqual(['E2R']);
+      expect(run('2026-11-20', {}, ['E2:r1:3', 'E2:r1:7'])).toEqual(['E2R']);
+      const all = ['E2:r1:3', 'E2:r1:7', 'E2:r1:14'];
+      expect(run('2026-11-26', {}, all)).toEqual([]);
+      // Day 21: staff only, no fourth mail.
+      expect(run('2026-11-27', {}, all)).toEqual(['no_signature']);
+      // Missed days are never sent in a row.
+      expect(run('2026-11-20')).toEqual(['E2R']);
+    });
+
+    it('waits while the client could not sign or must not be contacted', () => {
+      for (const over of [
+        { payoutHold: true },
+        { contactPaused: true },
+        { signingPaused: true },
+      ]) {
+        expect(run('2026-11-09', {}, [], over)).toEqual([]);
+        expect(run('2026-11-27', {}, [], over)).toEqual([]);
+      }
+      expect(run('2026-11-27', { signable: false })).toEqual([]);
+      expect(
+        run('2026-11-27', { status: 'signed', signedOn: '2026-11-26' })
+      ).not.toContain('no_signature');
+    });
+
+    it('clients invited before the change keep days 7, 14 and 30', () => {
+      const old = { oldReminders: true };
+      expect(run('2026-11-09', old)).toEqual([]);
+      expect(run('2026-11-13', old)).toEqual(['E2R']);
+      expect(run('2026-11-27', old, ['E2:r1:7', 'E2:r1:14'])).toEqual([]);
+      expect(run('2026-12-06', old, ['E2:r1:7', 'E2:r1:14'])).toEqual([
+        'no_signature',
+      ]);
+    });
+
+    it('a new instruction after a bank change has its own reminders', () => {
+      const all = ['E2:r1:3', 'E2:r1:7', 'E2:r1:14'];
+      const again = { version: 2 };
+      // Not invited a second time, reminded from the day it was reopened.
+      expect(run('2026-11-07', again)).toEqual([]);
+      expect(run('2026-11-09', again, all)).toEqual(['E2G']);
+      expect(run('2026-11-09', again, [...all, 'E2:r1:v2:3'])).toEqual([]);
+    });
   });
 
   it('E2R after a completed review asks only for the signature', () => {
