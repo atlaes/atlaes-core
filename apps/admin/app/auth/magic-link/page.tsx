@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
+import { useGermanDocument } from '@/components/portal/use-german-document';
+import { LINK_EXPIRED, NO_ACCESS } from '@/lib/portal/errors';
 
 /**
  * Where a portal link continues: the `redirect` the portal login put on the
@@ -12,12 +14,38 @@ function portalTarget(redirect: string | null): string | null {
   return redirect && /^\/portal(\/|\?|$)/.test(redirect) ? redirect : null;
 }
 
+/** Staff and the law firm share this page; portal links are German. */
+const TEXT = {
+  en: {
+    verifying: 'Verifying your magic link...',
+    failedTitle: 'Verification Failed',
+    back: 'Back to Login',
+    title: 'Continue to your account',
+    intro:
+      'This sign-in link works once and expires 15 minutes after it was sent.',
+    signIn: 'Sign in',
+  },
+  de: {
+    verifying: 'Anmeldelink wird geprüft …',
+    failedTitle: 'Anmeldung nicht möglich',
+    back: 'Neuen Link anfordern',
+    title: 'Im Kanzleiportal anmelden',
+    intro: 'Dieser Anmeldelink ist einmalig und 15 Minuten lang gültig.',
+    signIn: 'Anmelden',
+  },
+};
+
 export default function MagicLinkPage() {
   const { verifyMagicLink, isAuthenticated, user, error: authError } =
     useAuth();
   const router = useRouter();
   const searchParams = useSearchParams();
   const portalNext = portalTarget(searchParams.get('redirect'));
+  const t = TEXT[portalNext ? 'de' : 'en'];
+  useGermanDocument(!!portalNext);
+  useEffect(() => {
+    if (portalNext) document.title = 'Anmelden · Kanzleiportal';
+  }, [portalNext]);
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   // A link works once. Mail scanners open links, some running the page's
@@ -78,7 +106,7 @@ export default function MagicLinkPage() {
         <div className="text-center">
           <div className="mx-auto h-8 w-8 animate-spin rounded-full border-4 border-brand-accent border-t-transparent" />
           <p className="mt-4 text-sm text-gray-500">
-            Verifying your magic link...
+            {t.verifying}
           </p>
         </div>
       </div>
@@ -95,14 +123,26 @@ export default function MagicLinkPage() {
             </svg>
           </div>
           <h2 className="text-lg font-semibold text-gray-900">
-            Verification Failed
+            {t.failedTitle}
           </h2>
-          <p className="mt-2 text-sm text-gray-500">{error || authError}</p>
+          <p className="mt-2 text-sm text-gray-500">
+            {!portalNext
+              ? error || authError
+              : error
+                ? LINK_EXPIRED
+                : NO_ACCESS}
+          </p>
           <button
-            onClick={() => router.push('/')}
+            onClick={() =>
+              router.push(
+                portalNext
+                  ? `/auth/portal-sign-in?next=${encodeURIComponent(portalNext)}`
+                  : '/'
+              )
+            }
             className="mt-4 rounded-lg bg-brand-dark px-4 py-2 text-sm font-medium text-white hover:bg-opacity-90"
           >
-            Back to Login
+            {t.back}
           </button>
         </div>
       </div>
@@ -114,18 +154,15 @@ export default function MagicLinkPage() {
       <div className="flex min-h-screen items-center justify-center px-4">
         <div className="w-full max-w-md rounded-xl border border-gray-200 bg-white p-8 text-center shadow-sm">
           <h2 className="text-lg font-semibold text-gray-900">
-            Continue to your account
+            {t.title}
           </h2>
-          <p className="mt-2 text-sm text-gray-500">
-            This sign-in link works once and expires 15 minutes after it was
-            sent.
-          </p>
+          <p className="mt-2 text-sm text-gray-500">{t.intro}</p>
           <button
             type="button"
             onClick={() => setConfirmed(true)}
             className="mt-4 w-full rounded-lg bg-brand-dark px-4 py-2 text-sm font-medium text-white hover:bg-opacity-90"
           >
-            Sign in
+            {t.signIn}
           </button>
         </div>
       </div>

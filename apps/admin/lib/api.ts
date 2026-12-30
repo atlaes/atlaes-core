@@ -63,7 +63,11 @@ apiClient.interceptors.response.use(
         localStorage.removeItem('accessToken');
         localStorage.removeItem('refreshToken');
         if (typeof window !== 'undefined') {
-          window.location.href = '/';
+          // The law firm signs in on its own page, and comes back here.
+          const path = window.location.pathname;
+          window.location.href = /^\/portal(\/|$)/.test(path)
+            ? `/auth/portal-sign-in?next=${encodeURIComponent(path)}&reason=expired`
+            : '/';
         }
       }
     }
