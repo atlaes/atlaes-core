@@ -2069,6 +2069,8 @@ describe('/auth/me', () => {
         'cases.work',
         'calls.work',
         'customer.contact',
+        'client_identity.correct',
+        'correction_holds.manage',
         'employers.edit',
         'payout.bank_details',
       ],
