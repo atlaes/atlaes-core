@@ -26,7 +26,7 @@ import {
   lawFirms,
   users,
 } from '../drizzle/schema/shared';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
@@ -280,6 +280,43 @@ describe('case manager', () => {
       `/admin/law-firms/${firmId}/members`
     );
     expect((await json(res)).capability).toBe('law_firm_members.manage');
+  });
+
+  it('cannot record a withdrawal as not effective', async () => {
+    const id = await makeClaim('Withdrawal');
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: ids.client,
+      policyVersion: 'test',
+      declarationText: 'test',
+      contractDate: new Date('2026-11-01T10:00:00Z'),
+      receivedAt: new Date('2026-12-01T10:00:00Z'),
+    });
+    const path = `/admin/claims/${id}/withdrawal/not-effective`;
+    const shown = async () =>
+      (await json(await call('case_manager', 'GET', `/admin/claims/${id}`)))
+        .withdrawal;
+    const denied = await call('case_manager', 'POST', path, { reason: 'x' });
+    expect(denied.status).toBe(403);
+    expect(await json(denied)).toMatchObject({
+      code: 'role_forbidden',
+      error: expect.stringMatching(/Only a manager can/),
+    });
+    expect(await shown()).toMatchObject({
+      days: 30,
+      withinWindow: false,
+      notEffective: null,
+    });
+
+    const without = await call('manager', 'POST', path, { reason: ' ' });
+    expect(without.status).toBe(400);
+    const reason = 'Received after the 14 days';
+    expect((await call('manager', 'POST', path, { reason })).status).toBe(200);
+    expect((await shown()).notEffective).toMatchObject({
+      by: expect.stringMatching(/^staff-manager-/),
+      reason,
+    });
+    expect((await call('manager', 'POST', path, { reason })).status).toBe(400);
   });
 
   it('sets a payout hold but cannot lift it', async () => {

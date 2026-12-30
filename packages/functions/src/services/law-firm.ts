@@ -55,7 +55,8 @@ import {
 } from '../drizzle/schema/claims';
 import { sendLawFirmInviteEmail, sendOpsLawFirmActivityEmail } from './email';
 import { mailBrandForClaim } from './mail-brand';
-import { hasExistingWithdrawal } from './contract-withdrawal';
+import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import { claimCase } from './client-updates/case-columns';
 import { UserService } from './user';
 import { ClaimsApplicationService, type Claim } from './claims-application';
 import {
@@ -232,7 +233,15 @@ export interface FirmClaimListItem {
   assignedAt: Date | null;
   submittedAt: Date | null;
   packageReady: boolean;
+  /** The claim ended after the download: "Versand gesperrt". */
+  blocked: FirmBlock | null;
   updatedAt: Date | null;
+}
+
+/** The firm must not send a pack it already has. */
+export interface FirmBlock {
+  text: string;
+  reason: string;
 }
 
 export interface CorrespondenceItem {
@@ -319,19 +328,45 @@ export function firmClaimScope(firmId: string) {
   );
 }
 
-/** Rejected, completed or withdrawn, and the firm has not sent it. */
-const endedUnfiled = sql`(${claimsTable.lawFirmSubmittedAt} is null and (${claimsTable.status} in ('rejected', 'completed') or exists (select 1 from ${contractWithdrawals} where ${contractWithdrawals.claimId} = ${claimsTable.id})))`;
+type EndedState = 'withdrawn' | 'rejected' | 'completed';
+
+/**
+ * Withdrawn, rejected or completed; null while the claim goes on. A
+ * withdrawal recorded as not effective counts until its hold is resolved.
+ */
+const endedState = sql`(case when exists (select 1 from ${contractWithdrawals} where ${contractWithdrawals.claimId} = ${claimsTable.id} and (${contractWithdrawals.notEffectiveAt} is null or ${claimsTable.submissionHold} = 'withdrawal_received')) then 'withdrawn' when ${claimsTable.status} in ('rejected', 'completed') then ${claimsTable.status} end)`;
+
+/** Fixed German wording of the firm portal (handover v1.2). */
+export const FIRM_BLOCK_TEXT =
+  'Versand gesperrt · Bitte versenden Sie diesen Antrag nicht.';
+const FIRM_BLOCK_REASONS: Record<EndedState, string> = {
+  withdrawn: 'Widerruf des Auftrags',
+  rejected: 'Antrag abgelehnt',
+  completed: 'Antrag abgeschlossen',
+};
+
+/** Only until the firm records that it sent the claim all the same. */
+function firmBlock(
+  ended: EndedState | null,
+  submittedAt: Date | null
+): FirmBlock | null {
+  return ended && !submittedAt
+    ? { text: FIRM_BLOCK_TEXT, reason: FIRM_BLOCK_REASONS[ended] }
+    : null;
+}
 
 /**
  * What the firm can see: released, and either not yet submitted, inside
  * the 24-hour re-download window after the submission date was saved, or
  * inside an ops re-release window (see `caseVisibility` in law-firm-rules).
  * A claim that ended before the firm filed it is not offered for filing.
+ * Once the firm has the pack the case stays, marked as blocked: hiding it
+ * would not call the pack back.
  */
 export function firmVisibleScope(firmId: string) {
   return and(
     firmClaimScope(firmId),
-    sql`not (${endedUnfiled})`,
+    sql`(${endedState} is null or ${claimsTable.lawFirmSubmittedAt} is not null or ${claimsTable.lawFirmDownloadedAt} is not null)`,
     sql`${claimsTable.lawFirmReleasedAt} is not null`,
     sql`(${claimsTable.lawFirmSubmittedAt} is null or ${claimsTable.lawFirmRereleasedUntil} > now() or ${claimsTable.lawFirmSubmissionSavedAt} > now() - make_interval(hours => ${REDOWNLOAD_HOURS}))`
   );
@@ -384,7 +419,7 @@ export async function releaseBlockOf(
 ): Promise<ReleaseBlock | null> {
   const block = releaseBlock(gateInputOf(claim, now));
   if (block) return block;
-  return (await hasExistingWithdrawal(claim.id)) ? 'ended' : null;
+  return (await hasEffectiveWithdrawal(claim.id)) ? 'ended' : null;
 }
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
@@ -1119,6 +1154,9 @@ export class LawFirmService {
         submittedAt: claimsTable.submittedAt,
         pdfS3Key: claimsTable.pdfS3Key,
         updatedAt: claimsTable.updatedAt,
+        lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        // Nested, or the select drops the table names inside.
+        ended: sql<EndedState | null>`${endedState}`,
       })
       .from(claimsTable)
       .where(whereClause)
@@ -1141,6 +1179,7 @@ export class LawFirmService {
         assignedAt: r.lawFirmAssignedAt,
         submittedAt: r.submittedAt,
         packageReady: !!r.pdfS3Key,
+        blocked: firmBlock(r.ended, r.lawFirmSubmittedAt),
         updatedAt: r.updatedAt,
       })),
       total: countRow?.value ?? 0,
@@ -1171,6 +1210,33 @@ export class LawFirmService {
     return row ?? null;
   }
 
+  private static async endedStateOf(
+    claimId: string,
+    client: any = db
+  ): Promise<EndedState | null> {
+    const [row] = await client
+      .select({ ended: sql<EndedState | null>`${endedState}` })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId))
+      .limit(1);
+    return row?.ended ?? null;
+  }
+
+  /**
+   * An ended claim gives the firm no pack any more, before or after it
+   * recorded the posting; only a re-release by ATLAES does.
+   */
+  private static downloadStop(
+    claim: ClaimRow,
+    ended: EndedState | null,
+    now = new Date()
+  ): string | null {
+    if (!ended) return null;
+    const until = claim.lawFirmRereleasedUntil;
+    if (claim.lawFirmSubmittedAt && until && until > now) return null;
+    return `${FIRM_BLOCK_TEXT} ${FIRM_BLOCK_REASONS[ended]}.`;
+  }
+
   /**
    * What the firm sees on the case screen. No bank account beyond a mask,
    * and nothing of the payout for a person without the payout right.
@@ -1191,6 +1257,8 @@ export class LawFirmService {
       rereleasedUntil: claim.lawFirmRereleasedUntil,
       lawFirmRef: claim.lawFirmRef,
     });
+    const ended = await this.endedStateOf(claimId);
+    const stop = this.downloadStop(claim, ended);
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
     const drv =
@@ -1242,9 +1310,13 @@ export class LawFirmService {
           ? submissionDeadline(claim.lawFirmDownloadedAt)
           : null,
         aktenzeichenValid: isValidAktenzeichen(claim.lawFirmRef),
-        download: gate.ok
-          ? { allowed: true as const }
-          : { allowed: false as const, reason: gate.reason },
+        blocked: firmBlock(ended, claim.lawFirmSubmittedAt),
+        packStopped: !!stop,
+        download: stop
+          ? { allowed: false as const, reason: stop }
+          : gate.ok
+            ? { allowed: true as const }
+            : { allowed: false as const, reason: gate.reason },
         pack: {
           frozen: !!claim.submissionPackS3Key,
           generatedAt: claim.submissionPackGeneratedAt,
@@ -1324,6 +1396,11 @@ export class LawFirmService {
       visibleOnly: true,
     });
     if (!claim || claim.status === 'draft') return null;
+    const refuseEnded = async (row: ClaimRow) => {
+      const stop = this.downloadStop(row, await this.endedStateOf(claimId));
+      if (stop) throw new Error(`Invalid download: ${stop}`);
+    };
+    await refuseEnded(claim);
 
     let key: string | null;
     let fileName: string;
@@ -1365,7 +1442,11 @@ export class LawFirmService {
       ipAddress: ip?.slice(0, 45) ?? null,
     });
 
-    if (kind === 'package' && (claim.lawFirmCaseState ?? 'new') === 'new') {
+    if (
+      kind === 'package' &&
+      ((claim.lawFirmCaseState ?? 'new') === 'new' ||
+        !claim.lawFirmDownloadedAt)
+    ) {
       await this.recordCaseEvent(firmId, claimId, userId, {
         event: 'downloaded',
       }).catch((error) =>
@@ -1374,6 +1455,12 @@ export class LawFirmService {
           error: error instanceof Error ? error.message : String(error),
         })
       );
+      // Ended or taken back while the pack was built: do not hand it out.
+      const still = await this.getClaimRowForFirm(firmId, claimId, {
+        visibleOnly: true,
+      });
+      if (!still) return null;
+      await refuseEnded(still);
     }
 
     return { downloadUrl, fileName };
@@ -1782,21 +1869,21 @@ export class LawFirmService {
   static async withdrawRelease(
     claimId: string,
     actorId: string | null,
-    reason: string
+    reason: string,
+    /** Not once the firm has the pack (an ended claim). */
+    opts: { onlyIfNotDownloaded?: boolean } = {}
   ): Promise<{ withdrawn: boolean }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
-    if (claim.lawFirmSubmittedAt) {
-      throw new Error(
-        'Invalid change: the firm already sent this case to the provider'
-      );
-    }
+    const alreadySent =
+      'Invalid change: the firm already sent this case to the provider';
+    if (claim.lawFirmSubmittedAt) throw new Error(alreadySent);
     if (!claim.lawFirmReleasedAt && !claim.submissionPackS3Key) {
       return { withdrawn: false };
     }
     const now = new Date();
-    await db.transaction(async (tx: any) => {
-      await tx
+    const withdrawn = await db.transaction(async (tx: any) => {
+      const updated = await tx
         .update(claimsTable)
         .set({
           lawFirmReleasedAt: null,
@@ -1805,7 +1892,18 @@ export class LawFirmService {
           ...PACK_RESET_FIELDS,
           updatedAt: now,
         })
-        .where(eq(claimsTable.id, claimId));
+        .where(
+          and(
+            eq(claimsTable.id, claimId),
+            // Filed (or downloaded) since the claim was read above.
+            isNull(claimsTable.lawFirmSubmittedAt),
+            opts.onlyIfNotDownloaded
+              ? isNull(claimsTable.lawFirmDownloadedAt)
+              : undefined
+          )
+        )
+        .returning({ id: claimsTable.id });
+      if (!updated.length) return false;
       await tx.insert(auditLogs).values({
         userId: actorId,
         action: 'law_firm_case_withdrawn',
@@ -1817,7 +1915,12 @@ export class LawFirmService {
           packDiscarded: !!claim.submissionPackS3Key,
         },
       });
+      return true;
     });
+    if (!withdrawn) {
+      if (opts.onlyIfNotDownloaded) return { withdrawn: false };
+      throw new Error(alreadySent);
+    }
     if (claim.lawFirmReleasedAt && claim.lawFirmId) {
       await this.notifyOpsOfCaseUpdate(claim, 'paused');
     }
@@ -1825,9 +1928,11 @@ export class LawFirmService {
   }
 
   /**
-   * The claim ended before the firm sent it: out of the firm's portal, with
-   * the internal notice that an admin tells the firm if it already has the
-   * pack. The portal hides such a claim anyway, so a failure is only logged.
+   * The claim ended before the firm recorded sending it. Without a download
+   * the case leaves the firm's portal. A pack the firm has cannot be called
+   * back: the case stays there as "Versand gesperrt", with its pack and
+   * dates, and ops are told that it may have been posted. The portal shows
+   * both from the claim itself, so a failure here is only logged.
    */
   static async withdrawEnded(
     claimId: string,
@@ -1835,9 +1940,45 @@ export class LawFirmService {
     reason: string
   ): Promise<void> {
     try {
-      const claim = await this.getClaimRow(claimId);
-      if (claim?.lawFirmReleasedAt && !claim.lawFirmSubmittedAt)
-        await this.withdrawRelease(claimId, actorId, reason);
+      const released = async () => {
+        const row = await this.getClaimRow(claimId);
+        return row?.lawFirmReleasedAt && !row.lawFirmSubmittedAt ? row : null;
+      };
+      let claim = await released();
+      if (claim && !claim.lawFirmDownloadedAt) {
+        const { withdrawn } = await this.withdrawRelease(
+          claimId,
+          actorId,
+          reason,
+          { onlyIfNotDownloaded: true }
+        );
+        if (withdrawn) return;
+        // Downloaded or filed at this moment.
+        claim = await released();
+      }
+      if (!claim?.lawFirmDownloadedAt) return;
+      const day = claim.lawFirmDownloadedAt.toISOString().slice(0, 10);
+      await db.insert(auditLogs).values({
+        userId: actorId,
+        action: 'law_firm_case_blocked',
+        resource: 'claim',
+        resourceId: claimId,
+        details: { firmId: claim.lawFirmId, reason, downloadedOn: day },
+      });
+      const firm = claim.lawFirmId ? await this.getFirm(claim.lawFirmId) : null;
+      const firmName = firm?.name ?? 'The law firm';
+      const name = claimantName(claim) ?? claim.id.slice(0, 8);
+      await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
+        subject: `Ended, but the firm has the pack: ${name}`,
+        summary: `The case of ${name} has ended (${reason}). ${firmName} already downloaded the pack on ${day} and may have posted it.`,
+        detailLines: [
+          'No posting date is recorded, which does not mean that nothing was sent.',
+          'The case stays in the firm portal marked “Versand gesperrt”. The pack cannot be downloaded again; a posting date can still be recorded.',
+          `${firmName} has not been e-mailed. An admin asks whether the pack was posted.`,
+        ],
+        claimUrl: adminClaimUrl(claim.id),
+      }).catch(() => false);
     } catch (error) {
       logger.error('Could not take an ended claim back from the firm', {
         claimId,
@@ -1954,7 +2095,9 @@ export class LawFirmService {
         summary: `The firm downloaded the pack for ${name} on ${claim.lawFirmDownloadedAt!.toISOString().slice(0, 10)} and has not saved a submission date.`,
         detailLines: [
           claim.lawFirmRef ? `AZ ${claim.lawFirmRef}.` : 'No AZ recorded.',
-          'The case stays visible to the firm.',
+          (await this.endedStateOf(claim.id))
+            ? 'The claim has ended and is marked “Versand gesperrt” for the firm. Ask the firm whether the pack was posted.'
+            : 'The case stays visible to the firm.',
         ],
         claimUrl: adminClaimUrl(claim.id),
       }).catch(() => false);
@@ -2046,6 +2189,10 @@ export class LawFirmService {
    * recorded once: its first save fixes the date and starts the 24 hours of
    * access. Saving the same date again changes nothing; another date is
    * refused, since the date is the start of the DRV clock.
+   *
+   * A claim that ended is not offered for posting. If the firm already has
+   * the pack it can still record that it posted it, also while ATLAES holds
+   * the claim: what was sent is a fact, and ops are told.
    */
   static async recordCaseEvent(
     firmId: string,
@@ -2056,7 +2203,9 @@ export class LawFirmService {
       date?: string | null;
       channel?: LawFirmSubmissionChannel | null;
       note?: string | null;
-    }
+    },
+    /** Once more when the case changed between the check and the save. */
+    retry = true
   ): Promise<{ caseState: LawFirmCaseState }> {
     const claim = await this.getClaimRowForFirm(firmId, claimId);
     if (!claim || claim.status === 'draft') throw new Error('Claim not found');
@@ -2066,6 +2215,7 @@ export class LawFirmService {
     if (input.event === 'submitted' && !input.date) {
       throw new Error('Invalid event: submission date is required');
     }
+    const ended = await this.endedStateOf(claimId);
     const dated =
       input.event === 'submitted'
         ? 'submission date'
@@ -2079,7 +2229,8 @@ export class LawFirmService {
       const recorded = claim.lawFirmSubmittedAt.toISOString().slice(0, 10);
       if (recorded === input.date) {
         // Nothing to save again, but the client updates may still be due.
-        await this.startClientUpdates(claimId, input.date, true);
+        if (ended !== 'withdrawn')
+          await this.startClientUpdates(claimId, input.date, true);
         return { caseState: current };
       }
       throw new Error(
@@ -2089,7 +2240,8 @@ export class LawFirmService {
     if (dated && input.date && input.date > todayBerlin()) {
       throw new Error(`Invalid event: the ${dated} cannot be in the future`);
     }
-    if (input.event === 'submitted' && claim.submissionHold) {
+    const postedAnyway = !!ended && !!claim.lawFirmDownloadedAt;
+    if (input.event === 'submitted' && claim.submissionHold && !postedAnyway) {
       throw new Error(
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
       );
@@ -2099,10 +2251,7 @@ export class LawFirmService {
         'Invalid event: the case is not released to you, so the submission cannot be recorded; please contact ATLAES'
       );
     }
-    if (
-      input.event === 'submitted' &&
-      (await releaseBlockOf(claim)) === 'ended'
-    ) {
+    if (input.event === 'submitted' && ended && !postedAnyway) {
       throw new Error(
         'Invalid event: this case has ended, so the submission cannot be recorded; please contact ATLAES'
       );
@@ -2137,6 +2286,17 @@ export class LawFirmService {
     if (input.event === 'closed') patch.lawFirmClosedAt = now;
 
     const recorded = await db.transaction(async (tx: any) => {
+      // A withdrawal or a new status waits for this lock, or is seen here.
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (
+        input.event === 'submitted' &&
+        (await this.endedStateOf(claimId, tx)) !== ended
+      )
+        return false;
       const updated = await tx
         .update(claimsTable)
         .set(patch)
@@ -2145,15 +2305,30 @@ export class LawFirmService {
             ? and(
                 eq(claimsTable.id, claimId),
                 isNull(claimsTable.lawFirmSubmittedAt),
-                isNull(claimsTable.submissionHold),
+                postedAnyway
+                  ? isNotNull(claimsTable.lawFirmDownloadedAt)
+                  : isNull(claimsTable.submissionHold),
                 isNotNull(claimsTable.lawFirmReleasedAt),
-                isNotNull(claimsTable.submissionPackS3Key),
-                sql`not (${endedUnfiled})`
+                isNotNull(claimsTable.submissionPackS3Key)
               )
-            : eq(claimsTable.id, claimId)
+            : input.event === 'downloaded'
+              ? and(
+                  eq(claimsTable.id, claimId),
+                  // Taken back meanwhile: the pack is not handed out.
+                  isNotNull(claimsTable.lawFirmReleasedAt)
+                )
+              : eq(claimsTable.id, claimId)
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
+      // The posting date alone; a client who withdrew gets no updates.
+      if (input.event === 'submitted' && ended === 'withdrawn')
+        await tx
+          .update(claimCase)
+          .set({ submissionDate: input.date })
+          .where(
+            and(eq(claimCase.id, claimId), isNull(claimCase.submissionDate))
+          );
       await tx.insert(claimWorkflowStates).values({
         claimId,
         state: claim.status,
@@ -2167,6 +2342,7 @@ export class LawFirmService {
           date: input.date ?? null,
           channel: input.channel ?? null,
           note: input.note ?? null,
+          ...(input.event === 'submitted' && ended ? { ended } : {}),
           userId,
           firmId,
         },
@@ -2183,20 +2359,35 @@ export class LawFirmService {
           date: input.date ?? null,
           channel: input.channel ?? null,
           note: input.note ?? null,
+          ...(input.event === 'submitted' && ended ? { ended } : {}),
         },
       });
       return true;
     });
     // The posting, a hold or a withdrawal was saved meanwhile: check again.
-    if (!recorded) return this.recordCaseEvent(firmId, claimId, userId, input);
+    if (!recorded) {
+      if (retry)
+        return this.recordCaseEvent(firmId, claimId, userId, input, false);
+      throw new Error(
+        'Invalid event: the case changed at the same moment; reload it and try again'
+      );
+    }
 
     if (input.event !== 'downloaded') {
       const name = claimantName(claim) ?? claim.id.slice(0, 8);
+      const although = input.event === 'submitted' && ended;
       await sendOpsLawFirmActivityEmail({
         brand: mailBrandForClaim(claim),
-        subject: `Law firm: ${input.event.replace('_', ' ')} on ${name}`,
-        summary: `The law firm recorded "${input.event.replace('_', ' ')}" on ${name}`,
+        subject: although
+          ? `Posted although ended: ${name}`
+          : `Law firm: ${input.event.replace('_', ' ')} on ${name}`,
+        summary: although
+          ? `The law firm recorded that it posted the application of ${name}, although the claim is ${ended}.`
+          : `The law firm recorded "${input.event.replace('_', ' ')}" on ${name}`,
         detailLines: [
+          although
+            ? 'Decide whether the application has to be withdrawn at the pension office or provider.'
+            : '',
           `Case state is now ${next}.`,
           input.date ? `Date given: ${input.date}.` : '',
           input.channel ? `Channel: ${input.channel}.` : '',
@@ -2206,7 +2397,7 @@ export class LawFirmService {
       }).catch(() => false);
     }
 
-    if (input.event === 'submitted' && input.date) {
+    if (input.event === 'submitted' && input.date && ended !== 'withdrawn') {
       await this.startClientUpdates(claimId, input.date);
     }
     return { caseState: next };

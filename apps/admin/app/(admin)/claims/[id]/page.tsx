@@ -50,7 +50,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { DocumentViewer, ViewerDoc } from '@/components/DocumentViewer';
-import { BavRecipientEditor, SubmissionHoldBanner } from '@/components/claim-hold';
+import { BavRecipientEditor, SubmissionHoldBanner, WithdrawalBanner } from '@/components/claim-hold';
 import { BavLetterSettingsCard } from '@/components/BavLetterSettingsCard';
 import { PartnerAttributionCard } from '@/components/PartnerAttributionCard';
 
@@ -265,6 +265,9 @@ export default function ClaimDetailPage() {
       if (meta.action === 'submission_hold_cleared') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Hold resolved: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.note ?? null, actor: entry.triggeredBy };
       }
+      if (meta.action === 'withdrawal_not_effective') {
+        return { id: entry.id, at: entry.createdAt, kind: 'handling', title: 'Withdrawal recorded as not effective', body: meta.note ?? null, actor: 'ops' };
+      }
       if (meta.action === 'bav_recipient_update') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Letter recipient set${meta.savedToProviderMatrix ? ' (saved to the provider matrix)' : ''}`, body: meta.recipient ? [meta.recipient.bavRecipientName, meta.recipient.bavRecipientStreet, [meta.recipient.bavRecipientPostalCode, meta.recipient.bavRecipientCity].filter(Boolean).join(' ')].filter(Boolean).join(', ') : null, actor: 'ops' };
       }
@@ -318,7 +321,8 @@ export default function ClaimDetailPage() {
   if (detailQuery.isLoading) return <Spinner full />;
   if (detailQuery.error || !detailQuery.data) return <p className="text-sm text-gray-500">Claim not found.</p>;
 
-  const { claim, documents, userInfo } = detailQuery.data;
+  const { claim, documents, userInfo, withdrawal } = detailQuery.data;
+  const ended = ['rejected', 'completed'].includes(claim.status) || (!!withdrawal && (!withdrawal.notEffective || claim.submissionHold === 'withdrawal_received'));
   const name = claim.firstName && claim.lastName ? `${claim.firstName} ${claim.lastName}` : userInfo?.firstName && userInfo?.lastName ? `${userInfo.firstName} ${userInfo.lastName}` : 'Unnamed claimant';
   const nextStatuses = VALID_TRANSITIONS[claim.status] || [];
   const currentRoute: ClaimHandlingRoute = claim.handlingRoute ?? 'direct';
@@ -339,11 +343,13 @@ export default function ClaimDetailPage() {
         ? rereleaseActive
           ? `re-released until ${formatDate(claim.lawFirmRereleasedUntil, true)}`
           : 'hidden (submitted by the firm)'
-        : ['rejected', 'completed'].includes(claim.status) && !claim.lawFirmSubmittedAt
-          ? 'no, the claim ended before it was filed'
+        : ended
+          ? claim.lawFirmDownloadedAt
+            ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
+            : 'no, the claim ended before it was filed'
           : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && !['draft', 'rejected', 'completed'].includes(claim.status) && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {
@@ -477,6 +483,7 @@ export default function ClaimDetailPage() {
           </div>
         )}
         <SubmissionHoldBanner claim={claim} onEditRecipient={openRecipientEditor} onChanged={invalidate} />
+        <WithdrawalBanner claim={claim} withdrawal={withdrawal} onChanged={invalidate} />
         {regenerateMutation.isError && <div className="mt-2"><ErrorText error={regenerateMutation.error} fallback="Could not regenerate" /></div>}
         {regenerateMutation.isSuccess && regenerateMutation.data.missingPlaceholders.length > 0 && (
           <p className="mt-2 text-xs text-amber-700">Package generated with empty placeholders: {regenerateMutation.data.missingPlaceholders.join(', ')}</p>

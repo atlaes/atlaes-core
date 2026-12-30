@@ -1036,6 +1036,14 @@ export const contractWithdrawals = claims.table('contract_withdrawals', {
     .notNull()
     .defaultNow(),
 
+  // Migration 0067. A manager found it not effective (e.g. outside the 14
+  // days), with the reason: the claim goes on. Empty = the withdrawal counts.
+  notEffectiveAt: timestamp('not_effective_at', { withTimezone: true }),
+  notEffectiveBy: uuid('not_effective_by').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  notEffectiveReason: text('not_effective_reason'),
+
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 });

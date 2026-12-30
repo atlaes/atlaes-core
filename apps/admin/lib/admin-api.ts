@@ -248,6 +248,17 @@ export interface ClaimDetailResponse {
     firstName: string | null;
     lastName: string | null;
   } | null;
+  withdrawal?: ClaimWithdrawal | null;
+}
+
+/** The client's withdrawal from the contract (Widerruf). */
+export interface ClaimWithdrawal {
+  receivedAt: string;
+  contractDate: string | null;
+  days: number | null;
+  withinWindow: boolean | null;
+  /** A manager found it not effective: the claim goes on. */
+  notEffective: { at: string; by: string | null; reason: string } | null;
 }
 
 // Admin API functions
@@ -430,6 +441,16 @@ export async function resolveSubmissionHold(
     { note }
   );
   return data.claim;
+}
+
+/** Managers only: the client's withdrawal was not effective. */
+export async function markWithdrawalNotEffective(
+  id: string,
+  reason: string
+): Promise<void> {
+  await apiClient.post(`/admin/claims/${id}/withdrawal/not-effective`, {
+    reason,
+  });
 }
 
 export async function addNote(id: string, note: string): Promise<void> {

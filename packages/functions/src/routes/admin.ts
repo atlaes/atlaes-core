@@ -4,7 +4,12 @@ import { z } from 'zod';
 import { logger, toErrorMeta } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
 import { adminMiddleware } from '../middleware/admin';
-import { requireCapability, staffRoleOf } from '../middleware/roles';
+import {
+  denyWithout,
+  requireCapability,
+  staffRoleOf,
+} from '../middleware/roles';
+import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { ClaimsApplicationService } from '../services/claims-application';
@@ -156,12 +161,14 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
   try {
     const claimId = c.req.param('id');
 
-    const [claim, documents, workflow, userInfo] = await Promise.all([
-      ClaimsApplicationService.getClaimAsAdmin(claimId),
-      ClaimsApplicationService.getClaimDocumentsAsAdmin(claimId),
-      ClaimsApplicationService.getWorkflowHistoryAsAdmin(claimId),
-      ClaimsApplicationService.getClaimUserInfo(claimId),
-    ]);
+    const [claim, documents, workflow, userInfo, withdrawal] =
+      await Promise.all([
+        ClaimsApplicationService.getClaimAsAdmin(claimId),
+        ClaimsApplicationService.getClaimDocumentsAsAdmin(claimId),
+        ClaimsApplicationService.getWorkflowHistoryAsAdmin(claimId),
+        ClaimsApplicationService.getClaimUserInfo(claimId),
+        ContractWithdrawalService.view(claimId),
+      ]);
 
     if (!claim) {
       return c.json({ success: false, error: 'Claim not found' }, 404);
@@ -173,6 +180,7 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
       documents,
       workflow,
       userInfo,
+      withdrawal,
     });
   } catch (error) {
     logger.error('Admin claim detail error:', error);
@@ -870,6 +878,55 @@ admin.post(
           ? 404
           : 500;
       if (statusCode === 500) logger.error('Admin hold resolve error:', error);
+      return c.json({ success: false, error: message }, statusCode);
+    }
+  }
+);
+
+const notEffectiveSchema = z.object({
+  reason: z.string().trim().min(1).max(1000),
+});
+
+/**
+ * The client's withdrawal was not effective (e.g. after the 14 days): the
+ * claim goes on, to the firm and to its payout. Managers only, with the
+ * capability that also lifts a payout stop.
+ */
+admin.post(
+  '/claims/:id/withdrawal/not-effective',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const denied = await denyWithout(
+        c,
+        'payout_hold.release',
+        'A withdrawal recorded as not effective reopens the filing and the payout.'
+      );
+      if (denied) return denied;
+      const parsed = await parseJsonBody(c, notEffectiveSchema);
+      if (!parsed.success) {
+        return c.json({ success: false, error: 'A reason is required' }, 400);
+      }
+      const claimId = c.req.param('id') as string;
+      await ContractWithdrawalService.markNotEffective(
+        claimId,
+        c.get('user'),
+        parsed.data.reason
+      );
+      return c.json({
+        success: true,
+        withdrawal: await ContractWithdrawalService.view(claimId),
+      });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to save the decision';
+      const statusCode = message.startsWith('Invalid')
+        ? 400
+        : message === 'Claim not found'
+          ? 404
+          : 500;
+      if (statusCode === 500)
+        logger.error('Admin withdrawal error:', toErrorMeta(error));
       return c.json({ success: false, error: message }, statusCode);
     }
   }

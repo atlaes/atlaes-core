@@ -95,6 +95,12 @@ export interface FirmMe {
   user: { id: string; email: string };
 }
 
+/** The claim ended after the firm downloaded the pack: do not send it. */
+export interface FirmBlock {
+  text: string;
+  reason: string;
+}
+
 export interface FirmClaimListItem {
   id: string;
   claimantName: string | null;
@@ -110,6 +116,7 @@ export interface FirmClaimListItem {
   assignedAt: string | null;
   submittedAt: string | null;
   packageReady: boolean;
+  blocked?: FirmBlock | null;
   updatedAt: string | null;
 }
 
@@ -176,6 +183,9 @@ export interface FirmCaseDetail {
     redownloadUntil?: string | null;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
+    blocked?: FirmBlock | null;
+    /** The claim ended: no pack any more. */
+    packStopped?: boolean;
     download?: { allowed: true } | { allowed: false; reason: string };
     pack?: {
       frozen: boolean;

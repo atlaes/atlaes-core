@@ -2458,12 +2458,12 @@ export class ClaimsApplicationService {
         return updatedClaim;
       });
 
-      if (newStatus === 'rejected') {
+      if (newStatus === 'rejected' || newStatus === 'completed') {
         const { LawFirmService } = await import('./law-firm');
         await LawFirmService.withdrawEnded(
           claimId,
           adminUserId,
-          'claim rejected'
+          `claim ${newStatus}`
         );
       }
 

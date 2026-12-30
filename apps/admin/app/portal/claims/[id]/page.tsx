@@ -186,14 +186,20 @@ export default function PortalCasePage() {
           submittedLocal.savedAt.getTime() + REDOWNLOAD_HOURS * 3600_000
         ).toISOString()
       : null);
+  const blocked = isSubmitted ? null : (claim.blocked ?? null);
+  // No pack for an ended claim, also after its posting date is recorded.
+  const stopped = !!claim.packStopped;
   const inRedownloadWindow =
-    !!redownloadUntil && new Date(redownloadUntil).getTime() > Date.now();
+    !stopped &&
+    !!redownloadUntil &&
+    new Date(redownloadUntil).getTime() > Date.now();
   const downloadAllowed =
     (claim.download ? claim.download.allowed : azValid && claim.packageReady) &&
     !showAzForm &&
     (!isSubmitted || rereleased || inRedownloadWindow);
-  const downloadReason =
-    claim.download && !claim.download.allowed
+  const downloadReason = stopped
+    ? 'The pack of this case can no longer be downloaded'
+    : claim.download && !claim.download.allowed
       ? 'Enter and save the Aktenzeichen first'
       : !azValid || showAzForm
         ? 'Enter and save the Aktenzeichen first'
@@ -364,6 +370,21 @@ export default function PortalCasePage() {
         </div>
       )}
 
+      {blocked && (
+        <div
+          role="alert"
+          className="flex w-full flex-col gap-1 rounded-[12px] bg-[#fdecea] px-5 py-3.5 leading-[1.5] text-[#b42318]"
+        >
+          <p className="text-[16px] font-bold">
+            {blocked.text} {blocked.reason}.
+          </p>
+          <p className="text-[14px]">
+            Already posted? Save the actual submission date below, so that
+            ATLAES knows.
+          </p>
+        </div>
+      )}
+
       <header className="flex flex-col items-start gap-2.5">
         <div className="flex gap-2">
           <Chip tone={chip.tone}>{chip.label}</Chip>
@@ -375,7 +396,7 @@ export default function PortalCasePage() {
         <p className="text-[15px] leading-[1.5] text-[#4b4f58]">
           {isSubmitted
             ? `Released ${fmtDay(releasedAt)} · Submitted ${fmtDay(submittedDate)}${az ? ` · AZ ${az}` : ''}`
-            : `Released ${fmtDay(releasedAt)} · Ready for submission · Route: via law firm`}
+            : `Released ${fmtDay(releasedAt)} · ${blocked ? 'Do not send' : 'Ready for submission'} · Route: via law firm`}
         </p>
       </header>
 
@@ -418,7 +439,7 @@ export default function PortalCasePage() {
                     after the submission date was saved.
                   </Note>
                 ) : null}
-                <Note>{FROZEN_TEXT}</Note>
+                {!stopped && <Note>{FROZEN_TEXT}</Note>}
               </PortalCard>
 
               <PortalCard title="Submission">
@@ -573,7 +594,9 @@ export default function PortalCasePage() {
                     )}
                 </div>
 
-                {azValid && !showAzForm && <Note>{FROZEN_TEXT}</Note>}
+                {azValid && !showAzForm && !stopped && (
+                  <Note>{FROZEN_TEXT}</Note>
+                )}
 
                 <form
                   onSubmit={saveSubmission}
@@ -662,11 +685,13 @@ export default function PortalCasePage() {
             <>
               {azValid && !showAzForm && downloadsCard}
               {packContents}
-              <PortalCard title="Visibility" tone="blue">
-                <p className="text-[14px] leading-[1.5] text-[#002691]">
-                  {VISIBILITY_TEXT}
-                </p>
-              </PortalCard>
+              {!stopped && (
+                <PortalCard title="Visibility" tone="blue">
+                  <p className="text-[14px] leading-[1.5] text-[#002691]">
+                    {VISIBILITY_TEXT}
+                  </p>
+                </PortalCard>
+              )}
             </>
           )}
         </aside>

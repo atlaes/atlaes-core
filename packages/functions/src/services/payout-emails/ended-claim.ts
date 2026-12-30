@@ -14,7 +14,7 @@ import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutEmailLog } from '../../drizzle/schema/payout-emails';
-import { hasExistingWithdrawal } from '../contract-withdrawal';
+import { hasEffectiveWithdrawal } from '../contract-withdrawal';
 import { sendOpsClaimAttentionEmail } from '../email';
 import { mailBrandForClaim } from '../mail-brand';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -36,7 +36,7 @@ export async function endedCauses(
   if (!readinessGated(claim)) return [];
   const causes: EndedCause[] = [];
   if (claim.status === 'rejected') causes.push('rejected');
-  if (await hasExistingWithdrawal(claim.id)) causes.push('withdrawn');
+  if (await hasEffectiveWithdrawal(claim.id)) causes.push('withdrawn');
   if (!causes.length) return [];
   const decided = await db
     .select({ key: payoutEmailLog.eventKey })

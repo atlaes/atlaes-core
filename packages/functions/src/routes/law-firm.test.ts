@@ -1,4 +1,14 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { readFile } from 'fs/promises';
 import { Hono } from 'hono';
 import postgres from 'postgres';
 import { eq } from 'drizzle-orm';
@@ -19,6 +29,7 @@ import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientUpdatesService } from '../services/client-updates';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { LawFirmService } from '../services/law-firm';
+import * as mail from '../services/email';
 import * as clientMail from '../services/client-updates/emails/send';
 import { OpsSettingsService } from '../services/ops-settings';
 
@@ -117,6 +128,17 @@ function request(
     body: payload,
   });
 }
+
+const insertWithdrawal = (
+  client: Pick<typeof testClient, 'unsafe'>,
+  claimId: string
+) =>
+  client.unsafe(
+    `INSERT INTO claims.contract_withdrawals
+       (claim_id, user_id, policy_version, declaration_text)
+     SELECT id, user_id, 'test', 'test' FROM claims.claims WHERE id = $1`,
+    [claimId]
+  );
 
 describe('Law firm portal routes', () => {
   let firmA: typeof lawFirms.$inferSelect;
@@ -636,6 +658,305 @@ describe('Law firm portal routes', () => {
         expect(await LawFirmService.releaseIfReady(claim.id, null)).toEqual({
           released: false,
           block: 'ended',
+        });
+      });
+
+      describe('once the firm has downloaded the pack', () => {
+        const TEXT =
+          'Versand gesperrt · Bitte versenden Sie diesen Antrag nicht.';
+        const downloadedAt = new Date('2026-09-08T09:00:00Z');
+        const downloaded = (overrides = {}) =>
+          released({
+            lawFirmDownloadedAt: downloadedAt,
+            submissionPackManifest: { totalPages: 12 },
+            copyPdfS3Key: 'claims/test/copy.pdf',
+            ...overrides,
+          });
+        let notices: { subject: string; summary: string }[] = [];
+        let mails: string[] = [];
+        beforeEach(() => {
+          notices = [];
+          mails = [];
+          vi.spyOn(mail, 'sendOpsLawFirmActivityEmail').mockImplementation(
+            async (m) => {
+              notices.push(m);
+              return true;
+            }
+          );
+          vi.spyOn(mail, 'sendLawFirmInviteEmail').mockImplementation(
+            async () => {
+              mails.push('firm');
+              return true;
+            }
+          );
+        });
+        afterEach(() => vi.restoreAllMocks());
+
+        const get = (path: string) => request('GET', path, memberA.token);
+        const post = (id: string, date = '2026-09-10') =>
+          request('POST', `/api/law-firm/claims/${id}/events`, memberA.token, {
+            event: 'submitted',
+            date,
+          });
+        const inList = async (id: string) =>
+          (
+            (await (await get('/api/law-firm/claims?limit=100')).json()) as any
+          ).claims.find((x: any) => x.id === id);
+        const detail = async (id: string) =>
+          ((await (await get(`/api/law-firm/claims/${id}`)).json()) as any)
+            .claim;
+        const setStatus = (id: string, status: 'rejected' | 'completed') =>
+          ClaimsApplicationService.updateClaimStatus(
+            id,
+            status,
+            adminUser.user.id
+          );
+        const withdraw = (id: string) =>
+          ContractWithdrawalService.confirm({
+            claimId: id,
+            actorUserId: claimant.user.id,
+          });
+
+        it.each([
+          [
+            'rejected',
+            'Antrag abgelehnt',
+            (id: string) => setStatus(id, 'rejected'),
+          ],
+          [
+            'completed',
+            'Antrag abgeschlossen',
+            (id: string) => setStatus(id, 'completed'),
+          ],
+          ['withdrawn', 'Widerruf des Auftrags', withdraw],
+        ] as const)(
+          '%s: stays with the firm, blocked; a posting can still be recorded',
+          async (ended, reason, end) => {
+            const claim = await downloaded();
+            await end(claim.id);
+            // Nothing the firm relies on is touched.
+            expect(await load(claim.id)).toMatchObject({
+              lawFirmReleasedAt: claim.lawFirmReleasedAt,
+              lawFirmDownloadedAt: downloadedAt,
+              submissionPackS3Key: 'claims/test/submission-pack.pdf',
+              submissionPackManifest: { totalPages: 12 },
+              lawFirmCaseState: 'downloaded',
+            });
+            const blocked = { text: TEXT, reason };
+            expect((await inList(claim.id)).blocked).toEqual(blocked);
+            expect(await detail(claim.id)).toMatchObject({
+              blocked,
+              packStopped: true,
+              download: { allowed: false, reason: `${TEXT} ${reason}.` },
+            });
+            for (const kind of ['package', 'copy'])
+              expect(
+                (await get(`/api/law-firm/claims/${claim.id}/${kind}`)).status,
+                kind
+              ).toBe(400);
+            const about = notices.filter((n) => /has the pack/.test(n.subject));
+            expect(about).toHaveLength(1);
+            expect(about[0].summary).toMatch(
+              /already downloaded the pack on 2026-09-08 and may have posted it/
+            );
+
+            expect((await post(claim.id)).status).toBe(200);
+            const row = await load(claim.id);
+            expect(row.lawFirmSubmittedAt?.toISOString().slice(0, 10)).toBe(
+              '2026-09-10'
+            );
+            const [dates] = await testClient`
+              SELECT submission_date::text AS posted,
+                (SELECT count(*)::int FROM claims.client_update_tasks t
+                  WHERE t.claim_id = c.id) AS drafts
+              FROM claims.claims c WHERE id = ${claim.id}::uuid`;
+            // The date is kept; no "we sent your application" to the client.
+            expect(dates).toMatchObject({ posted: '2026-09-10', drafts: 0 });
+            const last = notices.at(-1)!;
+            expect(last.subject).toMatch(/^Posted although ended/);
+            expect(last.summary).toMatch(new RegExp(`the claim is ${ended}`));
+            // Recorded: no block any more, but no pack either.
+            expect(await detail(claim.id)).toMatchObject({
+              blocked: null,
+              packStopped: true,
+            });
+            expect(
+              (await get(`/api/law-firm/claims/${claim.id}/package`)).status
+            ).toBe(400);
+            expect((await post(claim.id)).status).toBe(200);
+            expect(mails).toEqual([]);
+          }
+        );
+
+        it.each(['rejected', 'completed'] as const)(
+          '%s before the download: taken back, and staff are told',
+          async (status) => {
+            const claim = await released();
+            await setStatus(claim.id, status);
+            expect(await load(claim.id)).toMatchObject({
+              lawFirmReleasedAt: null,
+              submissionPackS3Key: null,
+            });
+            expect(await inList(claim.id)).toBeUndefined();
+            expect(notices).toHaveLength(1);
+            expect(notices[0].summary).toMatch(/was taken out of the portal/);
+          }
+        );
+
+        it('a hold alone still refuses the posting', async () => {
+          const claim = await downloaded({
+            submissionHold: 'manual_submission_required',
+          });
+          expect((await post(claim.id)).status).toBe(400);
+          expect((await inList(claim.id)).blocked).toBeNull();
+        });
+
+        it('a withdrawal recorded as not effective: the case goes on', async () => {
+          const claim = await downloaded({ reviewStatus: 'approved' });
+          await withdraw(claim.id);
+          await ContractWithdrawalService.markNotEffective(
+            claim.id,
+            { id: adminUser.user.id },
+            'Received after the 14 days'
+          );
+          // Not free to post while the withdrawal hold is still on.
+          expect((await inList(claim.id)).blocked).toMatchObject({
+            text: TEXT,
+          });
+          await ClaimsApplicationService.resolveSubmissionHold(
+            claim.id,
+            adminUser.user.id,
+            'Outside the 14 days'
+          );
+          expect(await detail(claim.id)).toMatchObject({
+            blocked: null,
+            packStopped: false,
+            download: { allowed: true },
+          });
+          expect(await inList(claim.id)).toMatchObject({ blocked: null });
+        });
+      });
+
+      it('not downloaded, withdrawn in vain: released again without the hold', async () => {
+        const claim = await released({ reviewStatus: 'approved' });
+        await ContractWithdrawalService.confirm({
+          claimId: claim.id,
+          actorUserId: claimant.user.id,
+        });
+        const lift = () =>
+          ClaimsApplicationService.resolveSubmissionHold(
+            claim.id,
+            adminUser.user.id,
+            'Outside the 14 days'
+          );
+        await lift();
+        // Lifting the hold alone does not undo the withdrawal.
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
+        const mark = (reason: string) =>
+          ContractWithdrawalService.markNotEffective(
+            claim.id,
+            { id: adminUser.user.id },
+            reason
+          );
+        await expect(mark('  ')).rejects.toThrow(/give the reason/);
+        await mark('Received after the 14 days');
+        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        await expect(mark('again')).rejects.toThrow(/recorded already/);
+        const [trail] = await testClient`
+          SELECT
+            (SELECT metadata->>'note' FROM claims.claim_workflow_states
+              WHERE claim_id = ${claim.id}::uuid
+                AND metadata->>'action' = 'withdrawal_not_effective') AS note,
+            (SELECT details->>'reason' FROM shared.audit_logs
+              WHERE resource_id = ${claim.id}
+                AND action = 'contract_withdrawal_not_effective') AS audit`;
+        expect(trail).toMatchObject({
+          note: 'Received after the 14 days',
+          audit: 'Received after the 14 days',
+        });
+      });
+
+      it('migration 0067 can run again and keeps what is recorded', async () => {
+        const claim = await released();
+        await insertWithdrawal(testClient, claim.id);
+        await testClient`UPDATE claims.contract_withdrawals
+          SET not_effective_at = now(), not_effective_reason = 'late'
+          WHERE claim_id = ${claim.id}::uuid`;
+        const file = await readFile(
+          'src/drizzle/migrations/0067_withdrawal_not_effective.sql',
+          'utf8'
+        );
+        for (const stmt of file.split('--> statement-breakpoint'))
+          await testClient.unsafe(stmt);
+        const [row] = await testClient`
+          SELECT not_effective_reason AS reason FROM claims.contract_withdrawals
+          WHERE claim_id = ${claim.id}::uuid`;
+        expect(row.reason).toBe('late');
+      });
+
+      it('a withdrawal next to another block is refused without repeating', async () => {
+        // Not approved: the first block the release gate names is another one.
+        const claim = await released({ reviewStatus: null });
+        await insertWithdrawal(testClient, claim.id);
+        const real = LawFirmService.recordCaseEvent.bind(LawFirmService);
+        const calls = vi
+          .spyOn(LawFirmService, 'recordCaseEvent')
+          .mockImplementation(async (...args) => {
+            if (calls.mock.calls.length > 5) throw new Error('repeats');
+            return real(...args);
+          });
+        try {
+          const res = await request(
+            'POST',
+            `/api/law-firm/claims/${claim.id}/events`,
+            memberA.token,
+            { event: 'submitted', date: '2026-09-10' }
+          );
+          expect(res.status).toBe(400);
+          expect(calls.mock.calls.length).toBeLessThanOrEqual(2);
+        } finally {
+          calls.mockRestore();
+        }
+      });
+
+      it('a withdrawal being saved at the same moment stops the filing', async () => {
+        const claim = await released();
+        let filing: Promise<Response>;
+        await testClient.begin(async (tx) => {
+          await insertWithdrawal(tx, claim.id);
+          filing = request(
+            'POST',
+            `/api/law-firm/claims/${claim.id}/events`,
+            memberA.token,
+            { event: 'submitted', date: '2026-09-10' }
+          );
+          await new Promise((r) => setTimeout(r, 400));
+        });
+        expect((await filing!).status).toBe(400);
+        expect((await load(claim.id)).lawFirmSubmittedAt).toBeNull();
+      });
+
+      it('a filing saved while the case is taken back keeps its pack', async () => {
+        const claim = await released();
+        const now = new Date();
+        await testDb
+          .update(claimsTable)
+          .set({ lawFirmSubmittedAt: now, lawFirmSubmissionSavedAt: now })
+          .where(eq(claimsTable.id, claim.id));
+        // Read just before the filing was saved.
+        const read = vi
+          .spyOn(LawFirmService as any, 'getClaimRow')
+          .mockResolvedValueOnce(claim);
+        try {
+          await expect(
+            LawFirmService.withdrawRelease(claim.id, null, 'test')
+          ).rejects.toThrow(/already sent/);
+        } finally {
+          read.mockRestore();
+        }
+        expect(await load(claim.id)).toMatchObject({
+          lawFirmReleasedAt: claim.lawFirmReleasedAt,
+          submissionPackS3Key: 'claims/test/submission-pack.pdf',
         });
       });
 
