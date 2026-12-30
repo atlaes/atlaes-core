@@ -105,6 +105,7 @@ const TYPE_FILTERS: TypeFilter[] = [
       'application_review',
       'eligibility_review',
       'identity_change_review',
+      'firm_release',
     ],
   },
   {

@@ -43,6 +43,7 @@ import {
   LOAD_FAILED,
   PACK_FAILED,
   SAVE_FAILED,
+  downloadStopText,
   missingDataAction,
   portalError,
 } from '@/lib/portal/errors';
@@ -235,7 +236,7 @@ export default function PortalCasePage() {
       : !azValid || showAzForm
         ? 'Bitte speichern Sie zuerst das Aktenzeichen.'
         : claim.download && !claim.download.allowed
-          ? 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.'
+          ? downloadStopText(claim.download.reason)
           : null;
   const stateInput = {
     lawFirmRef: az,

@@ -28,6 +28,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTaskEvents, staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
+import { passChecks } from '../test/review-checks';
 import { uploadForRequest } from '../services/client-requests/client';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
@@ -591,6 +592,7 @@ describe('automatic: the ATLAES check', () => {
       ['correction_review', 'open'],
     ]);
 
+    await passChecks(claimId, ids.manager);
     await ClaimReviewService.approve(claimId, ids.manager);
     rows = await rowsOf(claimId);
     expect(rows[1]).toMatchObject({

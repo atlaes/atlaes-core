@@ -345,6 +345,8 @@ export default function ClaimDetailPage() {
         const title = ({
           review_pending: 'Waiting for the ATLAES check',
           review_approved: 'Checked and approved by ATLAES',
+          review_files_changed: 'A file changed: back to the check',
+          released_to_firm: 'Released to the law firm by ATLAES',
           review_changes_requested: 'Correction requested from the client',
           review_correction_received: `Client uploaded the correction${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_correction_accepted: 'Correction accepted',
@@ -420,7 +422,8 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  // GPR: “Release to the law firm” is in the ATLAES check below.
+  const canRelease = claim.caseType !== 'drv_refund' && currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {

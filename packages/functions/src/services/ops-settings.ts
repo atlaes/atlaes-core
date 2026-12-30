@@ -372,6 +372,20 @@ export type ClientMoreTimeSetting = z.output<
 export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
   clientMoreTimeSettingSchema.parse({});
 
+/** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
+export const a1002ValiditySettingSchema = z.object({
+  /** Whole calendar months after the certification, that day included. */
+  months: z.number().int().min(1).max(12).default(3),
+  /**
+   * No date recorded: staff record it first (the handover), or count from
+   * the upload (against the handover: "The upload date has no bearing").
+   */
+  withoutDate: z.enum(['upload', 'staff']).default('staff'),
+});
+export type A1002ValiditySetting = z.output<typeof a1002ValiditySettingSchema>;
+export const DEFAULT_A1002_VALIDITY: A1002ValiditySetting =
+  a1002ValiditySettingSchema.parse({});
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
@@ -397,6 +411,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   pension_office_call: taskOwner,
   /** "I need help" and "I need more time". */
   client_request: taskOwner,
+  /** Approved, and the filing date has come. */
+  firm_release: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -423,6 +439,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
+  firm_release: taskTarget('firm_release'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
@@ -635,6 +652,11 @@ const SETTINGS = {
     label: '“I need more time”: how long (GPR)',
     schema: clientMoreTimeSettingSchema,
     fallback: DEFAULT_CLIENT_MORE_TIME as unknown,
+  },
+  a1002_validity: {
+    label: 'Certified A1002: how long it can be filed (GPR)',
+    schema: a1002ValiditySettingSchema,
+    fallback: DEFAULT_A1002_VALIDITY as unknown,
   },
   staff_overdue_alert: {
     label: 'Alert for overdue staff tasks',
@@ -935,6 +957,18 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_CLIENT_MORE_TIME;
     }
+  }
+
+  /** Read through the caller's transaction, never from the cache. */
+  static async a1002Validity(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<A1002ValiditySetting> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'a1002_validity'));
+    const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
   }
 
   /** When it cannot be read, a person confirms every file. */

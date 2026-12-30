@@ -18,7 +18,9 @@ import {
   signInLinkError,
   transferSaveError,
   twoFactorError,
+  downloadStopText,
 } from '../../../../apps/admin/lib/portal/errors';
+import { A1002_RAN_OUT } from './a1002-watch';
 import {
   amountCopy,
   count,
@@ -240,6 +242,14 @@ describe('portal errors', () => {
       expect(text).toContain('Das Aktenzeichen kann nicht geändert werden.');
       expect(text).not.toContain('Versanddatum');
     }
+  });
+
+  it('tells the firm not to send an application with an old A1002', () => {
+    const error = `Invalid download: ${A1002_RAN_OUT}`;
+    const text = portalError(api(400, { error }), FALLBACK);
+    expect(text).toMatch(/A1002 ist zu alt.*versenden Sie diesen Antrag nicht/);
+    expect(downloadStopText(A1002_RAN_OUT)).toBe(text);
+    expect(downloadStopText('anything else')).not.toMatch(/A1002/);
   });
 
   it('says that ATLAES knows only when the server says so', () => {

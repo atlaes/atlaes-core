@@ -23,6 +23,7 @@ import * as s3 from '../utils/s3';
 import * as mail from './email';
 import * as leadMail from './leads/emails/send';
 import { ClaimReviewService } from './claim-review';
+import { passChecks } from '../test/review-checks';
 import { ClaimsApplicationService } from './claims-application';
 import { LawFirmService } from './law-firm';
 import { openRequest } from './client-requests';
@@ -235,9 +236,12 @@ it('the order comes first; the certified A1002 starts the check', async () => {
   expect((await ClientUpdatesService.getAccountCase(c.user.id))!).toMatchObject(
     { identityStep: false }
   );
-  expect(
-    (await ClaimReviewService.approve(c.claimId, c.user.id)).released
-  ).toBe(true);
+  await passChecks(c.claimId, c.user.id);
+  expect(await ClaimReviewService.approve(c.claimId, c.user.id)).toEqual({
+    released: false,
+    // Approved; the pack still lacks data nobody entered here.
+    block: 'pack_data_missing',
+  });
 });
 
 it('after the order only the identity step is open, and the form once', async () => {
@@ -566,9 +570,12 @@ it('an unchecked upload is a staff task and holds approval and release', async (
   await expect(verifyUpload(c.claimId, c.passportId, admin.id)).rejects.toThrow(
     /not waiting/
   );
-  expect((await ClaimReviewService.approve(c.claimId, admin.id)).released).toBe(
-    true
-  );
+  await passChecks(c.claimId, admin.id);
+  expect(await ClaimReviewService.approve(c.claimId, admin.id)).toEqual({
+    released: false,
+    // Approved; the pack still lacks data nobody entered here.
+    block: 'pack_data_missing',
+  });
 });
 
 it('a recognition outage flags the file too; a file that was read is not', async () => {

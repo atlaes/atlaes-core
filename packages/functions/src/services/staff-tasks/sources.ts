@@ -11,6 +11,8 @@
  *   client_request      "I need more time" (./client-requests.ts)
  *   upload_check        file the automatic check could not confirm → verified
  *                       or replaced (services/unchecked-uploads.ts)
+ *   firm_release        approved and the filing date has come (daily job) →
+ *                       released, or not ready any more (./release-ready.ts)
  *   drv_letter          letter in the DRV letter queue → handled or
  *                       dismissed; not for a client's copy of the decision,
  *                       which has its payout alert
@@ -82,6 +84,7 @@ import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
 import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
+import { closeReleaseTaskUnlessReady } from './release-ready';
 import {
   addEvents,
   closeForSource,
@@ -436,6 +439,7 @@ export class StaffTaskSources {
       )
         await openPendingReview(tx, claimId, state.since, by);
       await syncRequestTasks(tx, claimId, by);
+      await closeReleaseTaskUnlessReady(tx, claimId, by);
     });
   }
 
@@ -945,6 +949,8 @@ export class StaffTaskSources {
     switch (sourceType) {
       case 'claim_review':
         return this.reviewChanged(exec, sourceId, by);
+      case 'firm_release':
+        return closeReleaseTaskUnlessReady(exec, sourceId, by);
       case 'claim_upload': {
         // Loaded on use: that file imports this one.
         const { syncUploadTask } = await import('../unchecked-uploads');
@@ -1105,6 +1111,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
     'It closes when you settle the request under “Requests to the client” on the claim.',
+  firm_release:
+    'It closes when you release the case to the law firm in the ATLAES check.',
   claim_upload:
     'It closes when the file is marked as verified or replaced in the ATLAES check.',
   claim_identity:

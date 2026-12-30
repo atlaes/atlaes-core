@@ -44,6 +44,8 @@ import {
 } from '../../../../apps/admin/lib/pack-version-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClaimReviewService } from '../services/claim-review';
+import { releaseByPerson } from '../services/firm-release';
+import { dateA1002, passChecks } from '../test/review-checks';
 import { LawFirmService } from '../services/law-firm';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
 import files from './files';
@@ -246,6 +248,7 @@ afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
   await db.delete(documents).where(inArray(documents.id, docIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(lawFirmMembers).where(eq(lawFirmMembers.lawFirmId, firmId));
@@ -502,7 +505,7 @@ describe('stopped after the download', () => {
     }
   );
 
-  it('ends only by the check and on the date, with a new download', async () => {
+  it('ends only by the check, on the date and by a person, with a new download', async () => {
     const id = await makeClaim();
     await download(id);
     const releasedAt = (await claimOf(id)).lawFirmReleasedAt;
@@ -510,10 +513,13 @@ describe('stopped after the download', () => {
     const theDay = new Date(`${addDaysIso(later, 1)}T12:00:00Z`);
     await ClaimReviewService.runDaily(theDay);
     expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
+    await passChecks(id, managerId);
     await ClaimReviewService.approve(id, managerId);
+    await ClaimReviewService.runDaily(theDay);
     expect((await claimOf(id)).lawFirmStoppedAt).not.toBeNull();
     expect((await firm(id)).body.claim.onHold).toBe(true);
-    await ClaimReviewService.runDaily(theDay);
+    await dateA1002(id, theDay);
+    expect((await releaseByPerson(id, managerId, theDay)).released).toBe(true);
     expect(await claimOf(id)).toMatchObject({
       lawFirmStoppedAt: null,
       lawFirmReleasedAt: releasedAt,

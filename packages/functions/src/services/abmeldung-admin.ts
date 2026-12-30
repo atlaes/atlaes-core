@@ -29,6 +29,7 @@ import {
   extractAbmeldungData,
   type AbmeldungOcrData,
 } from './abmeldung-ocr';
+import { filesChanged } from './claim-checks';
 import { putCurrentDocument } from './claim-document-versions';
 import { syncUploadTask } from './unchecked-uploads';
 import {
@@ -154,6 +155,10 @@ export class AbmeldungAdminService {
       await syncUploadTask(tx, claimId, {
         actorId: adminUserId,
         reason: 'Replaced by ATLAES',
+      });
+      await filesChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Deregistration certificate added by ATLAES',
       });
       await tx
         .update(claimsTable)

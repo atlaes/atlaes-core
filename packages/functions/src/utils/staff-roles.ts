@@ -49,6 +49,8 @@ export const CAPABILITIES = {
     'approve an amount difference or a further payment',
   /** Full access to closed claims, and giving it to case managers per claim. */
   'closed_cases.manage': 'open restricted files of a closed case or change it',
+  /** GPR: the release is always a person's (services/firm-release.ts). */
+  'claims.release': 'release a case to the law firm',
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',
@@ -65,6 +67,7 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'claims.release',
   'employers.edit',
   'payout.bank_details',
 ];

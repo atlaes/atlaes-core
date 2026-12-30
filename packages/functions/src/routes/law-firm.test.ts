@@ -12,7 +12,9 @@ import {
 import { readFile } from 'fs/promises';
 import { Hono } from 'hono';
 import postgres from 'postgres';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { addClaimFile, dateA1002 } from '../test/review-checks';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from '../drizzle/schema';
 import {
@@ -839,7 +841,7 @@ describe('Law firm portal routes', () => {
         });
       });
 
-      it('not downloaded, withdrawn in vain: released again without the hold', async () => {
+      it('not downloaded, withdrawn in vain: a person can release it again', async () => {
         const claim = await released({ reviewStatus: 'approved' });
         await ContractWithdrawalService.confirm({
           claimId: claim.id,
@@ -862,7 +864,8 @@ describe('Law firm portal routes', () => {
           );
         await expect(mark('  ')).rejects.toThrow(/give the reason/);
         await mark('Received after the 14 days');
-        expect((await load(claim.id)).lawFirmReleasedAt).not.toBeNull();
+        // Nothing stands in the way any more, and still nobody released it.
+        expect((await load(claim.id)).lawFirmReleasedAt).toBeNull();
         await expect(mark('again')).rejects.toThrow(/recorded already/);
         const [trail] = await testClient`
           SELECT
@@ -1025,6 +1028,35 @@ describe('Law firm portal routes', () => {
           token,
           body
         );
+
+      it('the age of the A1002 is checked again with the posting date', async () => {
+        const claim = await postable();
+        await addClaimFile(claim.id, 'certified_id_form');
+        await dateA1002(claim.id, new Date('2026-06-09T10:00:00Z'));
+        const open = () =>
+          testDb
+            .select({ title: staffTasks.title })
+            .from(staffTasks)
+            .where(
+              and(
+                eq(staffTasks.claimId, claim.id),
+                eq(staffTasks.createdByRule, 'a1002_date'),
+                eq(staffTasks.status, 'open')
+              )
+            );
+        // Three months and a day: recorded all the same, staff get a task.
+        expect((await post(claim.id, '2026-09-10')).status).toBe(200);
+        expect(await open()).toEqual([
+          { title: 'Posted with a certified A1002 that was too old' },
+        ]);
+        // ATLAES corrects the date: exactly three months.
+        const fixed = await correct(claim.id, {
+          date: '2026-09-09',
+          reason: 'Read from the receipt',
+        });
+        expect(fixed.status).toBe(200);
+        expect(await open()).toEqual([]);
+      });
 
       it('a same-date repeat starts the client updates when the first save could not', async () => {
         const claim = await postable();

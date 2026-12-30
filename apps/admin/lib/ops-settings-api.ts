@@ -21,6 +21,7 @@ export type OpsSettingKey =
   | 'retention_trial_runs'
   | 'office_call_rules'
   | 'client_more_time'
+  | 'a1002_validity'
   | 'statement_warning'
   | 'statement_import'
   | 'letter_translation';
@@ -109,6 +110,15 @@ export interface StaffTaskOwnersSetting {
   pension_office_call: string | null;
   /** "I need help" and "I need more time" in the client's account. */
   client_request: string | null;
+  /** Approved GPR claims whose filing date has come. */
+  firm_release: string | null;
+}
+
+/** How long a certified A1002 can be filed. */
+export interface A1002ValiditySetting {
+  months: number;
+  /** No date entered: count from the upload, or staff enter it first. */
+  withoutDate: 'upload' | 'staff';
 }
 
 /** Dates the call screen suggests (Berlin working days). */
@@ -302,6 +312,10 @@ export async function saveOpsSetting(
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'a1002_validity',
+  value: A1002ValiditySetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_import',
   value: StatementImportSetting
 ): Promise<OpsSetting>;
@@ -335,6 +349,7 @@ export async function saveOpsSetting(
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
     | ClientMoreTimeSetting
+    | A1002ValiditySetting
     | StatementWarningSetting
     | StatementImportSetting
     | LetterTranslationSetting
