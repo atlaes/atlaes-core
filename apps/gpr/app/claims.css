@@ -1145,8 +1145,8 @@
 }
 
 .claims-list-item-status.status-rejected {
-  background-color: #f6dcd9;
-  color: #8f2318;
+  background-color: #f1f1f1;
+  color: #4b4f58;
 }
 
 .claims-list-item-meta {
@@ -1878,6 +1878,8 @@
 }
 
 .claims-instructions-list ol {
+  /* Tailwind's reset removes the numbers. */
+  list-style: decimal;
   margin: 0;
   padding-left: 1.25rem;
   font-size: 0.875rem;

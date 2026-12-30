@@ -5,6 +5,7 @@ import { ArrowRight, ArrowLeft, CheckCircle, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import AuthoritySelector from '../AuthoritySelector';
 import ErrorNotice from '../ErrorNotice';
+import { signatureAuthorityUpdate } from '../form-state';
 import {
   SignaturePad,
   type SignaturePadHandle,
@@ -150,7 +151,7 @@ export default function SignDocuments({ claimId }: SignDocumentsProps) {
     try {
       await updateMutation.mutateAsync({
         claimId,
-        data: { signatureAuthority: selectedAuthority },
+        data: signatureAuthorityUpdate(claim, selectedAuthority),
       });
 
       await completeMutation.mutateAsync({
