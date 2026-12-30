@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,6 +21,8 @@ import {
   type AdminLetter,
   type CaseRef,
 } from '@/lib/letters-api';
+import { AskReviewForm } from '@/components/InternalReviewsCard';
+import { selectedPassage } from '@/lib/internal-review-rules';
 import { LETTER_TYPE_LABELS } from '@/components/portal-letters/api';
 import {
   Button,
@@ -172,6 +174,13 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
     staleTime: 4 * 60_000,
   });
   const x = l.extracted;
+  const letterText = useRef<HTMLPreElement>(null);
+  const [passage, setPassage] = useState('');
+  // Kept until another part is marked: clicking elsewhere clears the marking.
+  const readSelection = () => {
+    const marked = selectedPassage(window.getSelection(), letterText.current);
+    if (marked) setPassage(marked);
+  };
   return (
     <div className="grid gap-5 border-t border-gray-100 px-4 py-4 lg:grid-cols-2">
       <div className="min-w-0 space-y-3">
@@ -241,7 +250,17 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
             <summary className="cursor-pointer text-gray-600">
               Recognised text
             </summary>
-            <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-3 text-xs text-gray-700">
+            <p className="mt-2 text-xs text-gray-500">
+              Mark a passage to use it in an internal review.
+            </p>
+            <pre
+              ref={letterText}
+              onMouseUp={readSelection}
+              onTouchEnd={readSelection}
+              onKeyUp={readSelection}
+              tabIndex={0}
+              className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded bg-gray-50 p-3 text-xs text-gray-700"
+            >
               {l.ocrText}
             </pre>
           </details>
@@ -249,6 +268,7 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
       </div>
       <div className="min-w-0 space-y-5">
         <CaseSection letter={l} />
+        <InternalReview letter={l} passage={passage} />
         {l.case && l.nextStepStatus === 'pending' && <NextStep letter={l} />}
         {l.nextStepStatus === 'done' && (
           <p className="text-sm text-gray-600">
@@ -266,6 +286,71 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** A question to a manager; the letter and its next step stay as they are. */
+function InternalReview({
+  letter: l,
+  passage,
+}: {
+  letter: AdminLetter;
+  passage: string;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [sent, setSent] = useState(false);
+  return (
+    <section className="space-y-2">
+      <h3 className="text-xs font-medium uppercase tracking-wide text-gray-500">
+        Internal review
+      </h3>
+      {!l.case ? (
+        <p className="text-sm text-gray-600">
+          File the letter to a case first, then you can ask for an internal
+          review.
+        </p>
+      ) : asking ? (
+        <AskReviewForm
+          // Marked while the form is open: the form takes the new passage.
+          passage={passage}
+          claimId={l.case.claimId}
+          letterId={l.id}
+          onClose={() => setAsking(false)}
+          onSaved={() => {
+            setAsking(false);
+            setSent(true);
+          }}
+        />
+      ) : (
+        <>
+          {passage && (
+            <blockquote className="max-h-24 overflow-auto whitespace-pre-wrap break-words border-l-2 border-gray-300 pl-3 text-sm text-gray-700">
+              {passage}
+            </blockquote>
+          )}
+          <Button
+            size="sm"
+            onClick={() => {
+              setSent(false);
+              setAsking(true);
+            }}
+          >
+            Ask for internal review
+          </Button>
+        </>
+      )}
+      {sent && l.case && (
+        <p role="status" className="text-sm text-emerald-700">
+          Question saved.{' '}
+          <Link
+            href={`/claims/${l.case.claimId}#internal-reviews`}
+            className="font-medium underline"
+          >
+            See it on the claim
+          </Link>
+        </p>
+      )}
+    </section>
   );
 }
 
