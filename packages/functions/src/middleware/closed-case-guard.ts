@@ -24,7 +24,7 @@ import { invoices } from '../drizzle/schema/payout-queue';
 import { documents } from '../drizzle/schema/shared';
 import {
   classifyFile,
-  redactClaim,
+  redactClaims,
   redactEntries,
   restrictedClaims,
   type JsonValue,
@@ -44,9 +44,10 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
 ];
 
+/** Ids in lower case, as the database returns them. */
 export async function claimOfPath(path: string): Promise<string | null> {
   const direct = /\/(?:claims|outstanding)\/([^/]+)/.exec(path)?.[1];
-  if (direct && isUuid(direct)) return direct;
+  if (direct && isUuid(direct)) return direct.toLowerCase();
   for (const [re, table] of BY_RECORD) {
     const id = re.exec(path)?.[1];
     if (!id || !isUuid(id)) continue;
@@ -58,6 +59,42 @@ export async function claimOfPath(path: string): Promise<string | null> {
     return (row?.claimId as string | null | undefined) ?? null;
   }
   return null;
+}
+
+type Body = { [key: string]: unknown };
+
+/**
+ * The JSON body of a write. Hono keeps it, so the route reads it again. The
+ * routes parse JSON whatever the content type says, so the type does not
+ * decide here either: anything but declared JSON is looked at by its first
+ * bytes, and an upload stays unread for its route.
+ */
+async function jsonBody(c: Context): Promise<Body> {
+  const { raw, method } = c.req;
+  if (['GET', 'HEAD'].includes(method)) return {};
+  if (!raw.bodyUsed && !/json/i.test(c.req.header('content-type') ?? '')) {
+    const reader = raw.clone().body?.getReader();
+    if (!reader) return {};
+    const { value } = await reader.read();
+    reader.cancel().catch(() => undefined);
+    if (!/^\s*(\{|$)/.test(new TextDecoder().decode(value))) return {};
+  }
+  const body = await c.req.json().catch(() => null);
+  return body && typeof body === 'object' ? (body as Body) : {};
+}
+
+/**
+ * Every claim a request is about: the one of the path (or of the record the
+ * path names, BY_RECORD) and a `claimId` in the body. A new route that names
+ * a claim another way belongs in one of the two. After the merge with the
+ * staff tasks: `/api/admin/staff-tasks/:id` needs its table in BY_RECORD,
+ * and what stays allowed on a closed claim a line in FOLLOW_UP.
+ */
+async function claimsOfRequest(c: Context, body: Body): Promise<string[]> {
+  const ids = [await claimOfPath(c.req.path)];
+  if (typeof body.claimId === 'string' && isUuid(body.claimId))
+    ids.push(body.claimId.toLowerCase());
+  return [...new Set(ids.filter((id): id is string => !!id))];
 }
 
 const ID = '[^/]+';
@@ -83,6 +120,11 @@ const FOLLOW_UP: RegExp[] = [
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
   `POST /api/admin/letters/${ID}/(assign|dismiss|complete)`,
 ].map((r) => new RegExp(`^${r}$`));
+
+/** Follow-up on a letter, but this one records a decision on the claim. */
+const recordsDecision = (path: string, body: Body) =>
+  /^\/api\/admin\/letters\/[^/]+\/complete$/.test(path) &&
+  body.action === 'record_decision';
 
 /**
  * For managers whatever the case's state: the routes answer that
@@ -145,17 +187,19 @@ export async function closedCaseGuard(
   next: Next
 ): Promise<Response | void> {
   const { method, path } = c.req;
-  const claimId = await claimOfPath(path);
-  const restricted =
-    !!claimId && (await restrictedClaims([claimId])).has(claimId);
+  const request = await jsonBody(c);
+  const restricted = [
+    ...(await restrictedClaims(await claimsOfRequest(c, request))),
+  ];
 
-  if (restricted) {
+  if (restricted.length) {
     const reads = method === 'GET' || method === 'HEAD';
     if (
       !reads &&
-      ![...FOLLOW_UP, ...MANAGERS_ONLY].some((re) =>
-        re.test(`${method} ${path}`)
-      )
+      (recordsDecision(path, request) ||
+        ![...FOLLOW_UP, ...MANAGERS_ONLY].some((re) =>
+          re.test(`${method} ${path}`)
+        ))
     )
       return refuse(c, 'you can read it but not change it');
     const file = reads ? await requestedFile(path) : null;
@@ -174,7 +218,9 @@ export async function closedCaseGuard(
   if (!before) return;
   const body = JSON.parse(before) as JsonValue;
   const after = JSON.stringify(
-    restricted ? await redactClaim(body, claimId) : await redactEntries(body)
+    restricted.length
+      ? await redactClaims(body, restricted)
+      : await redactEntries(body)
   );
   if (after === JSON.stringify(body)) return;
   const headers = new Headers(c.res.headers);

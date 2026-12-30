@@ -14,6 +14,7 @@ import {
   desc,
   eq,
   ilike,
+  inArray,
   isNotNull,
   isNull,
   or,
@@ -1229,6 +1230,22 @@ export class LawFirmService {
       .where(eq(claimsTable.id, claimId))
       .limit(1);
     return row?.ended ?? null;
+  }
+
+  /** The same rule for many claims at once (services/closed-cases.ts). */
+  static async endedStates(
+    claimIds: string[]
+  ): Promise<Map<string, EndedState>> {
+    const rows = await db
+      .select({
+        id: claimsTable.id,
+        ended: sql<EndedState | null>`${endedState}`,
+      })
+      .from(claimsTable)
+      .where(inArray(claimsTable.id, claimIds));
+    return new Map(
+      rows.flatMap((r) => (r.ended ? [[r.id, r.ended] as const] : []))
+    );
   }
 
   /**

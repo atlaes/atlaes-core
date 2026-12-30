@@ -32,7 +32,7 @@ export async function staffRoleOf(c: Context): Promise<StaffRole> {
 /** The caller's list may lag behind; a closed case is never theirs. */
 async function closedToCaller(path: string): Promise<boolean> {
   const claimId = await claimOfPath(path);
-  return !!claimId && (await closedCases([claimId])).has(claimId);
+  return !!claimId && (await closedCases([claimId])).size > 0;
 }
 
 /**

@@ -18,7 +18,6 @@ import {
   claimDocuments,
   claimsTable,
   claimWorkflowStates,
-  contractWithdrawals,
   resolveCaseType,
   type ClaimDocumentRole,
 } from '../drizzle/schema/claims';
@@ -33,6 +32,7 @@ import {
 } from '../drizzle/schema/payout';
 import { invoices } from '../drizzle/schema/payout-queue';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
+import { isUuid } from '../middleware/validate-uuid';
 import { isValidIban } from './payout-flow/bank-validation';
 
 export type ClosedReason = 'completed' | 'rejected' | 'withdrawn';
@@ -106,40 +106,36 @@ async function activeAccess(
   }
 }
 
-/** The closed ones among these claims. Only DRV refunds count. */
+/**
+ * The closed ones among these claims, by their id in lower case. Only DRV
+ * refunds count. The rule is the firm portal's (`endedState` in
+ * services/law-firm.ts).
+ */
 export async function closedCases(
   claimIds: string[]
 ): Promise<Map<string, ClosedCase>> {
   const found = new Map<string, ClosedCase>();
   if (!claimIds.length) return found;
-  const rows = await db
-    .select({
-      id: claimsTable.id,
-      status: claimsTable.status,
-      caseType: claimsTable.caseType,
-      pensionType: claimsTable.pensionType,
-      applicationId: claimsTable.applicationId,
-      withdrawalId: contractWithdrawals.id,
-    })
-    .from(claimsTable)
-    .leftJoin(
-      contractWithdrawals,
-      and(
-        eq(contractWithdrawals.claimId, claimsTable.id),
-        // Recorded as not effective: the claim goes on.
-        isNull(contractWithdrawals.notEffectiveAt)
-      )
-    )
-    .where(inArray(claimsTable.id, claimIds));
+  // Loaded on use: the service pulls in most of the claim code.
+  const { LawFirmService } = await import('./law-firm');
+  const [rows, ended] = await Promise.all([
+    db
+      .select({
+        id: claimsTable.id,
+        status: claimsTable.status,
+        caseType: claimsTable.caseType,
+        pensionType: claimsTable.pensionType,
+        applicationId: claimsTable.applicationId,
+      })
+      .from(claimsTable)
+      .where(inArray(claimsTable.id, claimIds)),
+    LawFirmService.endedStates(claimIds),
+  ]);
   for (const r of rows) {
     if (resolveCaseType(r) !== 'drv_refund') continue;
-    const status: string | null = r.status;
+    // The status 'withdrawn' is not set today; it would be closed too.
     const reason: ClosedReason | null =
-      r.withdrawalId || status === 'withdrawn'
-        ? 'withdrawn'
-        : status === 'completed' || status === 'rejected'
-          ? status
-          : null;
+      ended.get(r.id) ?? (r.status === 'withdrawn' ? 'withdrawn' : null);
     if (reason) found.set(r.id, { reason, access: null });
   }
   if (found.size) {
@@ -252,6 +248,7 @@ export async function fileOpenToCaseManager(
 
 const ENDING_KEYS = new Set(['iban', 'accountNumber']);
 const HIDDEN_KEYS = new Set([
+  'taxId',
   'bsb',
   'swiftBic',
   'bic',
@@ -265,28 +262,60 @@ export function maskNumber(value: string): string {
   return `•••• ${v.length > 4 ? v.slice(-4) : ''}`.trim();
 }
 
-const IBAN_LIKE = /\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){10,30}/gi;
+const IBAN_START = /(?<![A-Z0-9])[A-Z]{2}\d{2}/gi;
+const IBAN_LIKE = /[A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]){10,30}/iy;
 
 /** IBANs inside a text (letters read by OCR, notes). */
 function maskIbans(text: string): string {
-  return text.replace(IBAN_LIKE, (match) => {
-    // The match may run on into the next word: the longest valid start.
+  let out = '';
+  let done = 0;
+  // Every possible start is tried: a reference such as "GP26" before the
+  // IBAN looks like one too.
+  for (const { index } of text.matchAll(IBAN_START)) {
+    if (index < done) continue;
+    IBAN_LIKE.lastIndex = index;
+    const match = IBAN_LIKE.exec(text)?.[0] ?? '';
+    // The match may run on into the next word: the longest valid part.
     for (let end = match.length; end >= 14; end--) {
       const part = match.slice(0, end);
-      if (/[A-Z0-9]$/i.test(part) && isValidIban(part))
-        return `${maskNumber(part)}${match.slice(end)}`;
+      if (!/[A-Z0-9]$/i.test(part) || !isValidIban(part)) continue;
+      out += text.slice(done, index) + maskNumber(part);
+      done = index + end;
+      break;
     }
-    return match;
-  });
+  }
+  return out + text.slice(done);
 }
 
-/** The claim's own account numbers, to find them in free text too. */
-async function accountNumbers(claimIds: string[]): Promise<string[]> {
+type Mask = [pattern: RegExp, by: (found: string) => string];
+
+const SEPARATORS = /[\s./-]/g;
+
+/** The value in any spacing; shorter ones would hit dates and amounts. */
+const patternOf = (value: string): RegExp | null => {
+  const v = value.replace(SEPARATORS, '');
+  return /^[A-Za-z0-9]{6,}$/.test(v)
+    ? new RegExp(
+        `(?<![A-Za-z0-9])${[...v].join('[\\s./-]?')}(?![A-Za-z0-9])`,
+        'gi'
+      )
+    : null;
+};
+
+/**
+ * What these claims' account data looks like in free text: numbers keep
+ * their ending, the values of HIDDEN_KEYS go.
+ */
+async function accountMasks(claimIds: string[]): Promise<Mask[]> {
   const [own, releases] = await Promise.all([
     db
       .select({
         iban: claimsTable.iban,
         accountNumber: claimsTable.accountNumber,
+        taxId: claimsTable.taxId,
+        bsb: claimsTable.bsb,
+        bic: claimsTable.swiftBic,
+        routingValue: claimsTable.bankRoutingCode,
       })
       .from(claimsTable)
       .where(inArray(claimsTable.id, claimIds)),
@@ -298,13 +327,27 @@ async function accountNumbers(claimIds: string[]): Promise<string[]> {
   const accounts = releases
     .map((r) => r.account as PayoutAccount | null)
     .filter((a): a is PayoutAccount => !!a);
+  const all = [...own, ...accounts];
+  const masks = (values: (string | null | undefined)[], by: Mask[1]): Mask[] =>
+    [...new Set(values)].flatMap((v) => {
+      const pattern = v ? patternOf(v) : null;
+      return pattern ? [[pattern, by] as Mask] : [];
+    });
   return [
-    ...new Set(
-      [...own, ...accounts]
-        .flatMap((a) => [a.iban, a.accountNumber])
-        .map((v) => (v ?? '').replace(/[\s-]/g, ''))
-        // Shorter ones would hit dates and amounts.
-        .filter((v) => /^[A-Za-z0-9]{6,}$/.test(v))
+    ...masks(
+      all.flatMap((a) => [a.iban, a.accountNumber]),
+      maskNumber
+    ),
+    ...masks(
+      all.flatMap((a) => [
+        a.taxId,
+        a.routingValue,
+        a.bic,
+        // The main office of the same bank, written without its "XXX".
+        a.bic?.replace(/XXX$/i, ''),
+        'bsb' in a ? a.bsb : null,
+      ]),
+      () => '••••'
     ),
   ];
 }
@@ -321,53 +364,48 @@ const isObject = (v: JsonValue): v is { [key: string]: JsonValue } =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Removes what a case manager may not see of closed claims. */
-async function redact(value: JsonValue, numbers: RegExp[]): Promise<JsonValue> {
+async function redact(value: JsonValue, masks: Mask[]): Promise<JsonValue> {
   if (typeof value === 'string') {
     const key = keyOfFileLink(value);
     if (key) return (await classifyFile(key)).open ? value : null;
-    return numbers.reduce(
-      (text, re) => text.replace(re, (m) => maskNumber(m)),
+    return masks.reduce(
+      (text, [pattern, by]) => text.replace(pattern, by),
       maskIbans(value)
     );
   }
   if (Array.isArray(value))
-    return Promise.all(value.map((v) => redact(v, numbers)));
+    return Promise.all(value.map((v) => redact(v, masks)));
   if (!isObject(value)) return value;
   const account = 'accountHolder' in value;
   const out: { [key: string]: JsonValue } = {};
   for (const [k, v] of Object.entries(value)) {
-    if (HIDDEN_KEYS.has(k) || (account && (k === 'taxId' || k === 'phone')))
-      out[k] = null;
+    if (HIDDEN_KEYS.has(k) || (account && k === 'phone')) out[k] = null;
     else if (ENDING_KEYS.has(k))
       out[k] = typeof v === 'string' && v ? maskNumber(v) : null;
     // Storage keys are no use to the screen beyond "there is a file".
     else if (/s3Key$/i.test(k)) out[k] = null;
-    else out[k] = await redact(v, numbers);
+    else out[k] = await redact(v, masks);
   }
   if (typeof value.documentRole === 'string')
     out.restricted = !OPEN_ROLES.has(value.documentRole);
   return out;
 }
 
-const numberPatterns = (numbers: string[]) =>
-  numbers.map(
-    (n) =>
-      new RegExp(`(?<![A-Za-z0-9])${[...n].join('[ -]?')}(?![A-Za-z0-9])`, 'gi')
-  );
-
-/** The response of a request about one restricted claim. */
-export async function redactClaim(
+/** The response of a request about restricted claims. */
+export async function redactClaims(
   body: JsonValue,
-  claimId: string
+  claimIds: string[]
 ): Promise<JsonValue> {
-  return redact(body, numberPatterns(await accountNumbers([claimId])));
+  return redact(body, await accountMasks(claimIds));
 }
 
 /** The claim a list entry is about. */
 function entryClaimId(value: { [key: string]: JsonValue }): string | null {
-  if (typeof value.claimId === 'string') return value.claimId;
+  if (typeof value.claimId === 'string') return value.claimId.toLowerCase();
   const ref = value.case ?? null;
-  return isObject(ref) && typeof ref.id === 'string' ? ref.id : null;
+  return isObject(ref) && typeof ref.id === 'string'
+    ? ref.id.toLowerCase()
+    : null;
 }
 
 /** Lists over many claims: the entries of restricted ones. */
@@ -377,19 +415,19 @@ export async function redactEntries(body: JsonValue): Promise<JsonValue> {
     if (Array.isArray(v)) v.forEach(collect);
     else if (isObject(v)) {
       const id = entryClaimId(v);
-      if (id && /^[0-9a-f-]{36}$/i.test(id)) ids.add(id);
+      if (id && isUuid(id)) ids.add(id);
       Object.values(v).forEach(collect);
     }
   };
   collect(body);
   const restricted = await restrictedClaims([...ids]);
   if (!restricted.size) return body;
-  const patterns = numberPatterns(await accountNumbers([...restricted]));
+  const masks = await accountMasks([...restricted]);
   const walk = async (v: JsonValue): Promise<JsonValue> => {
     if (Array.isArray(v)) return Promise.all(v.map(walk));
     if (!isObject(v)) return v;
     const id = entryClaimId(v);
-    if (id && restricted.has(id)) return redact(v, patterns);
+    if (id && restricted.has(id)) return redact(v, masks);
     const out: { [key: string]: JsonValue } = {};
     for (const [k, x] of Object.entries(v)) out[k] = await walk(x);
     return out;
@@ -434,7 +472,7 @@ async function record(
 
 export class ClosedCasesService {
   static async view(claimId: string): Promise<ClosedCase | null> {
-    return (await closedCases([claimId])).get(claimId) ?? null;
+    return (await closedCases([claimId])).get(claimId.toLowerCase()) ?? null;
   }
 
   static async restore(

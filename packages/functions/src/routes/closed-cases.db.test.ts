@@ -30,30 +30,44 @@ import {
 import {
   claimDocuments,
   claimsTable,
+  claimWorkflowStates,
   contractWithdrawals,
 } from '../drizzle/schema/claims';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
+import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { FollowUpsService } from '../services/follow-ups';
+import { ClosedCasesService } from '../services/closed-cases';
+import { LawFirmService } from '../services/law-firm';
+import { LawFirmLettersService } from '../services/law-firm-letters';
+import { StatementImportService } from '../services/statement-import';
 import admin from './admin';
 import claimReviewAdmin from './claim-review-admin';
 import clientUpdatesAdmin from './client-updates-admin';
 import files from './files';
+import { adminLetters } from './law-firm-letters';
 import { adminPayouts } from './law-firm-payouts';
 import payoutAdmin from './payout-admin';
 
 const tag = `cc${Math.random().toString(36).slice(2, 8)}`;
 const IBAN = 'DE89370400440532013000';
 const ACCOUNT_NO = '0912345678';
+const OFFICE_ACTION = {
+  type: 'status_enquiry',
+  label: 'Call the office',
+  dueDate: '2027-01-15',
+  owner: 'Caller',
+};
 const app = new Hono();
 app.route('/api/admin', admin);
 app.route('/api/admin/payouts', adminPayouts);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/admin/payout', payoutAdmin);
 app.route('/api/admin/review', claimReviewAdmin);
+app.route('/api/admin/letters', adminLetters);
 app.route('/api/files', files);
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client';
@@ -200,16 +214,18 @@ beforeEach(() => {
         : `https://s3.test/${key}`;
     }
   );
-  vi.spyOn(s3, 'openFile').mockResolvedValue({
-    bytes: Buffer.from('%PDF'),
+  vi.spyOn(s3, 'openFile').mockImplementation(async () => ({
+    stream: new Blob(['%PDF']).stream() as ReadableStream,
+    size: 4,
     contentType: 'application/pdf',
-  });
+  }));
 });
 afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
   if (claims.length) {
     await db.delete(payoutLines).where(inArray(payoutLines.claimId, claims));
+    await db.delete(lawFirmLetters).where(eq(lawFirmLetters.lawFirmId, firmId));
     await db.delete(claimsTable).where(inArray(claimsTable.id, claims));
   }
   if (docs.length)
@@ -446,6 +462,215 @@ describe('a closed case for the case manager', () => {
     const body = await json(await call('case_manager', 'GET', `/claims/${id}`));
     expect(body.claim.iban).toBe(IBAN);
     expect(body.closedCase).toBeNull();
+  });
+
+  it('knows the claim however its id is written', async () => {
+    const id = await makeClaim('completed', { pdfS3Key: `test/${tag}/p.pdf` });
+    const passport = await addDoc(id, 'passport');
+    vi.spyOn(FollowUpsService, 'onOfficeList').mockResolvedValue(true);
+    const encoded = `%${id.charCodeAt(0).toString(16)}${id.slice(1)}`;
+    for (const other of [id.toUpperCase(), encoded]) {
+      const read = await call('case_manager', 'GET', `/claims/${other}`);
+      expect(read.status, other).toBe(200);
+      const text = await read.text();
+      expect(text).not.toContain(IBAN);
+      expect(text).not.toContain('TESTDEFF');
+      const refused = [
+        await call('case_manager', 'PUT', `/claims/${other}/client-details`, {
+          firstName: 'Changed',
+        }),
+        await call(
+          'case_manager',
+          'GET',
+          `/claims/${other}/documents/${passport}/download`
+        ),
+        await call('case_manager', 'GET', `/claims/${other}/package`),
+        await call('caller', 'GET', `/client-updates/claims/${other}`),
+      ];
+      expect(refused.map((r) => r.status)).toEqual([403, 403, 403, 403]);
+    }
+    const [row] = await db
+      .select({ firstName: claimsTable.firstName })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, id));
+    expect(row.firstName).toBe('Mei');
+    // For a manager as well: the same claim, with its state.
+    const own = await call('manager', 'GET', `/claims/${id.toUpperCase()}`);
+    expect((await json(own)).closedCase).toMatchObject({ reason: 'completed' });
+  });
+
+  it('refuses to book a credit on it', async () => {
+    const closed = await makeClaim('completed');
+    const active = await makeClaim('processing');
+    const assign = vi
+      .spyOn(StatementImportService, 'assign')
+      .mockResolvedValue(undefined as never);
+    vi.spyOn(StatementImportService, 'wasBookedBefore').mockResolvedValue(
+      false
+    );
+    const path = `/payouts/reconciliation/${closed}/assign`;
+    for (const claimId of [closed, closed.toUpperCase()]) {
+      const res = await call('case_manager', 'POST', path, { claimId });
+      expect(res.status).toBe(403);
+      expect((await json(res)).code).toBe('closed_case_restricted');
+    }
+    // The routes read JSON under any content type.
+    const disguised = await app.request(`/api/admin${path}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokens.case_manager}`,
+        'Content-Type': 'multipart/form-data; boundary=x',
+      },
+      body: JSON.stringify({ claimId: closed }),
+    });
+    expect(disguised.status).toBe(403);
+    expect(assign).not.toHaveBeenCalled();
+    // The route still gets its body after the guard has read it.
+    const ok = await call('case_manager', 'POST', path, { claimId: active });
+    expect(ok.status).toBe(200);
+    expect(assign.mock.calls[0][0]).toMatchObject({ claimId: active });
+    const own = await call('manager', 'POST', path, { claimId: closed });
+    expect(own.status).toBe(200);
+  });
+
+  it('files letters, but records no decision from one', async () => {
+    const id = await makeClaim('completed');
+    const [letter] = await db
+      .insert(lawFirmLetters)
+      .values({
+        lawFirmId: firmId,
+        fileName: 'letter.pdf',
+        fileType: 'application/pdf',
+        fileSize: 4,
+        fileSha256: tag.padEnd(64, '0'),
+        s3Key: `test/${tag}/letter.pdf`,
+        status: 'matched',
+        ocrStatus: 'done',
+        matchReason: 'manual' as never,
+        claimId: id,
+        nextStepStatus: 'pending',
+      })
+      .returning();
+    const complete = vi
+      .spyOn(LawFirmLettersService, 'complete')
+      .mockResolvedValue({ result: {} } as never);
+    const path = `/letters/${letter.id}/complete`;
+    const refused = await call('case_manager', 'POST', path, {
+      action: 'record_decision',
+      confirmRefundDecision: true,
+    });
+    expect(refused.status).toBe(403);
+    expect((await json(refused)).code).toBe('closed_case_restricted');
+    expect(complete).not.toHaveBeenCalled();
+    const handled = await call('case_manager', 'POST', path, {
+      action: 'mark_handled',
+      note: 'Read',
+    });
+    expect(handled.status).toBe(200);
+    const assign = vi
+      .spyOn(LawFirmLettersService, 'assign')
+      .mockResolvedValue({ id: letter.id } as never);
+    const filed = await call(
+      'case_manager',
+      'POST',
+      `/letters/${letter.id}/assign`,
+      { claimId: id }
+    );
+    expect(filed.status).toBe(200);
+    expect(assign).toHaveBeenCalled();
+  });
+
+  it('hides tax ID and bank codes, in texts too', async () => {
+    const id = await makeClaim('completed', {
+      taxId: '12 345 678 901',
+      bankRoutingCode: 'TEST0009876',
+    });
+    await db.insert(claimWorkflowStates).values({
+      claimId: id,
+      state: 'completed',
+      triggeredBy: 'admin',
+      metadata: {
+        note: 'BIC TESTDEFFXXX (TESTDEFF), code test0009876, Steuer-ID 12345678901. Ref GP26 GB82 WEST 1234 5698 7654 32 paid',
+      },
+    });
+    const res = await call('case_manager', 'GET', `/claims/${id}`);
+    const body = await json(res);
+    expect(body.claim.taxId).toBeNull();
+    expect(body.workflow[0].metadata.note).toBe(
+      'BIC •••• (••••), code ••••, Steuer-ID ••••. Ref GP26 •••• 5432 paid'
+    );
+  });
+
+  it('is closed as long as the firm portal says so', async () => {
+    // The withdrawal is not effective, but its hold is still there.
+    const id = await makeClaim('processing', {
+      submissionHold: 'withdrawal_received',
+    });
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: ids.client,
+      policyVersion: 'test',
+      declarationText: 'test',
+      notEffectiveAt: new Date(),
+    });
+    const closedCase = async () =>
+      (await json(await call('case_manager', 'GET', `/claims/${id}`)))
+        .closedCase;
+    expect(await closedCase()).toMatchObject({ reason: 'withdrawn' });
+    await db
+      .update(claimsTable)
+      .set({ submissionHold: null })
+      .where(eq(claimsTable.id, id));
+    expect(await closedCase()).toBeNull();
+  });
+
+  it('a failure to end the restored access does not hold up the release', async () => {
+    const id = await makeClaim('processing');
+    await db.insert(contractWithdrawals).values({
+      claimId: id,
+      userId: ids.client,
+      policyVersion: 'test',
+      declarationText: 'test',
+    });
+    vi.spyOn(ClosedCasesService, 'endIfActive').mockRejectedValue(
+      new Error('connection lost')
+    );
+    const release = vi.spyOn(LawFirmService, 'releaseAfterHoldCleared');
+    await ContractWithdrawalService.markNotEffective(
+      id,
+      { id: ids.manager },
+      'Too late'
+    );
+    expect(release).toHaveBeenCalledWith(id, ids.manager);
+  });
+
+  it('is not on the call list of the caller', async () => {
+    const open = await makeClaim('processing');
+    const done = await makeClaim('completed');
+    const withdrawn = await makeClaim('processing');
+    const all = [open, done, withdrawn];
+    for (const id of all) {
+      const res = await call(
+        'manager',
+        'PUT',
+        `/client-updates/claims/${id}/office-action`,
+        OFFICE_ACTION
+      );
+      expect(res.status).toBe(200);
+    }
+    await db.insert(contractWithdrawals).values({
+      claimId: withdrawn,
+      userId: ids.client,
+      policyVersion: 'test',
+      declarationText: 'test',
+    });
+    const listed = async (who: Who) => {
+      const res = await call(who, 'GET', '/follow-ups?list=office&range=all');
+      const { items } = await json(res);
+      return all.filter((id) => items.some((i: any) => i.claimId === id));
+    };
+    expect(await listed('manager')).toContain(done);
+    expect(await listed('caller')).toEqual([open]);
   });
 
   it('is never open to the caller', async () => {
