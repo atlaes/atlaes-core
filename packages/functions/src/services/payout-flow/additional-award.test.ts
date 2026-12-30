@@ -316,7 +316,11 @@ describe('what the client sees and signs', () => {
         atlaesShare: 211.5,
         prior: { ...prior, lawFirmFee: 0 },
       })
-    ).toEqual([expect.stringMatching(/€178\.50 is kept back a second time/)]);
+    ).toEqual([
+      expect.stringMatching(
+        /€178\.50 is kept back a second time.*a manager has to assign it to this case again, with a reason/
+      ),
+    ]);
     // Recorded as small before the rule was corrected: no amount changes.
     expect(
       figureProblems({

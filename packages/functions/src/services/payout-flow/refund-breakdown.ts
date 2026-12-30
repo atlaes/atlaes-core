@@ -157,7 +157,7 @@ export function figureProblems(
   // Recorded before 30 Dec 2026: kept on every payout after a small one.
   else if (f.prior && f.lawFirmFee > 0)
     out.push(
-      `The law firm's ${eur(f.lawFirmFee)} is kept back a second time: the first payout of this case has settled it. Cancel the release and record the funds again; the amount for the client stays the same.`
+      `The law firm's ${eur(f.lawFirmFee)} is kept back a second time: the first payout of this case has settled it. Cancel the release and record the funds again. If they came from a bank statement, the credit is then back under Funds received, and a manager has to assign it to this case again, with a reason. The amount for the client stays the same.`
     );
   else if (f.amountReceived > 0) {
     const now = computeFeeSplit(f.amountReceived, cfg, {
