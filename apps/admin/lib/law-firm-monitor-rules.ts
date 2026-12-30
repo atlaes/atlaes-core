@@ -3,6 +3,7 @@
  * Tested in packages/functions/src/utils/law-firm-monitor-rules.test.ts.
  */
 import type {
+  FirmException,
   MonitorCase,
   MonitorList,
   MonitorThresholds,
@@ -51,6 +52,23 @@ export function uploadAgeText(age: UploadAge): string {
   if (age.days === null) return 'No upload yet';
   if (age.days <= 0) return 'Today';
   return `${age.days} ${age.days === 1 ? 'day' : 'days'} ago`;
+}
+
+/** What a line of the intervention list says. */
+export function firmExceptionText(
+  e: Pick<FirmException, 'reason' | 'count' | 'days'>,
+  firm: string,
+  postingDays: number | null
+): string {
+  const ago = `${e.days} ${e.days === 1 ? 'day' : 'days'}`;
+  switch (e.reason) {
+    case 'firm_posting':
+      return `${firm}: ${e.count} ${e.count === 1 ? 'application' : 'applications'} awaiting submission for ${postingDays}+ days`;
+    case 'firm_letters':
+      return `${firm}: no DRV correspondence uploaded for ${ago}`;
+    case 'firm_statements':
+      return `${firm}: no account statement uploaded for ${ago}`;
+  }
 }
 
 /** Where an application of the lists stands. */

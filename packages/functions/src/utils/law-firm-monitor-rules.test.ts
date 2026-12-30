@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import {
+  firmExceptionText,
   monitorLabel,
   monitorState,
   shortFirmName,
@@ -45,5 +46,19 @@ it('says why an application is not posted', () => {
   expect(monitorState({ ...c, onHold: true })).toBe('On hold');
   expect(monitorState({ ...c, postedOn: '2026-12-01', onHold: true })).toBe(
     'Submitted to DRV'
+  );
+});
+
+it('says what is late at the firm on the list of the managers', () => {
+  const say = (e: Parameters<typeof firmExceptionText>[0]) =>
+    firmExceptionText(e, 'Vividius', 7);
+  expect(say({ reason: 'firm_posting', count: 1, days: null })).toBe(
+    'Vividius: 1 application awaiting submission for 7+ days'
+  );
+  expect(say({ reason: 'firm_letters', count: null, days: 9 })).toBe(
+    'Vividius: no DRV correspondence uploaded for 9 days'
+  );
+  expect(say({ reason: 'firm_statements', count: null, days: 1 })).toBe(
+    'Vividius: no account statement uploaded for 1 day'
   );
 });

@@ -63,6 +63,21 @@ export interface MonitorRecords {
   uploads: MonitorUpload[];
 }
 
+/** A line of the intervention list; no task behind it. */
+export interface FirmException {
+  reason: 'firm_posting' | 'firm_letters' | 'firm_statements';
+  list: MonitorList;
+  count: number | null;
+  days: number | null;
+}
+
+export interface FirmExceptions {
+  firm: string | null;
+  postingDays: number | null;
+  failed: boolean;
+  lines: FirmException[];
+}
+
 export const LAW_FIRM_MONITOR_KEY = ['law-firm-monitor'];
 
 export async function getLawFirmMonitor(): Promise<MonitorOverview | null> {

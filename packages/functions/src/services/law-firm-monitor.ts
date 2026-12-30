@@ -14,18 +14,20 @@
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
+  claimCorrespondence,
   claimsTable,
   effectiveHandlingRouteSql,
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { statementImports } from '../drizzle/schema/payout-queue';
-import { users } from '../drizzle/schema/shared';
+import { documents, users } from '../drizzle/schema/shared';
 import { endedState, type EndedState } from './claim-ended';
 import { diffDays, type IsoDate } from './client-updates/schedule';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
+import { logger, toErrorMeta } from '../utils/logger';
 
 export const MONITOR_LISTS = [
   'released',
@@ -100,6 +102,58 @@ export function casesOf(
   );
 }
 
+/** Why the law firm is on the intervention list of the managers. */
+export type FirmReason = 'firm_posting' | 'firm_letters' | 'firm_statements';
+
+/** One line of that list. It is no task: nobody owns it or closes it. */
+export interface FirmException {
+  reason: FirmReason;
+  /** The records it opens. */
+  list: MonitorList;
+  /** firm_posting: applications at or past the limit. */
+  count: number | null;
+  /** The uploads: calendar days since the last one. */
+  days: number | null;
+}
+
+/** The figures that are past their limit, at most one line each. Pure. */
+export function firmExceptions(o: {
+  counts: { overdue: number };
+  letters: UploadAge;
+  statements: UploadAge;
+}): FirmException[] {
+  const lines: [boolean, FirmException][] = [
+    [
+      o.counts.overdue > 0,
+      {
+        reason: 'firm_posting',
+        list: 'overdue',
+        count: o.counts.overdue,
+        days: null,
+      },
+    ],
+    [
+      o.letters.late,
+      {
+        reason: 'firm_letters',
+        list: 'letters',
+        count: null,
+        days: o.letters.days,
+      },
+    ],
+    [
+      o.statements.late,
+      {
+        reason: 'firm_statements',
+        list: 'statements',
+        count: null,
+        days: o.statements.days,
+      },
+    ],
+  ];
+  return lines.filter(([on]) => on).map(([, line]) => line);
+}
+
 const dayOf = (d: Date | null): IsoDate | null => (d ? todayBerlin(d) : null);
 
 export class LawFirmMonitorService {
@@ -155,11 +209,64 @@ export class LawFirmMonitorService {
   }
 
   /**
-   * Letters the firm sent through the return channel, decisions included,
-   * newest first. Not what ATLAES uploaded itself, nor a file that turned
+   * Letters the firm sent, decisions included, newest first: through the
+   * return channel, or on the page of a GPR case. Not what ATLAES uploaded itself, nor a file that turned
    * out to be no case letter. A file sent twice is stored once.
    */
   private static async letters(firmId: string): Promise<MonitorUpload[]> {
+    const [channel, onCase] = await Promise.all([
+      this.channelLetters(firmId),
+      this.caseLetters(firmId),
+    ]);
+    return [...channel, ...onCase]
+      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
+      .slice(0, 100);
+  }
+
+  /**
+   * Uploads on the case page. The return channel files its letters to the
+   * case too, under its own source: those are not counted again.
+   */
+  private static async caseLetters(firmId: string): Promise<MonitorUpload[]> {
+    const rows = await db
+      .select({
+        id: claimCorrespondence.id,
+        fileName: documents.fileName,
+        createdAt: claimCorrespondence.createdAt,
+        email: users.email,
+        claimId: claimCorrespondence.claimId,
+      })
+      .from(claimCorrespondence)
+      .innerJoin(claimsTable, eq(claimsTable.id, claimCorrespondence.claimId))
+      .innerJoin(documents, eq(documents.id, claimCorrespondence.documentId))
+      .leftJoin(users, eq(users.id, claimCorrespondence.uploadedBy))
+      .where(
+        and(
+          eq(claimCorrespondence.lawFirmId, firmId),
+          eq(claimCorrespondence.direction, 'provider_in'),
+          eq(claimCorrespondence.source, 'portal_upload'),
+          sql`${users.role} is distinct from 'admin'`,
+          // As resolveCaseType: old rows have no case type of their own.
+          sql`(${claimsTable.caseType} = 'drv_refund' or (${claimsTable.caseType} is null and ${claimsTable.pensionType} is distinct from 'private' and ${claimsTable.applicationId} is not null))`
+        )
+      )
+      .orderBy(desc(claimCorrespondence.createdAt))
+      .limit(100);
+    return rows.map((r: (typeof rows)[number]) => ({
+      id: r.id,
+      fileName: r.fileName,
+      uploadedAt: r.createdAt!.toISOString(),
+      uploadedOn: todayBerlin(r.createdAt!),
+      uploadedBy: r.email,
+      claimId: r.claimId,
+      lines: null,
+      coveredThrough: null,
+    }));
+  }
+
+  private static async channelLetters(
+    firmId: string
+  ): Promise<MonitorUpload[]> {
     const rows = await db
       .select({
         id: lawFirmLetters.id,
@@ -277,6 +384,30 @@ export class LawFirmMonitorService {
         ),
       },
     };
+  }
+
+  /**
+   * The lines for the intervention list. `failed`: they could not be read;
+   * the tasks of the list are shown all the same.
+   */
+  static async exceptions(now: Date = new Date()): Promise<{
+    firm: string | null;
+    postingDays: number | null;
+    failed: boolean;
+    lines: FirmException[];
+  }> {
+    try {
+      const o = await this.overview(now);
+      return {
+        firm: o?.firm.name ?? null,
+        postingDays: o?.thresholds.postingDays ?? null,
+        failed: false,
+        lines: o ? firmExceptions(o) : [],
+      };
+    } catch (error) {
+      logger.error('Law firm exceptions failed', toErrorMeta(error));
+      return { firm: null, postingDays: null, failed: true, lines: [] };
+    }
   }
 
   /** The records behind one figure. */
