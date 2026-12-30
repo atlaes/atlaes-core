@@ -13,22 +13,26 @@ const claim = {
   direct: false,
   clientSigned: true,
   certifiedA1002: true,
+  contributionMonths: 38,
 };
+const changed = (field: string, before = 'x', after = 'y') => [
+  { field, before, after },
+];
 
 describe('affectedPapers', () => {
   it('a name is on every paper, three of them signed', () => {
-    expect(affectedPapers(['lastName'], claim)).toEqual({
+    expect(affectedPapers(changed('lastName'), claim)).toEqual({
       all: ['cover', 'v0901', 'a1310', 'poa', 'a1002'],
       signed: ['a1310', 'poa', 'a1002'],
     });
   });
   it('a passport date is on the A1002 only', () => {
-    expect(affectedPapers(['passportExpiryDate'], claim)).toEqual({
+    expect(affectedPapers(changed('passportExpiryDate'), claim)).toEqual({
       all: ['a1002'],
       signed: ['a1002'],
     });
     expect(
-      affectedPapers(['passportExpiryDate'], {
+      affectedPapers(changed('passportExpiryDate'), {
         ...claim,
         certifiedA1002: false,
       }).signed
@@ -36,7 +40,7 @@ describe('affectedPapers', () => {
   });
   it('nothing signed: everything is built again', () => {
     expect(
-      affectedPapers(['dateOfBirth'], {
+      affectedPapers(changed('dateOfBirth'), {
         ...claim,
         clientSigned: false,
         certifiedA1002: false,
@@ -45,12 +49,25 @@ describe('affectedPapers', () => {
   });
   it('the direct route signs its own forms; the survivor pack is by hand', () => {
     expect(
-      affectedPapers(['dateOfBirth'], { ...claim, direct: true }).signed
+      affectedPapers(changed('dateOfBirth'), { ...claim, direct: true }).signed
     ).toEqual(['direct_forms', 'a1002']);
     expect(
-      affectedPapers(['dateOfBirth'], { ...claim, person: 'deceased' })
+      affectedPapers(changed('dateOfBirth'), { ...claim, person: 'deceased' })
     ).toEqual({ all: ['survivor_pack'], signed: [] });
   });
+});
+
+it('a nationality that needs another reply form', () => {
+  const signed = (before: string, after: string, months = 38) =>
+    affectedPapers(changed('nationality', before, after), {
+      ...claim,
+      certifiedA1002: false,
+      contributionMonths: months,
+    }).signed;
+  expect(signed('TH', 'IN')).toEqual(['reply']);
+  expect(signed('IN', 'TH')).toEqual([]);
+  expect(signed('IN', 'TH', 60)).toEqual(['reply']);
+  expect(signed('TH', 'VN', 60)).toEqual([]);
 });
 
 describe('cleanValue', () => {
@@ -85,12 +102,12 @@ it('warns about the insurance number and the payout', () => {
     { field, before: 'x', after },
   ];
   const on = { vsnr: '65 120390 S 512', payout: true };
-  expect(correctionWarnings(change('dateOfBirth', '1990-03-12'), on)).toEqual(
-    []
-  );
-  expect(
-    correctionWarnings(change('dateOfBirth', '1990-03-21'), on)[0]
-  ).toMatch(/VSNR/);
+  const birth = (d: string) =>
+    correctionWarnings(change('dateOfBirth', d), on).join();
+  expect(birth('1990-03-12')).not.toMatch(/VSNR/);
+  expect(birth('1990-03-21')).toMatch(/VSNR/);
+  expect(birth('1990-03-12')).toMatch(/eligibility check/);
+  expect(correctionWarnings(change('passportNumber', 'X1'), on)).toEqual([]);
   expect(correctionWarnings(change('lastName', 'Example'), on)[0]).toMatch(
     /payout details stay/
   );

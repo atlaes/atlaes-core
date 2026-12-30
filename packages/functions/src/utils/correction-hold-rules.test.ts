@@ -12,6 +12,7 @@ import type {
 
 const hold = (x: Partial<CorrectionHold> = {}): CorrectionHold => ({
   id: 'h1',
+  cause: 'correction',
   reason: 'Birth date',
   filingState: 'downloaded',
   downloadedVersion: 2,

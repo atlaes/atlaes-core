@@ -41,6 +41,8 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
 import { DirectSubmissionService } from '../services/direct-submission';
+import { ClaimsApplicationService } from '../services/claims-application';
+import * as directPack from '../services/drv-pack/direct-pack';
 import * as drvPack from '../services/drv-pack/pack';
 import { signaturesMissing } from '../services/identity-correction-state';
 import { LawFirmService } from '../services/law-firm';
@@ -414,7 +416,10 @@ describe('preview', () => {
         'A1002 certificate of life and nationality',
       ],
       nextStep: expect.stringMatching(/held at once/),
-      warnings: [expect.stringMatching(/VSNR/)],
+      warnings: [
+        expect.stringMatching(/eligibility check used the old date of birth/),
+        expect.stringMatching(/VSNR/),
+      ],
     });
     expect((await claimOf(id)).dateOfBirth).toBe('1990-03-12');
     expect(await rowsOf(id)).toHaveLength(0);
@@ -627,4 +632,198 @@ it('keeps the applicant and the late spouse apart', async () => {
     shown: { passportNumber: null },
   });
   expect(passport.status).toBe(400);
+});
+
+const TASK = 'Get new signatures after the correction';
+const newName = {
+  person: 'applicant',
+  values: { lastName: 'Example' },
+  shown: { lastName: 'Specimen' },
+};
+const confirm = async (id: string, correctionId: string, key: string) =>
+  admin(id, `/${correctionId}/papers`, {
+    key,
+    evidenceDocumentId: await addFile(id, 'other'),
+  });
+const route = (id: string, handlingRoute: 'direct' | 'law_firm') =>
+  ClaimsApplicationService.setHandlingRoute(id, managerId, {
+    handlingRoute,
+    note: 'x',
+  } as never);
+const actor = () => ({ id: managerId }) as never;
+/** Sample bank details as in the tests of the direct pack. */
+const bank = {
+  bankName: 'Commerzbank',
+  bankCity: 'Köln',
+  iban: 'DE89370400440532013000',
+};
+
+describe('an old signature on another route or paper', () => {
+  it('scans for the law firm do not open the direct pack', async () => {
+    const id = await makeClaim({
+      ...waiting,
+      ...bank,
+      accountHolderName: 'Asha Example',
+      signatureId: await sign(),
+    });
+    await addFile(id, 'certified_id_form');
+    const { history } = await saved(id, newName);
+    await confirm(id, history[0].id, 'a1310');
+    await confirm(id, history[0].id, 'poa');
+    await admin(id, `/${history[0].id}/papers`, {
+      key: 'a1002',
+      evidenceDocumentId: await addFile(id, 'certified_id_form'),
+    });
+    expect(await signaturesMissing(id)).toBe(false);
+
+    await route(id, 'direct');
+    expect(await signaturesMissing(id)).toBe(true);
+    const build = vi.spyOn(directPack, 'buildDirectSubmissionPack');
+    const state = await DirectSubmissionService.generate(id, actor());
+    expect(build.mock.lastCall![0].client).toMatchObject({
+      lastName: 'Example',
+      signaturePng: null,
+    });
+    expect(state.pack?.signed).toBe(false);
+    await expect(DirectSubmissionService.release(id, actor())).rejects.toThrow(
+      /newly signed or certified paper/
+    );
+    // Visibly stuck, and the task says what staff can do today.
+    const [task] = (
+      await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
+    ).filter((t) => t.status === 'open' && t.title === TASK);
+    expect(task.detail).toMatch(/on paper and upload the scan/);
+    const now = (await admin(id)).body.identity.history[0].signed;
+    expect(
+      now.filter((d: { settledAt: string | null }) => !d.settledAt)
+    ).toEqual([expect.objectContaining({ key: 'direct_forms' })]);
+
+    // Back at the law firm the confirmed scans count again.
+    await route(id, 'law_firm');
+    expect(await signaturesMissing(id)).toBe(false);
+    expect(await openTasks(id)).not.toContain(TASK);
+  });
+
+  it('another nationality needs a signature on the new reply form', async () => {
+    const id = await makeClaim({
+      ...waiting,
+      nationality: 'TH',
+      signatureId: await sign(),
+    });
+    const change = {
+      person: 'applicant',
+      values: { nationality: 'IN' },
+      shown: { nationality: 'TH' },
+    };
+    const preview = (await admin(id, '/preview', change)).body.identity;
+    expect(preview.signed).toEqual([expect.stringMatching(/Reply form/)]);
+    expect(preview.warnings.join()).toMatch(/eligibility check/);
+
+    const { history } = await saved(id, change);
+    expect(await openTasks(id)).toContain(TASK);
+    const build = vi.spyOn(drvPack, 'buildSubmissionPack');
+    const pack = async () => {
+      await LawFirmService.buildPack(await claimOf(id), managerId, {
+        aktenzeichen: 'AZ-1',
+        date: new Date(),
+        preview: true,
+      });
+      return build.mock.lastCall![0];
+    };
+    expect((await pack()).renewed).toEqual({ reply: null });
+    expect(
+      await ClaimReviewService.approve(id, managerId, { checklist: {} })
+    ).toEqual({ released: false, block: 'signatures_missing' });
+    expect((await confirm(id, history[0].id, 'reply')).status).toBe(200);
+    expect((await pack()).renewed?.reply).toBeInstanceOf(Uint8Array);
+    expect(await signaturesMissing(id)).toBe(false);
+    expect(await openTasks(id)).not.toContain(TASK);
+  });
+
+  it('corrected while closed: opened again it still needs them', async () => {
+    const id = await makeClaim({
+      ...waiting,
+      status: 'rejected',
+      signatureId: await sign(),
+    });
+    expect((await correct(id, newName, managerToken)).status).toBe(200);
+    expect(await openTasks(id)).not.toContain(TASK);
+    await patch(id, { status: 'processing' });
+    expect(await signaturesMissing(id)).toBe(true);
+    const { history } = (await admin(id)).body.identity;
+    for (const { key } of history[0].signed)
+      expect((await confirm(id, history[0].id, key)).status).toBe(200);
+    expect(await signaturesMissing(id)).toBe(false);
+  });
+});
+
+describe('posted, and the date is still missing', () => {
+  const answer = (id: string, holdId: string, body: object) =>
+    call(
+      `/api/admin/correction-holds/claims/${id}/answer`,
+      { method: 'POST', body: JSON.stringify({ holdId, note: 'x', ...body }) },
+      managerToken
+    );
+
+  it('asks for no signature and starts no check', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    await saved(id);
+    const [{ holdId }] = await rowsOf(id);
+    expect(await openTasks(id)).toContain(TASK);
+    expect((await answer(id, holdId!, { answer: 'posted' })).status).toBe(200);
+    expect(await openTasks(id)).not.toContain(TASK);
+    await patch(id, { reviewStatus: 'approved' });
+
+    const state = await saved(id, newName);
+    expect(state.stage).toBe('posted');
+    expect(state.history[0]).toMatchObject({ stage: 'posted', signed: [] });
+    expect((await claimOf(id)).reviewStatus).toBe('approved');
+    expect(await openTasks(id)).not.toContain(TASK);
+
+    // Taken back: a new pack is due after all, and so are the signatures.
+    await answer(id, holdId!, { answer: 'not_posted', copiesSetAside: true });
+    expect(await openTasks(id)).toContain(TASK);
+  });
+
+  it('the recorded posting closes the task', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    await saved(id);
+    await db.delete(staffTasks).where(eq(staffTasks.claimId, id));
+    const [{ holdId }] = await rowsOf(id);
+    await answer(id, holdId!, { answer: 'not_posted' });
+    expect(await openTasks(id)).toContain(TASK);
+    await answer(id, holdId!, { answer: 'posted' });
+    const r = await firm(id, '/events', {
+      method: 'POST',
+      body: JSON.stringify({ event: 'submitted', date: '2026-09-10' }),
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await openTasks(id)).not.toContain(TASK);
+  });
+});
+
+it('a correction and a direct release at once: never both', async () => {
+  for (let i = 0; i < 5; i++) {
+    const id = await makeClaim({
+      ...waiting,
+      ...bank,
+      accountHolderName: 'Asha Specimen',
+      handlingRoute: 'direct',
+      signatureId: await sign(),
+    });
+    await addFile(id, 'certified_id_form');
+    await DirectSubmissionService.generate(id, actor());
+    const [released, corrected] = await Promise.all([
+      DirectSubmissionService.release(id, actor()).then(
+        () => true,
+        (e: Error) => e.message
+      ),
+      correct(id, newName).then((r) => r.status),
+    ]);
+    expect([released === true, corrected === 200]).toEqual(
+      corrected === 200 ? [false, true] : [true, false]
+    );
+  }
 });

@@ -42,6 +42,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { ClientUpdatesService } from '../services/client-updates';
 import { ClaimReviewService } from '../services/claim-review';
+import { EligibilityDecisionsService } from '../services/eligibility-decisions';
 import { LawFirmService } from '../services/law-firm';
 import files from './files';
 import lawFirm from './law-firm';
@@ -622,5 +623,190 @@ describe('a correction asked from the client', () => {
     });
     expect((await claimOf(id)).lawFirmReleasedAt).toBeNull();
     expect((await admin(id)).body.correctionHold.open).toBeNull();
+  });
+});
+
+describe('stopped for another reason after the download', () => {
+  const manager = () => ({ id: managerId, role: 'manager' }) as never;
+  const day = (n: number) =>
+    new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const eligibleLater = async () => {
+    const id = await makeClaim();
+    await download(id);
+    await EligibilityDecisionsService.decide(
+      id,
+      {
+        outcome: 'eligible_later',
+        reason: 'Two years are not over',
+        earliestFilingDate: day(30),
+      },
+      manager()
+    );
+    await patch(id, { fileFrom: day(-1) });
+    return id;
+  };
+
+  it('neither the approval nor the date sends it back without the answer', async () => {
+    const id = await eligibleLater();
+    expect(await approve(id)).toEqual({
+      released: false,
+      block: 'correction_hold',
+    });
+    await ClaimReviewService.runDaily();
+    await expect(LawFirmService.releaseToFirm(id, managerId)).rejects.toThrow(
+      /Resume submission/
+    );
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect((await firm(id)).body.claim).toMatchObject({
+      dataCheck: true,
+      postingOpen: true,
+    });
+
+    const { open } = (await admin(id)).body.correctionHold;
+    expect(open).toMatchObject({ cause: 'stopped', downloadedVersion: 1 });
+    const resume = () => admin(id, '/resume', { holdId: open.id });
+    expect((await resume()).body.error).toMatch(/whether the law firm posted/);
+    await admin(id, '/answer', { holdId: open.id, ...notPosted });
+    expect((await resume()).status).toBe(200);
+    // Nothing was corrected, so the portal does not say so.
+    expect((await firm(id)).body.claim).toMatchObject({
+      onHold: false,
+      dataCorrected: false,
+      download: { allowed: true },
+    });
+    expect((await post(id, 1)).status).toBe(400);
+  });
+
+  it('the firm records the posting itself: no second pack', async () => {
+    const id = await eligibleLater();
+    expect((await post(id, 1)).status).toBe(200);
+    expect((await admin(id)).body.correctionHold).toMatchObject({
+      posted: true,
+      open: { firmAnswer: 'posted', postedVersion: 1 },
+    });
+    expect(await openTasks(id)).toContain(
+      'Posted although stopped: decide how to go on'
+    );
+    expect(await openTasks(id)).not.toContain(
+      'Ask the law firm whether it posted the pack'
+    );
+  });
+
+  it('closed and opened again: the same', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await EligibilityDecisionsService.decide(
+      id,
+      { outcome: 'closed_ineligible', reason: 'x', confirmed: true },
+      manager()
+    );
+    await EligibilityDecisionsService.reopen(
+      id,
+      { reason: 'New proof', nextAction: 'Check it' },
+      manager()
+    );
+    expect(await approve(id)).toMatchObject({ released: false });
+    expect((await firm(id, '/package')).status).toBe(400);
+  });
+
+  it('a stop from before the holds waits as well', async () => {
+    const id = await eligibleLater();
+    await db.delete(holdRows).where(eq(holdRows.claimId, id));
+    expect(await approve(id)).toEqual({
+      released: false,
+      block: 'correction_hold',
+    });
+    // Staff set the hold, then record the answer.
+    const holdId = await hold(id);
+    await admin(id, '/answer', { holdId, ...notPosted });
+    await approve(id);
+    expect((await admin(id, '/resume', { holdId })).status).toBe(200);
+  });
+});
+
+describe('to direct filing', () => {
+  const toDirect = (id: string) =>
+    ClaimsApplicationService.setHandlingRoute(id, managerId, {
+      handlingRoute: 'direct',
+      note: 'x',
+    } as never);
+
+  it('the firm has the pack: it sees the stop until it answered', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
+    expect((await firm(id)).body.claim).toMatchObject({ dataCheck: true });
+    expect((await firm(id, '/package')).status).toBe(400);
+    expect(await openTasks(id)).toContain(
+      'Ask the law firm whether it posted the pack'
+    );
+    await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
+
+    const { open } = (await admin(id)).body.correctionHold;
+    await admin(id, '/answer', { holdId: open.id, ...notPosted });
+    await toDirect(id);
+    expect((await claimOf(id)).handlingRoute).toBe('direct');
+    expect((await admin(id)).body.correctionHold.history[0]).toMatchObject({
+      endKind: 'route_changed',
+      copiesSetAside: true,
+    });
+  });
+
+  it('also when the pack was reset since', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await LawFirmService.resetSubmissionPack(id, managerId, 'x');
+    await expect(toDirect(id)).rejects.toThrow(/Record its answer/);
+    expect((await firm(id)).body.claim).toMatchObject({ dataCheck: true });
+  });
+
+  it('no download: changed at once', async () => {
+    const id = await makeClaim();
+    await toDirect(id);
+    expect((await claimOf(id)).handlingRoute).toBe('direct');
+  });
+});
+
+describe('closed after the download', () => {
+  const close = (id: string) =>
+    ClaimsApplicationService.updateClaimStatus(id, 'rejected', managerId, 'x');
+
+  it('pack reset before: the firm sees the stop notice', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await LawFirmService.resetSubmissionPack(id, managerId, 'x');
+    await close(id);
+    expect((await firm(id)).body.claim.blocked).not.toBeNull();
+    expect(firmMails().at(-1)![0].subject).toMatch(/firm has the pack/);
+    expect((await post(id, 1)).status).toBe(200);
+  });
+
+  it('resumed before: the same', async () => {
+    const id = await makeClaim();
+    await download(id);
+    const holdId = await hold(id);
+    await admin(id, '/answer', { holdId, ...notPosted });
+    await approve(id);
+    expect((await admin(id, '/resume', { holdId })).status).toBe(200);
+    await close(id);
+    expect((await firm(id)).body.claim.blocked).not.toBeNull();
+  });
+
+  it('held: the firm still records that it posted, staff get a task', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await hold(id);
+    await close(id);
+    expect((await firm(id)).body.claim.postingOpen).toBe(true);
+    const r = await post(id, 1);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect((await rowsOf(id))[0].postedRecordedAt).not.toBeNull();
+    expect(await openTasks(id)).toContain(
+      'Posted before the correction: decide how to correct it'
+    );
+    expect((await admin(id)).body.correctionHold.open).toMatchObject({
+      firmAnswer: 'posted',
+      postedVersion: 1,
+    });
   });
 });
