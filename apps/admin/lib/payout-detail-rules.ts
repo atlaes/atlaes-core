@@ -96,3 +96,24 @@ export function bankChangeStep(
   // Money is out: no new instruction for the whole amount.
   return v.stage === 'nothing_sent' ? 'reopen' : 'settle';
 }
+
+/**
+ * The SummitFX list with an account of this payout has left the platform:
+ * a bank change here does not reach a file somebody already has.
+ */
+export function listWarnings(
+  v: Pick<BankChangeView, 'listedAt' | 'superseded'>,
+  date: (iso: string) => string
+): string[] {
+  const out = v.superseded
+    .filter((i) => i.listedAt)
+    .map(
+      (i) =>
+        `The SummitFX list downloaded on ${date(i.listedAt!)} contains the replaced account (version ${i.version}). Make sure SummitFX does not pay to it.`
+    );
+  if (v.listedAt)
+    out.unshift(
+      `The SummitFX list downloaded on ${date(v.listedAt)} contains this payout with its current account. If the account changes, tell SummitFX not to use that list.`
+    );
+  return out;
+}

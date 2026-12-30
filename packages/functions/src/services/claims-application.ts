@@ -3482,10 +3482,16 @@ export class ClaimsApplicationService {
   static async getDocumentForDownload(
     documentId: string,
     claimId: string
-  ): Promise<{ s3Key: string; fileName: string; fileType: string } | null> {
+  ): Promise<{
+    s3Key: string;
+    fileName: string;
+    fileType: string;
+    documentRole: string;
+  } | null> {
     try {
       const [doc] = await db
         .select({
+          documentRole: claimDocuments.documentRole,
           s3Key: documents.s3Key,
           fileName: documents.fileName,
           fileType: documents.fileType,

@@ -1,8 +1,11 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
+  date,
   index,
   integer,
   jsonb,
+  numeric,
   text,
   timestamp,
   uniqueIndex,
@@ -39,6 +42,8 @@ export interface RemovedPayoutLine {
   parts: number;
   amount: string;
   plannedOn: string | null;
+  /** Went out after all, to the replaced account (bank-change.ts). */
+  sentOn?: string | null;
 }
 
 export const payoutReleaseHolds = claims.table(
@@ -123,6 +128,7 @@ export const payoutInstructions = claims.table(
     signedAt: timestamp('signed_at', { withTimezone: true }),
     signerIp: varchar('signer_ip', { length: 64 }),
     auditRecord: jsonb('audit_record'),
+    providerListedAt: timestamp('provider_listed_at', { withTimezone: true }),
     supersededAt: timestamp('superseded_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -138,3 +144,51 @@ export const payoutInstructions = claims.table(
     claimIdx: index('payout_instructions_claim_idx').on(t.claimId),
   })
 );
+
+/**
+ * The law firm marked a transfer as paid that was stopped or replaced
+ * (migration 0086). Written by services/payout-flow/transfer-reports.ts;
+ * while one is open, nothing of the release can be let through again.
+ */
+export const payoutTransferReports = claims.table(
+  'payout_transfer_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    claimId: uuid('claim_id')
+      .notNull()
+      .references(() => claimsTable.id, { onDelete: 'cascade' }),
+    releaseId: uuid('release_id')
+      .notNull()
+      .references(() => payoutReleases.id, { onDelete: 'cascade' }),
+    /** No reference: a replaced transfer is no longer a line. */
+    lineId: uuid('line_id').notNull(),
+    replaced: boolean('replaced').notNull().default(false),
+    kind: varchar('kind', { length: 10 })
+      .$type<'client' | 'atlaes'>()
+      .notNull(),
+    part: integer('part').notNull(),
+    parts: integer('parts').notNull(),
+    amount: numeric('amount', { precision: 12, scale: 2 }).notNull(),
+    /** The day the firm entered. */
+    paidOn: date('paid_on').notNull(),
+    reportedBy: uuid('reported_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    reportedAt: timestamp('reported_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    outcome: varchar('outcome', { length: 10 }).$type<'sent' | 'not_sent'>(),
+    note: text('note'),
+    resolvedBy: uuid('resolved_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (t) => ({
+    openUq: uniqueIndex('payout_transfer_reports_open_uq')
+      .on(t.lineId)
+      .where(sql`${t.resolvedAt} is null`),
+    releaseIdx: index('payout_transfer_reports_release_idx').on(t.releaseId),
+  })
+);
+export type PayoutTransferReport = typeof payoutTransferReports.$inferSelect;

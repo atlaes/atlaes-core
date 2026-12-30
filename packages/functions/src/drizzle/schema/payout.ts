@@ -404,6 +404,8 @@ export const payoutReleases = claims.table(
     instructionVersion: integer('instruction_version').notNull().default(1),
     // The client has to sign again since; reminders count from here.
     reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+    // The SummitFX list with this instruction's account was last downloaded.
+    providerListedAt: timestamp('provider_listed_at', { withTimezone: true }),
     // Migration 0087 (payout-flow/completion.ts).
     completedAt: timestamp('completed_at', { withTimezone: true }),
     completionReason: varchar('completion_reason', {

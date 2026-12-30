@@ -3,11 +3,14 @@
  * Reading only, so the queue, the e-mails and the overview can use it.
  */
 
-import { and, inArray, isNull } from 'drizzle-orm';
+import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   payoutReleaseHolds,
+  payoutTransferReports,
   type PayoutReleaseHold,
+  type PayoutTransferReport,
+  type RemovedPayoutLine,
 } from '../../drizzle/schema/payout-holds';
 
 /**
@@ -59,4 +62,78 @@ export async function openHolds(
   const out = new Map<string, PayoutReleaseHold>();
   for (const h of rows) if (!out.has(h.releaseId)) out.set(h.releaseId, h);
   return out;
+}
+
+/** Transfers of replaced instructions, sent or not. */
+export const replacedTransfers = (
+  holds: Pick<PayoutReleaseHold, 'removedLines'>[]
+): RemovedPayoutLine[] => holds.flatMap((h) => h.removedLines ?? []);
+
+/** What went out under replaced instructions, in cents. */
+export const replacedSentCents = (
+  holds: Pick<PayoutReleaseHold, 'removedLines'>[]
+): number =>
+  replacedTransfers(holds)
+    .filter((l) => l.sentOn)
+    .reduce((sum, l) => sum + Math.round(Number(l.amount) * 100), 0);
+
+/** The same per release; releases without such a transfer are left out. */
+export async function replacedSent(
+  releaseIds: string[],
+  executor: Pick<typeof db, 'select'> = db
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!releaseIds.length) return out;
+  const rows = await executor
+    .select({
+      releaseId: payoutReleaseHolds.releaseId,
+      removedLines: payoutReleaseHolds.removedLines,
+    })
+    .from(payoutReleaseHolds)
+    .where(
+      and(
+        inArray(payoutReleaseHolds.releaseId, releaseIds),
+        isNotNull(payoutReleaseHolds.removedLines)
+      )
+    );
+  for (const r of rows) {
+    const cents = replacedSentCents([r]);
+    if (cents) out.set(r.releaseId, (out.get(r.releaseId) ?? 0) + cents);
+  }
+  return out;
+}
+
+/** "Sent" reports of the law firm that nobody has answered. */
+export async function openTransferReports(
+  releaseIds: string[],
+  executor: Pick<typeof db, 'select'> = db
+): Promise<PayoutTransferReport[]> {
+  if (!releaseIds.length) return [];
+  return executor
+    .select()
+    .from(payoutTransferReports)
+    .where(
+      and(
+        inArray(payoutTransferReports.releaseId, releaseIds),
+        isNull(payoutTransferReports.resolvedAt)
+      )
+    );
+}
+
+export const REPORT_OPEN =
+  'The law firm reported a stopped transfer as sent. A manager checks with the firm and answers that report first.';
+
+/**
+ * Why nothing of this release may be paid (again), whatever else is
+ * checked; null = no such reason.
+ */
+export function doublePaymentRisk(
+  holds: Pick<PayoutReleaseHold, 'removedLines'>[],
+  openReports: number
+): string | null {
+  if (openReports) return REPORT_OPEN;
+  const sent = replacedSentCents(holds);
+  return sent
+    ? `EUR ${(sent / 100).toFixed(2)} already went out under the replaced instruction. It is not paid again. If the money comes back, a manager takes that record back first.`
+    : null;
 }

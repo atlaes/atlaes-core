@@ -57,3 +57,34 @@ ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "held_at" timest
 ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "instruction_version" integer DEFAULT 1 NOT NULL;
 --> statement-breakpoint
 ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "reopened_at" timestamp with time zone;
+--> statement-breakpoint
+-- The law firm marked a stopped or replaced transfer as paid: refused, but
+-- kept until a manager answers it. No open answer, no second payment.
+CREATE TABLE IF NOT EXISTS "claims"."payout_transfer_reports" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"claim_id" uuid NOT NULL REFERENCES "claims"."claims"("id") ON DELETE cascade,
+	"release_id" uuid NOT NULL REFERENCES "claims"."payout_releases"("id") ON DELETE cascade,
+	"line_id" uuid NOT NULL,
+	"replaced" boolean DEFAULT false NOT NULL,
+	"kind" varchar(10) NOT NULL,
+	"part" integer NOT NULL,
+	"parts" integer NOT NULL,
+	"amount" numeric(12, 2) NOT NULL,
+	"paid_on" date NOT NULL,
+	"reported_by" uuid REFERENCES "shared"."users"("id") ON DELETE set null,
+	"reported_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"outcome" varchar(10),
+	"note" text,
+	"resolved_by" uuid REFERENCES "shared"."users"("id") ON DELETE set null,
+	"resolved_at" timestamp with time zone
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "payout_transfer_reports_open_uq" ON "claims"."payout_transfer_reports" ("line_id") WHERE "resolved_at" IS NULL;
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "payout_transfer_reports_release_idx" ON "claims"."payout_transfer_reports" ("release_id");
+--> statement-breakpoint
+-- When the SummitFX list with the account of this instruction was last
+-- downloaded.
+ALTER TABLE "claims"."payout_releases" ADD COLUMN IF NOT EXISTS "provider_listed_at" timestamp with time zone;
+--> statement-breakpoint
+ALTER TABLE "claims"."payout_instructions" ADD COLUMN IF NOT EXISTS "provider_listed_at" timestamp with time zone;

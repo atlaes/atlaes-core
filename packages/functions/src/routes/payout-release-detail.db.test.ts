@@ -16,6 +16,10 @@ import { payoutInstructions } from '../drizzle/schema/payout-holds';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { PayoutOverviewService } from '../services/payout-flow/overview';
+import * as s3 from '../utils/s3';
+import { claimDocuments } from '../drizzle/schema/claims';
+import { documents } from '../drizzle/schema/shared';
+import admin from './admin';
 import payoutAdmin from './payout-admin';
 
 const FIRST = 'DE89370400440532013000';
@@ -23,6 +27,7 @@ const SECOND = 'DE02120300000000202051';
 const PROFILE = 'DE02100100100006820101';
 const tag = `pd${Math.random().toString(36).slice(2, 8)}`;
 const app = new Hono();
+app.route('/api/admin', admin);
 app.route('/api/admin/payout', payoutAdmin);
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client';
@@ -34,7 +39,9 @@ let first = '';
 let second = '';
 
 const call = (who: Who, method: string, path: string, body?: unknown) =>
-  app.request(`/api/admin/payout${path}`, {
+  request(who, method, `/payout${path}`, body);
+const request = (who: Who, method: string, path: string, body?: unknown) =>
+  app.request(`/api/admin${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${tokens[who]}`,
@@ -225,6 +232,98 @@ describe('payout detail', () => {
     const path = `/claims/${otherClaim}/releases/${first}`;
     expect((await call('manager', 'GET', path)).status).toBe(404);
     expect((await reveal('manager', first, 1, otherClaim)).status).toBe(404);
+  });
+});
+
+describe('full bank data outside "Show bank details"', () => {
+  const opened = () =>
+    db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, claimId),
+          eq(auditLogs.action, 'payout_instruction_opened')
+        )
+      );
+
+  it('the claim answer keeps the ending only; other services are unchanged', async () => {
+    await db
+      .update(claimsTable)
+      .set({ swiftBic: 'TESTDEFFXXX', accountNumber: '000123456789' })
+      .where(eq(claimsTable.id, claimId));
+    for (const who of ['manager', 'case_manager'] as const) {
+      const res = await request(who, 'GET', `/claims/${claimId}`);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      for (const x of [PROFILE, 'TESTDEFFXXX', '000123456789'])
+        expect(text).not.toContain(x);
+      expect(JSON.parse(text).claim).toMatchObject({
+        iban: '•••• 0101',
+        accountNumber: '•••• 6789',
+        swiftBic: '••••',
+      });
+    }
+    await db
+      .update(claimsTable)
+      .set({ caseType: 'bav_cashout' })
+      .where(eq(claimsTable.id, otherClaim));
+    const bav = await json(
+      await request('manager', 'GET', `/claims/${otherClaim}`)
+    );
+    expect(bav.claim.iban).toBe(PROFILE);
+    await db
+      .update(claimsTable)
+      .set({ caseType: 'drv_refund' })
+      .where(eq(claimsTable.id, otherClaim));
+  });
+
+  it('the signed PDF needs the right and is logged, on both ways', async () => {
+    vi.spyOn(s3, 'getPresignedUrl').mockResolvedValue('https://files.test/ze');
+    const key = `claims/${claimId}/ze.pdf`;
+    await db
+      .update(payoutReleases)
+      .set({ zeS3Key: key })
+      .where(eq(payoutReleases.id, first));
+    const page = await (
+      await call('manager', 'GET', `/claims/${claimId}/releases/${first}`)
+    ).text();
+    expect(page).not.toContain('files.test');
+    expect(JSON.parse(page).detail.instruction.hasDocument).toBe(true);
+
+    const open = (who: Who) =>
+      call(who, 'POST', `/claims/${claimId}/releases/${first}/instruction`, {
+        version: 1,
+      });
+    expect((await open('caller')).status).toBe(403);
+    expect(await opened()).toHaveLength(0);
+    const res = await open('case_manager');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect((await json(res)).url).toBe('https://files.test/ze');
+    expect(await opened()).toHaveLength(1);
+
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: ids.client,
+        fileName: 'ze.pdf',
+        fileType: 'application/pdf',
+        fileSize: 1,
+        s3Key: key,
+        s3Bucket: 'test',
+        category: 'other',
+      } as typeof documents.$inferInsert)
+      .returning();
+    await db.insert(claimDocuments).values({
+      claimId,
+      documentId: doc.id,
+      documentRole: 'zahlungserklaerung_superseded',
+    } as typeof claimDocuments.$inferInsert);
+    const path = `/claims/${claimId}/documents/${doc.id}/download`;
+    expect((await request('caller', 'GET', path)).status).toBe(403);
+    expect(await opened()).toHaveLength(1);
+    expect((await request('manager', 'GET', path)).status).toBe(200);
+    expect(await opened()).toHaveLength(2);
   });
 });
 

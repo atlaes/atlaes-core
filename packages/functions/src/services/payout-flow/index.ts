@@ -163,6 +163,7 @@ import type { ReportDraftView, ReportView } from './decision-report';
 import { holderIsClient, reviewReasons } from './review-flags';
 import {
   autoMatchTarget,
+  isContactPaused,
   readinessGap,
   readinessGated,
   releaseOpenToClient,
@@ -2830,6 +2831,8 @@ export class PayoutFlowService {
     if (await OpsSettingsService.signingPaused()) return;
     try {
       const claim = await this.getClaim(claimId);
+      // As the reminders: they go on once the pause is over.
+      if (isContactPaused(claim, todayBerlin())) return;
       const [u] = await db
         .select({ email: users.email })
         .from(users)

@@ -3,16 +3,19 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import {
+  answerTransferReport,
   liftBankChange,
   reconcileBankChange,
   reopenBankChange,
   requestBankChange,
   type BankChangeRequest,
   type BankChangeResult,
+  type BankChangeView,
   type PayoutDetail,
   type ReleaseHold,
+  type TransferReport,
 } from '@/lib/payout-detail-api';
-import { bankChangeStep } from '@/lib/payout-detail-rules';
+import { bankChangeStep, listWarnings } from '@/lib/payout-detail-rules';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import {
   Button,
@@ -49,13 +52,68 @@ export function BankChangePanel({
   });
   if (!v) return null;
   const step = bankChangeStep(v);
-  if (step === 'none' && !v.history.length) return null;
+  const warnings = listWarnings(v, (d) => formatDate(d, true));
+  if (
+    step === 'none' &&
+    !v.history.length &&
+    !v.reports.length &&
+    !warnings.length
+  )
+    return null;
   const run = (fn: () => Promise<unknown>) => act.mutate(fn);
   const { claimId, releaseId } = detail;
   return (
     <div className="space-y-3 rounded-md border border-gray-200 p-3">
       <h4 className="text-sm font-medium text-gray-900">Bank change</h4>
+      {warnings.map((w) => (
+        <Blocked key={w} text={w} />
+      ))}
       {v.hold && <HoldFacts h={v.hold} />}
+      {v.reports.map((r) =>
+        r.resolvedAt ? (
+          <p key={r.id} className="text-xs text-gray-500">
+            Law firm reported {euro(r.amountEur)} as sent on{' '}
+            {formatDate(r.paidOn)} · checked {formatDate(r.resolvedAt, true)}
+            {r.resolvedBy ? ` by ${r.resolvedBy}` : ''}:{' '}
+            {r.outcome === 'sent' ? 'it went out' : 'nothing went out'}
+            {r.note ? `. ${r.note}` : ''}
+          </p>
+        ) : (
+          <ReportForm
+            key={r.id}
+            r={r}
+            today={today}
+            busy={act.isPending}
+            onSave={(input) =>
+              run(() => answerTransferReport(claimId, releaseId, r.id, input))
+            }
+          />
+        )
+      )}
+      {v.hold && v.replaced.length > 0 && (
+        <ManagerOnly
+          capability="payout_hold.release"
+          text="Only a manager records a transfer of the replaced instruction."
+        >
+          {v.replaced.map((t) => (
+            <ReplacedTransfer
+              key={`${t.lineId}-${t.sentOn ?? ''}`}
+              t={t}
+              today={today}
+              busy={act.isPending}
+              onSave={(note, paidOn) =>
+                run(() =>
+                  reconcileBankChange(claimId, releaseId, {
+                    note,
+                    sent: [{ lineId: t.lineId, paidOn }],
+                    onward: null,
+                  })
+                )
+              }
+            />
+          ))}
+        </ManagerOnly>
+      )}
       {step === 'request' && (
         <RequestForm
           busy={act.isPending}
@@ -153,6 +211,145 @@ function HoldFacts({ h }: { h: ReleaseHold }) {
       )}
       {line('Checked', h.reconciledAt, h.reconciledBy, h.reconcileNote)}
       {line('Client asked', h.reopenedAt, h.reopenedBy, h.reopenNote)}
+    </div>
+  );
+}
+
+/** The firm clicked "paid" on a stopped transfer: did the money leave? */
+function ReportForm({
+  r,
+  today,
+  busy,
+  onSave,
+}: {
+  r: TransferReport;
+  today: string;
+  busy: boolean;
+  onSave: (input: {
+    outcome: 'sent' | 'not_sent';
+    note: string;
+    paidOn?: string;
+  }) => void;
+}) {
+  const [note, setNote] = useState('');
+  const [paidOn, setPaidOn] = useState(r.paidOn);
+  const ready = !busy && note.trim().length >= 5;
+  return (
+    <div className="space-y-3 rounded-md border border-red-200 p-3">
+      <StatusDot tone="bad" wrap>
+        The law firm reported {euro(r.amountEur)}
+        {r.parts > 1 ? ` (part ${r.part} of ${r.parts})` : ''}{' '}
+        {r.kind === 'atlaes' ? 'to ATLAES ' : ''}as sent on{' '}
+        {formatDate(r.paidOn)}
+        {r.replaced ? ', under the replaced instruction' : ''}. The platform
+        refused it.
+      </StatusDot>
+      <ManagerOnly
+        capability="payout_hold.release"
+        text="A manager asks the law firm whether the money left. Until then nothing more is paid."
+      >
+        <div className="space-y-3">
+          <Field
+            label="What the law firm confirmed"
+            htmlFor={`rep-note-${r.id}`}
+          >
+            <input
+              id={`rep-note-${r.id}`}
+              className={inputClass}
+              maxLength={1000}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </Field>
+          <Field label="Sent on" htmlFor={`rep-date-${r.id}`}>
+            <input
+              id={`rep-date-${r.id}`}
+              type="date"
+              max={today}
+              className={inputClass}
+              value={paidOn}
+              onChange={(e) => setPaidOn(e.target.value)}
+            />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={!ready || !paidOn}
+              onClick={() =>
+                onSave({ outcome: 'sent', note: note.trim(), paidOn })
+              }
+            >
+              The money went out
+            </Button>
+            <Button
+              size="sm"
+              disabled={!ready}
+              onClick={() => onSave({ outcome: 'not_sent', note: note.trim() })}
+            >
+              Nothing went out
+            </Button>
+          </div>
+        </div>
+      </ManagerOnly>
+    </div>
+  );
+}
+
+function ReplacedTransfer({
+  t,
+  today,
+  busy,
+  onSave,
+}: {
+  t: BankChangeView['replaced'][number];
+  today: string;
+  busy: boolean;
+  onSave: (note: string, paidOn: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [paidOn, setPaidOn] = useState('');
+  const what = `${euro(t.amountEur)}${t.parts > 1 ? ` (part ${t.part} of ${t.parts})` : ''}`;
+  if (!open)
+    return (
+      <p className="text-xs text-gray-600">
+        Replaced instruction, {what}:{' '}
+        {t.sentOn ? `went out on ${formatDate(t.sentOn)}` : 'not sent'}{' '}
+        <button
+          type="button"
+          className="text-brand-dark underline"
+          onClick={() => setOpen(true)}
+        >
+          {t.sentOn ? 'Take this record back' : 'It did go out'}
+        </button>
+      </p>
+    );
+  return (
+    <div className="space-y-2">
+      {!t.sentOn && (
+        <Field label={`${what} went out on`} htmlFor={`old-${t.lineId}`}>
+          <input
+            id={`old-${t.lineId}`}
+            type="date"
+            max={today}
+            className={inputClass}
+            value={paidOn}
+            onChange={(e) => setPaidOn(e.target.value)}
+          />
+        </Field>
+      )}
+      <NoteForm
+        id={`old-note-${t.lineId}`}
+        label="What the check showed"
+        text={
+          t.sentOn
+            ? 'Only if the money came back or the record was a mistake. The payout can then be released again.'
+            : 'The amount then counts as sent and is not paid a second time.'
+        }
+        action={t.sentOn ? 'Take the record back' : 'Record the transfer'}
+        busy={busy || (!t.sentOn && !paidOn)}
+        onSave={(note) => onSave(note, t.sentOn ? null : paidOn)}
+      />
     </div>
   );
 }

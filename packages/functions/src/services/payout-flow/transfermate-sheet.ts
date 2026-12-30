@@ -8,7 +8,7 @@
  * "Convert text to numbers, dates and formulas" switched off.
  */
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
@@ -16,6 +16,7 @@ import {
   type PayoutAccount,
 } from '../../drizzle/schema/payout';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { auditLogs } from '../../drizzle/schema/shared';
 import { maskNumber, restrictedClaims } from '../closed-cases';
 
 export const TRANSFERMATE_SHEET_HEADER = [
@@ -209,7 +210,72 @@ const maskedAccount = (a: PayoutAccount): PayoutAccount => ({
 export async function pendingTransferMateRows(
   opts: { maskClosed?: boolean } = {}
 ): Promise<string[][]> {
-  const rows = await db
+  return (await pendingTransfers(db, opts)).map((t) => t.row);
+}
+
+/**
+ * The list as a file: it leaves the platform with full accounts, so the
+ * download is logged, on every case in it too, and each payout remembers
+ * it (a later bank change warns that SummitFX may hold the old account).
+ */
+export async function downloadTransferMateSheet(
+  opts: { maskClosed?: boolean },
+  actorId: string
+): Promise<string> {
+  return db.transaction(async (tx) => {
+    // No bank change between reading the accounts and noting the download.
+    await tx
+      .select({ id: payoutReleases.id })
+      .from(payoutReleases)
+      .where(
+        and(
+          eq(payoutReleases.status, 'signed'),
+          eq(payoutReleases.route, 'B'),
+          isNull(payoutReleases.onwardTransferDate)
+        )
+      )
+      .orderBy(asc(payoutReleases.id))
+      .for('update');
+    const list = await pendingTransfers(tx, opts);
+    const full = list.filter((t) => !t.masked);
+    const now = new Date();
+    if (full.length)
+      await tx
+        .update(payoutReleases)
+        .set({ providerListedAt: now })
+        .where(
+          inArray(
+            payoutReleases.id,
+            full.map((t) => t.releaseId)
+          )
+        );
+    await tx.insert(auditLogs).values([
+      {
+        userId: actorId,
+        action: 'payout_provider_list_downloaded',
+        resource: 'payout_provider_list',
+        details: { payouts: full.length, masked: list.length - full.length },
+      },
+      ...full.map((t) => ({
+        userId: actorId,
+        action: 'payout_provider_list_downloaded',
+        resource: 'claim',
+        resourceId: t.claimId,
+        details: {
+          releaseId: t.releaseId,
+          instructionVersion: t.instructionVersion,
+        },
+      })),
+    ]);
+    return transferMateSheetCsv(list.map((t) => t.row));
+  });
+}
+
+async function pendingTransfers(
+  executor: Pick<typeof db, 'select'>,
+  opts: { maskClosed?: boolean }
+) {
+  const rows = await executor
     .select({ release: payoutReleases, claim: claimsTable })
     .from(payoutReleases)
     .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
@@ -238,8 +304,12 @@ export async function pendingTransferMateRows(
     : new Set<string>();
   return rows
     .filter((r) => r.release.account)
-    .map(({ release, claim }) =>
-      transferMateSheetRow({
+    .map(({ release, claim }) => ({
+      claimId: claim.id as string,
+      releaseId: release.id,
+      instructionVersion: release.instructionVersion,
+      masked: masked.has(claim.id),
+      row: transferMateSheetRow({
         amountEur: Number(release.clientAmountEur),
         account: masked.has(claim.id)
           ? maskedAccount(release.account as PayoutAccount)
@@ -254,6 +324,6 @@ export async function pendingTransferMateRows(
           city: claim.currentCity,
           country: claim.currentCountry,
         },
-      })
-    );
+      }),
+    }));
 }

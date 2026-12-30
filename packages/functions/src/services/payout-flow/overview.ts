@@ -28,6 +28,7 @@ import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { COMPLETION_LABELS } from './completion';
 import { payoutMethodName } from './method-names';
 import { readinessGated } from './readiness';
+import { replacedSent } from './release-holds';
 import { todayBerlin, type IsoDate } from './deadlines';
 import { PayoutSummaryService, countryName, maskedAccount } from './summary';
 import { PayoutMissingService, type Investigation } from './missing-payment';
@@ -230,6 +231,7 @@ export class PayoutOverviewService {
       OpsSettingsService.summitFxStall(),
       OpsSettingsService.closures(),
     ]);
+    const replaced = await replacedSent(ids);
     const investigations = new Map<string, Investigation>();
     for (const claimId of claimIds) {
       const mine = gated.filter((p) => p.c.id === claimId).map((p) => p.r.id);
@@ -332,9 +334,12 @@ export class PayoutOverviewService {
           status === 'on_hold' ? overviewStatusLabel(stage, method) : null,
         // In cents: two parts never leave a rest of a fraction.
         outstandingEur:
-          (Math.round(Number(r.clientAmountEur) * 100) -
-            Math.round((t?.sent ?? 0) * 100)) /
-          100,
+          Math.max(
+            0,
+            Math.round(Number(r.clientAmountEur) * 100) -
+              Math.round((t?.sent ?? 0) * 100) -
+              (replaced.get(r.id) ?? 0)
+          ) / 100,
         reason:
           status === 'on_hold'
             ? [hold?.reason, c.payoutHoldAt ? c.payoutHoldReason : null]

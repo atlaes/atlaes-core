@@ -10,10 +10,14 @@ import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import { payoutReleaseHolds } from '../../drizzle/schema/payout-holds';
 import { db } from '../../utils/db';
+import { replacedSent } from '../payout-flow/release-holds';
 
 export interface TransferState {
   signed: boolean;
-  /** Hold on the case or on this release. */
+  /**
+   * Hold on the case or on this release, or the money already went out
+   * under a replaced instruction.
+   */
   held: boolean;
   instructionVersion: number;
 }
@@ -38,9 +42,10 @@ export async function lockForTransfer(
     .from(claimsTable)
     .where(eq(claimsTable.id, release.claimId))
     .for('share');
+  const replaced = await replacedSent([releaseId], tx);
   return {
     signed: release.status === 'signed',
-    held: !!release.heldAt || !!claim?.heldAt,
+    held: !!release.heldAt || !!claim?.heldAt || replaced.size > 0,
     instructionVersion: release.instructionVersion,
   };
 }

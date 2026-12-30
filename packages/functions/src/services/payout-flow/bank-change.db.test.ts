@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
-import { lawFirms, users } from '../../drizzle/schema/shared';
+import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
 import {
@@ -15,14 +15,21 @@ import {
 } from '../../drizzle/schema/payout-holds';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { payoutTasks } from '../../drizzle/schema/payout-emails';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { PayoutQueueService } from '../payout-queue';
+import { claimPayoutColumns } from '../payout-queue/claim-columns';
 import * as limits from '../payout-queue/config';
 import { publishedDecision, signaturePng } from '../../test/payout';
 import { priorFeesOf } from './additional-award';
 import { BankChangeService } from './bank-change';
 import { PayoutEscrowService } from './escrow';
-import { pendingTransferMateRows } from './transfermate-sheet';
+import * as mail from '../client-updates/emails/send';
+import {
+  downloadTransferMateSheet,
+  pendingTransferMateRows,
+} from './transfermate-sheet';
+import { TransferReportService } from './transfer-reports';
 import { PayoutFlowService } from '.';
 
 const OLD = 'DE89370400440532013000';
@@ -48,6 +55,7 @@ async function client() {
     .values({
       userId: u.id,
       status: 'submitted',
+      caseType: 'drv_refund',
       firstName: 'Robin',
       lastName: `Example${n}`,
       nationality: 'Germany',
@@ -166,6 +174,54 @@ const lift = async (claimId: string, releaseId: string) => {
   );
 };
 
+/** A manager answers every open "sent" report of the firm. */
+const answerAll = async (
+  claimId: string,
+  releaseId: string,
+  outcome: 'sent' | 'not_sent'
+) => {
+  const view = (await BankChangeService.views(claimId))[releaseId];
+  for (const x of view.reports.filter((y) => !y.resolvedAt))
+    await TransferReportService.answer(
+      claimId,
+      releaseId,
+      x.id,
+      { outcome, note: 'Asked the law firm' },
+      manager
+    );
+};
+const reportTasks = (releaseId: string) =>
+  db
+    .select()
+    .from(payoutTasks)
+    .where(
+      and(
+        eq(payoutTasks.releaseId, releaseId),
+        eq(payoutTasks.kind, 'transfer_reported')
+      )
+    );
+const history = (claimId: string, action: string) =>
+  db
+    .select()
+    .from(auditLogs)
+    .where(
+      and(eq(auditLogs.resourceId, claimId), eq(auditLogs.action, action))
+    );
+/** Held, the client asked for a new instruction: the old line is gone. */
+async function reopened() {
+  const { userId, claimId } = await client();
+  const d = await publishedDecision(claimId, 30_000);
+  await db
+    .update(payoutDecisions)
+    .set({ reviewOutcome: 'confirmed' })
+    .where(eq(payoutDecisions.id, d.id));
+  const r = await signedRelease(claimId, { decisionId: d.id });
+  const old = await clientLine(r.id);
+  await hold(claimId, r.id);
+  await BankChangeService.reopen(claimId, r.id, { note: 'Verified' }, staff);
+  return { userId, claimId, r, old };
+}
+
 beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02100100100006820101';
   clearPayoutAccountCache();
@@ -248,6 +304,7 @@ describe('bank change after signing', () => {
       expect.stringMatching(/reopen the payout/),
     ]);
 
+    await answerAll(claimId, r.id, 'not_sent');
     const again = await Promise.all([
       BankChangeService.reopen(claimId, r.id, { note: 'Called back' }, staff),
       BankChangeService.reopen(claimId, r.id, { note: 'Called back' }, staff),
@@ -276,6 +333,7 @@ describe('bank change after signing', () => {
     await expect(pay(oldLine.id)).rejects.toThrow(
       /^This transfer has changed since you opened the page\./
     );
+    await answerAll(claimId, r.id, 'not_sent');
     await expect(
       PayoutQueueService.getDownload({
         firmId,
@@ -485,4 +543,210 @@ describe('bank change after signing', () => {
       .where(eq(payoutReleaseHolds.releaseId, r.id));
     expect(holds[0].liftedBy).toBe(manager.id);
   });
+});
+
+describe('the law firm reports a stopped transfer as sent', () => {
+  it('held: history, one task, no release until a manager answers', async () => {
+    const { claimId } = await client();
+    const r = await signedRelease(claimId);
+    const line = await clientLine(r.id);
+    await hold(claimId, r.id);
+    // Clicked twice at once and again: one report.
+    const clicks = await Promise.allSettled([pay(line.id), pay(line.id)]);
+    for (const c of clicks) expect(c.status).toBe('rejected');
+    await expect(pay(line.id)).rejects.toThrow(/on hold/);
+    expect((await clientLine(r.id)).status).toBe('open');
+    expect(await history(claimId, 'payout_transfer_reported')).toHaveLength(1);
+    const tasks = await reportTasks(r.id);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ status: 'open', urgent: true });
+    const inPlatform = () =>
+      db.select().from(staffTasks).where(eq(staffTasks.sourceId, tasks[0].id));
+    expect(await inPlatform()).toHaveLength(1);
+
+    await expect(lift(claimId, r.id)).rejects.toThrow(/reported a stopped/);
+    await expect(
+      BankChangeService.reopen(claimId, r.id, { note: 'Verified' }, staff)
+    ).rejects.toThrow(/reported a stopped/);
+
+    await answerAll(claimId, r.id, 'sent');
+    expect(await clientLine(r.id)).toMatchObject({
+      status: 'paid',
+      paidOn: day(0),
+    });
+    expect((await reportTasks(r.id))[0].status).toBe('done');
+    expect((await inPlatform())[0].status).toBe('done');
+    expect(await history(claimId, 'paid_out')).toHaveLength(0);
+  });
+
+  it('nothing went out: the hold can be lifted again', async () => {
+    const { claimId } = await client();
+    const r = await signedRelease(claimId);
+    await hold(claimId, r.id);
+    // Whatever else is wrong with the entry.
+    await expect(
+      PayoutQueueService.markLinePaid({
+        firmId,
+        lineId: (await clientLine(r.id)).id,
+        paidOn: day(-30),
+        actorId: staff.id,
+      })
+    ).rejects.toThrow(/on hold/);
+    await answerAll(claimId, r.id, 'not_sent');
+    expect((await clientLine(r.id)).status).toBe('open');
+    expect((await lift(claimId, r.id)).lifted).toBe(true);
+    await pay((await clientLine(r.id)).id);
+  });
+
+  it('case hold: it is not cleared over an open report', async () => {
+    const { claimId } = await client();
+    const r = await signedRelease(claimId);
+    await PayoutEscrowService.setPayoutHold(claimId, 'Question', staff);
+    await expect(pay((await clientLine(r.id)).id)).rejects.toThrow(/on hold/);
+    await expect(
+      PayoutEscrowService.setPayoutHold(claimId, null, manager)
+    ).rejects.toMatchObject({ code: 'transfer_reported' });
+    await answerAll(claimId, r.id, 'not_sent');
+    await PayoutEscrowService.setPayoutHold(claimId, null, manager);
+    await pay((await clientLine(r.id)).id);
+  });
+
+  it('replaced transfer: reported, confirmed, never paid again', async () => {
+    const { userId, claimId, r, old } = await reopened();
+    await expect(pay(old.id)).rejects.toThrow(/has changed/);
+    expect(await reportTasks(r.id)).toHaveLength(1);
+    await newAccount(userId, r.id);
+    await sign(userId, r.id);
+    await expect(lift(claimId, r.id)).rejects.toThrow(/reported a stopped/);
+    await answerAll(claimId, r.id, 'sent');
+    await expect(lift(claimId, r.id)).rejects.toThrow(
+      /27500\.00 already went out/
+    );
+    // The same click later adds nothing.
+    await expect(pay(old.id)).rejects.toThrow(/has changed/);
+    expect(await reportTasks(r.id)).toHaveLength(1);
+  });
+
+  it('replaced transfer reported after the release: stopped again', async () => {
+    const { userId, claimId, r, old } = await reopened();
+    await newAccount(userId, r.id);
+    await sign(userId, r.id);
+    await lift(claimId, r.id);
+    expect((await row(r.id)).heldAt).toBeNull();
+    await expect(pay(old.id)).rejects.toThrow(/has changed/);
+    expect((await row(r.id)).heldAt).not.toBeNull();
+    await expect(pay((await clientLine(r.id)).id)).rejects.toThrow(/on hold/);
+  });
+});
+
+describe('an old transfer found after the new instruction was asked for', () => {
+  it('is recorded, blocks the second payment and can be taken back', async () => {
+    const { userId, claimId, r, old } = await reopened();
+    const record = (paidOn: string | null) =>
+      BankChangeService.reconcile(
+        claimId,
+        r.id,
+        { note: 'Bank statement', sent: [{ lineId: old.id, paidOn }] },
+        manager
+      );
+    await record(day(-1));
+    await newAccount(userId, r.id);
+    await sign(userId, r.id);
+    await expect(lift(claimId, r.id)).rejects.toThrow(/already went out/);
+    const view = async () => (await BankChangeService.views(claimId))[r.id];
+    expect(await view()).toMatchObject({
+      sentEur: 27_500,
+      outstandingEur: 0,
+      replaced: [{ lineId: old.id, sentOn: day(-1) }],
+    });
+    // Even with the hold gone, no transfer is created for it.
+    await db
+      .update(payoutReleases)
+      .set({ heldAt: null })
+      .where(eq(payoutReleases.id, r.id));
+    await PayoutQueueService.onReleased(r.id);
+    expect((await lines(r.id)).map((l) => l.kind)).not.toContain('client');
+    await db
+      .update(payoutReleases)
+      .set({ heldAt: new Date() })
+      .where(eq(payoutReleases.id, r.id));
+
+    await record(null);
+    expect((await view()).outstandingEur).toBe(27_500);
+    expect((await lift(claimId, r.id)).lifted).toBe(true);
+    await pay((await clientLine(r.id)).id);
+  });
+});
+
+it('SummitFX list: the download is remembered through the bank change', async () => {
+  const { claimId } = await client();
+  const r = await signedRelease(claimId, {
+    route: 'B',
+    clientAmountEur: '10000.23',
+    account: {
+      accountHolder: 'Robin Example',
+      bank: 'Sample Bank',
+      country: 'IN',
+      currency: 'INR',
+      accountNumber: '000123456789',
+    },
+  });
+  const view = async () => (await BankChangeService.views(claimId))[r.id];
+  expect((await view()).listedAt).toBeNull();
+  const csv = await downloadTransferMateSheet({}, staff.id);
+  expect(csv).toContain('000123456789');
+  expect((await view()).listedAt).not.toBeNull();
+  const log = await history(claimId, 'payout_provider_list_downloaded');
+  expect(log).toHaveLength(1);
+  expect(JSON.stringify(log)).not.toContain('123456789');
+  await hold(claimId, r.id);
+  await BankChangeService.reopen(claimId, r.id, { note: 'Verified' }, staff);
+  expect(await view()).toMatchObject({
+    listedAt: null,
+    superseded: [{ version: 1, listedAt: expect.any(String) }],
+  });
+});
+
+it('the last transfer recorded during a hold closes the case', async () => {
+  const { claimId } = await client();
+  const r = await signedRelease(claimId);
+  const all = await lines(r.id);
+  await pay(all.find((l) => l.kind === 'atlaes')!.id);
+  await hold(claimId, r.id, true);
+  await BankChangeService.reconcile(
+    claimId,
+    r.id,
+    {
+      note: 'The firm confirmed it',
+      sent: [{ lineId: (await clientLine(r.id)).id, paidOn: day(-1) }],
+    },
+    manager
+  );
+  const [c] = await db
+    .select({ paidOutAt: claimPayoutColumns.paidOutAt })
+    .from(claimPayoutColumns)
+    .where(eq(claimPayoutColumns.id, claimId));
+  expect(c.paidOutAt).not.toBeNull();
+  expect(await history(claimId, 'paid_out')).toHaveLength(1);
+});
+
+it('"You can continue" waits while contact is paused', async () => {
+  const send = vi
+    .spyOn(mail, 'sendClientUpdateEmail')
+    .mockResolvedValue(undefined as never);
+  const { claimId } = await client();
+  const pause = (nextContactDate: string | null) =>
+    db
+      .update(claimsTable)
+      .set({ contactPausedAt: new Date(), nextContactDate })
+      .where(eq(claimsTable.id, claimId));
+  await pause(null);
+  await PayoutFlowService.notifyCanContinue(claimId);
+  await pause(day(3));
+  await PayoutFlowService.notifyCanContinue(claimId);
+  expect(send).not.toHaveBeenCalled();
+  await pause(day(-1));
+  await PayoutFlowService.notifyCanContinue(claimId);
+  expect(send).toHaveBeenCalledTimes(1);
+  send.mockRestore();
 });

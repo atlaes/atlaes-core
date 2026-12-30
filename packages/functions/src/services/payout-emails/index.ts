@@ -54,7 +54,7 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
-import { readinessGated } from '../payout-flow/readiness';
+import { isContactPaused, readinessGated } from '../payout-flow/readiness';
 import {
   caseReference,
   REFUND_TASK_KINDS,
@@ -175,10 +175,14 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   summary_pending: 'Payment summary not saved',
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
+  transfer_reported: 'Law firm reports a stopped transfer as sent',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
-const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = ['bank_change_hold'];
+const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'bank_change_hold',
+  'transfer_reported',
+];
 
 /** Open while the state of the case calls for them (retireStateTasks). */
 const STATE_TASK_KINDS: readonly PayoutTaskKind[] = [
@@ -527,9 +531,7 @@ export class PayoutEmailService {
     // a manager decided so.
     const ended = openRelease ? await endedCauses(claim, openRelease.id) : [];
 
-    const contactPaused =
-      !!claim.contactPausedAt &&
-      (!claim.nextContactDate || today < claim.nextContactDate);
+    const contactPaused = isContactPaused(claim, today);
 
     return {
       claim,

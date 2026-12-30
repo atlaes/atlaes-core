@@ -4,6 +4,7 @@ import {
   METHOD_NAMES,
   bankChangeStep,
   filterPayouts,
+  listWarnings,
   payoutHref,
   type PayoutFilter,
 } from '../../../../apps/admin/lib/payout-detail-rules';
@@ -39,6 +40,23 @@ const all: PayoutFilter = {
 };
 const idsOf = (rows: PayoutOverviewRow[], f: Partial<PayoutFilter>) =>
   filterPayouts(rows, { ...all, ...f }, '2027-01-07').map((r) => r.payoutId);
+
+describe('SummitFX list already downloaded', () => {
+  const warn = (listedAt: string | null, old: string | null) =>
+    listWarnings(
+      { listedAt, superseded: [{ version: 1, listedAt: old }] },
+      (d) => d
+    );
+  it('warns for the current and for the replaced account', () => {
+    expect(warn(null, null)).toEqual([]);
+    expect(warn('2027-01-05', null)).toEqual([
+      expect.stringContaining('current account'),
+    ]);
+    expect(warn(null, '2027-01-04')).toEqual([
+      expect.stringMatching(/2027-01-04.*replaced account \(version 1\)/),
+    ]);
+  });
+});
 
 describe('payouts list', () => {
   const rows = [

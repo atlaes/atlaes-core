@@ -20,6 +20,7 @@ import {
   isNull,
   lt,
   ne,
+  notExists,
   notInArray,
   or,
   sql,
@@ -50,6 +51,8 @@ import { isDirectDrvRefund } from '../drv-pack/route';
 import { round2 } from '../drv-pack/fee';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { readinessGated } from '../payout-flow/readiness';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { addDays, type IsoDate } from '../client-updates/schedule';
 import { businessDayOnOrAfter, nextBusinessDay } from '../working-days';
 import {
@@ -1021,6 +1024,28 @@ export class PayoutQueueService {
     });
   }
 
+  /** A refused "Mark paid" may mean that money left: staff must know. */
+  private static async reportRefused(
+    input: { firmId: string; lineId: string; actorId: string },
+    paidOn: string
+  ): Promise<void> {
+    try {
+      const { TransferReportService } =
+        await import('../payout-flow/transfer-reports');
+      await TransferReportService.record({
+        firmId: input.firmId,
+        lineId: input.lineId,
+        actorId: input.actorId,
+        paidOn,
+      });
+    } catch (error) {
+      logger.error('[PayoutQueue] refused transfer not reported', {
+        lineId: input.lineId,
+        ...toErrorMeta(error),
+      });
+    }
+  }
+
   /** "Mark paid" (brief §5): date defaults to today, editable. */
   static async markLinePaid(input: {
     firmId: string;
@@ -1057,19 +1082,37 @@ export class PayoutQueueService {
       )
       .limit(1);
     if (!line) {
-      if (await lineWasReplaced(input.lineId))
+      if (await lineWasReplaced(input.lineId)) {
+        await this.reportRefused(input, paidOn);
         throw new PayoutQueueError(TRANSFER_CHANGED);
+      }
       throw new Error('Line not found');
     }
     if (line.status === 'paid') {
       return { line, caseClosed: false, invoicePaid: false };
     }
-    // v1.6 §2: an actual date from the signature through today (Berlin).
     const [rel] = await db
-      .select({ signedAt: payoutReleases.signedAt })
+      .select({
+        signedAt: payoutReleases.signedAt,
+        heldAt: payoutReleases.heldAt,
+        claim: claimsTable,
+      })
       .from(payoutReleases)
+      .innerJoin(claimsTable, eq(claimsTable.id, payoutReleases.claimId))
       .where(eq(payoutReleases.id, line.payoutReleaseId))
       .limit(1);
+    // GPR, before the other checks: whatever else is wrong with the entry,
+    // the firm says that money left while it should not.
+    if (
+      !input.duringHold &&
+      rel &&
+      (rel.heldAt || rel.claim.payoutHoldAt) &&
+      readinessGated(rel.claim)
+    ) {
+      await this.reportRefused(input, paidOn);
+      throw new PayoutOnHoldError();
+    }
+    // v1.6 §2: an actual date from the signature through today (Berlin).
     if (rel?.signedAt && paidOn < todayBerlin(rel.signedAt))
       throw new PayoutQueueError(
         'The transfer date is before the client signed the payment instruction. Enter the date you actually sent it.'
@@ -1104,7 +1147,7 @@ export class PayoutQueueService {
     // v1.6 §5: two saves for the same firm and day are taken one after the
     // other, so the capacity check and the save cannot both pass on the
     // same free euros. The lock ends with the transaction.
-    const { after, updated } = await db.transaction(async (tx) => {
+    const save = db.transaction(async (tx) => {
       const state = await lockForTransfer(tx, line.payoutReleaseId);
       if (state.held && !input.duringHold) throw new PayoutOnHoldError();
       if (!state.signed) throw changed();
@@ -1140,11 +1183,19 @@ export class PayoutQueueService {
         .returning();
       return { after, updated };
     });
+    const { after, updated } = await save.catch(async (error: unknown) => {
+      // Held at this very moment.
+      if (error instanceof PayoutOnHoldError)
+        await this.reportRefused(input, paidOn);
+      throw error;
+    });
     if (!updated) {
       const [fresh] = await db
         .select()
         .from(payoutLines)
         .where(eq(payoutLines.id, line.id));
+      if (!fresh && (await lineWasReplaced(line.id)))
+        await this.reportRefused(input, paidOn);
       if (fresh?.status !== 'paid') throw changed();
       return { line: fresh, caseClosed: false, invoicePaid: false };
     }
@@ -1167,6 +1218,19 @@ export class PayoutQueueService {
       },
       ipAddress: input.ip ?? null,
     });
+
+    // The hold is over and the firm records it again: its report is settled.
+    if (!input.duringHold) {
+      const { TransferReportService } =
+        await import('../payout-flow/transfer-reports');
+      const settled = await TransferReportService.close(
+        [line.id],
+        { outcome: 'sent', note: 'Recorded by the law firm' },
+        input.actorId
+      );
+      if (settled.length)
+        await StaffTaskSources.payoutAlertsChanged(db, line.claimId);
+    }
 
     let invoicePaid = false;
     if (line.kind === 'atlaes') {
@@ -1233,6 +1297,7 @@ export class PayoutQueueService {
         )
       );
     // A held release can have no transfer in the queue and still be unpaid.
+    // With one, nothing is open any more, so it has been paid.
     const [held] = await db
       .select({ id: payoutReleases.id })
       .from(payoutReleases)
@@ -1240,7 +1305,18 @@ export class PayoutQueueService {
         and(
           eq(payoutReleases.claimId, line.claimId),
           ne(payoutReleases.status, 'cancelled'),
-          isNotNull(payoutReleases.heldAt)
+          isNotNull(payoutReleases.heldAt),
+          notExists(
+            db
+              .select({ id: payoutLines.id })
+              .from(payoutLines)
+              .where(
+                and(
+                  eq(payoutLines.payoutReleaseId, payoutReleases.id),
+                  eq(payoutLines.kind, 'client')
+                )
+              )
+          )
         )
       )
       .limit(1);

@@ -31,6 +31,22 @@ export interface ReleaseHold {
   liftNote: string | null;
 }
 
+export interface TransferReport {
+  id: string;
+  kind: 'client' | 'atlaes';
+  replaced: boolean;
+  part: number;
+  parts: number;
+  amountEur: number;
+  paidOn: string;
+  reportedAt: string;
+  reportedBy: string | null;
+  outcome: 'sent' | 'not_sent' | null;
+  note: string | null;
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+}
+
 export interface BankChangeView {
   hold: ReleaseHold | null;
   history: ReleaseHold[];
@@ -39,6 +55,19 @@ export interface BankChangeView {
   outstandingEur: number;
   instructionVersion: number;
   signed: boolean;
+  superseded: { version: number; listedAt: string | null }[];
+  /** The SummitFX list with the account in force was downloaded. */
+  listedAt: string | null;
+  /** Transfers of replaced instructions; `sentOn`: it went out after all. */
+  replaced: {
+    lineId: string;
+    part: number;
+    parts: number;
+    amountEur: number;
+    sentOn: string | null;
+  }[];
+  /** Refused "sent" clicks of the law firm, newest first. */
+  reports: TransferReport[];
   /** Why a step is not possible now; null = it is. */
   blocked: {
     request: string | null;
@@ -51,7 +80,7 @@ export interface PayoutInstructionView {
   version: number;
   signedAt: string | null;
   documentNumber: string | null;
-  url: string | null;
+  hasDocument: boolean;
   method: string | null;
   beneficiary: MaskedBeneficiary | null;
 }
@@ -168,6 +197,31 @@ export async function showBankDetails(
   return data.details;
 }
 
+/** Link to the signed PDF; every call is written to the audit log. */
+export async function openInstruction(
+  claimId: string,
+  releaseId: string,
+  version: number
+): Promise<string | null> {
+  const { data } = await apiClient.post(
+    `${base(claimId, releaseId)}/instruction`,
+    { version }
+  );
+  return data.url;
+}
+
+export async function answerTransferReport(
+  claimId: string,
+  releaseId: string,
+  reportId: string,
+  input: { outcome: 'sent' | 'not_sent'; note: string; paidOn?: string }
+) {
+  await apiClient.post(
+    `${base(claimId, releaseId)}/transfer-reports/${reportId}/answer`,
+    input
+  );
+}
+
 export interface BankChangeRequest {
   reason: string;
   firmReason: string | null;
@@ -184,7 +238,8 @@ export async function requestBankChange(
 
 export interface BankChangeResult {
   note: string;
-  sent: { lineId: string; paidOn: string }[];
+  /** Null takes back the record of a replaced transfer. */
+  sent: { lineId: string; paidOn: string | null }[];
   onward: { amount: number; currency: string; transferDate: string } | null;
 }
 

@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getPayoutDetail,
+  openInstruction,
   payoutDetailKey,
   showBankDetails,
   type PayoutDetail,
@@ -345,6 +346,13 @@ function Instruction({
     mutationFn: () => showBankDetails(claimId, releaseId, i.version),
     gcTime: 0,
   });
+  const file = useMutation({
+    mutationFn: () => openInstruction(claimId, releaseId, i.version),
+    gcTime: 0,
+    onSuccess: (url) => {
+      if (url) window.open(url, '_blank', 'noopener');
+    },
+  });
   const b = i.beneficiary;
   if (!b)
     return (
@@ -373,7 +381,24 @@ function Instruction({
           value={
             <>
               {i.documentNumber}{' '}
-              <DocLink url={i.url}>Open signed instruction</DocLink>
+              {i.hasDocument && (
+                <ManagerOnly
+                  capability="payout.bank_details"
+                  text="Your role does not open signed instructions."
+                >
+                  <ClosedCaseLock control="payoutRelease">
+                    <button
+                      type="button"
+                      title="Recorded in the audit log"
+                      disabled={file.isPending}
+                      onClick={() => file.mutate()}
+                      className="text-brand-dark underline"
+                    >
+                      Open signed instruction
+                    </button>
+                  </ClosedCaseLock>
+                </ManagerOnly>
+              )}
             </>
           }
         />
@@ -402,6 +427,12 @@ function Instruction({
             </Button>
           </ClosedCaseLock>
         </ManagerOnly>
+      )}
+      {file.isError && (
+        <ErrorText
+          error={file.error}
+          fallback="Could not open the signed instruction"
+        />
       )}
       {full.isError && (
         <ErrorText

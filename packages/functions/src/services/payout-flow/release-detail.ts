@@ -9,6 +9,7 @@
 import { and, desc, eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { getPresignedUrl } from '../../utils/s3';
+import { resolveCaseType } from '../../drizzle/schema/claims';
 import { documents } from '../../drizzle/schema/shared';
 import {
   payoutDecisions,
@@ -22,6 +23,7 @@ import {
   type PayoutTaskKind,
 } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
+import { maskNumber } from '../closed-cases';
 import { payoutFeeConfig } from '../payout-queue/config';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import { BankChangeService } from './bank-change';
@@ -117,6 +119,31 @@ async function urlOf(documentId: string | null | undefined) {
   return doc ? getPresignedUrl(doc.s3Key, 900) : null;
 }
 
+/** Own bank data of a claim (the payout profile), as an admin answer. */
+const CLAIM_HIDDEN = ['bsb', 'swiftBic', 'bankRoutingCode'] as const;
+
+/**
+ * A GPR claim in an admin answer: numbers keep their ending. In full, bank
+ * data is only shown through "Show bank details" of a signed payout. Other
+ * services are unchanged.
+ */
+export function withMaskedClaimBank<
+  T extends {
+    caseType?: string | null;
+    pensionType?: string | null;
+    applicationId?: string | null;
+  } | null,
+>(claim: T): T {
+  if (!claim || resolveCaseType(claim) !== 'drv_refund') return claim;
+  const out: Record<string, unknown> = { ...claim };
+  for (const k of ENDING) {
+    const v = out[k];
+    if (typeof v === 'string' && v) out[k] = maskNumber(v);
+  }
+  for (const k of CLAIM_HIDDEN) if (out[k]) out[k] = '••••';
+  return out as T;
+}
+
 export class PayoutReleaseDetailService {
   /** The release of a GPR claim; any other id is "not found". */
   private static async release(claimId: string, releaseId: string) {
@@ -210,21 +237,20 @@ export class PayoutReleaseDetailService {
         version: r.instructionVersion,
         signedAt: iso(r.signedAt),
         documentNumber: r.zeDocumentNumber ?? null,
-        url: signed ? await urlOf(r.zeDocumentId) : null,
+        /** Opened through `instructionFile` only: it shows the account. */
+        hasDocument: signed && !!r.zeS3Key,
         method: signed ? payoutMethodName(r.route) : null,
         beneficiary: maskedBeneficiary(account),
       },
-      superseded: await Promise.all(
-        superseded.map(async (i) => ({
-          version: i.version,
-          signedAt: iso(i.signedAt),
-          supersededAt: iso(i.supersededAt),
-          documentNumber: i.zeDocumentNumber,
-          url: await urlOf(i.zeDocumentId),
-          method: payoutMethodName(i.route),
-          beneficiary: maskedBeneficiary(i.account ?? null),
-        }))
-      ),
+      superseded: superseded.map((i) => ({
+        version: i.version,
+        signedAt: iso(i.signedAt),
+        supersededAt: iso(i.supersededAt),
+        documentNumber: i.zeDocumentNumber,
+        hasDocument: !!i.zeS3Key,
+        method: payoutMethodName(i.route),
+        beneficiary: maskedBeneficiary(i.account ?? null),
+      })),
       decision: decision
         ? {
             date: decision.decisionDate,
@@ -294,6 +320,47 @@ export class PayoutReleaseDetailService {
     };
   }
 
+  /** A signed instruction: the one in force or a replaced one. */
+  private static async signedVersion(
+    claimId: string,
+    releaseId: string,
+    version: number
+  ) {
+    const { r } = await this.release(claimId, releaseId);
+    if (r.status === 'signed' && r.instructionVersion === version) return r;
+    const [old] = await db
+      .select()
+      .from(payoutInstructions)
+      .where(
+        and(
+          eq(payoutInstructions.releaseId, releaseId),
+          eq(payoutInstructions.version, version)
+        )
+      )
+      .limit(1);
+    return old ?? null;
+  }
+
+  /** Link to the signed PDF, logged first: it shows the full account. */
+  static async instructionFile(
+    claimId: string,
+    releaseId: string,
+    version: number,
+    actor: Actor
+  ): Promise<{ url: string | null }> {
+    const signed = await this.signedVersion(claimId, releaseId, version);
+    if (!signed?.zeS3Key)
+      throw new PayoutFlowError(
+        'There is no signed payment instruction with this version.',
+        404
+      );
+    await PayoutFlowService.audit(actor, 'payout_instruction_opened', claimId, {
+      releaseId,
+      instructionVersion: version,
+    });
+    return { url: await getPresignedUrl(signed.zeS3Key, 900) };
+  }
+
   /**
    * "Show bank details" of one signed version. The log entry is written
    * first: without it nothing is shown. It never holds the data itself.
@@ -304,26 +371,8 @@ export class PayoutReleaseDetailService {
     version: number,
     actor: Actor
   ) {
-    const { r } = await this.release(claimId, releaseId);
-    let account: PayoutAccount | null = null;
-    let route: string | null = null;
-    if (r.status === 'signed' && r.instructionVersion === version) {
-      account = (r.account as PayoutAccount | null) ?? null;
-      route = r.route;
-    } else {
-      const [old] = await db
-        .select()
-        .from(payoutInstructions)
-        .where(
-          and(
-            eq(payoutInstructions.releaseId, releaseId),
-            eq(payoutInstructions.version, version)
-          )
-        )
-        .limit(1);
-      account = old?.account ?? null;
-      route = old?.route ?? null;
-    }
+    const signed = await this.signedVersion(claimId, releaseId, version);
+    const account = (signed?.account as PayoutAccount | null) ?? null;
     if (!account)
       throw new PayoutFlowError(
         'There is no signed payment instruction with this version.',
@@ -335,7 +384,7 @@ export class PayoutReleaseDetailService {
     });
     return {
       version,
-      method: payoutMethodName(route),
+      method: payoutMethodName(signed!.route),
       rows: beneficiaryRows(account),
     };
   }

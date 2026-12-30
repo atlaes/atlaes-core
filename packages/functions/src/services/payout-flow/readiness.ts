@@ -48,6 +48,17 @@ export function readinessGated(claim: ReadinessClaim): boolean {
   return claim.caseType !== 'bav_cashout' && !isDirectDrvRefund(claim);
 }
 
+/** Staff paused contact, until the next contact date if there is one. */
+export function isContactPaused(
+  claim: { contactPausedAt: Date | null; nextContactDate: string | null },
+  today: string
+): boolean {
+  return (
+    !!claim.contactPausedAt &&
+    (!claim.nextContactDate || today < claim.nextContactDate)
+  );
+}
+
 const cents = (v: string | number) => Math.round(Number(v) * 100);
 
 /** Decision amount and credit agree to the cent. */

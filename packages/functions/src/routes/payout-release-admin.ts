@@ -6,12 +6,17 @@
  *   GET   /claims/:id/releases/:releaseId     the payout detail, bank data masked
  *   POST  /claims/:id/releases/:releaseId/bank-details { version } — the
  *                          signed beneficiary in full; logged
+ *   POST  /claims/:id/releases/:releaseId/instruction { version } — link to
+ *                          the signed PDF; logged
+ *   POST  /claims/:id/releases/:releaseId/transfer-reports/:reportId/answer
+ *                          { outcome, note, paidOn? } — managers
  *   GET   /claims/:id/bank-changes            holds and instructions per release
  *   POST  /claims/:id/releases/:releaseId/bank-change
  *                          { reason, execution, firmReason? } — hold at once
  *   POST  …/bank-change/reopen     { note } — client enters a new account
  *   POST  …/bank-change/reconcile  { note, sent: [{ lineId, paidOn }],
- *                                    onward? } — managers
+ *                                    onward? } — managers; paidOn null takes
+ *                                    a replaced transfer's record back
  *   POST  …/bank-change/lift       { note, seen: { holdId,
  *                                    instructionVersion } } — managers
  */
@@ -22,6 +27,7 @@ import { requireCapability } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { BankChangeService } from '../services/payout-flow/bank-change';
 import { PayoutReleaseDetailService } from '../services/payout-flow/release-detail';
+import { TransferReportService } from '../services/payout-flow/transfer-reports';
 import { payoutFail, pid } from './payout';
 
 const router = new Hono();
@@ -85,6 +91,60 @@ router.post(
   }
 );
 
+// The signed PDF shows the account: same right, same log.
+router.post(
+  `${RELEASE}/instruction`,
+  ids,
+  requireCapability('payout.bank_details'),
+  async (c) => {
+    const parsed = z
+      .object({ version: z.number().int().positive() })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const file = await PayoutReleaseDetailService.instructionFile(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        parsed.data.version,
+        actorOf(c)
+      );
+      c.header('Cache-Control', 'no-store');
+      return c.json({ success: true, ...file });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin payout instruction');
+    }
+  }
+);
+
+// The law firm's refused "Mark paid": did the money leave?
+router.post(
+  `${RELEASE}/transfer-reports/:reportId/answer`,
+  validateUuidParams('id', 'releaseId', 'reportId'),
+  requireCapability('payout_hold.release'),
+  async (c) => {
+    const parsed = z
+      .object({
+        outcome: z.enum(['sent', 'not_sent']),
+        paidOn: isoDate.optional(),
+        note,
+      })
+      .safeParse(await body(c));
+    if (!parsed.success) return bad(c, parsed.error.flatten());
+    try {
+      const result = await TransferReportService.answer(
+        pid(c, 'id'),
+        pid(c, 'releaseId'),
+        pid(c, 'reportId'),
+        parsed.data,
+        actorOf(c)
+      );
+      return c.json({ success: true, ...result });
+    } catch (error) {
+      return payoutFail(c, error, 'Admin transfer report');
+    }
+  }
+);
+
 router.get('/claims/:id/bank-changes', validateUuidParams('id'), async (c) => {
   try {
     return c.json({
@@ -143,7 +203,12 @@ router.post(
       .object({
         note,
         sent: z
-          .array(z.object({ lineId: z.string().uuid(), paidOn: isoDate }))
+          .array(
+            z.object({
+              lineId: z.string().uuid(),
+              paidOn: isoDate.nullable(),
+            })
+          )
           .max(10)
           .default([]),
         onward: z

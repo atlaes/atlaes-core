@@ -67,6 +67,7 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
+import { REPORT_OPEN, openTransferReports } from './release-holds';
 import { lockForTransfer } from '../payout-queue/transfer-lock';
 import {
   checkUpload,
@@ -537,10 +538,36 @@ export class PayoutEscrowService {
     actor: Actor
   ): Promise<void> {
     const text = reason?.trim() || null;
-    await updateClaim(claimId, {
-      payoutHoldReason: text,
-      payoutHoldAt: text ? new Date() : null,
-      payoutHoldBy: text ? actor.id : null,
+    await db.transaction(async (tx) => {
+      // Locked: a "sent" report of the firm comes before or after.
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (!text) {
+        const releases = await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.claimId, claimId));
+        const said = await openTransferReports(
+          releases.map((r) => r.id),
+          tx
+        );
+        if (said.length)
+          throw new PayoutFlowError(REPORT_OPEN, 409, 'transfer_reported');
+      }
+      const [saved] = await tx
+        .update(claimsTable)
+        .set({
+          payoutHoldReason: text,
+          payoutHoldAt: text ? new Date() : null,
+          payoutHoldBy: text ? actor.id : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(claimsTable.id, claimId))
+        .returning({ id: claimsTable.id });
+      if (!saved) throw new PayoutFlowError('Claim not found', 404);
     });
     await PayoutFlowService.audit(
       actor,
