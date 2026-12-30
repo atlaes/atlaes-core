@@ -6,6 +6,7 @@ import { leads, type Lead, type NewLead } from '../../drizzle/schema/leads';
 import { leadsConfig } from './config';
 import { sendLeadMail } from './emails/send';
 import { OpsSettingsService } from '../ops-settings';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { attributionExtraFields, creditFor, partnerField } from '../partners';
 import { referrerWithoutQuery } from '../partner-attribution';
 import {
@@ -362,6 +363,7 @@ export async function createEligibilityReview(
       submittedAt: parseClientTimestamp(p.submittedAt),
     })
     .returning();
+  await StaffTaskSources.reviewRequested(db, lead);
   logger.info('GPR eligibility review request stored', {
     id: lead.id,
     blockReason: lead.blockReason,
@@ -542,7 +544,9 @@ export async function listEligibilityLeads(
  */
 export async function setEligibilityLeadStatus(
   id: string,
-  status: GprEligReviewStatus
+  status: GprEligReviewStatus,
+  /** The staff member, for the history of the staff task. */
+  actorId: string | null = null
 ): Promise<AdminEligibilityLead | null> {
   const [row] = await db
     .select()
@@ -565,5 +569,14 @@ export async function setEligibilityLeadStatus(
     })
     .where(eq(leads.id, id))
     .returning();
+  await StaffTaskSources.leadChanged(db, updated, {
+    actorId,
+    reason:
+      status === 'replied'
+        ? 'Marked as replied'
+        : status === 'closed'
+          ? 'Enquiry closed'
+          : 'Enquiry reopened',
+  });
   return toAdmin(updated);
 }

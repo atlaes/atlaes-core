@@ -68,6 +68,7 @@ import {
 } from './claim-review-rules';
 import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
+import { StaffTaskSources } from './staff-tasks/sources';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Actor = {
@@ -296,6 +297,11 @@ export class ClaimReviewService {
       await this.record(tx, row, actor, 'review_pending', {
         fileFrom: fileFrom ?? null,
       });
+      await StaffTaskSources.reviewStarted(
+        tx,
+        claimId,
+        actor.triggeredBy === 'admin' ? actor.userId : null
+      );
       return true;
     });
     if (!updated) return;
@@ -385,6 +391,10 @@ export class ClaimReviewService {
         'review_approved',
         { checked: Object.keys(checked), closedTask: task?.id ?? null }
       );
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Claim approved',
+      });
     });
     const { LawFirmService } = await import('./law-firm');
     return LawFirmService.releaseIfReady(claimId, adminUserId);
@@ -485,6 +495,10 @@ export class ClaimReviewService {
           withdrawn,
         }
       );
+      await StaffTaskSources.reviewChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'Correction requested from the client',
+      });
     });
 
     const { ClientMessagesService } = await import('./client-messages');
@@ -561,6 +575,7 @@ export class ClaimReviewService {
         'review_correction_received',
         { taskId: task.id, documentId, documentRole: role, fileName }
       );
+      await StaffTaskSources.correctionReceived(tx, claimId, task.id);
     });
     await sendOpsClaimAttentionEmail({
       subject: `Correction received: ${claimantName(row)} (claim ${claimId.slice(0, 8)})`,
@@ -604,6 +619,9 @@ export class ClaimReviewService {
         'review_correction_closed',
         { taskId: task.id }
       );
+      // Nothing left to check of an upload: the application itself again.
+      if (row.reviewStatus === 'changes_requested')
+        await StaffTaskSources.reviewStarted(tx, claimId, adminUserId);
     });
   }
 

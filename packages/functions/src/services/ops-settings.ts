@@ -28,12 +28,14 @@
  *   signature of personal updates. Never the case manager's own name.
  * - "summitfx_stall": working days after which a funded SummitFX payout
  *   without a dispatch shows under Needs attention (same message).
+ * - "staff_task_owners": who gets a new automatic staff task, per type
+ *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -263,6 +265,20 @@ export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
 
+const taskOwner = z.string().uuid().nullable().default(null);
+export const staffTaskOwnersSettingSchema = z.object({
+  application_review: taskOwner,
+  correction_review: taskOwner,
+  eligibility_review: taskOwner,
+  drv_letter: taskOwner,
+  payout_alert: taskOwner,
+});
+export type StaffTaskOwnersSetting = z.output<
+  typeof staffTaskOwnersSettingSchema
+>;
+export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
+  staffTaskOwnersSettingSchema.parse({});
+
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
     {
@@ -365,6 +381,11 @@ const SETTINGS = {
     label: 'Stalled SummitFX payouts',
     schema: summitFxStallSettingSchema,
     fallback: DEFAULT_SUMMITFX_STALL as unknown,
+  },
+  staff_task_owners: {
+    label: 'Who gets new automatic tasks',
+    schema: staffTaskOwnersSettingSchema,
+    fallback: DEFAULT_STAFF_TASK_OWNERS as unknown,
   },
 } as const;
 
@@ -564,6 +585,36 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
     }
     return new Set(value.closures.map((c) => c.date));
+  }
+
+  /**
+   * Default owners and closed days for a new staff task, read through the
+   * caller's transaction: no second connection while one is held.
+   */
+  static async forStaffTasks(
+    executor: Pick<typeof db, 'select'>
+  ): Promise<{ owners: StaffTaskOwnersSetting; closures: Set<string> }> {
+    const rows = await executor
+      .select({ key: opsSettings.key, value: opsSettings.value })
+      .from(opsSettings)
+      .where(
+        inArray(opsSettings.key, ['staff_task_owners', 'working_calendar'])
+      );
+    const saved = (key: string) =>
+      rows.find((r: { key: string }) => r.key === key)?.value;
+    const owners = staffTaskOwnersSettingSchema.safeParse(
+      saved('staff_task_owners')
+    );
+    const calendar = workingCalendarSettingSchema.safeParse(
+      saved('working_calendar')
+    );
+    const { closures } = calendar.success
+      ? calendar.data
+      : DEFAULT_WORKING_CALENDAR;
+    return {
+      owners: owners.success ? owners.data : DEFAULT_STAFF_TASK_OWNERS,
+      closures: new Set(closures.map((c) => c.date)),
+    };
   }
 
   static async set(

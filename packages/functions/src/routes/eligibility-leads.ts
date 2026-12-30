@@ -128,7 +128,8 @@ adminEligibilityLeads.post(
     try {
       const lead = await setEligibilityLeadStatus(
         c.req.param('id') ?? '',
-        parsed.data.status
+        parsed.data.status,
+        c.get('user').id
       );
       if (!lead) return c.json({ success: false, error: 'Not found' }, 404);
       return c.json({ success: true, lead });

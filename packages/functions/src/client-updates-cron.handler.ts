@@ -8,9 +8,12 @@
 // And the ATLAES check's daily part (services/claim-review.ts): approved
 // claims whose earliest filing date has come go to the firm, and clients
 // waiting for that date get the "has anything changed?" mail.
+// Last, automatic staff tasks whose work was settled unseen are closed
+// (services/staff-tasks); it creates none and sends nothing.
 import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
+import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
 
 async function runOverdueCheck(): Promise<number | null> {
@@ -34,9 +37,19 @@ async function runReviewDaily(): Promise<{
   }
 }
 
+async function closeStaleTasks(): Promise<number | null> {
+  try {
+    return await StaffTaskSources.closeStale();
+  } catch (error) {
+    logger.error('Staff task check failed', toErrorMeta(error));
+    return null;
+  }
+}
+
 export const handler = async (_event: unknown) => {
   const overdueWarningsSent = await runOverdueCheck();
   const review = await runReviewDaily();
+  const staleTasksClosed = await closeStaleTasks();
   try {
     const result = await ClientUpdatesService.runDaily();
     return {
@@ -46,6 +59,7 @@ export const handler = async (_event: unknown) => {
         warnings: result.warnings.length,
         overdueWarningsSent,
         review,
+        staleTasksClosed,
       }),
     };
   } catch (error) {
@@ -56,6 +70,7 @@ export const handler = async (_event: unknown) => {
         error: 'Client updates cron failed',
         overdueWarningsSent,
         review,
+        staleTasksClosed,
       }),
     };
   }

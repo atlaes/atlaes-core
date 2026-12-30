@@ -1,4 +1,4 @@
-import { and, ilike, inArray, isNotNull, lt, or } from 'drizzle-orm';
+import { and, eq, ilike, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { deleteFile } from '../utils/s3';
@@ -51,6 +51,7 @@ import {
 } from '../drizzle/schema/payout-queue';
 import { lawFirmIpAllowlist } from '../drizzle/schema/two-factor';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 
 /**
  * Deletes the data the staging e2e suite creates. Only ever touches rows
@@ -131,6 +132,24 @@ function emptyResult(rejectedEmails: string[]): E2eCleanupResult {
     lettershop: { deletedJobIds: [], manualJobIds: [] },
     rejectedEmails,
   };
+}
+
+/** Staff tasks without a claim do not cascade; those with one do. */
+async function deleteTasksOf(
+  tx: any,
+  sourceType: 'drv_letter' | 'lead',
+  rows: { id: string }[]
+): Promise<void> {
+  if (!rows.length) return;
+  await tx.delete(staffTasks).where(
+    and(
+      eq(staffTasks.sourceType, sourceType),
+      inArray(
+        staffTasks.sourceId,
+        rows.map((r) => r.id)
+      )
+    )
+  );
 }
 
 export class E2eCleanupService {
@@ -236,7 +255,11 @@ export class E2eCleanupService {
         const letters = await tx
           .delete(lawFirmLetters)
           .where(inArray(lawFirmLetters.uploadedBy, userIds))
-          .returning({ documentId: lawFirmLetters.documentId });
+          .returning({
+            id: lawFirmLetters.id,
+            documentId: lawFirmLetters.documentId,
+          });
+        await deleteTasksOf(tx, 'drv_letter', letters);
         const letterDocIds = letters
           .map((l: { documentId: string | null }) => l.documentId)
           .filter(Boolean);
@@ -445,6 +468,7 @@ export class E2eCleanupService {
         .where(emailScope(leads.email, leads.createdAt))
         .returning({ id: leads.id });
       result.leads = deletedLeads.length;
+      await deleteTasksOf(tx, 'lead', deletedLeads);
     });
 
     // After the commit: S3 objects (no-op without a bucket, i.e. locally).

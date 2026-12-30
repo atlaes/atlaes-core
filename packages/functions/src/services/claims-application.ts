@@ -38,6 +38,7 @@ import {
 import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
+import { StaffTaskSources } from './staff-tasks/sources';
 import {
   buildBavPayoutRecord,
   summarizeSettlementList,
@@ -2454,6 +2455,10 @@ export class ClaimsApplicationService {
             note,
           },
         });
+        await StaffTaskSources.reviewChanged(tx, claimId, {
+          actorId: adminUserId,
+          reason: `Claim ${newStatus}`,
+        });
 
         return updatedClaim;
       });
@@ -2632,6 +2637,10 @@ export class ClaimsApplicationService {
             lawFirmRef,
             note: input.note,
           },
+        });
+        await StaffTaskSources.reviewChanged(tx, claimId, {
+          actorId: adminUserId,
+          reason: 'No longer handled by the law firm',
         });
 
         return updatedClaim;

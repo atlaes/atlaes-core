@@ -152,6 +152,7 @@ import {
 } from './release-methods';
 import { normaliseCurrency } from './currency-routing';
 import { OpsSettingsService } from '../ops-settings';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import {
   checkPeriods,
   parsePeriodsFromOcr,
@@ -1910,6 +1911,7 @@ export class PayoutFlowService {
             eq(payoutTasks.status, 'open')
           )
         );
+      await StaffTaskSources.payoutAlertsChanged(tx, claimId);
     });
     await this.invoiceMatched(releaseId, actor);
     await PayoutEmailService.run(claimId);
@@ -2397,6 +2399,7 @@ export class PayoutFlowService {
           .where(
             and(eq(payoutTasks.dedupeKey, key), eq(payoutTasks.status, 'open'))
           );
+      await StaffTaskSources.payoutAlertsChanged(db, claim.id);
     } catch (error) {
       logger.error('Payout: periods check failed', {
         claimId: claim.id,
@@ -2911,6 +2914,7 @@ export class PayoutFlowService {
           eq(payoutTasks.status, 'open')
         )
       );
+    await StaffTaskSources.payoutAlertsChanged(db, r.claimId);
     await this.audit(actor, 'payout_destination_cleared', r.claimId, {
       releaseId,
       ...destination,

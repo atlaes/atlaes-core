@@ -442,6 +442,13 @@
       "when": 1799000900000,
       "tag": "0067_withdrawal_not_effective",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1799001000000,
+      "tag": "0068_staff_tasks",
+      "breakpoints": true
     }
   ]
 }
