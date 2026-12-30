@@ -140,6 +140,8 @@ export interface Claim {
   status: ClaimStatus;
   /** The state `/account` shows; absent on drafts (see claim-status.ts). */
   accountStatus?: AccountStatus;
+  /** The pension office rejected it, and the client was told so. */
+  rejection?: { status: string; label: string };
   workflowState: ClaimWorkflowState;
   /**
    * 'order_first': the client orders first and confirms their identity

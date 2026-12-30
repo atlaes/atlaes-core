@@ -387,10 +387,7 @@ function Facts({ rejection: r }: { rejection: Rejection }) {
     ['Office wrote', r.reasonNote],
     ['Next step', NEXT_ACTION_LABELS[r.nextAction!]],
     ['Note', r.nextActionNote],
-    [
-      'New application',
-      r.resubmitFrom && `from ${formatDate(r.resubmitFrom)}`,
-    ],
+    ['New application', r.resubmitFrom && `from ${formatDate(r.resubmitFrom)}`],
     ['Client has to send', r.neededFromClient],
     ['Who and when', `${nameOf(r.owner)}, ${formatDate(r.nextDate!)}`],
     [

@@ -82,6 +82,14 @@ export function endedView(
   return isClosed(data, payout.data) ? 'closed' : null;
 }
 
+/** The explained rejection, unless a payout step is open all the same. */
+export function shownRejection(
+  data: Pick<AccountCase, 'rejection' | 'stopped'>,
+  payout: Payout | undefined
+): AccountCase['rejection'] {
+  return data.stopped || payoutTodo(payout).length ? null : data.rejection;
+}
+
 export function headline(
   data: Pick<
     AccountCase,

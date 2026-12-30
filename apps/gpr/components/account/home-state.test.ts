@@ -9,6 +9,7 @@ import {
   isClosed,
   isStopped,
   payoutTodo,
+  shownRejection,
 } from './home-state';
 
 const task = (kind: PayoutTask['kind']): PayoutTask => ({
@@ -35,6 +36,34 @@ const home = (fields: object) =>
     pensionOffice: 'DRV Bund',
     ...fields,
   });
+
+describe('a rejection by the pension office', () => {
+  const rejection = {
+    status: 'reviewing',
+    label: "We're reviewing the decision",
+    heading: "We're reviewing the pension office's decision",
+    paragraphs: ['One', 'Two'],
+    promisedDate: '2027-02-01',
+    documentUrl: null,
+  };
+
+  it('is shown once it was explained, also on a closed claim', () => {
+    expect(home({}).rejection).toBeNull();
+    expect(home({ rejection: { status: 'x' } }).rejection).toBeNull();
+    expect(shownRejection(home({ rejection }), payout())).toEqual(rejection);
+    expect(shownRejection(home({ rejection, closed: true }), payout())).toEqual(
+      rejection
+    );
+  });
+
+  it('does not hide a payout step or what the client ended', () => {
+    const data = home({ rejection });
+    expect(shownRejection(data, payout(task('review_decision')))).toBeNull();
+    expect(
+      shownRejection(home({ rejection, stopped: true }), payout())
+    ).toBeNull();
+  });
+});
 
 describe('overview headline', () => {
   it('a decision to review is not "submitted", and nobody waits for it', () => {
