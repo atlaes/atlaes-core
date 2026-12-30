@@ -1,0 +1,90 @@
+import type {
+  CorrectionHold,
+  CorrectionHoldState,
+  FirmAnswer,
+} from './correction-holds-api';
+
+/** Texts and forms of the hold on the claim page. Pure, tested. */
+
+/** What the firm sees and what staff do next, under an open hold. */
+export function holdStatus(state: CorrectionHoldState): {
+  tone: 'warn' | 'bad';
+  text: string;
+  next: string;
+} | null {
+  const h = state.open;
+  if (!h) return null;
+  if (state.posted)
+    return {
+      tone: 'bad',
+      text: 'Held, but already posted',
+      next: 'The posted pack and its date stay as they are. A manager decides what goes to the pension office and records the outcome here.',
+    };
+  if (h.firmAnswer === 'posted')
+    return {
+      tone: 'bad',
+      text: 'The law firm says it posted the old pack',
+      next: 'No new pack. The firm records the posting date in its portal; it can do that now.',
+    };
+  if (h.downloadedVersion && !(h.firmAnswer && h.copiesSetAside))
+    return {
+      tone: 'warn',
+      text: 'On hold: the law firm has to answer',
+      next: `The firm downloaded version ${h.downloadedVersion}. Ask it whether that was posted. Nobody writes to it automatically.`,
+    };
+  return {
+    tone: 'warn',
+    text: 'On hold: the law firm cannot download or post',
+    next: state.resumeBlock ?? 'Everything is ready. Resume the submission.',
+  };
+}
+
+/** One line per event of a hold, oldest first. */
+export function holdLines(
+  h: CorrectionHold,
+  date: (iso: string) => string
+): string[] {
+  const by = (p: { name: string | null; email: string } | null) =>
+    p ? (p.name ?? p.email) : 'former staff member';
+  const lines = [`Held ${date(h.openedAt)} by ${by(h.openedBy)}`];
+  if (h.firmAnswer && h.firmAnsweredAt)
+    lines.push(
+      `Law firm: ${answerText(h)} (${date(h.firmAnsweredAt)}, ${by(h.firmAnsweredBy)}). ${h.firmAnswerNote ?? ''}`.trim()
+    );
+  if (h.endedAt)
+    lines.push(
+      `${h.endKind === 'resumed' ? 'Resumed' : 'Outcome recorded'} ${date(h.endedAt)} by ${by(h.endedBy)}${h.endNote ? `. ${h.endNote}` : ''}`
+    );
+  return lines;
+}
+
+function answerText(h: CorrectionHold): string {
+  if (h.firmAnswer === 'posted')
+    return `posted${h.postedVersion ? `, version ${h.postedVersion}` : ''}`;
+  return h.copiesSetAside
+    ? 'not posted, copies set aside'
+    : 'not posted, copies not set aside yet';
+}
+
+/** null while something is missing; the server checks again. */
+export function answerBody(form: {
+  holdId: string;
+  answer: FirmAnswer | '';
+  copiesSetAside: boolean;
+  postedVersion: string;
+  note: string;
+}): Record<string, unknown> | null {
+  const note = form.note.trim();
+  if (!note || !form.answer) return null;
+  if (form.answer === 'not_posted')
+    return {
+      holdId: form.holdId,
+      answer: form.answer,
+      copiesSetAside: form.copiesSetAside,
+      note,
+    };
+  const postedVersion = Number(form.postedVersion);
+  return Number.isInteger(postedVersion) && postedVersion > 0
+    ? { holdId: form.holdId, answer: form.answer, postedVersion, note }
+    : null;
+}

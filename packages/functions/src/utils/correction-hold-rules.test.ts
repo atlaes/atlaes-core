@@ -1,0 +1,116 @@
+/** Texts and form of the hold on the claim page (apps/admin has no runner). */
+import { describe, expect, it } from 'vitest';
+import {
+  answerBody,
+  holdLines,
+  holdStatus,
+} from '../../../../apps/admin/lib/correction-hold-rules';
+import type {
+  CorrectionHold,
+  CorrectionHoldState,
+} from '../../../../apps/admin/lib/correction-holds-api';
+
+const hold = (x: Partial<CorrectionHold> = {}): CorrectionHold => ({
+  id: 'h1',
+  reason: 'Birth date',
+  filingState: 'downloaded',
+  downloadedVersion: 2,
+  openedBy: { id: 'u', name: null, email: 'case@example.com' },
+  openedAt: '2026-12-30',
+  firmAnswer: null,
+  copiesSetAside: false,
+  postedVersion: null,
+  firmAnswerNote: null,
+  firmAnsweredBy: null,
+  firmAnsweredAt: null,
+  endKind: null,
+  endNote: null,
+  endedBy: null,
+  endedAt: null,
+  ...x,
+});
+const state = (
+  open: CorrectionHold | null,
+  x: Partial<CorrectionHoldState> = {}
+): CorrectionHoldState => ({
+  claimId: 'c',
+  open,
+  history: [],
+  posted: false,
+  resumeBlock: null,
+  allowed: {
+    open: false,
+    answer: false,
+    changeAnswer: false,
+    resume: false,
+    settle: false,
+  },
+  ...x,
+});
+
+describe('holdStatus', () => {
+  it('says who has to act', () => {
+    expect(holdStatus(state(null))).toBeNull();
+    expect(holdStatus(state(hold()))?.next).toMatch(/version 2/);
+    // "Not posted" alone is not enough: the copies are still there.
+    expect(holdStatus(state(hold({ firmAnswer: 'not_posted' })))?.text).toMatch(
+      /has to answer/
+    );
+    const clear = hold({ firmAnswer: 'not_posted', copiesSetAside: true });
+    expect(holdStatus(state(clear, { resumeBlock: 'Check it' }))?.next).toBe(
+      'Check it'
+    );
+    expect(holdStatus(state(clear))?.next).toMatch(/Resume/);
+    expect(holdStatus(state(hold({ firmAnswer: 'posted' })))?.next).toMatch(
+      /^No new pack/
+    );
+    expect(holdStatus(state(hold(), { posted: true }))?.text).toMatch(
+      /already posted/
+    );
+  });
+});
+
+it('holdLines tells the history in order', () => {
+  expect(
+    holdLines(
+      hold({
+        firmAnswer: 'not_posted',
+        copiesSetAside: true,
+        firmAnsweredAt: '2026-12-31',
+        firmAnswerNote: 'By phone',
+        endKind: 'resumed',
+        endedAt: '2027-01-02',
+      }),
+      (d) => d
+    )
+  ).toEqual([
+    'Held 2026-12-30 by case@example.com',
+    'Law firm: not posted, copies set aside (2026-12-31, former staff member). By phone',
+    'Resumed 2027-01-02 by former staff member',
+  ]);
+});
+
+it('answerBody waits for an answer, a note and a version', () => {
+  const form = {
+    holdId: 'h1',
+    answer: 'posted' as const,
+    copiesSetAside: true,
+    postedVersion: '2',
+    note: ' By phone ',
+  };
+  expect(answerBody({ ...form, answer: '' })).toBeNull();
+  expect(answerBody({ ...form, note: ' ' })).toBeNull();
+  expect(answerBody({ ...form, postedVersion: '' })).toBeNull();
+  expect(answerBody(form)).toEqual({
+    holdId: 'h1',
+    answer: 'posted',
+    postedVersion: 2,
+    note: 'By phone',
+  });
+  expect(answerBody({ ...form, answer: 'not_posted' })).toEqual({
+    holdId: 'h1',
+    answer: 'not_posted',
+    copiesSetAside: true,
+    note: 'By phone',
+  });
+});

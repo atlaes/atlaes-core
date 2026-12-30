@@ -41,6 +41,7 @@ import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { PackVersionsService } from './pack-versions';
+import { refuseRouteChangeDuringHold } from './correction-hold-state';
 import {
   claimStartRoute,
   recordClaimEvent,
@@ -2789,6 +2790,7 @@ export class ClaimsApplicationService {
           .for('update');
         if (routeChanged && submittedToDrv(locked))
           throw new Error(ROUTE_AFTER_POSTING);
+        if (routeChanged) await refuseRouteChangeDuringHold(tx, claimId);
         newReference =
           !routeChanged &&
           !!locked.submissionPackS3Key &&

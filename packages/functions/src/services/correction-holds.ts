@@ -1,0 +1,561 @@
+/**
+ * Hold and resume of a case ATLAES has to correct after its release to the
+ * law firm (launch handover v1.2 ch. 03 "Correcting client details after
+ * online submission"). GPR only.
+ *
+ *   open    the pack is taken back, the firm's portal shows "Versand
+ *           gesperrt", and the ATLAES check starts again
+ *   answer  what the firm said about copies it had: not posted and set
+ *           aside, or posted (which version)
+ *   resume  the firm gets a new pack: same release date, same Aktenzeichen
+ *   settle  the application was posted: a manager records what was done
+ *
+ * The approval, the daily run and a cleared hold on filing never end it;
+ * only `resume` does. It clears nothing but itself. A posted application
+ * keeps its pack, its date and the DRV clock. Payouts and money are not
+ * touched. Nobody writes to the law firm: staff get a task.
+ */
+
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import { db } from '../utils/db';
+import { whenTableExists } from '../utils/missing-table';
+import {
+  claimWorkflowStates,
+  claimsTable,
+  resolveCaseType,
+} from '../drizzle/schema/claims';
+import {
+  correctionHolds as holds,
+  type CorrectionHoldRow,
+  type FirmAnswer,
+  type HoldEnd,
+  type HoldFilingState,
+} from '../drizzle/schema/correction-holds';
+import { auditLogs } from '../drizzle/schema/shared';
+import { can, forbiddenMessage, type Capability } from '../utils/staff-roles';
+import type { TaskViewer } from '../utils/staff-tasks';
+import { releaseBlockMessage } from './claim-review-rules';
+import { openCorrectionHold } from './correction-hold-state';
+import {
+  addFirmTask,
+  askKey,
+  endStop,
+  holdBackFromFirm,
+  isStopped,
+} from './firm-stop';
+import { gateInputOf, LawFirmService, releaseBlockOf } from './law-firm';
+import { PackVersionsService } from './pack-versions';
+import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
+import { StaffTaskSources } from './staff-tasks/sources';
+import { closeForSource } from './staff-tasks/store';
+
+type ClaimRow = typeof claimsTable.$inferSelect;
+
+export interface CorrectionHoldView {
+  id: string;
+  reason: string;
+  filingState: HoldFilingState;
+  /** Pack version the firm had; null: none, so no copy can be posted. */
+  downloadedVersion: number | null;
+  openedBy: TaskPerson | null;
+  openedAt: string;
+  firmAnswer: FirmAnswer | null;
+  copiesSetAside: boolean;
+  postedVersion: number | null;
+  firmAnswerNote: string | null;
+  firmAnsweredBy: TaskPerson | null;
+  firmAnsweredAt: string | null;
+  endKind: HoldEnd | null;
+  endNote: string | null;
+  endedBy: TaskPerson | null;
+  endedAt: string | null;
+}
+
+export interface CorrectionHoldState {
+  claimId: string;
+  open: CorrectionHoldView | null;
+  history: CorrectionHoldView[];
+  posted: boolean;
+  /** Why the case cannot go back to the firm yet; null: it can. */
+  resumeBlock: string | null;
+  allowed: {
+    open: boolean;
+    answer: boolean;
+    /** Taking back "posted" while no date is recorded. */
+    changeAnswer: boolean;
+    resume: boolean;
+    settle: boolean;
+  };
+}
+
+const OPEN_STATUSES = ['submitted', 'processing'];
+const invalid = (message: string, code?: string) =>
+  new StaffTaskError(message, 400, code);
+const conflict = (message: string, code?: string) =>
+  new StaffTaskError(message, 409, code);
+const needed = (value: string | null | undefined, message: string) => {
+  const v = value?.trim();
+  if (!v) throw invalid(message);
+  return v;
+};
+
+function mustBeAble(actor: TaskViewer, capability: Capability): void {
+  if (!can(actor.role, capability))
+    throw new StaffTaskError(
+      forbiddenMessage(capability),
+      403,
+      'role_forbidden'
+    );
+}
+
+const postedKey = (holdId: string) => `correction_posted:${holdId}`;
+
+/** With the firm and open, or already posted by it. */
+function holdable(claim: ClaimRow): boolean {
+  return (
+    OPEN_STATUSES.includes(claim.status ?? '') &&
+    claim.handlingRoute === 'law_firm' &&
+    !!(claim.lawFirmReleasedAt || claim.lawFirmSubmittedAt)
+  );
+}
+
+async function gprClaim(
+  claimId: string,
+  exec: any = db,
+  lock = false
+): Promise<ClaimRow> {
+  const query = exec
+    .select()
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId));
+  const [claim] = await (lock ? query.for('update') : query);
+  if (!claim) throw new StaffTaskError('Claim not found', 404);
+  if (resolveCaseType(claim) !== 'drv_refund')
+    throw invalid('Correction holds are for GPR claims only', 'not_gpr');
+  return claim;
+}
+
+/** The hold the person looked at, still open, with the claim locked. */
+async function lockHold(
+  tx: any,
+  claimId: string,
+  holdId: string
+): Promise<{ claim: ClaimRow; hold: CorrectionHoldRow }> {
+  const claim = await gprClaim(claimId, tx, true);
+  const hold = await openCorrectionHold(claimId, tx);
+  if (!hold || hold.id !== holdId)
+    throw conflict(
+      'This hold was changed in the meantime. Reload the page.',
+      'changed'
+    );
+  return { claim, hold };
+}
+
+/** Timeline and audit log. No personal data: the reason is in the table. */
+async function record(
+  tx: any,
+  claim: ClaimRow,
+  actorId: string,
+  action: string,
+  details: Record<string, unknown>
+): Promise<void> {
+  const state = claim.workflowState ?? claim.status ?? 'submitted';
+  await tx.insert(claimWorkflowStates).values({
+    claimId: claim.id,
+    state,
+    previousState: state,
+    triggeredBy: 'admin',
+    metadata: { action, adminUserId: actorId, ...details },
+  });
+  await tx.insert(auditLogs).values({
+    userId: actorId,
+    action,
+    resource: 'claim',
+    resourceId: claim.id,
+    details,
+  });
+}
+
+/** Staff handle the correction at the pension office themselves. */
+const postedTask = (
+  tx: any,
+  hold: CorrectionHoldRow,
+  actorId: string | null,
+  version: number | null
+) =>
+  addFirmTask(tx, {
+    claimId: hold.claimId,
+    title: 'Posted before the correction: decide how to correct it',
+    detail: `The law firm posted the application${version ? ` (pack version ${version})` : ''} before the correction was finished. The posted pack and its date stay as they are. A manager decides what goes to the pension office and records the outcome under “Hold for a correction”.`,
+    key: postedKey(hold.id),
+    actorId,
+    urgent: true,
+  });
+
+/** What the firm still has to answer before `resume`. */
+function answerBlock(hold: CorrectionHoldRow): string | null {
+  if (hold.firmAnswer === 'posted')
+    return 'The law firm posted the application; it records the posting date in its portal.';
+  if (!hold.downloadedVersion) return null;
+  if (!hold.firmAnswer)
+    return 'Record first whether the law firm posted the pack it downloaded.';
+  return hold.copiesSetAside
+    ? null
+    : 'The law firm has to set its copies of the old pack aside first.';
+}
+
+/** The same checks as before the first release. */
+async function gateBlock(claim: ClaimRow): Promise<string | null> {
+  const block = await releaseBlockOf(claim, new Date(), {
+    duringCorrection: true,
+  });
+  return block
+    ? releaseBlockMessage(block, gateInputOf(claim)).replace(
+        /^Invalid release: (.)/,
+        (_, c: string) => c.toUpperCase()
+      )
+    : null;
+}
+
+export class CorrectionHoldsService {
+  static async state(
+    claimId: string,
+    viewer: TaskViewer
+  ): Promise<CorrectionHoldState> {
+    const claim = await gprClaim(claimId);
+    const rows = await whenTableExists<CorrectionHoldRow[]>(
+      () =>
+        db
+          .select()
+          .from(holds)
+          .where(eq(holds.claimId, claimId))
+          .orderBy(desc(holds.openedAt)),
+      []
+    );
+    const who = await people(
+      rows.flatMap((r) => [r.openedBy, r.firmAnsweredBy, r.endedBy])
+    );
+    const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
+    const views = rows.map((r) => ({
+      id: r.id,
+      reason: r.reason,
+      filingState: r.filingState,
+      downloadedVersion: r.downloadedVersion,
+      openedBy: person(r.openedBy),
+      openedAt: r.openedAt.toISOString(),
+      firmAnswer: r.firmAnswer,
+      copiesSetAside: r.copiesSetAside,
+      postedVersion: r.postedVersion,
+      firmAnswerNote: r.firmAnswerNote,
+      firmAnsweredBy: person(r.firmAnsweredBy),
+      firmAnsweredAt: r.firmAnsweredAt?.toISOString() ?? null,
+      endKind: r.endKind,
+      endNote: r.endNote,
+      endedBy: person(r.endedBy),
+      endedAt: r.endedAt?.toISOString() ?? null,
+    }));
+    const current = rows.find((r) => !r.endedAt) ?? null;
+    const posted = !!claim.lawFirmSubmittedAt;
+    const manage = can(viewer.role, 'correction_holds.manage');
+    const settle = can(viewer.role, 'correction_holds.settle');
+    const resumeBlock =
+      current && !posted
+        ? (answerBlock(current) ?? (await gateBlock(claim)))
+        : null;
+    return {
+      claimId,
+      open: views.find((v) => !v.endedAt) ?? null,
+      history: views.filter((v) => v.endedAt),
+      posted,
+      resumeBlock,
+      allowed: {
+        open: !current && manage && holdable(claim),
+        answer:
+          !!current &&
+          manage &&
+          !posted &&
+          !!current.downloadedVersion &&
+          current.firmAnswer !== 'posted',
+        changeAnswer:
+          !!current && settle && !posted && current.firmAnswer === 'posted',
+        resume: !!current && manage && !posted && !resumeBlock,
+        settle: !!current && settle && posted,
+      },
+    };
+  }
+
+  /** Sets the hold. Also records it for an application already posted. */
+  static async open(
+    claimId: string,
+    input: { reason: string },
+    actor: TaskViewer
+  ): Promise<CorrectionHoldState> {
+    mustBeAble(actor, 'correction_holds.manage');
+    const reason = needed(input.reason, 'Write why the case is held');
+    const { claim, stopped } = await db.transaction(async (tx: any) => {
+      const claim = await gprClaim(claimId, tx, true);
+      if (await openCorrectionHold(claimId, tx))
+        throw conflict('This case is already on hold.', 'already_held');
+      if (!holdable(claim))
+        throw conflict(
+          'Only an open case that was released to the law firm can be held. Before the release, correct it in the ATLAES check.',
+          'not_released'
+        );
+      return { claim, ...(await this.openIn(tx, claim, reason, actor.id)) };
+    });
+    // An internal e-mail; the firm is not told.
+    if (stopped) await LawFirmService.notifyOpsOfCaseUpdate(claim, 'stopped');
+    return this.state(claimId, actor);
+  }
+
+  /** The same in the caller's transaction; the claim is locked and holdable. */
+  static async openIn(
+    tx: any,
+    claim: ClaimRow,
+    reason: string,
+    actorId: string
+  ): Promise<{ hold: CorrectionHoldRow; stopped: boolean }> {
+    const claimId = claim.id;
+    const posted = !!claim.lawFirmSubmittedAt;
+    // First, so that a pack from before the version history gets its row.
+    if (!posted)
+      await holdBackFromFirm(tx, claimId, {
+        reason,
+        actorId,
+        keepInPortal: true,
+      });
+    const version = await PackVersionsService.lastDownloaded(tx, claimId);
+    const [hold]: CorrectionHoldRow[] = await tx
+      .insert(holds)
+      .values({
+        claimId,
+        reason,
+        filingState: posted ? 'posted' : version ? 'downloaded' : 'released',
+        downloadedVersion: version?.version ?? null,
+        ...(posted ? { postedVersion: version?.version ?? null } : {}),
+        openedBy: actorId,
+      })
+      .returning();
+    await record(tx, claim, actorId, 'correction_hold_opened', {
+      holdId: hold.id,
+      filingState: hold.filingState,
+      downloadedVersion: hold.downloadedVersion,
+    });
+    if (posted) {
+      await postedTask(tx, hold, actorId, hold.postedVersion);
+      return { hold, stopped: false };
+    }
+    if (claim.reviewStatus !== 'changes_requested') {
+      const now = new Date();
+      await tx
+        .update(claimsTable)
+        .set({
+          reviewStatus: 'pending',
+          reviewStatusAt: now,
+          reviewApprovedBy: null,
+          updatedAt: now,
+        })
+        .where(eq(claimsTable.id, claimId));
+      await StaffTaskSources.reviewStarted(tx, claimId, actorId);
+    }
+    return { hold, stopped: true };
+  }
+
+  /**
+   * Staff ask the client for a correction of a case whose pack the firm
+   * has: held, instead of vanishing from its portal. False when there is no
+   * such pack; the case is then taken back as before.
+   */
+  static async holdForClientCorrection(
+    claimId: string,
+    actorId: string
+  ): Promise<boolean> {
+    const held = await db.transaction(async (tx: any) => {
+      const [claim]: ClaimRow[] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (
+        !claim ||
+        resolveCaseType(claim) !== 'drv_refund' ||
+        !holdable(claim) ||
+        claim.lawFirmSubmittedAt ||
+        (!claim.lawFirmDownloadedAt &&
+          !(await PackVersionsService.lastDownloaded(tx, claimId))) ||
+        (await openCorrectionHold(claimId, tx))
+      )
+        return null;
+      await this.openIn(
+        tx,
+        claim,
+        'Correction requested from the client in the ATLAES check',
+        actorId
+      );
+      return claim;
+    });
+    if (held) await LawFirmService.notifyOpsOfCaseUpdate(held, 'stopped');
+    return !!held;
+  }
+
+  /** What the firm told ATLAES about the copies it had. */
+  static async answer(
+    claimId: string,
+    input: {
+      holdId: string;
+      answer: FirmAnswer;
+      copiesSetAside?: boolean;
+      postedVersion?: number | null;
+      note: string;
+    },
+    actor: TaskViewer
+  ): Promise<CorrectionHoldState> {
+    mustBeAble(actor, 'correction_holds.manage');
+    const note = needed(
+      input.note,
+      'Write who at the law firm answered, when and how'
+    );
+    await db.transaction(async (tx: any) => {
+      const { claim, hold } = await lockHold(tx, claimId, input.holdId);
+      if (claim.lawFirmSubmittedAt)
+        throw conflict(
+          'The law firm recorded the posting in the meantime. Reload the page.',
+          'filing_state_changed'
+        );
+      if (!hold.downloadedVersion)
+        throw conflict('The law firm never had a pack of this case.');
+      if (hold.firmAnswer === 'posted')
+        mustBeAble(actor, 'correction_holds.settle');
+      const posted = input.answer === 'posted';
+      const version = posted
+        ? (input.postedVersion ?? hold.downloadedVersion)
+        : null;
+      if (
+        version &&
+        !(await PackVersionsService.lastDownloaded(tx, claimId, version))
+      )
+        throw invalid(`The law firm never downloaded version ${version}.`);
+      await tx
+        .update(holds)
+        .set({
+          firmAnswer: input.answer,
+          copiesSetAside: !posted && !!input.copiesSetAside,
+          postedVersion: version,
+          firmAnswerNote: note,
+          firmAnsweredBy: actor.id,
+          firmAnsweredAt: new Date(),
+        })
+        .where(eq(holds.id, hold.id));
+      await record(tx, claim, actor.id, 'correction_hold_firm_answer', {
+        holdId: hold.id,
+        previousAnswer: hold.firmAnswer,
+        answer: input.answer,
+        copiesSetAside: !posted && !!input.copiesSetAside,
+        postedVersion: version,
+        note,
+      });
+      const by = { actorId: actor.id, reason: 'The law firm answered' };
+      if ((posted || input.copiesSetAside) && claim.lawFirmStoppedAt)
+        await closeForSource(
+          tx,
+          { dedupeKeys: [askKey(claimId, claim.lawFirmStoppedAt)] },
+          by
+        );
+      if (posted) await postedTask(tx, hold, actor.id, version);
+      else
+        await closeForSource(
+          tx,
+          { dedupeKeys: [postedKey(hold.id)] },
+          { actorId: actor.id, reason: 'Not posted after all' },
+          'cancelled'
+        );
+    });
+    return this.state(claimId, actor);
+  }
+
+  /** "Resume submission": after the new check the firm gets a new pack. */
+  static async resume(
+    claimId: string,
+    input: { holdId: string },
+    actor: TaskViewer
+  ): Promise<CorrectionHoldState> {
+    mustBeAble(actor, 'correction_holds.manage');
+    // Before the transaction, which uses its own connection only. What can
+    // change until then (check, hold on filing) endStop asks again.
+    const gate = await gateBlock(await gprClaim(claimId));
+    await db.transaction(async (tx: any) => {
+      const { claim, hold } = await lockHold(tx, claimId, input.holdId);
+      if (claim.lawFirmSubmittedAt)
+        throw conflict(
+          'The application was posted, so there is nothing to resume.',
+          'filing_state_changed'
+        );
+      const block = answerBlock(hold) ?? gate;
+      if (block) throw conflict(block, 'not_ready');
+      await this.end(tx, hold, 'resumed', null, actor.id);
+      // As after a pack that was replaced: the firm starts with a new
+      // download. The release date and the Aktenzeichen stay.
+      await tx
+        .update(claimsTable)
+        .set({
+          lawFirmDownloadedAt: null,
+          lawFirmCaseState: 'new',
+          lawFirmOverdueWarnedAt: null,
+        })
+        .where(eq(claimsTable.id, claimId));
+      if (!isStopped(claim) || !(await endStop(tx, claimId, actor.id)))
+        throw conflict(
+          'The case changed at the same moment. Reload the page.',
+          'changed'
+        );
+      await record(tx, claim, actor.id, 'correction_hold_resumed', {
+        holdId: hold.id,
+      });
+    });
+    return this.state(claimId, actor);
+  }
+
+  /** The application was posted: a manager ends the hold with the outcome. */
+  static async settle(
+    claimId: string,
+    input: { holdId: string; outcome: string },
+    actor: TaskViewer
+  ): Promise<CorrectionHoldState> {
+    mustBeAble(actor, 'correction_holds.settle');
+    const outcome = needed(
+      input.outcome,
+      'Write what was done about the posted application'
+    );
+    await db.transaction(async (tx: any) => {
+      const { claim, hold } = await lockHold(tx, claimId, input.holdId);
+      if (!claim.lawFirmSubmittedAt)
+        throw conflict(
+          'The law firm has not recorded the posting date yet.',
+          'not_posted'
+        );
+      await this.end(tx, hold, 'settled', outcome, actor.id);
+      await closeForSource(
+        tx,
+        { dedupeKeys: [postedKey(hold.id)] },
+        { actorId: actor.id, reason: 'A manager recorded the outcome' }
+      );
+      await record(tx, claim, actor.id, 'correction_hold_settled', {
+        holdId: hold.id,
+      });
+    });
+    return this.state(claimId, actor);
+  }
+
+  private static async end(
+    tx: any,
+    hold: CorrectionHoldRow,
+    endKind: HoldEnd,
+    endNote: string | null,
+    endedBy: string
+  ): Promise<void> {
+    await tx
+      .update(holds)
+      .set({ endKind, endNote, endedBy, endedAt: new Date() })
+      .where(and(eq(holds.id, hold.id), isNull(holds.endedAt)));
+  }
+}

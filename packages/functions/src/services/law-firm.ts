@@ -120,6 +120,11 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
+import {
+  mustDownloadAgain,
+  openCorrectionHold,
+  refusePostingDuringHold,
+} from './correction-hold-state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -475,14 +480,19 @@ export async function releaseBlockOf(
     id: string;
     orderFlow?: string | null;
   },
-  now = new Date()
+  now = new Date(),
+  /** Asked by "Resume submission" itself (correction-holds.ts). */
+  opts: { duringCorrection?: boolean } = {}
 ): Promise<ReleaseBlock | null> {
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
     missing: (await missingPapersOf(claim)).length,
     unchecked: (await openUncheckedUploads(claim)).length,
   });
   if (block) return block;
-  return (await hasEffectiveWithdrawal(claim.id)) ? 'ended' : null;
+  if (await hasEffectiveWithdrawal(claim.id)) return 'ended';
+  return !opts.duringCorrection && (await openCorrectionHold(claim.id))
+    ? 'correction_hold'
+    : null;
 }
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
@@ -1447,6 +1457,7 @@ export class LawFirmService {
     const ended = await this.endedStateOf(claimId);
     const stop = this.downloadStop(claim, ended);
     const refused = stop ?? this.holdStop(claim);
+    const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
     const drv =
@@ -1528,6 +1539,13 @@ export class LawFirmService {
           isStopped(claim),
         /** On hold after a download; a posting can still be recorded. */
         dataCheck: isStopped(claim),
+        postingOpen: !isStopped(claim) || !hold || hold.firmAnswer === 'posted',
+        /** Corrected after an earlier download: compare, download again. */
+        dataCorrected:
+          !isStopped(claim) &&
+          !claim.lawFirmSubmittedAt &&
+          !ended &&
+          (await mustDownloadAgain(claimId)),
         download: refused
           ? { allowed: false as const, reason: refused }
           : gate.ok
@@ -2455,6 +2473,9 @@ export class LawFirmService {
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
+      // Held for a correction since the gate was checked.
+      if (await openCorrectionHold(claimId, tx))
+        throw new Error(releaseBlockMessage('correction_hold', gate));
       await tx.insert(auditLogs).values({
         userId: adminUserId,
         action: 'law_firm_case_released',
@@ -2997,6 +3018,8 @@ export class LawFirmService {
     }
     const stopped = isStopped(claim);
     const postedAnyway = (!!ended || stopped) && !!claim.lawFirmDownloadedAt;
+    if (input.event === 'submitted' && stopped)
+      refusePostingDuringHold(await openCorrectionHold(claimId));
     if (input.event === 'submitted' && claim.submissionHold && !postedAnyway) {
       throw new Error(
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
@@ -3062,9 +3085,17 @@ export class LawFirmService {
           (await this.endedStateOf(claimId, tx)) !== ended)
       )
         return false;
+      const correction =
+        input.event === 'submitted' && stopped
+          ? await openCorrectionHold(claimId, tx)
+          : null;
+      refusePostingDuringHold(correction);
       const posted =
         input.event === 'submitted'
-          ? await this.versionPosted(tx, claimId, postedAnyway, input)
+          ? await this.versionPosted(tx, claimId, postedAnyway, {
+              // What the firm told ATLAES counts before what the page shows.
+              packVersion: correction?.postedVersion ?? input.packVersion,
+            })
           : null;
       const updated = await tx
         .update(claimsTable)
@@ -3093,7 +3124,8 @@ export class LawFirmService {
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
       if (posted) await this.keepPosted(tx, claimId, posted);
-      if (input.event === 'submitted' && stopped)
+      // A correction hold has its own task (correction-holds.ts).
+      if (input.event === 'submitted' && stopped && !correction)
         await postedWhileStopped(
           tx,
           claim,

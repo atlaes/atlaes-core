@@ -775,16 +775,14 @@ describe('ATLAES check before the law firm', () => {
     expect(state.approvedBy).toBe(admin.email);
   });
 
-  it('a correction after release takes the case back and drops the pack; the re-release keeps one T1', async () => {
+  it('a correction after release takes the case back; the re-release keeps one T1', async () => {
     const { claimId, admin } = await submittedDrv();
     await ClaimReviewService.approve(claimId, admin.id);
     await db
       .update(claimsTable)
       .set({
-        submissionPackS3Key: 'claims/x/pack.pdf',
-        submissionPackGeneratedAt: new Date(),
-        lawFirmDownloadedAt: new Date(),
-        lawFirmCaseState: 'downloaded',
+        // Downloaded already: held instead (correction-holds.db.test.ts).
+        lawFirmDownloadedAt: null,
       })
       .where(eq(claimsTable.id, claimId));
 
@@ -878,6 +876,7 @@ describe('ATLAES check before the law firm', () => {
         .update(claimsTable)
         .set(downloaded)
         .where(eq(claimsTable.id, claimId));
+      // The firm has the pack: held in its portal, not taken out of it.
       await ClaimReviewService.requestCorrection(claimId, admin.id, {
         message: 'Please upload a readable passport copy.',
       });
@@ -894,7 +893,7 @@ describe('ATLAES check before the law firm', () => {
       expect(opsSubjects).toEqual([
         expect.stringMatching(/^Released to .+: /),
         expect.stringMatching(/^Submission pack reset: /),
-        expect.stringMatching(/^Withdrawn from .+: /),
+        expect.stringMatching(/^Stopped at .+: /),
       ]);
     } finally {
       info.mockRestore();

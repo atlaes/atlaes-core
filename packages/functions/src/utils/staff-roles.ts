@@ -52,6 +52,10 @@ export const CAPABILITIES = {
   /** GPR: eligibility after the order (services/eligibility-decisions.ts). */
   'claims.decide':
     'decide whether a claim is eligible, close it or open it again',
+  /** GPR: hold and resume after the release (services/correction-holds.ts). */
+  'correction_holds.manage':
+    'hold a released case for a correction or resume it',
+  'correction_holds.settle': 'decide on a held case that was already posted',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */
@@ -65,6 +69,7 @@ const CASE_MANAGER: readonly Capability[] = [
   'cases.work',
   'calls.work',
   'customer.contact',
+  'correction_holds.manage',
   'employers.edit',
   'payout.bank_details',
 ];

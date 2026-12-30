@@ -44,6 +44,7 @@ import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
+import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
@@ -686,6 +687,14 @@ export default function ClaimDetailPage() {
               onPreview={setViewer}
               onChanged={invalidate}
             />
+
+            {isLawFirmClaim && isDrv && (
+              <CorrectionHoldCard
+                claimId={claim.id}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="correction-hold" title="Hold for a correction"><ClosedCaseLock control="correctionHold" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
 
             {isLawFirmClaim && (
               <PackVersionsCard

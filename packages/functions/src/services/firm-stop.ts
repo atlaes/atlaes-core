@@ -6,17 +6,16 @@
  * that really happened. Nobody writes to the firm.
  *
  * The stop (claims.law_firm_stopped_at) ends only through the ordinary
- * release gate: hold, ATLAES check and filing date (endStop).
- *
- * TODO(task 124): what the firm reads after a correction ("Die Mandantendaten
- * wurden korrigiert …"), and keeping the stop until it answered whether the
- * old pack was posted.
+ * release gate: hold, ATLAES check and filing date (endStop). While the
+ * case is held for a correction (correction-holds.ts) not even then: staff
+ * resume it once the firm has answered.
  */
 
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { claimsTable } from '../drizzle/schema/claims';
 import { auditLogs } from '../drizzle/schema/shared';
 import { taskDueDate } from '../utils/staff-tasks';
+import { openCorrectionHold } from './correction-hold-state';
 import { OpsSettingsService } from './ops-settings';
 import { PackVersionsService } from './pack-versions';
 import { addDaysIso, todayBerlin } from './payout-flow/deadlines';
@@ -30,7 +29,7 @@ export const isStopped = (
   c: Pick<ClaimRow, 'lawFirmStoppedAt' | 'lawFirmSubmittedAt'>
 ): boolean => !!c.lawFirmStoppedAt && !c.lawFirmSubmittedAt;
 
-const askKey = (claimId: string, since: Date) =>
+export const askKey = (claimId: string, since: Date) =>
   `firm_pack_stopped:${claimId}:${since.getTime()}`;
 
 const NO_PACK = {
@@ -40,7 +39,7 @@ const NO_PACK = {
   lawFirmRereleasedUntil: null,
 };
 
-async function addTask(
+export async function addFirmTask(
   tx: any,
   t: {
     claimId: string;
@@ -73,7 +72,12 @@ async function addTask(
 export async function holdBackFromFirm(
   tx: any,
   claimId: string,
-  why: { reason: string; actorId: string }
+  why: {
+    reason: string;
+    actorId: string;
+    /** A correction: the firm keeps the case, also without a download. */
+    keepInPortal?: boolean;
+  }
 ): Promise<'none' | 'taken_back' | 'stopped'> {
   await PackVersionsService.lockCurrent(tx, claimId);
   const [claim]: ClaimRow[] = await tx
@@ -95,12 +99,13 @@ export async function holdBackFromFirm(
         ?.firstDownloadedAt ??
       null)
     : null;
+  const stays = !!had || (!!why.keepInPortal && !!claim.lawFirmReleasedAt);
   const since = claim.lawFirmStoppedAt ?? now;
   await tx
     .update(claimsTable)
     .set({
       ...NO_PACK,
-      ...(had
+      ...(stays
         ? { lawFirmStoppedAt: since, lawFirmDownloadedAt: had }
         : {
             lawFirmReleasedAt: null,
@@ -119,7 +124,7 @@ export async function holdBackFromFirm(
   });
   await tx.insert(auditLogs).values({
     userId: why.actorId,
-    action: had ? 'law_firm_case_stopped' : 'law_firm_case_withdrawn',
+    action: stays ? 'law_firm_case_stopped' : 'law_firm_case_withdrawn',
     resource: 'claim',
     resourceId: claimId,
     details: {
@@ -128,8 +133,8 @@ export async function holdBackFromFirm(
       packDiscarded: !!claim.submissionPackS3Key,
     },
   });
-  if (!had) return 'taken_back';
-  await addTask(tx, {
+  if (!had) return stays ? 'stopped' : 'taken_back';
+  await addFirmTask(tx, {
     claimId,
     title: 'Ask the law firm whether it posted the pack',
     detail: `The firm downloaded the pack on ${had.toISOString().slice(0, 10)}. Its portal now shows “Versand gesperrt” (${why.reason}). Nobody has written to the firm.`,
@@ -148,6 +153,13 @@ export async function endStop(
   claimId: string,
   actorId: string | null
 ): Promise<boolean> {
+  // Opening a hold locks the claim, so it is seen here or waits.
+  await tx
+    .select({ id: claimsTable.id })
+    .from(claimsTable)
+    .where(eq(claimsTable.id, claimId))
+    .for('update');
+  if (await openCorrectionHold(claimId, tx)) return false;
   const now = new Date();
   const ended = await tx
     .update(claimsTable)
@@ -187,7 +199,7 @@ export async function postedWhileStopped(
     { dedupeKeys: [askKey(claim.id, claim.lawFirmStoppedAt!)] },
     { actorId: null, reason }
   );
-  await addTask(tx, {
+  await addFirmTask(tx, {
     claimId: claim.id,
     title: 'Posted although stopped: decide how to go on',
     detail: `${reason}. The case was stopped by ATLAES. Decide whether the application has to be corrected or withdrawn at the pension office.`,

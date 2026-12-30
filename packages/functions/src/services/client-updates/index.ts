@@ -588,7 +588,10 @@ export class ClientUpdatesService {
     const facts: TemplateFacts = {
       today,
       submissionDate: row.submissionDate,
-      handedOver: !!(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
+      // Not while the case is stopped at the firm (firm-stop.ts).
+      handedOver:
+        !row.lawFirmStoppedAt &&
+        !!(row.lawFirmReleasedAt ?? row.lawFirmAssignedAt),
       decisionOnFile: !!row.decisionReceivedAt,
       decisionWaiting: await decisionWaits(row),
       contacts,

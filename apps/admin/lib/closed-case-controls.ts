@@ -14,6 +14,7 @@ export const CLAIM_CONTROLS = {
   firmRelease: false,
   postingDate: false,
   hold: false,
+  correctionHold: false,
   review: false,
   clientRequests: false,
   clientDetails: false,

@@ -11,6 +11,7 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'correction_hold'
   | 'papers_missing'
   | 'unchecked_upload'
   | 'review_pending'

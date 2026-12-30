@@ -27,6 +27,7 @@ export type ReleaseBlock =
   | 'ended'
   | 'not_law_firm'
   | 'hold'
+  | 'correction_hold'
   | 'papers_missing'
   | 'unchecked_upload'
   | 'review_pending'
@@ -94,6 +95,8 @@ export function releaseBlockMessage(
       return 'Invalid release: the case is not routed to a law firm';
     case 'hold':
       return `Invalid release: the claim is on hold (${input.submissionHold}); resolve the hold first`;
+    case 'correction_hold':
+      return 'Invalid release: the case is held for a correction; use “Resume submission” when it is ready';
     case 'papers_missing':
       return 'Invalid release: the certified A1002 has not been uploaded yet';
     case 'unchecked_upload':

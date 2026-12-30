@@ -29,6 +29,9 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   ],
   postingDate: [`POST ${CLAIM}/law-firm/posting-date`],
   hold: [`POST ${CLAIM}/submission-hold/resolve`],
+  correctionHold: ['open', 'answer', 'resume', 'settle'].map(
+    (a) => `POST /api/admin/correction-holds/claims/c1/${a}`
+  ),
   review: [
     'POST /api/admin/review/claims/c1/approve',
     'POST /api/admin/review/claims/c1/request-correction',
