@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import {
   buildCoverLetterPlan,
+  COVER,
   clientNameLastFirst,
   formatGermanDateLong,
   renderCoverLetter,
   type CoverLetterInput,
 } from './cover-letter';
+import { A4 } from '../claim-pdf/constants';
 
 const base: CoverLetterInput = {
   recipient: {
@@ -95,6 +97,50 @@ describe('cover letter plan', () => {
     expect(body).toContain('Versicherungsnummer liegt unserer');
     expect(body).not.toMatch(/Versicherungsnr\. ,/);
   });
+
+  const digits = '1234567890';
+  it.each([
+    ['23 characters', '2026/0815-KC-ABCDEF-123'],
+    ['30 capitals', 'W'.repeat(30)],
+    ['30 with spaces', 'KC 2026 0815 ABCDEFGHI 1234 XY'],
+    ['100 digits', digits.repeat(10)],
+    ['100 capitals', 'W'.repeat(100)],
+    ['100 with spaces', 'ABCD 1234 '.repeat(10).trim() + 'X'],
+  ])(
+    'prints the full Aktenzeichen inside the margins: %s',
+    async (_n, ourRef) => {
+      const { font, bold } = await fonts();
+      for (const vs of [false, true]) {
+        const ops = buildCoverLetterPlan(
+          {
+            ...base,
+            ourRef,
+            recipient: vs
+              ? {
+                  ...base.recipient,
+                  beA: true,
+                  verbindungsstelleCountryDe: 'Australien',
+                }
+              : base.recipient,
+          },
+          font,
+          bold
+        ).flatMap((o) => (o.kind === 'text' ? [o] : []));
+        const block = ops.filter((o) => o.x === COVER.refColumnX);
+        // The bold lines name the liaison office.
+        for (const o of block.filter((b) => !b.bold))
+          expect(
+            o.x + font.widthOfTextAtSize(o.text, o.size)
+          ).toBeLessThanOrEqual(A4.width - COVER.marginRight + 0.01);
+        const bare = (s: string) => s.replace(/\s+/g, '');
+        expect(bare(block.map((o) => o.text).join(''))).toContain(bare(ourRef));
+        // The block ends above the subject line, on lines of its own.
+        const tops = block.map((o) => o.yTop);
+        expect(new Set(tops).size).toBe(tops.length);
+        expect(Math.max(...tops) + 11).toBeLessThan(COVER.subjectTop);
+      }
+    }
+  );
 
   it('keeps every op inside the A4 page', async () => {
     const { font, bold } = await fonts();
