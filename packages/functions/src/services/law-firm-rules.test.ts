@@ -4,6 +4,7 @@ import {
   caseVisibility,
   downloadGate,
   isSubmissionOverdue,
+  checkAktenzeichen,
   isValidAktenzeichen,
   normalizeAktenzeichen,
   redownloadUntil,
@@ -26,6 +27,27 @@ describe('Aktenzeichen', () => {
       'x'.repeat(100),
     ])
       expect(normalizeAktenzeichen(v)).toBe(v);
+  });
+
+  it('collapses spaces and refuses what cannot be seen or printed', () => {
+    expect(normalizeAktenzeichen('KC  12 /  26')).toBe('KC 12 / 26');
+    expect(normalizeAktenzeichen('KC\u00a012')).toBe('KC 12');
+    // A decomposed umlaut is the same letter.
+    expect(normalizeAktenzeichen('A\u0308-12')).toBe('Ä-12');
+    for (const v of [
+      '\u200b\u200b',
+      '06152\u200d-26',
+      '06152\u00ad-26',
+      '\u202e06152-26',
+      '06152\t26',
+      'Ω-12',
+      '案12',
+      '12\u{1f600}',
+    ])
+      expect(checkAktenzeichen(v), JSON.stringify(v)).toEqual({
+        ok: false,
+        problem: 'characters',
+      });
   });
 
   it('refuses a blank, too long or multi-line value', () => {

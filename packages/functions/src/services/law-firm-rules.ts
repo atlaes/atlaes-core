@@ -14,6 +14,8 @@
  *  - ops can re-release a submitted case for 24 hours
  */
 
+import { toPdfText } from '../utils/pdf-text';
+
 /** Length of claims.law_firm_ref. */
 export const AKTENZEICHEN_MAX_LENGTH = 100;
 
@@ -25,17 +27,41 @@ export const REDOWNLOAD_HOURS = 24;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 
+export type AktenzeichenProblem = 'blank' | 'too_long' | 'characters';
+
 /**
- * The AZ as the firm typed it, without spaces around it. Null when it is
- * blank, too long, or holds a line break or another control character.
+ * The AZ as the firm typed it, without spaces around it and with single
+ * spaces inside. Refused: a blank or too long one, line breaks and other
+ * control characters, invisible characters (zero-width, bidi marks), and
+ * characters the font of the cover letter cannot print, which would come
+ * out as "?" or not at all.
  */
+export function checkAktenzeichen(
+  value: string | null | undefined
+): { ok: true; value: string } | { ok: false; problem: AktenzeichenProblem } {
+  const typed = (value ?? '').trim().normalize('NFC');
+  if (!typed) return { ok: false, problem: 'blank' };
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(typed))
+    return { ok: false, problem: 'characters' };
+  const v = typed.replace(/\s+/g, ' ');
+  if (toPdfText(v) !== v) return { ok: false, problem: 'characters' };
+  if (v.length > AKTENZEICHEN_MAX_LENGTH)
+    return { ok: false, problem: 'too_long' };
+  return { ok: true, value: v };
+}
+
+export const AKTENZEICHEN_PROBLEM_TEXT: Record<AktenzeichenProblem, string> = {
+  blank: 'enter an Aktenzeichen',
+  too_long: `the Aktenzeichen is longer than ${AKTENZEICHEN_MAX_LENGTH} characters`,
+  characters:
+    'the Aktenzeichen holds invisible characters or characters that cannot be printed',
+};
+
 export function normalizeAktenzeichen(
   value: string | null | undefined
 ): string | null {
-  const v = (value ?? '').trim();
-  if (!v || v.length > AKTENZEICHEN_MAX_LENGTH || /\p{Cc}/u.test(v))
-    return null;
-  return v;
+  const r = checkAktenzeichen(value);
+  return r.ok ? r.value : null;
 }
 
 export function isValidAktenzeichen(value: string | null | undefined): boolean {

@@ -12,7 +12,6 @@ import {
   LAW_FIRM_SUBMISSION_CHANNELS,
 } from '../drizzle/schema/claims';
 import { LawFirmService, type FirmContext } from '../services/law-firm';
-import { isValidAktenzeichen } from '../services/law-firm-rules';
 import {
   portalClientIp,
   requirePortalSecurity,
@@ -207,13 +206,8 @@ for (const kind of ['package', 'copy'] as const) {
 
 // File number (Aktenzeichen, in the firm's own format)
 const referenceSchema = z.object({
-  lawFirmRef: z
-    .string()
-    .trim()
-    .refine(
-      isValidAktenzeichen,
-      'Enter an Aktenzeichen (up to 100 characters)'
-    ),
+  // Checked by setFirmReference, which names the problem.
+  lawFirmRef: z.string(),
 });
 
 lawFirm.put(

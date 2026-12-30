@@ -79,6 +79,34 @@ describe('law-firm package for a VBL refund', () => {
     });
   });
 
+  it('tells ATLAES once when the V0901 has no room for the Aktenzeichen', async () => {
+    const LawFirmService = await lawFirmWithS3Stub();
+    const mail = await import('./email');
+    const { AKTENZEICHEN_CUT_WARNING } = await import('./drv-pack/pack');
+    const notice = vi
+      .spyOn(mail, 'sendOpsLawFirmActivityEmail')
+      .mockResolvedValue(true);
+    vi.spyOn(LawFirmService as any, 'buildPack').mockResolvedValue({
+      bytes: Buffer.from('%PDF-1.7'),
+      manifest: { warnings: [AKTENZEICHEN_CUT_WARNING] },
+    });
+    for (let i = 0; i < 2; i++) {
+      const [claim] = await db
+        .update(claimsTable)
+        .set({ submissionPackS3Key: null, submissionPackManifest: null })
+        .where(eq(claimsTable.id, ids.claim!))
+        .returning();
+      expect(
+        await LawFirmService.ensureSubmissionPack(claim, ids.user!)
+      ).toBeTruthy();
+    }
+    const told = notice.mock.calls.map(([m]) => m.detailLines);
+    vi.restoreAllMocks();
+    vi.doUnmock('../utils/s3');
+    vi.resetModules();
+    expect(told).toEqual([['Aktenzeichen: AZ-1/26', AKTENZEICHEN_CUT_WARNING]]);
+  });
+
   it('never stores a pack whose Aktenzeichen changed while it was built', async () => {
     const [stale] = await db
       .update(claimsTable)

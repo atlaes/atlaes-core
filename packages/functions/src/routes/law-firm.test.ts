@@ -725,7 +725,7 @@ describe('Law firm portal routes', () => {
           ],
           [
             'completed',
-            'Antrag abgeschlossen',
+            'Mandat abgeschlossen',
             (id: string) => setStatus(id, 'completed'),
           ],
           ['withdrawn', 'Widerruf des Auftrags', withdraw],
@@ -1720,6 +1720,118 @@ describe('Law firm portal routes', () => {
           await request('GET', '/api/law-firm/claims?limit=100', memberA.token)
         ).json()
       ).claims.find((c: { id: string }) => c.id === id);
+
+    it('ATLAES hears once per set of missing data that no pack can be built', async () => {
+      const notices: { summary: string; detailLines?: string[] }[] = [];
+      const send = vi
+        .spyOn(mail, 'sendOpsLawFirmActivityEmail')
+        .mockImplementation(async (m) => {
+          notices.push(m);
+          return false; // The first one does not get out.
+        });
+      try {
+        const claim = await makeFirmCase({
+          caseType: 'drv_refund',
+          lawFirmRef: '06152-26',
+        });
+        const open = async () =>
+          (
+            await (
+              await request(
+                'GET',
+                `/api/law-firm/claims/${claim.id}`,
+                memberA.token
+              )
+            ).json()
+          ).claim.pack;
+        const download = async () => {
+          const res = await request(
+            'GET',
+            `/api/law-firm/claims/${claim.id}/package`,
+            memberA.token
+          );
+          expect(res.status).toBe(400);
+          return (await res.json()).error as string;
+        };
+        expect(await open()).toMatchObject({ missingDataReported: false });
+        expect(await download()).not.toContain('has been informed');
+        expect(notices).toHaveLength(2);
+
+        send.mockImplementation(async (m) => {
+          notices.push(m);
+          return true;
+        });
+        notices.length = 0;
+        const error = await download();
+        expect(error).toMatch(/case data incomplete.*passport number/);
+        expect(error).toContain('ATLAES has been informed');
+        await download();
+        expect((await open()).missingDataReported).toBe(true);
+        expect(notices).toHaveLength(1);
+        expect(notices[0].detailLines?.join(' ')).toContain('passport number');
+
+        // Another set of missing data is another notice.
+        await testDb
+          .update(claimsTable)
+          .set({ passportNumber: 'X1234567' })
+          .where(eq(claimsTable.id, claim.id));
+        await Promise.all([download(), download()]);
+        expect(notices).toHaveLength(2);
+        expect(notices[1].detailLines?.join(' ')).not.toContain('passport');
+      } finally {
+        send.mockRestore();
+      }
+    });
+
+    it('takes the same number twice, with a warning while both cases are open', async () => {
+      const first = await makeFirmCase({ lawFirmRef: 'DUP/77-26' });
+      const second = await makeFirmCase();
+      const flag = async (id: string) =>
+        (
+          await (
+            await request('GET', `/api/law-firm/claims/${id}`, memberA.token)
+          ).json()
+        ).claim.aktenzeichenDuplicate;
+      expect(await flag(first.id)).toBe(false);
+      const res = await saveRef(second.id, 'dup 77-26');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ duplicate: true });
+      expect(await flag(first.id)).toBe(true);
+      expect(await flag(second.id)).toBe(true);
+      await testDb
+        .update(claimsTable)
+        .set({ status: 'rejected' })
+        .where(eq(claimsTable.id, first.id));
+      expect(await flag(second.id)).toBe(false);
+    });
+
+    it('refuses invisible and unprintable characters, tidies spaces', async () => {
+      const claim = await makeFirmCase();
+      for (const v of ['\u200b', '06152\u200b-26', '\u202e06152-26', '案-12']) {
+        const res = await saveRef(claim.id, v);
+        expect(res.status, JSON.stringify(v)).toBe(400);
+        expect((await res.json()).error).toMatch(/cannot be printed/);
+      }
+      const res = await saveRef(claim.id, ' KC   12 / 26 ');
+      expect((await res.json()).lawFirmRef).toBe('KC 12 / 26');
+    });
+
+    it.each([
+      ['ended', { status: 'rejected' }, /has ended/],
+      ['on hold', { submissionHold: 'manual_submission_required' }, /on hold/],
+    ])(
+      'a case %s keeps its number and its pack',
+      async (_name, stop, message) => {
+        const claim = await makeFirmCase({ ...withPack, ...stop });
+        const res = await saveRef(claim.id, '06999-26');
+        expect(res.status).toBe(400);
+        expect((await res.json()).error).toMatch(message);
+        expect(await rowOf(claim.id)).toMatchObject({
+          lawFirmRef: '06152-26',
+          submissionPackS3Key: 'claims/test/pack-old.pdf',
+        });
+      }
+    );
 
     it('rejects a blank or multi-line reference', async () => {
       const claim = await makeFirmCase();

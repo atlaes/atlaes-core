@@ -16,6 +16,7 @@ import {
   ilike,
   isNotNull,
   isNull,
+  ne,
   or,
   sql,
 } from 'drizzle-orm';
@@ -64,8 +65,9 @@ import {
   caseVisibility,
   downloadGate,
   isSubmissionOverdue,
+  AKTENZEICHEN_PROBLEM_TEXT,
+  checkAktenzeichen,
   isValidAktenzeichen,
-  normalizeAktenzeichen,
   redownloadUntil,
   REDOWNLOAD_HOURS,
   rereleaseUntil,
@@ -79,7 +81,11 @@ import {
   drvPackClientFromClaim,
   submissionPackKey,
 } from './law-firm-pack';
-import { buildSubmissionPack, type PackManifest } from './drv-pack/pack';
+import {
+  AKTENZEICHEN_CUT_WARNING,
+  buildSubmissionPack,
+  type PackManifest,
+} from './drv-pack/pack';
 import {
   isoToday,
   releaseBlock,
@@ -351,7 +357,7 @@ export const FIRM_BLOCK_TEXT =
 const FIRM_BLOCK_REASONS: Record<EndedState, string> = {
   withdrawn: 'Widerruf des Auftrags',
   rejected: 'Antrag abgelehnt',
-  completed: 'Antrag abgeschlossen',
+  completed: 'Mandat abgeschlossen',
 };
 
 /** Only until the firm records that it sent the claim all the same. */
@@ -1054,7 +1060,7 @@ export class LawFirmService {
       summary: `The ${NEW_CASE_KIND[resolveCaseType(claim)]} case of ${name} is now in the portal of ${firm.name}.`,
       detailLines: [
         claim.lawFirmRef
-          ? `AZ ${claim.lawFirmRef}.`
+          ? `Aktenzeichen: ${claim.lawFirmRef}`
           : 'No AZ recorded yet; the firm enters it in the portal.',
         `${firm.name} has not been e-mailed about this case. If the firm should hear of it now, an admin contacts it.`,
       ],
@@ -1340,6 +1346,15 @@ export class LawFirmService {
         ? drvPackClientFromClaim(claim)
         : null;
 
+    // The page says that ATLAES knows about missing data: make it so.
+    const missingData = drv?.missing ?? [];
+    const missingDataReported =
+      missingData.length > 0 &&
+      !stop &&
+      !claim.submissionPackS3Key &&
+      !claim.lawFirmSubmittedAt &&
+      (await this.reportMissingData(claim, missingData));
+
     const correspondence = rights.letters
       ? await this.listCorrespondence(claimId, {
           hidePayoutDocuments: !rights.payouts,
@@ -1385,6 +1400,12 @@ export class LawFirmService {
           ? submissionDeadline(claim.lawFirmDownloadedAt)
           : null,
         aktenzeichenValid: isValidAktenzeichen(claim.lawFirmRef),
+        /** Another open case of the firm carries the same one. */
+        aktenzeichenDuplicate: await this.referenceInUse(
+          firmId,
+          claimId,
+          claim.lawFirmRef
+        ),
         blocked: firmBlock(ended, claim.lawFirmSubmittedAt),
         packStopped: !!stop,
         onHold: !!claim.submissionHold && !claim.lawFirmSubmittedAt,
@@ -1398,7 +1419,8 @@ export class LawFirmService {
           generatedAt: claim.submissionPackGeneratedAt,
           manifest: (claim.submissionPackManifest ??
             null) as PackManifest | null,
-          missingData: drv?.missing ?? [],
+          missingData,
+          missingDataReported,
         },
         copyFields: caseCopyFieldsFor(claim),
         copyBlock: caseCopyBlockFor(claim),
@@ -1563,6 +1585,15 @@ export class LawFirmService {
       );
     }
     if (claim.submissionPackS3Key) return claim.submissionPackS3Key;
+    if (resolveCaseType(claim) === 'drv_refund') {
+      const { missing } = drvPackClientFromClaim(claim);
+      if (missing.length) {
+        const told = await this.reportMissingData(claim, missing);
+        throw new Error(
+          `Invalid download: case data incomplete for the DRV pack (${missing.join(', ')})${told ? '; ATLAES has been informed' : ''}`
+        );
+      }
+    }
     const generatedAt = new Date();
     const key = submissionPackKey(claim.id, generatedAt);
     const built = await this.buildPack(claim, userId, {
@@ -1595,7 +1626,131 @@ export class LawFirmService {
         'Invalid download: the Aktenzeichen changed at the same moment; reload the case and try again'
       );
     }
+    if (
+      (manifest as Partial<PackManifest>).warnings?.includes(
+        AKTENZEICHEN_CUT_WARNING
+      )
+    )
+      await this.notifyOpsOnce(claim, 'reference_cut', claim.lawFirmRef!, {
+        subject: `Aktenzeichen too long for the V0901: ${claimantName(claim) ?? claim.id.slice(0, 8)}`,
+        summary: 'The Aktenzeichen of the law firm does not fit into the V0901',
+        detailLines: [`Aktenzeichen: ${claim.lawFirmRef}`, AKTENZEICHEN_CUT_WARNING],
+      });
     return key;
+  }
+
+  /** ATLAES has to complete the case data before the firm gets a pack. */
+  private static reportMissingData(
+    claim: ClaimRow,
+    missing: string[]
+  ): Promise<boolean> {
+    const name = claimantName(claim) ?? claim.id.slice(0, 8);
+    return this.notifyOpsOnce(
+      claim,
+      'data_missing',
+      [...missing].sort().join(', '),
+      {
+        subject: `Law firm cannot download the pack: ${name}`,
+        summary: `Case data is missing for the submission pack of ${name}`,
+        detailLines: [
+          `Missing: ${missing.join(', ')}.`,
+          'The case is released to the law firm, but the pack cannot be built until the data is complete.',
+        ],
+      }
+    );
+  }
+
+  /**
+   * Internal notice, once per case, kind and `key`, however often the firm
+   * opens the case or clicks. The audit log keeps what was sent (as for
+   * the ended-payout notice). True when ATLAES has been told, now or
+   * before; a notice that could not be sent is tried again next time.
+   * Never throws, never goes to the firm.
+   */
+  private static async notifyOpsOnce(
+    claim: ClaimRow,
+    kind: 'data_missing' | 'reference_cut',
+    key: string,
+    mail: { subject: string; summary: string; detailLines: string[] }
+  ): Promise<boolean> {
+    const action = `law_firm_notice_${kind}`;
+    try {
+      const mine: string | null = await db.transaction(async (tx: any) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${`${action}:${claim.id}`}, 0))`
+        );
+        const [sent] = await tx
+          .select({ id: auditLogs.id })
+          .from(auditLogs)
+          .where(
+            and(
+              eq(auditLogs.resourceId, claim.id),
+              eq(auditLogs.action, action),
+              sql`${auditLogs.details}->>'key' = ${key}`,
+              sql`${auditLogs.details}->>'sent' is distinct from 'false'`
+            )
+          )
+          .limit(1);
+        if (sent) return null;
+        const [log] = await tx
+          .insert(auditLogs)
+          .values({
+            action,
+            resource: 'claim',
+            resourceId: claim.id,
+            details: { key },
+          })
+          .returning({ id: auditLogs.id });
+        return log.id;
+      });
+      if (!mine) return true;
+      const sent = await sendOpsLawFirmActivityEmail({
+        brand: mailBrandForClaim(claim),
+        ...mail,
+        claimUrl: adminClaimUrl(claim.id),
+      }).catch(() => false);
+      if (!sent)
+        await db
+          .update(auditLogs)
+          .set({ details: { key, sent: false } })
+          .where(eq(auditLogs.id, mine));
+      return sent;
+    } catch (error) {
+      logger.error('Law firm: internal notice failed', {
+        claimId: claim.id,
+        kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Another open case of the firm carries this Aktenzeichen. Allowed, but
+   * the firm is told: money and letters are then not matched by it.
+   * Compared like the matcher does: letters and digits only.
+   */
+  private static async referenceInUse(
+    firmId: string,
+    claimId: string,
+    ref: string | null
+  ): Promise<boolean> {
+    if (!ref?.trim()) return false;
+    const plain = (v: unknown) =>
+      sql`trim(upper(regexp_replace(${v}, '[^[:alnum:]]+', ' ', 'g')))`;
+    const [other] = await db
+      .select({ id: claimsTable.id })
+      .from(claimsTable)
+      .where(
+        and(
+          firmClaimScope(firmId),
+          ne(claimsTable.id, claimId),
+          sql`${endedState} is null`,
+          sql`${plain(claimsTable.lawFirmRef)} = ${plain(sql`${ref}::text`)}`
+        )
+      )
+      .limit(1);
+    return !!other;
   }
 
   /**
@@ -2182,7 +2337,7 @@ export class LawFirmService {
         subject: `Law firm: no submission date for ${name} after 7 days`,
         summary: `The firm downloaded the pack for ${name} on ${claim.lawFirmDownloadedAt!.toISOString().slice(0, 10)} and has not saved a submission date.`,
         detailLines: [
-          claim.lawFirmRef ? `AZ ${claim.lawFirmRef}.` : 'No AZ recorded.',
+          claim.lawFirmRef ? `Aktenzeichen: ${claim.lawFirmRef}` : 'No AZ recorded.',
           (await this.endedStateOf(claim.id))
             ? 'The claim has ended and is marked “Versand gesperrt” for the firm. Ask the firm whether the pack was posted.'
             : 'The case stays visible to the firm.',
@@ -2205,21 +2360,28 @@ export class LawFirmService {
    * one stays in storage and is named in the case history. The download
    * date and case state stay, so the case still counts as "the firm has a
    * pack". A posted pack is never rewritten.
+   *
+   * Not while the case is stopped. An ended one is not filed any more. A
+   * held one resumes "with the same AZ" (launch handover, ch. 03), and its
+   * old pack must stay on record until ATLAES has clarified the posting.
    */
   static async setFirmReference(
     firmId: string,
     claimId: string,
     userId: string,
     lawFirmRef: string
-  ): Promise<{ lawFirmRef: string; regenerated: boolean }> {
+  ): Promise<{ lawFirmRef: string; regenerated: boolean; duplicate: boolean }> {
     const claim = await this.getClaimRowForFirm(firmId, claimId, {
       visibleOnly: true,
     });
     if (!claim || claim.status === 'draft') throw new Error('Claim not found');
-    const ref = normalizeAktenzeichen(lawFirmRef);
-    if (!ref) {
-      throw new Error('Invalid reference: enter an Aktenzeichen');
+    const checked = checkAktenzeichen(lawFirmRef);
+    if (!checked.ok) {
+      throw new Error(
+        `Invalid reference: ${AKTENZEICHEN_PROBLEM_TEXT[checked.problem]}`
+      );
     }
+    const ref = checked.value;
 
     const changed = await db.transaction(async (tx: any) => {
       // A posting or a download waits for this lock, or is seen here.
@@ -2229,6 +2391,7 @@ export class LawFirmService {
           submittedAt: claimsTable.lawFirmSubmittedAt,
           packKey: claimsTable.submissionPackS3Key,
           packGeneratedAt: claimsTable.submissionPackGeneratedAt,
+          hold: claimsTable.submissionHold,
         })
         .from(claimsTable)
         .where(eq(claimsTable.id, claimId))
@@ -2238,6 +2401,16 @@ export class LawFirmService {
       if (now?.submittedAt && previous) {
         throw new Error(
           'Invalid reference: the application was already posted, so the Aktenzeichen can no longer be changed; please contact ATLAES'
+        );
+      }
+      if (await this.endedStateOf(claimId, tx)) {
+        throw new Error(
+          'Invalid reference: this case has ended, so the Aktenzeichen cannot be changed; please contact ATLAES'
+        );
+      }
+      if (now?.hold) {
+        throw new Error(
+          'Invalid reference: ATLAES has put this case on hold, so the Aktenzeichen cannot be changed; please contact ATLAES'
         );
       }
       const replaces = now?.packKey && !now.submittedAt;
@@ -2290,7 +2463,8 @@ export class LawFirmService {
       });
       return true;
     });
-    if (!changed) return { lawFirmRef: ref, regenerated: false };
+    const duplicate = await this.referenceInUse(firmId, claimId, ref);
+    if (!changed) return { lawFirmRef: ref, regenerated: false, duplicate };
 
     let regenerated = false;
     if (isBavCashout(claim)) {
@@ -2311,7 +2485,7 @@ export class LawFirmService {
         });
       }
     }
-    return { lawFirmRef: ref, regenerated };
+    return { lawFirmRef: ref, regenerated, duplicate };
   }
 
   // ---------------- case events ----------------
