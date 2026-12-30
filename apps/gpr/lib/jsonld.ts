@@ -252,6 +252,32 @@ export function collectionPageGraph(c: CollectionInput): JsonLdGraph {
   return graph(nodes);
 }
 
+export interface DirectoryInput {
+  path: string;
+  name: string;
+  description: string;
+  breadcrumbs: Crumb[];
+}
+
+/** A–Z directory of the country guides: CollectionPage + BreadcrumbList. */
+export function directoryPageGraph(d: DirectoryInput): JsonLdGraph {
+  const url = absoluteUrl(d.path);
+  return graph([
+    {
+      '@type': 'CollectionPage',
+      '@id': url + '#webpage',
+      url,
+      name: d.name,
+      description: d.description,
+      inLanguage: 'en',
+      isPartOf: { '@id': WEBSITE_ID },
+      publisher: { '@id': ORGANIZATION_ID },
+      breadcrumb: { '@id': url + '#breadcrumbs' },
+    },
+    breadcrumbNode(url + '#breadcrumbs', d.breadcrumbs),
+  ]);
+}
+
 export interface HomeInput {
   serviceName: string;
   serviceDescription: string;

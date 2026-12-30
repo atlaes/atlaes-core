@@ -1,5 +1,5 @@
 import { countryPageGraph } from '@/lib/jsonld';
-import { findCountry } from '@/content/registries/countries';
+import { countryCrumbs } from '@/content/registries/countries';
 import { t } from '@/content/tokens';
 import type {
   CountryPageData,
@@ -156,26 +156,18 @@ export function CountryPage({ page }: { page: CountryPageData }) {
   const showTrailingFaq = !faqInPlace && page.faq.length > 0;
   const faqIndex = page.sections.length + 1;
   const lastIndex = showTrailingFaq ? faqIndex : page.sections.length;
-  const country = findCountry(page.slug);
-  const crumbs = [
-    { label: 'Home', href: '/' },
-    { label: 'Rules by country', href: '/other-countries' },
-    { label: country ? country.name : page.h1, href: '/' + page.slug },
-  ];
 
   return (
     <article className="mk-country">
       <JsonLd graph={countryPageGraph(page)} />
 
       <CountryHero
-        crumbs={crumbs}
+        crumbs={countryCrumbs(page.slug, page.h1)}
         eyebrow="Country guide"
         h1={page.h1}
         hero={page.hero}
         actions={<CtaPills />}
-        glanceLabel="At a glance"
-        trust={trust}
-        bullets={page.bullets}
+        glance={{ label: 'At a glance', trust, bullets: page.bullets }}
         jump={jump}
         jumpOutside={jump.length > 0}
       />

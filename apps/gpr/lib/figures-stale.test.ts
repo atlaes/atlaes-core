@@ -34,10 +34,12 @@ const STALE: string[] = [
   '€7,615', '€7,438', '€5,902', '€12,859', '€12,237', '€11,027',
   '€6,867', '€10,978', '€8,649', '€8,638', '€7,698', '€6,417', '€5,121',
   // reviews (Q3)
+  // reviews (profile check of 24 November, before 30 December 2026)
+  'more than 1,300', '1,300+', 'checked 24 November 2026',
   '1,252', 'more than 1,250', '1,250+', '1,256', '1,007', '245 submitted',
   // German formats on /rentenbeitragserstattung
   '76,3 %', '229 von 300', '11.571,66', '10.327,10', '93,3 %',
-  'rund 41 Tagen', '1.250 Bewertungen',
+  'rund 41 Tagen', '1.250 Bewertungen', '1.300 Bewertungen',
   // retired figures from passes before 2026-Q3
   '€12,634', '€14,478', '€10,542', '€18,500', '€16,771', '€20,719',
   '€178.50',
@@ -68,6 +70,13 @@ const RETIRED: RegExp[] = [
 const AUG25_STALE =
   /(?:calculat|dated|analysis|dataset|GPR-(?:PTS|RFS)|check|ProvenExpert)[^.]{0,60}25 August 2026/i;
 
+/**
+ * The homepage amount FAQ states the range as "under €200 to over €77,000"
+ * (homepage handover, 30 December 2026). Every other page keeps
+ * "€112 to over €77,000", so the old lower bound stays stale there.
+ */
+const HOME_RANGE = 'under €200 to over €77,000';
+
 const ALLOWED_HISTORY =
   /GPR-PTS-2026-Q3-v3 — superseded 23 November 2026\.[^']*/;
 
@@ -87,7 +96,9 @@ const rendered = Object.entries(modules)
     text: strings(mod, [])
       .map((s) => resolveTokens(s))
       .join('\n')
-      .replace(ALLOWED_HISTORY, ''),
+      .replace(ALLOWED_HISTORY, '')
+      .split(/home\/home-content\.ts$/.test(path) ? HOME_RANGE : '\0')
+      .join(''),
   }));
 
 describe('stale quarterly figures (gpr-figures.json 2026-Q4)', () => {
@@ -118,8 +129,8 @@ describe('stale quarterly figures (gpr-figures.json 2026-Q4)', () => {
     expect(t('M-12.pct')).toBe('78.0%');
     expect(t('M-19.medianDays')).toBe('35');
     expect(t('M-20.pct')).toBe('95.0%');
-    expect(t('M-16.countFloor')).toBe('1,300');
-    expect(t('M-15.checkedOn')).toBe('24 November 2026');
+    expect(t('M-16.countFloor')).toBe('1,380');
+    expect(t('M-15.checkedOn')).toBe('30 December 2026');
     expect([t('M-05.mean'), t('M-05.median')]).toEqual(['€13,043', '€12,063']);
     expect([t('M-06.mean'), t('M-06.median')]).toEqual(['€11,088', '€8,822']);
     expect([t('M-07.mean'), t('M-07.median')]).toEqual(['€8,232', '€6,813']);

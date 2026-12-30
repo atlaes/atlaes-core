@@ -28,7 +28,7 @@ export const FORMER_YUGOSLAVIA: RulesPageData = {
   meta: 'No month limit for Bosnian, Kosovar, Montenegrin and Serbian citizens — residence rule, waiting period, Trust/KPST and second citizenships explained.',
   crumbs: [
     { label: 'Home', href: '/' },
-    { label: 'Rules by country', href: '/other-countries' },
+    { label: 'Rules by Country', href: '/rules-by-country' },
     { label: 'Former Yugoslavia', href: '/former-yugoslavia' },
   ],
   eyebrow: 'Country guide · Four states, one rule set',

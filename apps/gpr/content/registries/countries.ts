@@ -1,8 +1,9 @@
 /**
- * Country registry — drives the footer country index, the header
- * "Rules by Country" dropdown, `generateStaticParams` for the country
- * template and the go-live cascade (a country becomes a link everywhere
- * the moment `live` flips to true).
+ * Country registry — drives the A–Z directory (/rules-by-country), the
+ * footer country index, `generateStaticParams` for the country template and
+ * the go-live cascade (a country becomes a link everywhere the moment
+ * `live` flips to true). The header shortcuts are a list of their own
+ * (`HEADER_COUNTRY_SHORTCUTS`).
  *
  * `live` is true only when the page's route exists in this repo. The
  * fifteen September 2026 pages and the seventeen August 2026 pages (USA,
@@ -15,15 +16,17 @@ import type { CountryArchetype } from '../types';
 export interface CountryEntry {
   /** URL slug without leading slash. Live-site slugs are kept verbatim. */
   slug: string;
-  /** Display name used in navigation and the footer index. */
+  /** Display name (breadcrumb of the guide). */
   name: string;
+  /** Link text in the A–Z directory and the footer, where it differs. */
+  directoryLabel?: string;
+  /** Who the guide is for, shown beside the link in the A–Z directory. */
+  audienceNote?: string;
   /** "Ukrainian", "Singapore" (residence pages use the country name). */
   demonym: string;
   flag: string;
   /** Route exists in this repo (page under app/(marketing)). */
   live: boolean;
-  /** Member of the header "Rules by Country" dropdown. */
-  inDropdown: boolean;
   /** Archetype of the generated page (September 2026 set, or `august`). */
   archetype?: CountryArchetype;
   /**
@@ -32,8 +35,6 @@ export interface CountryEntry {
    * the 301 map and the anchor.
    */
   combinedInto?: string;
-  /** Footer footnote marker (†) — used by the ex-Yugoslav entries. */
-  footnote?: boolean;
 }
 
 export const COUNTRIES: CountryEntry[] = [
@@ -44,7 +45,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Albanian',
     flag: '🇦🇱',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -53,7 +53,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Australian',
     flag: '🇦🇺',
     live: true,
-    inDropdown: true,
     archetype: 'august',
   },
   {
@@ -62,9 +61,7 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Bosnian',
     flag: '🇧🇦',
     live: false,
-    inDropdown: false,
     combinedInto: 'former-yugoslavia',
-    footnote: true,
   },
   {
     slug: 'brazil',
@@ -72,7 +69,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Brazilian',
     flag: '🇧🇷',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -81,7 +77,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Canadian',
     flag: '🇨🇦',
     live: true,
-    inDropdown: true,
     archetype: 'august',
   },
   {
@@ -90,7 +85,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Chilean',
     flag: '🇨🇱',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -99,7 +93,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Indian',
     flag: '🇮🇳',
     live: true,
-    inDropdown: true,
     archetype: 'august',
   },
   {
@@ -108,7 +101,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Israeli',
     flag: '🇮🇱',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -117,7 +109,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Japanese',
     flag: '🇯🇵',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -126,9 +117,7 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Kosovar',
     flag: '🇽🇰',
     live: false,
-    inDropdown: false,
     combinedInto: 'former-yugoslavia',
-    footnote: true,
   },
   {
     slug: 'moldova',
@@ -136,7 +125,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Moldovan',
     flag: '🇲🇩',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -145,9 +133,7 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Montenegrin',
     flag: '🇲🇪',
     live: false,
-    inDropdown: false,
     combinedInto: 'former-yugoslavia',
-    footnote: true,
   },
   {
     slug: 'morocco',
@@ -155,7 +141,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Moroccan',
     flag: '🇲🇦',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -164,16 +149,15 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'North Macedonian',
     flag: '🇲🇰',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
     slug: 'thephilippines',
     name: 'The Philippines',
+    directoryLabel: 'Philippines',
     demonym: 'Filipino',
     flag: '🇵🇭',
     live: true,
-    inDropdown: true,
     archetype: 'august',
   },
   {
@@ -182,9 +166,7 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Serbian',
     flag: '🇷🇸',
     live: false,
-    inDropdown: false,
     combinedInto: 'former-yugoslavia',
-    footnote: true,
   },
   {
     slug: 'southkorea',
@@ -192,7 +174,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'South Korean',
     flag: '🇰🇷',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -201,7 +182,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Tunisian',
     flag: '🇹🇳',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -210,7 +190,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Turkish',
     flag: '🇹🇷',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
@@ -219,16 +198,15 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Uruguayan',
     flag: '🇺🇾',
     live: true,
-    inDropdown: false,
     archetype: 'august',
   },
   {
     slug: 'usa',
     name: 'USA',
+    directoryLabel: 'United States (USA)',
     demonym: 'US',
     flag: '🇺🇸',
     live: true,
-    inDropdown: true,
     archetype: 'august',
   },
   // --- September 2026 set (rendered by app/(marketing)/[country]) --------
@@ -238,7 +216,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Argentine',
     flag: '🇦🇷',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship',
   },
   {
@@ -247,7 +224,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Chinese',
     flag: '🇨🇳',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship-60-first',
   },
   {
@@ -256,16 +232,15 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Egyptian',
     flag: '🇪🇬',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship-60-first',
   },
   {
     slug: 'indonesia',
     name: 'Indonesia',
+    audienceNote: 'Citizens and residents',
     demonym: 'Indonesian',
     flag: '🇮🇩',
     live: true,
-    inDropdown: true,
     archetype: 'hybrid',
   },
   {
@@ -274,7 +249,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Mexican',
     flag: '🇲🇽',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship-60-first',
   },
   {
@@ -283,7 +257,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'New Zealand',
     flag: '🇳🇿',
     live: true,
-    inDropdown: true,
     archetype: 'citizenship',
   },
   {
@@ -292,7 +265,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Nigerian',
     flag: '🇳🇬',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship',
   },
   {
@@ -301,7 +273,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Pakistani',
     flag: '🇵🇰',
     live: true,
-    inDropdown: true,
     archetype: 'citizenship',
   },
   {
@@ -310,16 +281,15 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Russian',
     flag: '🇷🇺',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship',
   },
   {
     slug: 'singapore',
     name: 'Singapore',
+    audienceNote: 'For residents',
     demonym: 'Singapore',
     flag: '🇸🇬',
     live: true,
-    inDropdown: false,
     archetype: 'residence',
   },
   {
@@ -328,7 +298,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'South African',
     flag: '🇿🇦',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship',
   },
   {
@@ -337,16 +306,16 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Thai',
     flag: '🇹🇭',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship-60-first',
   },
   {
     slug: 'uae',
     name: 'UAE',
+    directoryLabel: 'United Arab Emirates (UAE)',
+    audienceNote: 'For residents',
     demonym: 'UAE',
     flag: '🇦🇪',
     live: true,
-    inDropdown: false,
     archetype: 'residence',
   },
   {
@@ -355,7 +324,6 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Ukrainian',
     flag: '🇺🇦',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship',
   },
   {
@@ -364,25 +332,22 @@ export const COUNTRIES: CountryEntry[] = [
     demonym: 'Vietnamese',
     flag: '🇻🇳',
     live: true,
-    inDropdown: false,
     archetype: 'citizenship-60-first',
   },
-  // --- combined / catch-all pages (always last in the footer) -----------
+  // --- combined / catch-all pages (not in the A–Z directory) ------------
   {
     slug: 'former-yugoslavia',
     name: 'Former Yugoslavia',
     demonym: 'ex-Yugoslav',
     flag: '',
     live: true,
-    inDropdown: false,
   },
   {
     slug: 'other-countries',
-    name: 'All other countries',
+    name: 'General rules for other countries',
     demonym: '',
     flag: '',
     live: true,
-    inDropdown: true,
   },
 ];
 
@@ -410,43 +375,84 @@ export function countryIsLive(c: CountryEntry): boolean {
   return target ? target.live : false;
 }
 
-const localeCompare = (a: string, b: string): number =>
-  a.localeCompare(b, 'en', { sensitivity: 'base' });
+/** The A–Z directory page; middle breadcrumb of every guide. */
+export const COUNTRY_DIRECTORY = {
+  path: '/rules-by-country',
+  label: 'Rules by Country',
+  linkText: 'All country guides (A–Z)',
+} as const;
 
-/**
- * Footer country index: alphabetical by display name ("The Philippines"
- * sorts under P as on the build sheet), then Former Yugoslavia and
- * "All other countries" last.
- */
-export function footerCountryIndex(): CountryEntry[] {
-  const sortKey = (c: CountryEntry): string => c.name.replace(/^The\s+/i, '');
-  const regular = COUNTRIES.filter(
-    (c) => c.slug !== 'former-yugoslavia' && c.slug !== 'other-countries'
-  ).sort((a, b) => localeCompare(sortKey(a), sortKey(b)));
-  const fy = findCountry('former-yugoslavia');
-  const other = findCountry('other-countries');
-  return [...regular, ...(fy ? [fy] : []), ...(other ? [other] : [])];
+/** Link text of a country in the directory and the footer. */
+export function directoryLabel(c: CountryEntry): string {
+  return c.directoryLabel || c.name;
 }
 
 /**
- * Header dropdown: the build-sheet order (India, USA, Canada, Australia,
- * The Philippines) followed by the three September additions, and
- * "All other countries" always last.
+ * Every country with a guide of its own or a section of a combined page,
+ * A–Z by link text. The directory page and the footer both render this
+ * list, so a new guide in the registry appears in both.
  */
-export const DROPDOWN_ORDER: string[] = [
-  'india',
-  'usa',
-  'canada',
-  'australia',
-  'thephilippines',
-  'new-zealand',
-  'pakistan',
-  'indonesia',
-  'other-countries',
+export function countryDirectory(): CountryEntry[] {
+  return COUNTRIES.filter((c) => c.archetype || c.combinedInto).sort((a, b) =>
+    directoryLabel(a).localeCompare(directoryLabel(b), 'en', {
+      sensitivity: 'base',
+    })
+  );
+}
+
+export interface CountryDirectoryGroup {
+  /** "A–C". */
+  label: string;
+  countries: CountryEntry[];
+}
+
+/** First letters of the four directory groups. */
+const DIRECTORY_GROUPS: Array<[string, string]> = [
+  ['A', 'C'],
+  ['D', 'M'],
+  ['N', 'S'],
+  ['T', 'Z'],
 ];
 
-export function headerCountryDropdown(): CountryEntry[] {
-  return DROPDOWN_ORDER.map(findCountry).filter(
-    (c): c is CountryEntry => !!c && c.inDropdown
-  );
+export function countryDirectoryGroups(): CountryDirectoryGroup[] {
+  const all = countryDirectory();
+  return DIRECTORY_GROUPS.map(([from, to]) => ({
+    label: `${from}–${to}`,
+    countries: all.filter((c) => {
+      const first = directoryLabel(c).charAt(0).toUpperCase();
+      return first >= from && first <= to;
+    }),
+  }));
+}
+
+/**
+ * Header shortcuts under "Rules by Country", same order on desktop and in
+ * the phone menu (handover 30 Dec 2026). Short labels are for the
+ * navigation only.
+ */
+export const HEADER_COUNTRY_SHORTCUTS: Array<{
+  label: string;
+  href: string;
+}> = [
+  { label: COUNTRY_DIRECTORY.linkText, href: COUNTRY_DIRECTORY.path },
+  { label: 'India', href: '/india' },
+  { label: 'USA', href: '/usa' },
+  { label: 'Canada', href: '/canada' },
+  { label: 'Australia', href: '/australia' },
+  { label: 'Philippines', href: '/thephilippines' },
+  { label: 'Brazil', href: '/brazil' },
+  { label: 'Pakistan', href: '/pakistan' },
+];
+
+/** Home → Rules by Country → the guide itself. */
+export function countryCrumbs(
+  slug: string,
+  fallbackLabel: string
+): Array<{ label: string; href: string }> {
+  const country = findCountry(slug);
+  return [
+    { label: 'Home', href: '/' },
+    { label: COUNTRY_DIRECTORY.label, href: COUNTRY_DIRECTORY.path },
+    { label: country ? country.name : fallbackLabel, href: '/' + slug },
+  ];
 }
