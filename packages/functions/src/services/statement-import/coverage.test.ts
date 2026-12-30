@@ -5,7 +5,7 @@ import {
   statementCoverage,
   statementOverdue,
 } from './coverage';
-import { certainColumnMap, parseStatementDate } from './columns';
+import { parseStatementDate } from './columns';
 
 const p = (from: string, to: string) => ({ from, to });
 
@@ -112,30 +112,7 @@ describe('days a file can cover', () => {
   });
 });
 
-describe('columns chosen without asking', () => {
-  it('only when every label is a known one, or as confirmed last time', () => {
-    expect(
-      certainColumnMap(['Valutadatum', 'Verwendungszweck', 'Betrag'])
-    ).toEqual({
-      valueDate: 'Valutadatum',
-      reference: 'Verwendungszweck',
-      amount: 'Betrag',
-      payer: null,
-    });
-    expect(
-      certainColumnMap(['Datum Valuta neu', 'Verwendungszweck', 'Betrag'])
-    ).toBeNull();
-    const last = { valueDate: 'A', amount: 'B', reference: 'C', payer: null };
-    expect(certainColumnMap(['A', 'B', 'C'], last)).toEqual(last);
-    expect(certainColumnMap(['A', 'B', 'X'], last)).toBeNull();
-  });
-
-  it('not when debit and credit are told apart by another column', () => {
-    expect(
-      certainColumnMap(['Valuta', 'Verwendungszweck', 'Betrag', 'Soll/Haben'])
-    ).toBeNull();
-  });
-
+describe('dates', () => {
   it('a day that does not exist is no date', () => {
     expect(parseStatementDate('30.02.2026')).toBeNull();
     expect(parseStatementDate('28.02.2026')).toBe('2026-02-28');

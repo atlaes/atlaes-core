@@ -99,6 +99,7 @@ const upload = (buf: Buffer, fileName = 'konto.csv') =>
       amount: 'Betrag',
       reference: 'Verwendungszweck',
       payer: 'Beguenstigter/Zahlungspflichtiger',
+      amountSigned: true,
     },
   });
 const statuses = (r: { lines: { status: string }[] }) =>
@@ -344,6 +345,7 @@ describe('interrupted import', () => {
       amount: 'Wieviel',
       reference: 'Was',
       payer: null,
+      amountSigned: true,
     };
     await Promise.all([
       StatementImportService.process(first.id, userId, { columnMap }),

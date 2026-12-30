@@ -32,6 +32,7 @@ import { lawFirmPayouts } from './law-firm-payouts';
 import admin from './admin';
 import { listOwnDocuments } from '../services/own-documents';
 import { AuthService } from '../utils/auth';
+import { confirmLayout } from '../services/statement-import/test-layout';
 
 // Rights per person in the law-firm portal (migration 0064).
 //   pnpm vitest run src/routes/law-firm-rights.test.ts
@@ -339,6 +340,7 @@ describe('law firm rights per person', () => {
       });
     };
     const text = `Valuta;Verwendungszweck;Betrag\n21.12.26;Zz Receipt ${firmId};4711,99\n21.12.26;Zz Out;-12,00`;
+    await confirmLayout(firmId, 'Valuta;Verwendungszweck;Betrag');
     const res = await send(['Konto.csv', text]);
     expect(res.status).toBe(200);
     const body = await res.json();

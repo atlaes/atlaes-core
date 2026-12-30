@@ -5,6 +5,8 @@
  */
 import type {
   BankStatement,
+  ColumnMap,
+  ColumnQuestion,
   FirmMonitoring,
   IncomingPayment,
   LineStatus,
@@ -181,3 +183,15 @@ export function uploadText(r: {
         : '';
   return first + next;
 }
+
+/**
+ * The questions still to ask for the chosen columns: a column that marks
+ * incoming and outgoing makes the one about the minus superfluous.
+ */
+export const questionsToAsk = (
+  questions: ColumnQuestion[],
+  meanings: ColumnMap['meanings']
+): ColumnQuestion[] =>
+  questions.some((q) => q.kind === 'column' && meanings?.[q.header] === 'marks')
+    ? questions.filter((q) => q.kind !== 'signed')
+    : questions;

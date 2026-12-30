@@ -42,6 +42,7 @@ import {
   smallRefundsCsv,
 } from '../services/small-refunds';
 import { StatementImportService } from '../services/statement-import';
+import { COLUMN_MEANINGS } from '../services/statement-import/direction';
 import {
   amountDifferences,
   confirmPeriod,
@@ -121,6 +122,9 @@ const columnMapSchema = z.object({
   amount: z.string().min(1),
   reference: z.string().min(1),
   payer: z.string().min(1).nullable().optional(),
+  /** How the file shows outgoing payments (statement-import/direction.ts). */
+  amountSigned: z.boolean().optional(),
+  meanings: z.record(z.string(), z.enum(COLUMN_MEANINGS)).optional(),
 });
 
 router.get('/monitoring', work, async (c) => {
@@ -302,7 +306,14 @@ router.get(
 
 router.get('/statements/:id/columns', work, id, async (c) => {
   try {
-    const preview = await StatementImportService.previewImport(idOf(c));
+    // Without a choice: the questions of the suggested columns.
+    const chosen = columnMapSchema.safeParse(c.req.query());
+    const preview = await StatementImportService.previewImport(
+      idOf(c),
+      chosen.success
+        ? { ...chosen.data, payer: chosen.data.payer ?? null }
+        : undefined
+    );
     return c.json({ success: true, preview });
   } catch (error) {
     return fail(c, error, 'Could not read the statement');

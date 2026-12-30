@@ -133,7 +133,7 @@ describe('statement → payout queue (DB)', () => {
       userId: staffUserId,
       fileName: 'Kontoauszug.csv',
       buf: csv(),
-      columnMap: preview.suggestedMap as never,
+      columnMap: { ...preview.suggestedMap, amountSigned: true } as never,
     });
     importId = result.id;
     expect(result.lines.map((l) => l.status)).toEqual([

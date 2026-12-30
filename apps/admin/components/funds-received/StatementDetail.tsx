@@ -2,7 +2,12 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
 import {
   downloadOriginal,
@@ -13,6 +18,7 @@ import {
   savePeriod,
   type BankStatement,
   type ColumnMap,
+  type ColumnMeaning,
   type StatementRow,
 } from '@/lib/funds-received-api';
 import {
@@ -22,6 +28,7 @@ import {
   LINE_STATES,
   PERIOD_SOURCES,
   periodText,
+  questionsToAsk,
 } from '@/lib/funds-received-rules';
 import {
   Button,
@@ -88,7 +95,8 @@ function Original({ statement: s }: { statement: BankStatement }) {
   );
 }
 
-const FIELDS: { key: keyof ColumnMap; label: string; optional?: boolean }[] = [
+type MappedField = 'valueDate' | 'amount' | 'reference' | 'payer';
+const FIELDS: { key: MappedField; label: string; optional?: boolean }[] = [
   { key: 'valueDate', label: 'Value date' },
   { key: 'amount', label: 'Amount' },
   { key: 'reference', label: 'Payment reference' },
@@ -97,15 +105,29 @@ const FIELDS: { key: keyof ColumnMap; label: string; optional?: boolean }[] = [
 
 function ProcessForm({ statement: s }: { statement: BankStatement }) {
   const qc = useQueryClient();
-  // Also after a failure: the columns may have been the reason.
-  const columns = useQuery({
+  const [picked, setPicked] = useState<Partial<ColumnMap>>({});
+  const suggested = useQuery({
     queryKey: [FUNDS_KEY, 'columns', s.id],
-    queryFn: () => getColumns(s.id),
+    queryFn: () => getColumns(s.id, {}),
+    // Also after a failure: the columns may have been the reason.
     enabled: s.state !== 'received',
     retry: false,
   });
-  const [picked, setPicked] = useState<Partial<ColumnMap>>({});
-  const map = { ...columns.data?.suggestedMap, ...picked };
+  const map = { ...suggested.data?.suggestedMap, ...picked };
+  // The questions depend on the columns chosen.
+  const choice = FIELDS.map((f) => map[f.key] ?? '');
+  const columns = useQuery({
+    queryKey: [FUNDS_KEY, 'columns', s.id, ...choice],
+    queryFn: () => getColumns(s.id, map),
+    enabled: !!suggested.data,
+    placeholderData: keepPreviousData,
+    retry: false,
+  });
+  const setMeaning = (header: string, meaning: ColumnMeaning) =>
+    setPicked((p) => ({
+      ...p,
+      meanings: { ...map.meanings, ...p.meanings, [header]: meaning },
+    }));
   const run = useMutation({
     mutationFn: () =>
       processStatement(
@@ -116,7 +138,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
       ),
     onSettled: () => qc.invalidateQueries({ queryKey: [FUNDS_KEY] }),
   });
-  if (columns.isLoading) return <Spinner />;
+  if (suggested.isLoading || columns.isLoading) return <Spinner />;
   return (
     <form
       className="space-y-3"
@@ -172,10 +194,70 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
               ))}
             </TableBody>
           </Table>
+          {questionsToAsk(columns.data.questions, map.meanings).map((q) =>
+            q.kind === 'signed' ? (
+              <Field
+                key="signed"
+                label="How does this file show outgoing payments?"
+                htmlFor={`signed-${s.id}`}
+              >
+                <select
+                  id={`signed-${s.id}`}
+                  required
+                  className={inputClass}
+                  value={
+                    map.amountSigned === undefined
+                      ? ''
+                      : String(map.amountSigned)
+                  }
+                  onChange={(e) =>
+                    setPicked((p) => ({
+                      ...p,
+                      amountSigned: e.target.value
+                        ? e.target.value === 'true'
+                        : undefined,
+                    }))
+                  }
+                >
+                  <option value="">Choose</option>
+                  <option value="true">
+                    With a minus. Every amount without a minus came in
+                  </option>
+                  <option value="false">
+                    It does not show them. Every row waits for a check
+                  </option>
+                </select>
+              </Field>
+            ) : (
+              <Field
+                key={`column-${q.header}`}
+                label={`What does the column "${q.header}" say? (${q.values.join(', ')})`}
+                htmlFor={`meaning-${q.header}-${s.id}`}
+              >
+                <select
+                  id={`meaning-${q.header}-${s.id}`}
+                  required
+                  className={inputClass}
+                  value={map.meanings?.[q.header] ?? ''}
+                  onChange={(e) =>
+                    setMeaning(q.header, e.target.value as ColumnMeaning)
+                  }
+                >
+                  <option value="" disabled>
+                    Choose
+                  </option>
+                  <option value="marks">
+                    Whether the payment came in or went out
+                  </option>
+                  <option value="none">Nothing about the direction</option>
+                </select>
+              </Field>
+            )
+          )}
           <p className="text-xs text-gray-500">
-            Outgoing payments are recognised by a minus or a debit/credit column
-            (Soll/Haben). Rows where neither says so clearly are not booked and
-            wait under Needs attention.
+            Your answers are kept for later files with exactly these columns.
+            Rows that do not say clearly whether the money came in are not
+            booked and wait under Needs attention.
           </p>
         </>
       )}
@@ -183,7 +265,7 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
         type="submit"
         size="sm"
         variant="primary"
-        disabled={run.isPending}
+        disabled={run.isPending || columns.isPlaceholderData}
       >
         {run.isPending
           ? 'Processing…'

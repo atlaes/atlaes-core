@@ -15,6 +15,7 @@ import {
 import { setInvoiceProviderForTests } from '../invoicing';
 import { StatementImportService } from '.';
 import { listStatements } from './overview';
+import { confirmLayout } from './test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let firmId = '';
@@ -113,7 +114,7 @@ describe('direction of a payment', () => {
         HEAD,
         `02.12.26;AUSZAHLUNG ${out.text};X;5.000,00;S`,
         `02.12.26;ERSTATTUNG ${paid.text};DRV;4.100,00;H`,
-        `02.12.26;ERSTATTUNG ${unclear.text};DRV;4.200,00;`
+        `02.12.26;ERSTATTUNG ${unclear.text};DRV;4.200,00;?`
       )
     );
     expect(next.state).toBe('done');
@@ -155,9 +156,11 @@ describe('direction of a payment', () => {
 
   it('is read from separate columns for debit and credit', async () => {
     const [inc, out] = [await newCase(), await newCase()];
+    const HEAD = 'Valuta;Verwendungszweck;Zahler;Betrag;Soll;Haben';
+    await confirmLayout(firmId, HEAD, {});
     const r = await upload(
       csv(
-        'Valuta;Verwendungszweck;Zahler;Betrag;Soll;Haben',
+        HEAD,
         `03.12.26;${inc.text};X;4.300,00;;4.300,00`,
         `03.12.26;${out.text};X;4.400,00;4.400,00;`
       )
@@ -168,12 +171,53 @@ describe('direction of a payment', () => {
   });
 });
 
+describe('a confirmed layout', () => {
+  it('is asked about again when a new column value may tell the direction', async () => {
+    const HEAD = 'Valuta;Verwendungszweck;Betrag;Info';
+    await confirmLayout(firmId, HEAD);
+    const good = await upload(csv(HEAD, `05.12.26;F1 ${tag};1,00;Beleg 17`));
+    expect(good.state).toBe('done');
+    const c = await newCase();
+    const next = await upload(
+      csv(HEAD, `06.12.26;${c.text};4.600,00;Ausgehende Zahlung`)
+    );
+    expect(next).toMatchObject({
+      state: 'needs_columns',
+      error: expect.stringContaining(
+        'Say what the column "Info" means (Ausgehende Zahlung).'
+      ),
+    });
+    expect(await booked(c.id)).toEqual([]);
+  });
+
+  it('does not count for other columns, nor for another firm', async () => {
+    const HEAD = 'Valuta;Verwendungszweck;Zahler;Betrag';
+    await confirmLayout(firmId, HEAD);
+    const row = `07.12.26;G1 ${tag};X;1,00`;
+    const more = await upload(csv(`${HEAD};Filiale`, `${row};Mitte`));
+    expect(more.state).toBe('needs_columns');
+    const [other] = await db
+      .insert(lawFirms)
+      .values({ name: `Other ${tag}`, active: true })
+      .returning();
+    const theirs = await StatementImportService.importStatement({
+      firmId: other.id,
+      userId,
+      fileName: 'konto.csv',
+      buf: csv(HEAD, row),
+    });
+    expect(theirs.state).toBe('needs_columns');
+  });
+});
+
 describe('the check against the file', () => {
   it('stays open when the parser loses rows', async () => {
+    const HEAD = 'Valuta;Verwendungszweck;Zahler;Betrag';
+    await confirmLayout(firmId, HEAD);
     // A stray quote swallows the rows up to the next one.
     const r = await upload(
       csv(
-        'Valuta;Verwendungszweck;Zahler;Betrag',
+        HEAD,
         `04.12.26;"E1 ${tag};X;1,00`,
         `04.12.26;E2 ${tag};X;2,00`,
         `04.12.26;E3" ${tag};X;3,00`

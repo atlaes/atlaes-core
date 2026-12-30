@@ -13,6 +13,7 @@ import {
   openTab,
   outcomeText,
   overdueText,
+  questionsToAsk,
   statementState,
   statementWarnings,
   uploadText,
@@ -271,5 +272,15 @@ describe("the firm's receipt", () => {
       text: 'Die Datei ist zu groß. Maximal 5 MB pro Datei.',
       retry: false,
     });
+  });
+});
+
+describe('questions about the columns', () => {
+  it('a column of marks makes the question about the minus superfluous', () => {
+    const column = { kind: 'column' as const, header: 'Typ', values: ['S'] };
+    const all = [column, { kind: 'signed' as const }];
+    expect(questionsToAsk(all, undefined)).toEqual(all);
+    expect(questionsToAsk(all, { Typ: 'none' })).toEqual(all);
+    expect(questionsToAsk(all, { Typ: 'marks' })).toEqual([column]);
   });
 });
