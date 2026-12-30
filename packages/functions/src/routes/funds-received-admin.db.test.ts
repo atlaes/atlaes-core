@@ -12,7 +12,8 @@ import {
   it,
   vi,
 } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { readFileSync } from 'fs';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import app from '../index';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
@@ -360,6 +361,114 @@ describe('bank statements', () => {
   });
 });
 
+describe('what a statement covers', () => {
+  const firm = async (name: string) => {
+    const [f] = await db
+      .insert(lawFirms)
+      .values({ name: `${name} ${tag}`, active: true })
+      .returning();
+    return f.id;
+  };
+  const coverageOf = async (id: string) =>
+    (await statementMonitoring()).find((m) => m.firm.id === id)!.coverage;
+
+  it('no future day, and no weeks between by a backdated value date', async () => {
+    const id = await firm('Backdated');
+    await send(
+      'manager',
+      'nov.csv',
+      file(
+        `02.11.26;02.11.26;C1 ${tag};X;1,00`,
+        `06.11.26;06.11.26;C2 ${tag};X;2,00`
+      ),
+      id
+    );
+    await send(
+      'manager',
+      'dez.csv',
+      file(
+        `14.12.26;04.11.26;C3 ${tag};X;3,00`,
+        `15.12.26;15.12.26;C4 ${tag};X;4,00`
+      ),
+      id
+    );
+    const seen = await coverageOf(id);
+    expect(seen.gaps).toEqual([{ from: '2026-11-09', to: '2026-12-11' }]);
+    expect(seen.unbrokenThrough).toBe('2026-11-06');
+
+    const next = await firm('Future');
+    const day = (n: number) =>
+      new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+    const german = day(400).split('-').reverse().join('.');
+    await send(
+      'manager',
+      'jahr.csv',
+      `Zeitraum: 01.12.2026 - ${german}\n${file(`01.12.26;01.12.26;C5 ${tag};X;5,00`)}`,
+      next
+    );
+    const { from, through } = await coverageOf(next);
+    expect(from).toBe('2026-12-01');
+    expect(through! >= day(-1) && through! <= day(1)).toBe(true);
+  });
+
+  it('the migration fills old imports by the same rule', async () => {
+    const id = await firm('Old import');
+    const old = async (name: string, ...rows: string[]) => {
+      const res = (await (
+        await send('manager', name, file(...rows), id)
+      ).json()) as any;
+      await db
+        .update(statementImports)
+        .set({
+          fileHash: null,
+          periodFrom: null,
+          periodTo: null,
+          periodSource: null,
+        })
+        .where(eq(statementImports.id, res.id));
+      return res.id as string;
+    };
+    const booked = await old(
+      'booked.csv',
+      `14.12.26;04.11.26;D1 ${tag};X;1,00`,
+      `15.12.2026;31.12.27;D2 ${tag};X;2,00`,
+      // No such day; it must not stop the migration.
+      `30.02.26;15.12.26;D3 ${tag};X;3,00`
+    );
+    const valued = await old(
+      'valued.csv',
+      `;01.12.26;D4 ${tag};X;1,00`,
+      `;31.12.27;D5 ${tag};X;2,00`
+    );
+    const text = readFileSync(
+      new URL(
+        '../drizzle/migrations/0084_statement_receipts.sql',
+        import.meta.url
+      ),
+      'utf8'
+    );
+    const backfill = text.split('--> statement-breakpoint').pop()!;
+    for (let i = 0; i < 2; i++) await db.execute(sql.raw(backfill));
+    const period = async (importId: string) =>
+      (
+        await db
+          .select()
+          .from(statementImports)
+          .where(eq(statementImports.id, importId))
+      )[0];
+    expect(await period(booked)).toMatchObject({
+      periodFrom: '2026-03-02',
+      periodTo: '2026-12-15',
+      periodSource: 'rows',
+    });
+    expect(await period(valued)).toMatchObject({
+      periodFrom: '2026-12-01',
+      periodTo: '2026-12-01',
+      periodSource: 'value_days',
+    });
+  });
+});
+
 describe('all payments', () => {
   it('lists every credit once, with its case and payout', async () => {
     const [a, b] = [await newCase(), await newCase()];
@@ -488,6 +597,43 @@ describe('yearly settlement of small refunds', () => {
     expect((await reopen()).status).toBe(200);
     expect((await reopen()).status).toBe(404);
     expect(year(await get('manager', '/small-refunds')).open.mandates).toBe(1);
+  });
+
+  it('CompanyPension payouts are listed and exported as before', async () => {
+    const c = await newCase('bav_cashout');
+    await record(c.id, 1000, '2022-03-01');
+    await sign(c.id);
+    const second = await record(c.id, 900, '2022-09-01');
+    // As on a payout from before the fee was corrected: small as well.
+    await db
+      .update(fundsReceipts)
+      .set({ smallRefund: true })
+      .where(eq(fundsReceipts.id, second.receipt.id));
+    await db
+      .update(fundsReceipts)
+      .set({ lawFirmFee: '178.50' })
+      .where(eq(fundsReceipts.claimId, c.id));
+    const list = await get('manager', '/small-refunds');
+    expect(own(list, c.id)).toMatchObject([
+      { state: 'listed', amountReceived: 1000, valueDate: '2022-03-01' },
+      { state: 'listed', amountReceived: 900, valueDate: '2022-09-01' },
+    ]);
+    expect(list.years.find((y: any) => y.year === 2022)).toMatchObject({
+      open: { mandates: 0, total: 0 },
+      listed: { mandates: 2, total: 357 },
+    });
+    for (const query of ['year=2022', 'year=2022&state=open']) {
+      const text = await (
+        await call('manager', 'GET', `/small-refunds.csv?${query}`)
+      ).text();
+      expect(text.split(c.id)).toHaveLength(3);
+    }
+    const settle = await call('manager', 'POST', '/small-refunds/settle', {
+      year: 2022,
+      claimIds: [c.id],
+      reference: 'RE 1',
+    });
+    expect(settle.status).toBe(409);
   });
 
   it('a fee kept back later under the old rule is not owed on top', async () => {

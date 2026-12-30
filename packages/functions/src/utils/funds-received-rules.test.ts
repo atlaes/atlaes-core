@@ -8,11 +8,13 @@ import {
   attentionLabel,
   canProcess,
   day,
+  gapText,
   monitoringText,
   openTab,
   outcomeText,
   overdueText,
   statementState,
+  statementWarnings,
   uploadText,
   visibleTabs,
 } from '../../../../apps/admin/lib/funds-received-rules';
@@ -101,11 +103,20 @@ describe('monitoring', () => {
     expect(monitoringText(firm())).toEqual([
       'Last upload 04.01.2027, 7 days ago.',
       'Bank activity covered from 01.12.2026 to 03.01.2027.',
-      'No statement covers: 11.12.2026 to 14.12.2026; 20.12.2026.',
     ]);
     expect(monitoringText(firm({ lastUpload: null }))).toEqual([
       'No bank statement uploaded yet.',
     ]);
+  });
+
+  it('warns about gaps, also when no statement is late', () => {
+    const gaps =
+      'Bank statements from Test firm are missing for 11.12.2026 to 14.12.2026; 20.12.2026. Get a statement for these days, or correct the period of the statement that covers them.';
+    expect(gapText(firm())).toBe(gaps);
+    expect(statementWarnings([firm({ overdue: false })])).toEqual([gaps]);
+    expect(statementWarnings([firm()])).toHaveLength(2);
+    const coverage = { ...firm().coverage, gaps: [] };
+    expect(statementWarnings([firm({ overdue: false, coverage })])).toEqual([]);
   });
 
   it('shows a day as it is written', () => {

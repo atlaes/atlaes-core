@@ -173,7 +173,9 @@ function ProcessForm({ statement: s }: { statement: BankStatement }) {
             </TableBody>
           </Table>
           <p className="text-xs text-gray-500">
-            Outgoing payments need a negative amount in the amount column.
+            Outgoing payments are recognised by a minus or a debit/credit column
+            (Soll/Haben). Rows where neither says so clearly are not booked and
+            wait under Needs attention.
           </p>
         </>
       )}

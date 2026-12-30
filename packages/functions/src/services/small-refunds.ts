@@ -21,6 +21,14 @@ import {
 import { payoutFeeConfig } from './payout-queue/config';
 import { toCsv } from './statement-import/overview';
 
+/**
+ * CompanyPension small refunds. false: as before this settlement, every
+ * small payout is listed and exported, and none is marked as settled here.
+ * true: the GPR rule, one fee per mandate, settled with the firm's invoice.
+ * Open question to the client.
+ */
+export const COMPANY_PENSION_SETTLED_ONCE_PER_MANDATE: boolean = false;
+
 export interface SmallRefund {
   claimId: string | null;
   clientId: string | null;
@@ -35,9 +43,10 @@ export interface SmallRefund {
   owed: number;
   /**
    * open: to be settled. retained: not owed, a later payout kept the fee
-   * back (before 30 Dec 2026). settled: on an invoice of the firm.
+   * back (before 30 Dec 2026). settled: on an invoice of the firm. listed:
+   * CompanyPension, only listed (COMPANY_PENSION_SETTLED_ONCE_PER_MANDATE).
    */
-  state: 'open' | 'retained' | 'settled';
+  state: 'open' | 'retained' | 'settled' | 'listed';
   settledAt: string | null;
   reference: string | null;
 }
@@ -70,9 +79,13 @@ export async function smallRefunds(tx: any = db): Promise<SmallRefund[]> {
   const list: SmallRefund[] = [];
   const seen = new Set<string>();
   for (const { receipt, claim } of receipts) {
-    if (!receipt.smallRefund || seen.has(claim.id)) continue;
+    const listed =
+      isBavCashout(claim) && !COMPANY_PENSION_SETTLED_ONCE_PER_MANDATE;
+    if (!receipt.smallRefund || (seen.has(claim.id) && !listed)) continue;
     seen.add(claim.id);
-    const mark = settled.find((s) => s.claimId === claim.id);
+    const mark = listed
+      ? undefined
+      : settled.find((s) => s.claimId === claim.id);
     const retained = receipts.some(
       (r: any) => r.claim.id === claim.id && Number(r.receipt.lawFirmFee) > 0
     );
@@ -90,7 +103,13 @@ export async function smallRefunds(tx: any = db): Promise<SmallRefund[]> {
       owed: mark
         ? Number(mark.amount)
         : (fee ?? payoutFeeConfig().lawFirmFeeEur),
-      state: mark ? 'settled' : retained ? 'retained' : 'open',
+      state: listed
+        ? 'listed'
+        : mark
+          ? 'settled'
+          : retained
+            ? 'retained'
+            : 'open',
       settledAt: mark?.settledAt.toISOString() ?? null,
       reference: mark?.reference ?? null,
     });
@@ -119,6 +138,8 @@ export interface SettlementYear {
   year: number;
   open: { mandates: number; total: number };
   settled: { mandates: number; total: number };
+  /** CompanyPension payouts, not mandates. */
+  listed: { mandates: number; total: number };
 }
 
 export function settlementYears(list: SmallRefund[]): SettlementYear[] {
@@ -134,11 +155,15 @@ export function settlementYears(list: SmallRefund[]): SettlementYear[] {
         year,
         open: sum(own.filter((r) => r.state === 'open')),
         settled: sum(own.filter((r) => r.state === 'settled')),
+        listed: sum(own.filter((r) => r.state === 'listed')),
       };
     });
 }
 
-/** All small refunds, one row per mandate; exporting changes nothing. */
+/**
+ * All small refunds; exporting changes nothing. What is to be settled
+ * includes the CompanyPension payouts, which have no other list.
+ */
 export async function smallRefundsCsv(opts: {
   year?: number;
   state?: string;
@@ -146,7 +171,9 @@ export async function smallRefundsCsv(opts: {
   const list = (await smallRefunds()).filter(
     (r) =>
       (!opts.year || r.year === opts.year) &&
-      (!opts.state || r.state === opts.state)
+      (!opts.state ||
+        r.state === opts.state ||
+        (opts.state === 'open' && r.state === 'listed'))
   );
   return toCsv([
     [
@@ -198,7 +225,7 @@ export async function settleSmallRefunds(input: {
     const list = await smallRefunds(tx);
     const rows = [...new Set(input.claimIds)].map((id) => {
       const r = list.find((x) => x.claimId === id);
-      if (!r || r.state === 'retained')
+      if (!r || r.state === 'retained' || r.state === 'listed')
         throw new SettlementError(
           'A selected case is no small refund to be settled. Reload the list.'
         );

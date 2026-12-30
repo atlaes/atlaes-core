@@ -109,6 +109,8 @@ function Year({ year, data }: { year: number; data: SmallRefunds }) {
       <p className="text-sm text-gray-900">
         To be settled: {mandates(sums.open.mandates)}, {eur(sums.open.total)}.
         Settled: {mandates(sums.settled.mandates)}, {eur(sums.settled.total)}.
+        {sums.listed.mandates > 0 &&
+          ` CompanyPension, not settled here: ${sums.listed.mandates} small ${sums.listed.mandates === 1 ? 'payout' : 'payouts'}, ${eur(sums.listed.total)}.`}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
@@ -141,7 +143,7 @@ function Year({ year, data }: { year: number; data: SmallRefunds }) {
         </TableHead>
         <TableBody>
           {rows.map((m, i) => (
-            <tr key={m.claimId ?? i} className="align-top">
+            <tr key={`${m.claimId}-${i}`} className="align-top">
               <Td>
                 {m.state === 'open' && m.claimId && (
                   <input
@@ -245,6 +247,7 @@ function SettlementState({ row }: { row: SmallRefund }) {
     },
   });
   if (row.state === 'open') return <>To be settled</>;
+  if (row.state === 'listed') return <>Listed only (CompanyPension)</>;
   if (row.state === 'retained')
     return <>Not owed: a later payout kept the fee back</>;
   const { claimId } = row;

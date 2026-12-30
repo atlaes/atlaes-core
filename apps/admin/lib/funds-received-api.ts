@@ -124,7 +124,8 @@ export interface SmallRefund {
   amountReceived: number | null;
   fee: number | null;
   owed: number;
-  state: 'open' | 'retained' | 'settled';
+  /** listed: CompanyPension payout, not settled here. */
+  state: 'open' | 'retained' | 'settled' | 'listed';
   settledAt: string | null;
   reference: string | null;
 }
@@ -134,7 +135,7 @@ interface Sum {
   total: number;
 }
 export interface SmallRefunds {
-  years: { year: number; open: Sum; settled: Sum }[];
+  years: { year: number; open: Sum; settled: Sum; listed: Sum }[];
   mandates: SmallRefund[];
 }
 

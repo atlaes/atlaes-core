@@ -62,7 +62,22 @@ export const overdueText = (m: FirmMonitoring): string | null =>
     ? `No bank statement from ${m.firm.name} for ${m.lastUpload.daysAgo} days (last upload ${day(m.lastUpload.day)}).`
     : null;
 
-/** Last upload and days covered are two facts and stay two sentences. */
+/** Working days no statement covers, whether or not one is late. */
+export const gapText = (m: FirmMonitoring): string | null =>
+  m.coverage.gaps.length
+    ? `Bank statements from ${m.firm.name} are missing for ${m.coverage.gaps.map(span).join('; ')}. Get a statement for these days, or correct the period of the statement that covers them.`
+    : null;
+
+/** Everything to warn staff about, per firm: late first, then gaps. */
+export const statementWarnings = (firms: FirmMonitoring[]): string[] =>
+  firms
+    .flatMap((m) => [overdueText(m), gapText(m)])
+    .filter((t): t is string => t !== null);
+
+/**
+ * Last upload and days covered are two facts and stay two sentences. Gaps
+ * are a warning of their own (`gapText`).
+ */
 export function monitoringText(m: FirmMonitoring): string[] {
   if (!m.lastUpload) return ['No bank statement uploaded yet.'];
   const c = m.coverage;
@@ -71,9 +86,6 @@ export function monitoringText(m: FirmMonitoring): string[] {
     c.through
       ? `Bank activity covered from ${day(c.from)} to ${day(c.through)}.`
       : 'No processed statement with a period yet.',
-    ...(c.gaps.length
-      ? [`No statement covers: ${c.gaps.map(span).join('; ')}.`]
-      : []),
   ];
 }
 
@@ -108,6 +120,7 @@ export const canProcess = (s: BankStatement): boolean =>
 
 export const PERIOD_SOURCES: Record<string, string> = {
   rows: 'first to last booking',
+  value_days: 'first to last value date, the file has no booking dates',
   file: 'stated in the file',
   staff: 'confirmed by staff',
 };
