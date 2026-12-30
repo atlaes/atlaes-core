@@ -645,6 +645,33 @@ describe('Claims Routes', () => {
       });
       expect((await put(Array(21).fill('A'))).status).toBe(400);
     });
+
+    it("saves the late spouse's employers on a surviving-spouse claim", async () => {
+      const { token } = await createTestUserWithToken();
+      const auth = { Authorization: `Bearer ${token}` };
+      const created = await request('POST', '/api/claims', {}, auth);
+      const { claim } = await created.json();
+      createdClaimIds.push(claim.id);
+      const url = `/api/claims/${claim.id}`;
+      const type = { claimType: 'surviving_spouse' };
+      expect((await request('PUT', url, type, auth)).status).toBe(200);
+      const saved = await request(
+        'PUT',
+        url,
+        {
+          lateSpouse: { firstName: 'Test', lastName: 'Person' },
+          employerNames: ['Muster GmbH', 'Beispiel AG'],
+        },
+        auth
+      );
+      expect(saved.status).toBe(200);
+      const read = await request('GET', url, undefined, auth);
+      expect((await read.json()).claim).toMatchObject({
+        claimType: 'surviving_spouse',
+        employerNames: ['Muster GmbH', 'Beispiel AG'],
+        lateSpouse: { firstName: 'Test' },
+      });
+    });
   });
 
   // ============================================================
