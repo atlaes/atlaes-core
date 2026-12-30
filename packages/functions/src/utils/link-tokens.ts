@@ -1,6 +1,7 @@
-import { and, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import { db } from './db';
 import {
+  auditLogs,
   lawFirmMembers,
   usedLinkTokens,
   users,
@@ -15,13 +16,13 @@ export const LINK_ALREADY_USED = 'This link has already been used';
  * its 15 minutes). Throws 'Invalid or expired magic link' for a bad or
  * expired token, a token without an id (issued before this change) and
  * LINK_ALREADY_USED for a second use. A link sent before its owner was
- * removed from the law firm counts as invalid.
+ * removed from the law firm or invited again counts as invalid.
  */
 export async function consumeMagicLinkToken(
   token: string
 ): Promise<{ email: string }> {
   const { email, jti, iat, exp } = AuthService.verifyMagicLinkToken(token);
-  if (!jti || (await removedFromFirmSince(email, iat)))
+  if (!jti || (await membershipChangedSince(email, iat)))
     throw new Error('Invalid or expired magic link');
   const taken = await db
     .insert(usedLinkTokens)
@@ -37,22 +38,44 @@ export async function consumeMagicLinkToken(
   return { email };
 }
 
-/** Removing a member is the last change to the membership row. */
-async function removedFromFirmSince(
+/**
+ * The owner was removed from the law firm, or invited (again), after the
+ * link was issued. The audit log has the time: the membership row also
+ * changes with the rights and the first sign-in.
+ */
+async function membershipChangedSince(
   email: string,
   iat: number
 ): Promise<boolean> {
-  const [row] = await db
-    .select({ id: lawFirmMembers.id })
+  const [member] = await db
+    .select({ userId: lawFirmMembers.userId, firmId: lawFirmMembers.lawFirmId })
     .from(lawFirmMembers)
     .innerJoin(users, eq(users.id, lawFirmMembers.userId))
+    .where(eq(users.email, email.trim().toLowerCase()))
+    .limit(1);
+  if (!member) return false;
+  const at = (action: string) =>
+    sql<
+      string | null
+    >`max(${auditLogs.createdAt}) filter (where ${auditLogs.action} = ${action})`;
+  const [row] = await db
+    .select({
+      removed: at('law_firm_member_removed'),
+      invited: at('law_firm_member_invited'),
+    })
+    .from(auditLogs)
     .where(
       and(
-        eq(users.email, email.trim().toLowerCase()),
-        eq(lawFirmMembers.active, false),
-        gte(lawFirmMembers.updatedAt, new Date(iat * 1000))
+        eq(auditLogs.resource, 'law_firm'),
+        eq(auditLogs.resourceId, member.firmId),
+        sql`${auditLogs.details} ->> 'memberUserId' = ${member.userId}`
       )
-    )
-    .limit(1);
-  return !!row;
+    );
+  const removed = row?.removed ? Date.parse(row.removed) : 0;
+  const invited = row?.invited ? Date.parse(row.invited) : 0;
+  // `iat` has whole seconds: the invitation's own link carries the second
+  // the invitation was recorded in.
+  return (
+    invited >= (iat + 1) * 1000 || (removed > invited && removed >= iat * 1000)
+  );
 }

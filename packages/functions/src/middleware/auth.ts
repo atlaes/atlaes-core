@@ -2,7 +2,7 @@ import { Context, Next } from 'hono';
 import { verify } from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
 import { getJwtSecret } from '../utils/env';
-import { logger } from '../utils/logger';
+import { logger, toErrorMeta } from '../utils/logger';
 import { db } from '../utils/db';
 import { users } from '../drizzle/schema/shared';
 
@@ -58,6 +58,14 @@ export async function privilegedSessionEnded(token: {
   );
 }
 
+/**
+ * The session could not be checked (database fault). Access stays closed,
+ * but with 503: on 401 the apps would drop the tokens and everybody would
+ * have to sign in again.
+ */
+export const SESSION_CHECK_FAILED =
+  'Your sign-in could not be checked right now. Please try again in a moment.';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -76,6 +84,7 @@ declare module 'hono' {
 }
 
 export const authMiddleware = async (c: Context, next: Next) => {
+  let decoded: any;
   try {
     const authHeader = c.req.header('Authorization');
 
@@ -90,7 +99,7 @@ export const authMiddleware = async (c: Context, next: Next) => {
     }
 
     // Verify JWT token
-    const decoded = verify(token, getJwtSecret()) as any;
+    decoded = verify(token, getJwtSecret());
 
     // Session tokens carry no `type`; the 2FA challenge and the e-mail
     // link tokens do and are not sessions.
@@ -103,26 +112,6 @@ export const authMiddleware = async (c: Context, next: Next) => {
     ) {
       return c.json({ error: 'Invalid token' }, 401);
     }
-
-    if (
-      decoded.emailVerified !== true &&
-      !(await unverifiedSessionStillValid(decoded.userId))
-    ) {
-      return c.json({ error: SESSION_ENDED }, 401);
-    }
-    if (await privilegedSessionEnded(decoded)) {
-      return c.json({ error: SESSION_ENDED }, 401);
-    }
-
-    // Set user context
-    c.set('user', {
-      id: decoded.userId,
-      email: decoded.email,
-      emailVerified: decoded.emailVerified || false,
-      role: decoded.role || 'user',
-    });
-
-    await next();
   } catch (error: any) {
     logger.error('Auth middleware error:', error);
 
@@ -137,6 +126,28 @@ export const authMiddleware = async (c: Context, next: Next) => {
 
     return c.json({ error: 'Authentication failed' }, 401);
   }
+
+  try {
+    if (
+      (decoded.emailVerified !== true &&
+        !(await unverifiedSessionStillValid(decoded.userId))) ||
+      (await privilegedSessionEnded(decoded))
+    )
+      return c.json({ error: SESSION_ENDED }, 401);
+  } catch (error) {
+    logger.error('Session check failed', toErrorMeta(error));
+    return c.json({ error: SESSION_CHECK_FAILED }, 503);
+  }
+
+  // Set user context
+  c.set('user', {
+    id: decoded.userId,
+    email: decoded.email,
+    emailVerified: decoded.emailVerified || false,
+    role: decoded.role || 'user',
+  });
+
+  await next();
 };
 
 /**
