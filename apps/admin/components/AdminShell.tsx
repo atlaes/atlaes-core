@@ -1,275 +1,284 @@
 'use client';
 
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
-  FileClock,
-  FileText,
-  Scale,
-  LogOut,
-  ExternalLink,
-  Home,
-  Settings,
-  Inbox,
-  Newspaper,
-  Building2,
-  ClipboardCheck,
   Banknote,
   CalendarClock,
-  Users,
+  ChevronDown,
+  ClipboardCheck,
+  FileClock,
+  FileText,
+  Home,
+  Inbox,
+  LogOut,
+  Menu,
+  Phone,
   Send,
+  Settings,
+  Users,
   type LucideIcon,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { useAuth, useCan } from '@/contexts/AuthContext';
-import { getStats } from '@/lib/admin-api';
+import {
+  SERVICES,
+  isActive,
+  menuFor,
+  serviceOf,
+  type MenuBadge,
+  type MenuEntry,
+} from '@/lib/admin-menu';
 import { getLetterCount } from '@/lib/letters-api';
+import {
+  PAYOUT_ATTENTION_KEY,
+  getPayoutAttention,
+} from '@/lib/payouts-overview-api';
 import {
   getUnmatchedPayments,
   UNMATCHED_PAYMENTS_KEY,
 } from '@/lib/reconciliation-api';
-import { FOLLOW_UP_COUNTS_KEY, getFollowUpCounts } from '@/lib/follow-ups-api';
-import {
-  OUTSTANDING_COUNT_KEY,
-  getOutstandingRefundCount,
-} from '@/lib/refund-documents-api';
 
-interface NavItem {
-  href: string;
-  label: string;
-  icon: LucideIcon;
-  count: number | undefined;
-  active: boolean;
-}
-
-/** Pages with their own capability; every other one is case work. */
-const NEEDS: Record<string, string> = {
-  '/home': 'calls.work',
-  '/follow-ups': 'calls.work',
-  '/partners': 'partners.manage',
-  '/law-firms': 'law_firm_members.manage',
-  '/settings': 'settings.edit',
+const ICONS: Record<string, LucideIcon> = {
+  home: Home,
+  claims: FileText,
+  'follow-ups': CalendarClock,
+  'drv-calls': Phone,
+  letters: Inbox,
+  payments: Banknote,
+  payouts: Send,
+  'outstanding-documents': FileClock,
+  'eligibility-leads': ClipboardCheck,
+  partners: Users,
+  settings: Settings,
 };
 
+/** What waits for a decision, for the three entries that say so. */
+function useBadges(casework: boolean): Record<MenuBadge, number | undefined> {
+  // Counters of pages the role cannot open are not requested.
+  const options = { enabled: casework, refetchInterval: 60_000 };
+  const letters = useQuery({
+    queryKey: ['admin-letter-count'],
+    queryFn: getLetterCount,
+    ...options,
+  });
+  const funds = useQuery({
+    queryKey: UNMATCHED_PAYMENTS_KEY,
+    queryFn: getUnmatchedPayments,
+    ...options,
+  });
+  const payouts = useQuery({
+    queryKey: PAYOUT_ATTENTION_KEY,
+    queryFn: getPayoutAttention,
+    ...options,
+  });
+  return {
+    letters: letters.data,
+    funds: funds.data?.length,
+    payouts: payouts.data,
+  };
+}
+
+/** ATLAES with the active service; the others are a click away. */
+function ServiceHeader({
+  pathname,
+  can,
+}: {
+  pathname: string;
+  can: (capability: string) => boolean;
+}) {
+  const box = useRef<HTMLDetailsElement>(null);
+  const active = serviceOf(pathname);
+  const services = SERVICES.map((s) => ({
+    ...s,
+    entries: s.entries.filter((e) => can(e.needs)),
+  })).filter((s) => s.key === 'gpr' || s.entries.length > 0);
+  const close = () => box.current?.removeAttribute('open');
+  useEffect(close, [pathname]);
+  useEffect(() => {
+    const outside = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) close();
+    };
+    document.addEventListener('click', outside);
+    return () => document.removeEventListener('click', outside);
+  }, []);
+  return (
+    <div>
+      <Link
+        href="/home"
+        className="block text-sm font-semibold text-brand-dark"
+      >
+        ATLAES
+      </Link>
+      {services.length === 1 ? (
+        <span className="block text-xs text-gray-500">{active.label}</span>
+      ) : (
+        <details ref={box} className="relative">
+          <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-gray-500 hover:text-gray-900">
+            {active.label}
+            <ChevronDown className="h-3 w-3" />
+          </summary>
+          <div className="absolute left-0 z-20 mt-1 w-52 rounded-md border border-gray-200 bg-white py-1 shadow-lg">
+            {services.map((s) =>
+              s.key === 'gpr' ? (
+                <Link
+                  key={s.key}
+                  href="/home"
+                  onClick={close}
+                  className="block px-3 py-1.5 text-sm text-gray-900 hover:bg-gray-50"
+                >
+                  {s.label}
+                </Link>
+              ) : (
+                <div
+                  key={s.key}
+                  className="mt-1 border-t border-gray-100 px-3 pt-1.5"
+                >
+                  <p className="text-xs text-gray-500">{s.label}</p>
+                  {s.entries.map((e) => (
+                    <Link
+                      key={e.key}
+                      href={e.href}
+                      onClick={close}
+                      className="block py-1.5 text-sm text-gray-900 hover:underline"
+                    >
+                      {e.label}
+                    </Link>
+                  ))}
+                </div>
+              )
+            )}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function EntryRow({
+  entry,
+  pathname,
+  count,
+  onOpen,
+}: {
+  entry: MenuEntry;
+  pathname: string;
+  count: number | undefined;
+  onOpen: () => void;
+}) {
+  const active = isActive(entry, pathname);
+  const Icon = ICONS[entry.key];
+  return (
+    <div
+      className={`flex items-center rounded-md pr-2.5 text-sm ${
+        active
+          ? 'bg-brand-light font-medium text-brand-dark'
+          : 'text-gray-700 hover:bg-gray-50'
+      }`}
+    >
+      <Link
+        href={entry.href}
+        onClick={onOpen}
+        aria-current={active ? 'page' : undefined}
+        className="flex min-w-0 flex-1 items-center gap-2 py-2 pl-2.5"
+      >
+        {Icon && <Icon className="h-4 w-4 flex-none" />}
+        {entry.label}
+      </Link>
+      {!!count && (
+        <Link
+          href={entry.badgeHref ?? entry.href}
+          onClick={onOpen}
+          aria-label={`${entry.label}: ${count} waiting`}
+          className="rounded-full bg-gray-100 px-1.5 text-xs tabular-nums text-gray-600 hover:bg-gray-200"
+        >
+          {count}
+        </Link>
+      )}
+    </div>
+  );
+}
+
 /**
- * Persistent left rail for the ops side. Queues carry their count; the
- * portal link only shows for admins who hold a firm membership (checked by
- * the portal itself, so here it is a plain link).
+ * The frame of the ops side: header with the service, the menu of the role
+ * (lib/admin-menu.ts) and the page.
  */
 export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { user, logout } = useAuth();
   const can = useCan();
-  // Counters of pages the role cannot open are not requested.
-  const casework = can('cases.work');
-  const stats = useQuery({
-    queryKey: ['admin-stats'],
-    queryFn: getStats,
-    enabled: casework,
-  });
-  const letters = useQuery({
-    queryKey: ['admin-letter-count'],
-    queryFn: getLetterCount,
-    enabled: casework,
-    refetchInterval: 60_000,
-  });
-  const payments = useQuery({
-    queryKey: UNMATCHED_PAYMENTS_KEY,
-    queryFn: getUnmatchedPayments,
-    enabled: casework,
-    refetchInterval: 60_000,
-  });
-  const followUps = useQuery({
-    queryKey: FOLLOW_UP_COUNTS_KEY,
-    queryFn: getFollowUpCounts,
-    refetchInterval: 60_000,
-  });
-  const outstanding = useQuery({
-    queryKey: OUTSTANDING_COUNT_KEY,
-    queryFn: getOutstandingRefundCount,
-    enabled: casework,
-    refetchInterval: 60_000,
-  });
-  const followUpsDue = followUps.data
-    ? followUps.data.office + (followUps.data.client ?? 0)
-    : 0;
+  const badges = useBadges(can('cases.work'));
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [pathname]);
 
-  const pages: NavItem[] = [
-    {
-      href: '/home',
-      label: 'Home',
-      icon: Home,
-      count: undefined,
-      active: pathname.startsWith('/home'),
-    },
-    {
-      href: '/claims',
-      label: 'Claims',
-      icon: FileText,
-      count: stats.data?.submitted,
-      active: pathname.startsWith('/claims'),
-    },
-    {
-      href: '/follow-ups',
-      label: 'Follow-ups',
-      icon: CalendarClock,
-      count: followUpsDue || undefined,
-      active: pathname.startsWith('/follow-ups'),
-    },
-    {
-      href: '/letters',
-      label: 'DRV letters',
-      icon: Inbox,
-      count: letters.data,
-      active: pathname.startsWith('/letters'),
-    },
-    {
-      href: '/payouts',
-      label: 'Payouts',
-      icon: Send,
-      count: undefined,
-      active: pathname.startsWith('/payouts'),
-    },
-    {
-      href: '/payments',
-      label: 'Unmatched payments',
-      icon: Banknote,
-      count: payments.data?.length || undefined,
-      active: pathname.startsWith('/payments'),
-    },
-    {
-      href: '/outstanding-documents',
-      label: 'Outstanding documents',
-      icon: FileClock,
-      count: outstanding.data || undefined,
-      active: pathname.startsWith('/outstanding-documents'),
-    },
-    {
-      href: '/eligibility-leads',
-      label: 'Eligibility leads',
-      icon: ClipboardCheck,
-      count: undefined,
-      active: pathname.startsWith('/eligibility-leads'),
-    },
-    {
-      href: '/partners',
-      label: 'Partners',
-      icon: Users,
-      count: undefined,
-      active: pathname.startsWith('/partners'),
-    },
-    {
-      href: '/law-firms',
-      label: 'Law firms',
-      icon: Scale,
-      count: stats.data?.lawFirm,
-      active: pathname.startsWith('/law-firms'),
-    },
-    {
-      href: '/providers',
-      label: 'bAV providers',
-      icon: Building2,
-      count: undefined,
-      active: pathname.startsWith('/providers'),
-    },
-    {
-      href: '/blog',
-      label: 'Blog',
-      icon: Newspaper,
-      count: undefined,
-      active: pathname.startsWith('/blog'),
-    },
-    {
-      href: '/settings',
-      label: 'Settings',
-      icon: Settings,
-      count: undefined,
-      active: pathname.startsWith('/settings'),
-    },
-  ];
-  const items = pages.filter((it) => can(NEEDS[it.href] ?? 'cases.work'));
+  const nav = (
+    <nav aria-label="Main" className="space-y-4">
+      {menuFor(can, user?.staffRole).map((g) => (
+        <div key={g.label}>
+          <p className="mb-1 px-2.5 text-xs text-gray-400">{g.label}</p>
+          <div className="space-y-0.5">
+            {g.entries.map((e) => (
+              <EntryRow
+                key={e.key}
+                entry={e}
+                pathname={pathname}
+                count={e.badge && badges[e.badge]}
+                onOpen={() => setOpen(false)}
+              />
+            ))}
+          </div>
+        </div>
+      ))}
+    </nav>
+  );
+  const account = (
+    <>
+      <p className="truncate text-xs text-gray-500" title={user?.email}>
+        {user?.email}
+      </p>
+      <button
+        type="button"
+        onClick={logout}
+        className="mt-1 flex items-center gap-1 text-xs text-gray-600 hover:text-gray-900"
+      >
+        <LogOut className="h-3.5 w-3.5" />
+        Sign out
+      </button>
+    </>
+  );
 
   return (
     <div className="flex min-h-screen">
       <aside className="hidden w-56 flex-none flex-col border-r border-gray-200 bg-white md:flex">
         <div className="border-b border-gray-200 px-4 py-4">
-          <Link href="/home" className="block">
-            <span className="block text-sm font-semibold text-brand-dark">
-              CompanyPension
-            </span>
-            <span className="block text-xs text-gray-500">Operations</span>
-          </Link>
+          <ServiceHeader pathname={pathname} can={can} />
         </div>
-        <nav className="flex-1 space-y-0.5 px-2 py-3">
-          {items.map((it) => (
-            <Link
-              key={it.href}
-              href={it.href}
-              className={`flex items-center justify-between rounded-md px-2.5 py-2 text-sm ${
-                it.active
-                  ? 'bg-brand-light font-medium text-brand-dark'
-                  : 'text-gray-700 hover:bg-gray-50'
-              }`}
-            >
-              <span className="flex items-center gap-2">
-                <it.icon className="h-4 w-4" />
-                {it.label}
-              </span>
-              {typeof it.count === 'number' && it.count > 0 && (
-                <span className="rounded-full bg-gray-100 px-1.5 text-xs tabular-nums text-gray-600">
-                  {it.count}
-                </span>
-              )}
-            </Link>
-          ))}
-          {casework && (
-            <Link
-              href="/portal"
-              className="mt-2 flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-gray-700 hover:bg-gray-50"
-            >
-              <ExternalLink className="h-4 w-4" />
-              Partner portal
-            </Link>
-          )}
-        </nav>
-        <div className="border-t border-gray-200 px-4 py-3">
-          <p className="truncate text-xs text-gray-500" title={user?.email}>
-            {user?.email}
-          </p>
-          <button
-            onClick={logout}
-            className="mt-1 flex items-center gap-1 text-xs text-gray-600 hover:text-gray-900"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign out
-          </button>
-        </div>
+        <div className="flex-1 px-2 py-3">{nav}</div>
+        <div className="border-t border-gray-200 px-4 py-3">{account}</div>
       </aside>
 
       <div className="min-w-0 flex-1">
         {/* Phone header */}
-        <header className="flex items-center justify-between gap-4 border-b border-gray-200 bg-white px-4 py-2 md:hidden">
-          <span className="flex-none text-sm font-semibold text-brand-dark">
-            CompanyPension
-          </span>
-          {/* Scrolls on its own rather than widening the page. */}
-          <nav className="flex min-w-0 gap-3 overflow-x-auto whitespace-nowrap text-sm">
-            {items.map((it) => (
-              <Link key={it.href} href={it.href} className="text-gray-700">
-                {it.label}
-                {it.count ? ` (${it.count})` : ''}
-              </Link>
-            ))}
-            {casework && (
-              <Link href="/portal" className="text-gray-700">
-                Portal
-              </Link>
-            )}
-            <button onClick={logout} className="text-gray-500">
-              Sign out
+        <header className="border-b border-gray-200 bg-white px-4 py-2 md:hidden">
+          <div className="flex items-center justify-between gap-4">
+            <ServiceHeader pathname={pathname} can={can} />
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
+              className="flex items-center gap-1 rounded-md px-2 py-2 text-sm text-gray-700"
+            >
+              <Menu className="h-4 w-4" />
+              Menu
             </button>
-          </nav>
+          </div>
+          {open && (
+            <div className="space-y-4 border-t border-gray-100 py-3">
+              {nav}
+              <div className="px-2.5">{account}</div>
+            </div>
+          )}
         </header>
         <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6">{children}</main>
       </div>

@@ -48,3 +48,11 @@ export async function getPayoutOverview(): Promise<PayoutOverview> {
   const { data } = await apiClient.get('/admin/payout/overview');
   return { today: data.today, counts: data.counts, rows: data.rows };
 }
+
+export const PAYOUT_ATTENTION_KEY = [...PAYOUT_OVERVIEW_KEY, 'attention'];
+
+/** Payouts that need attention, for the menu. */
+export async function getPayoutAttention(): Promise<number> {
+  const { data } = await apiClient.get('/admin/payout/overview/counts');
+  return data.counts.attention;
+}

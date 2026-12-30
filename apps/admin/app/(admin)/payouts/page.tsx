@@ -1,7 +1,8 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Send } from 'lucide-react';
 import {
@@ -163,6 +164,17 @@ export default function PayoutsOverviewPage() {
   const [search, setSearch] = useState('');
   const [method, setMethod] = useState<Method>('all');
   const [status, setStatus] = useState<string>('all');
+
+  // The badge in the menu opens exactly the payouts it counts.
+  const params = useSearchParams();
+  useEffect(() => {
+    if (params.get('focus') !== 'attention') return;
+    setTab('open');
+    setFocus('attention');
+    setSearch('');
+    setMethod('all');
+    setStatus('all');
+  }, [params]);
 
   const rows = useMemo(() => {
     if (!q.data) return [];
