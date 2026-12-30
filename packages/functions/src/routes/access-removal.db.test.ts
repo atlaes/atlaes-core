@@ -31,6 +31,8 @@ import {
 import { claimCorrespondence, claimsTable } from '../drizzle/schema/claims';
 import { LawFirmService } from '../services/law-firm';
 import { createChallengeToken } from '../services/totp/service';
+import { securityHeaders } from '../middleware/security';
+import { env } from '../utils/env';
 import admin from './admin';
 import auth from './auth';
 import authTwoFactor from './auth-2fa';
@@ -39,6 +41,7 @@ import lawFirm from './law-firm';
 
 const tag = `rm${Math.random().toString(36).slice(2, 8)}`;
 const app = new Hono();
+app.use('*', securityHeaders);
 app.route('/api/auth/2fa', authTwoFactor);
 app.route('/api/auth', auth);
 app.route('/api/admin', admin);
@@ -363,6 +366,20 @@ describe('file links', () => {
     const link = await fileLink(tokens.accessToken);
     const token = link.split('/').pop()!;
     expect((await get('/api/law-firm/me', token)).status).toBe(401);
+  });
+
+  it('can be previewed in the admin app only, the refusal too', async () => {
+    const { member, tokens } = await makeMember();
+    const link = await fileLink(tokens.accessToken);
+    for (const status of [200, 403]) {
+      if (status === 403) await remove(member.id);
+      const res = await get(link);
+      expect(res.status).toBe(status);
+      expect(res.headers.get('x-frame-options')).toBeNull();
+      expect(res.headers.get('content-security-policy')).toBe(
+        `frame-ancestors ${env.ADMIN_URL}`
+      );
+    }
   });
 
   it('never show an uploaded page inside the browser', async () => {

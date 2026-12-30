@@ -110,6 +110,9 @@ const INLINE = /^(application\/pdf|image\/(png|jpe?g|webp|gif|heic))$/i;
 files.get('/:token', async (c) => {
   c.header('Cache-Control', 'private, no-store');
   c.header('Referrer-Policy', 'no-referrer');
+  // The admin app previews files in a frame; nobody else may.
+  c.header('X-Frame-Options', undefined);
+  c.header('Content-Security-Policy', `frame-ancestors ${env.ADMIN_URL}`);
   const link = readFileLink(c.req.param('token'));
   if (!link)
     return c.text(
@@ -138,9 +141,6 @@ files.get('/:token', async (c) => {
       /[^\w. -]/g,
       '_'
     );
-    // The admin app previews files in a frame; nobody else may.
-    c.res.headers.delete('X-Frame-Options');
-    c.header('Content-Security-Policy', `frame-ancestors ${env.ADMIN_URL}`);
     c.header(
       'Content-Disposition',
       `${inline ? 'inline' : 'attachment'}; filename="${name}"`
