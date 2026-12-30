@@ -3,7 +3,15 @@
  * confirm, what is refused, and how a manager takes a wrong answer and the
  * bookings of a file back.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { readFileSync } from 'fs';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import app from '../index';
@@ -21,6 +29,7 @@ import {
   statementLines,
 } from '../drizzle/schema/payout-queue';
 import { setInvoiceProviderForTests } from '../services/invoicing';
+import { trustFiles } from '../services/statement-import/test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 const NIL = '00000000-0000-4000-8000-000000000000';
@@ -144,6 +153,8 @@ afterAll(() => {
 });
 
 describe('a wrong saved answer', () => {
+  beforeEach(trustFiles);
+
   it('is seen, withdrawn and corrected by a manager; the next file waits', async () => {
     const firm = await newFirm();
     const cases = [];
@@ -325,6 +336,10 @@ describe('a wrong saved answer', () => {
 });
 
 describe('before staff confirm', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('they see what the answers do to the whole file', async () => {
     const firm = await newFirm();
     const rows = Array.from(
@@ -383,23 +398,23 @@ describe('before staff confirm', () => {
     ],
     [
       'a balance by its values',
-      'Valuta;Zweck;Umsatz;Stand',
+      'Valuta;Zweck;Umsatz;Endwert',
       ['100,00;1.100,00', '-50,00;1.050,00', '20,00;1.070,00'],
-      'Stand',
+      'Endwert',
       'running balance',
     ],
     [
       'the same, newest row first',
-      'Valuta;Zweck;Umsatz;Stand',
+      'Valuta;Zweck;Umsatz;Endwert',
       ['20,00;1.070,00', '-50,00;1.050,00', '100,00;1.100,00'],
-      'Stand',
+      'Endwert',
       'running balance',
     ],
     [
       'a balance next to two columns',
-      'Valuta;Zweck;Soll;Haben;Stand',
+      'Valuta;Zweck;Soll;Haben;Endwert',
       [';100,00;1.100,00', '50,00;;1.050,00', ';20,00;1.070,00'],
-      'Stand',
+      'Endwert',
       'running balance',
     ],
     [
@@ -414,7 +429,7 @@ describe('before staff confirm', () => {
       'Valuta;Zweck;Betrag;Lastschriftbetrag',
       ['100,00;', '200,00;200,00'],
       'Betrag',
-      'shows outgoing ones',
+      'No row of this file would count as outgoing',
     ],
   ])('refuses %s', async (_name, head, values, amount, why) => {
     const firm = await newFirm();
@@ -440,14 +455,15 @@ describe('before staff confirm', () => {
     expect(layouts.some((l: any) => l.firm.id === firm)).toBe(false);
   });
 
-  it('accepts the right columns, also with incoming payments only', async () => {
+  it('accepts the right columns', async () => {
     const firm = await newFirm();
     const cases = [await newCase(firm), await newCase(firm)];
     const one = await upload(
       firm,
       'only-in.csv',
       'Valuta;Zweck;Soll;Haben;Saldo',
-      `01.12.26;${cases[0].text};;2.101,00;5.101,00`
+      `01.12.26;${cases[0].text};;2.101,00;5.101,00`,
+      `02.12.26;Rent ${tag};1,00;;5.100,00`
     );
     expect((await process(one.id, { ...MAP, amount: 'Haben' })).status).toBe(
       200
@@ -473,7 +489,8 @@ describe('before staff confirm', () => {
       firm,
       'ok.csv',
       HEAD,
-      `01.12.26;${a.text};;2.201,00`
+      `01.12.26;${a.text};;2.201,00`,
+      `01.12.26;Fee ${tag};1,00;`
     );
     await process(id, { ...MAP, amount: 'Haben' });
     for (const [i, again] of ['Valuta;Zweck;Haben;Soll', HEAD].entries()) {
@@ -496,6 +513,8 @@ describe('before staff confirm', () => {
 });
 
 describe('undoing an upload', () => {
+  beforeEach(trustFiles);
+
   it('undoes every booking, but none the client has signed for', async () => {
     const firm = await newFirm();
     const cases = [];

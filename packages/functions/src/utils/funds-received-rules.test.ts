@@ -14,7 +14,8 @@ import {
   outcomeText,
   overdueText,
   effectGroups,
-  effectWarning,
+  effectPeriod,
+  overrideText,
   layoutText,
   questionsToAsk,
   statementState,
@@ -67,6 +68,7 @@ const statement = (over: Partial<BankStatement> = {}): BankStatement => ({
   uploadedAt: null,
   uploadedBy: null,
   uploadedVia: 'firm',
+  override: null,
   state: 'done',
   error: null,
   stored: true,
@@ -301,16 +303,26 @@ describe('what confirming would do', () => {
     incoming: { count: 2, total: 1234.5, rows: [row] },
     outgoing: { count: outgoing, total: outgoing * 10, rows: [] },
     unclear: { count: 1, rows: [] },
+    period: { from: '2026-12-01', to: '2026-12-05' },
   });
 
-  it('says number and total, and warns when nothing goes out', () => {
+  it('says number, total and period', () => {
     expect(effectGroups(effect(3)).map((g) => g.label)).toEqual([
       'Incoming: 2, €1,234.50',
       'Outgoing, not booked: 3, €30.00',
       'Unclear, waits under Needs attention: 1',
     ]);
-    expect(effectWarning(effect(3))).toBeNull();
-    expect(effectWarning(effect(0))).toContain('No row would count');
+    expect(effectPeriod(effect(3))).toBe(
+      'Bookings from 01.12.2026 to 05.12.2026.'
+    );
+    expect(effectPeriod({ ...effect(3), period: null })).toContain('No row');
+  });
+
+  it('says why a refused file was booked', () => {
+    expect(overrideText('checked', 'm@example.com')).toBe(
+      'The bank statement was refused and booked by a manager (m@example.com): checked'
+    );
+    expect(overrideText('checked')).toContain('by a manager: checked');
   });
 
   it('puts a saved answer into sentences', () => {

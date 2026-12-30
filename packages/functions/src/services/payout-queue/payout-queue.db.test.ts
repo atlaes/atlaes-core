@@ -3,7 +3,7 @@
  * receipt + release (payout-flow) + invoice → signed release → payout
  * queue → mark paid → paid out. Uses the default firm seeded by 0010.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { users } from '../../drizzle/schema/shared';
@@ -27,6 +27,7 @@ import { PayoutOnHoldError, PayoutQueueService } from '.';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { DEFAULT_LAW_FIRM_ID } from '../law-firm';
 import { publishedDecision } from '../../test/payout';
+import { trustFiles } from '../statement-import/test-layout';
 
 const FIRM = DEFAULT_LAW_FIRM_ID;
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
@@ -60,6 +61,7 @@ const fakeProvider: InvoiceProvider = {
   },
 };
 
+beforeEach(trustFiles);
 beforeAll(async () => {
   process.env.ATLAES_IBAN = 'DE02100100100006820101';
   clearPayoutAccountCache();

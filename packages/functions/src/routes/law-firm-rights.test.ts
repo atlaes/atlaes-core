@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { Hono } from 'hono';
@@ -33,7 +33,10 @@ import { lawFirmPayouts } from './law-firm-payouts';
 import admin from './admin';
 import { listOwnDocuments } from '../services/own-documents';
 import { AuthService } from '../utils/auth';
-import { confirmLayout } from '../services/statement-import/test-layout';
+import {
+  confirmLayout,
+  trustFiles,
+} from '../services/statement-import/test-layout';
 
 // Rights per person in the law-firm portal (migration 0064).
 //   pnpm vitest run src/routes/law-firm-rights.test.ts
@@ -191,6 +194,7 @@ async function makeLetter(letterType: 'refund_decision' | 'other') {
   return corr.id;
 }
 
+beforeEach(trustFiles);
 describe('law firm rights per person', () => {
   beforeAll(async () => {
     client = postgres(TEST_DATABASE_URL, { max: 5 });

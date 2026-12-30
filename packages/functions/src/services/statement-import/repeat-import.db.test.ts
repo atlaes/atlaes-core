@@ -9,6 +9,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -35,6 +36,7 @@ import {
   type InvoiceProvider,
 } from '../invoicing';
 import { reliableCount, StatementImportService } from '.';
+import { trustFiles } from './test-layout';
 
 const tag = Math.random().toString(36).slice(2, 8).toUpperCase();
 let firmId = '';
@@ -115,6 +117,7 @@ const queued = async () =>
     (l) => l.firm?.id === firmId
   );
 
+beforeEach(trustFiles);
 beforeAll(async () => {
   setInvoiceProviderForTests(lexware);
   const [f] = await db

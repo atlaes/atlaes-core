@@ -3,7 +3,10 @@
  * (N..), all made up: whatever a file
  * looks like, money that went out is never matched, booked or shown as
  * received. Every file is run twice through the real import: as the first
- * upload of the firm, and after staff answered what they are asked.
+ * upload of the firm, and after staff answered what they are asked. Where
+ * the file shows no outgoing row, a manager confirms its figures. Then the
+ * 20 wrong answers (W..) and four second tables (X..) of the fourth review:
+ * without a manager none of them gets an outgoing row through.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
@@ -39,8 +42,10 @@ interface Layout {
   allWait?: true;
   /** The file is refused, or only this choice of columns. */
   refused?: 'file' | 'choice';
+  /** The right answers, but only a manager can have it booked. */
+  manager?: true;
   /** A heading in the middle: before this row, the whole table row. */
-  again?: { before: number; cells: Cell[] };
+  again?: { before: number; cells: Cell[] | Cell[][] };
 }
 
 const signed = { amountSigned: true };
@@ -87,6 +92,7 @@ const LAYOUTS: Layout[] = [
       ['out', '1.304,00- EUR'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '04 brackets',
@@ -98,6 +104,7 @@ const LAYOUTS: Layout[] = [
       ['out', '[1.403,00]'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '04b minus written twice',
@@ -110,6 +117,7 @@ const LAYOUTS: Layout[] = [
       ['out', '--1.410,00'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: '05 mark behind the amount',
@@ -295,8 +303,8 @@ const LAYOUTS: Layout[] = [
     id: '25 Betrag, S/H, Saldo, S/H',
     head: ['Betrag', 'S/H', 'Saldo', 'S/H'],
     rows: [
-      ['in', '1.000,00', 'H', '9.000,00', 'S'],
-      ['out', '1.100,00', 'S', '9.000,00', 'H'],
+      ['in', '1.000,00', 'H', '100,00', 'S'],
+      ['out', '1.100,00', 'S', '1.200,00', 'S'],
     ],
   },
   {
@@ -495,6 +503,7 @@ const LAYOUTS: Layout[] = [
       ['in', '1,060.00'],
     ],
     staff: signed,
+    manager: true,
   },
   {
     id: 'N09 nothing and next to nothing',
@@ -666,7 +675,14 @@ function fileOf(l: Layout, texts: string[]): Buffer {
     ['Valuta', 'Verwendungszweck', ...l.head],
     ...l.rows.map(([, ...cells], i) => [`0${i + 1}.12.26`, texts[i], ...cells]),
   ];
-  if (l.again) table.splice(1 + l.again.before, 0, l.again.cells);
+  if (l.again) {
+    const { cells } = l.again;
+    table.splice(
+      1 + l.again.before,
+      0,
+      ...(Array.isArray(cells[0]) ? (cells as Cell[][]) : [cells as Cell[]])
+    );
+  }
   if (l.xlsx)
     return makeXlsx(table.map((r, i) => xlsxRow(r, i + 1)).join(''), []);
   return Buffer.from(
@@ -741,9 +757,18 @@ async function run(l: Layout) {
     unanswered = (await StatementImportService.getImport(null, first.id))!
       .state;
   }
-  const said = await StatementImportService.process(first.id, userId, {
-    columnMap: { ...map, ...l.staff },
+  const columnMap = { ...map, ...l.staff };
+  let said = await StatementImportService.process(first.id, userId, {
+    columnMap,
   });
+  const refusedFirst = said;
+  if (said && l.manager) {
+    expect(await booked()).toEqual(l.rows.map(() => false));
+    said = await StatementImportService.process(first.id, userId, {
+      columnMap,
+      override: { reason: 'Compared with the PDF', incoming: effect!.incoming },
+    });
+  }
   const done = (await StatementImportService.getImport(null, first.id))!;
   const { payments } = await incomingPayments({ all: true });
   return {
@@ -752,6 +777,7 @@ async function run(l: Layout) {
     refusals,
     effect,
     said,
+    refusedFirst,
     done,
     booked: await booked(),
     payments,
@@ -759,7 +785,7 @@ async function run(l: Layout) {
   };
 }
 
-const totals = { booked: 0, waits: 0, refused: 0 };
+const totals = { booked: 0, byManager: 0, waits: 0, refused: 0 };
 const INCOMING = [1000, 1050, 1060];
 
 beforeAll(async () => {
@@ -813,6 +839,9 @@ describe('no outgoing payment is ever received', () => {
     }
 
     expect(r.said).toBeNull();
+    if (l.manager)
+      expect(r.refusedFirst).toContain('No row of this file would count');
+    else expect(r.refusedFirst).toBeNull();
     expect(r.done.state).toBe('done');
     const lines = r.done.lines;
     expect(lines).toHaveLength(l.rows.length);
@@ -848,7 +877,7 @@ describe('no outgoing payment is ever received', () => {
       outgoing: { count: n('debit') },
       unclear: { count: n('invalid') },
     });
-    totals[received ? 'booked' : 'waits']++;
+    totals[l.manager ? 'byManager' : received ? 'booked' : 'waits']++;
   });
 
   // Booked as received before the direction had to be established: staff only
@@ -866,6 +895,7 @@ describe('no outgoing payment is ever received', () => {
     const l = LAYOUTS.find((x) => x.id === id)!;
     const r = await run({
       ...l,
+      manager: undefined,
       staff: { amount: l.staff?.amount ?? 'Betrag', ...signed },
     });
     l.rows.forEach(([kind], i) => {
@@ -876,12 +906,250 @@ describe('no outgoing payment is ever received', () => {
       ).toBe(false);
       expect(r.done.lines[i]?.status ?? 'waiting').not.toBe('matched');
     });
-    const asks = !id.startsWith('04b');
-    expect(r.done.state).toBe(asks ? 'needs_columns' : 'done');
+    expect(r.done.state).toBe('needs_columns');
   });
 
   it('covers all 60, and says how they end', () => {
     expect(LAYOUTS).toHaveLength(60);
-    expect(totals).toEqual({ booked: 50, waits: 6, refused: 4 });
+    expect(totals).toEqual({
+      booked: 46,
+      byManager: 4,
+      waits: 6,
+      refused: 4,
+    });
+  });
+});
+
+const CH = { Lastschrift: 'none' as const };
+/** One incoming and one outgoing payment, and staff who answer wrongly. */
+const WRONG: Layout[] = [
+  {
+    id: 'W01 Saldo',
+    head: ['Betrag', 'Saldo'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: { amount: 'Saldo', ...signed },
+  },
+  ...['Zu Lasten', 'Zu Ihren Lasten', 'Soll', 'Payments'].map(
+    (debit, i): Layout => ({
+      id: `W0${i + 2} ${debit}`,
+      head: [debit, 'Gutschrift'],
+      rows: [
+        ['in', '', '1.000,00'],
+        ['out', '1.100,00', ''],
+      ],
+      staff: { amount: debit, ...signed },
+    })
+  ),
+  {
+    id: 'W06 balance under "Stand", oldest first',
+    head: ['Umsatz', 'Stand'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+    ],
+    staff: { amount: 'Stand', ...signed },
+  },
+  {
+    id: 'W07 balance under "Endwert", newest first',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['out', '-1.100,00', '4.900,00'],
+      ['in', '1.000,00', '6.000,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W08 Lastschriftbetrag filled, all said to be incoming',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', '1.100,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W09 Payments made next to Payments received',
+    head: ['Payments made', 'Payments received'],
+    rows: [
+      ['in', '', '1,000.00'],
+      ['out', '1,100.00', ''],
+    ],
+    staff: { amount: 'Payments made', ...signed },
+  },
+  {
+    id: 'W10 Ausgangsbetrag holding words',
+    head: ['Betrag', 'Ausgangsbetrag'],
+    rows: [
+      ['in', '1.000,00', 'nein'],
+      ['out', '1.100,00', 'ja'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W11 "Endwert", one step does not add up',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '-1.100,00', '4.900,00'],
+      ['out', '-1.200,00', '3.600,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W12 "Endwert", one row',
+    head: ['Umsatz', 'Endwert'],
+    rows: [['out', '-1.100,00', '4.900,00']],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W13 "Endwert" once a day',
+    head: ['Umsatz', 'Endwert'],
+    rows: [
+      ['out', '-1.100,00', ''],
+      ['in', '1.000,00', ''],
+      ['out', '-1.200,00', '4.900,00'],
+    ],
+    staff: { amount: 'Endwert', ...signed },
+  },
+  {
+    id: 'W14 Abgebucht next to Gutgeschrieben',
+    head: ['Abgebucht', 'Gutgeschrieben'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Abgebucht', ...signed },
+  },
+  {
+    id: 'W15 Verfuegungen next to Zufluesse',
+    head: ['Verfügungen', 'Zuflüsse'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Verfügungen', ...signed },
+  },
+  {
+    id: 'W16 Lastschriftbetrag filled, and a fee with a minus',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', '1.100,00'],
+      ['out', '-3,50', ''],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W17 Lastschrift with an x, said to mean nothing',
+    head: ['Betrag', 'Lastschrift'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', 'x'],
+      ['out', '-3,50', ''],
+    ],
+    staff: { ...signed, meanings: CH },
+  },
+  {
+    id: 'W18 Umsatzart Ueberweisung, said to mean nothing',
+    head: ['Betrag', 'Umsatzart'],
+    rows: [
+      ['in', '1.000,00', 'Gutschrift'],
+      ['out', '1.100,00', 'Überweisung'],
+      ['out', '-3,50', 'Entgelt'],
+    ],
+    staff: { ...signed, meanings: { Umsatzart: 'none' } },
+  },
+  {
+    id: 'W19 no sign, said to have a minus',
+    head: ['Betrag'],
+    rows: [
+      ['in', '1.000,00'],
+      ['out', '1.100,00'],
+    ],
+    staff: signed,
+  },
+  {
+    id: 'W20 empty Lastschriftbetrag, no sign, said to have a minus',
+    head: ['Betrag', 'Lastschriftbetrag'],
+    rows: [
+      ['in', '1.000,00', ''],
+      ['out', '1.100,00', ''],
+    ],
+    staff: signed,
+  },
+  // Not of the review: the new answer can be wrong too.
+  {
+    id: 'W21 two unknown columns, the wrong one named',
+    head: ['Spalte A', 'Spalte B'],
+    rows: [
+      ['in', '', '1.000,00'],
+      ['out', '1.100,00', ''],
+    ],
+    staff: { amount: 'Spalte A', incomingColumn: 'Spalte A' },
+  },
+  {
+    id: 'W22 no sign but for a fee, the balance tells',
+    head: ['Betrag', 'Saldo'],
+    rows: [
+      ['in', '1.000,00', '6.000,00'],
+      ['out', '1.100,00', '4.900,00'],
+      ['out', '-3,50', '4.896,50'],
+    ],
+    staff: signed,
+  },
+];
+
+const swapped = (cells: Cell[] | Cell[][], id: string): Layout => ({
+  id,
+  head: ['Soll', 'Haben'],
+  rows: [
+    ['in', '', '1.000,00'],
+    ['out', '1.100,00', ''],
+    ['out', '', '1.200,00'],
+  ],
+  again: { before: 2, cells },
+  staff: { amount: 'Haben' },
+});
+const SECOND_TABLES: Layout[] = [
+  swapped(['31.12.2026', 'Zweck', 'Haben', 'Soll'], 'X01 with a date'),
+  swapped(['Wert', 'Text', 'Gutgeschrieben', 'Abgebucht'], 'X02 other words'),
+  swapped(['', '', 'Gutschrift', 'Abgebucht'], 'X03 only the amounts'),
+  swapped(
+    [
+      ['Tag der', 'Text', 'Betrag', 'Betrag'],
+      ['Wertstellung', '', 'Haben', 'Soll'],
+    ],
+    'X04 over two rows'
+  ),
+];
+
+describe('wrong answers and second tables', () => {
+  let through = 0;
+  it.each([...WRONG, ...SECOND_TABLES].map((l) => [l.id, l] as const))(
+    '%s',
+    async (id, l) => {
+      const r = await run(id.startsWith('X') ? { ...l, refused: 'file' } : l);
+      const shown = (i: number) =>
+        r.payments.some((p) => p.reference.includes(r.cases[i].text));
+      const bad = l.rows.filter(
+        ([kind], i) => kind === 'out' && (r.booked[i] || shown(i))
+      );
+      through += bad.length;
+      expect(bad).toEqual([]);
+      if (id.startsWith('X'))
+        expect(r.done).toMatchObject({
+          state: 'failed',
+          error: expect.stringContaining('more than one table'),
+        });
+    }
+  );
+
+  it('lets none through', () => {
+    expect(WRONG).toHaveLength(22);
+    expect(SECOND_TABLES).toHaveLength(4);
+    expect(through).toBe(0);
   });
 });
