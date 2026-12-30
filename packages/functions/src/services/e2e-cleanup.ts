@@ -46,6 +46,7 @@ import {
   invoices,
   lawFirmDebits,
   payoutLines,
+  smallRefundSettlements,
   statementImports,
   statementLines,
 } from '../drizzle/schema/payout-queue';
@@ -292,6 +293,11 @@ export class E2eCleanupService {
           [lawFirmMembers, lawFirmMembers.invitedBy, 'invitedBy'],
           [statementImports, statementImports.uploadedBy, 'uploadedBy'],
           [statementLines, statementLines.resolvedBy, 'resolvedBy'],
+          [
+            smallRefundSettlements,
+            smallRefundSettlements.settledBy,
+            'settledBy',
+          ],
           [fundsReceipts, fundsReceipts.recordedBy, 'recordedBy'],
           [payoutLines, payoutLines.paidBy, 'paidBy'],
           [lawFirmDebits, lawFirmDebits.createdBy, 'createdBy'],

@@ -304,7 +304,7 @@ describe('law firm rights per person', () => {
 
   it('refuses every endpoint to a member without its right, firm admin or not', async () => {
     const all = endpoints();
-    expect(all.length).toBeGreaterThanOrEqual(23);
+    expect(all.length).toBeGreaterThanOrEqual(20);
     for (const missing of LAW_FIRM_RIGHTS) {
       const who = await makeMember(
         `no-${missing}`,
@@ -326,27 +326,81 @@ describe('law firm rights per person', () => {
     }
   });
 
-  it('statements alone is enough for statements and shows no outgoing payment', async () => {
+  it('a statement upload answers with a receipt and nothing else', async () => {
     const who = await makeMember('statements', ['statements']);
-    const url = `/api/law-firm/payouts/statements/${importId}`;
-    const res = await request('GET', url, who.token);
+    const send = (...files: [name: string, text: string][]) => {
+      const form = new FormData();
+      for (const [name, text] of files)
+        form.append('file', new File([text], name));
+      return app.request('http://localhost/api/law-firm/payouts/statements', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${who.token}` },
+        body: form,
+      });
+    };
+    const text = `Valuta;Verwendungszweck;Betrag\n21.12.26;Zz Receipt ${firmId};4711,99\n21.12.26;Zz Out;-12,00`;
+    const res = await send(['Konto.csv', text]);
     expect(res.status).toBe(200);
-    const text = await res.text();
-    expect(text).toContain('incoming');
-    expect(text).not.toContain('outgoing');
-    expect(text).not.toContain('6768');
-    expect(
-      (await request('GET', '/api/law-firm/payouts/reconciliation', who.token))
-        .status
-    ).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({
+      success: true,
+      receipt: {
+        fileName: 'Konto.csv',
+        receivedAt: expect.any(String),
+        repeat: false,
+        transactionCount: 2,
+      },
+    });
+    const repeat = await (await send(['Neu.csv', text])).json();
+    expect(repeat.receipt).toEqual({
+      ...body.receipt,
+      repeat: true,
+    });
+    const last = await (
+      await request('GET', '/api/law-firm/payouts/statements/last', who.token)
+    ).json();
+    expect(last.last).toEqual({
+      fileName: 'Konto.csv',
+      createdAt: body.receipt.receivedAt,
+      uploadedBy: who.user.email,
+    });
+    // A file ATLAES cannot read is received all the same.
+    const broken = await send(['Kaputt.xlsx', 'PK no zip']);
+    expect(broken.status).toBe(200);
+    expect((await broken.json()).receipt.transactionCount).toBeNull();
 
-    const payouts = await makeMember('both', ['statements', 'payouts']);
-    expect(await (await request('GET', url, payouts.token)).text()).toContain(
-      'outgoing payout'
-    );
-    await db
-      .delete(lawFirmMembers)
-      .where(eq(lawFirmMembers.id, payouts.member.id));
+    for (const [files, code] of [
+      [[['a.pdf', 'x']], 'wrong_format'],
+      [[], 'wrong_format'],
+      [
+        [
+          ['a.csv', 'x'],
+          ['b.csv', 'y'],
+        ],
+        'one_file',
+      ],
+    ] as [[string, string][], string][]) {
+      const refused = await send(...files);
+      expect(refused.status).toBe(400);
+      expect((await refused.json()).code).toBe(code);
+    }
+    // Nothing of what is inside can be asked for.
+    for (const path of [
+      `/statements/${importId}`,
+      '/statements/preview',
+      '/reconciliation',
+    ])
+      for (const method of ['GET', 'POST'])
+        expect(
+          (
+            await request(
+              method,
+              `/api/law-firm/payouts${path}`,
+              who.token,
+              method === 'POST' ? {} : undefined
+            )
+          ).status
+        ).toBe(404);
   });
 
   /** Letters on the case itself exist for the other services only. */

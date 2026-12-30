@@ -57,6 +57,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 0,
   },
+  // Money that waits for a manager. No target in the handover: one day.
+  possible_duplicate: {
+    label: 'Decide on a possible duplicate payment',
+    capability: 'money.approve_difference',
+    targetWorkingDays: 1,
+  },
   // A question to a manager (services/staff-tasks/internal-reviews.ts).
   // The handover gives no target: one day, as for the letter it may hold up.
   internal_review: {
@@ -129,6 +135,7 @@ export type StaffTaskSource =
   | 'drv_letter'
   | 'lead'
   | 'payout_task'
+  | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
   | 'senior_review'

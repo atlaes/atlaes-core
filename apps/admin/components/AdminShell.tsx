@@ -38,10 +38,7 @@ import {
   PAYOUT_ATTENTION_KEY,
   getPayoutAttention,
 } from '@/lib/payouts-overview-api';
-import {
-  getUnmatchedPayments,
-  UNMATCHED_PAYMENTS_KEY,
-} from '@/lib/reconciliation-api';
+import { FUNDS_COUNT_KEY, getFundsCount } from '@/lib/funds-received-api';
 
 const ICONS: Record<string, LucideIcon> = {
   home: Home,
@@ -70,8 +67,8 @@ function useBadges(casework: boolean): Record<MenuBadge, number | undefined> {
     ...options,
   });
   const funds = useQuery({
-    queryKey: UNMATCHED_PAYMENTS_KEY,
-    queryFn: getUnmatchedPayments,
+    queryKey: FUNDS_COUNT_KEY,
+    queryFn: getFundsCount,
     ...options,
   });
   const payouts = useQuery({
@@ -81,7 +78,7 @@ function useBadges(casework: boolean): Record<MenuBadge, number | undefined> {
   });
   return {
     letters: letters.data,
-    funds: funds.data?.length,
+    funds: funds.data,
     payouts: payouts.data,
   };
 }

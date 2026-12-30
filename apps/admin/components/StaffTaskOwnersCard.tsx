@@ -19,6 +19,7 @@ const ROWS: [Row, string][] = [
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter from the law firm'],
   ['payout_alert', 'Payment check'],
+  ['possible_duplicate', 'Possible duplicate payment: a manager'],
   ['internal_review', 'Internal review: preselected manager'],
   ['privacy_request', 'Privacy request'],
   ['retention_review', 'Retention trial run to check'],
@@ -30,7 +31,7 @@ const ROWS: [Row, string][] = [
 export function StaffTaskOwnersCard() {
   const queryClient = useQueryClient();
   const settings = useQuery({ queryKey: QUERY_KEY, queryFn: getOpsSettings });
-  // All of these need the same right, so one list of people is enough.
+  // All but the last two need the same right: one list of people for them.
   const people = useQuery({
     queryKey: ['staff-task-assignees', 'application_review'],
     queryFn: () => getTaskAssignees('application_review'),
@@ -82,6 +83,7 @@ export function StaffTaskOwnersCard() {
             const managers =
               review ||
               key === 'senior_review' ||
+              key === 'possible_duplicate' ||
               key === 'privacy_request' ||
               key === 'retention_review';
             const choices = managers

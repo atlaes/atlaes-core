@@ -88,18 +88,6 @@ export function missingDataText(missing: string[]): string {
   return Array.from(new Set(names)).join(', ');
 }
 
-/** Why a credit was or was not matched to a Mandat. */
-export const MATCH_REASONS: Record<string, string> = {
-  'az+name': 'Aktenzeichen und Name im Verwendungszweck',
-  az: 'Aktenzeichen im Verwendungszweck',
-  'vsnr+name': 'Versicherungsnummer und Name im Verwendungszweck',
-  vsnr: 'Versicherungsnummer im Verwendungszweck',
-  az_only: 'nur ein kurzes Aktenzeichen gefunden',
-  name_only: 'nur der Name gefunden',
-  ambiguous: 'mehrere Mandate passen',
-  none: 'keine Versicherungsnummer und kein Name im Verwendungszweck',
-};
-
 /** "Rechnung", "Auszahlung", "Auszahlung · FX", "Teilzahlung 1 von 2 · …". */
 export function transferLabel(line: {
   kind: 'atlaes' | 'client';

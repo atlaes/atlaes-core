@@ -217,6 +217,7 @@ describe('targets', () => {
       eligibility_review: 1,
       drv_letter: 3,
       payout_alert: 0,
+      possible_duplicate: 1,
       internal_review: 1,
       senior_review: 1,
       client_request: 0,

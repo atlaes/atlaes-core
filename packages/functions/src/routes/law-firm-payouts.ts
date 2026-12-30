@@ -28,9 +28,11 @@ import {
   requirePortalSecurity,
 } from '../services/totp/portal-guard';
 import {
+  reliableCount,
   StatementImportService,
-  type StatementImportResult,
 } from '../services/statement-import';
+import { readStatementUpload } from '../services/statement-import/upload';
+import { StatementUploadError } from '../services/statement-import/receive';
 import {
   PayoutOnHoldError,
   PayoutQueueError,
@@ -38,7 +40,7 @@ import {
 } from '../services/payout-queue';
 import { InvoicingError, InvoicingService } from '../services/invoicing';
 import { PayoutFlowError } from '../services/payout-flow';
-import { STATEMENT_MAX_BYTES } from '../services/payout-queue/config';
+import { smallRefundsCsv } from '../services/small-refunds';
 import { downloadTransferMateSheet } from '../services/payout-flow/transfermate-sheet';
 
 declare module 'hono' {
@@ -61,6 +63,11 @@ const firmScope = async (c: Context, next: Next) => {
 };
 
 function fail(c: Context, error: unknown, fallback: string) {
+  if (error instanceof StatementUploadError)
+    return c.json(
+      { success: false, error: error.message, code: error.code },
+      error.status
+    );
   if (error instanceof PayoutOnHoldError)
     return c.json({ success: false, error: error.message }, 409);
   if (error instanceof PayoutQueueError)
@@ -118,42 +125,6 @@ function invalid(c: Context, result: z.SafeParseError<unknown>) {
 }
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const columnMapSchema = z.object({
-  valueDate: z.string().min(1),
-  amount: z.string().min(1),
-  reference: z.string().min(1),
-  payer: z.string().min(1).nullable().optional(),
-});
-
-async function readUpload(c: Context) {
-  const form = await c.req.formData();
-  const file = form.get('file');
-  if (!file || !(file instanceof File)) {
-    throw new Error('Invalid upload: no file provided');
-  }
-  if (file.size > STATEMENT_MAX_BYTES) {
-    throw new Error('Invalid upload: file larger than 5 MB');
-  }
-  const mapRaw = form.get('columnMap');
-  let columnMap: z.infer<typeof columnMapSchema> | null = null;
-  if (typeof mapRaw === 'string' && mapRaw) {
-    let parsedJson: unknown = null;
-    try {
-      parsedJson = JSON.parse(mapRaw);
-    } catch {
-      throw new Error('Invalid column mapping');
-    }
-    const parsed = columnMapSchema.safeParse(parsedJson);
-    if (!parsed.success) throw new Error('Invalid column mapping');
-    columnMap = parsed.data;
-  }
-  return {
-    fileName: file.name || 'statement',
-    buf: Buffer.from(await file.arrayBuffer()),
-    columnMap,
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Law firm
 // ---------------------------------------------------------------------------
@@ -172,20 +143,6 @@ lawFirmPayouts.use(
 // statements gives nothing of the payouts, and the other way round.
 const payouts = requireFirmRight('payouts');
 const statements = requireFirmRight('statements');
-
-/**
- * Statement lines without the outgoing transfers, unless they may see them.
- * A line whose amount could not be read may be one, so it stays out too.
- */
-function statementFor(c: Context, result: StatementImportResult) {
-  if (c.get('firm').membership.rights.payouts) return result;
-  return {
-    ...result,
-    lines: result.lines.filter(
-      (l) => l.status !== 'debit' && l.amount != null && l.amount >= 0
-    ),
-  };
-}
 
 // Payout queue
 lawFirmPayouts.get('/', payouts, async (c) => {
@@ -391,103 +348,50 @@ lawFirmPayouts.get(
   }
 );
 
-// Statement upload
+// Statement upload. The firm gets a receipt and nothing else: no rows,
+// amounts, cases or counts of matches, and no hint that ATLAES could not
+// process the file (handover v1.2 ch. 07 and 11).
 lawFirmPayouts.get('/statements/last', statements, async (c) => {
   try {
     const { firm } = c.get('firm');
     const last = await StatementImportService.lastUpload(firm.id);
-    return c.json({ success: true, last });
+    return c.json({
+      success: true,
+      last: last && {
+        fileName: last.fileName,
+        createdAt: last.createdAt,
+        uploadedBy: last.uploadedBy,
+      },
+    });
   } catch (error) {
     return fail(c, error, 'Failed to load last upload');
-  }
-});
-
-lawFirmPayouts.post('/statements/preview', statements, async (c) => {
-  try {
-    const { firm } = c.get('firm');
-    const upload = await readUpload(c);
-    const preview = await StatementImportService.preview(
-      firm.id,
-      upload.fileName,
-      upload.buf
-    );
-    return c.json({ success: true, preview });
-  } catch (error) {
-    return fail(c, error, 'Failed to read statement');
   }
 });
 
 lawFirmPayouts.post('/statements', statements, async (c) => {
   try {
     const { firm } = c.get('firm');
-    const upload = await readUpload(c);
+    const { fileName, buf } = await readStatementUpload(c);
     const result = await StatementImportService.importStatement({
       firmId: firm.id,
       userId: c.get('user').id,
-      fileName: upload.fileName,
-      buf: upload.buf,
-      columnMap: upload.columnMap,
+      fileName,
+      buf,
       ip: portalClientIp(c),
     });
-    return c.json({ success: true, result: statementFor(c, result) });
+    return c.json({
+      success: true,
+      receipt: {
+        fileName: result.fileName,
+        receivedAt: result.createdAt,
+        repeat: !!result.repeat,
+        transactionCount: reliableCount(result),
+      },
+    });
   } catch (error) {
-    return fail(c, error, 'Failed to import statement');
+    return fail(c, error, 'Failed to receive the statement');
   }
 });
-
-lawFirmPayouts.get(
-  '/statements/:id',
-  statements,
-  validateUuidParams('id'),
-  async (c) => {
-    try {
-      const { firm } = c.get('firm');
-      const result = await StatementImportService.getImport(
-        firm.id,
-        c.req.param('id') as string
-      );
-      if (!result) return c.json({ success: false, error: 'Not found' }, 404);
-      return c.json({ success: true, result: statementFor(c, result) });
-    } catch (error) {
-      return fail(c, error, 'Failed to load statement');
-    }
-  }
-);
-
-lawFirmPayouts.get('/reconciliation', statements, async (c) => {
-  try {
-    const { firm } = c.get('firm');
-    const lines = await StatementImportService.listReconciliation(firm.id);
-    return c.json({ success: true, lines });
-  } catch (error) {
-    return fail(c, error, 'Failed to load reconciliation queue');
-  }
-});
-
-lawFirmPayouts.post(
-  '/reconciliation/:id/suggest',
-  statements,
-  validateUuidParams('id'),
-  async (c) => {
-    try {
-      const { firm } = c.get('firm');
-      const parsed = await body(
-        c,
-        z.object({ note: z.string().trim().min(1).max(1000) })
-      );
-      if (!parsed.success) return invalid(c, parsed);
-      await StatementImportService.suggest({
-        firmId: firm.id,
-        lineId: c.req.param('id') as string,
-        note: parsed.data.note,
-        userId: c.get('user').id,
-      });
-      return c.json({ success: true });
-    } catch (error) {
-      return fail(c, error, 'Failed to save suggestion');
-    }
-  }
-);
 
 // ---------------------------------------------------------------------------
 // ATLAES admin
@@ -578,6 +482,7 @@ adminPayouts.post(
           confirmOtherCase: z.boolean().optional(),
           reassignmentReason: z.string().trim().max(1000).nullish(),
           separateReason: z.string().trim().min(3).max(500).optional(),
+          duplicateEvidence: z.string().trim().min(3).max(1000).optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -599,6 +504,7 @@ adminPayouts.post(
         confirmOtherCase: parsed.data.confirmOtherCase,
         reassignmentReason: parsed.data.reassignmentReason,
         separateReason: parsed.data.separateReason,
+        duplicateEvidence: parsed.data.duplicateEvidence,
       });
       return c.json({ success: true });
     } catch (error) {
@@ -614,7 +520,10 @@ adminPayouts.post(
     try {
       const parsed = await body(
         c,
-        z.object({ note: z.string().trim().min(1).max(1000) })
+        z.object({
+          note: z.string().trim().min(1).max(1000),
+          duplicateEvidence: z.string().trim().min(3).max(1000).optional(),
+        })
       );
       if (!parsed.success) return invalid(c, parsed);
       if (
@@ -629,6 +538,7 @@ adminPayouts.post(
         lineId: c.req.param('id') as string,
         adminId: c.get('user').id,
         note: parsed.data.note,
+        duplicateEvidence: parsed.data.duplicateEvidence,
       });
       return c.json({ success: true });
     } catch (error) {
@@ -639,7 +549,7 @@ adminPayouts.post(
 
 adminPayouts.get('/small-refunds.csv', async (c) => {
   try {
-    const csv = await PayoutQueueService.smallRefundSettlementCsv();
+    const csv = await smallRefundsCsv({});
     return new Response(csv, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',

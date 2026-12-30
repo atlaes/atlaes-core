@@ -23,7 +23,7 @@ describe('menu per role', () => {
     expect(labels('manager')).toEqual([
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
-      ['Payments', 'Unmatched payments', 'Payouts', 'Outstanding documents'],
+      ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
       ['Leads & services', 'Eligibility leads', 'Partners'],
       ['Administration', 'Privacy requests', 'Settings'],
     ]);
@@ -33,7 +33,7 @@ describe('menu per role', () => {
     expect(labels('case_manager')).toEqual([
       ['Start', 'Home'],
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
-      ['Payments', 'Unmatched payments', 'Payouts', 'Outstanding documents'],
+      ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
       ['Leads & services', 'Eligibility leads'],
       ['Directory', 'Employers'],
     ]);

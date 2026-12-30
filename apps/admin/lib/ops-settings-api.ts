@@ -18,13 +18,19 @@ export type OpsSettingKey =
   | 'law_firm_monitor'
   | 'retention_trial_runs'
   | 'office_call_rules'
-  | 'client_more_time';
+  | 'client_more_time'
+  | 'statement_warning';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
   postingDays: number;
   lettersDays: number;
   statementsDays: number;
+}
+
+/** Calendar days without a bank statement until staff see a warning. */
+export interface StatementWarningSetting {
+  days: number;
 }
 
 /** Names in GPR client e-mails. */
@@ -53,6 +59,8 @@ export interface StaffTaskOwnersSetting {
   eligibility_review: string | null;
   drv_letter: string | null;
   payout_alert: string | null;
+  /** A manager. */
+  possible_duplicate: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
   /** Managers. */
@@ -249,6 +257,10 @@ export async function saveOpsSetting(
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'statement_warning',
+  value: StatementWarningSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -268,6 +280,7 @@ export async function saveOpsSetting(
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
     | ClientMoreTimeSetting
+    | StatementWarningSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

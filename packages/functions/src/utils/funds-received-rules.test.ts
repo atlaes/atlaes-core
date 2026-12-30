@@ -1,0 +1,275 @@
+/** Funds received and the firm's upload receipt; apps/admin has no test runner. */
+import { describe, expect, it } from 'vitest';
+import type {
+  BankStatement,
+  FirmMonitoring,
+} from '../../../../apps/admin/lib/funds-received-api';
+import {
+  attentionLabel,
+  canProcess,
+  day,
+  gapText,
+  monitoringText,
+  openTab,
+  outcomeText,
+  overdueText,
+  statementState,
+  statementWarnings,
+  uploadText,
+  visibleTabs,
+} from '../../../../apps/admin/lib/funds-received-rules';
+import {
+  assignQuestion,
+  type UnmatchedPayment,
+} from '../../../../apps/admin/lib/reconciliation-api';
+import {
+  lastUploadText,
+  ONE_FILE,
+  receiptText,
+  refusedFiles,
+  uploadError,
+  WRONG_FORMAT,
+} from '../../../../apps/admin/lib/portal/statement-rules';
+
+const manager = () => true;
+const caseManager = (c: string) => c === 'cases.work';
+
+const firm = (over: Partial<FirmMonitoring> = {}): FirmMonitoring => ({
+  firm: { id: 'f', name: 'Test firm' },
+  lastUpload: {
+    at: '2027-01-04T09:00:00Z',
+    day: '2027-01-04',
+    fileName: 'a.csv',
+    daysAgo: 7,
+  },
+  overdue: true,
+  limitDays: 7,
+  coverage: {
+    from: '2026-12-01',
+    through: '2027-01-03',
+    unbrokenThrough: '2026-12-10',
+    gaps: [
+      { from: '2026-12-11', to: '2026-12-14' },
+      { from: '2026-12-20', to: '2026-12-20' },
+    ],
+  },
+  ...over,
+});
+
+const statement = (over: Partial<BankStatement> = {}): BankStatement => ({
+  id: 's',
+  firm: { id: 'f', name: 'Test firm' },
+  fileName: 'a.csv',
+  uploadedAt: null,
+  uploadedBy: null,
+  uploadedVia: 'firm',
+  state: 'done',
+  error: null,
+  stored: true,
+  period: null,
+  rows: 3,
+  counts: { matched: 1, unmatched: 1, debit: 1, invalid: 0 },
+  check: { complete: true, reasons: [] },
+  ...over,
+});
+
+describe('tabs', () => {
+  it('shows the settlement to managers only', () => {
+    expect(visibleTabs(manager).map((t) => t.label)).toEqual([
+      'Needs attention',
+      'All payments',
+      'Bank statements',
+      'Small refunds',
+    ]);
+    expect(visibleTabs(caseManager)).toHaveLength(3);
+    expect(openTab('small-refunds', caseManager)).toBe('attention');
+    expect(openTab('small-refunds', manager)).toBe('small-refunds');
+    expect(openTab('statements', caseManager)).toBe('statements');
+    expect(openTab('x', manager)).toBe('attention');
+    expect(openTab(null, manager)).toBe('attention');
+  });
+});
+
+describe('monitoring', () => {
+  it('warns when the statement is late, not before the first upload', () => {
+    expect(overdueText(firm())).toBe(
+      'No bank statement from Test firm for 7 days (last upload 04.01.2027).'
+    );
+    expect(overdueText(firm({ overdue: false }))).toBeNull();
+    expect(overdueText(firm({ lastUpload: null }))).toBeNull();
+  });
+
+  it('keeps last upload, period covered and gaps apart', () => {
+    expect(monitoringText(firm())).toEqual([
+      'Last upload 04.01.2027, 7 days ago.',
+      'Bank activity covered from 01.12.2026 to 03.01.2027.',
+    ]);
+    expect(monitoringText(firm({ lastUpload: null }))).toEqual([
+      'No bank statement uploaded yet.',
+    ]);
+  });
+
+  it('warns about gaps, also when no statement is late', () => {
+    const gaps =
+      'Bank statements from Test firm are missing for 11.12.2026 to 14.12.2026; 20.12.2026. Get a statement for these days, or correct the period of the statement that covers them.';
+    expect(gapText(firm())).toBe(gaps);
+    expect(statementWarnings([firm({ overdue: false })])).toEqual([gaps]);
+    expect(statementWarnings([firm()])).toHaveLength(2);
+    const coverage = { ...firm().coverage, gaps: [] };
+    expect(statementWarnings([firm({ overdue: false, coverage })])).toEqual([]);
+  });
+
+  it('shows a day as it is written', () => {
+    expect(day('2026-12-31')).toBe('31.12.2026');
+    expect(day(null)).toBe('—');
+  });
+});
+
+describe('statements', () => {
+  it('does not call an old import complete', () => {
+    expect(statementState(statement()).label).toBe('All rows accounted for');
+    const check = (complete: boolean | null) =>
+      statementState(statement({ check: { complete, reasons: [] } })).label;
+    expect(check(false)).toBe('Check incomplete');
+    expect(check(null)).toBe('Processed');
+  });
+
+  it('counts every row by its outcome', () => {
+    expect(outcomeText(statement())).toBe(
+      '3 rows: 1 matched, 1 needs a case, 1 outgoing'
+    );
+    expect(outcomeText(statement({ rows: 1, counts: {} }))).toBe('1 row');
+  });
+
+  it('is processed again only while it is not done and the file is there', () => {
+    expect(canProcess(statement({ state: 'failed' }))).toBe(true);
+    expect(canProcess(statement({ state: 'needs_columns' }))).toBe(true);
+    expect(canProcess(statement({ state: 'failed', stored: false }))).toBe(
+      false
+    );
+    expect(canProcess(statement())).toBe(false);
+  });
+
+  it('says that a repeated file was not booked again', () => {
+    expect(uploadText({ repeat: true, state: 'done' })).toContain(
+      'nothing was booked again'
+    );
+    expect(uploadText({ repeat: false, state: 'needs_columns' })).toBe(
+      'The statement is stored. Choose its columns to process it.'
+    );
+  });
+});
+
+describe('needs attention', () => {
+  const line = (over: Partial<UnmatchedPayment>) =>
+    ({
+      status: 'unmatched',
+      disputed: false,
+      matchReasonText: null,
+      ...over,
+    }) as UnmatchedPayment;
+
+  it('names the reason', () => {
+    expect(attentionLabel(line({}))).toBe('Needs a case');
+    expect(attentionLabel(line({ matchReasonText: 'only a name' }))).toBe(
+      'only a name'
+    );
+    expect(attentionLabel(line({ disputed: true }))).toBe('Possible duplicate');
+    expect(attentionLabel(line({ status: 'invalid' }))).toBe(
+      'Row could not be read'
+    );
+  });
+
+  it('asks for evidence when the server finds a possible duplicate', () => {
+    const refused = (code: string) => ({ response: { data: { code } } });
+    expect(assignQuestion(refused('possible_duplicate'))).toBe(
+      'possible_duplicate'
+    );
+    expect(assignQuestion(refused('other'))).toBeNull();
+  });
+});
+
+describe("the firm's receipt", () => {
+  const receipt = {
+    fileName: 'a.csv',
+    receivedAt: '2027-01-04T09:05:00Z',
+    repeat: false,
+    transactionCount: 12,
+  };
+  const rest =
+    'ATLAES übernimmt die Zuordnung und Bearbeitung. Für Sie ist nichts weiter zu tun.';
+
+  it('gives the count only when it is certain', () => {
+    expect(receiptText(receipt)).toEqual({
+      title: 'Kontoauszug erfolgreich hochgeladen.',
+      text: `12 Buchungen erhalten. ${rest}`,
+    });
+    expect(receiptText({ ...receipt, transactionCount: 1 }).text).toBe(
+      `1 Buchung erhalten. ${rest}`
+    );
+    expect(receiptText({ ...receipt, transactionCount: null }).text).toBe(rest);
+  });
+
+  it('names the first upload of a repeated file', () => {
+    expect(receiptText({ ...receipt, repeat: true })).toEqual({
+      title: 'Diese Datei wurde bereits am 04.01.2027 hochgeladen.',
+      text: null,
+    });
+  });
+
+  it('shows the last upload in one line', () => {
+    const last = {
+      fileName: 'a.csv',
+      createdAt: '2027-01-04T09:05:00Z',
+      uploadedBy: 'ATLAES',
+    };
+    expect(lastUploadText(last)).toBe(
+      'Letzter Upload am 04.01.2027 um 10:05 Uhr · a.csv · ATLAES'
+    );
+    expect(lastUploadText({ ...last, uploadedBy: null })).toBe(
+      'Letzter Upload am 04.01.2027 um 10:05 Uhr · a.csv'
+    );
+  });
+
+  it('refuses two files and other formats before sending', () => {
+    expect(refusedFiles(['a.csv', 'b.csv'])).toBe(ONE_FILE);
+    expect(refusedFiles(['a.pdf'])).toBe(WRONG_FORMAT);
+    expect(refusedFiles(['A.XLSX'])).toBeNull();
+  });
+
+  it('offers a new try only when it can help', () => {
+    const answer = (status: number, code: string, error: string) => ({
+      response: { status, data: { code, error } },
+    });
+    const failed =
+      'a.csv konnte nicht hochgeladen werden. Bitte versuchen Sie es erneut.';
+    expect(uploadError(new Error('Network Error'), 'a.csv')).toEqual({
+      text: failed,
+      retry: true,
+    });
+    expect(
+      uploadError(
+        answer(503, 'not_stored', 'The file could not be stored.'),
+        'a.csv'
+      )
+    ).toEqual({ text: failed, retry: true });
+    expect(uploadError(answer(400, 'one_file', 'x'), 'a.csv').retry).toBe(
+      false
+    );
+    expect(
+      uploadError(
+        answer(400, 'empty_file', 'Invalid file: the file is empty'),
+        'a.csv'
+      )
+    ).toEqual({ text: 'Die Datei ist leer.', retry: false });
+    expect(
+      uploadError(
+        answer(400, 'too_large', 'Invalid upload: file larger than 5 MB'),
+        'a.csv'
+      )
+    ).toEqual({
+      text: 'Die Datei ist zu groß. Maximal 5 MB pro Datei.',
+      retry: false,
+    });
+  });
+});

@@ -73,11 +73,9 @@ const GPR: MenuGroup[] = [
   {
     label: 'Payments',
     entries: [
-      // To add: "Funds received" takes the place of "Unmatched payments"
-      // and of its badge.
       {
         key: 'payments',
-        label: 'Unmatched payments',
+        label: 'Funds received',
         href: '/payments',
         needs: 'cases.work',
         badge: 'funds',

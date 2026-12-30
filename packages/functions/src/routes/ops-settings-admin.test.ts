@@ -113,6 +113,7 @@ describe('admin ops settings', () => {
       'law_firm_monitor',
       'retention_trial_runs',
       'office_call_rules',
+      'statement_warning',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

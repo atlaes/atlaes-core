@@ -1654,47 +1654,4 @@ export class PayoutQueueService {
     });
     return { url, fileName };
   }
-
-  /** Annual-settlement list (brief §1): client ID, name, amount, date. */
-  static async smallRefundSettlementCsv(): Promise<string> {
-    const rows = await db
-      .select({
-        claimId: fundsReceipts.claimId,
-        userId: claimsTable.userId,
-        firstName: claimsTable.firstName,
-        lastName: claimsTable.lastName,
-        amount: fundsReceipts.amountReceived,
-        fee: fundsReceipts.fee,
-        valueDate: fundsReceipts.valueDate,
-      })
-      .from(fundsReceipts)
-      .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
-      .leftJoin(
-        payoutReleases,
-        eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
-      )
-      .where(
-        and(
-          eq(fundsReceipts.smallRefund, true),
-          // Funds recorded wrongly and cancelled are recorded again.
-          or(isNull(payoutReleases.id), ne(payoutReleases.status, 'cancelled'))
-        )
-      )
-      .orderBy(asc(fundsReceipts.valueDate));
-    const esc = (v: string) =>
-      /[";\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-    const lines = rows.map((r) =>
-      [
-        r.userId,
-        r.claimId,
-        nameOf(r),
-        Number(r.amount).toFixed(2),
-        Number(r.fee).toFixed(2),
-        r.valueDate,
-      ]
-        .map((v) => esc(String(v)))
-        .join(';')
-    );
-    return `﻿${['Client ID;Case ID;Name;Amount received;Fee;Value date', ...lines].join('\r\n')}\r\n`;
-  }
 }

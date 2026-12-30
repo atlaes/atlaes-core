@@ -101,6 +101,7 @@ const REVIEW_TYPES = [
   'drv_letter',
   'internal_review',
   'senior_review',
+  'possible_duplicate',
 ];
 export const isReview = (t: Pick<QueueTask, 'type'>) =>
   REVIEW_TYPES.includes(t.type);
@@ -173,6 +174,12 @@ export function taskTarget(
       path: `/privacy-requests?batch=${t.source.id}`,
       hash: '',
       label: 'Open trial run',
+    };
+  if (t.source?.type === 'possible_duplicate')
+    return {
+      path: '/payments?tab=attention',
+      hash: '',
+      label: 'Open payments',
     };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;

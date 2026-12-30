@@ -40,6 +40,8 @@
  * - "client_more_time": how many days a client can add to a request.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
+ * - "statement_warning": calendar days without a bank statement from the law
+ *   firm until Funds received warns about it (same handover, ch. 07).
  *
  * - "law_firm_monitor": after how many calendar days without a posting, a
  *   DRV letter or an account statement of the law firm the overview for
@@ -320,6 +322,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
   payout_alert: taskOwner,
+  /** Only a manager may decide. */
+  possible_duplicate: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
   /** Reviewer of a case six months without a decision; a manager. */
@@ -351,6 +355,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   payout_alert: taskTarget('payout_alert'),
+  possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
@@ -415,6 +420,15 @@ export type OfficeCallRulesSetting = z.output<
 >;
 export const DEFAULT_OFFICE_CALL_RULES: OfficeCallRulesSetting =
   officeCallRulesSettingSchema.parse({});
+
+export const statementWarningSettingSchema = z.object({
+  days: z.number().int().min(1).max(90).default(7),
+});
+export type StatementWarningSetting = z.output<
+  typeof statementWarningSettingSchema
+>;
+export const DEFAULT_STATEMENT_WARNING: StatementWarningSetting =
+  statementWarningSettingSchema.parse({});
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -558,6 +572,11 @@ const SETTINGS = {
     label: 'Pension office calls: suggested dates',
     schema: officeCallRulesSettingSchema,
     fallback: DEFAULT_OFFICE_CALL_RULES as unknown,
+  },
+  statement_warning: {
+    label: 'Warning when no bank statement arrives',
+    schema: statementWarningSettingSchema,
+    fallback: DEFAULT_STATEMENT_WARNING as unknown,
   },
 } as const;
 
@@ -791,6 +810,16 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_CLIENT_MORE_TIME;
+    }
+  }
+
+  static async statementWarning(): Promise<StatementWarningSetting> {
+    try {
+      return view('statement_warning', await load())
+        .value as StatementWarningSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_STATEMENT_WARNING;
     }
   }
 
