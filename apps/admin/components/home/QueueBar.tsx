@@ -17,6 +17,7 @@ import {
   visibleQueue,
   type BarTask,
 } from '@/lib/staff-home-rules';
+import { isCall } from '@/lib/staff-task-rules';
 import { changeTask } from '@/lib/staff-tasks-api';
 import { Button, ErrorText, inputClass } from '@/components/ui';
 
@@ -69,7 +70,9 @@ function useUnsavedText(): () => boolean {
  * "Save and next": shown on the page a task on Home led to. The work is
  * done with the page's own buttons. When that closed the task, the next one
  * of the same list opens; a save that failed leaves the task open and the
- * page as it is, and unsaved text on the page keeps it open. A task a person created is closed here, with its result.
+ * page as it is, and unsaved text on the page keeps it open. A task a person
+ * created is closed here, with its result; a call only by logging it below, or
+ * here as not needed, with the reason.
  */
 export function QueueBar() {
   const params = useSearchParams();
@@ -126,6 +129,7 @@ function Bar({
   const next = nextTask(order.current ?? [], taskId, list);
 
   const isOpen = task.data?.status === 'open';
+  const phone = !!task.data && isCall(task.data);
   const [wasOpen, setWasOpen] = useState(false);
   const [seconds, setSeconds] = useState<number | null>(null);
   const [result, setResult] = useState('');
@@ -175,7 +179,7 @@ function Bar({
       changeTask(taskId, {
         action: 'close',
         note: result.trim(),
-        outcome: 'done',
+        outcome: phone ? 'cancelled' : 'done',
       }),
     onSuccess: () => goOn(true),
   });
@@ -230,9 +234,11 @@ function Bar({
           ) : isOpen ? (
             <>
               <span className="font-medium">{task.data.title}</span>
-              {!task.data.allowed.close && caseStaff && (
+              {(phone || (!task.data.allowed.close && caseStaff)) && (
                 <span className="block text-xs text-gray-500">
-                  The next task opens when this one is done on this page.
+                  {phone
+                    ? 'Log the result on this page: that closes the call.'
+                    : 'The next task opens when this one is done on this page.'}
                 </span>
               )}
             </>
@@ -284,8 +290,14 @@ function Bar({
           }}
         >
           <input
-            aria-label="Result of this task"
-            placeholder="Result of this task"
+            aria-label={
+              phone ? 'Why the call is not needed' : 'Result of this task'
+            }
+            placeholder={
+              phone
+                ? 'Only if the call is not needed: why'
+                : 'Result of this task'
+            }
             required
             maxLength={2000}
             className={`${inputClass} max-w-md`}
@@ -294,11 +306,15 @@ function Bar({
           />
           <Button
             size="sm"
-            variant="primary"
+            variant={phone ? 'secondary' : 'primary'}
             type="submit"
             disabled={!result.trim() || close.isPending}
           >
-            {close.isPending ? 'Saving…' : 'Save and next'}
+            {close.isPending
+              ? 'Saving…'
+              : phone
+                ? 'Not needed'
+                : 'Save and next'}
           </Button>
           {close.isError && (
             <ErrorText error={close.error} fallback="Could not save" />

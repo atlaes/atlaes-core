@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import {
@@ -19,6 +20,7 @@ import {
   changeFormState,
   changeFrom,
   describeEvent,
+  isCall,
   newTaskInput,
   reasonField,
   taskButtons,
@@ -26,6 +28,8 @@ import {
   type NewTaskForm as NewTaskFields,
   type TaskAction,
 } from '@/lib/staff-task-rules';
+import { caseDatesKey, getCaseDates } from '@/lib/office-calls-api';
+import { openCallNote } from '@/lib/office-calls-rules';
 import {
   Button,
   ErrorText,
@@ -66,8 +70,10 @@ export function StaffTasksCard({
   });
   const [adding, setAdding] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
-  const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: caseDatesKey(claimId) });
+    return queryClient.invalidateQueries({ queryKey: ['staff-tasks'] });
+  };
 
   const all = tasks.data?.tasks ?? [];
   const open = all.filter((t) => t.status === 'open');
@@ -192,6 +198,14 @@ function NewTaskForm({
   });
   const set = (patch: Partial<typeof form>) =>
     setForm((f) => ({ ...f, ...patch }));
+  const dates = useQuery({
+    queryKey: caseDatesKey(claimId),
+    queryFn: () => getCaseDates(claimId),
+    enabled: isCall(form),
+  });
+  const openCall = isCall(form)
+    ? openCallNote(dates.data?.dates, formatDate)
+    : null;
   const save = useMutation({
     mutationFn: () => createTask(newTaskInput(form, claimId, requestId)),
     onSuccess: onCreated,
@@ -287,6 +301,17 @@ function NewTaskForm({
           onChange={(e) => set({ detail: e.target.value })}
         />
       </Field>
+      {openCall && (
+        <p role="status" className="text-sm text-amber-800">
+          {openCall}{' '}
+          <Link
+            href={`/calls?claim=${claimId}`}
+            className="font-medium underline"
+          >
+            Open the call
+          </Link>
+        </p>
+      )}
       <div className="flex gap-2">
         <Button variant="primary" type="submit" disabled={save.isPending}>
           {save.isPending ? 'Saving…' : 'Create task'}
@@ -451,7 +476,7 @@ function ChangeForm({
             />
           </Field>
         )}
-        {action === 'close' && (
+        {action === 'close' && !isCall(task) && (
           <Field label="Close as" htmlFor={id('outcome')}>
             <select
               id={id('outcome')}

@@ -200,13 +200,13 @@ export function CallForm({
           </div>
           <Field
             label="For the client update"
-            hint="One sentence the case manager can use. Nothing is sent from here."
+            hint="One sentence the case manager can use. The client does not see it until the case manager sends an update with it."
           >
             <input
               className={inputClass}
               maxLength={2000}
-              value={f.summaryEn}
-              onChange={(e) => set({ summaryEn: e.target.value })}
+              value={f.clientNote}
+              onChange={(e) => set({ clientNote: e.target.value })}
             />
           </Field>
           <details className="text-sm">

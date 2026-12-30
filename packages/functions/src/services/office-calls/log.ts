@@ -66,8 +66,12 @@ export interface LogCallInput {
   personReached?: string | null;
   /** What was said, in English. */
   outcome: string;
-  /** A sentence the case manager can use in the client update. */
-  summaryEn?: string | null;
+  /**
+   * A sentence the case manager can use in the client update. Internal: it
+   * never goes into the contact's `summaryEn`, which the client's account
+   * shows.
+   */
+  clientNote?: string | null;
   /** An estimate or a doubt, not a confirmed answer. */
   uncertain?: boolean;
   /** "The case is at another office now": a case manager confirms it. */
@@ -81,7 +85,6 @@ export interface LogCallInput {
     time?: string | null;
     /** A date agreed with the office. */
     agreed?: boolean;
-    label?: string | null;
     reason?: string | null;
   } | null;
   /** Work for client service that follows from the call. */
@@ -176,7 +179,8 @@ async function planNext(
   beside: boolean
 ): Promise<NextOfficeAction | null> {
   const next = s.input.next!;
-  const label = clean(next.label) ?? FOLLOW_UP_LABEL;
+  // The client's account shows it: never free text.
+  const label = FOLLOW_UP_LABEL;
   const time = next.time ?? null;
   const agreed = !!next.agreed;
   const call: NextOfficeAction = {
@@ -303,11 +307,26 @@ async function addClientTask(
   return task?.id ?? null;
 }
 
+/** Nobody reached: there is no answer, whatever the form still held. */
+const answered = (input: LogCallInput): LogCallInput =>
+  input.reached
+    ? input
+    : {
+        ...input,
+        personReached: null,
+        clientNote: null,
+        uncertain: false,
+        newOffice: null,
+        correctsContactId: null,
+        caseContact: null,
+      };
+
 export async function logCall(
   claimId: string,
-  input: LogCallInput,
+  sent: LogCallInput,
   viewer: TaskViewer & { email: string }
 ): Promise<LoggedCall> {
+  const input = answered(sent);
   check(input);
   // Before looking for the call: the first save has closed it.
   const known = await earlier(db, claimId, input.requestId);
@@ -368,9 +387,8 @@ export async function logCall(
         channel: input.channel,
         type: input.reached ? 'status_enquiry' : 'unsuccessful_attempt',
         outcome: clean(input.outcome)!,
-        summaryEn: clean(input.summaryEn),
         uncertain: !!input.uncertain,
-        newOffice: input.reached ? clean(input.newOffice) : null,
+        newOffice: clean(input.newOffice),
       })
       .returning();
     const save: Save = {
@@ -411,10 +429,7 @@ export async function logCall(
         claimId,
         ...values,
         office:
-          (input.reached && clean(input.newOffice)) ||
-          row.pensionOffice ||
-          row.drvOffice ||
-          null,
+          clean(input.newOffice) || row.pensionOffice || row.drvOffice || null,
         source: 'call',
         contactId: contact.id,
         eventDate: input.contactDate,
@@ -427,7 +442,8 @@ export async function logCall(
       taskId,
       actionId: kind === 'action' ? itemId : null,
       reached: input.reached,
-      personReached: input.reached ? clean(input.personReached) : null,
+      personReached: clean(input.personReached),
+      clientNote: clean(input.clientNote),
       correctsContactId: input.correctsContactId ?? null,
       nextDue: input.next?.dueDate ?? null,
       customerTaskId: clientTaskId,

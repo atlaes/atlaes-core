@@ -4,8 +4,8 @@
  * from the office actions without a task (another service, or from before
  * the tasks). Each call is listed once.
  *
- * The caller: calls assigned to them or covered today, and calls of the
- * office list nobody is assigned to. Case staff: all of them.
+ * The caller: calls assigned to them or covered today, and every call
+ * nobody is assigned to. Case staff: all of them.
  */
 
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';

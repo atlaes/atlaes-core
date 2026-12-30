@@ -38,6 +38,9 @@ export const officeCallLog = claims.table(
     actionId: varchar('action_id', { length: 100 }),
     reached: boolean('reached').notNull(),
     personReached: varchar('person_reached', { length: 200 }),
+    // Proposed for the client update. Internal: the contact's summary_en is
+    // shown in the client's account, this is not.
+    clientNote: text('client_note'),
     // This entry corrects an earlier one, which stays in the history.
     correctsContactId: uuid('corrects_contact_id').references(
       () => clientContactLog.id,
@@ -107,6 +110,8 @@ export const pensionOffices = shared.table(
   },
   (t) => ({
     nameUq: uniqueIndex('pension_offices_name_uq').on(t.name),
+    // Names can change; this is what the seed goes by.
+    codeUq: uniqueIndex('pension_offices_code_uq').on(t.code),
   })
 );
 

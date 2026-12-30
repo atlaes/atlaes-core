@@ -16,6 +16,7 @@ import {
   staffRoleOf,
 } from '../middleware/roles';
 import {
+  callerActionInput,
   callerActionProblem,
   callerContactProblem,
 } from '../middleware/caller-routes';
@@ -448,12 +449,15 @@ router.put('/claims/:id/office-action', validateUuidParams('id'), async (c) => {
   );
   if (denied) return denied;
   try {
+    const caller = !can(await staffRoleOf(c), 'cases.work');
     const action = await ClientUpdatesService.setOfficeAction(
       c.req.param('id'),
       {
-        ...parsed.data,
+        ...(caller
+          ? await callerActionInput(c.req.param('id')!, parsed.data)
+          : parsed.data),
         // The caller never replaces a written reminder or a review.
-        besideOther: !can(await staffRoleOf(c), 'cases.work'),
+        besideOther: caller,
       },
       actorOf(c)
     );

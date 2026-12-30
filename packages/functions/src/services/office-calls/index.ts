@@ -4,12 +4,15 @@
  * office action belong together: ./link.ts.
  */
 
-import { and, desc, eq, gte, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, ne } from 'drizzle-orm';
 import { claimCorrespondence, claimsTable } from '../../drizzle/schema/claims';
 import { clientContactLog } from '../../drizzle/schema/client-updates';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { officeCallLog } from '../../drizzle/schema/office-calls';
-import { payoutDecisions } from '../../drizzle/schema/payout';
+import {
+  payoutCustomerInputs,
+  payoutDecisions,
+} from '../../drizzle/schema/payout';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { db } from '../../utils/db';
 import { can } from '../../utils/staff-roles';
@@ -32,7 +35,14 @@ import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError, people } from '../staff-tasks';
 import { CaseContactsService, type CaseContactsView } from './contacts';
-import { caseDates, elapsedOf, type CaseDate, type Elapsed } from './dates';
+import {
+  caseDates,
+  elapsedOf,
+  rejectionWarning,
+  type CaseDate,
+  type CaseWarning,
+  type Elapsed,
+} from './dates';
 import {
   PensionOfficesService,
   findOffice,
@@ -52,7 +62,8 @@ export interface CallHistoryEntry {
   reached: boolean;
   personReached: string | null;
   outcome: string;
-  summaryEn: string | null;
+  /** Proposed for the client update; the client does not see it. */
+  clientNote: string | null;
   uncertain: boolean;
   newOffice: string | null;
   loggedBy: string | null;
@@ -66,6 +77,8 @@ export interface CallHistoryEntry {
 
 export interface CaseDatesView {
   elapsed: Elapsed | null;
+  /** Red whatever the dates say. */
+  warnings: CaseWarning[];
   dates: CaseDate[];
   /** The latest answer of the office that still counts. */
   latestResult: CallHistoryEntry | null;
@@ -181,7 +194,7 @@ export class OfficeCallsService {
           reached: c.type !== 'unsuccessful_attempt',
           personReached: call?.personReached ?? null,
           outcome: c.outcome,
-          summaryEn: c.summaryEn,
+          clientNote: call?.clientNote ?? null,
           uncertain: c.uncertain,
           newOffice: c.newOffice,
           loggedBy: by ? (by.name ?? by.email) : c.loggedByName,
@@ -213,7 +226,7 @@ export class OfficeCallsService {
     const today = todayBerlin();
     // Case staff see every call, whoever has it.
     const calls = await callItems({ id: '', role: 'manager' }, row.id);
-    const [tasks, [decision]] = await Promise.all([
+    const [tasks, [decision], reports, rejections] = await Promise.all([
       db
         .select()
         .from(staffTasks)
@@ -229,12 +242,58 @@ export class OfficeCallsService {
           deadline: payoutDecisions.objectionDeadline,
           verifiedAt: payoutDecisions.deadlineVerifiedAt,
           outcome: payoutDecisions.reviewOutcome,
+          id: payoutDecisions.id,
+          createdAt: payoutDecisions.createdAt,
         })
         .from(payoutDecisions)
         .where(eq(payoutDecisions.claimId, row.id))
         .orderBy(desc(payoutDecisions.createdAt))
         .limit(1),
+      db
+        .select({
+          decisionId: payoutCustomerInputs.decisionId,
+          status: payoutCustomerInputs.status,
+        })
+        .from(payoutCustomerInputs)
+        .where(
+          and(
+            eq(payoutCustomerInputs.claimId, row.id),
+            ne(payoutCustomerInputs.status, 'draft')
+          )
+        ),
+      db
+        .select({
+          extracted: lawFirmLetters.extracted,
+          createdAt: lawFirmLetters.createdAt,
+          action: lawFirmLetters.nextStepAction,
+        })
+        .from(lawFirmLetters)
+        .where(
+          and(
+            eq(lawFirmLetters.claimId, row.id),
+            eq(lawFirmLetters.letterType, 'rejection'),
+            ne(lawFirmLetters.status, 'dismissed')
+          )
+        ),
     ]);
+    const closed = isClosedCase(row);
+    // Confirmed by the client, or what they reported about it is settled.
+    const reported = reports.filter(
+      (r: (typeof reports)[number]) => r.decisionId === decision?.id
+    );
+    const settled =
+      decision?.outcome === 'confirmed' ||
+      (reported.length > 0 &&
+        reported.every((r: (typeof reports)[number]) => r.status === 'done'));
+    // GPR: only a date the law firm verified counts as the deadline. A
+    // missed one stays until it is settled.
+    const objection =
+      decision?.deadline &&
+      decision.verifiedAt &&
+      !closed &&
+      (decision.deadline >= today || !settled)
+        ? decision.deadline
+        : null;
     const who = await people(tasks.map((t: any) => t.ownerId));
     const owner = row.communicationOwner || DEFAULT_COMMUNICATION_OWNER;
     const promised = updatesOff(row)
@@ -248,6 +307,18 @@ export class OfficeCallsService {
         ? elapsedOf(row.submissionDate, today)
         : null,
       latestResult: history.find((e) => e.current) ?? null,
+      warnings: rejectionWarning({
+        rejections: rejections.map((l: (typeof rejections)[number]) => ({
+          date: isIsoDate(l.extracted?.letterDate)
+            ? l.extracted.letterDate
+            : todayBerlin(l.createdAt),
+          receivedAt: l.createdAt,
+          granted: l.action === 'record_decision',
+        })),
+        decisionAt: decision?.createdAt ?? null,
+        closed,
+        hasDeadline: !!objection,
+      }),
       dates: caseDates({
         today,
         calls: calls.map((c) => ({
@@ -266,17 +337,15 @@ export class OfficeCallsService {
             ? { text: t.text, dueDate: t.dueDate }
             : null,
         deadlines: [
-          // GPR: only a date the law firm verified counts as the deadline.
-          ...(decision?.deadline &&
-          decision.verifiedAt &&
-          !isClosedCase(row) &&
-          decision.deadline >= today
+          ...(objection
             ? [
                 {
                   label: 'Objection deadline of the decision',
-                  dueDate: decision.deadline,
+                  dueDate: objection,
                   owner,
                   evidence: 'Decision letter, date verified by the law firm',
+                  endsWhen:
+                    'The client confirms the decision, their report on it is settled, or the case is closed',
                 },
               ]
             : []),

@@ -24,6 +24,7 @@ import {
   lt,
   lte,
   not,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
@@ -315,8 +316,14 @@ export class StaffTasksService {
     const cover = await loadCover(today);
     const where = and(
       filters.where,
-      // The caller: the calls assigned to them or covered, nothing else.
-      own ? await workOf(viewer.id, cover) : undefined,
+      // The caller: the calls assigned to them or covered, and the open ones
+      // nobody owns. Nothing else.
+      own
+        ? or(
+            await workOf(viewer.id, cover),
+            and(isNull(staffTasks.ownerId), eq(staffTasks.status, 'open'))
+          )
+        : undefined,
       own ? not(closedForCaller) : undefined,
       own
         ? inArray(
@@ -728,7 +735,11 @@ export class StaffTasksService {
     return this.after(taskId, actor);
   }
 
-  /** Only for tasks a person created; the others close with their record. */
+  /**
+   * Only for tasks a person created; the others close with their record.
+   * A call is done when its result is logged (services/office-calls), which
+   * closes the task: here it can only be given up, with the reason.
+   */
   static async close(
     taskId: string,
     input: { note: string; outcome?: 'done' | 'cancelled' },
@@ -757,7 +768,14 @@ export class StaffTasksService {
           409,
           'closes_with_source'
         );
-      await setClosed(tx, task, input.outcome ?? 'done', actor.id, note);
+      const outcome = input.outcome ?? 'done';
+      if (task.type === 'pension_office_call' && outcome === 'done')
+        throw new StaffTaskError(
+          'Log the result under “DRV calls”: that closes this call. If it is not needed any more, close it as “not needed” with the reason.',
+          409,
+          'log_the_call'
+        );
+      await setClosed(tx, task, outcome, actor.id, note);
     });
     return this.after(taskId, actor);
   }

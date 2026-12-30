@@ -77,6 +77,7 @@ import {
 } from './case-columns';
 import { claimEndings, type ClaimEnding } from './ended-by';
 import { OpsSettingsService } from '../ops-settings';
+import { correctedContactIds } from '../office-calls/corrections';
 import { CALL_ACTION_TYPES, syncCallTasks } from '../office-calls/link';
 import {
   addDays,
@@ -2780,7 +2781,7 @@ export class ClientUpdatesService {
     const fill = (s: string, v: Record<string, string>) =>
       s.replace(/\{\{(\w+)\}\}/g, (_m, k) => v[k] ?? '');
 
-    const [sent, contacts, letters, taskDocs, claimDocs] = await Promise.all([
+    const [sent, logged, letters, taskDocs, claimDocs] = await Promise.all([
       db
         .select()
         .from(clientUpdateTasks)
@@ -2818,6 +2819,9 @@ export class ClientUpdatesService {
         .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
         .where(eq(claimDocuments.claimId, row.id)),
     ]);
+
+    const corrected = await correctedContactIds(row.id);
+    const contacts = logged.filter((c) => !corrected.has(c.id));
 
     // The signature drawn in the claim (its own table, not a document).
     const signed = await db

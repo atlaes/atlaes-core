@@ -120,7 +120,8 @@ export function syncCallTasks(
   claimId: string,
   opts: {
     actorId?: string | null;
-    /** For a new task; default: the person in Settings. */
+    /** For a new task; default: whoever had the call it replaces, else the
+     *  person in Settings. */
     ownerId?: string | null;
     createdBy?: string | null;
   } = {}
@@ -141,9 +142,18 @@ export function syncCallTasks(
       )
       .orderBy(staffTasks.id)
       .for('update');
-    for (const task of linked)
-      if (task.status === 'open' && !wanted.some((a) => a.id === task.sourceId))
-        await closeGone(tx, task, row.nextOfficeAction, actorId);
+    const gone = linked
+      .filter(
+        (t) => t.status === 'open' && !wanted.some((a) => a.id === t.sourceId)
+      )
+      .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    for (const task of gone)
+      await closeGone(tx, task, row.nextOfficeAction, actorId);
+    // Planned anew as another kind of call: the same work, the same owner.
+    const ended = [row.nextOfficeAction, row.nextOfficeAction?.plannedCall];
+    const replaced = gone.filter(
+      (t) => !ended.some((a) => a?.id === t.sourceId && a.status === 'done')
+    );
 
     for (const call of wanted) {
       const task = linked.find((t) => t.sourceId === call.id);
@@ -156,9 +166,16 @@ export function syncCallTasks(
           ownerId: await eligibleOwner(
             tx,
             'pension_office_call',
-            opts.ownerId ?? owners.pension_office_call
+            opts.ownerId ??
+              replaced.find((t) => t.ownerId)?.ownerId ??
+              owners.pension_office_call
           ),
           dueDate: call.dueDate,
+          priority: replaced.some((t) => t.priority === 'urgent')
+            ? 'urgent'
+            : undefined,
+          hardDeadline:
+            replaced.flatMap((t) => t.hardDeadline ?? []).sort()[0] ?? null,
           source: { type: 'office_action', id: call.id },
           dedupeKey: callKey(call.id),
           createdBy: opts.createdBy ?? actorId,

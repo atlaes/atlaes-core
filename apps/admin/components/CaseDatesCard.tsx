@@ -26,9 +26,21 @@ const TONE: Record<CaseDate['level'], Tone> = {
 
 /** The share of the six months, and every date with who it belongs to. */
 export function CaseDatesList({ data }: { data: CaseDates }) {
-  const { elapsed, dates, latestResult } = data;
+  const { elapsed, warnings, dates, latestResult } = data;
   return (
     <div className="space-y-3 text-sm">
+      {warnings.map((w) => (
+        <div key={w.kind} role="alert">
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <Pill tone="bad">Rejection</Pill>
+            <span className="font-medium text-gray-900">
+              {w.label} ({formatDate(w.date)})
+            </span>
+          </p>
+          {w.note && <p className="text-gray-700">{w.note}</p>}
+          <p className="text-xs text-gray-500">Ends when: {w.endsWhen}</p>
+        </div>
+      ))}
       {elapsed ? (
         <div>
           <p className="text-gray-900">
@@ -76,7 +88,12 @@ export function CaseDatesList({ data }: { data: CaseDates }) {
                     {d.level === 'red' ? 'Formal deadline' : 'After the office'}
                   </Pill>
                 )}
-                {d.overdue && <Pill tone="wait">Overdue</Pill>}
+                {d.overdue &&
+                  (d.level === 'red' ? (
+                    <Pill tone="bad">Missed</Pill>
+                  ) : (
+                    <Pill tone="wait">Overdue</Pill>
+                  ))}
               </div>
               <p className="text-xs text-gray-500">
                 {d.owner ?? 'Nobody assigned'} · {d.evidence} · Ends when:{' '}

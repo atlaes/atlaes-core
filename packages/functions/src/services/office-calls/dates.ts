@@ -87,7 +87,49 @@ export interface CaseDatesInput {
     dueDate: IsoDate;
     owner: string | null;
     evidence: string;
+    endsWhen?: string;
   }[];
+}
+
+/** An urgent risk that is not a date (handover: "reserve red for…"). */
+export interface CaseWarning {
+  kind: 'rejection';
+  label: string;
+  /** Of the letter, else when it came in. */
+  date: IsoDate;
+  endsWhen: string;
+  note: string | null;
+}
+
+/**
+ * A rejection on file is red until the case is closed, the letter turns out
+ * to grant the refund, or a refund decision comes after it. Marking the
+ * letter as handled does not end it: the refund is still refused.
+ */
+export function rejectionWarning(i: {
+  rejections: { date: IsoDate; receivedAt: Date; granted: boolean }[];
+  /** The latest refund decision recorded on the case. */
+  decisionAt: Date | null;
+  closed: boolean;
+  /** A verified objection deadline is among the dates. */
+  hasDeadline: boolean;
+}): CaseWarning[] {
+  const [last] = i.rejections
+    .filter((r) => !r.granted)
+    .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
+  if (!last || i.closed || (i.decisionAt && i.decisionAt > last.receivedAt))
+    return [];
+  return [
+    {
+      kind: 'rejection',
+      label: 'The pension office rejected the application',
+      date: last.date,
+      endsWhen: 'A refund decision is recorded or the case is closed',
+      note: i.hasDeadline
+        ? null
+        : 'No verified objection deadline is on file. Ask the law firm for it.',
+    },
+  ];
 }
 
 /** Soonest first. */
@@ -151,9 +193,14 @@ export function caseDates(i: CaseDatesInput): CaseDate[] {
       time: null,
       owner: d.owner,
       evidence: d.evidence,
-      endsWhen: 'The answer is with the office, or the deadline is lifted',
+      endsWhen:
+        d.endsWhen ??
+        'The answer is with the office, or the deadline is lifted',
       level: 'red' as const,
-      note: 'Formal deadline: never moves with the other dates.',
+      note:
+        d.dueDate < i.today
+          ? 'This formal deadline was missed or has passed. Check at once whether the answer was sent in time.'
+          : 'Formal deadline: never moves with the other dates.',
     })),
   ].map((d) => ({ ...d, overdue: d.dueDate < i.today }));
   return out.sort((a, b) => a.dueDate.localeCompare(b.dueDate));

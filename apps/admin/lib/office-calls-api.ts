@@ -43,7 +43,7 @@ export interface CallHistoryEntry {
   reached: boolean;
   personReached: string | null;
   outcome: string;
-  summaryEn: string | null;
+  clientNote: string | null;
   uncertain: boolean;
   newOffice: string | null;
   loggedBy: string | null;
@@ -74,8 +74,17 @@ export interface CaseDate {
   note: string | null;
 }
 
+export interface CaseWarning {
+  kind: 'rejection';
+  label: string;
+  date: string;
+  endsWhen: string;
+  note: string | null;
+}
+
 export interface CaseDates {
   elapsed: Elapsed | null;
+  warnings: CaseWarning[];
   dates: CaseDate[];
   latestResult: CallHistoryEntry | null;
 }
@@ -148,7 +157,7 @@ export interface LogCallInput {
   reached: boolean;
   personReached: string | null;
   outcome: string;
-  summaryEn: string | null;
+  clientNote: string | null;
   uncertain: boolean;
   newOffice: string | null;
   correctsContactId: string | null;

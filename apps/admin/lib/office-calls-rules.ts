@@ -7,6 +7,7 @@
 import type {
   CallItem,
   CallSuggestion,
+  CaseDate,
   ContactFields,
   Elapsed,
   LogCallInput,
@@ -98,7 +99,7 @@ export interface CallForm {
   reached: 'yes' | 'no' | '';
   personReached: string;
   outcome: string;
-  summaryEn: string;
+  clientNote: string;
   uncertain: boolean;
   newOffice: string;
   correctsContactId: string;
@@ -121,7 +122,7 @@ export const emptyForm = (today: string, itemKey: string): CallForm => ({
   reached: '',
   personReached: '',
   outcome: '',
-  summaryEn: '',
+  clientNote: '',
   uncertain: false,
   newOffice: '',
   correctsContactId: '',
@@ -164,6 +165,7 @@ export function toInput(
   nextDate: string,
   requestId: string
 ): LogCallInput {
+  // The fields for an answer are hidden otherwise, and may still hold text.
   const reached = f.reached === 'yes';
   const contact: ContactFields = {
     name: text(f.contact.name),
@@ -178,11 +180,12 @@ export function toInput(
     reached,
     personReached: reached ? text(f.personReached) : null,
     outcome: f.outcome.trim(),
-    summaryEn: text(f.summaryEn),
-    uncertain: f.uncertain,
+    clientNote: reached ? text(f.clientNote) : null,
+    uncertain: reached && f.uncertain,
     newOffice: reached ? text(f.newOffice) : null,
-    correctsContactId: f.correctsContactId || null,
-    caseContact: Object.values(contact).some(Boolean) ? contact : null,
+    correctsContactId: (reached && f.correctsContactId) || null,
+    caseContact:
+      reached && Object.values(contact).some(Boolean) ? contact : null,
     next: nextDate
       ? {
           dueDate: nextDate,
@@ -199,6 +202,20 @@ export function toInput(
         }
       : null,
   };
+}
+
+/** Before a further call is requested: the one that is open already. */
+export function openCallNote(
+  dates: Pick<CaseDate, 'kind' | 'label' | 'dueDate' | 'owner'>[] | undefined,
+  date: (value: string) => string
+): string | null {
+  const [first, ...more] = (dates ?? []).filter(
+    (d) => d.kind === 'office_call'
+  );
+  if (!first) return null;
+  return `A call is open on this case already: ${first.label}, ${date(first.dueDate)}, ${
+    first.owner ?? 'nobody assigned'
+  }${more.length ? ` (and ${more.length} more)` : ''}. Create another one only if it is about something else.`;
 }
 
 // ------------------------------------------------------------------- text

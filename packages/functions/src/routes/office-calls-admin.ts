@@ -128,7 +128,7 @@ const callSchema = z.object({
   reached: z.boolean(),
   personReached: short(200),
   outcome: z.string().trim().min(1, 'Write down what happened').max(5000),
-  summaryEn: short(2000),
+  clientNote: short(2000),
   uncertain: z.boolean().optional(),
   newOffice: short(255),
   correctsContactId: z.string().uuid().nullish(),
@@ -138,7 +138,6 @@ const callSchema = z.object({
       dueDate: isoDate,
       time: short(5),
       agreed: z.boolean().optional(),
-      label: short(200),
       reason: short(2000),
     })
     .nullish(),

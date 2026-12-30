@@ -14,9 +14,16 @@ import type {
 
 export type TaskAction = TaskChange['action'];
 
+/**
+ * A call is done when its result is logged on the call screen. By hand it
+ * can only be given up, with the reason.
+ */
+export const isCall = (task: Pick<StaffTask, 'type'>) =>
+  task.type === 'pension_office_call';
+
 /** The buttons under a task, in order. */
 export function taskButtons(
-  task: Pick<StaffTask, 'allowed' | 'hardDeadline'>
+  task: Pick<StaffTask, 'type' | 'allowed' | 'hardDeadline'>
 ): { action: TaskAction; label: string }[] {
   const a = task.allowed;
   const buttons: [boolean, TaskAction, string][] = [
@@ -30,7 +37,7 @@ export function taskButtons(
     [a.raise, 'priority', 'Mark as urgent'],
     [a.lower, 'priority', 'Set to normal priority'],
     [a.edit, 'edit', 'Edit text'],
-    [a.close, 'close', 'Close'],
+    [a.close, 'close', isCall(task) ? 'Not needed' : 'Close'],
     [a.reopen, 'reopen', 'Reopen'],
   ];
   return buttons
@@ -40,12 +47,12 @@ export function taskButtons(
 
 /** The reason or result a change asks for; null: it asks for none. */
 export function reasonField(
-  task: Pick<StaffTask, 'owner'>,
+  task: Pick<StaffTask, 'type' | 'owner'>,
   action: TaskAction
 ): { label: string; required: boolean } | null {
   if (action === 'edit') return null;
   const required = action === 'assign' ? !!task.owner : action !== 'priority';
-  const label = action === 'close' ? 'Result' : 'Reason';
+  const label = action === 'close' && !isCall(task) ? 'Result' : 'Reason';
   return { label: required ? label : `${label} (optional)`, required };
 }
 
@@ -66,7 +73,7 @@ export function changeFormState(task: StaffTask): ChangeFormState {
     hardDeadline: task.hardDeadline ?? '',
     title: task.title,
     detail: task.detail ?? '',
-    outcome: 'done',
+    outcome: isCall(task) ? 'cancelled' : 'done',
     text: '',
   };
 }

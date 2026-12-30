@@ -1,7 +1,7 @@
 -- Pension office directory and the contact per case (handover v1.2 ch. 04).
 -- The directory starts with the 16 offices of the DRV register, without
 -- numbers or hours: staff enter and verify those. Idempotent; a second run
--- adds no office that is there already.
+-- adds no office whose code is there already, whatever its name is now.
 CREATE TABLE IF NOT EXISTS "shared"."pension_offices" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"code" varchar(10),
@@ -62,6 +62,8 @@ EXCEPTION
 END $$;
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS "pension_offices_name_uq" ON "shared"."pension_offices" ("name");
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "pension_offices_code_uq" ON "shared"."pension_offices" ("code");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "office_case_contacts_claim_idx" ON "claims"."office_case_contacts" ("claim_id","event_date");
 --> statement-breakpoint

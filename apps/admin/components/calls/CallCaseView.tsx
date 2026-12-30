@@ -46,6 +46,12 @@ function History({ entries }: { entries: CallHistoryEntry[] }) {
           >
             {h.outcome}
           </p>
+          {h.clientNote && (
+            <p className="text-gray-700">
+              For the client update (the client has not seen this):{' '}
+              {h.clientNote}
+            </p>
+          )}
           {h.newOffice && (
             <p className="text-gray-700">New office named: {h.newOffice}</p>
           )}

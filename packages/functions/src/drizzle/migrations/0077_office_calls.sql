@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS "claims"."office_call_log" (
 	"action_id" varchar(100),
 	"reached" boolean NOT NULL,
 	"person_reached" varchar(200),
+	"client_note" text,
 	"corrects_contact_id" uuid,
 	"next_due" date,
 	"customer_task_id" uuid,

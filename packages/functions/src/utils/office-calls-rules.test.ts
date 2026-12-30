@@ -8,6 +8,7 @@ import {
   missing,
   nextAtOffice,
   nextDateOf,
+  openCallNote,
   toInput,
 } from '../../../../apps/admin/lib/office-calls-rules';
 
@@ -99,7 +100,15 @@ describe('the form', () => {
 
   it('sends nothing about a person when nobody was reached', () => {
     const sent = toInput(
-      form({ reached: 'no', personReached: 'X', newOffice: 'Y' }),
+      form({
+        reached: 'no',
+        personReached: 'X',
+        newOffice: 'Y',
+        clientNote: 'Z',
+        uncertain: true,
+        correctsContactId: 'c1',
+        contact: { name: 'N', directLine: '', extension: '' },
+      }),
       '2027-01-07',
       'r1'
     );
@@ -108,6 +117,9 @@ describe('the form', () => {
       reached: false,
       personReached: null,
       newOffice: null,
+      clientNote: null,
+      uncertain: false,
+      correctsContactId: null,
       outcome: 'Final processing',
       caseContact: null,
       clientTask: null,
@@ -115,6 +127,23 @@ describe('the form', () => {
     });
     expect(toInput(form(), '', 'r1').next).toBeNull();
   });
+});
+
+it('names the call that is open before another one is requested', () => {
+  const d = (kind: 'office_call' | 'client_update', label: string) => ({
+    kind,
+    label,
+    dueDate: '2027-01-07',
+    owner: null,
+  });
+  const date = (v: string) => v;
+  expect(openCallNote(undefined, date)).toBeNull();
+  expect(openCallNote([d('client_update', 'News')], date)).toBeNull();
+  expect(
+    openCallNote([d('office_call', 'Ask'), d('office_call', 'B')], date)
+  ).toBe(
+    'A call is open on this case already: Ask, 2027-01-07, nobody assigned (and 1 more). Create another one only if it is about something else.'
+  );
 });
 
 it('names the share as time passed', () => {

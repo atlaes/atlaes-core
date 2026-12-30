@@ -28,7 +28,7 @@ export function MyWorkPanel({
   const free = useQuery({
     queryKey: ['staff-home', 'unassigned'],
     queryFn: () => getMyWork('unassigned'),
-    enabled: caseStaff && ctx.scope === 'unassigned',
+    enabled: ctx.scope === 'unassigned',
     refetchInterval: 60_000,
   });
   const followUps = useQuery({
@@ -47,27 +47,25 @@ export function MyWorkPanel({
       <TeamAlerts limit={5} hideWhenEmpty={false} />
 
       <section>
-        {caseStaff && (
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {(
-              [
-                [undefined, 'My tasks', mine.data?.tasks.length],
-                ['unassigned', 'Unassigned', mine.data?.unassigned],
-              ] as const
-            ).map(([scope, label, count]) => (
-              <Button
-                key={label}
-                size="sm"
-                variant={ctx.scope === scope ? 'primary' : 'secondary'}
-                aria-pressed={ctx.scope === scope}
-                onClick={() => setCtx({ ...ctx, scope })}
-              >
-                {label}
-                {count === undefined ? '' : ` (${count})`}
-              </Button>
-            ))}
-          </div>
-        )}
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          {(
+            [
+              [undefined, 'My tasks', mine.data?.tasks.length],
+              ['unassigned', 'Unassigned', mine.data?.unassigned],
+            ] as const
+          ).map(([scope, label, count]) => (
+            <Button
+              key={label}
+              size="sm"
+              variant={ctx.scope === scope ? 'primary' : 'secondary'}
+              aria-pressed={ctx.scope === scope}
+              onClick={() => setCtx({ ...ctx, scope })}
+            >
+              {label}
+              {count === undefined ? '' : ` (${count})`}
+            </Button>
+          ))}
+        </div>
         <div className="mb-3 flex flex-wrap gap-1.5">
           {shown.data?.filters.map((f) => (
             <Button
@@ -107,7 +105,9 @@ export function MyWorkPanel({
               filter !== 'all'
                 ? 'No open tasks under this filter.'
                 : ctx.scope
-                  ? 'Every open task has an owner.'
+                  ? caseStaff
+                    ? 'Every open task has an owner.'
+                    : 'Every requested call has an owner.'
                   : 'You have no open tasks.'
             }
           />

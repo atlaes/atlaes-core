@@ -134,7 +134,11 @@ export function maySee(
   task: { ownerId: string | null; type: string }
 ): boolean {
   if (can(viewer.role, 'cases.work')) return true;
-  return task.ownerId === viewer.id && mayOwn(viewer.role, task.type);
+  // The caller: their own, and those nobody owns, so that none is invisible.
+  return (
+    (task.ownerId === null || task.ownerId === viewer.id) &&
+    mayOwn(viewer.role, task.type)
+  );
 }
 
 /** Close, reopen, reschedule, set the formal deadline. */
