@@ -4,16 +4,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { homeForRole, useAuth } from '@/contexts/AuthContext';
 import { useGermanDocument } from '@/components/portal/use-german-document';
+import { portalTarget } from '@/lib/portal/document-lang';
 import { LINK_EXPIRED, NO_ACCESS, signInLinkError } from '@/lib/portal/errors';
 import { PORTAL_DESCRIPTION } from '@/lib/portal/metadata';
-
-/**
- * Where a portal link continues: the `redirect` the portal login put on the
- * link, if it is a portal path. Anything else is ignored.
- */
-function portalTarget(redirect: string | null): string | null {
-  return redirect && /^\/portal(\/|\?|$)/.test(redirect) ? redirect : null;
-}
 
 /** Staff and the law firm share this page; portal links are German. */
 const TEXT = {
