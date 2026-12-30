@@ -672,6 +672,37 @@ describe('Claims Routes', () => {
         lateSpouse: { firstName: 'Test' },
       });
     });
+
+    it('clears the employers when the claim type changes', async () => {
+      const { token } = await createTestUserWithToken();
+      const auth = { Authorization: `Bearer ${token}` };
+      const created = await request(
+        'POST',
+        '/api/claims',
+        { caseType: 'drv_refund' },
+        auth
+      );
+      const { claim } = await created.json();
+      createdClaimIds.push(claim.id);
+      const put = async (data: object) => {
+        const res = await request('PUT', `/api/claims/${claim.id}`, data, auth);
+        expect(res.status).toBe(200);
+        return (await res.json()).claim;
+      };
+      const named = {
+        employerNames: ['Muster GmbH'],
+        employerName: 'Muster GmbH',
+      };
+      const none = { employerNames: [], employerName: null };
+      const types = ['own_refund', 'surviving_spouse', 'own_refund'];
+      for (const [i, claimType] of types.entries()) {
+        // The answer is what the client form keeps as its own state.
+        const changed = await put({ claimType });
+        expect(changed).toMatchObject(i ? none : { claimType });
+        await put({ employerNames: named.employerNames });
+        expect(await put({ claimType })).toMatchObject(named);
+      }
+    });
   });
 
   // ============================================================
