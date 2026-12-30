@@ -35,8 +35,8 @@ function TrustLine() {
  * Hero (Figma 626:11299): full-bleed blue photograph under a navy
  * gradient, a giant 14 % "››" glyph, white display headline (no heading
  * markup — the page's only H1 is the intro heading), subline, three "››"
- * benefit bullets, the stat tiles with their mandatory microcopy, and the
- * embedded intake step 1 (flow card) on the right.
+ * benefit bullets, the ProvenExpert rating tile, and the embedded intake
+ * step 1 (flow card) on the right.
  */
 export function HomeHero() {
   return (

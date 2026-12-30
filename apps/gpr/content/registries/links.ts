@@ -66,6 +66,12 @@ export const LINKS: Record<string, LinkTarget> = {
     live: true,
     note: 'marketing homepage: app/(marketing)/page.tsx',
   },
+  '/rules-by-country': {
+    path: '/rules-by-country',
+    label: 'Rules by Country',
+    live: true,
+    note: 'A–Z directory of the country guides: app/(marketing)/rules-by-country/page.tsx',
+  },
   '/how-it-works': {
     path: '/how-it-works',
     label: 'How It Works',
@@ -119,6 +125,12 @@ export const LINKS: Record<string, LinkTarget> = {
     label: 'Data Access & Deletion Request (GDPR)',
     live: true,
     note: 'app/(marketing)/data-request/page.tsx',
+  },
+  '/withdraw-contract': {
+    path: '/withdraw-contract',
+    label: 'Withdraw from contract here',
+    live: true,
+    note: 'app/(marketing)/withdraw-contract/page.tsx (noindex); linked from the footer and the terms',
   },
   '/privacy-policy': {
     path: '/privacy-policy',

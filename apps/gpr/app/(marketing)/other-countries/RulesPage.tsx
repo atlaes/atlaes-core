@@ -122,9 +122,7 @@ export function RulesPage({ page }: { page: RulesPageData }) {
             {page.cta.label}
           </Pill>
         }
-        glanceLabel={page.glanceLabel}
-        trust={trust}
-        bullets={page.bullets}
+        glance={{ label: page.glanceLabel, trust, bullets: page.bullets }}
         jump={page.jump}
       />
 

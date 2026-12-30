@@ -125,14 +125,14 @@ export function HomePage() {
           <Rail index={1} label="Introduction" />
           <div className="mk-hs-head">
             <h1 className="mk-h2">{INTRO.h1}</h1>
-            <p className="mk-tagline">{INTRO.tagline}</p>
+            <p className="mk-tagline">{INTRO.answer}</p>
           </div>
           <div className="mk-two">
             <div>
-              <Blocks blocks={INTRO.blocks.slice(0, 2)} />
+              <Blocks blocks={INTRO.blocks.slice(0, 1)} />
             </div>
             <div>
-              <Blocks blocks={INTRO.blocks.slice(2)} />
+              <Blocks blocks={INTRO.blocks.slice(1)} />
             </div>
           </div>
         </div>
@@ -144,19 +144,16 @@ export function HomePage() {
           <div className="mk-split mk-split-480">
             <div className="mk-hs-stack">
               <Rail index={2} label="Eligibility" />
-              <div>
-                <h2 className="mk-h2 mk-h2-tight">{ELIGIBILITY.h2}</h2>
-                <Blocks blocks={ELIGIBILITY.blocks.slice(0, 1)} />
-              </div>
+              <h2 className="mk-h2 mk-h2-flush">{ELIGIBILITY.h2}</h2>
             </div>
             <Criteria list={eligibilityList || null} />
           </div>
           <div className="mk-hs-foot mk-two">
             <div>
-              <Blocks blocks={ELIGIBILITY.blocks.slice(2, 3)} />
+              <Blocks blocks={ELIGIBILITY.blocks.slice(1, 4)} />
             </div>
             <div>
-              <Blocks blocks={ELIGIBILITY.blocks.slice(3)} />
+              <Blocks blocks={ELIGIBILITY.blocks.slice(4)} />
             </div>
           </div>
         </div>

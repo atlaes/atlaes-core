@@ -1,8 +1,5 @@
 import Link from 'next/link';
-import {
-  headerCountryDropdown,
-  countryHref,
-} from '@/content/registries/countries';
+import { HEADER_COUNTRY_SHORTCUTS } from '@/content/registries/countries';
 import { EXTERNAL } from '@/content/registries/links';
 import { HEADER_NAV, type NavItem } from '@/content/site';
 import { t } from '@/content/tokens';
@@ -68,34 +65,43 @@ export function Wordmark() {
   );
 }
 
-function CountryDropdown({ label }: { label: string }) {
-  const items = headerCountryDropdown();
+/**
+ * "Rules by Country": the text is a link to the A–Z directory, the chevron
+ * beside it is a button of its own (`<summary>`: Enter, Space and the
+ * expanded state are native, also without JavaScript) that opens the
+ * shortcuts.
+ */
+function CountryNav({ item }: { item: NavItem }) {
   return (
-    <details className="mk-nav-dd">
-      <summary>
-        {label}{' '}
-        <span className="mk-nav-caret" aria-hidden="true">
-          ▼
-        </span>
-      </summary>
-      <ul className="mk-nav-dd-list">
-        {items.map((c) => (
-          <li key={c.slug}>
-            <SmartLink
-              href={countryHref(c)}
-              className="mk-nav-dd-link"
-              darkClassName="mk-nav-dd-link mk-dark"
-            >
-              {c.slug === 'other-countries' ? (
-                <strong>{c.name}</strong>
-              ) : (
-                c.name
-              )}
-            </SmartLink>
-          </li>
-        ))}
-      </ul>
-    </details>
+    <div className="mk-nav-group">
+      <SmartLink
+        href={item.href}
+        className="mk-nav-link"
+        darkClassName="mk-nav-link mk-dark"
+      >
+        {item.label}
+      </SmartLink>
+      <details className="mk-nav-dd">
+        <summary aria-label="Country guide shortcuts">
+          <span className="mk-nav-caret" aria-hidden="true">
+            ▼
+          </span>
+        </summary>
+        <ul className="mk-nav-dd-list">
+          {HEADER_COUNTRY_SHORTCUTS.map((s, i) => (
+            <li key={s.href}>
+              <SmartLink
+                href={s.href}
+                className="mk-nav-dd-link"
+                darkClassName="mk-nav-dd-link mk-dark"
+              >
+                {i === 0 ? <strong>{s.label}</strong> : s.label}
+              </SmartLink>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
   );
 }
 
@@ -111,7 +117,7 @@ function NavList({
       {items.map((item) =>
         item.dropdown === 'countries' ? (
           <li key={item.label}>
-            <CountryDropdown label={item.label} />
+            <CountryNav item={item} />
           </li>
         ) : (
           <li key={item.label}>
@@ -132,10 +138,10 @@ function NavList({
 /**
  * Server-rendered header (Global Main Navigation 104:83): dark trust bar,
  * two-line wordmark, uppercase navigation on one line (≥1360px) with the
- * "Rules by Country" dropdown, the navy "CLAIM REFUND" pill and a 1px
- * #f1f1f1 hairline. The dropdown and the phone menu are `<details>`
- * elements and open without JavaScript; `MenuCloser` closes them. The trust bar sits before `<header>` so
- * that, with motion on, only the header row is sticky (the layout's
+ * "Rules by Country" link and its shortcuts, the navy "CLAIM REFUND" pill
+ * and a 1px #f1f1f1 hairline. The shortcuts and the phone menu are
+ * `<details>` elements and open without JavaScript; `MenuCloser` closes
+ * them. The trust bar sits before `<header>` so that, with motion on, only the header row is sticky (the layout's
  * MotionObserver adds `data-scrolled` for the soft shadow).
  */
 export function SiteHeader() {
