@@ -14,6 +14,7 @@ export * from './ops-settings';
 export * from './staff-roles';
 export * from './staff-tasks';
 export * from './office-calls';
+export * from './contact-takeovers';
 export * from './staff-home';
 export * from './staff-cover';
 export * from './scheduled-runs';

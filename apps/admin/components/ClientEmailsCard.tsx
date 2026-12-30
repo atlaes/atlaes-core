@@ -32,6 +32,7 @@ import {
   inputClass,
 } from '@/components/ui';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
+import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { promisedDates } from '@/lib/promise-rules';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
@@ -369,6 +370,7 @@ export function ClientEmailsCard({
               <div><StatusDot tone="neutral">Updates stopped {formatDate(data.case.sequenceStoppedAt)}{data.case.sequenceStopReason ? ` (${data.case.sequenceStopReason})` : ''}</StatusDot></div>
             )}
           </dl>
+          <ContactTakeover claimId={claimId} onChanged={refreshCase} />
           {data.case.openPromise && (
             <OpenPromise claimId={data.case.claimId} date={data.case.openPromise} onChanged={refreshCase} />
           )}

@@ -18,6 +18,11 @@ import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { claimCase, updatesOff } from './client-updates/case-columns';
 import { promiseOfText } from './client-updates/promise';
+import {
+  personalSigner,
+  signatureOf,
+  takeoverProblem,
+} from './client-updates/takeover';
 import { todayIso } from './client-updates/schedule';
 import {
   MAIL_BRANDS,
@@ -39,6 +44,8 @@ export interface ClientMessageContext {
   fromName: string;
   /** Sign-off the compose box starts with. */
   signature: string;
+  /** The only person who may write now; null: anyone who may. */
+  personalContact: { userId: string | null; name: string } | null;
 }
 
 export interface ClientMessageActor {
@@ -97,12 +104,16 @@ export class ClientMessagesService {
     const brand = mailBrandForClaim(claim);
     const names =
       brand === 'gpr' ? await OpsSettingsService.payoutSigner() : null;
+    const person = await personalSigner(claimId);
     return {
       to: claim.email ?? null,
       replyTo: clientReplyTo(claim.communicationOwnerEmail, brand),
       brand,
-      fromName: names?.senderName ?? MAIL_BRANDS[brand].name,
-      signature: names?.caseTeamName ?? MAIL_BRANDS[brand].team,
+      fromName: person?.name ?? names?.senderName ?? MAIL_BRANDS[brand].name,
+      signature: person
+        ? signatureOf(person)
+        : (names?.caseTeamName ?? MAIL_BRANDS[brand].team),
+      personalContact: person && { userId: person.userId, name: person.name },
     };
   }
 
@@ -141,6 +152,8 @@ export class ClientMessagesService {
             active: !!claim.submissionDate,
             acknowledgement: true,
           });
+    const takeover = await takeoverProblem(claimId, actor.id, body);
+    if (takeover.problem) problems.push(takeover.problem);
     if (promise?.problem) problems.push(promise.problem);
     if (problems.length) return { sent: false, problems };
 
@@ -149,6 +162,7 @@ export class ClientMessagesService {
       body,
       brand: context.brand,
       replyTo: context.replyTo,
+      signer: takeover.signer,
     });
     if (!ok) {
       return {

@@ -136,6 +136,7 @@ import {
   type TemplateFacts,
 } from './applicable-templates';
 import { promisedDates, promiseOfText, promiseVariable } from './promise';
+import { personalSigner, takeoverProblem } from './takeover';
 import { EVIDENCE_CHECKED, dispatchProblems } from './send-checks';
 import {
   putReviewer,
@@ -1389,6 +1390,18 @@ export class ClientUpdatesService {
   ): Promise<ClaimCaseRow> {
     const row = await this.requireCase(claimId);
     const { submissionDate, reviewer: choice, ...rest } = patch;
+    const contact = [
+      rest.communicationOwner,
+      rest.communicationOwnerEmail,
+      rest.caseManagerSignature,
+    ];
+    if (contact.some((v) => v !== undefined)) {
+      const person = await personalSigner(claimId);
+      if (person)
+        throw new Error(
+          `Invalid change: ${person.name} has taken over this client contact; end the takeover first`
+        );
+    }
     if (submissionDate && !row.submissionDate) {
       this.requireFirmDate(row, submissionDate);
       await this.requirePapers(row);
@@ -2902,10 +2915,16 @@ export class ClientUpdatesService {
         task.templateKey as ClientUpdateTemplate
       ),
     });
-    if (promise.problem)
+    const takeover = await takeoverProblem(
+      row.id,
+      actor.id,
+      task.draftBody ?? ''
+    );
+    const refused = promise.problem ?? takeover.problem;
+    if (refused)
       return {
         sent: false,
-        problems: [promise.problem],
+        problems: [refused],
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
@@ -2917,7 +2936,10 @@ export class ClientUpdatesService {
       subject: task.draftSubject ?? '',
       paragraphs,
       button: buttonLabel ? { label: buttonLabel, url: accountUrl() } : null,
-      fromName: (await OpsSettingsService.payoutSigner()).senderName,
+      fromName:
+        takeover.signer?.name ??
+        (await OpsSettingsService.payoutSigner()).senderName,
+      photo: takeover.signer?.headshotUrl ?? null,
       replyTo: clientReplyTo(row.communicationOwnerEmail, 'gpr'),
     };
     if (!(await this.claimForSending(task))) {

@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
   inserts: [] as { table: unknown; values: unknown }[],
 }));
 
+// The database here is a stand-in; takeover.db.test.ts has the real one.
+vi.mock('./client-updates/takeover', () => ({
+  personalSigner: async () => null,
+  takeoverProblem: async () => ({ signer: null, problem: null }),
+  signatureOf: () => '',
+}));
 vi.mock('../utils/env', () => ({ env: mocks.env }));
 vi.mock('../utils/logger', () => ({
   logger: { info: () => {}, warn: () => {}, error: () => {} },
@@ -150,6 +156,7 @@ describe('ClientMessagesService.send', () => {
       body: 'Dear Ana,\n\nWe received your payslip.\n\nKind regards,\nJohannes',
       brand: 'gpr',
       replyTo: 'refund@germanypensionrefund.com',
+      signer: null,
     });
 
     const timeline = mocks.inserts.find((i) => i.table === claimWorkflowStates);

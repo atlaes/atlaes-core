@@ -13,6 +13,22 @@ export interface ClientMessageContext {
   fromName: string;
   /** Sign-off the compose box starts with. */
   signature: string;
+  /** The only person who may write now; null: anyone who may. */
+  personalContact?: { userId: string | null; name: string } | null;
+}
+
+/** A senior person has the client contact themselves. */
+export interface Takeover {
+  active: {
+    userId: string | null;
+    name: string;
+    role: string;
+    hasPhoto: boolean;
+    since: string;
+    reason: string;
+  } | null;
+  /** What the signed-in person would sign with. */
+  you: { name: string | null; role: string };
 }
 
 export type SendOutcome =
@@ -110,6 +126,20 @@ export interface ClientUpdateCase {
 }
 
 const BASE = '/admin/client-updates';
+
+export async function getTakeover(claimId: string): Promise<Takeover> {
+  const { data } = await apiClient.get(`${BASE}/claims/${claimId}/takeover`);
+  return data;
+}
+
+/** The signed-in person takes over; nobody can be put in for another. */
+export async function takeOverContact(claimId: string, input: { role: string; reason: string }): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/takeover`, input);
+}
+
+export async function endTakeover(claimId: string, reason: string): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/takeover/end`, { reason });
+}
 
 /** 409 answers carry `problems`; return them instead of throwing. */
 async function withProblems(call: () => Promise<{ data: any }>): Promise<SendOutcome> {

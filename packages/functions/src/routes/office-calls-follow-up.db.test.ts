@@ -35,6 +35,7 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { staffAbsences } from '../drizzle/schema/staff-cover';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { ClientMessagesService } from '../services/client-messages';
 import { ClientUpdatesService } from '../services/client-updates';
 import { claimCase } from '../services/client-updates/case-columns';
 import { berlinClosures, taskDueDate } from '../utils/staff-tasks';
@@ -571,6 +572,29 @@ describe('the promised date', () => {
     // The call to the office keeps its own date.
     expect((await actionOf(claimId)).dueDate).toBe(office);
     vi.mocked(sendClientUpdateEmail).mockClear();
+  });
+
+  it('a free message moves it only when its text names a new date', async () => {
+    const { claimId, userId } = await running(day(8));
+    const send = (text: string) =>
+      ClientMessagesService.send(claimId, actor(), {
+        subject: 'Your question',
+        body: `Dear Mei,\n\n${text}`,
+      });
+    expect((await send('Thank you, we have it.')).sent).toBe(true);
+    expect(await due(claimId)).toBe(day(8));
+    expect(
+      await send(`I'll update you again by ${formatLongDate(day(60))}.`)
+    ).toMatchObject({ sent: false });
+    expect(await due(claimId)).toBe(day(8));
+    const next = day(10);
+    expect(
+      (await send(`I'll update you again by ${formatLongDate(next)}.`)).sent
+    ).toBe(true);
+    expect(await due(claimId)).toBe(next);
+    expect(
+      (await ClientUpdatesService.getAccountCase(userId))!.nextUpdate.date
+    ).toBe(next);
   });
 
   it('a date sent before the posting stands until M0 is sent', async () => {
