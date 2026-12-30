@@ -37,6 +37,7 @@ import { ClaimTabBar, ClaimTabPanel } from '@/components/claim/ClaimTabs';
 import { useClaimTab } from '@/components/claim/useClaimTab';
 import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
+import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -636,6 +637,14 @@ export default function ClaimDetailPage() {
               claimId={claim.id}
               wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
             />
+
+            {isDrv && (
+              <PrivacyRequestsCard
+                record="claim"
+                recordId={claim.id}
+                wrap={(body, action) => <Section id="privacy" title="Privacy requests" action={action}>{body}</Section>}
+              />
+            )}
           </ClaimTabPanel>
 
           <ClaimTabPanel tab="documents" open={tab}>

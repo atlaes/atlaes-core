@@ -498,6 +498,20 @@
       "when": 1799003400000,
       "tag": "0092_service_events",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1799003500000,
+      "tag": "0093_privacy_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1799003600000,
+      "tag": "0094_retention_trial_runs",
+      "breakpoints": true
     }
   ]
 }

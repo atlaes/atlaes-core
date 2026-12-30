@@ -157,6 +157,18 @@ export function taskTarget(
       hash: '',
       label: 'Open enquiry',
     };
+  if (t.source?.type === 'privacy_request')
+    return {
+      path: `/privacy-requests?request=${t.source.id}`,
+      hash: '',
+      label: 'Open privacy request',
+    };
+  if (t.source?.type === 'retention_batch')
+    return {
+      path: `/privacy-requests?batch=${t.source.id}`,
+      hash: '',
+      label: 'Open trial run',
+    };
   if (!t.claim) return null;
   const path = `/claims/${t.claim.id}`;
   if (t.source?.type === 'claim_review')

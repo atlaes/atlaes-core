@@ -109,6 +109,7 @@ describe('admin ops settings', () => {
       'staff_task_targets',
       'staff_overdue_alert',
       'law_firm_monitor',
+      'retention_trial_runs',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

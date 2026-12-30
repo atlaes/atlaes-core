@@ -28,6 +28,7 @@ describe('tabs of the claim page', () => {
   it('a link to a section opens the tab the section is on', () => {
     expect(claimTabOf('tasks', null)).toBe('overview');
     expect(claimTabOf('internal-reviews', null)).toBe('overview');
+    expect(claimTabOf('privacy', null)).toBe('client');
     expect(claimTabOf('review', null)).toBe('documents');
     expect(claimTabOf('client-emails', null)).toBe('communication');
     expect(claimTabOf('payout', null)).toBe('payout');

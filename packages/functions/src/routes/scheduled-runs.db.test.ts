@@ -8,9 +8,11 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import { users } from '../drizzle/schema/shared';
+import { opsSettings } from '../drizzle/schema/ops-settings';
 import { scheduledRuns } from '../drizzle/schema/scheduled-runs';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { clearOpsSettingsCache } from '../services/ops-settings';
 import { recordRun, scheduledJobs } from '../services/scheduled-runs';
 import scheduledRunsAdmin from './scheduled-runs-admin';
 
@@ -118,6 +120,60 @@ describe('scheduled runs', () => {
       lastRun: null,
       lastSuccessAt: null,
     });
+  });
+
+  it('a new job: no alarm before its first time, or while switched off', async () => {
+    // As after the deploy: the job never ran, the others are recorded long.
+    const retention = async (now: string) =>
+      (await scheduledJobs(new Date(`${now}:00Z`))).find(
+        (j) => j.job === 'retention'
+      )!;
+    const marker = '_recording_began:retention';
+    const isMarker = eq(scheduledRuns.job, marker);
+    const isGlobal = eq(scheduledRuns.job, '_recording_began');
+    const [own] = await db.select().from(scheduledRuns).where(isMarker);
+    expect(own).toBeDefined();
+    const [global] = await db.select().from(scheduledRuns).where(isGlobal);
+    await db.delete(scheduledRuns).where(eq(scheduledRuns.job, 'retention'));
+    const startedAt = new Date('2027-01-12T10:00:00Z');
+    await db.update(scheduledRuns).set({ startedAt }).where(isMarker);
+    await db
+      .update(scheduledRuns)
+      .set({ startedAt: new Date('2026-12-01T00:00:00Z') })
+      .where(isGlobal);
+    try {
+      const on = { key: 'retention_trial_runs', value: { automatic: true } };
+      await db.insert(opsSettings).values(on);
+      clearOpsSettingsCache();
+      for (const now of ['2027-01-12T12:00', '2027-01-13T05:20'])
+        expect(await retention(now)).toMatchObject({
+          state: 'waiting',
+          warning: null,
+        });
+      expect((await retention('2027-01-13T06:05')).state).toBe('missing');
+      await db.delete(opsSettings).where(eq(opsSettings.key, on.key));
+      clearOpsSettingsCache();
+      expect(await retention('2027-01-13T06:05')).toMatchObject({
+        state: 'off',
+        warning: null,
+      });
+      expect((await jobNow(new Date('2027-01-13T06:35:00Z'))).state).toBe(
+        'missing'
+      );
+    } finally {
+      await db
+        .delete(opsSettings)
+        .where(eq(opsSettings.key, 'retention_trial_runs'));
+      clearOpsSettingsCache();
+      await db
+        .update(scheduledRuns)
+        .set({ startedAt: own.startedAt })
+        .where(isMarker);
+      await db
+        .update(scheduledRuns)
+        .set({ startedAt: global.startedAt })
+        .where(isGlobal);
+    }
   });
 
   it('a recording that fails does not touch the job', async () => {

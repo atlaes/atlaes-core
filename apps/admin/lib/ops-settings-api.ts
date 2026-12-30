@@ -14,7 +14,8 @@ export type OpsSettingKey =
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
-  | 'law_firm_monitor';
+  | 'law_firm_monitor'
+  | 'retention_trial_runs';
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -44,11 +45,14 @@ export interface StaffTaskOwnersSetting {
   payout_alert: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** Managers. */
+  privacy_request: string | null;
+  retention_review: string | null;
 }
 
 /** Berlin working days until a new automatic task is due. */
 export type StaffTaskTargetsSetting = Record<
-  keyof StaffTaskOwnersSetting,
+  Exclude<keyof StaffTaskOwnersSetting, 'privacy_request' | 'retention_review'>,
   number
 >;
 

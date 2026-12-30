@@ -19,6 +19,7 @@ import {
   Phone,
   Send,
   Settings,
+  ShieldCheck,
   Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -53,6 +54,7 @@ const ICONS: Record<string, LucideIcon> = {
   'eligibility-leads': ClipboardCheck,
   partners: Users,
   employers: Factory,
+  'privacy-requests': ShieldCheck,
   settings: Settings,
 };
 

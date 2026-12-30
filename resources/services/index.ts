@@ -263,6 +263,25 @@ export const clientUpdatesCron = new sst.aws.Cron('ClientUpdatesCron', {
   },
 });
 
+// Daily retention job: when a manager turned it on, lists once a quarter
+// (and in January once for the year) what the retention rules would affect.
+// Deletes nothing and sends nothing. 05:30 UTC, before the others.
+export const retentionCron = new sst.aws.Cron('RetentionCron', {
+  schedule: 'cron(30 5 * * ? *)',
+  function: {
+    handler: 'packages/functions/src/retention-cron.handler.handler',
+    runtime: 'nodejs20.x',
+    timeout: '5 minutes',
+    memory: '512 MB',
+    vpc,
+    link: [postgres],
+    environment: {
+      APP_STAGE: $app.stage,
+      NODE_ENV: 'production',
+    },
+  },
+});
+
 // Daily escrow payout e-mail engine (E1–E5, reminders, payout tasks).
 // 07:00 UTC = 08:00/09:00 Berlin, a client-friendly send time. With the time
 // left it retries missing Lexware invoices, so it needs the key: the

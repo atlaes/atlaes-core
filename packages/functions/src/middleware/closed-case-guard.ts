@@ -22,6 +22,7 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
 import { payoutTasks } from '../drizzle/schema/payout-emails';
 import { invoices } from '../drizzle/schema/payout-queue';
+import { privacyRequests } from '../drizzle/schema/privacy';
 import { documents } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import {
@@ -46,6 +47,7 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
+  [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],
 ];
 
 /** Ids in lower case, as the database returns them. */
@@ -133,6 +135,9 @@ const FOLLOW_UP: RegExp[] = [
   // Internal advice changes nothing on the claim.
   `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,
+  // A privacy request is recorded beside the claim, whatever its state.
+  `POST /api/admin/privacy/requests`,
+  `POST /api/admin/privacy/requests/${ID}/notes`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** Follow-up on a letter, but this one records a decision on the claim. */

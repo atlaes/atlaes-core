@@ -32,6 +32,8 @@
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
  *   type. Counts for tasks opened from then on.
+ * - "retention_trial_runs": whether the daily job prepares the retention
+ *   trial runs (services/privacy/retention.ts). Off by default.
  * - "staff_overdue_alert": when an overdue staff task is shown to a manager,
  *   and to which (same chapter). No manager by default: to all of them.
  *
@@ -283,6 +285,9 @@ export const staffTaskOwnersSettingSchema = z.object({
   payout_alert: taskOwner,
   /** Reviewer when the person asking chooses nobody; a manager. */
   internal_review: taskOwner,
+  /** Managers, both. */
+  privacy_request: taskOwner,
+  retention_review: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -290,8 +295,12 @@ export type StaffTaskOwnersSetting = z.output<
 export const DEFAULT_STAFF_TASK_OWNERS: StaffTaskOwnersSetting =
   staffTaskOwnersSettingSchema.parse({});
 
-const taskTarget = (type: keyof StaffTaskOwnersSetting) =>
-  days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
+const taskTarget = (
+  type: Exclude<
+    keyof StaffTaskOwnersSetting,
+    'privacy_request' | 'retention_review'
+  >
+) => days(30).default(STAFF_TASK_TYPES[type].targetWorkingDays);
 export const staffTaskTargetsSettingSchema = z.object({
   application_review: taskTarget('application_review'),
   correction_review: taskTarget('correction_review'),
@@ -340,6 +349,14 @@ export type LawFirmMonitorSetting = z.output<
 >;
 export const DEFAULT_LAW_FIRM_MONITOR: LawFirmMonitorSetting =
   lawFirmMonitorSettingSchema.parse({});
+
+/** Off: a manager prepares every retention trial run by hand. */
+export const retentionTrialRunsSettingSchema = z.object({
+  automatic: z.boolean().default(false),
+});
+export type RetentionTrialRunsSetting = z.output<
+  typeof retentionTrialRunsSettingSchema
+>;
 
 export const DEFAULT_ELIGIBILITY_EXCLUSIONS: EligibilityExclusionsSetting = {
   rules: [
@@ -463,6 +480,11 @@ const SETTINGS = {
     label: 'Law firm: when the overview warns',
     schema: lawFirmMonitorSettingSchema,
     fallback: DEFAULT_LAW_FIRM_MONITOR as unknown,
+  },
+  retention_trial_runs: {
+    label: 'Automatic retention trial runs',
+    schema: retentionTrialRunsSettingSchema,
+    fallback: { automatic: false } as unknown,
   },
 } as const;
 
@@ -660,6 +682,12 @@ export class OpsSettingsService {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_SUMMITFX_STALL;
     }
+  }
+
+  /** Fails when the setting cannot be read: the job then reports it. */
+  static async retentionTrialRuns(): Promise<RetentionTrialRunsSetting> {
+    return view('retention_trial_runs', await load())
+      .value as RetentionTrialRunsSetting;
   }
 
   /** Closed days for payout day counts and the transfer plan. */

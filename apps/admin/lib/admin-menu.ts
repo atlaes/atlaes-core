@@ -132,7 +132,12 @@ const GPR: MenuGroup[] = [
   {
     label: 'Administration',
     entries: [
-      // To add: "Privacy requests" (managers), above the Settings.
+      {
+        key: 'privacy-requests',
+        label: 'Privacy requests',
+        href: '/privacy-requests',
+        needs: 'privacy.manage',
+      },
       {
         key: 'settings',
         label: 'Settings',

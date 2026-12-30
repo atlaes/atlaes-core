@@ -23,3 +23,4 @@ export * from './service-events';
 export * from './law-firm-letters';
 export * from './blog';
 export * from './payout-emails';
+export * from './privacy';

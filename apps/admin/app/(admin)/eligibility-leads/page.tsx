@@ -49,6 +49,7 @@ import {
   type Tone,
 } from '@/components/ui';
 import { useCan } from '@/contexts/AuthContext';
+import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 
 /**
  * GPR eligibility check (/check/3-step). The check runs in the visitor's
@@ -596,6 +597,22 @@ function LeadDetail({
           />
         )}
       </FactGroup>
+
+      <PrivacyRequestsCard
+        record="lead"
+        recordId={l.id}
+        wrap={(body, action) => (
+          <section className="space-y-2 border-t border-gray-200 pt-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                Privacy requests
+              </h3>
+              {action}
+            </div>
+            {body}
+          </section>
+        )}
+      />
     </div>
   );
 }
