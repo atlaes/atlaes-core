@@ -53,6 +53,7 @@ import {
   type ReceiptSource,
 } from './missing-payment';
 import { checkPeriods } from './periods';
+import { PayoutCompletionService } from './completion';
 import { REFUND_TASK_KINDS } from './refund-documents';
 import {
   awardFigures,
@@ -66,6 +67,8 @@ import { StaffTaskSources } from '../staff-tasks/sources';
 import { invoiceErrorText } from '../invoicing/noop';
 import { isMatchHeld, matchHeldNote } from './match-hold';
 import { readinessGap, readinessGated, releaseOpenToClient } from './readiness';
+import { REPORT_OPEN, openTransferReports } from './release-holds';
+import { lockForTransfer } from '../payout-queue/transfer-lock';
 import {
   checkUpload,
   PayoutFlowError,
@@ -217,7 +220,12 @@ export class PayoutEscrowService {
         gated,
         log.some((l) => l.template === 'E4B' && l.releaseId === signed.id)
       );
-      if (transfer.stage === 'sent' && !signed.receiptStatus) {
+      // Completed without an answer: no open task; the page still takes one.
+      if (
+        transfer.stage === 'sent' &&
+        !signed.receiptStatus &&
+        !signed.completedAt
+      ) {
         tasks.push({
           kind: 'confirm_receipt',
           id: signed.id,
@@ -446,6 +454,12 @@ export class PayoutEscrowService {
     );
     if (readinessGated(claim)) {
       if (status === 'confirmed')
+        await PayoutCompletionService.receiptConfirmed(r.id, {
+          by: ctx.by,
+          source: ctx.source,
+          actorId: ctx.actor.id,
+        });
+      if (status === 'confirmed')
         await PayoutMissingService.closed(claim.id, r.id, {
           source: ctx.source,
           note: ctx.note,
@@ -524,10 +538,36 @@ export class PayoutEscrowService {
     actor: Actor
   ): Promise<void> {
     const text = reason?.trim() || null;
-    await updateClaim(claimId, {
-      payoutHoldReason: text,
-      payoutHoldAt: text ? new Date() : null,
-      payoutHoldBy: text ? actor.id : null,
+    await db.transaction(async (tx) => {
+      // Locked: a "sent" report of the firm comes before or after.
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (!text) {
+        const releases = await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.claimId, claimId));
+        const said = await openTransferReports(
+          releases.map((r) => r.id),
+          tx
+        );
+        if (said.length)
+          throw new PayoutFlowError(REPORT_OPEN, 409, 'transfer_reported');
+      }
+      const [saved] = await tx
+        .update(claimsTable)
+        .set({
+          payoutHoldReason: text,
+          payoutHoldAt: text ? new Date() : null,
+          payoutHoldBy: text ? actor.id : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(claimsTable.id, claimId))
+        .returning({ id: claimsTable.id });
+      if (!saved) throw new PayoutFlowError('Claim not found', 404);
     });
     await PayoutFlowService.audit(
       actor,
@@ -649,6 +689,8 @@ export class PayoutEscrowService {
       transferDate?: IsoDate | null;
       expectedArrival?: IsoDate | null;
       receipt?: File | null;
+      /** A manager records what had left before the hold (bank-change.ts). */
+      duringHold?: boolean;
     },
     actor: Actor
   ): Promise<ReleaseRow> {
@@ -714,11 +756,36 @@ export class PayoutEscrowService {
       if (next.onwardTransferDate > todayBerlin())
         throw new PayoutFlowError('The transfer date is in the future');
     }
-    const [row] = await db
-      .update(payoutReleases)
-      .set(set)
-      .where(eq(payoutReleases.id, r.id))
-      .returning();
+    const row: ReleaseRow = await db.transaction(async (tx: any) => {
+      if (gated) {
+        // Exclusive first: two of these at once must not both hold a share.
+        await tx
+          .select({ id: payoutReleases.id })
+          .from(payoutReleases)
+          .where(eq(payoutReleases.id, r.id))
+          .for('update');
+        const state = await lockForTransfer(tx, r.id);
+        if (!state.signed || state.instructionVersion !== r.instructionVersion)
+          throw new PayoutFlowError(
+            'The payment instruction has changed meanwhile; reload',
+            409,
+            'instruction_changed'
+          );
+        // Correcting a payment that is already recorded stays possible.
+        if (state.held && !input.duringHold && !r.onwardTransferDate)
+          throw new PayoutFlowError(
+            'This payout is on hold. Nothing may be sent; if the payment had already gone out, a manager records it on the hold.',
+            409,
+            'payout_hold'
+          );
+      }
+      const [updated] = await tx
+        .update(payoutReleases)
+        .set(set)
+        .where(eq(payoutReleases.id, r.id))
+        .returning();
+      return updated;
+    });
     await PayoutFlowService.audit(
       actor,
       'payout_onward_transfer_recorded',
@@ -1355,6 +1422,9 @@ export class PayoutEscrowService {
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,
             receiptStatusAt: iso(r.receiptStatusAt),
+            completedAt: iso(r.completedAt),
+            completionReason: r.completionReason ?? null,
+            completion: r.completion ?? null,
             accountEnding: accountEnding(r.account ?? null),
             partsToConfirm: partsToConfirm(r, transferOf(r.id)),
             // Handover v1.6: the platform's summary, every version, and

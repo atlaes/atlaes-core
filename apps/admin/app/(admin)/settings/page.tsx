@@ -25,6 +25,7 @@ import { EligibilityExclusionsCard } from '@/components/EligibilityExclusionsCar
 import { DirectoriesCard } from '@/components/DirectoriesCard';
 import { PayoutAccountsCard } from '@/components/PayoutAccountsCard';
 import { OpsSettingsCard } from '@/components/OpsSettingsCard';
+import { PayoutCompletionCard } from '@/components/PayoutCompletionCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
@@ -66,6 +67,7 @@ function SettingsContent() {
       <div className="max-w-2xl space-y-6">
         <PayoutSigningCard />
         <PayoutServiceCard />
+        <PayoutCompletionCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
         <PayoutEmailSettingsCard />

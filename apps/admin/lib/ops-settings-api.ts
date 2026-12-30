@@ -11,6 +11,7 @@ export type OpsSettingKey =
   | 'payout_signing'
   | 'payout_signer'
   | 'summitfx_stall'
+  | 'payout_completion'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -34,6 +35,12 @@ export interface PayoutSignerSetting {
 /** Funded SummitFX payouts without a dispatch: Needs attention. */
 export interface SummitFxStallSetting {
   workingDays: number;
+}
+
+/** GPR: payouts complete after ten working days, from this dispatch day. */
+export interface PayoutCompletionSetting {
+  /** Null: off. */
+  startsOn: string | null;
 }
 
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
@@ -192,6 +199,10 @@ export async function saveOpsSetting(
   value: SummitFxStallSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'payout_completion',
+  value: PayoutCompletionSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'staff_task_owners',
   value: StaffTaskOwnersSetting
 ): Promise<OpsSetting>;
@@ -215,6 +226,7 @@ export async function saveOpsSetting(
     | PayoutTimersSetting
     | PayoutReviewsSetting
     | EligibilityExclusionsSetting
+    | PayoutCompletionSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting

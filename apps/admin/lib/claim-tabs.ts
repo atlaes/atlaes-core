@@ -52,10 +52,6 @@ export const releaseOfHash = (hash: string): string | null => {
   return (prefix && hash.slice(prefix.length)) || null;
 };
 
-/** Opens exactly this payout on its claim. */
-export const payoutHref = (claimId: string, releaseId: string) =>
-  `/claims/${claimId}?tab=payout#${releaseAnchor(releaseId)}`;
-
 const PANEL = 'claim-panel-';
 
 /** The id of the element that holds the sections of a tab. */

@@ -332,6 +332,8 @@ describe('direct payment', () => {
       );
     expect(await row()).toMatchObject({
       status: 'not_received',
+      statusLabel: 'Under investigation',
+      reason: 'Trace requested',
       method: 'SEPA',
       owner: 'Trixie',
       nextFollowUpOn: '2026-12-23',

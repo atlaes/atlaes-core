@@ -55,7 +55,7 @@ const TIMER_FIELDS: {
   {
     key: 'followUpDays',
     label: 'Personal follow-up',
-    hint: 'Days without a signature after the invitation',
+    hint: 'Days without a signature after the invitation: one staff task, no more reminders',
   },
   {
     key: 'arrivalCheckWorkingDays',

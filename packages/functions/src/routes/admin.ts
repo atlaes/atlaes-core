@@ -24,6 +24,8 @@ import {
 import { getPresignedUrl } from '../utils/s3';
 import { ClientUpdatesService } from '../services/client-updates';
 import { LawFirmService } from '../services/law-firm';
+import { PayoutFlowService } from '../services/payout-flow';
+import { withMaskedClaimBank } from '../services/payout-flow/release-detail';
 import { AdminOverviewService } from '../services/admin-overview';
 import { directFilingRefusal } from '../services/direct-filing';
 import {
@@ -180,7 +182,7 @@ admin.get('/claims/:id', validateUuidParams('id'), async (c) => {
 
     return c.json({
       success: true,
-      claim,
+      claim: withMaskedClaimBank(claim),
       documents,
       workflow,
       userInfo,
@@ -347,6 +349,17 @@ admin.get(
       if (!doc) {
         return c.json({ success: false, error: 'Document not found' }, 404);
       }
+      // The signed payment instruction shows the client's full account.
+      if (doc.documentRole.startsWith('zahlungserklaerung')) {
+        const denied = await denyWithout(c, 'payout.bank_details');
+        if (denied) return denied;
+        await PayoutFlowService.audit(
+          { id: c.get('user').id },
+          'payout_instruction_opened',
+          c.req.param('id') as string,
+          { documentId }
+        );
+      }
 
       const url = await getPresignedUrl(doc.s3Key);
 
@@ -427,7 +440,7 @@ admin.put(
         note
       );
 
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       logger.error('Admin status update error:', error);
       const message =
@@ -944,7 +957,7 @@ admin.post(
         user.id,
         parsed.data.note
       );
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Failed to resolve hold';
@@ -1171,7 +1184,7 @@ admin.put(
         input
       );
 
-      return c.json({ success: true, claim });
+      return c.json({ success: true, claim: withMaskedClaimBank(claim) });
     } catch (error) {
       logger.error('Admin routing update error:', error);
       const message =

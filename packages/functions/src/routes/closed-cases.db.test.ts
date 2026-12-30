@@ -286,7 +286,7 @@ describe('a closed case for the case manager', () => {
     }
   );
 
-  it('is unchanged for a manager, and an active case for both', async () => {
+  it('masks account numbers for a manager and on an active case too', async () => {
     const closed = await makeClaim('completed');
     const active = await makeClaim('processing');
     for (const [who, id] of [
@@ -295,9 +295,10 @@ describe('a closed case for the case manager', () => {
       ['case_manager', active],
     ] as const) {
       const body = await json(await call(who, 'GET', `/claims/${id}`));
+      // In full only through the logged "Show bank details".
       expect(body.claim).toMatchObject({
-        iban: IBAN,
-        accountNumber: ACCOUNT_NO,
+        iban: '•••• 3000',
+        accountNumber: '•••• 5678',
       });
     }
   });
@@ -418,8 +419,11 @@ describe('a closed case for the case manager', () => {
       expect(text).not.toContain('TEST0001234');
       expect(text).not.toContain('+81000000');
     }
-    const full = await call('manager', 'GET', `/payout/claims/${id}`);
-    expect(await full.text()).toContain(ACCOUNT_NO);
+    // Masked for a manager too: the full account comes only through "Show bank
+    // details", which is logged (payout-release-detail.db.test.ts).
+    const general = await call('manager', 'GET', `/payout/claims/${id}`);
+    expect(general.status).toBe(200);
+    expect(await general.text()).not.toContain(ACCOUNT_NO);
   });
 
   it('masks account numbers in free text, in lists only for closed ones', async () => {
@@ -463,7 +467,23 @@ describe('a closed case for the case manager', () => {
     expect(masked).toContain('•••• 5678');
     expect(masked).not.toContain(ACCOUNT_NO);
     expect(masked).not.toContain('TEST0001234');
+    // Masked rows are not logged as looked at; the manager's download is.
+    const logged = () =>
+      db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.resourceId, id),
+            eq(auditLogs.action, 'payout_provider_list_downloaded')
+          )
+        );
+    expect(await logged()).toHaveLength(0);
     expect(await row('manager')).toContain(ACCOUNT_NO);
+    expect(await logged()).toMatchObject([{ userId: ids.manager }]);
+    const denied = await call('caller', 'GET', '/payouts/transfermate.csv');
+    expect(denied.status).toBe(403);
+    expect(await logged()).toHaveLength(1);
   });
 
   it('counts a withdrawal as closed until it is recorded as not effective', async () => {
@@ -474,10 +494,10 @@ describe('a closed case for the case manager', () => {
       policyVersion: 'test',
       declarationText: 'test',
     });
-    const iban = async () =>
-      (await json(await call('case_manager', 'GET', `/claims/${id}`))).claim
-        .iban;
-    expect(await iban()).toBe('•••• 3000');
+    const closedCase = async () =>
+      (await json(await call('case_manager', 'GET', `/claims/${id}`)))
+        .closedCase;
+    expect(await closedCase()).toMatchObject({ access: null });
     await call('manager', 'POST', `/claims/${id}/closed-access`, {
       reason: 'Check',
     });
@@ -486,10 +506,10 @@ describe('a closed case for the case manager', () => {
       { id: ids.manager },
       'Too late'
     );
-    expect(await iban()).toBe(IBAN);
+    expect(await closedCase()).toBeNull();
     // The access given before does not outlive it.
     await setStatus(id, 'completed');
-    expect(await iban()).toBe('•••• 3000');
+    expect(await closedCase()).toMatchObject({ access: null });
   });
 
   it('leaves the other products as they are', async () => {
@@ -797,7 +817,10 @@ describe('giving the access back', () => {
     expect(twice.status).toBe(409);
 
     const body = await json(await call('case_manager', 'GET', `/claims/${id}`));
-    expect(body.claim).toMatchObject({ iban: IBAN, status: 'completed' });
+    expect(body.claim).toMatchObject({
+      iban: '•••• 3000',
+      status: 'completed',
+    });
     const link = await docLink('case_manager', id, passport);
     expect((await open(link.body.downloadUrl)).status).toBe(200);
     expect((await docLink('case_manager', other, otherPassport)).status).toBe(

@@ -28,6 +28,9 @@
  *   signature of personal updates. Never the case manager's own name.
  * - "summitfx_stall": working days after which a funded SummitFX payout
  *   without a dispatch shows under Needs attention (same message).
+ * - "payout_completion": from which transfer date on a payout completes by
+ *   itself as "No issue reported" (handover v1.2 ch. 09). Off until a manager
+ *   sets the date, so that no old case completes at a deploy.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
@@ -103,8 +106,14 @@ export const payoutTimersSchema = z.object({
 });
 export type PayoutTimers = z.output<typeof payoutTimersSchema>;
 
+/** GPR: signing reminders of the launch handover v1.2, ch. 08. */
+export const gprPayoutTimersSchema = payoutTimersSchema.extend({
+  reminderDays: z.array(days(90)).max(5).default([3, 7, 14]),
+  followUpDays: days(180).default(21),
+});
+
 export const payoutTimersSettingSchema = z.object({
-  gpr: payoutTimersSchema.default({}),
+  gpr: gprPayoutTimersSchema.default({}),
   bav: payoutTimersSchema.default({}),
 });
 export type PayoutTimersSetting = z.output<typeof payoutTimersSettingSchema>;
@@ -275,6 +284,21 @@ export const summitFxStallSettingSchema = z.object({
 export type SummitFxStallSetting = z.output<typeof summitFxStallSettingSchema>;
 export const DEFAULT_SUMMITFX_STALL: SummitFxStallSetting =
   summitFxStallSettingSchema.parse({});
+
+export const payoutCompletionSettingSchema = z.object({
+  /** Final transfers from this day on; null = off. */
+  startsOn: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a date')
+    .refine((d) => !Number.isNaN(Date.parse(d)), 'Enter a date')
+    .nullable()
+    .default(null),
+});
+export type PayoutCompletionSetting = z.output<
+  typeof payoutCompletionSettingSchema
+>;
+export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
+  payoutCompletionSettingSchema.parse({});
 
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
@@ -462,6 +486,11 @@ const SETTINGS = {
     label: 'Stalled SummitFX payouts',
     schema: summitFxStallSettingSchema,
     fallback: DEFAULT_SUMMITFX_STALL as unknown,
+  },
+  payout_completion: {
+    label: 'Automatic completion of payouts (GPR)',
+    schema: payoutCompletionSettingSchema,
+    fallback: DEFAULT_PAYOUT_COMPLETION as unknown,
   },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
@@ -674,6 +703,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_PAYOUT_SIGNER;
+    }
+  }
+
+  /** Fails to "off": nothing completes on a setting that was not read. */
+  static async payoutCompletion(): Promise<PayoutCompletionSetting> {
+    try {
+      return view('payout_completion', await load())
+        .value as PayoutCompletionSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_PAYOUT_COMPLETION;
     }
   }
 

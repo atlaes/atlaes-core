@@ -3,11 +3,11 @@ import {
   CLAIM_TABS,
   claimTabOf,
   claimTabQuery,
-  payoutHref,
   panelId,
   releaseOfHash,
   tabOfElement,
 } from '../../../../apps/admin/lib/claim-tabs';
+import { payoutHref } from '../../../../apps/admin/lib/payout-detail-rules';
 
 describe('tabs of the claim page', () => {
   it('are the six of the handover, Overview first', () => {
@@ -39,9 +39,7 @@ describe('tabs of the claim page', () => {
     expect(claimTabOf('tasks', 'history')).toBe('overview');
   });
 
-  it('a payout link opens Refund & payout at that payout', () => {
-    const href = payoutHref('c1', 'r1');
-    expect(href).toBe('/claims/c1?tab=payout#release-r1');
+  it('the row of a payout is on Refund & payout', () => {
     expect(claimTabOf('release-r1', 'overview')).toBe('payout');
     expect(releaseOfHash('release-r1')).toBe('r1');
     expect(releaseOfHash('release-')).toBeNull();
@@ -49,6 +47,8 @@ describe('tabs of the claim page', () => {
   });
 
   it('the link of the payout list opens Refund & payout', () => {
+    const href = payoutHref({ claimId: 'c1', releaseId: 'r1' });
+    expect(claimTabOf(href.split('#')[1], null)).toBe('payout');
     expect(claimTabOf('payout-r1', null)).toBe('payout');
     expect(claimTabOf('payout-r1', 'history')).toBe('payout');
     expect(releaseOfHash('payout-r1')).toBe('r1');

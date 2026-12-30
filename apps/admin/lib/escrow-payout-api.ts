@@ -31,6 +31,8 @@ export interface EscrowTransfer {
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;
   receiptStatusAt: string | null;
+  completedAt?: string | null;
+  completionReason?: 'receipt_confirmed' | 'no_issue_reported' | null;
   accountEnding: string | null;
   /** GPR (spec v1.5): one confirmation per transfer. */
   partsToConfirm: number;

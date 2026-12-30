@@ -52,6 +52,10 @@ export interface QueueCase {
   hasBescheid: boolean;
   /** ATLAES payout hold: do not transfer, Mark paid is refused. */
   onHold: boolean;
+  /** Why, in German; null = no reason was given. */
+  holdReason: string | null;
+  /** A new signed instruction replaced an earlier one. */
+  instructionChanged: boolean;
   /** Requested by ATLAES; the order stays the same. */
   priority: boolean;
   clientAmount: number;

@@ -82,6 +82,10 @@ export const PAYOUT_TASK_KINDS = [
   'summary_pending',
   // Spec v1.5 part C: decision and credit are both there, not matched.
   'award_mismatch',
+  // Launch handover ch. 08: a bank change after signing waits for staff.
+  'bank_change_hold',
+  // The law firm marked a stopped or replaced transfer as paid.
+  'transfer_reported',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

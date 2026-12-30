@@ -19,6 +19,10 @@ import {
 } from '@/lib/portal/format';
 import { transferHelp, transferLabel } from '@/lib/portal/labels';
 import {
+  INSTRUCTION_CHANGED,
+  transferBlockedText,
+} from '@/lib/portal/payout-hold';
+import {
   downloadPayoutCsv,
   getCaseDownload,
   getPayoutQueue,
@@ -323,9 +327,14 @@ function CaseRow({ c }: { c: QueueCase }) {
         </SmallChip>
       )}
       {c.onHold && (
-        <SmallChip tone="warn">
-          Überweisung gesperrt. Bitte nicht überweisen.
-        </SmallChip>
+        <span className="rounded-md bg-[#fbefc7] px-2.5 py-1 text-[11px] font-semibold leading-[1.4] text-[#6b4d00]">
+          {transferBlockedText(c.holdReason)}
+        </span>
+      )}
+      {c.instructionChanged && !c.onHold && (
+        <span className="rounded-md bg-[#fbefc7] px-2.5 py-1 text-[11px] font-semibold leading-[1.4] text-[#6b4d00]">
+          {INSTRUCTION_CHANGED}
+        </span>
       )}
       <span className="text-[12px] leading-[1.4] text-[#8c8c8c]">
         {c.invoiceNumber

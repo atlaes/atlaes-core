@@ -2025,6 +2025,7 @@ describe('/auth/me', () => {
         'calls.work',
         'customer.contact',
         'employers.edit',
+        'payout.bank_details',
       ],
     });
     const unassigned = await me('unassigned');

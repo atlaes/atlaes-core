@@ -105,6 +105,7 @@ describe('admin ops settings', () => {
       'payout_signing',
       'payout_signer',
       'summitfx_stall',
+      'payout_completion',
       'staff_task_owners',
       'staff_task_targets',
       'staff_overdue_alert',

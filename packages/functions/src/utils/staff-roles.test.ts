@@ -21,6 +21,7 @@ describe('staff role capabilities', () => {
       'cases.work',
       'customer.contact',
       'employers.edit',
+      'payout.bank_details',
     ]);
   });
 

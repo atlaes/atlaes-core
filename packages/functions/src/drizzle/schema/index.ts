@@ -27,3 +27,4 @@ export * from './blog';
 export * from './payout-emails';
 export * from './privacy';
 export * from './refund-orders';
+export * from './payout-holds';
