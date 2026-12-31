@@ -409,17 +409,29 @@ const isObject = (v: JsonValue): v is { [key: string]: JsonValue } =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Removes what a case manager may not see of closed claims. */
-async function redact(value: JsonValue, masks: Mask[]): Promise<JsonValue> {
+async function redact(
+  value: JsonValue,
+  masks: Mask[],
+  /** The case is not restricted: files stay, but for these keys. */
+  hiddenFiles?: ReadonlySet<string>
+): Promise<JsonValue> {
   if (typeof value === 'string') {
+    // An id is no account number, whatever digits it holds.
+    if (isUuid(value)) return value;
     const key = keyOfFileLink(value);
-    if (key) return (await classifyFile(key)).open ? value : null;
+    if (key) {
+      const open = hiddenFiles
+        ? !hiddenFiles.has(key)
+        : (await classifyFile(key)).open;
+      return open ? value : null;
+    }
     return masks.reduce(
       (text, [pattern, by]) => text.replace(pattern, by),
       maskIbans(value)
     );
   }
   if (Array.isArray(value))
-    return Promise.all(value.map((v) => redact(v, masks)));
+    return Promise.all(value.map((v) => redact(v, masks, hiddenFiles)));
   if (!isObject(value)) return value;
   const account = 'accountHolder' in value;
   const out: { [key: string]: JsonValue } = {};
@@ -429,9 +441,9 @@ async function redact(value: JsonValue, masks: Mask[]): Promise<JsonValue> {
       out[k] = typeof v === 'string' && v ? maskNumber(v) : null;
     // Storage keys are no use to the screen beyond "there is a file".
     else if (/s3Key$/i.test(k)) out[k] = null;
-    else out[k] = await redact(v, masks);
+    else out[k] = await redact(v, masks, hiddenFiles);
   }
-  if (typeof value.documentRole === 'string')
+  if (!hiddenFiles && typeof value.documentRole === 'string')
     out.restricted = !OPEN_ROLES.has(value.documentRole);
   return out;
 }
@@ -442,6 +454,25 @@ export async function redactClaims(
   claimIds: string[]
 ): Promise<JsonValue> {
   return redact(body, await accountMasks(claimIds));
+}
+
+/**
+ * Account numbers to their ending and no signed payment instruction, which
+ * shows them in full; everything else as it is.
+ */
+export async function maskAccounts(
+  body: JsonValue,
+  claimId: string
+): Promise<JsonValue> {
+  const signed = await db
+    .select({ key: payoutReleases.zeS3Key })
+    .from(payoutReleases)
+    .where(eq(payoutReleases.claimId, claimId));
+  return redact(
+    body,
+    await accountMasks([claimId]),
+    new Set(signed.flatMap(({ key }) => (key ? [key] : [])))
+  );
 }
 
 /** The claim a list entry is about. */
