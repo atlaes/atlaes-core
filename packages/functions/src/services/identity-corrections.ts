@@ -57,6 +57,7 @@ import {
 } from './identity-correction-rules';
 import { catchUp, isNewerThanChange } from './document-signing/contents';
 import { isSignable, SCAN_NEEDS, SCAN_TOO_OLD } from './document-signing/rules';
+import { isPosted } from './document-signing/pack-current';
 import { recordSignedPaper } from './document-signing/store';
 import { papersMissing, papersToRenew } from './identity-correction-state';
 import {
@@ -160,15 +161,9 @@ async function gprClaim(
   return claim;
 }
 
-function stageOf(c: ClaimRow, hold: CorrectionHoldRow | null): CorrectionStage {
+async function stageOf(c: ClaimRow, exec: any = db): Promise<CorrectionStage> {
   if (!['submitted', 'processing'].includes(c.status ?? '')) return 'closed';
-  // Also while the firm still has to enter the date.
-  if (
-    c.lawFirmSubmittedAt ||
-    c.submissionDispatchedAt ||
-    hold?.firmAnswer === 'posted'
-  )
-    return 'posted';
+  if (await isPosted(c, exec)) return 'posted';
   return c.lawFirmReleasedAt ? 'with_firm' : 'before_release';
 }
 /** Nothing is built or signed again. */
@@ -347,7 +342,7 @@ export class IdentityCorrectionsService {
       ? ['applicant', 'deceased']
       : ['applicant'];
     const blocked = blockedReason(claim);
-    const stage = stageOf(claim, await openCorrectionHold(claimId));
+    const stage = await stageOf(claim);
     // What is missing now, on the route of today, under its correction.
     const missing = packStays(stage) ? [] : await papersMissing(claimId);
     return {
@@ -409,7 +404,7 @@ export class IdentityCorrectionsService {
     if (blocked) throw conflict(blocked, 'blocked');
     const changes = changesOf(claim, input);
     const files = await filesOf(claimId);
-    const stage = stageOf(claim, await openCorrectionHold(claimId));
+    const stage = await stageOf(claim);
     const papers = papersOf(claim, stage, input.person, changes, files);
     const signed: string[] = papers.signed;
     const ownVsnr = input.person === 'applicant' && !isSurvivorClaim(claim);
@@ -444,7 +439,7 @@ export class IdentityCorrectionsService {
       const files = await filesOf(claimId, tx);
       const evidence = evidenceIn(files, input.evidenceDocumentId);
       const there = await openCorrectionHold(claimId, tx);
-      const stage = stageOf(claim, there);
+      const stage = await stageOf(claim, tx);
       const papers = papersOf(claim, stage, input.person, changes, files);
 
       const atFirm =
@@ -456,8 +451,9 @@ export class IdentityCorrectionsService {
           .update(correctionHolds)
           .set({ cause: 'correction' })
           .where(eq(correctionHolds.id, there.id));
+      // Posted, and only staff recorded it: nothing to stop at the firm.
       const opened =
-        atFirm && !there
+        atFirm && !there && (stage === 'with_firm' || claim.lawFirmSubmittedAt)
           ? await CorrectionHoldsService.openIn(
               tx,
               claim,
@@ -511,7 +507,13 @@ export class IdentityCorrectionsService {
         holdId,
       });
       if (!packStays(stage)) await checkAgain(tx, claim.id, actor.id);
-      await this.tasks(tx, claim, row, actor.id);
+      await this.tasks(
+        tx,
+        claim,
+        row,
+        actor.id,
+        !!claim.lawFirmSubmittedAt || there?.firmAnswer === 'posted'
+      );
       await officeFactsChanged(tx, claimId);
       return opened?.stopped ? claim : null;
     });
@@ -524,7 +526,9 @@ export class IdentityCorrectionsService {
     tx: any,
     claim: ClaimRow,
     row: IdentityCorrectionRow,
-    actorId: string
+    actorId: string,
+    /** The firm said that it posted: the hold opened the manager's task. */
+    firmPosted: boolean
   ): Promise<void> {
     const base = { claimId: claim.id, actorId, rule: 'identity_corrected' };
     if (!packStays(row.stage)) await syncSignatureTask(tx, claim.id, actorId);
@@ -540,8 +544,10 @@ export class IdentityCorrectionsService {
           'The name of the client was corrected. Account, recipient, a signed payment instruction and a payout hold were not changed. A manager checks whether they still fit.',
         key: `identity_payout:${row.id}`,
       });
-    // For the law firm route the hold opened this task.
-    if (row.stage === 'posted' && claim.handlingRoute !== 'law_firm')
+    if (
+      row.stage === 'posted' &&
+      (claim.handlingRoute !== 'law_firm' || !firmPosted)
+    )
       await addFirmTask(tx, {
         ...base,
         title: 'Posted before the correction: decide how to correct it',
