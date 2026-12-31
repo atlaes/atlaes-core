@@ -201,6 +201,36 @@ export class PayoutAccountsService {
     }
   }
 
+  /**
+   * As saved at this moment, past the cache. Inside a transaction the
+   * account stays as it is until the end.
+   */
+  static async current(
+    key: PayoutAccountKey,
+    tx: Pick<typeof db, 'select'> = db
+  ): Promise<(PayoutAccount & { holderVerified: boolean }) | null> {
+    const [row] = await tx
+      .select()
+      .from(payoutAccounts)
+      .where(eq(payoutAccounts.key, key))
+      .for('share');
+    const a = row
+      ? { ...row, iban: formatIban(row.iban) }
+      : key === 'atlaes'
+        ? envAtlaes()
+        : null;
+    return a
+      ? {
+          holder: a.holder,
+          iban: a.iban,
+          bic: a.bic,
+          bank: a.bank,
+          reference: a.reference,
+          holderVerified: !!a.holderVerifiedAt,
+        }
+      : null;
+  }
+
   static async list(): Promise<
     Array<{
       key: PayoutAccountKey;

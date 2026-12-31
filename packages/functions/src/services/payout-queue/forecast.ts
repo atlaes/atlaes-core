@@ -24,6 +24,8 @@ export interface ForecastLine {
   amount: number;
   /** Held, or no valid account: takes no capacity. */
   blocked?: boolean;
+  /** The payout it belongs to: ATLAES never comes before the client. */
+  releaseId?: string;
   /** A confirmed part of a split transfer. */
   part?: { releaseId: string; number: number; plannedOn: IsoDate } | null;
 }
@@ -76,6 +78,8 @@ export function planTransfers(input: ForecastInput): Map<string, LineForecast> {
   const out = new Map<string, LineForecast>();
   let cursor = businessDayOnOrAfter(input.today, closures);
   const lastPartDay = new Map<string, IsoDate>();
+  /** Last day of the client's transfers, when it took more than one. */
+  const clientDay = new Map<string, IsoDate>();
 
   for (const line of input.lines) {
     if (line.blocked || !(line.amount > 0)) continue;
@@ -90,6 +94,7 @@ export function planTransfers(input: ForecastInput): Map<string, LineForecast> {
       const date = firstFit(from, line.amount);
       if (!date) continue;
       lastPartDay.set(line.part.releaseId, date);
+      clientDay.set(line.part.releaseId, date);
       out.set(line.id, { date, leftAfter: take(date, line.amount) });
       continue;
     }
@@ -99,6 +104,8 @@ export function planTransfers(input: ForecastInput): Map<string, LineForecast> {
       if (!proposal) continue;
       proposal.forEach((p) => take(p.date, p.amount));
       cursor = proposal[0].date;
+      if (line.releaseId)
+        clientDay.set(line.releaseId, proposal[proposal.length - 1].date);
       out.set(line.id, {
         date: proposal[0].date,
         leftAfter: free(proposal[0].date),
@@ -107,9 +114,12 @@ export function planTransfers(input: ForecastInput): Map<string, LineForecast> {
       continue;
     }
 
-    const date = firstFit(cursor, line.amount);
+    const behind = line.releaseId ? clientDay.get(line.releaseId) : undefined;
+    const waits = !!behind && behind > cursor;
+    const date = firstFit(waits ? behind : cursor, line.amount);
     if (!date) continue;
-    cursor = date;
+    // Waiting for its own client's transfer holds up nobody else.
+    if (!waits) cursor = date;
     out.set(line.id, { date, leftAfter: take(date, line.amount) });
   }
   return out;

@@ -88,6 +88,8 @@ export const PAYOUT_TASK_KINDS = [
   'bank_change_hold',
   // The law firm marked a stopped or replaced transfer as paid.
   'transfer_reported',
+  // Launch ch. 08: a transfer was refused for the firm's day limit.
+  'transfer_over_limit',
   // Launch ch. 09: a payment came back (returned-payments.ts).
   'payment_returned',
   // Launch ch. 08: the confirmation document could not be written.

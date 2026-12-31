@@ -205,3 +205,22 @@ describe('split check', () => {
     ).toMatch(/more than zero/);
   });
 });
+
+describe('ATLAES after the client', () => {
+  it('waits for the last part of its own client and holds up nobody else', () => {
+    const part = (number: number, plannedOn: string) => ({
+      releaseId: 'a',
+      number,
+      plannedOn,
+    });
+    const p = plan([
+      { id: 'p1', amount: 30_000, releaseId: 'a', part: part(1, FRI) },
+      { id: 'p2', amount: 40_000, releaseId: 'a', part: part(2, TUE) },
+      { id: 'share', amount: 500, releaseId: 'a' },
+      { id: 'next', amount: 1_000, releaseId: 'b' },
+    ]);
+    expect(p.get('p2')?.date).toBe(TUE);
+    expect(p.get('share')?.date).toBe(TUE);
+    expect(p.get('next')).toEqual({ date: FRI, leftAfter: 19_000 });
+  });
+});
