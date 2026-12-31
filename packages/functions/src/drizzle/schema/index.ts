@@ -56,3 +56,4 @@ export * from './customer-views';
 export * from './complaints';
 export * from './document-reminders';
 export * from './letter-actions';
+export * from './child-raising';
