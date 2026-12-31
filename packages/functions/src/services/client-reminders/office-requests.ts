@@ -6,6 +6,10 @@
  * Exactly the open requests the other sequences leave out, except
  * corrections of the ATLAES check. A request that was here once stays here,
  * also when its office deadline is taken away (./evidence.ts).
+ *
+ * The certificate has its own e-mails before filing (./a1002.ts), but its
+ * office deadline is watched here like any other: `watchOnly`, a staff task
+ * and never an e-mail, whether that sequence is on or off.
  */
 import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -15,10 +19,12 @@ import {
   type ReminderPlan,
 } from '../../utils/client-reminder-rules';
 import {
+  againOnFor,
   clientDateOf,
   dueDatePlan,
   MAX_PER_DATE,
   OFFICE_REQUEST_KIND,
+  officeCheckOn,
   pauseUntil,
   type DueDateRules,
 } from '../../utils/client-due-date-rules';
@@ -67,7 +73,11 @@ export interface OfficeItem extends OwedItem {
 }
 export type OfficeRules = DueDateRules & { startsOn: IsoDate | null };
 
-type Row = ClientRequestRow & { userId: string | null };
+type Row = ClientRequestRow & {
+  userId: string | null;
+  /** Only the office's deadline counts here; others write to the client. */
+  watchOnly: boolean;
+};
 
 /**
  * The certificate has its own sequence until it is there or the claim is
@@ -129,16 +139,12 @@ export async function officeRequests(
   for (const { request, userId } of rows) {
     if (before.has(request.id)) continue;
     try {
-      if (
+      const officeDeadline = deadlines.get(request.id) ?? null;
+      const watchOnly =
         request.documentRole === A1002_ROLE &&
-        (await certificateMissing(exec, request.claimId))
-      )
-        continue;
-      mine.push({
-        ...request,
-        officeDeadline: deadlines.get(request.id) ?? null,
-        userId,
-      });
+        (await certificateMissing(exec, request.claimId));
+      if (watchOnly && !officeDeadline) continue;
+      mine.push({ ...request, officeDeadline, userId, watchOnly });
     } catch (error) {
       if (!skip) throw error;
       skip(request.claimId, error);
@@ -341,7 +347,7 @@ export async function officeItems(
       ? (mails.get(subjectOf(r)) ?? []).filter((d) => d <= movedOn).length
       : 0;
     const dueDate = clientDateOf(r);
-    const plan = dueDatePlan(
+    const planned = dueDatePlan(
       {
         dayZero,
         dueDate,
@@ -352,6 +358,11 @@ export async function officeItems(
       rules,
       rules.startsOn
     );
+    const checkOn = r.officeDeadline && officeCheckOn(r.officeDeadline, rules);
+    const plan: ReminderPlan =
+      r.watchOnly && checkOn
+        ? { steps: [], followUpOn: checkOn > dayZero ? checkOn : dayZero }
+        : planned;
     return {
       claimId: r.claimId,
       subjectKey: subjectOf(r),
@@ -385,6 +396,8 @@ export async function officeItems(
       ),
       pauseEnds: (day: IsoDate) =>
         pauseUntil(day, r.officeDeadline, rules, today),
+      againEnds: (day: IsoDate, chosenOn: IsoDate) =>
+        againOnFor(day, r.officeDeadline, rules, chosenOn),
       hardDeadline:
         r.officeDeadline && r.officeDeadline >= today ? r.officeDeadline : null,
       plan,
@@ -421,9 +434,11 @@ async function detailOf(
     r.officeDeadline
       ? `Office deadline: ${formatLongDate(r.officeDeadline)}.`
       : null,
-    mails.length
-      ? `Reminders sent: ${mails.map((m) => formatLongDate(m.on)).join(', ')}.`
-      : 'No reminder e-mail was sent.',
+    r.watchOnly
+      ? 'E-mails about the certificate are under “Document reminders” on the claim.'
+      : mails.length
+        ? `Reminders sent: ${mails.map((m) => formatLongDate(m.on)).join(', ')}.`
+        : 'No reminder e-mail was sent.',
   ]
     .filter(Boolean)
     .join(' ');

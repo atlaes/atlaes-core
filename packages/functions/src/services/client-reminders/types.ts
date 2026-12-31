@@ -29,8 +29,10 @@ export interface OwedItem {
   dueDate?: IsoDate | null;
   /** Fewer e-mails than MAX_MESSAGES may name it; its own steps go first. */
   maxMessages?: number;
-  /** A pause or "again on" up to this day may end earlier than asked for. */
+  /** A pause up to this day may end earlier than asked for. */
   pauseEnds?: (day: IsoDate) => IsoDate;
+  /** The same for "again on", chosen by staff on the second day. */
+  againEnds?: (day: IsoDate, chosenOn: IsoDate) => IsoDate;
   /** Staff cannot pause up to this day or later. */
   hardDeadline?: IsoDate | null;
 }

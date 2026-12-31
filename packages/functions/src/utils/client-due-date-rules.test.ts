@@ -5,6 +5,7 @@ import {
   DEFAULT_DOCUMENT_REMINDERS,
 } from '../services/ops-settings';
 import {
+  againOnFor,
   clientDateOf,
   defaultClientDate,
   dueDatePlan,
@@ -60,10 +61,22 @@ describe('the date for the client', () => {
   it('a pause past the office deadline ends in time', () => {
     const until = (day: string, today = '2027-01-04') =>
       pauseUntil(day, '2027-01-21', rules, today);
-    expect(until('2027-01-20')).toBe('2027-01-20');
-    expect(until('2027-01-21')).toBe('2027-01-15');
+    expect(until('2027-01-14')).toBe('2027-01-14');
+    // Five working days before it, also when the pause ends just in time.
+    for (const day of ['2027-01-16', '2027-01-20', '2027-01-21'])
+      expect(until(day)).toBe('2027-01-15');
     // The deadline has passed: staff decide.
     expect(until('2027-02-10', '2027-01-22')).toBe('2027-02-10');
+  });
+
+  it('“again on” too, unless staff chose it knowing the deadline', () => {
+    const again = (day: string, chosenOn: string) =>
+      againOnFor(day, '2027-01-21', rules, chosenOn);
+    expect(again('2027-01-20', '2027-01-10')).toBe('2027-01-15');
+    expect(again('2027-01-20', '2027-01-15')).toBe('2027-01-20');
+    // The deadline came forward since: at once.
+    expect(again('2027-02-10', '2027-01-18')).toBe('2027-01-15');
+    expect(again('2027-02-10', '2027-01-22')).toBe('2027-02-10');
   });
 });
 

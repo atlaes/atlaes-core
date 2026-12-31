@@ -52,6 +52,7 @@ import { a1002Kind } from './a1002';
 import { evidenceKind } from './evidence';
 import { runDocumentReminders } from './index';
 import { officeRequestKind } from './office-requests';
+import { remindersView } from './staff';
 import * as stops from './stops';
 
 const g = gprOrders('due-dates');
@@ -66,10 +67,11 @@ const today = (day: string) => vi.setSystemTime(at(day));
 async function switchOn(
   startsOn: string | null,
   evidence: string | null = null,
-  numbers: object = {}
+  numbers: object = {},
+  certificate: string | null = null
 ) {
   const value = documentRemindersSettingSchema.parse({
-    a1002: {},
+    a1002: { startsOn: certificate },
     evidence: { startsOn: evidence },
     officeRequests: { ...numbers, startsOn },
   });
@@ -298,6 +300,7 @@ it('every open request is in exactly one sequence', async () => {
     filed: await filed(),
   };
   const expected: Record<string, string[]> = {};
+  const watched: string[] = [];
   let n = 0;
   for (const [name, c] of Object.entries(claims))
     for (const kind of ['evidence', 'drv_request', 'correction'] as const)
@@ -311,12 +314,12 @@ it('every open request is in exactly one sequence', async () => {
               documentRole,
               text: `Request ${n++}`,
             });
+            const certificate = documentRole && name === 'noCertificate';
+            if (certificate && officeDeadline && kind !== 'correction')
+              watched.push(id);
             // Corrections have their own path, a missing certificate the
-            // sequence of the A1002.
-            if (
-              kind === 'correction' ||
-              (documentRole && name === 'noCertificate')
-            )
+            // sequence of the A1002; only its office deadline is watched.
+            if (kind === 'correction' || (certificate && !officeDeadline))
               expected[id] = [];
             else if (
               kind === 'evidence' &&
@@ -336,7 +339,10 @@ it('every open request is in exactly one sequence', async () => {
       expect((await kind.owed(db, c.claimId)).sort()).toEqual(
         list.map((i) => i.subjectKey).sort()
       );
-      for (const i of list) found[i.requestId!].push(kind.key);
+      for (const i of list) {
+        found[i.requestId!].push(kind.key);
+        if (watched.includes(i.requestId!)) expect(i.mailable).toBe(false);
+      }
     }
   expect(found).toEqual(expected);
   expect(await a1002Kind.owed(db, claims.noCertificate.claimId)).toEqual([
@@ -1027,6 +1033,12 @@ it('a pause never hides the office deadline', async () => {
     });
   expect((await pause('2027-02-26')).status).toBe(400);
   expect((await pause('2027-02-25')).status).toBe(200);
+  // The day staff look at the deadline is the last of the pause, and shown.
+  const card = await remindersView(c.claimId, at('2027-01-05'));
+  expect(
+    card.sequences.find((s) => s.kind === 'office_request')!.items[0]
+      .pausedUntil
+  ).toBe('2027-02-20');
   // The deadline comes forward after that: 1 February, five days before it.
   await StaffRequests.setDates(
     id,
@@ -1039,6 +1051,94 @@ it('a pause never hides the office deadline', async () => {
   expect((await pause('2027-02-20')).status).toBe(200);
   expect(await openFollowUps(c)).toEqual([]);
 });
+
+it('a pause to the day before the deadline: the task in time', async () => {
+  const boss = await g.newUser('admin');
+  vi.spyOn(StaffRolesService, 'roleOf').mockResolvedValue('manager' as never);
+  const c = await filed();
+  await ask(c, { dueDate: '2027-01-20', officeDeadline: '2027-02-26' });
+  await play(c, '2027-01-04', 1);
+  const [{ subjectKey }] = await items(c);
+  const change = (body: object) =>
+    requestsAs(
+      '/r',
+      remindersAdmin,
+      boss,
+      'admin'
+    )(`/claims/${c.claimId}`, {
+      kind: 'office_request',
+      subjectKey,
+      ...body,
+    });
+  const pause = { action: 'pause', until: '2027-02-25' };
+  expect((await change(pause)).status).toBe(200);
+  // Five working days before 26 February, not one.
+  expect(await play(c, '2027-01-05', 47)).toEqual(['2027-02-20 task']);
+  expect(await openFollowUps(c)).toHaveLength(1);
+  // From then on no pause, but staff may look again before the deadline.
+  expect((await change(pause)).status).toBe(400);
+  const followedUp = {
+    action: 'followed_up',
+    note: 'Called',
+    againOn: '2027-02-24',
+  };
+  expect((await change(followedUp)).status).toBe(200);
+  expect(await play(c, '2027-02-21', 5)).toEqual(['2027-02-24 task']);
+});
+
+it('“again on” chosen early ends in time as well', async () => {
+  const boss = await g.newUser('admin');
+  vi.spyOn(StaffRolesService, 'roleOf').mockResolvedValue('manager' as never);
+  const c = await filed();
+  await ask(c, { dueDate: '2027-01-08', officeDeadline: '2027-02-26' });
+  const [{ subjectKey }] = await items(c);
+  const res = await requestsAs(
+    '/r',
+    remindersAdmin,
+    boss,
+    'admin'
+  )(`/claims/${c.claimId}`, {
+    kind: 'office_request',
+    subjectKey,
+    action: 'followed_up',
+    note: 'Called',
+    againOn: '2027-02-25',
+  });
+  expect(res.status).toBe(200);
+  expect(await play(c, '2027-01-05', 50)).toEqual(['2027-02-20 task']);
+});
+
+it.each([
+  ['off', null],
+  ['on', '2027-01-01'],
+])(
+  'certificate asked for before filing, its sequence %s: the office deadline is watched',
+  async (_, certificate) => {
+    await switchOn('2027-01-01', null, {}, certificate);
+    const c = await ordered(false);
+    await ask(c, {
+      documentRole: 'certified_id_form',
+      dueDate: '2027-01-18',
+      officeDeadline: '2027-01-29',
+    });
+    await play(c, '2027-01-04', 19);
+    expect(await followUps(c)).toEqual([]);
+    // Five working days before 29 January.
+    expect(await play(c, '2027-01-23', 1)).toContain('2027-01-23 task');
+    const [task] = await openFollowUps(c);
+    expect(task.hardDeadline).toBe('2027-01-29');
+    await play(c, '2027-01-24', 20);
+    // Every e-mail is one of the certificate's own sequence.
+    const mails = await db
+      .select({ kind: clientReminderMessages.kind })
+      .from(clientReminderMessages)
+      .where(eq(clientReminderMessages.claimId, c.claimId));
+    expect(mails.map((m: any) => m.kind)).toEqual(
+      certificate ? ['a1002', 'a1002', 'a1002'] : []
+    );
+    expect(sent).toHaveLength(mails.length);
+  }
+);
 
 it('a client date in the past is refused wherever it is set', async () => {
   const by = await g.newUser('admin');

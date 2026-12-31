@@ -43,6 +43,12 @@ export interface RequestDates {
   remindedBeforeMove?: boolean;
 }
 
+/**
+ * Berlin working days before the office's deadline that staff keep for
+ * themselves; the default of the setting `officeWorkingDays`.
+ */
+export const OFFICE_WORKING_DAYS = 5;
+
 /** A request is named in at most this many e-mails per date of the client. */
 export const MAX_PER_DATE = 2;
 
@@ -78,8 +84,9 @@ export const officeCheckOn = (
   addDaysIso(workingDaysBefore(officeDeadline, rules.officeWorkingDays), 1);
 
 /**
- * How long a pause up to `day` really lasts: one that would run past the
- * office's deadline ends when staff have to look at that deadline.
+ * How long a pause up to `day` really lasts: never beyond the day staff have
+ * to look at the office's deadline (`officeCheckOn`). A deadline that has
+ * passed holds nothing back any more: staff decide.
  */
 export function pauseUntil(
   day: IsoDate,
@@ -87,9 +94,25 @@ export function pauseUntil(
   rules: DueDateRules,
   today: IsoDate
 ): IsoDate {
-  if (!officeDeadline || officeDeadline < today || day < officeDeadline)
-    return day;
-  return officeCheckOn(officeDeadline, rules);
+  if (!officeDeadline || officeDeadline < today) return day;
+  return earliest([day, officeCheckOn(officeDeadline, rules)])!;
+}
+
+/**
+ * The same for "open the task again on", as staff chose it on `chosenOn`.
+ * Chosen once that day had come, staff know of the deadline: any day before
+ * the deadline itself counts.
+ */
+export function againOnFor(
+  day: IsoDate,
+  officeDeadline: IsoDate | null,
+  rules: DueDateRules,
+  chosenOn: IsoDate
+): IsoDate {
+  const ends = pauseUntil(day, officeDeadline, rules, chosenOn);
+  return ends <= chosenOn && officeDeadline && day < officeDeadline
+    ? day
+    : ends;
 }
 
 /** The date for a request made on this day. May lie in the past. */

@@ -85,6 +85,7 @@ import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
+import { OFFICE_WORKING_DAYS } from '../utils/client-due-date-rules';
 
 const line = (max: number) =>
   z
@@ -524,7 +525,12 @@ const dueDateReminders = z
     /** Calendar days the client gets … */
     windowDays: z.number().int().min(1).max(90).default(14),
     /** … or working days before the office's deadline, if that is earlier. */
-    officeWorkingDays: z.number().int().min(1).max(30).default(5),
+    officeWorkingDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(30)
+      .default(OFFICE_WORKING_DAYS),
     /** First e-mail: days after the request. */
     firstAfterDays: z.number().int().min(1).max(90).default(7),
     /** Second e-mail: days before the client's date. */

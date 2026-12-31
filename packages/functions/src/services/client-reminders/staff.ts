@@ -30,9 +30,10 @@ import { addDaysIso, type IsoDate } from '../payout-flow/deadlines';
 import { ClientReminderError } from './client';
 import { a1002Evidence } from './deliveries';
 import { syncReminderTasks } from './follow-up';
-import { currentOf, itemsOf, saveItem, stateOf } from './items';
+import { againOnOf, currentOf, itemsOf, saveItem, stateOf } from './items';
 import { kindOf, REMINDER_KINDS } from './kinds';
 import { objectionPending } from './stops';
+import type { OwedItem } from './types';
 
 /** A pause or a new date always has an end, so no case is forgotten. */
 export const PAUSE_MAX_DAYS = 180;
@@ -136,7 +137,7 @@ export async function remindersView(
                 openedAt: kept.followUpAt.toISOString(),
                 doneAt: kept.followUpDoneAt?.toISOString() ?? null,
                 note: kept.followUpNote,
-                againOn: kept.followUpAgainOn,
+                againOn: againOnOf(owed, kept),
               }
             : null,
           mailable: owed.mailable,
@@ -210,14 +211,20 @@ function patchFor(
   staffId: string,
   now: Date,
   today: IsoDate,
-  hardDeadline: IsoDate | null
+  owed: Pick<OwedItem, 'hardDeadline' | 'pauseEnds'>
 ): Partial<ReminderItemRow> {
   switch (change.action) {
     case 'pause':
       if (!change.until)
         return { pausedUntil: null, resumedOn: today, changedBy: staffId };
       futureDay(change.until, today);
-      beforeDeadline(change.until, hardDeadline);
+      beforeDeadline(change.until, owed.hardDeadline ?? null);
+      // Longer than up to the day staff look at the deadline is cut short.
+      if (owed.pauseEnds && owed.pauseEnds(change.until) <= today)
+        throw new ClientReminderError(
+          `The office deadline (${owed.hardDeadline}) is too near for a pause.`,
+          400
+        );
       return {
         pausedUntil: change.until,
         resumedOn: null,
@@ -233,7 +240,7 @@ function patchFor(
       if (!row.followUpAt || row.followUpDoneAt)
         throw new ClientReminderError('There is no open follow-up');
       futureDay(change.againOn, today);
-      beforeDeadline(change.againOn, hardDeadline);
+      beforeDeadline(change.againOn, owed.hardDeadline ?? null);
       return {
         followUpDoneAt: now,
         followUpDoneBy: staffId,
@@ -272,14 +279,7 @@ export async function changeReminder(
     await tx
       .update(clientReminderItems)
       .set({
-        ...patchFor(
-          change,
-          row,
-          staffId,
-          now,
-          today,
-          item.owed.hardDeadline ?? null
-        ),
+        ...patchFor(change, row, staffId, now, today, item.owed),
         updatedAt: now,
       })
       .where(eq(clientReminderItems.id, id));

@@ -5,6 +5,7 @@
 import { and, asc, eq, inArray, isNull, notInArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import type { ItemState } from '../../utils/client-reminder-rules';
+import { berlinDay } from '../../utils/identity-window-rules';
 import {
   clientReminderItems,
   clientReminderMessageItems,
@@ -81,6 +82,15 @@ export const stateOf = ({ owed, row, sent, messages }: Item): ItemState => {
     followedUp: !!kept?.followUpAt,
   };
 };
+
+/** When the staff task opens again after a follow-up. */
+export const againOnOf = (
+  owed: OwedItem,
+  row: Pick<ReminderItemRow, 'followUpAgainOn' | 'followUpDoneAt'>
+): IsoDate | null =>
+  row.followUpAgainOn && row.followUpDoneAt && owed.againEnds
+    ? owed.againEnds(row.followUpAgainOn, berlinDay(row.followUpDoneAt))
+    : row.followUpAgainOn;
 
 /** Per item: the steps used up, and how many e-mails named it. */
 async function sentSteps(

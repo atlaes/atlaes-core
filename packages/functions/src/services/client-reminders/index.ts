@@ -35,7 +35,7 @@ import { invitationAddress } from '../identity-window/state';
 import type { IsoDate } from '../payout-flow/deadlines';
 import type { Executor } from '../staff-tasks/store';
 import { syncReminderTasks } from './follow-up';
-import { refreshItems, stateOf } from './items';
+import { againOnOf, refreshItems, stateOf } from './items';
 import { REMINDER_KINDS } from './kinds';
 import { objectionPending } from './stops';
 import type { ClaimRow, ReminderConfig, ReminderKind } from './types';
@@ -71,8 +71,7 @@ async function followUp(
     (i) =>
       i.row.followUpDoneAt &&
       i.row.followUpAgainOn &&
-      (i.owed.pauseEnds?.(i.row.followUpAgainOn) ?? i.row.followUpAgainOn) <=
-        today &&
+      againOnOf(i.owed, i.row)! <= today &&
       !isQuiet(stateOf(i), today)
   );
   if (!due.length && !again.length) return 0;
