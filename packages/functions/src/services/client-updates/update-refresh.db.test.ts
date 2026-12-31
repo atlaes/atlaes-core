@@ -594,6 +594,7 @@ it('the admin page is told why a save was refused (review, must 2)', async () =>
   const token = AuthService.generateTokens({
     userId: actor.id,
     email: actor.email,
+    emailVerified: true,
     role: 'admin',
   }).accessToken;
   const app = new Hono().route('/', clientUpdatesAdmin);
