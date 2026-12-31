@@ -10,6 +10,7 @@ import {
 } from './templates';
 import { CLIENT_UPDATE_TEMPLATES } from '../../drizzle/schema/client-updates';
 import { NOTHING_NEEDED_SENTENCE, TEMPLATES } from './emails/templates';
+import { UPDATE_TEXTS } from './emails/update-texts';
 
 const ACCOUNT = 'https://www.germanypensionrefund.com/account';
 
@@ -412,7 +413,11 @@ describe('renderTemplate', () => {
       const t = TEMPLATES[key];
       expect(t.subject.length).toBeGreaterThan(0);
       expect(t.paragraphs[0]).toBe('Hi {{firstName}},');
-      expect(t.paragraphs[t.paragraphs.length - 1]).toBe('{{button}}');
+      // The texts of handover v1.2 have no button.
+      expect(t.paragraphs[t.paragraphs.length - 1] === '{{button}}', key).toBe(
+        !UPDATE_TEXTS.includes(key)
+      );
+      expect(!!t.button, key).toBe(!UPDATE_TEXTS.includes(key));
       expect(templateVariables(key)).toContain('firstName');
     }
   });

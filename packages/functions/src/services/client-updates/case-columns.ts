@@ -185,15 +185,22 @@ export const SEND_RESPONSE_LABEL =
 
 /**
  * An office action that ended with the case: a routine one on a closed
- * case, and the engine's own response task once the client stopped or
+ * case or once the decision or the money is here, and the engine's own response task once the client stopped or
  * withdrew. An action staff entered never ends this way.
  */
 export function officeActionEnded(
-  row: CaseKind & Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'>,
+  row: CaseKind &
+    Pick<ClaimCaseRow, 'status' | 'clientUpdateStopReason'> &
+    Partial<Pick<ClaimCaseRow, 'decisionReceivedAt' | 'fundsReceivedAt'>>,
   action: Pick<NextOfficeAction, 'type' | 'label'>
 ): boolean {
   if (
-    (updatesOff(row) || row.clientUpdateStopReason === OFFICE_REJECTION_STOP) &&
+    (updatesOff(row) ||
+      row.clientUpdateStopReason === OFFICE_REJECTION_STOP ||
+      // They ask whether the office has decided. What is still missing has
+      // its own follow-up (payout-flow/refund-documents.ts).
+      !!row.decisionReceivedAt ||
+      !!row.fundsReceivedAt) &&
     isRoutineOfficeAction(action)
   )
     return true;

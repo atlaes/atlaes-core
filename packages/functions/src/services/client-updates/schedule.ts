@@ -184,8 +184,11 @@ export function isFortnightlyPhase(
  */
 export function updateIntervalDays(
   submissionDate: IsoDate,
-  sentOn: IsoDate
+  sentOn: IsoDate,
+  /** A shorter limit (scheduled-choice.ts `intervalLimit`). */
+  limit: number | null = null
 ): number {
+  if (limit) return Math.min(limit, updateIntervalDays(submissionDate, sentOn));
   const sixMonths = milestones(submissionDate).fortnightlyFrom;
   if (sentOn >= sixMonths) return FORTNIGHTLY_INTERVAL_DAYS;
   if (addDays(sentOn, ROUTINE_INTERVAL_DAYS) >= sixMonths) {
@@ -194,8 +197,11 @@ export function updateIntervalDays(
   return ROUTINE_INTERVAL_DAYS;
 }
 
-const intervalEnd = (submissionDate: IsoDate, sentOn: IsoDate): IsoDate =>
-  addDays(sentOn, updateIntervalDays(submissionDate, sentOn));
+const intervalEnd = (
+  submissionDate: IsoDate,
+  sentOn: IsoDate,
+  limit: number | null
+): IsoDate => addDays(sentOn, updateIntervalDays(submissionDate, sentOn, limit));
 
 /**
  * The date suggested for the next update after a send: the end of the
@@ -203,9 +209,10 @@ const intervalEnd = (submissionDate: IsoDate, sentOn: IsoDate): IsoDate =>
  */
 export function latestNextUpdate(
   submissionDate: IsoDate,
-  sentOn: IsoDate
+  sentOn: IsoDate,
+  limit: number | null = null
 ): IsoDate {
-  return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn));
+  return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn, limit));
 }
 
 /** The first client date after M0: submission + 28 days, or just before. */
@@ -229,9 +236,10 @@ export function plainFirstUpdateDue(submissionDate: IsoDate): IsoDate {
 export function dueAfterDiscard(
   submissionDate: IsoDate,
   promised: IsoDate,
-  discardedOn: IsoDate
+  discardedOn: IsoDate,
+  limit: number | null = null
 ): IsoDate {
-  return latestNextUpdate(submissionDate, maxIso(promised, discardedOn));
+  return latestNextUpdate(submissionDate, maxIso(promised, discardedOn), limit);
 }
 
 /**
@@ -255,7 +263,9 @@ export type WarningKind =
   | 'office_action_overdue'
   | 'posting_date_unconfirmed'
   | 'funds_before_decision'
-  | 'office_change_reported';
+  | 'office_change_reported'
+  | 'next_action_missing'
+  | 'update_text_missing';
 
 export interface CaseWarning {
   kind: WarningKind;
@@ -286,6 +296,8 @@ export interface CaseForWarnings {
   openPromise?: IsoDate | null;
   /** GPR escrow: a missing Bescheid is on the outstanding-documents list. */
   refundTracked?: boolean;
+  /** `updatePrompts` (scheduled-choice.ts). */
+  prompts?: { planAction: IsoDate | null; noText: IsoDate | null };
   /** Reported on a call, no transfer recorded (office-reports.ts). */
   reportedOffice?: { office: string; reportedOn: IsoDate } | null;
 }
@@ -412,6 +424,18 @@ export function computeWarnings(
       detail: `Payment received (value date ${c.fundsReceivedAt}) but no Bescheid from the law firm after ${DECISION_AFTER_FUNDS_GRACE_DAYS} days: contact the pension office (letter lost or not sent?). No decision-review e-mail without a decision.`,
     });
   }
+  if (c.prompts?.planAction)
+    out.push({
+      kind: 'next_action_missing',
+      since: c.prompts.planAction,
+      detail: `The next client update is due on ${c.nextClientUpdateDue}. After six months it has to name our next step with the pension office and its date, and none is planned: plan one.`,
+    });
+  if (c.prompts?.noText)
+    out.push({
+      kind: 'update_text_missing',
+      since: draftReadyDate(c.prompts.noText),
+      detail: `The client was promised an update by ${c.prompts.noText}, but no standard text fits: a decision or a payment is on file and not settled. Check "Funds received", or write to the client yourself.`,
+    });
   if (c.reportedOffice)
     out.push({
       kind: 'office_change_reported',

@@ -83,6 +83,16 @@ export const CLIENT_UPDATE_TEMPLATES = [
   'E2B',
   'E3',
   'OB_ORIGINALS',
+  // Handover v1.2 (client-updates/emails/update-texts.ts); at most 20
+  // characters, the length of the column.
+  'CALL_MISSED',
+  'R1_ROUTINE',
+  'R2_PROCESSING',
+  'R3_WAIT',
+  'F1_FUNDS',
+  'F1_FUNDS_NEXT',
+  'F2_DECISION',
+  'F2_DECISION_NEXT',
 ] as const;
 export type ClientUpdateTemplate = (typeof CLIENT_UPDATE_TEMPLATES)[number];
 

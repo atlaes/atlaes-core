@@ -15,6 +15,7 @@
  */
 
 import type { ClientUpdateTemplate } from '../../../drizzle/schema/client-updates';
+import { UPDATE_TEXT_TEMPLATES } from './update-texts';
 
 export const BUTTON_VIEW = 'View your application';
 export const BUTTON_UPLOAD = 'Upload requested documents';
@@ -410,6 +411,7 @@ export const TEMPLATES: Record<ClientUpdateTemplate, EmailTemplate> = {
   E2B,
   E3,
   OB_ORIGINALS,
+  ...UPDATE_TEXT_TEMPLATES,
 };
 
 export { CLOSING };

@@ -21,6 +21,7 @@ import {
   isClientUpdateCase,
   noNextUpdate,
 } from './client-updates/case-columns';
+import { updateLimit } from './client-updates/interim';
 import { promiseOfText, type PromiseAnswer } from './client-updates/promise';
 import {
   personalSigner,
@@ -105,6 +106,8 @@ async function loadClaim(claimId: string) {
       status: claimsTable.status,
       submissionDate: caseView.submissionDate,
       nextClientUpdateDue: caseView.nextClientUpdateDue,
+      decisionReceivedAt: caseView.decisionReceivedAt,
+      fundsReceivedAt: caseView.fundsReceivedAt,
       clientUpdateStoppedAt: caseView.clientUpdateStoppedAt,
       clientUpdateStopReason: caseView.clientUpdateStopReason,
       lawFirmStoppedAt: caseView.lawFirmStoppedAt,
@@ -140,16 +143,18 @@ export interface ClientMessageInput extends PromiseAnswer {
 type ClaimOfMessage = NonNullable<Awaited<ReturnType<typeof loadClaim>>>;
 
 /** The next update this message promises. Only GPR cases have such updates. */
-function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
+async function promiseIn(claim: ClaimOfMessage, input: ClientMessageInput) {
   if (!isClientUpdateCase(claim) && !input.promisedUpdateDate)
     return { date: null, problem: null };
   const ended = noNextUpdate(claim);
+  const active = !ended && !!claim.submissionDate;
   return promiseOfText({
     ...input,
     current: claim.nextClientUpdateDue,
     today: todayIso(),
     submissionDate: claim.submissionDate,
-    active: !ended && !!claim.submissionDate,
+    active,
+    limit: active ? await updateLimit(claim) : null,
     ended,
     acknowledgement: true,
   });
@@ -195,7 +200,7 @@ export class ClientMessagesService {
     input: ClientMessageInput
   ): Promise<string | null> {
     const claim = await loadClaim(claimId);
-    return claim && promiseIn(claim, input).problem;
+    return claim && (await promiseIn(claim, input)).problem;
   }
 
   /** Who the message goes to and where replies land, for the compose box. */
@@ -252,7 +257,7 @@ export class ClientMessagesService {
       );
     }
     if (!context.to) problems.push('The client has no e-mail address');
-    const promise = promiseIn(claim, input);
+    const promise = await promiseIn(claim, input);
     const takeover = await takeoverProblem(claimId, actor.id, body);
     if (takeover.problem) problems.push(takeover.problem);
     if (promise.problem) problems.push(promise.problem);

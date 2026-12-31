@@ -134,6 +134,7 @@ const draftPatchSchema = z.object({
   templateKey: z.enum(CLIENT_UPDATE_TEMPLATES).optional(),
   replaceEdits: z.boolean().optional(),
   evidenceChecked: z.boolean().optional(),
+  seenTemplate: z.string().max(20).nullable().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
