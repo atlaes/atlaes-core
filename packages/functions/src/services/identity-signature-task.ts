@@ -61,7 +61,7 @@ export async function syncSignatureTask(
       )
     );
   // Asked for a version that changed since: that link stops working.
-  const asked = await withdrawOutdated(tx, claimId, missing, actorId);
+  const asked = await withdrawOutdated(tx, claimId, missing, actorId, posted);
   await syncPackTask(tx, claim, actorId, posted, !missing.length);
   if (!missing.length) {
     await closeForSource(

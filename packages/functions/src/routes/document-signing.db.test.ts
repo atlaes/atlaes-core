@@ -58,6 +58,7 @@ import {
   openSignatureTasks,
 } from '../services/paper-originals/exits';
 import { runPaperOriginalsDaily } from '../services/paper-originals/daily';
+import { CorrectionHoldsService } from '../services/correction-holds';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import account from './account';
@@ -763,6 +764,82 @@ describe('a posting that staff recorded, not the law firm', () => {
     await set(id, { lawFirmSubmittedAt: new Date() });
     expect(await endSigningOfPosted()).toBe(1);
     expect((await requestOf(requestId)).state).toBe('closed');
+  });
+
+  /** Review status, and the open tasks other than the two that end. */
+  const besides = async (id: string) => {
+    const claim = await claimOf(id);
+    const tasks = await db
+      .select()
+      .from(staffTasks)
+      .where(eq(staffTasks.claimId, id));
+    return {
+      review: [claim.reviewStatus, claim.reviewStatusAt],
+      tasks: tasks
+        .filter(
+          (t) =>
+            t.status === 'open' &&
+            !/^(identity_signatures|pack_outdated):/.test(t.dedupeKey ?? '')
+        )
+        .map((t) => t.title)
+        .sort(),
+    };
+  };
+  const dateOnly = (id: string) =>
+    db.execute(
+      sql`update claims.claims set submission_date = ${POSTED} where id = ${id}`
+    );
+
+  it.each([
+    ['saving the date', record],
+    [
+      'the daily run',
+      async (id: string) => {
+        await dateOnly(id);
+        await endSigningOfPosted();
+      },
+    ],
+  ])('ending the link does not restart the check: %s', async (_, end) => {
+    for (const id of [await makeClaim(), await withPack()]) {
+      await move(id);
+      const requestId = await asked(id);
+      const before = await besides(id);
+      expect(before.review[0]).toBe('changes_requested');
+      await end(id);
+      expect((await requestOf(requestId)).state).toBe('closed');
+      expect(await openTasks(id)).toHaveLength(0);
+      expect(await besides(id)).toEqual(before);
+    }
+  });
+
+  const manager = () => ({ id: who.manager.id, role: 'manager' as const });
+  const held = async (id: string) =>
+    (await CorrectionHoldsService.open(id, { reason: 'x' }, manager())).open!
+      .id;
+
+  it('"posted" taken back: then the check starts again', async () => {
+    const id = await withPack();
+    const holdId = await held(id);
+    await move(id);
+    await asked(id);
+    const answer = (posted: boolean) =>
+      CorrectionHoldsService.answer(
+        id,
+        {
+          holdId,
+          note: 'By phone',
+          ...(posted
+            ? { answer: 'posted' }
+            : { answer: 'not_posted', copiesSetAside: true }),
+        },
+        manager()
+      );
+    await answer(true);
+    expect((await claimOf(id)).reviewStatus).toBe('changes_requested');
+    await answer(false);
+    expect((await claimOf(id)).reviewStatus).toBe('pending');
+    expect((await besides(id)).tasks).toContain('Check new application');
+    expect(await openTasks(id)).toHaveLength(1);
   });
 
   it('a full second application can be signed until it is filed', async () => {

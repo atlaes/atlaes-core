@@ -171,49 +171,62 @@ export async function lockRequest(
   return row;
 }
 
+/** The claim's place in the ATLAES check, by the corrections still open. */
+export async function reviewAfterCorrections(
+  tx: Executor,
+  claimId: string,
+  actorId: string | null
+): Promise<void> {
+  const [n] = await tx
+    .select({
+      open: sql<number>`count(*) filter (where ${clientRequests.state} = 'open')::int`,
+      received: sql<number>`count(*) filter (where ${clientRequests.state} = 'received')::int`,
+    })
+    .from(clientRequests)
+    .where(
+      and(
+        eq(clientRequests.claimId, claimId),
+        eq(clientRequests.kind, 'correction')
+      )
+    );
+  const now = new Date();
+  const [from, to] = n.open
+    ? (['pending', 'changes_requested'] as const)
+    : (['changes_requested', 'pending'] as const);
+  // Conditional in SQL: an approval made meanwhile is not undone.
+  await tx
+    .update(claimsTable)
+    .set({ reviewStatus: to, reviewStatusAt: now, updatedAt: now })
+    .where(
+      and(eq(claimsTable.id, claimId), eq(claimsTable.reviewStatus, from))
+    );
+  // Nothing left to check of what came back: the application itself.
+  if (!n.open && !n.received)
+    await StaffTaskSources.reviewStarted(tx, claimId, actorId);
+}
+
 /** Staff tasks, and for corrections the claim's place in the ATLAES check. */
 export async function settled(
   tx: Executor,
   request: Pick<ClientRequestRow, 'id' | 'claimId' | 'kind'>,
   by: By,
   reason: string,
-  opts: { movedDate?: string } = {}
+  opts: {
+    movedDate?: string;
+    /** The application is posted: it does not go back to the check. */
+    keepReview?: boolean;
+  } = {}
 ): Promise<void> {
   const { claimId } = request;
   const who = { actorId: by.byClient ? null : by.actorId, reason };
   await requestChanged(tx, request.id, who);
-  if (request.kind === 'correction') {
-    const [n] = await tx
-      .select({
-        open: sql<number>`count(*) filter (where ${clientRequests.state} = 'open')::int`,
-        received: sql<number>`count(*) filter (where ${clientRequests.state} = 'received')::int`,
-      })
-      .from(clientRequests)
-      .where(
-        and(
-          eq(clientRequests.claimId, claimId),
-          eq(clientRequests.kind, 'correction')
-        )
-      );
-    const now = new Date();
-    const [from, to] = n.open
-      ? (['pending', 'changes_requested'] as const)
-      : (['changes_requested', 'pending'] as const);
-    // Conditional in SQL: an approval made meanwhile is not undone.
-    await tx
-      .update(claimsTable)
-      .set({ reviewStatus: to, reviewStatusAt: now, updatedAt: now })
-      .where(
-        and(eq(claimsTable.id, claimId), eq(claimsTable.reviewStatus, from))
-      );
-    // Nothing left to check of what came back: the application itself.
-    if (!n.open && !n.received)
-      await StaffTaskSources.reviewStarted(tx, claimId, who.actorId);
-  }
+  if (request.kind === 'correction' && !opts.keepReview)
+    await reviewAfterCorrections(tx, claimId, who.actorId);
   if (opts.movedDate)
     await StaffTaskSources.requestsChanged(tx, claimId, who, opts);
-  await StaffTaskSources.reviewChanged(tx, claimId, who);
-  if (request.kind === 'evidence') {
+  if (opts.keepReview) await StaffTaskSources.requestsChanged(tx, claimId, who);
+  else await StaffTaskSources.reviewChanged(tx, claimId, who);
+  if (request.kind === 'evidence' || opts.keepReview) {
     // Loaded on use: that folder imports this one.
     const { syncReminderTasks } = await import('../client-reminders/follow-up');
     await syncReminderTasks(tx, claimId, who);
@@ -345,7 +358,8 @@ export async function closeRequest(
   tx: Executor,
   id: string,
   by: By,
-  reason: string
+  reason: string,
+  opts: { keepReview?: boolean } = {}
 ): Promise<ClientRequestRow> {
   const before = await lockRequest(tx, id);
   if (!isActive(before.state))
@@ -363,7 +377,7 @@ export async function closeRequest(
   });
   await checkedFiles(tx, before, by);
   await addEvent(tx, row, 'closed', by, reason);
-  await settled(tx, row, by, reason);
+  await settled(tx, row, by, reason, opts);
   return row;
 }
 
