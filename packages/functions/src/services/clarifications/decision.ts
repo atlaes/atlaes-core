@@ -21,6 +21,7 @@ import {
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { downloadFile } from '../../utils/s3';
+import { onlyViewedClaim } from '../../utils/customer-view-context';
 import { whenTableExists } from '../../utils/missing-table';
 import { accountFiles } from '../../drizzle/schema/account-files';
 import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
@@ -382,6 +383,7 @@ export async function resultsOf(userId: string) {
         .where(
           and(
             eq(claimsTable.userId, userId),
+            onlyViewedClaim(claimsTable.id),
             isNotNull(clarifications.decisionDocumentId)
           )
         )

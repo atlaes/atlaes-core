@@ -37,6 +37,7 @@ import { clientRequests } from '../drizzle/schema/client-requests';
 import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { paperOriginalGuides } from '../drizzle/schema/paper-originals';
+import { clarifications } from '../drizzle/schema/clarifications';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { customerViews } from '../drizzle/schema/customer-views';
 import { payoutAccounts } from '../drizzle/schema/payout-accounts';
@@ -1201,6 +1202,114 @@ describe('the screens of wave 8', () => {
     // The invitation was taken back: the open view ends.
     await invited(null);
     expect((await request(second, 'GET', PAGES[0])).status).toBe(401);
+  });
+});
+
+describe('the screens of wave 9', () => {
+  it('every read of the account is open to the view, or named here', async () => {
+    const token = await view();
+    const paths = new Set(
+      app.routes
+        .filter(
+          (r) =>
+            r.method === 'GET' &&
+            r.path.startsWith('/api/account') &&
+            !r.path.includes('*')
+        )
+        .map((r) =>
+          r.path
+            .replace(/\/$/, '')
+            .replace(':kind', 'summary')
+            .replace(/:\w+/g, claimId)
+        )
+    );
+    expect(paths.size).toBeGreaterThan(15);
+    const closed: Record<string, string> = {};
+    for (const path of paths) {
+      const res = await request(token, 'GET', path);
+      if (res.status === 403)
+        closed[path.replace(claimId, ':id')] = (await json(res)).code;
+    }
+    expect(closed).toEqual({
+      '/api/account/payout/release/:id/ze.pdf': 'staff_view_bank_details',
+      '/api/account/payout/release/:id/ze-draft.pdf': 'staff_view_bank_details',
+      '/api/account/payout/release/:id/documents.zip':
+        'staff_view_bank_details',
+    });
+  });
+
+  it('the Kontenklärung of this claim only, and without a trace', async () => {
+    const made: string[] = [];
+    const docs: string[] = [];
+    const asks: string[] = [];
+    /** Decided, or with the client. */
+    const clarification = async (id: string, decided: boolean) => {
+      const [doc] = await db
+        .insert(documents)
+        .values({
+          userId: ids.client,
+          fileName: 'record.pdf',
+          fileType: 'application/pdf',
+          fileSize: 4,
+          s3Key: `test/${tag}/record-${docs.length}.pdf`,
+        })
+        .returning();
+      docs.push(doc.id);
+      const [ask] = await db
+        .insert(clientRequests)
+        .values({
+          claimId: id,
+          kind: 'information',
+          text: 'Please answer the questions.',
+          accepts: 'questions',
+          button: 'Answer',
+        } as typeof clientRequests.$inferInsert)
+        .returning();
+      asks.push(ask.id);
+      const [c] = await db
+        .insert(clarifications)
+        .values({
+          claimId: id,
+          requestId: ask.id,
+          ...(decided
+            ? {
+                state: 'ended',
+                endedAt: new Date(),
+                decisionDocumentId: doc.id,
+              }
+            : { state: 'with_customer', excerptDocumentId: doc.id }),
+        } as typeof clarifications.$inferInsert)
+        .returning();
+      made.push(c.id);
+      return {
+        id: c.id as string,
+        path: `/api/account/clarification/${ask.id}`,
+      };
+    };
+    const RESULTS = '/api/account/clarification/results';
+    try {
+      const own = await clarification(claimId, true);
+      const second = await clarification(secondClaim, true);
+      const token = await view();
+      const before = await everything();
+      const results = await json(await request(token, 'GET', RESULTS));
+      expect(results.results.map((r: any) => r.id)).toEqual([own.id]);
+      // The client reads both.
+      const all = await json(await request(sessions.client, 'GET', RESULTS));
+      expect(all.results.map((r: any) => r.id).sort()).toEqual(
+        [own.id, second.id].sort()
+      );
+
+      expect((await request(token, 'GET', second.path)).status).toBe(404);
+      const shown = await request(token, 'GET', own.path);
+      expect(shown.status).toBe(200);
+      expect((await json(shown)).clarification.requestId).toBe(asks[0]);
+      expect(await everything()).toEqual(before);
+    } finally {
+      await db.delete(clarifications).where(inArray(clarifications.id, made));
+      await db.delete(clientRequests).where(inArray(clientRequests.id, asks));
+      await db.delete(documents).where(inArray(documents.id, docs));
+    }
   });
 });
 
