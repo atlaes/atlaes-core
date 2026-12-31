@@ -96,6 +96,8 @@ export const PAYOUT_TASK_KINDS = [
   'wrong_payment_told',
   // Ch. 13 (old-process): the sender paid a refund a second time.
   'return_to_sender',
+  // Taken off the case after the fee was transferred (wrong-assignment.ts).
+  'fee_owed_back',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

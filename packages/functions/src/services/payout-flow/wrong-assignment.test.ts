@@ -77,6 +77,10 @@ describe('the money is back: take it off this case', () => {
 
   it('is possible when all of it is with the law firm', () => {
     expect(moneyBackProblem(ok)).toBeNull();
+    // The fee and its invoice are settled by a task.
+    expect(
+      moneyBackProblem({ ...ok, paidLines: 1, invoicePaid: true })
+    ).toBeNull();
   });
 
   it.each([
@@ -90,7 +94,7 @@ describe('the money is back: take it off this case', () => {
     ['return_unchecked', { back: { ...back, location: 'unknown' as const } }],
     ['return_unchecked', { back: { ...back, location: 'summitfx' as const } }],
     ['later_payout', { laterPayout: true }],
-    ['invoice_paid', { invoicePaid: true }],
+    ['small_refund_settled', { smallRefundSettled: true }],
   ])('%s: %o', (code, over) => {
     expect(moneyBackProblem({ ...ok, ...over })?.code).toBe(code);
   });

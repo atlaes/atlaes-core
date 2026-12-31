@@ -90,6 +90,8 @@ export interface EscrowTask {
   urgent: boolean;
   /** Ends when the missing item is matched, not by hand. */
   closesItself?: boolean;
+  /** Settles money: only with this right, and with a note. */
+  managerCapability?: string | null;
   detail: string | null;
   status: 'open' | 'done';
   createdAt: string | null;

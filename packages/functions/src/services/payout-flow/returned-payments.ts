@@ -40,9 +40,11 @@ import {
 } from '../../drizzle/schema/payout-emails';
 import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { users } from '../../drizzle/schema/shared';
+import { forbiddenMessage } from '../../utils/staff-roles';
 import { PayoutEmailService } from '../payout-emails';
 import { claimPayoutColumns } from '../payout-queue/claim-columns';
 import { stripPartReference } from '../payout-queue/lines';
+import { StaffRolesService } from '../staff-roles';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { lockRelease } from './bank-change';
 import { PayoutConfirmationService } from './confirmations';
@@ -55,13 +57,16 @@ import {
   authoriseProblem,
   authorisedCents,
   checkProblem,
+  missingCents,
   mistakeProblem,
+  notBackProblem,
   notSentProblem,
   sentAgainProblem,
   shortfallCents,
   type ReturnCheck,
 } from './return-rules';
 import { PayoutSummaryService } from './summary';
+import { recordedTwice } from '../old-process/blocks';
 import { showTask, WrongAssignmentService } from './wrong-assignment';
 import { PayoutFlowError, PayoutFlowService, type Actor } from './index';
 
@@ -690,6 +695,8 @@ export class ReturnedPaymentService {
    * The task "Paid twice by the sender" is done: the money that came back is
    * with the sender. Takes the locks of the release first; the caller then
    * closes the task in the same transaction and runs `settle` with the id.
+   * Null when no return is open. A manager's, like every end of a return,
+   * and only once all of it was back with the law firm.
    */
   static async toSender(
     tx: any,
@@ -701,6 +708,20 @@ export class ReturnedPaymentService {
     const { release } = await lockRelease(tx, claimId, releaseId);
     const row = await openReturn(tx, releaseId);
     if (!row || release.status === 'cancelled') return null;
+    if (!(await StaffRolesService.staffCan(actor.id, 'payout_hold.release')))
+      throw new PayoutFlowError(
+        forbiddenMessage('payout_hold.release'),
+        403,
+        'manager_only'
+      );
+    const notBack = notBackProblem(row);
+    if (notBack) throw refuse(notBack, 'return_unchecked');
+    const missing = missingCents(row);
+    if (missing > 0)
+      throw refuse(
+        `EUR ${eur(missing)} of the returned payment is still missing at the law firm. The return and this task stay open. Once the rest is there, correct the amount under “Returned payment”, then complete the task.`,
+        'return_short'
+      );
     if (!note?.trim())
       throw new PayoutFlowError(
         'Enter how and when the money went back to the sender.',
@@ -722,6 +743,46 @@ export class ReturnedPaymentService {
       actor
     );
     return row.id;
+  }
+
+  /**
+   * The task "Paid twice by the sender" was completed before this payment
+   * came back: it opens again, because this money goes to the sender too.
+   */
+  private static async reopenSenderTask(row: PayoutReturn): Promise<void> {
+    const { claimId, releaseId } = row;
+    const opened = await db.transaction(async (tx: any) => {
+      await lockRelease(tx, claimId, releaseId);
+      if ((await openReturn(tx, releaseId))?.id !== row.id) return false;
+      if (!(await recordedTwice(tx, releaseId))) return false;
+      const tasks: (typeof payoutTasks.$inferSelect)[] = await tx
+        .select()
+        .from(payoutTasks)
+        .where(
+          and(
+            eq(payoutTasks.releaseId, releaseId),
+            eq(payoutTasks.kind, 'return_to_sender')
+          )
+        )
+        .orderBy(desc(payoutTasks.createdAt));
+      const [task] = tasks;
+      if (!task || tasks.some((t) => t.status === 'open')) return false;
+      await tx
+        .update(payoutTasks)
+        .set({
+          status: 'open',
+          resolvedAt: null,
+          resolvedBy: null,
+          resolutionNote: null,
+          detail:
+            `${task.detail ?? ''} Open again: a payment to the client came back after this task was completed${
+              task.resolutionNote ? ` (“${task.resolutionNote}”)` : ''
+            }. This money goes to the sender as well. Check under “Returned payment” how much of it is with the law firm.`.trim(),
+        })
+        .where(eq(payoutTasks.id, task.id));
+      return true;
+    });
+    if (opened) await StaffTaskSources.payoutAlertsChanged(db, claimId);
   }
 
   /** For staff: one entry per signed or reopened release of the claim. */
@@ -954,6 +1015,7 @@ export class ReturnedPaymentService {
           await PayoutConfirmationService.withdraw(releaseId, { part }, by);
         await PayoutConfirmationService.freeNotices(releaseId, ['E4', 'E4D']);
       }
+      if (!row.closedAt) await this.reopenSenderTask(row);
       if (row.closedAt) {
         const by = row.closedBy;
         await this.endTask(claimId, row.id, 'check', by, 'Decided');

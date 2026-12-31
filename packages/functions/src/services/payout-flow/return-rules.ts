@@ -89,6 +89,21 @@ export function authorisedCents(
     : retryAmountCents(r);
 }
 
+/** Why a returned payment does not count as back with the law firm yet. */
+export function notBackProblem(
+  r: Pick<PayoutReturn, 'checkedAt' | 'location'>
+): string | null {
+  if (r.checkedAt && r.location === 'law_firm') return null;
+  return r.checkedAt && r.location === 'summitfx'
+    ? 'The money is with SummitFX. It has to be back with the law firm first.'
+    : 'Record first under “Returned payment” where the money is and how much came back.';
+}
+
+/** What of this return never came back, also when ATLAES would cover it. */
+export const missingCents = (
+  r: Pick<PayoutReturn, 'sentEur' | 'returnedAmount'>
+): number => cents(r.sentEur) - cents(r.returnedAmount);
+
 export function checkProblem(
   r: Row,
   c: ReturnCheck,
