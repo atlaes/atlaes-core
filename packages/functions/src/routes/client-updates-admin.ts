@@ -148,7 +148,7 @@ const draftPatchSchema = z.object({
   replaceEdits: z.boolean().optional(),
   evidenceChecked: z.boolean().optional(),
   seenVersion: z.string().max(40).optional(),
-  seenOutdated: z.string().max(200).nullable().optional(),
+  seenOutdated: z.string().max(5000).nullable().optional(),
   seenContact: z.string().uuid().nullable().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
@@ -215,7 +215,8 @@ const sendSchema = z.object({
   /** Managers only (checked in the service). */
   followUpOverride: z
     .object({
-      key: z.string().max(200),
+      // Names every day that differs from the plan.
+      key: z.string().max(5000),
       reason: z.string().trim().min(3).max(1000),
     })
     .nullable()

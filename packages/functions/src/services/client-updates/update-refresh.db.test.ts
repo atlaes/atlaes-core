@@ -921,6 +921,55 @@ describe('a true date that is not the plan (recheck, should 4)', () => {
       details: { taskId: t.id, reason, difference: refused.followUp!.reason },
     });
   });
+
+  it('an override covers the dates it named, not a second wrong one', async () => {
+    const id = await claim();
+    await history(id, 'M1', 'M2');
+    await action(id);
+    await ClientUpdatesService.runDaily();
+    const [t] = await open(id);
+    const [a, b] = [8, 11].map((n) => formatLongDate(addDays(today, n)));
+    const first = `Hi Ana,\n\nWe will phone the office on ${a} about your address.`;
+    const other = { otherDates: [5, 8, 11].map((n) => addDays(today, n)) };
+    /** Saves the text, says it was checked, and tries to send it. */
+    const refusedWith = async (text: string) => {
+      await edit(t.id, t.draftBody!.replace('Hi Ana,', text));
+      await sendDraft(t.id, actor, other);
+      const [marked] = await open(id);
+      await ClientUpdatesService.updateTaskDraft(
+        t.id,
+        {
+          evidenceChecked: true,
+          seenOutdated: marked.variables!.__outdatedKey,
+        },
+        actor
+      );
+      return (await sendDraft(t.id, actor, other)).followUp!;
+    };
+    const one = await refusedWith(first);
+    expect(one.reason).not.toContain(b);
+    const both = await refusedWith(
+      `${first}\n\nOur next follow-up is scheduled for ${b}.`
+    );
+    expect(both.reason).toContain(`${a} and ${b}`);
+
+    const reason = 'Both calls are agreed';
+    const send = (key: string) =>
+      sendDraft(t.id, actor, { ...other, followUpOverride: { key, reason } });
+    const refused = await send(one.key);
+    expect(refused.sent).toBe(false);
+    expect(refused.problems.join()).toContain(b);
+    expect(mails.sent).toBe(0);
+    expect(await audits(id, 'client_updates_follow_up_override')).toEqual([]);
+
+    expect((await send(both.key)).problems).toEqual([]);
+    expect(mails.sent).toBe(1);
+    const log = await audits(id, 'client_updates_follow_up_override');
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({
+      details: { reason, difference: both.reason },
+    });
+  });
 });
 
 it('the client account ends the office step once the client knows (review, should 3)', async () => {

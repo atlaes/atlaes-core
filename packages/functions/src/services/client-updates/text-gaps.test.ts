@@ -160,4 +160,17 @@ it('finds the follow-up a text names, and not the next update', () => {
       { date: '2027-01-19' }
     )?.reason
   ).toContain('planned for 19 January 2027, not 12 January 2027');
+  // Every wrong day, once and in order; the planned one is not among them.
+  const several = followUpReason(
+    {
+      templateKey: 'R1_ROUTINE',
+      body: "We'll call the office on 14 January 2027. Our next follow-up is scheduled for 12 January 2027. We will follow up on 19 January 2027. We'll phone the office again on 14 January 2027.",
+    },
+    { today: '2027-01-08' },
+    { date: '2027-01-19' }
+  )!;
+  expect(several.key).toBe(
+    'action:12 January 2027,14 January 2027:19 January 2027'
+  );
+  expect(several.reason).toContain('not 12 January 2027 and 14 January 2027');
 });

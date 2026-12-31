@@ -19,7 +19,7 @@ export function NewsBox({ tick, text, onChange }: { tick: NewsTick | null; text:
   );
 }
 
-/** The text names another day than the plan, and a manager says it is right. */
+/** The text names other days than the plan, and a manager says they are right. */
 export function FollowUpOverride({ followUp, pending, onSend }: {
   followUp: { key: string; reason: string };
   pending: boolean;
@@ -27,14 +27,14 @@ export function FollowUpOverride({ followUp, pending, onSend }: {
 }) {
   const [reason, setReason] = useState('');
   return (
-    <ManagerOnly capability="updates.override_follow_up" text="Is the date in the text right? A manager can send it with a reason.">
+    <ManagerOnly capability="updates.override_follow_up" text="Are the dates in the text right? A manager can send it with a reason.">
       <div className="space-y-2 rounded-md border border-gray-200 px-3 py-2 text-sm">
         <label className="block space-y-1">
-          <span className="text-gray-700">The date in the text is right. Reason (required)</span>
+          <span className="text-gray-700">Every date named above is right. Reason (required)</span>
           <input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1000} className={inputClass} />
         </label>
         <Button size="sm" disabled={pending || reason.trim().length < 3} onClick={() => onSend({ key: followUp.key, reason: reason.trim() })}>
-          Send with this date
+          Send with these dates
         </Button>
       </div>
     </ManagerOnly>

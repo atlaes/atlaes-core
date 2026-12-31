@@ -171,7 +171,11 @@ export function statedFollowUps(body: string, today: IsoDate): IsoDate[] {
   return [...out];
 }
 
-/** The text names another follow-up than the one that is planned. */
+/**
+ * The text names another follow-up than the one that is planned. Every such
+ * day is in the key and the reason: who confirms them has seen them all, and
+ * one more needs a new confirmation.
+ */
 export function followUpReason(
   draft: { templateKey: string | null; body: string; statedAction?: string },
   f: Pick<TemplateFacts, 'today'>,
@@ -181,18 +185,24 @@ export function followUpReason(
     return null;
   const now = action ? formatLongDate(action.date) : null;
   const { statedAction } = draft;
-  const wrong = [
+  const days = [
     ...(statedAction && draft.body.includes(statedAction)
       ? [statedAction]
       : []),
     ...statedFollowUps(draft.body, f.today).map(formatLongDate),
-  ].find((d) => d !== now);
-  if (!wrong) return null;
+  ].filter((d) => d !== now);
+  if (!days.length) return null;
+  const wrong = [...new Set(days)].sort(
+    (a, b) => Date.parse(`${a} UTC`) - Date.parse(`${b} UTC`)
+  );
+  const named = wrong.join(' and ');
   return {
-    key: `action:${wrong}:${now ?? 'none'}`,
+    key: `action:${wrong.join(',')}:${now ?? 'none'}`,
     reason: now
-      ? `The next step with the pension office is planned for ${now}, not ${wrong}.`
-      : `The step named for ${wrong} has passed, was removed or is not planned.`,
+      ? `The next step with the pension office is planned for ${now}, not ${named}.`
+      : wrong.length > 1
+        ? `The steps named for ${named} have passed, were removed or are not planned.`
+        : `The step named for ${named} has passed, was removed or is not planned.`,
   };
 }
 
