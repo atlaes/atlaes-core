@@ -65,6 +65,7 @@ import {
   type IsoDate,
 } from '../payout-flow/deadlines';
 import { objectionChanged } from '../objections/changes';
+import { withdrawnObjections } from '../objections/state';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -621,13 +622,14 @@ function messageOf(
   messages: DrvRejectionMessageRow[],
   to: string | null,
   openRequests: OpenRequest[],
-  person: (id: string | null) => TaskPerson | null
+  person: (id: string | null) => TaskPerson | null,
+  withdrawn: boolean
 ): RejectionView['message'] {
   if (r.state !== 'recorded') return null;
   const fits = messageKind({
     reason: r.reason!,
     nextAction: r.nextAction!,
-    disposition: r.disposition,
+    disposition: withdrawn ? null : r.disposition,
   });
   const view = (m: DrvRejectionMessageRow): MessageView => {
     const text = MESSAGE_TEXTS[m.kind as MessageKind];
@@ -747,6 +749,7 @@ export class RejectionsService {
     const requests = await activeRequestsOf([
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
     ]);
+    const withdrawn = await withdrawnObjections(ids);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -814,7 +817,8 @@ export class RejectionsService {
             messages.filter((m) => m.rejectionId === r.id),
             clients.find((c) => c.claimId === r.claimId)?.email ?? null,
             openRequestsOf((r.claimId && requests.get(r.claimId)) || []),
-            person
+            person,
+            withdrawn.has(r.id)
           ),
         };
       })

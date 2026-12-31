@@ -10,7 +10,7 @@
  * person says so (`settle`), so no client gets it twice.
  */
 
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, gt, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { claimWorkflowStates, claimsTable } from '../../drizzle/schema/claims';
@@ -40,7 +40,15 @@ import { EligibilityDecisionsService } from '../eligibility-decisions';
 import { clientReplyTo } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
-import { isPending, objectionOf, objectionProblem } from '../objections/state';
+import {
+  isObjectionKind,
+  isPending,
+  objectionOf,
+  objectionProblem,
+  takenBackAt,
+  untrueReason,
+  withdrawnObjections,
+} from '../objections/state';
 import { refreshObjection } from '../objections/tasks';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError } from '../staff-tasks';
@@ -110,11 +118,14 @@ async function current(
   return row ?? null;
 }
 
-const kindOf = (r: DrvRejectionRow): MessageKind =>
+/** Once the objection was withdrawn, the record without it decides. */
+const kindOf = async (r: DrvRejectionRow): Promise<MessageKind> =>
   messageKind({
     reason: r.reason!,
     nextAction: r.nextAction!,
-    disposition: r.disposition,
+    disposition: (await withdrawnObjections([r.id])).size
+      ? null
+      : r.disposition,
   });
 
 async function claimOf(claimId: string) {
@@ -162,7 +173,7 @@ async function problemsOf(
     out.push(
       'The record of the rejection changed since this was written: check the text and save it again'
     );
-  if (!kindFits(kind, kindOf(row)))
+  if (!kindFits(kind, await kindOf(row)))
     out.push('The next step is another one now: write the message again');
   if (!m.documentId || m.documentId !== row.documentId)
     out.push('The file with the decision is missing or was replaced');
@@ -217,7 +228,7 @@ async function problemsOf(
 
 /** Once W1 is out, an objection that goes on is told with W2. */
 async function nextKind(row: DrvRejectionRow): Promise<MessageKind> {
-  const fitting = kindOf(row);
+  const fitting = await kindOf(row);
   if (fitting !== 'objection_submitted') return fitting;
   const o = await objectionOf(row.id);
   if (o?.state === 'resolved')
@@ -225,7 +236,10 @@ async function nextKind(row: DrvRejectionRow): Promise<MessageKind> {
       'The outcome of the objection is recorded: record the new decision from its letter and write from there.',
       'objection_resolved'
     );
+  const untrue = await untrueReason(row, fitting);
+  if (untrue) throw conflict(untrue, 'objection_decided');
   if (!isPending(o, row)) return fitting;
+  const since = await takenBackAt(row.id);
   const [sent] = await db
     .select({ id: messages.id })
     .from(messages)
@@ -233,11 +247,38 @@ async function nextKind(row: DrvRejectionRow): Promise<MessageKind> {
       and(
         eq(messages.rejectionId, row.id),
         eq(messages.kind, fitting),
-        eq(messages.status, 'sent')
+        eq(messages.status, 'sent'),
+        since ? gt(messages.sentAt, since) : undefined
       )
     )
     .limit(1);
   return sent ? 'objection_pending' : fitting;
+}
+
+/**
+ * W1 or W2 that is no longer true is taken out of the way, so nobody can
+ * send it. Returns why. The claim and the rejection are locked.
+ */
+async function outdate(
+  tx: any,
+  row: DrvRejectionRow,
+  draft: DrvRejectionMessageRow,
+  actorId: string
+): Promise<string | null> {
+  const why = await untrueReason(row, draft.kind, tx);
+  if (!why) return null;
+  const [marked] = await tx
+    .update(messages)
+    .set({ status: 'outdated', lastError: why, updatedAt: new Date() })
+    .where(and(eq(messages.id, draft.id), eq(messages.status, 'draft')))
+    .returning({ id: messages.id });
+  if (marked)
+    await logEvent(tx, row.id, 'message_outdated', actorId, {
+      messageId: draft.id,
+      kind: draft.kind,
+      why,
+    });
+  return why;
 }
 
 /** The manager who approved the closing; the closing is theirs. */
@@ -392,6 +433,22 @@ export class RejectionMessagesService {
     const row = await recorded(id);
     const draft = await current(id);
     this.refuseChanged(draft, input.version);
+    const refusedAsOutdated = async (why: string): Promise<SendResult> => {
+      await refreshObjection(
+        db,
+        { rejectionId: id },
+        { actorId: actor.id, reason: 'The draft is out of date' }
+      );
+      return { rejection: await this.view(id), sent: false, problems: [why] };
+    };
+    if (isObjectionKind(draft!.kind)) {
+      const why: string | null = await db.transaction(async (tx: any) => {
+        await lockClaim(tx, row.claimId!);
+        const now = await lockRejection(tx, { id });
+        return now && outdate(tx, now, draft!, actor.id);
+      });
+      if (why) return refusedAsOutdated(why);
+    }
     const { email: to } = await claimOf(row.claimId!);
     const problems = await problemsOf(row, draft!, to, input.expectedTo);
     const closing = draft!.closesClaim ? await closingProblem(row) : null;
@@ -407,6 +464,7 @@ export class RejectionMessagesService {
 
     const { senderName } = await OpsSettingsService.payoutSigner();
     // Taken by one sender, from exactly the text and record checked above.
+    let outdated = null as string | null;
     const taken: DrvRejectionMessageRow | string | null = await db.transaction(
       async (tx: any) => {
         // Requests are opened under this lock, so none slips in between.
@@ -419,6 +477,11 @@ export class RejectionMessagesService {
         if (late) return late;
         const now = await lockRejection(tx, { id });
         if (now?.version !== row.version) return null;
+        // A decision or a letter may have come in since the check above.
+        outdated = await outdate(tx, now, draft!, actor.id);
+        if (outdated) return outdated;
+        const problem = await objectionProblem(now, draft!.kind, tx);
+        if (problem) return problem;
         const [m] = await tx
           .update(messages)
           .set({
@@ -440,6 +503,7 @@ export class RejectionMessagesService {
         return m ?? null;
       }
     );
+    if (outdated) return refusedAsOutdated(outdated);
     if (typeof taken === 'string') return refused([taken]);
     if (!taken)
       throw conflict(

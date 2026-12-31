@@ -33,6 +33,8 @@ import {
   formatLongDate,
 } from '../services/client-updates/schedule';
 import { ObjectionsService } from '../services/objections';
+import { hasPendingObjection } from '../services/objections/state';
+import { publishedStatuses } from '../services/drv-rejections/published';
 import {
   OpsSettingsService,
   clearOpsSettingsCache,
@@ -168,6 +170,173 @@ const tasksOf = async (claimId: string, prefix: string): Promise<any[]> =>
       )
     )
     .orderBy(staffTasks.createdAt);
+
+/** Another rejection on the same claim. */
+async function secondRejection(c: any, decisionDate = inDays(-2)) {
+  const letter = await w.clientLetter(
+    c,
+    c.letter.replace(/Bitte senden.*/, REJECTED)
+  );
+  const r = await w.call(
+    'manager',
+    'POST',
+    `/admin/rejections/letters/${letter.id}/record`,
+    {
+      version: 1,
+      decisionDate,
+      filedOn: inDays(-300),
+      reason: 'disputed_entitlement',
+      nextAction: 'refer',
+      ownerId: w.ids.case_manager,
+      nextDate: inDays(3),
+    }
+  );
+  expect(r.status).toBe(200);
+  return r.body.rejection.id as string;
+}
+const outcome = async (id: string, value: string) => {
+  const r = await call(id, 'POST', '/outcome', {
+    version: (await objection(id)).version,
+    outcome: value,
+    decidedOn: today,
+    note: 'Test',
+  });
+  expect(r.status).toBe(200);
+};
+const accountOf = async (userId: string) =>
+  (await ClientUpdatesService.getAccountCase(userId))!.rejection;
+
+describe('a newer decision', () => {
+  it('stops a W1 that waits, and marks it out of date', async () => {
+    const { c, id } = await filed();
+    await secondRejection(c);
+    const r = await sendDraft(id);
+    expect(r.body).toMatchObject({ sent: false });
+    expect(r.body.problems.join()).toContain('A new decision is on this claim');
+    expect(r.body.rejection.message.draft).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+    expect(await live(id)).toEqual([['objection_submitted', 'outdated']]);
+    expect((await tasksOf(c.id, 'objection_update:'))[0].status).not.toBe(
+      'open'
+    );
+    // Neither the job nor a person writes it again.
+    await ObjectionsService.daily();
+    expect(await live(id)).toHaveLength(1);
+    expect(await reject(id, 'message', {}, 'case_manager')).toMatchObject({
+      status: 409,
+      body: { code: 'objection_decided' },
+    });
+  });
+
+  it('that arrives while W1 is being sent stops it too', async () => {
+    const { c, id } = await filed();
+    const signer = OpsSettingsService.payoutSigner.bind(OpsSettingsService);
+    // Asked for after the checks, before the draft is taken.
+    const spy = vi
+      .spyOn(OpsSettingsService, 'payoutSigner')
+      .mockImplementationOnce(async () => {
+        await secondRejection(c);
+        return signer();
+      });
+    const r = await sendDraft(id);
+    spy.mockRestore();
+    expect(r.body).toMatchObject({ sent: false });
+    expect(send).not.toHaveBeenCalled();
+    expect(await live(id)).toEqual([['objection_submitted', 'outdated']]);
+  });
+
+  it('is not hidden by a corrected filing date', async () => {
+    const { c, id } = await filed(inDays(-30));
+    await sendDraft(id);
+    await secondRejection(c);
+    await promisedOn(c.id, today);
+    await ObjectionsService.daily();
+    send.mockClear();
+    await file(id, inDays(-29));
+    await ObjectionsService.daily();
+    expect(await live(id)).toEqual([['objection_submitted', 'sent']]);
+    expect(
+      (await tasksOf(c.id, 'objection_decided:')).map((t) => t.status)
+    ).toEqual(['open']);
+    expect((await view(id)).updates.onHold).toContain('A new decision');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('is told from an older one by its date, then by the order', async () => {
+    const older = await filed();
+    await secondRejection(older.c, inDays(-250));
+    expect((await sendDraft(older.id)).body).toMatchObject({ sent: true });
+    const sameDay = await filed();
+    await secondRejection(sameDay.c, inDays(-200));
+    expect((await sendDraft(sameDay.id)).body).toMatchObject({ sent: false });
+  });
+});
+
+describe('a pending objection, for other services', () => {
+  it('is known from the filing to the outcome', async () => {
+    const { c, id } = await recorded();
+    expect(await hasPendingObjection(c.id)).toBe(false);
+    await file(id, inDays(-1));
+    expect(await hasPendingObjection(c.id)).toBe(true);
+    expect(
+      await db.transaction((tx: any) => hasPendingObjection(c.id, tx))
+    ).toBe(true);
+    await outcome(id, 'rejected');
+    expect(await hasPendingObjection(c.id)).toBe(false);
+  });
+
+  it('also one from before the updates existed', async () => {
+    const { c, id } = await recorded();
+    await db
+      .update(drvRejections)
+      .set({
+        disposition: 'objection_submitted',
+        objectionFiledOn: inDays(-190),
+      })
+      .where(eq(drvRejections.id, id));
+    expect(await objection(id)).toBeUndefined();
+    expect(await hasPendingObjection(c.id)).toBe(true);
+  });
+});
+
+describe('a withdrawn objection', () => {
+  it('is what the account says, until the next message', async () => {
+    const { c, id } = await filed();
+    await sendDraft(id);
+    expect(await accountOf(c.userId)).toMatchObject({ status: 'objection' });
+    await outcome(id, 'withdrawn');
+    const shown = await accountOf(c.userId);
+    expect(shown).toMatchObject({
+      status: 'objection_withdrawn',
+      label: 'Objection withdrawn',
+      heading: 'Your objection was withdrawn',
+    });
+    expect(JSON.stringify(shown)).not.toContain('will now review');
+    expect((await publishedStatuses([c.id])).get(c.id)!.status).toBe(
+      'objection_withdrawn'
+    );
+    // The rejection stands, and staff can write about it again.
+    const r = await reject(
+      id,
+      'message',
+      { promisedDate: nextPromise(today, 14) },
+      'case_manager'
+    );
+    expect(r.status).toBe(200);
+    expect(await live(id)).toContainEqual(['assessment', 'draft']);
+    expect((await sendDraft(id)).body).toMatchObject({
+      sent: true,
+      problems: [],
+    });
+    expect(await accountOf(c.userId)).toMatchObject({ status: 'reviewing' });
+  });
+
+  it('says nothing to a client who was never told', async () => {
+    const { c, id } = await filed();
+    await outcome(id, 'withdrawn');
+    expect(await accountOf(c.userId)).toBeNull();
+  });
+});
 
 describe('before the filing', () => {
   it('the agreement is recorded, and starts and claims nothing', async () => {
@@ -602,6 +771,32 @@ describe('taken back, corrected and from before', () => {
     expect(gone.status).toBe(200);
     expect((await objection(id)).state).toBe('cancelled');
     expect(await live(id)).toEqual([]);
+  });
+
+  it('after a mistaken filing the real one starts with W1 again', async () => {
+    const { id } = await filed(inDays(-5));
+    await sendDraft(id);
+    await reject(id, 'disposition', {
+      version: (await rejection(id)).version,
+      disposition: 'under_review',
+      reason: 'Not filed yet',
+    });
+    await file(id, inDays(-1));
+    expect(await live(id)).toEqual([
+      ['objection_submitted', 'sent'],
+      ['objection_submitted', 'draft'],
+    ]);
+    // Written by hand it is W1 as well.
+    await reject(
+      id,
+      'message',
+      { promisedDate: nextPromise(today, 28) },
+      'case_manager'
+    );
+    expect((await live(id)).at(-1)).toEqual(['objection_submitted', 'draft']);
+    expect((await sendDraft(id)).body).toMatchObject({ sent: true });
+    await ObjectionsService.daily();
+    expect(await live(id)).toHaveLength(2);
   });
 
   it('a corrected filing date moves the record and the draft', async () => {

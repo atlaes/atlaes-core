@@ -10,9 +10,12 @@ import { drvRejectionMessages as messages } from '../../drizzle/schema/drv-rejec
 import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { formatLongDate } from '../client-updates/schedule';
+import { isObjectionKind, withdrawnObjections } from '../objections/state';
 import {
   CLIENT_STATUSES,
   MESSAGE_TEXTS,
+  OBJECTION_WITHDRAWN,
   type ClientStatus,
   type MessageKind,
 } from './texts';
@@ -35,15 +38,26 @@ const statusOf = (kind: string): ClientRejectionStatus => {
   return { status, label: CLIENT_STATUSES[status] };
 };
 
+const WITHDRAWN: ClientRejectionStatus = {
+  status: OBJECTION_WITHDRAWN.status,
+  label: CLIENT_STATUSES[OBJECTION_WITHDRAWN.status],
+};
+
 /** Per claim; the text in the list and the claim page follow the account. */
 export async function publishedStatuses(
   claimIds: string[]
 ): Promise<Map<string, ClientRejectionStatus>> {
   if (!claimIds.length) return new Map();
-  const rows = await whenTableExists<{ claimId: string; kind: string }[]>(
+  const rows = await whenTableExists<
+    { id: string; claimId: string; kind: string }[]
+  >(
     () =>
       db
-        .select({ claimId: messages.claimId, kind: messages.kind })
+        .select({
+          id: messages.rejectionId,
+          claimId: messages.claimId,
+          kind: messages.kind,
+        })
         .from(messages)
         .where(
           and(inArray(messages.claimId, claimIds), eq(messages.status, 'sent'))
@@ -51,7 +65,15 @@ export async function publishedStatuses(
         .orderBy(messages.sentAt),
     []
   );
-  return new Map(rows.map((r) => [r.claimId, statusOf(r.kind)]));
+  const withdrawn = await withdrawnObjections(rows.map((r) => r.id));
+  return new Map(
+    rows.map((r) => [
+      r.claimId,
+      withdrawn.has(r.id) && isObjectionKind(r.kind)
+        ? WITHDRAWN
+        : statusOf(r.kind),
+    ])
+  );
 }
 
 /**
@@ -93,10 +115,23 @@ export async function publishedRejections(
         .orderBy(desc(messages.sentAt)),
     []
   );
+  const withdrawn = await withdrawnObjections(rows.map((r) => r.m.rejectionId));
+  const shown = (m: (typeof rows)[number]['m']) => {
+    const on = isObjectionKind(m.kind) && withdrawn.get(m.rejectionId);
+    return on
+      ? {
+          ...WITHDRAWN,
+          heading: OBJECTION_WITHDRAWN.heading,
+          paragraphs: OBJECTION_WITHDRAWN.account(formatLongDate(on)),
+        }
+      : {
+          ...statusOf(m.kind),
+          heading: m.accountHeading,
+          paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
+        };
+  };
   return rows.map(({ m, document }) => ({
-    ...statusOf(m.kind),
-    heading: m.accountHeading,
-    paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
+    ...shown(m),
     promisedDate: m.promisedDate,
     sentAt: m.sentAt!,
     document,

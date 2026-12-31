@@ -31,6 +31,7 @@ export const CLIENT_STATUSES = {
   reviewing: "We're reviewing the decision",
   need_help: 'We need your help',
   objection: 'Objection submitted',
+  objection_withdrawn: 'Objection withdrawn',
   closed: 'Refund application closed',
 } as const;
 export type ClientStatus = keyof typeof CLIENT_STATUSES;
@@ -299,6 +300,18 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
     promise: false,
   },
 };
+
+/**
+ * What the account says instead of W1 or W2 once the outcome "withdrawn" is
+ * recorded, until the next message. Own words, to be approved.
+ */
+export const OBJECTION_WITHDRAWN = {
+  status: 'objection_withdrawn',
+  heading: 'Your objection was withdrawn',
+  account: (on: string) => [
+    `The objection (Widerspruch) against the pension office's decision was withdrawn on ${on}.`,
+  ],
+} as const;
 
 /** `{reason}`; one the person has to write themselves stays open. */
 const REASON_SENTENCES: Record<RejectionReason, string> = {

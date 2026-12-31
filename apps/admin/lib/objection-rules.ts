@@ -75,6 +75,42 @@ export function updatesText(
     : 'No update is planned.';
 }
 
+export interface WaitingDraft {
+  id: string;
+  label: string;
+  promisedDate: string | null;
+  sending: boolean;
+}
+
+/**
+ * "Client e-mails": drafts that are edited and sent on the DRV rejection
+ * card (W1, W2 and the other rejection messages).
+ */
+export const waitingDrafts = (
+  rejections: {
+    message: {
+      draft: {
+        id: string;
+        label: string;
+        promisedDate: string | null;
+        status: string;
+      } | null;
+    } | null;
+  }[]
+): WaitingDraft[] =>
+  rejections.flatMap(({ message }) =>
+    message?.draft
+      ? [
+          {
+            id: message.draft.id,
+            label: message.draft.label,
+            promisedDate: message.draft.promisedDate,
+            sending: message.draft.status === 'sending',
+          },
+        ]
+      : []
+  );
+
 const filled = (s: string) => s.trim() || null;
 
 /** The body of each form; null while something is missing. */

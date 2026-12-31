@@ -34,6 +34,7 @@ import {
 } from '@/components/ui';
 import { sentNote, type MessageOutcome } from '@/lib/client-message-rules';
 import { DiscardDraft, TemplateSwitch } from '@/components/ClientUpdateTools';
+import { RejectionDraftRows, useRejectionDrafts } from '@/components/RejectionDraftRows';
 import { ContactTakeover } from '@/components/ContactTakeover';
 import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
@@ -350,6 +351,7 @@ export function ClientEmailsCard({
   const [composing, setComposing] = useState(false);
   const [lastSent, setLastSent] = useState<ReturnType<typeof sentNote> | null>(null);
   const contextQuery = useQuery({ queryKey: ['admin-client-message-context', claimId], queryFn: () => getMessageContext(claimId) });
+  const rejectionDrafts = useRejectionDrafts(claimId);
   const caseKey = ['admin-client-update-case', claimId];
   const caseQuery = useQuery({ queryKey: caseKey, queryFn: () => getClientUpdateCase(claimId) });
   const refreshCase = () => {
@@ -420,8 +422,9 @@ export function ClientEmailsCard({
 
           <div>
             <LatestCallNote data={data} />
-            <h3 className="mb-2 mt-3 text-sm font-semibold text-gray-900">To send ({open.length})</h3>
-            {open.length === 0 ? (
+            <h3 className="mb-2 mt-3 text-sm font-semibold text-gray-900">To send ({open.length + rejectionDrafts.length})</h3>
+            <RejectionDraftRows drafts={rejectionDrafts} />
+            {open.length + rejectionDrafts.length === 0 ? (
               <p className="text-sm text-gray-400">No drafted updates waiting.</p>
             ) : (
               <ul className="space-y-3">

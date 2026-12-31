@@ -88,6 +88,29 @@ describe('the panel', () => {
     expect(text({ onHold: 'A letter.' })).toBe('On hold. A letter.');
   });
 
+  it('lists the drafts of the rejection card for "Client e-mails"', () => {
+    const draft = {
+      id: 'm1',
+      label: 'The objection was submitted',
+      promisedDate: '2027-03-10',
+      status: 'draft',
+    };
+    expect(
+      admin.waitingDrafts([
+        { message: null },
+        { message: { draft: null } },
+        { message: { draft } },
+      ])
+    ).toEqual([
+      {
+        id: 'm1',
+        label: draft.label,
+        promisedDate: '2027-03-10',
+        sending: false,
+      },
+    ]);
+  });
+
   it('sends complete forms only', () => {
     const today = '2027-01-10';
     const agreed = { agreedOn: today, scope: ' Scope ', costs: 'None' };

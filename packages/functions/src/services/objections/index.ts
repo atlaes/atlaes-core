@@ -59,7 +59,14 @@ import {
   insertTask,
 } from '../staff-tasks/store';
 import { UPDATE_KINDS, dropDrafts, startObjection } from './changes';
-import { isPending, objectionOf, staleReason } from './state';
+import {
+  isObjectionKind,
+  isPending,
+  objectionOf,
+  staleReason,
+  takenBackAt,
+  untrueReason,
+} from './state';
 import { lockObjection, refreshObjection, syncObjectionTasks } from './tasks';
 
 export interface ObjectionView {
@@ -134,8 +141,13 @@ const caseOf = async (claimId: string) =>
 async function updatesOf(r: DrvRejectionRow, updateDays: number) {
   const messages = await messagesOf(r.id);
   const draft = messages.some((m) => m.status !== 'sent');
+  // Told about a filing that was taken back: this one starts with W1 again.
+  const since = await takenBackAt(r.id);
   const last = messages.find(
-    (m) => m.status === 'sent' && m.kind.startsWith('objection_')
+    (m) =>
+      m.status === 'sent' &&
+      isObjectionKind(m.kind) &&
+      (!since || m.sentAt! > since)
   );
   const row = await caseOf(r.claimId!);
   const today = todayBerlin();
@@ -446,7 +458,9 @@ export class ObjectionsService {
           detail: [
             `Outcome: ${OUTCOME_LABELS[input.outcome]} (${formatLongDate(input.decidedOn)}).`,
             input.note,
-            'Record the new decision from its letter: as a refund decision or as a new rejection, with its own deadline. Then write to the client.',
+            input.outcome === 'withdrawn'
+              ? 'The rejection stands. The account shows “Objection withdrawn” if the client was told of the objection. Check the next step of the rejection, then write to the client under “DRV rejection”.'
+              : 'Record the new decision from its letter: as a refund decision or as a new rejection, with its own deadline. Then write to the client.',
             promised
               ? `The client was promised news by ${formatLongDate(promised)}.`
               : null,
@@ -497,6 +511,8 @@ export class ObjectionsService {
           { actorId: actor.id, reason: `Outcome taken back: ${input.reason}` },
           'cancelled'
         );
+        // Written for the withdrawal: it does not fit a pending objection.
+        await dropDrafts(tx, o.rejectionId);
         return {
           state: 'pending',
           outcome: null,
@@ -523,7 +539,13 @@ export class ObjectionsService {
     const { updateDays } = await OpsSettingsService.objections();
     const u = await updatesOf(r, updateDays);
     if (u.draft || u.closed) return false;
-    if (!u.first && (!isDraftDue(u.due, u.today) || (await staleReason(r))))
+    // An unread letter does not make the filing (W1) untrue; a new decision
+    // does.
+    if (
+      u.first
+        ? await untrueReason(r, 'objection_submitted')
+        : !isDraftDue(u.due, u.today) || (await staleReason(r))
+    )
       return false;
     return RejectionMessagesService.prepare(
       r.id,

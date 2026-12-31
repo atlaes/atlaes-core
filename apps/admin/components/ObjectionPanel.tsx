@@ -175,7 +175,7 @@ const HINTS: Record<ObjectionAction, string> = {
   review:
     'Nothing is sent to the pension office. If you decide to ask, log the enquiry under “DRV calls”.',
   outcome:
-    'Ends the updates and the review. Deadlines, requests and the date promised to the client stay. Record the new decision itself from its letter.',
+    'Ends the updates and the review. For “withdrawn” the client’s account shows “Objection withdrawn” at once, if the client was told of the objection. Deadlines, requests and the date promised to the client stay. Record the new decision itself from its letter.',
   reopen: 'The updates and an open review go on.',
 };
 
