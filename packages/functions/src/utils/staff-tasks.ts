@@ -134,6 +134,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'customer.contact',
     targetWorkingDays: 0,
   },
+  // A check of another German pension (services/service-checks): the internal
+  // target of ch. 10, never promised to the client.
+  additional_service_check: {
+    label: 'Check another German pension',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   // Approved GPR claim whose filing date has come: a person releases it
   // (services/staff-tasks/release-ready.ts).
   firm_release: {
@@ -225,7 +232,8 @@ export type StaffTaskSource =
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action'
-  | 'outside_handoff';
+  | 'outside_handoff'
+  | 'service_check';
 
 export type StaffTaskAction =
   | 'created'

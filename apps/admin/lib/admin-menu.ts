@@ -107,7 +107,12 @@ const GPR: MenuGroup[] = [
         href: '/eligibility-leads',
         needs: 'cases.work',
       },
-      // To add: "Additional services" (managers and case managers).
+      {
+        key: 'additional-services',
+        label: 'Additional services',
+        href: '/additional-services',
+        needs: 'cases.work',
+      },
       {
         key: 'partners',
         label: 'Partners',

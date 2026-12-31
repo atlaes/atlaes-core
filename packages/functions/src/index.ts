@@ -88,6 +88,10 @@ import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
 import documentDispatchesAdmin from './routes/document-dispatches-admin';
 import accountFilesAdmin from './routes/account-files-admin';
+import {
+  accountOtherRefunds,
+  serviceChecksAdmin,
+} from './routes/service-checks';
 import complaintsAdmin from './routes/complaints-admin';
 import summitfxAdmin from './routes/summitfx-admin';
 import summitfxPortal from './routes/summitfx-portal';
@@ -159,6 +163,7 @@ app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
 app.route('/api/eligibility-exclusions', eligibilityExclusions);
 app.route('/api/account/originals', accountOriginals);
+app.route('/api/account/other-refunds', accountOtherRefunds);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/account/payout', payout);
@@ -203,6 +208,7 @@ app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/admin/paper-originals', adminOriginals);
 app.route('/api/admin/document-dispatches', documentDispatchesAdmin);
 app.route('/api/admin/account-files', accountFilesAdmin);
+app.route('/api/admin/service-checks', serviceChecksAdmin);
 app.route('/api/admin/complaints', complaintsAdmin);
 app.route('/api/admin/summitfx', summitfxAdmin);
 app.route('/api/summitfx', summitfxPortal);

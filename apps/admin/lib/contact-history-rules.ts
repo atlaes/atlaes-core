@@ -48,6 +48,11 @@ const CODES: Record<string, string> = {
   info_request: 'Pension office: asks for information',
   documents_forwarded: 'Pension office: documents forwarded',
   transfer: 'Pension office: case transferred',
+  // Other refunds from Germany
+  check_files_added: 'Other refunds: client sent documents',
+  check_help_asked: 'Other refunds: client asked for help',
+  check_next_step_wanted: 'Other refunds: client wants the next step',
+  check_finding_published: 'Other refunds: result shown in the account',
   // What the client said about e-mails
   optional_given: 'Allowed optional e-mails',
   optional_opted_out: 'Wants no optional e-mails',

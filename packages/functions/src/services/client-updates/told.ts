@@ -112,9 +112,11 @@ export async function newsTold(
     sentAt: Date | null;
   }[],
   /** Filed again: messages before it were about another application. */
-  later: Pick<ClaimFilingRow, 'recordedAt'> | null
+  later: Pick<ClaimFilingRow, 'recordedAt'> | null,
+  /** The transaction of the caller, when there is one. */
+  exec: Pick<typeof db, 'select'> = db
 ): Promise<News[]> {
-  const free: { answer: string | null; at: Date | null }[] = await db
+  const free: { answer: string | null; at: Date | null }[] = await exec
     .select({
       answer: sql<
         string | null

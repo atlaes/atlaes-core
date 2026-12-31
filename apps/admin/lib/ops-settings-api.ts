@@ -32,7 +32,8 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'other_refunds';
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -198,6 +199,7 @@ export interface StaffTaskOwnersSetting {
   document_follow_up: string | null;
   /** Approved GPR claims whose filing date has come. */
   firm_release: string | null;
+  additional_service_check: string | null;
 }
 
 /** GPR application: warn the client, or refuse to go on. */
@@ -220,6 +222,13 @@ export interface OfficeCallRulesSetting {
   failedCallsBeforeLetter: number;
   /** Calendar days from a complaint to the call after it. */
   complaintCallDays: number;
+}
+
+/** "Other refunds from Germany"; off by default. */
+export interface OtherRefundsSetting {
+  showCard: boolean;
+  /** Counts only while `textVersion` is the text of today. */
+  emailApproval: { textVersion: string; note: string } | null;
 }
 
 /** Objections: client updates in days, one review in calendar months. */
@@ -336,6 +345,8 @@ export interface OpsSetting {
   updatedByEmail: string | null;
   /** refund_confirmation: the text an approval is recorded for. */
   textVersion?: string;
+  /** other_refunds: the German e-mail an approval is recorded for. */
+  emailText?: { subject: string; body: string };
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {
@@ -469,6 +480,10 @@ export async function saveOpsSetting(
   value: StatementWarningSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'other_refunds',
+  value: OtherRefundsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: OpsSettingKey,
   value:
     | PostalAgent
@@ -500,6 +515,7 @@ export async function saveOpsSetting(
     | LetterTranslationSetting
     | PaperOriginalsSetting
     | RefilingSetting
+    | OtherRefundsSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

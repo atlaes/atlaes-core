@@ -24,6 +24,8 @@ const NOT_IN_OWN_LIST = [
   // Uploaded by the law firm: only in its portal, by rights.
   'drv_letter',
   'correspondence',
+  // Of a check of another pension: listed there.
+  'service_check',
 ];
 
 /** On a client site: not the documents of the other service's claims only. */

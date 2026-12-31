@@ -28,6 +28,10 @@ import {
 } from '../drizzle/schema/client-updates';
 import { closedCaseAccess } from '../drizzle/schema/closed-case-access';
 import { documentAuthorisations } from '../drizzle/schema/document-authorisations';
+import {
+  serviceCheckDocuments,
+  serviceChecks,
+} from '../drizzle/schema/service-checks';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import {
   payoutConfirmations,
@@ -187,6 +191,7 @@ export async function classifyFile(
     uploads,
     firmLetters,
     bills,
+    checks,
   ] = await Promise.all([
     db
       .select({
@@ -248,12 +253,30 @@ export async function classifyFile(
       .select({ claimId: invoices.claimId })
       .from(invoices)
       .where(eq(invoices.pdfS3Key, key)),
+    whenTableExists(
+      () =>
+        db
+          .select({
+            claimId: serviceChecks.claimId,
+            closedAt: serviceChecks.closedAt,
+          })
+          .from(serviceCheckDocuments)
+          .innerJoin(
+            serviceChecks,
+            eq(serviceChecks.id, serviceCheckDocuments.checkId)
+          )
+          .where(inArray(serviceCheckDocuments.documentId, docs)),
+      []
+    ),
   ]);
   const uses = [
     ...[...roles, ...earlier].map((r) => ({
       claimId: r.claimId,
       open: OPEN_ROLES.has(r.role),
     })),
+    // An additional service goes on after the refund is closed; its payslips
+    // are needed until the check is closed too.
+    ...checks.map((r) => ({ claimId: r.claimId, open: !r.closedAt })),
     // The generated application packs are filed as correspondence too.
     ...letters.map((r) => ({
       claimId: r.claimId,

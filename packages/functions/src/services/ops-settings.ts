@@ -89,6 +89,10 @@ import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
 import { unknownPlaceholders } from './refilings/placeholders';
+import {
+  EMPLOYER_EMAIL_SAMPLE,
+  EMPLOYER_EMAIL_VERSION,
+} from '../utils/service-check-texts';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
 import { OFFICE_WORKING_DAYS } from '../utils/client-due-date-rules';
 
@@ -720,6 +724,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   client_request: taskOwner,
   /** The client still owes documents after three reminders. */
   document_follow_up: taskOwner,
+  /** Checks of another German pension. */
+  additional_service_check: taskOwner,
   /** Approved, and the filing date has come. */
   firm_release: taskOwner,
 });
@@ -755,6 +761,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   client_request: taskTarget('client_request'),
   document_follow_up: taskTarget('document_follow_up'),
   firm_release: taskTarget('firm_release'),
+  additional_service_check: taskTarget('additional_service_check'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
@@ -780,6 +787,28 @@ export type StaffOverdueAlertSetting = z.output<
 >;
 export const DEFAULT_STAFF_OVERDUE_ALERT: StaffOverdueAlertSetting =
   staffOverdueAlertSettingSchema.parse({});
+
+/** GPR: "Other refunds from Germany" in the client's account (ch. 10). */
+export const otherRefundsSettingSchema = z.object({
+  /** Off: clients see nothing of it, whatever staff did. */
+  showCard: z.boolean().default(false),
+  /** The German e-mail to an employer: which text was approved, and how. */
+  emailApproval: z
+    .object({
+      /** EMPLOYER_EMAIL_VERSION; the approval ends when the text changes. */
+      textVersion: z.string().min(1).max(60),
+      note: z
+        .string()
+        .trim()
+        .min(10, 'Enter who approved the text, and when')
+        .max(1000),
+    })
+    .nullable()
+    .default(null),
+});
+export type OtherRefundsSetting = z.output<typeof otherRefundsSettingSchema>;
+export const DEFAULT_OTHER_REFUNDS: OtherRefundsSetting =
+  otherRefundsSettingSchema.parse({});
 
 const monitorDays = z.coerce.number().int().min(1).max(90).default(7);
 /** Three separate warnings; calendar days, from that day on. */
@@ -1063,6 +1092,11 @@ const SETTINGS = {
     schema: refilingSettingSchema,
     fallback: DEFAULT_REFILING as unknown,
   },
+  other_refunds: {
+    label: 'Other refunds from Germany: the card in the account (GPR)',
+    schema: otherRefundsSettingSchema,
+    fallback: DEFAULT_OTHER_REFUNDS as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -1075,8 +1109,10 @@ export interface OpsSettingView {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
-  /** refund_confirmation: the text an approval is recorded for. */
+  /** refund_confirmation and other_refunds: the text an approval is recorded for. */
   textVersion?: string;
+  /** other_refunds: the German e-mail that text version stands for. */
+  emailText?: { subject: string; body: string };
 }
 
 export interface Actor {
@@ -1141,6 +1177,12 @@ function view(key: OpsSettingKey, rows: Map<string, OpsSettingView>) {
     updatedAt: null,
     updatedByEmail: null,
   };
+  if (key === 'other_refunds')
+    return {
+      ...found,
+      textVersion: EMPLOYER_EMAIL_VERSION,
+      emailText: EMPLOYER_EMAIL_SAMPLE,
+    };
   return key === 'refund_confirmation'
     ? { ...found, textVersion: REFUND_CONFIRMATION_VERSION }
     : found;
@@ -1177,6 +1219,24 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_POSTAL_AGENT;
+    }
+  }
+
+  /** Fails to "off": nothing is offered on a setting that was not read. */
+  static async otherRefunds(): Promise<{
+    showCard: boolean;
+    emailApproved: boolean;
+  }> {
+    try {
+      const v = view('other_refunds', await load())
+        .value as OtherRefundsSetting;
+      return {
+        showCard: v.showCard,
+        emailApproved: v.emailApproval?.textVersion === EMPLOYER_EMAIL_VERSION,
+      };
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return { showCard: false, emailApproved: false };
     }
   }
 
