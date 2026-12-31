@@ -55,6 +55,12 @@ import {
 } from '../../drizzle/schema/payout-queue';
 import { forbiddenMessage } from '../../utils/staff-roles';
 import { OpsSettingsService } from '../ops-settings';
+import {
+  CREDIT_OF_OTHER_CUSTOMER,
+  otherHolder,
+  takeFromHolder,
+  type CreditHolder,
+} from '../payout-customers/holder';
 import { StaffRolesService } from '../staff-roles';
 import {
   auditReassignment,
@@ -1502,6 +1508,8 @@ export class StatementImportService {
    *  - `recorded_on_other_case`: recorded by hand on another case of the
    *    firm, or known from another booking (payout-queue/booked-elsewhere)
    *    → `confirmOtherCase` with `reassignmentReason`;
+   *  - `credit_of_other_customer`: entered for another payout customer
+   *    → `earlierCase` with that customer's case;
    *  - `funds_already_recorded`: recorded on this case → `separateReason`,
    *    why this is a second, separate payment;
    *  - `possible_duplicate`: a credit with the same amount or reference
@@ -1520,6 +1528,8 @@ export class StatementImportService {
     separateReason?: string | null;
     /** What shows that a possible duplicate is a payment of its own. */
     duplicateEvidence?: string | null;
+    /** The payout customer's case it was entered for, confirmed by staff. */
+    earlierCase?: string | null;
     /** Saved and fixed in the same booking (services/payout-customers). */
     terms?: TermsForBooking | null;
   }): Promise<void> {
@@ -1561,6 +1571,9 @@ export class StatementImportService {
     let similar: SimilarCredit[] = [];
     // Where the money was booked before, each case once.
     let from: BookedElsewhere[] = [];
+    // The payout customer this credit was entered for, when another one.
+    let holder: CreditHolder | null = null;
+    const bookedBefore = await this.wasBookedBefore(line.id);
     const check = async (tx: any) => {
       const hand = await this.handRecorded(line, null, tx);
       // An open release is refused below, with what to do about it.
@@ -1600,6 +1613,18 @@ export class StatementImportService {
             'Give the reason for booking this credit on this case',
             400,
             'reason_required'
+          );
+      }
+      holder = await otherHolder(tx, line.id, claim.id);
+      if (holder) {
+        const found = `This payment was entered for another payout customer: ${holder.name}.`;
+        if (!bookedBefore && !holder.released && !mayReassign)
+          throw notAllowed('money.reassign', found);
+        if (input.earlierCase !== holder.claimId)
+          throw new PayoutFlowError(
+            `${found} Check whose money it is, then confirm that it belongs to this case`,
+            409,
+            CREDIT_OF_OTHER_CUSTOMER
           );
       }
       similar = await this.disputed(tx, line.id, claim.id);
@@ -1650,6 +1675,12 @@ export class StatementImportService {
         terms: input.terms?.booking,
         beforeBooking: check,
         onBooked: async (tx, toReleaseId) => {
+          if (holder)
+            await takeFromHolder(tx, holder, {
+              lineId: line.id,
+              toClaimId: claim.id,
+              actorId: input.adminId,
+            });
           await input.terms?.save(tx, toReleaseId);
           for (const f of from)
             await auditReassignment(tx, {

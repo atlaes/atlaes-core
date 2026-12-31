@@ -7,6 +7,7 @@
  *   POST /credits/:id/assign             book a first credit with its terms
  *   GET  /claims/:id                     the record behind a case
  *   POST /claims/:id/invite              send the one invitation
+ *   POST /claims/:id/release-item        manager: free an item never booked
  */
 
 import { Hono, type Context } from 'hono';
@@ -22,6 +23,7 @@ import {
   PayoutCustomerError,
   PayoutCustomersService,
   personSchema,
+  releaseSchema,
   sourceSchema,
 } from '../services/payout-customers';
 import {
@@ -167,5 +169,25 @@ router.post('/claims/:id/invite', validateUuidParams('id'), work, async (c) => {
     return fail(c, error, 'Could not send the invitation');
   }
 });
+
+/** Entered for the wrong person, never booked: free for the right one. */
+router.post(
+  '/claims/:id/release-item',
+  validateUuidParams('id'),
+  requireCapability('money.reassign'),
+  async (c) => {
+    try {
+      const { reason } = await read(c, releaseSchema);
+      await PayoutCustomersService.releaseItem(
+        c.req.param('id') as string,
+        reason,
+        { id: c.get('user').id }
+      );
+      return c.json({ success: true });
+    } catch (error) {
+      return fail(c, error, 'Could not release the item');
+    }
+  }
+);
 
 export default router;

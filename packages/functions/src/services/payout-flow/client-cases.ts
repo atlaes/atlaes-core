@@ -5,7 +5,7 @@
  * Accounts without such a case are not touched by this.
  */
 
-import { inArray } from 'drizzle-orm';
+import { and, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
@@ -33,6 +33,34 @@ export interface PayoutCaseView {
 }
 
 const at = (d: Date | null | undefined) => d?.getTime() ?? 0;
+
+/**
+ * Payout customers' cases without an invitation. Only a person sends it, so
+ * until then nothing of the case is shown to the client: no money, decision
+ * or task, not the case itself. The same again after its payment was taken
+ * back. No other case is ever in here.
+ */
+export async function uninvitedCases(
+  claims: { id: string; payoutOnly: boolean }[]
+): Promise<Set<string>> {
+  const ids = claims.filter((c) => c.payoutOnly).map((c) => c.id);
+  if (!ids.length) return new Set();
+  const invited: { claimId: string }[] = await db
+    .select({ claimId: payoutReleases.claimId })
+    .from(payoutReleases)
+    .where(
+      and(
+        inArray(payoutReleases.claimId, ids),
+        ne(payoutReleases.status, 'cancelled'),
+        or(
+          isNotNull(payoutReleases.invitedAt),
+          isNotNull(payoutReleases.signedAt)
+        )
+      )
+    );
+  const seen = new Set(invited.map((r) => r.claimId));
+  return new Set(ids.filter((id) => !seen.has(id)));
+}
 
 /**
  * The refund cases with a payout the client can see, the open and last
@@ -75,15 +103,4 @@ export async function payoutCasesOf(
       at(b.release.invitedAt ?? b.release.createdAt) -
         at(a.release.invitedAt ?? a.release.createdAt)
   );
-}
-
-/** Not yet invited: never the default where the account has another case. */
-export function withoutUninvited(
-  submitted: ClaimRow[],
-  cases: PayoutCase[]
-): ClaimRow[] {
-  const rest = submitted.filter(
-    (c) => !c.payoutOnly || cases.some((x) => x.claim.id === c.id)
-  );
-  return rest.length ? rest : submitted;
 }

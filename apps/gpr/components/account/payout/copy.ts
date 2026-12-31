@@ -65,6 +65,7 @@ export const CASES_COPY = {
   received: (date: string) => `Received ${date}`,
   checking: 'We are checking the figures',
   open: 'Open',
+  asked: 'We asked you for something',
 };
 
 /** Payouts of the case (Figma G14); labels other than the spec's are chrome. */

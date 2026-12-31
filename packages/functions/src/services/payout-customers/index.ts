@@ -129,6 +129,11 @@ export const customerSchema = personSchema
       })
       .strict()
       .nullish(),
+    /**
+     * The item was used for another person and is free again: their case,
+     * confirmed by staff.
+     */
+    earlierCase: z.string().uuid().nullish(),
   })
   .strict();
 export type CustomerInput = z.output<typeof customerSchema>;
@@ -143,9 +148,12 @@ export const creditSchema = z
     reassignmentReason: z.string().trim().max(1000).nullish(),
     separateReason: z.string().trim().min(3).max(500).optional(),
     duplicateEvidence: z.string().trim().min(3).max(1000).optional(),
+    earlierCase: z.string().uuid().optional(),
   })
   .strict();
 export type CreditInput = z.output<typeof creditSchema>;
+
+export const releaseSchema = z.object({ reason: staffText(1000) }).strict();
 
 type Letter = typeof lawFirmLetters.$inferSelect;
 type Line = typeof statementLines.$inferSelect;
@@ -155,7 +163,12 @@ interface Source {
   firmId: string | null;
 }
 
-async function loadSource(s: CustomerSource, executor: any): Promise<Source> {
+async function loadSource(
+  s: CustomerSource,
+  executor: any,
+  /** In a transaction: a booking of the same credit waits, or is seen. */
+  lock = false
+): Promise<Source> {
   if ('letterId' in s) {
     const [letter] = await executor
       .select()
@@ -164,10 +177,11 @@ async function loadSource(s: CustomerSource, executor: any): Promise<Source> {
     if (!letter) throw new PayoutCustomerError('Letter not found', 404);
     return { letter, line: null, firmId: letter.lawFirmId };
   }
-  const [line] = await executor
+  const query = executor
     .select()
     .from(statementLines)
     .where(eq(statementLines.id, s.lineId));
+  const [line] = await (lock ? query.for('update') : query);
   if (!line) throw new PayoutCustomerError('Payment not found', 404);
   return { letter: null, line, firmId: line.lawFirmId };
 }
@@ -238,24 +252,46 @@ async function bySource(
 const cameBack = async (s: CustomerSource) =>
   'lineId' in s && (await StatementImportService.wasBookedBefore(s.lineId));
 
+const statuses = async (claimId: string, executor: any): Promise<string[]> =>
+  (
+    await executor
+      .select({ status: payoutReleases.status })
+      .from(payoutReleases)
+      .where(eq(payoutReleases.claimId, claimId))
+  ).map((r: { status: string }) => r.status);
+
+/** No money is on the case now, and the item itself is not used. */
+const unbooked = async (
+  { letter, line }: Source,
+  claimId: string,
+  executor: any
+): Promise<boolean> =>
+  (!line || line.status === 'unmatched') &&
+  letter?.nextStepStatus !== 'done' &&
+  (await statuses(claimId, executor)).every((s) => s === 'cancelled');
+
 /**
  * The money of the customer this item was used for was taken back (wrong
- * assignment, or a cancelled payout): the item may go to somebody else.
+ * assignment, or a cancelled payout), or a manager released the item, which
+ * was never booked: it may go to somebody else, once that is confirmed.
  */
 async function isFree(
   { letter, line }: Source,
-  used: UsedFor,
+  used: Pick<UsedFor, 'row'>,
   /** The payment came back from a case once (never undone, so read early). */
   bookedBefore: boolean,
   executor: any
 ): Promise<boolean> {
-  if (line) return line.status === 'unmatched' && bookedBefore;
+  if (line)
+    return (
+      line.status === 'unmatched' && (bookedBefore || !!used.row.itemReleasedAt)
+    );
   if (letter!.nextStepStatus === 'done') return false;
-  const rows: { status: string }[] = await executor
-    .select({ status: payoutReleases.status })
-    .from(payoutReleases)
-    .where(eq(payoutReleases.claimId, used.row.claimId));
-  return rows.length > 0 && rows.every((r) => r.status === 'cancelled');
+  const past = await statuses(used.row.claimId, executor);
+  return (
+    past.every((s) => s === 'cancelled') &&
+    (past.length > 0 || !!used.row.itemReleasedAt)
+  );
 }
 
 const isTaken = (e: unknown) => {
@@ -278,8 +314,10 @@ export class PayoutCustomersService {
       existing: used && {
         claimId: used.row.claimId,
         name: used.name,
-        /** The payment was taken back: it may go to another person. */
+        /** Taken back or released: it may go to another person. */
         free,
+        /** Never booked: a manager can release it for another person. */
+        releasable: !free && (await unbooked(s, used.row.claimId, db)),
       },
       prefill: {
         name: read?.name ?? null,
@@ -331,16 +369,23 @@ export class PayoutCustomersService {
         await tx.execute(
           sql`select pg_advisory_xact_lock(hashtext('payout-customers'))`
         );
-        const source = await loadSource(input.source, tx);
+        const source = await loadSource(input.source, tx, true);
         const used = await bySource(source, tx);
         if (used) {
           const { claimId } = used.row;
           if (isSameCustomer(input, used)) return { claimId, created: false };
           if (!(await isFree(source, used, bookedBefore, tx)))
             throw new PayoutCustomerError(
-              `This ${source.letter ? 'decision' : 'payment'} was used for another person already: ${used.name || 'a customer without a name'}. Nothing was created or booked. Open that case first. If a payment was booked there by mistake, a manager takes it back on that case; after that you can use it here.`,
+              `This ${source.letter ? 'decision' : 'payment'} was used for another person already: ${used.name || 'a customer without a name'}. Nothing was created or booked. Open that case first. If it was entered for the wrong person, a manager releases it; if a payment was booked there by mistake, a manager takes it back on that case. After that you can use it here.`,
               409,
               'source_used',
+              { existing: { claimId, name: used.name } }
+            );
+          if (input.earlierCase !== claimId)
+            throw new PayoutCustomerError(
+              `This ${source.letter ? 'decision' : 'payment'} was used for ${used.name || 'a customer without a name'} before. Nothing was created. Check whose it is, then confirm that it belongs to another person.`,
+              409,
+              'earlier_case',
               { existing: { claimId, name: used.name } }
             );
         }
@@ -371,6 +416,7 @@ export class PayoutCustomersService {
               letterId: source.letter?.id ?? null,
               statementLineId: source.line?.id ?? null,
               usedNowFor: claimId,
+              confirmed: true,
             },
           });
         return { claimId, created: true };
@@ -384,6 +430,69 @@ export class PayoutCustomersService {
     if ('letterId' in input.source)
       await this.fileLetter(input.source.letterId, result, actor);
     return result;
+  }
+
+  /**
+   * A manager frees a decision or credit that was entered for the wrong
+   * person and never booked. Nothing is booked, moved or sent; the next
+   * person is created only with the confirmation of `create`.
+   */
+  static async releaseItem(
+    claimId: string,
+    reason: string,
+    actor: { id: string }
+  ): Promise<void> {
+    await db.transaction(async (tx: any) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext('payout-customers'))`
+      );
+      const [row]: PayoutCustomerRow[] = await tx
+        .select()
+        .from(payoutCustomers)
+        .where(eq(payoutCustomers.claimId, claimId));
+      if (!row) throw new PayoutCustomerError('Payout customer not found', 404);
+      const line = row.statementLineId
+        ? (await loadSource({ lineId: row.statementLineId }, tx, true)).line
+        : null;
+      const letter = row.letterId
+        ? (await loadSource({ letterId: row.letterId }, tx)).letter
+        : null;
+      const source = { letter, line, firmId: null };
+      if (!(await unbooked(source, claimId, tx)))
+        throw new PayoutCustomerError(
+          'A payment is booked on this case, or the item is dealt with. Take the payment back on the case first.',
+          409,
+          'booked'
+        );
+      const free = line
+        ? await isFree(source, { row }, await cameBack({ lineId: line.id }), tx)
+        : !letter || (await isFree(source, { row }, false, tx));
+      if (free)
+        throw new PayoutCustomerError(
+          'Nothing of this case is held any more. The item can be used for another person already.',
+          409,
+          'already_free'
+        );
+      await tx
+        .update(payoutCustomers)
+        .set({
+          itemReleasedAt: new Date(),
+          itemReleasedBy: actor.id,
+          itemReleaseReason: reason,
+        })
+        .where(eq(payoutCustomers.id, row.id));
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'payout_customer_item_released',
+        resource: 'claim',
+        resourceId: claimId,
+        details: {
+          letterId: row.letterId,
+          statementLineId: row.statementLineId,
+          reason,
+        },
+      });
+    });
   }
 
   /** The undone case keeps its record, terms and log, not the item. */
@@ -669,6 +778,7 @@ export class PayoutCustomersService {
         reassignmentReason: input.reassignmentReason,
         separateReason: input.separateReason,
         duplicateEvidence: input.duplicateEvidence,
+        earlierCase: input.earlierCase,
         terms: {
           booking: bookingTerms(terms, payoutFeeConfig()),
           save: (tx, releaseId) =>

@@ -23,6 +23,8 @@ import { moneyWorld, signature } from '../../test/money';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { PayoutEmailService } from '../payout-emails';
 import * as send from '../payout-emails/send';
+import { listOwnDocuments } from '../own-documents';
+import { openRequest } from '../client-requests/store';
 import { PayoutFlowService } from '../payout-flow';
 import { PayoutEscrowService } from '../payout-flow/escrow';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -194,7 +196,7 @@ const invite = (claimId: string, email: string) =>
   w.call('case_manager', 'POST', `${BASE}/claims/${claimId}/invite`, { email });
 
 /** The client's own requests. */
-async function client(userId: string) {
+async function client(userId: string, base = '/api/account/payout') {
   const [u] = await db.select().from(users).where(eq(users.id, userId));
   const token = AuthService.generateTokens({
     userId,
@@ -203,7 +205,7 @@ async function client(userId: string) {
     role: 'user',
   }).accessToken;
   return async (method: string, path: string, body?: unknown) => {
-    const res = await app.request(`/api/account/payout${path}`, {
+    const res = await app.request(`${base}${path}`, {
       method,
       headers: {
         'x-forwarded-for': '203.0.113.79',
@@ -289,7 +291,7 @@ describe('A1: a credit or a letter that was used once', () => {
     expect((await create(bruno)).body.code).toBe('source_used');
     const releaseId = await takeBack(first);
 
-    const right = await create(bruno);
+    const right = await create({ ...bruno, earlierCase: first });
     expect([right.status, right.body.created]).toEqual([201, true]);
     const second = right.body.claimId;
     expect(second).not.toBe(first);
@@ -363,7 +365,7 @@ describe('A1: a credit or a letter that was used once', () => {
       `${BASE}/context?letterId=${letterId}`
     );
     expect(ctx.body.existing).toMatchObject({ claimId: first, free: true });
-    const right = await create(bruno);
+    const right = await create({ ...bruno, earlierCase: first });
     expect(right.status).toBe(201);
     expect((await letterOf(letterId)).claimId).toBe(right.body.claimId);
     const [link] = await db
@@ -445,6 +447,338 @@ describe('B1: two cases in one account', () => {
     const c = await w.newCase();
     const state = (await (await client(c.userId))('GET', '')).body;
     expect(state).toMatchObject({ claimId: c.id, choose: false, cases: [] });
+  });
+});
+
+describe('R1: nothing about the money before the invitation', () => {
+  const MONEY = /escrow|decision arrived|refund_decision/i;
+  const shownOn = (panel: any) =>
+    JSON.stringify([panel.activity, panel.documents, panel.anythingToDo]);
+  /** An account with an application that is not filed yet. */
+  async function withApplication() {
+    const app = await w.newCase();
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, app.userId));
+    return { app, email: user.email, userId: app.userId };
+  }
+  const inAccount = (a: {
+    app: { id: string };
+    userId: string;
+    email: string;
+  }) =>
+    ready({
+      email: a.email,
+      account: { userId: a.userId, reason: 'Confirmed by the client' },
+      seen: [a.app.id],
+      matchReason: 'Another mandate of the same person',
+    });
+
+  it('an application in preparation stays exactly as it was', async () => {
+    const a = await withApplication();
+    const panel = await client(a.userId, '/api/account');
+    const claims = await client(a.userId, '/api/claims');
+    const before = (await panel('GET', '/case')).body;
+    expect(before).toMatchObject({ claimId: a.app.id, stage: 'preparing' });
+    const listed = (await claims('GET', '')).body.claims.length;
+    const uploads = await listOwnDocuments(a.userId);
+
+    const p = await inAccount(a);
+    const after = (await panel('GET', '/case')).body;
+    expect(after).toEqual(before);
+    expect(shownOn(after)).not.toMatch(MONEY);
+    expect(await listOwnDocuments(a.userId)).toEqual(uploads);
+    // Nor by asking for the case itself, on any of the client's pages.
+    const asked = (await panel('GET', `/case?claim=${p.claimId}`)).body;
+    expect(asked).toEqual(before);
+    expect((await claims('GET', '')).body.claims).toHaveLength(listed);
+    for (const path of ['', '/documents', '/workflow/history'])
+      expect((await claims('GET', `/${p.claimId}${path}`)).status).toBe(404);
+    const payout = await client(a.userId);
+    expect((await payout('GET', '')).body).toMatchObject({
+      claimId: a.app.id,
+      tasks: [],
+      release: null,
+      decision: null,
+    });
+    expect((await payout('GET', `?claim=${p.claimId}`)).status).toBe(404);
+    const [r] = await w.releases(p.claimId);
+    expect((await payout('GET', `/release/${r.id}/options`)).status).toBe(404);
+    expect(
+      (await payout('POST', `/decision/${r.decisionId}/confirm`)).status
+    ).toBe(404);
+  });
+
+  it('a payout case alone in an account opens no review', async () => {
+    const p = await ready();
+    const payout = await client(p.userId);
+    const panel = await client(p.userId, '/api/account');
+    expect((await payout('GET', '')).status).toBe(404);
+    expect((await panel('GET', '/case')).status).toBe(404);
+    expect((await panel('GET', '/documents')).status).toBe(404);
+
+    expect((await invite(p.claimId, p.email)).body.sent).toBe(true);
+    expect((await payout('GET', '')).body.tasks).toMatchObject([
+      { kind: 'review_decision' },
+    ]);
+    const shown = (await panel('GET', '/case')).body;
+    expect(shown).toMatchObject({ claimId: p.claimId, stage: 'payout' });
+    expect(JSON.stringify(shown.activity)).toMatch(/escrow/);
+  });
+
+  it('after the invitation each case has its own state, whichever changed last', async () => {
+    const a = await withApplication();
+    const p = await inAccount(a);
+    await invite(p.claimId, p.email);
+    await db
+      .update(claimsTable)
+      .set({ updatedAt: new Date(Date.now() + 60_000) })
+      .where(eq(claimsTable.id, a.app.id));
+    const panel = await client(a.userId, '/api/account');
+    const payout = await client(a.userId);
+
+    // The status page and the task are of one case.
+    const home = (await panel('GET', '/case')).body;
+    expect(home).toMatchObject({ claimId: p.claimId, stage: 'payout' });
+    expect((await payout('GET', '')).body.claimId).toBe(p.claimId);
+    expect(home.cases.map((c: any) => [c.claimId, c.status]).sort()).toEqual(
+      [
+        [a.app.id, 'preparing'],
+        [p.claimId, 'payout'],
+      ].sort()
+    );
+
+    const other = (await panel('GET', `/case?claim=${a.app.id}`)).body;
+    expect(other).toMatchObject({ claimId: a.app.id, stage: 'preparing' });
+    expect(JSON.stringify(other.activity)).not.toMatch(MONEY);
+    expect(JSON.stringify(other.documents)).not.toMatch(MONEY);
+    expect((await payout('GET', `?claim=${a.app.id}`)).body).toMatchObject({
+      claimId: a.app.id,
+      tasks: [],
+      release: null,
+    });
+    // The link in the e-mail about a request opens the case it is about.
+    const { request } = await openRequest(
+      db,
+      { claimId: a.app.id, kind: 'evidence', text: 'Which address?' },
+      { actorId: null }
+    );
+    const linked = (await panel('GET', `/case?task=${request.id}`)).body;
+    expect(linked.claimId).toBe(a.app.id);
+    expect(linked.cases.find((c: any) => c.claimId === a.app.id).asked).toBe(
+      true
+    );
+    // Somebody else's id says nothing: the client's own case is shown.
+    const stranger = await w.newCase();
+    expect(
+      (await panel('GET', `/case?claim=${stranger.id}`)).body.claimId
+    ).toBe(p.claimId);
+  });
+
+  it('a payment that was taken back is not shown any more', async () => {
+    const a = await withApplication();
+    const p = await inAccount(a);
+    await invite(p.claimId, p.email);
+    await takeBack(p.claimId);
+    const panel = await client(a.userId, '/api/account');
+    const home = (await panel('GET', '/case')).body;
+    expect(home).toMatchObject({ claimId: a.app.id, stage: 'preparing' });
+    expect(shownOn(home)).not.toMatch(MONEY);
+  });
+});
+
+describe('R2: a credit or a letter entered for the wrong person, never booked', () => {
+  const release = (
+    claimId: string,
+    body: object = { reason: 'Typed for the wrong person' },
+    who: 'manager' | 'case_manager' | 'caller' = 'manager'
+  ) => w.call(who, 'POST', `${BASE}/claims/${claimId}/release-item`, body);
+  const context = async (q: string) =>
+    (await w.call('manager', 'GET', `${BASE}/context?${q}`)).body.existing;
+
+  it('a manager releases the credit with a reason, and nothing is booked', async () => {
+    const line = await credit();
+    const wrong = person({ lineId: line.id });
+    const first = (await create(wrong)).body.claimId;
+    const bruno = person({ lineId: line.id }, { firstName: 'Bruno' });
+    expect((await create(bruno, 'manager')).body.code).toBe('source_used');
+    expect(await context(`lineId=${line.id}`)).toMatchObject({
+      free: false,
+      releasable: true,
+    });
+
+    expect((await release(first, undefined, 'case_manager')).status).toBe(403);
+    expect((await release(first, undefined, 'caller')).status).toBe(403);
+    expect((await release(first, {})).status).toBe(400);
+    expect((await release(first, { reason: ' ' })).status).toBe(400);
+    expect((await create(bruno)).body.code).toBe('source_used');
+
+    expect((await release(first)).status).toBe(200);
+    expect(await w.line(line.id)).toMatchObject({
+      status: 'unmatched',
+      claimId: null,
+    });
+    expect(await receipts(first)).toEqual([]);
+    expect(await w.releases(first)).toEqual([]);
+    const [log] = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, first),
+          eq(auditLogs.action, 'payout_customer_item_released')
+        )
+      );
+    expect(log).toMatchObject({
+      userId: w.ids.manager,
+      details: {
+        reason: 'Typed for the wrong person',
+        statementLineId: line.id,
+      },
+    });
+    // Once is enough.
+    expect((await release(first)).body.code).toBe('already_free');
+
+    // The new person still confirms whose it was.
+    expect((await create(bruno)).body.code).toBe('earlier_case');
+    const right = await create({ ...bruno, earlierCase: first });
+    expect(right.status).toBe(201);
+    // Never booked before: the usual first booking of a case manager.
+    expect(
+      (await book(line.id, right.body.claimId, {}, 'case_manager')).status
+    ).toBe(200);
+    expect(await receipts(first)).toEqual([]);
+    expect(await receipts(right.body.claimId)).toHaveLength(1);
+  });
+
+  it('the same for a letter, which moves with the new case', async () => {
+    const letterId = await decisionLetter();
+    const first = (await create(person({ letterId }))).body.claimId;
+    const bruno = person({ letterId }, { firstName: 'Bruno' });
+    expect((await create(bruno)).body.code).toBe('source_used');
+    expect((await release(first)).status).toBe(200);
+    expect((await letterOf(letterId)).claimId).toBe(first);
+    const right = await create({ ...bruno, earlierCase: first });
+    expect(right.status).toBe(201);
+    expect((await letterOf(letterId)).claimId).toBe(right.body.claimId);
+  });
+
+  it('refuses once money is booked: that is taken back on the case', async () => {
+    const line = await credit();
+    const first = (await create(person({ lineId: line.id }))).body.claimId;
+    await book(line.id, first);
+    expect((await release(first)).body.code).toBe('booked');
+    expect(await context(`lineId=${line.id}`)).toMatchObject({
+      releasable: false,
+    });
+    const letterId = await decisionLetter();
+    const second = (await create(person({ letterId }))).body.claimId;
+    const money = await credit();
+    await book(money.id, second);
+    expect((await release(second)).body.code).toBe('booked');
+    expect((await release((await w.newCase()).id)).status).toBe(404);
+  });
+});
+
+describe('R3: a free credit goes to another person only with a confirmation', () => {
+  const freed = async () => {
+    const line = await credit();
+    const aiko = (await create(person({ lineId: line.id }))).body.claimId;
+    await book(line.id, aiko);
+    await takeBack(aiko);
+    return { line, aiko };
+  };
+  const other = (lineId: string, firstName: string) =>
+    person({ lineId }, { firstName });
+
+  it('names the earlier case, and each next person confirms the last one', async () => {
+    const { line, aiko } = await freed();
+    const bruno = other(line.id, 'Bruno');
+    const asked = await create(bruno);
+    expect([asked.status, asked.body.code]).toEqual([409, 'earlier_case']);
+    expect(asked.body.error).toContain('Aiko');
+    expect(asked.body.details.existing).toMatchObject({ claimId: aiko });
+    const b = await create({ ...bruno, earlierCase: aiko });
+    expect(b.status).toBe(201);
+
+    // Carla: neither silently nor with the confirmation of the case before.
+    const carla = other(line.id, 'Carla');
+    for (const body of [carla, { ...carla, earlierCase: aiko }]) {
+      const r = await create(body);
+      expect([r.status, r.body.code]).toEqual([409, 'earlier_case']);
+      expect(r.body.error).toContain('Bruno');
+    }
+    const c = await create({ ...carla, earlierCase: b.body.claimId });
+    expect(c.status).toBe(201);
+    const [log] = await db
+      .select({ details: auditLogs.details, userId: auditLogs.userId })
+      .from(auditLogs)
+      .where(
+        and(
+          eq(auditLogs.resourceId, b.body.claimId),
+          eq(auditLogs.action, 'payout_customer_source_freed')
+        )
+      );
+    expect(log).toMatchObject({
+      userId: w.ids.case_manager,
+      details: { usedNowFor: c.body.claimId, confirmed: true },
+    });
+
+    // An old tab: the credit is Carla's now, so Bruno's case is asked too.
+    const old = (more: object = {}) =>
+      w.call('manager', 'POST', `${BASE}/credits/${line.id}/assign`, {
+        claimId: b.body.claimId,
+        terms: terms(),
+        note: 'Name and reference fit',
+        confirmOtherCase: true,
+        reassignmentReason: 'Taken back from the wrong person',
+        ...more,
+      });
+    const stale = await old();
+    expect([stale.status, stale.body.code]).toEqual([
+      409,
+      'credit_of_other_customer',
+    ]);
+    expect(stale.body.error).toContain('Carla');
+    expect((await w.line(line.id)).status).toBe('unmatched');
+    expect((await old({ earlierCase: aiko })).status).toBe(409);
+    expect((await old({ earlierCase: c.body.claimId })).status).toBe(200);
+    expect((await w.line(line.id)).claimId).toBe(b.body.claimId);
+    expect(await receipts(b.body.claimId)).toHaveLength(1);
+    expect(await receipts(c.body.claimId)).toEqual([]);
+  });
+
+  it('two people at once: only one gets it', async () => {
+    const { line, aiko } = await freed();
+    const both = await Promise.all(
+      ['Bruno', 'Carla'].map((f) =>
+        create({ ...other(line.id, f), earlierCase: aiko })
+      )
+    );
+    expect(both.map((r) => r.status).sort()).toEqual([201, 409]);
+  });
+
+  it('an ordinary case asks as well, and a never booked credit needs a manager', async () => {
+    const line = await credit();
+    const aiko = (await create(person({ lineId: line.id }))).body.claimId;
+    const target = await w.newCase();
+    const assign = (who: 'manager' | 'case_manager', more: object = {}) =>
+      w.call(who, 'POST', `/admin/payouts/reconciliation/${line.id}/assign`, {
+        claimId: target.id,
+        note: 'Name and reference fit',
+        ...more,
+      });
+    expect((await assign('case_manager', { earlierCase: aiko })).status).toBe(
+      403
+    );
+    const asked = await assign('manager');
+    expect([asked.status, asked.body.code]).toEqual([
+      409,
+      'credit_of_other_customer',
+    ]);
+    expect((await assign('manager', { earlierCase: aiko })).status).toBe(200);
+    expect((await w.line(line.id)).claimId).toBe(target.id);
   });
 });
 
@@ -666,8 +1000,8 @@ describe('from the invitation to a paid transfer', () => {
   });
 });
 
-describe('migration 0129', () => {
-  it('runs a second time without an error or a change', async () => {
+describe('migrations 0129 and 0130', () => {
+  it('run a second time without an error or a change', async () => {
     const shape = async () =>
       JSON.stringify(
         await db.execute(sql`
@@ -679,16 +1013,19 @@ describe('migration 0129', () => {
       );
     const before = await shape();
     const rows = await db.select().from(payoutCustomers);
-    const file = readFileSync(
-      new URL(
-        '../../drizzle/migrations/0129_payout_customers.sql',
-        import.meta.url
-      ),
-      'utf8'
-    );
-    for (let i = 0; i < 2; i++)
+    for (const name of [
+      '0129_payout_customers',
+      '0129_payout_customers',
+      '0130_payout_customer_item_release',
+      '0130_payout_customer_item_release',
+    ]) {
+      const file = readFileSync(
+        new URL(`../../drizzle/migrations/${name}.sql`, import.meta.url),
+        'utf8'
+      );
       for (const statement of file.split('--> statement-breakpoint'))
         await db.execute(sql.raw(statement));
+    }
     expect(await shape()).toBe(before);
     expect(await db.select().from(payoutCustomers)).toHaveLength(rows.length);
   });

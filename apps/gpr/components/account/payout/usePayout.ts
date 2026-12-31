@@ -21,8 +21,13 @@ export const payoutKeys = {
   ze: (id: string) => [...payoutKeys.all, 'ze', id] as const,
 };
 
-export function usePayoutStateQuery(enabled = true) {
-  const claim = usePayoutClaim();
+export function usePayoutStateQuery(
+  enabled = true,
+  /** The case on the screen; else the one the client looks at. */
+  ofCase: string | null = null
+) {
+  const looked = usePayoutClaim();
+  const claim = ofCase ?? looked;
   const query = useQuery({
     queryKey: payoutKeys.stateOf(claim),
     queryFn: () => payoutApi.getState(claim),

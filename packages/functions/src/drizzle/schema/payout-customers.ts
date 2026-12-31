@@ -59,6 +59,13 @@ export const payoutCustomers = claims.table(
       .notNull()
       .default([]),
     matchReason: text('match_reason'),
+    /**
+     * Migration 0130: the letter or credit was entered for the wrong person
+     * and never booked; a manager freed it for somebody else.
+     */
+    itemReleasedAt: timestamp('item_released_at', { withTimezone: true }),
+    itemReleasedBy: staff('item_released_by'),
+    itemReleaseReason: text('item_release_reason'),
     createdBy: staff('created_by'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()

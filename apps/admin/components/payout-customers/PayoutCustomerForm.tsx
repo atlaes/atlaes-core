@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCan } from '@/contexts/AuthContext';
 import {
@@ -22,10 +21,12 @@ import {
   contextKey,
   createPayoutCustomer,
   getCustomerContext,
+  itemChanged,
   recordsFound,
   searchRecords,
 } from '@/lib/payout-customers-api';
 import { Button, ErrorText, formatDate } from '@/components/ui';
+import { EarlierCustomer } from './EarlierCustomer';
 import { Check, Missing, Notice, TextField } from './fields';
 import { RecordMatches } from './RecordMatches';
 
@@ -100,7 +101,8 @@ function CustomerFormBody({
   });
   const [form, setForm] = useState<CustomerForm>(EMPTY_CUSTOMER);
   const [filled, setFilled] = useState(false);
-  const [another, setAnother] = useState(false);
+  /** Whose item it was: confirmed that it is for somebody else. */
+  const [another, setAnother] = useState<string | null>(null);
   const [found, setFound] = useState<{
     key: string;
     records: FoundRecords;
@@ -130,13 +132,18 @@ function CustomerFormBody({
   });
   const create = useMutation({
     mutationFn: (account: { userId: string; reason: string } | null) =>
-      createPayoutCustomer(
-        customerBody(form, source, found!.records, matchReason, account)!
-      ),
+      createPayoutCustomer({
+        ...customerBody(form, source, found!.records, matchReason, account)!,
+        earlierCase: another,
+      }),
     onSuccess: (r) => onCreated(r.claimId),
     onError: (error) => {
       const records = recordsFound(error);
       if (records) setFound({ key, records });
+      if (itemChanged(error)) {
+        setAnother(null);
+        void context.refetch();
+      }
     },
   });
 
@@ -151,36 +158,16 @@ function CustomerFormBody({
     );
   if (!context.data) return <p className="text-sm text-gray-500">Loading…</p>;
   const existing = context.data.existing;
-  if (existing && !another)
+  // For this earlier person only: another one is confirmed again.
+  const confirmed = !!existing?.free && another === existing.claimId;
+  if (existing && !confirmed)
     return (
-      <div className="space-y-2">
-        <p className="text-sm text-gray-700">
-          This item was used already, for{' '}
-          <Link
-            href={`/claims/${existing.claimId}`}
-            target="_blank"
-            className="text-brand-dark hover:underline"
-          >
-            {existing.name || 'a customer without a name'}
-          </Link>
-          .{' '}
-          {existing.free
-            ? 'A manager has taken it back from that case since.'
-            : 'If that is the wrong person and a payment was booked there, a manager takes it back on that case first.'}
-        </p>
-        <Button
-          size="sm"
-          variant="primary"
-          onClick={() => onCreated(existing.claimId)}
-        >
-          Continue with that customer
-        </Button>{' '}
-        {existing.free && (
-          <Button size="sm" onClick={() => setAnother(true)}>
-            Create a customer for another person
-          </Button>
-        )}
-      </div>
+      <EarlierCustomer
+        source={source}
+        earlier={existing}
+        onContinue={() => onCreated(existing.claimId)}
+        onAnother={() => setAnother(existing.claimId)}
+      />
     );
 
   const set = (more: Partial<CustomerForm>) => {

@@ -19,8 +19,10 @@ export interface CustomerContext {
   existing: {
     claimId: string;
     name: string;
-    /** The payment was taken back: it may go to another person. */
+    /** Taken back or released: it may go to another person. */
     free: boolean;
+    /** Never booked: a manager can release it for another person. */
+    releasable: boolean;
   } | null;
   prefill: { name: string | null; vsnr: string | null; az: string | null };
   line: {
@@ -54,7 +56,8 @@ export async function searchRecords(person: PersonBody): Promise<FoundRecords> {
 }
 
 export async function createPayoutCustomer(
-  body: CustomerBody
+  /** `earlierCase`: whose item it was, confirmed to be another person. */
+  body: CustomerBody & { earlierCase: string | null }
 ): Promise<{ claimId: string; created: boolean }> {
   const { data } = await apiClient.post(BASE, body);
   return data;
@@ -75,6 +78,14 @@ export async function bookFirstCredit(
   });
 }
 
+/** Entered for the wrong person and never booked. Nothing is booked by it. */
+export async function releaseItem(
+  claimId: string,
+  reason: string
+): Promise<void> {
+  await apiClient.post(`${BASE}/claims/${claimId}/release-item`, { reason });
+}
+
 interface Refusal {
   code?: string;
   details?: Partial<FoundRecords> & { account?: AccountInUse };
@@ -89,6 +100,10 @@ export function recordsFound(error: unknown): FoundRecords | null {
     ? (details as FoundRecords)
     : null;
 }
+
+/** The item is another person's now, or not free any more. */
+export const itemChanged = (error: unknown): boolean =>
+  ['earlier_case', 'source_used'].includes(refusal(error).code ?? '');
 
 export const accountInUse = (error: unknown): AccountInUse | null =>
   refusal(error).details?.account ?? null;

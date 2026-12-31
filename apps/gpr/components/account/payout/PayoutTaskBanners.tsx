@@ -1,5 +1,6 @@
 'use client';
 
+import { withClaim } from '@/lib/payout-claim';
 import { formatLongDate } from '../format';
 import { payoutButton } from '../home-state';
 import { LinkButton } from '../primitives';
@@ -12,11 +13,12 @@ import { usePayoutStateQuery } from './usePayout';
  * Open payout tasks on `/account` (E2 → "Review your refund decision",
  * E1 → "Release your refund"), as amber task banners linking to
  * `/account/payout/…`. Button labels are the A1/A2 e-mail buttons.
+ * `claim`: only of this case, in an account with several.
  */
-export function PayoutTaskBanners() {
-  const query = usePayoutStateQuery(true);
+export function PayoutTaskBanners({ claim = null }: { claim?: string | null }) {
+  const query = usePayoutStateQuery(true, claim);
   // More than one refund: the client chooses, also to change over.
-  const cases = query.data?.cases ?? [];
+  const cases = claim ? [] : (query.data?.cases ?? []);
   if (query.data?.choose) return <CaseChoice cases={cases} />;
   // GPR: the payout has its own status line, which also asks for receipt.
   const transfer = query.data?.gated ? query.data.transfer : null;
@@ -43,7 +45,7 @@ export function PayoutTaskBanners() {
             ) : null}
             <p className="acc-banner-body">{t.title}</p>
           </div>
-          <LinkButton href={t.href} size="sm">
+          <LinkButton href={withClaim(t.href, claim)} size="sm">
             {payoutButton(t, query.data!)}
           </LinkButton>
         </div>
@@ -53,7 +55,10 @@ export function PayoutTaskBanners() {
           <div className="acc-banner-text">
             <p className="acc-banner-body">{accountStatus(transfer)}</p>
           </div>
-          <LinkButton href="/account/payout/receipt" size="sm">
+          <LinkButton
+            href={withClaim('/account/payout/receipt', claim)}
+            size="sm"
+          >
             {transfer.confirmations.length && !transfer.receiptStatus
               ? 'View payment confirmation'
               : 'View my payout'}
@@ -68,7 +73,10 @@ export function PayoutTaskBanners() {
             </p>
             <p className="acc-banner-body">{ACK_COPY[report.evidence].text}</p>
           </div>
-          <LinkButton href="/account/payout/documents" size="sm">
+          <LinkButton
+            href={withClaim('/account/payout/documents', claim)}
+            size="sm"
+          >
             {ACK_COPY.add}
           </LinkButton>
         </div>

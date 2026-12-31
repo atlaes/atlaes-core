@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { SESClient } from '@aws-sdk/client-ses';
 import { db } from '../../utils/db';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { outsideHandoffs } from '../../drizzle/schema/outside-handoffs';
@@ -478,6 +479,11 @@ describe('the first credit', () => {
     const state = await PayoutFlowService.getAdminState(claimId);
     expect(JSON.stringify(state.releases[0])).not.toMatch(/figures_check/);
 
+    // Nobody signs before the invitation.
+    await db
+      .update(payoutReleases)
+      .set({ invitedAt: new Date() })
+      .where(eq(payoutReleases.id, first.id));
     await w.sign(
       {
         id: claimId,

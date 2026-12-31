@@ -736,6 +736,13 @@
       "when": 1799007100000,
       "tag": "0129_payout_customers",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1799007200000,
+      "tag": "0130_payout_customer_item_release",
+      "breakpoints": true
     }
   ]
 }

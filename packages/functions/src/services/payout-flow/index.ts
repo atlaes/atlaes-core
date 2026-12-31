@@ -132,7 +132,7 @@ import {
 } from './deadlines';
 import {
   payoutCasesOf,
-  withoutUninvited,
+  uninvitedCases,
   type PayoutCaseView,
 } from './client-cases';
 import { clientDueEur } from './due';
@@ -965,7 +965,7 @@ export class PayoutFlowService {
     userId: string,
     claimId: string | null = null
   ): Promise<ClaimRow> {
-    let submitted = await this.submittedClaims(userId);
+    const submitted = await this.submittedClaims(userId);
     if (claimId) {
       const own = submitted.find((r) => r.id === claimId);
       if (!own) throw new PayoutFlowError('No application found', 404);
@@ -973,7 +973,6 @@ export class PayoutFlowService {
     }
     const cases = await payoutCasesOf(submitted);
     if (cases?.length) return cases[0].claim;
-    if (cases) submitted = withoutUninvited(submitted, cases);
     const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
     let row: ClaimRow | undefined = drv[0];
     if (drv.length > 1) {
@@ -997,13 +996,15 @@ export class PayoutFlowService {
     return row;
   }
 
+  /** Without a payout customer's case nobody has invited yet. */
   private static async submittedClaims(userId: string): Promise<ClaimRow[]> {
     const rows: ClaimRow[] = await db
       .select()
       .from(claimsTable)
       .where(eq(claimsTable.userId, userId))
       .orderBy(desc(claimsTable.updatedAt));
-    return rows.filter((r) => r.status !== 'draft');
+    const hidden = await uninvitedCases(rows);
+    return rows.filter((r) => r.status !== 'draft' && !hidden.has(r.id));
   }
 
   /**
@@ -1229,7 +1230,12 @@ export class PayoutFlowService {
           )
           .limit(1)
       : [];
-    if (!release || !claim || claim.status === 'draft')
+    if (
+      !release ||
+      !claim ||
+      claim.status === 'draft' ||
+      (await uninvitedCases([claim])).has(claim.id)
+    )
       throw new PayoutFlowError('Release not found', 404);
     // Direct client submission: no bank step, route choice or ZE signing
     // on an open release (a signed one stays viewable).

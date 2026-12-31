@@ -25,6 +25,7 @@ import {
 import { ManagerOnly } from '@/components/ManagerOnly';
 import { OutsideForm } from '@/components/OutsideHandoff';
 import { PayoutCustomerButton } from '@/components/payout-customers/PayoutCustomerForm';
+import { ConfirmEarlierCase } from '@/components/payout-customers/EarlierCustomer';
 import { TermsCheck } from '@/components/payout-customers/TermsCheck';
 import { bookFirstCredit } from '@/lib/payout-customers-api';
 import { matchReasons, type TermsBody } from '@/lib/payout-customer-rules';
@@ -313,6 +314,13 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
                 question !== 'terms_check_required' && (
                   <ErrorText error={assign.error} fallback="Could not assign" />
                 )}
+              {question === 'credit_of_other_customer' && (
+                <ConfirmEarlierCase
+                  lineId={l.id}
+                  busy={assign.isPending}
+                  onConfirm={(earlierCase) => confirm({ earlierCase })}
+                />
+              )}
               {question === 'recorded_on_other_case' && (
                 <ManagerOnly capability="money.reassign">
                   <div className="space-y-2">

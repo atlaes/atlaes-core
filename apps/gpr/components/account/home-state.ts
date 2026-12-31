@@ -3,7 +3,7 @@
  * it and "Anything for you to do", from the same data as the task banners
  * above it, so they never contradict each other.
  */
-import type { AccountCase } from '@/lib/account-api';
+import type { AccountCase, AccountCaseRef } from '@/lib/account-api';
 import type {
   PayoutCaseChoice,
   PayoutState,
@@ -54,6 +54,22 @@ type Payout = Pick<
 /** The payout of one refund; the start page goes on to its open step. */
 export const caseHref = (claimId: string) =>
   withClaim('/account/payout', claimId);
+
+/** The case shown, when the account has several; its links name it. */
+export const shownCase = (
+  data: Pick<AccountCase, 'caseId'> & Partial<Pick<AccountCase, 'cases'>>
+): string | null => (data.cases?.length ? data.caseId : null);
+
+/** A case in the list to change over: whose, and its own state. */
+export const accountCaseTitle = (c: AccountCaseRef): string =>
+  [
+    CASES_COPY.refundOf(c.name),
+    ...(c.receivedOn
+      ? [CASES_COPY.received(formatLongDate(c.receivedOn))]
+      : []),
+    HEADLINE_COPY[c.status],
+    ...(c.asked ? [CASES_COPY.asked] : []),
+  ].join(' · ');
 
 export function caseTitle(c: PayoutCaseChoice): string {
   return [
@@ -179,7 +195,8 @@ export interface TodoItem {
 
 /** Everything the client has to do; the identity step comes first. */
 export function clientTodo(
-  data: Pick<AccountCase, 'caseId' | 'identityStep'>,
+  data: Pick<AccountCase, 'caseId' | 'identityStep'> &
+    Partial<Pick<AccountCase, 'cases'>>,
   payout: Payout | undefined
 ): TodoItem[] {
   const identity = data.identityStep
@@ -191,7 +208,14 @@ export function clientTodo(
         },
       ]
     : [];
-  return [...identity, ...payoutTodo(payout)];
+  const claim = shownCase(data);
+  return [
+    ...identity,
+    ...payoutTodo(payout).map((i) => ({
+      ...i,
+      href: withClaim(i.href, claim),
+    })),
+  ];
 }
 
 /** The payout steps the client has to take, as the banners show them. */
