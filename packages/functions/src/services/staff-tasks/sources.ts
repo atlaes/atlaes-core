@@ -1048,6 +1048,11 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
         });
       }
+      case 'inactive_order': {
+        // Loaded on use: that file imports the task service.
+        const { syncInactiveOrder } = await import('../inactive-orders');
+        return syncInactiveOrder(exec, sourceId);
+      }
       case 'possible_duplicate': {
         const { syncDuplicateTasks } =
           await import('../statement-import/duplicate-tasks');
@@ -1180,6 +1185,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   complaint:
     'It closes when a manager decides under “Complaints to the pension office” on the claim.',
+  inactive_order:
+    'It closes when a manager records the decision under Inactive orders, or when the client answers.',
   drv_objection:
     'It closes when the message is sent, the review is decided or the outcome is recorded under “DRV rejection” on the claim.',
   outside_handoff:

@@ -146,6 +146,12 @@ const GPR: MenuGroup[] = [
         needs: 'privacy.manage',
       },
       {
+        key: 'inactive-orders',
+        label: 'Inactive orders',
+        href: '/inactive-orders',
+        needs: 'inactive_orders.decide',
+      },
+      {
         key: 'settings',
         label: 'Settings',
         href: '/settings',

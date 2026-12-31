@@ -37,6 +37,8 @@
  * - "refund_confirmation": from which completion day on the confirmation
  *   document of a payout is created, and the record that Vividius approved
  *   its text. Without that record none is created, whatever the date says.
+ * - "inactive_orders": after how many months without an answer an order is
+ *   reviewed, and from which day on the reviews are opened. Off by default.
  * - "staff_task_owners": who gets a new automatic staff task, per type
  *   (handover v1.2 ch. 02). Nobody by default: the task is unassigned.
  * - "staff_task_targets": Berlin working days until such a task is due, per
@@ -81,6 +83,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../utils/db';
 import { IDENTITY_WINDOW_DAYS } from '../utils/identity-window-rules';
+import { INACTIVE_MONTHS } from '../utils/inactive-order-rules';
 import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -568,6 +571,18 @@ export type DocumentRemindersSetting = z.output<
 export const DEFAULT_DOCUMENT_REMINDERS: DocumentRemindersSetting =
   documentRemindersSettingSchema.parse({});
 
+/** GPR: review of orders the client left unanswered (handover ch. 03). */
+export const inactiveOrdersSettingSchema = z.object({
+  months: z.number().int().min(6).max(120).default(INACTIVE_MONTHS),
+  /** Opens reviews from this day on; null = off. */
+  startsOn: realDate.nullable().default(null),
+});
+export type InactiveOrdersSetting = z.output<
+  typeof inactiveOrdersSettingSchema
+>;
+export const DEFAULT_INACTIVE_ORDERS: InactiveOrdersSetting =
+  inactiveOrdersSettingSchema.parse({});
+
 export const letterTranslationSettingSchema = z.object({
   /** Off: no letter text is sent to the translation service. */
   enabled: z.boolean().default(false),
@@ -693,6 +708,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   internal_review: taskOwner,
   /** Reviewer of a case six months without a decision; a manager. */
   senior_review: taskOwner,
+  /** A manager. */
+  inactive_order: taskOwner,
   /** Managers, both. */
   privacy_request: taskOwner,
   retention_review: taskOwner,
@@ -1040,6 +1057,11 @@ const SETTINGS = {
     schema: refilingSettingSchema,
     fallback: DEFAULT_REFILING as unknown,
   },
+  inactive_orders: {
+    label: 'Review of orders without an answer (GPR)',
+    schema: inactiveOrdersSettingSchema,
+    fallback: DEFAULT_INACTIVE_ORDERS as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -1326,6 +1348,17 @@ export class OpsSettingsService {
     }
   }
 
+  /** When it cannot be read: off, so no review opens. */
+  static async inactiveOrders(): Promise<InactiveOrdersSetting> {
+    try {
+      return view('inactive_orders', await load())
+        .value as InactiveOrdersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_INACTIVE_ORDERS;
+    }
+  }
+
   /** When it cannot be read: off, so nothing goes out. */
   static async documentReminders(): Promise<DocumentRemindersSetting> {
     try {
@@ -1557,9 +1590,9 @@ export class OpsSettingsService {
       .select({ value: opsSettings.value })
       .from(opsSettings)
       .where(eq(opsSettings.key, key));
-    if (key === 'review_invitation') {
+    if (key === 'review_invitation' || key === 'inactive_orders') {
       // Nobody paid in the past is invited; a date that stands may stay.
-      const { startsOn } = parsed.data as ReviewInvitationSetting;
+      const { startsOn } = parsed.data as { startsOn: string | null };
       const stands = (before?.value as Partial<ReviewInvitationSetting>)
         ?.startsOn;
       if (startsOn && startsOn !== stands && startsOn < todayBerlin(now)) {

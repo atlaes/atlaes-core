@@ -25,7 +25,7 @@ describe('menu per role', () => {
       ['Casework', 'Claims', 'Follow-ups', 'DRV letters'],
       ['Payments', 'Funds received', 'Payouts', 'Outstanding documents'],
       ['Leads & services', 'Eligibility leads', 'Partners'],
-      ['Administration', 'Privacy requests', 'Settings'],
+      ['Administration', 'Privacy requests', 'Inactive orders', 'Settings'],
     ]);
   });
 

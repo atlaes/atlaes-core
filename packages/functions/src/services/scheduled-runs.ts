@@ -169,10 +169,12 @@ const switchedOff = async (job: ScheduledJob): Promise<boolean> =>
     ? !(await OpsSettingsService.retentionTrialRuns()).automatic
     : job === 'application_reminders'
       ? !(await OpsSettingsService.applicationReminders()).startsOn
-      : job === 'document_reminders' &&
-        Object.values(await OpsSettingsService.documentReminders()).every(
-          (sequence) => !sequence.startsOn
-        );
+      : job === 'inactive_orders'
+        ? !(await OpsSettingsService.inactiveOrders()).startsOn
+        : job === 'document_reminders' &&
+          Object.values(await OpsSettingsService.documentReminders()).every(
+            (sequence) => !sequence.startsOn
+          );
 
 export async function scheduledJobs(
   now: Date = new Date()

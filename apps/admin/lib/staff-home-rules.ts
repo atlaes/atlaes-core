@@ -105,6 +105,7 @@ const REVIEW_TYPES = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'inactive_order',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -196,6 +197,12 @@ export function taskTarget(
       path: `/privacy-requests?batch=${t.source.id}`,
       hash: '',
       label: 'Open trial run',
+    };
+  if (t.source?.type === 'inactive_order')
+    return {
+      path: `/inactive-orders?claim=${t.source.id}`,
+      hash: '',
+      label: 'Open inactive order',
     };
   if (t.source?.type === 'possible_duplicate')
     return {

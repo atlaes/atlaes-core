@@ -73,6 +73,8 @@ export const CAPABILITIES = {
     'record a rejection by the pension office or decide on its objection deadline',
   /** GPR: complaints about the delay (services/complaints). */
   'complaints.decide': 'decide on a complaint to the pension office',
+  /** GPR: orders without an answer for 24 months (services/inactive-orders). */
+  'inactive_orders.decide': 'decide on an order the client left unanswered',
   /** A rejection by its wording, published as a refund decision after all. */
   'decision.override_type': 'overrule the type of a letter',
   /** Creates the invoice although Lexware may already hold one. */

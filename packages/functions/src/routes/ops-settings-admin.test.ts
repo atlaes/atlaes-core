@@ -128,6 +128,7 @@ describe('admin ops settings', () => {
       'paper_originals',
       'intake_checks',
       'refiling',
+      'inactive_orders',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

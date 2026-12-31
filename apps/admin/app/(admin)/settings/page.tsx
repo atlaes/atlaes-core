@@ -32,6 +32,7 @@ import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
 import { DocumentRemindersSettingsCard } from '@/components/DocumentRemindersSettingsCard';
 import { DueDateRemindersSettingsCard } from '@/components/DueDateRemindersSettingsCard';
+import { InactiveOrdersSettingsCard } from '@/components/InactiveOrdersSettingsCard';
 import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
 import { PaperOriginalsSettingsCard } from '@/components/PaperOriginalsSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
@@ -86,6 +87,7 @@ function SettingsContent() {
         <ApplicationRemindersCard />
         <DocumentRemindersSettingsCard />
         <DueDateRemindersSettingsCard />
+        <InactiveOrdersSettingsCard />
         <IdentityWindowSettingsCard />
         <PaperOriginalsSettingsCard />
         <RefundConfirmationCard />

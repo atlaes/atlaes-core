@@ -33,6 +33,7 @@ const ROWS: [Row, string][] = [
   ['retention_review', 'Retention trial run to check'],
   ['pension_office_call', 'Call to a pension office'],
   ['senior_review', 'Six-month review'],
+  ['inactive_order', 'Order without an answer for a long time'],
 ];
 
 /** Settings → who gets the tasks the platform creates. Managers only. */
@@ -91,6 +92,7 @@ export function StaffTaskOwnersCard() {
             const managers =
               review ||
               key === 'senior_review' ||
+              key === 'inactive_order' ||
               key === 'possible_duplicate' ||
               key === 'privacy_request' ||
               key === 'retention_review' ||
@@ -116,7 +118,7 @@ export function StaffTaskOwnersCard() {
                   <option value="">
                     {review
                       ? 'Nobody (the person asking chooses)'
-                      : key === 'possible_duplicate'
+                      : key === 'possible_duplicate' || key === 'inactive_order'
                         ? 'Every manager'
                         : 'Nobody (unassigned)'}
                   </option>

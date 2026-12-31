@@ -95,6 +95,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'complaints.decide',
     targetWorkingDays: 0,
   },
+  // The client owes something and has not answered for 24 months
+  // (services/inactive-orders). No target in the handover: five days.
+  inactive_order: {
+    label: 'Review inactive order',
+    capability: 'inactive_orders.decide',
+    targetWorkingDays: 5,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -188,6 +195,7 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'inactive_order',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -216,7 +224,8 @@ export type StaffTaskSource =
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action'
-  | 'outside_handoff';
+  | 'outside_handoff'
+  | 'inactive_order';
 
 export type StaffTaskAction =
   | 'created'

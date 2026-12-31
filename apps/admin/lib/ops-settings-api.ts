@@ -31,7 +31,14 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'inactive_orders';
+
+/** Review of orders without an answer; off without a start date. */
+export interface InactiveOrdersSetting {
+  months: number;
+  startsOn: string | null;
+}
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -175,6 +182,8 @@ export interface StaffTaskOwnersSetting {
   possible_duplicate: string | null;
   /** A manager; preselected when someone asks for an internal review. */
   internal_review: string | null;
+  /** A manager. */
+  inactive_order: string | null;
   /** Managers. */
   privacy_request: string | null;
   retention_review: string | null;
@@ -393,6 +402,10 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'document_reminders',
   value: DocumentRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'inactive_orders',
+  value: InactiveOrdersSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'review_invitation',
