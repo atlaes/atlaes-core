@@ -18,6 +18,7 @@ import {
   clientContactLog,
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
+import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { internalReviews } from '../drizzle/schema/internal-reviews';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
@@ -47,6 +48,8 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/client-updates\/tasks\/([^/]+)/, clientUpdateTasks],
   [/^\/api\/admin\/client-updates\/contacts\/([^/]+)/, clientContactLog],
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
+  [/^\/api\/admin\/rejections\/letters\/([^/]+)/, lawFirmLetters],
+  [/^\/api\/admin\/rejections\/([^/]+)/, drvRejections],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
   [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],
@@ -151,6 +154,8 @@ const FOLLOW_UP: RegExp[] = [
   // Internal advice changes nothing on the claim.
   `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,
+  // The explanation of a rejection; deciding on one takes a manager.
+  `(POST|PUT) /api/admin/rejections/${ID}/message(/send|/delivery)?`,
   // A privacy request is recorded beside the claim, whatever its state.
   `POST /api/admin/privacy/requests`,
   `POST /api/admin/privacy/requests/${ID}/notes`,
@@ -169,6 +174,8 @@ const MANAGERS_ONLY: RegExp[] = [
   `(POST|DELETE) ${CLAIM}/closed-access`,
   `POST ${CLAIM}/withdrawal/not-effective`,
   `POST /api/admin/eligibility-decisions/claims/${ID}/(decisions|reopen)`,
+  // The explanation may have closed the claim: a wrong entry is still undone.
+  `POST /api/admin/rejections/${ID}/(not-a-rejection|duplicate)`,
 ].map((r) => new RegExp(`^${r}$`));
 
 /** What the guard lets through to a closed claim; the rest is refused. */

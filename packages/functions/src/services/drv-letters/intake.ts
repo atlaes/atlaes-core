@@ -25,6 +25,7 @@ import {
 import { letterFacts } from '../../drizzle/schema/letter-texts';
 import { whenTableExists } from '../../utils/missing-table';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { syncRejectionOfLetter } from '../drv-rejections/tasks';
 import {
   classifyLetter,
   extractLetterFields,
@@ -341,11 +342,14 @@ export async function readLetter(
         actorId: opts.actorId ?? null,
         reason: claimId ? 'Matched to a claim' : 'Read, not matched',
       });
-    else
+    else {
       await syncOriginalTask(tx, letterId, {
         actorId: opts.actorId ?? null,
         reason: 'Read',
       });
+      // The client's copy is worked under Payout; its wording still counts.
+      await syncRejectionOfLetter(tx, letterId);
+    }
   });
   startTranslation(letterId);
 }

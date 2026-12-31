@@ -43,6 +43,8 @@ export function useDecideFact(letterId: string) {
       qc.setQueryData(reviewKey(letterId), review);
       qc.invalidateQueries({ queryKey: ['admin-letters'] });
       qc.invalidateQueries({ queryKey: ['staff-tasks'] });
+      // A corrected kind may open or close the question of a rejection.
+      qc.invalidateQueries({ queryKey: ['admin-rejections'] });
     },
   });
 }

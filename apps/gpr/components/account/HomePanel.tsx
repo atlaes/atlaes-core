@@ -19,8 +19,10 @@ import {
   headline,
   clientTodo,
   nothingToDo,
+  shownRejection,
   type TodoItem,
 } from './home-state';
+import { RejectionPanel } from './RejectionPanel';
 import { PayoutTaskBanners } from './payout/PayoutTaskBanners';
 import { usePayoutStateQuery } from './payout/usePayout';
 
@@ -286,6 +288,27 @@ export function HomePanel({ data }: { data: AccountCase }) {
     return (
       <Column>
         <PageTitle lead={lead}>{title}</PageTitle>
+        <p>
+          <TextLink href="/account/updates" className="acc-link-sm">
+            {HOME_COPY.latest.all} →
+          </TextLink>
+        </p>
+      </Column>
+    );
+  }
+
+  const rejection = shownRejection(data, payout);
+  if (rejection) {
+    return (
+      <Column>
+        <RejectionPanel rejection={rejection} />
+        {tasks.length ? (
+          <TaskCard tasks={tasks} payout={[]} uploadedAt={null} loaded />
+        ) : null}
+        <LetterCard />
+        <Card title={HOME_COPY.questions.heading} as="h3" size="sm">
+          <p>{HOME_COPY.questions.text}</p>
+        </Card>
         <p>
           <TextLink href="/account/updates" className="acc-link-sm">
             {HOME_COPY.latest.all} →

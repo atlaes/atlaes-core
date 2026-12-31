@@ -21,6 +21,10 @@ import {
 import identityStepRoutes from './identity-step';
 import { isOrderFirst } from '../services/orders';
 import {
+  publishedStatuses,
+  type ClientRejectionStatus,
+} from '../services/drv-rejections/published';
+import {
   ClientUpdatesService,
   type AccountStatus,
 } from '../services/client-updates';
@@ -450,22 +454,31 @@ claims.post(
  * `identityPhase` and `identityWaiting`: where that step stands, also while
  * it waits for its day (services/identity-window).
  */
-async function withAccountStatus(
-  list: Claim[]
-): Promise<
-  Array<Claim & { accountStatus?: AccountStatus } & Partial<IdentityStepView>>
+async function withAccountStatus(list: Claim[]): Promise<
+  Array<
+    Claim & {
+      accountStatus?: AccountStatus;
+      rejection?: ClientRejectionStatus;
+    } & Partial<IdentityStepView>
+  >
 > {
   const statuses = await ClientUpdatesService.accountStatuses(
     list
       .filter((c) => c.caseType === 'drv_refund' && c.status !== 'draft')
       .map((c) => c.id)
   );
+  const rejections = await publishedStatuses([...statuses.keys()]);
   return Promise.all(
     list.map(async (c) => {
       const accountStatus = statuses.get(c.id);
+      const rejection =
+        accountStatus === 'decision' || accountStatus === 'payout'
+          ? undefined
+          : rejections.get(c.id);
       return {
         ...c,
         ...(accountStatus ? { accountStatus } : {}),
+        ...(rejection ? { rejection } : {}),
         ...(isOrderFirst(c) ? await identityStepView(c) : {}),
       };
     })

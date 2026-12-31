@@ -164,6 +164,7 @@ import {
 import { normaliseCurrency } from './currency-routing';
 import { OpsSettingsService } from '../ops-settings';
 import { StaffTaskSources } from '../staff-tasks/sources';
+import { isRejectionDocument } from '../drv-rejections/lookup';
 import {
   checkPeriods,
   parsePeriodsFromOcr,
@@ -2780,6 +2781,8 @@ export class PayoutFlowService {
       ({ d, userId }) =>
         d.source !== UPLOAD_REJECTED || !d.createdBy || d.createdBy === userId
     )?.d;
+    // Recorded as the pension office's rejection: no new copy is needed.
+    if (last && (await isRejectionDocument(last.documentId))) return null;
     return last?.source === UPLOAD_REJECTED ? last : null;
   }
 

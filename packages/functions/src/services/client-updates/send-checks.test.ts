@@ -328,6 +328,18 @@ describe('checks before sending', () => {
     ).toContain('has not been checked yet');
   });
 
+  it('a recorded rejection is no refund decision to verify or publish', () => {
+    const [problem] = mail({ decisionWaiting: true, officeRejected: true });
+    expect(problem).toContain('DRV rejection');
+    expect(problem).not.toContain('publish');
+    expect(
+      templateProblem(
+        'M1',
+        facts({ decisionWaiting: true, officeRejected: true })
+      )
+    ).toContain('the pension office rejected the application');
+  });
+
   it('M5 and M6B name the reviewer of the case', () => {
     expect(mail({ template: 'M6B' })[0]).toContain('Choose the reviewer');
     const reviewer = { name: 'Rita Example', role: 'managing director' };

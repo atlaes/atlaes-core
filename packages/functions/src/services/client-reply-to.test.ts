@@ -150,6 +150,6 @@ describe('GPR client mails', () => {
       ))
         calls.push(/replyTo:/.test(m[0]) ? 'ok' : `${file}: ${m[0]}`);
     }
-    expect(calls).toEqual(['ok', 'ok', 'ok']);
+    expect(calls).toEqual(['ok', 'ok', 'ok', 'ok']);
   });
 });

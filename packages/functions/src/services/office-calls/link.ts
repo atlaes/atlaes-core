@@ -25,7 +25,11 @@ import {
   type StaffTaskRow,
 } from '../../drizzle/schema/staff-tasks';
 import { endedState, type EndedState } from '../claim-ended';
-import { claimCase, type ClaimCaseRow } from '../client-updates/case-columns';
+import {
+  claimCase,
+  shownOfficeAction,
+  type ClaimCaseRow,
+} from '../client-updates/case-columns';
 import type { IsoDate } from '../payout-flow/deadlines';
 import { OpsSettingsService } from '../ops-settings';
 import { guarded } from '../staff-tasks/sources';
@@ -81,7 +85,8 @@ async function wantedCalls(tx: Executor, row: ClaimCaseRow) {
     .where(eq(claimsTable.id, row.id))
     .limit(1);
   if (claim?.ended || row.status === 'withdrawn') return [];
-  return openCallsOf(row.nextOfficeAction);
+  // Without the routine enquiries that ended (a rejection is worked on).
+  return openCallsOf(shownOfficeAction(row, row.nextOfficeAction));
 }
 
 async function closeGone(

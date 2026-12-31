@@ -56,6 +56,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { LetterRejectionPanel } from '@/components/RejectionCard';
 
 const date = (iso: string) => formatDate(iso);
 const BANNER = {
@@ -157,6 +158,11 @@ function Review({
           <CaseSection letter={l} />
           {l.decisionPublishedAt && <DuplicateHint letter={l} />}
           <InternalReview letter={l} passage={passage} />
+          <LetterRejectionPanel
+            letterId={l.id}
+            reads={l.letterType === 'rejection'}
+            onChanged={refresh}
+          />
           {l.case && l.caseType === 'drv_refund' && (
             <StaffTasksCard
               claimId={l.case.claimId}

@@ -106,6 +106,7 @@ async function loadClaim(claimId: string) {
       submissionDate: caseView.submissionDate,
       nextClientUpdateDue: caseView.nextClientUpdateDue,
       clientUpdateStoppedAt: caseView.clientUpdateStoppedAt,
+      clientUpdateStopReason: caseView.clientUpdateStopReason,
       lawFirmStoppedAt: caseView.lawFirmStoppedAt,
       lawFirmSubmittedAt: caseView.lawFirmSubmittedAt,
       workflowState: claimsTable.workflowState,

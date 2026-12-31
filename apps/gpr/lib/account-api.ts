@@ -101,6 +101,8 @@ export interface AccountUpdate {
   title: string;
   text: string;
   code?: string;
+  /** YYYY-MM-DD: the day we found that this message was wrong. */
+  sentInErrorOn?: string;
 }
 
 export type AccountDocumentGroup =
@@ -128,6 +130,18 @@ export interface AccountStep {
   label: string;
   detail: string;
   state: AccountStepState;
+}
+
+/** The pension office rejected it, as the case manager explained it. */
+export interface AccountRejection {
+  status: string;
+  /** e.g. "Waiting for resubmission". */
+  label: string;
+  heading: string;
+  paragraphs: string[];
+  /** YYYY-MM-DD */
+  promisedDate: string | null;
+  documentUrl: string | null;
 }
 
 export interface AccountCase {
@@ -164,6 +178,8 @@ export interface AccountCase {
   updates: AccountUpdate[];
   documents: AccountDocument[];
   stepper: AccountStep[];
+  /** Only after the explanation was sent to the client. */
+  rejection: AccountRejection | null;
 }
 
 export interface UploadLetterInput {
@@ -324,6 +340,8 @@ function updateOf(v: unknown): AccountUpdate | null {
   const out: AccountUpdate = { date, title, text };
   if (code) out.code = code;
   if (id) out.id = id;
+  const sentInErrorOn = isoDate(v.sentInErrorOn);
+  if (sentInErrorOn) out.sentInErrorOn = sentInErrorOn;
   return out;
 }
 
@@ -343,6 +361,7 @@ const ROLE_LABELS: Record<string, string> = {
   signature: 'Your signature',
   letter: 'Letter from the pension office',
   task_document: 'Requested document',
+  drv_rejection: 'Decision of the pension office',
 };
 
 function roleLabel(role: string | null, fileName: string): string {
@@ -410,6 +429,24 @@ function documentOf(v: unknown): AccountDocument | null {
     status,
     statusKind,
     url,
+  };
+}
+
+function rejectionOf(v: unknown): AccountRejection | null {
+  if (!isDict(v)) return null;
+  const status = str(v.status);
+  const label = str(v.label);
+  const heading = str(v.heading);
+  if (!status || !label || !heading) return null;
+  return {
+    status,
+    label,
+    heading,
+    paragraphs: arr(v.paragraphs)
+      .map(str)
+      .filter((p): p is string => p !== null),
+    promisedDate: isoDate(v.promisedDate),
+    documentUrl: str(v.documentUrl),
   };
 }
 
@@ -482,6 +519,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
       .map(documentOf)
       .filter((d): d is AccountDocument => d !== null),
     stepper: stepperRaw.length === 4 ? stepperRaw : stepperFor(stage),
+    rejection: rejectionOf(r.rejection),
   };
 }
 
