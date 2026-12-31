@@ -11,6 +11,8 @@ import React, {
   useState,
 } from 'react';
 import apiClient, { magicLinkErrorMessage } from '../lib/api';
+import { endStaffView, readStaffView } from '../lib/staff-view';
+import { closeStaffView } from '../lib/staff-view-api';
 
 export interface User {
   id: string;
@@ -111,12 +113,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const token = localStorage.getItem('accessToken');
+        // Staff looking at an account (lib/staff-view.ts): no session here.
+        const token = readStaffView() || localStorage.getItem('accessToken');
         if (token) {
           const response = await apiClient.get('/auth/me');
           setUser(response.data.user);
         }
       } catch (error) {
+        if (readStaffView()) return;
         // Token is invalid, clear it
         localStorage.removeItem('accessToken');
         localStorage.removeItem('refreshToken');
@@ -156,6 +160,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   }, []);
 
   const logout = useCallback(() => {
+    const view = readStaffView();
+    if (view) {
+      endStaffView();
+      if (view.token) void closeStaffView(view.token);
+      setUser(null);
+      return;
+    }
     const accessToken = localStorage.getItem('accessToken');
     const refreshToken = localStorage.getItem('refreshToken');
     // Clear tokens
