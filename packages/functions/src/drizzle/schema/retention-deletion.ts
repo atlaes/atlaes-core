@@ -1,5 +1,6 @@
 import {
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -11,6 +12,7 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { retentionBatchItems } from './privacy';
 import { shared, users } from './shared';
 
 const at = (name: string) => timestamp(name, { withTimezone: true });
@@ -24,6 +26,8 @@ export const retentionSettings = shared.table('retention_settings', {
   liveDeletionChangedAt: at('live_deletion_changed_at'),
   liveDeletionChangedBy: person('live_deletion_changed_by'),
   liveDeletionReason: text('live_deletion_reason'),
+  /** First day for notices to inactive accounts; null: none is sent. */
+  noticesStartOn: date('notices_start_on'),
 });
 
 export type DeletionResult = 'deleted' | 'skipped' | 'failed';
@@ -80,4 +84,35 @@ export const retentionFiles = shared.table(
       .where(sql`${t.deletedAt} is null`),
   })
 );
+
+export type NoticeState = 'sending' | 'sent' | 'problem' | 'informed' | 'kept';
+export type NoticeProblem = 'not_sent' | 'returned' | 'no_mail' | 'unknown';
+
+/** The one e-mail before an inactive account is deleted, per approved item. */
+export const retentionNotices = shared.table(
+  'retention_notices',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    itemId: uuid('item_id')
+      .notNull()
+      .references(() => retentionBatchItems.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    state: varchar('state', { length: 10 }).$type<NoticeState>().notNull(),
+    problem: varchar('problem', { length: 20 }).$type<NoticeProblem>(),
+    sentAt: at('sent_at'),
+    /** The day named to the client; not deleted before. */
+    deleteOn: date('delete_on'),
+    handledBy: person('handled_by'),
+    handledAt: at('handled_at'),
+    note: text('note'),
+    createdAt: at('created_at').notNull().defaultNow(),
+  },
+  (t) => ({
+    itemUq: uniqueIndex('retention_notices_item_uq').on(t.itemId),
+    userIdx: index('retention_notices_user_idx').on(t.userId),
+  })
+);
+export type RetentionNoticeRow = typeof retentionNotices.$inferSelect;
 export type RetentionDeletionRow = typeof retentionDeletions.$inferSelect;

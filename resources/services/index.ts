@@ -311,7 +311,9 @@ export const documentRemindersCron = new sst.aws.Cron('DocumentRemindersCron', {
 
 // Daily retention job: when a manager turned it on, lists once a quarter
 // (and in January once for the year) what the retention rules would affect.
-// Deletes nothing and sends nothing. 05:30 UTC, before the others.
+// Also sends the notices to inactive accounts before their deletion, from
+// the start date a manager sets. Deletes nothing. 05:30 UTC, before the
+// others.
 export const retentionCron = new sst.aws.Cron('RetentionCron', {
   schedule: 'cron(30 5 * * ? *)',
   function: {
@@ -320,10 +322,12 @@ export const retentionCron = new sst.aws.Cron('RetentionCron', {
     timeout: '5 minutes',
     memory: '512 MB',
     vpc,
-    link: [postgres],
+    link: [postgres, email],
     environment: {
       APP_STAGE: $app.stage,
       NODE_ENV: 'production',
+      SES_FROM_EMAIL,
+      GPR_FRONTEND_URL,
     },
   },
 });

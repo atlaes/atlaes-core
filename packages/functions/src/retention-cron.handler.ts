@@ -2,23 +2,34 @@
 // resources/services/index.ts). Prepares the run of the quarter and, in
 // January, the one of the year, each once; off until a manager turns it on
 // under Privacy requests → Retention. It lists records and opens a staff
-// task; it deletes nothing and sends nothing.
+// task. From the start date a manager sets, it also sends the one notice to
+// each inactive account approved for deletion. It deletes nothing.
+import { DeletionNoticeService } from './services/privacy/deletion-notices';
 import { RetentionService } from './services/privacy/retention';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { logger, toErrorMeta } from './utils/logger';
 
 async function run(problem: NoteProblem) {
-  try {
-    const result = await RetentionService.runDaily();
-    return { statusCode: 200, body: JSON.stringify(result) };
-  } catch (error) {
-    logger.error('Retention trial run failed', toErrorMeta(error));
-    problem('Retention trial run', error);
-    return {
-      statusCode: 500,
-      body: JSON.stringify({ error: 'Retention trial run failed' }),
-    };
+  const body: Record<string, unknown> = {};
+  let failed = false;
+  for (const [step, work] of [
+    ['Retention trial run', () => RetentionService.runDaily()],
+    ['Deletion notices', () => DeletionNoticeService.runDaily()],
+  ] as const) {
+    try {
+      Object.assign(body, await work());
+    } catch (error) {
+      logger.error(`${step} failed`, toErrorMeta(error));
+      problem(step, error);
+      failed = true;
+    }
   }
+  return failed
+    ? {
+        statusCode: 500,
+        body: JSON.stringify({ error: 'Retention job failed' }),
+      }
+    : { statusCode: 200, body: JSON.stringify(body) };
 }
 
 export const handler = (_event: unknown) => recordRun('retention', run);

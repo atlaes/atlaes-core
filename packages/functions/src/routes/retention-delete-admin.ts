@@ -8,13 +8,21 @@
  *   GET  /batches/:id                what became of the approved items
  *   POST /batches/:id                { confirm, since? } the next items
  *   POST /files/retry                { confirm }
+ *   PUT  /notices                    { startOn } first day, null: off
+ *   GET  /batches/:id/notices
+ *   POST /notices/:id/returned       the e-mail came back
+ *   POST /notices/:id/resolve        { decision, note }
  */
 
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { requireCapability } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
-import { DeletionSettingsService } from '../services/privacy/deletion-settings';
+import { DeletionNoticeService } from '../services/privacy/deletion-notices';
+import {
+  DeletionSettingsService,
+  noticesStartOn,
+} from '../services/privacy/deletion-settings';
 import { RetentionDeleteService } from '../services/privacy/retention-delete';
 import { answer } from './privacy-answer';
 
@@ -28,6 +36,7 @@ const confirm = z.string({ required_error: 'Confirm the deletion' }).max(50);
 router.get('/settings', (c) =>
   answer(c, nothing, async () => ({
     live: await DeletionSettingsService.live(),
+    noticesStartOn: await noticesStartOn(),
   }))
 );
 router.put('/settings', (c) =>
@@ -58,6 +67,42 @@ router.post('/batches/:id', uuid, (c) =>
 router.post('/files/retry', (c) =>
   answer(c, z.object({ confirm }), (data, viewer) =>
     RetentionDeleteService.retryFiles(data.confirm, viewer)
+  )
+);
+router.put('/notices', (c) =>
+  answer(
+    c,
+    z.object({ startOn: z.string().max(10).nullable() }),
+    async (data, viewer) => ({
+      noticesStartOn: await DeletionSettingsService.setNoticesStart(
+        data.startOn,
+        viewer
+      ),
+    })
+  )
+);
+router.get('/batches/:id/notices', uuid, (c) =>
+  answer(c, nothing, async () => ({
+    notices: await DeletionNoticeService.list(id(c)),
+  }))
+);
+router.post('/notices/:id/returned', uuid, (c) =>
+  answer(c, nothing, async (_data, viewer) => {
+    await DeletionNoticeService.returned(id(c), viewer);
+    return {};
+  })
+);
+router.post('/notices/:id/resolve', uuid, (c) =>
+  answer(
+    c,
+    z.object({
+      decision: z.enum(['informed', 'kept']),
+      note: z.string({ required_error: 'Add a note' }).max(1000),
+    }),
+    async (data, viewer) => {
+      await DeletionNoticeService.resolve(id(c), data, viewer);
+      return {};
+    }
   )
 );
 

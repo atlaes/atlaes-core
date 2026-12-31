@@ -29,8 +29,42 @@ export interface DeletionView {
   }[];
 }
 
-export const getLiveDeletion = async (): Promise<LiveDeletion> =>
-  (await apiClient.get(`${BASE}/settings`)).data.live;
+export type NoticeState = 'sending' | 'sent' | 'problem' | 'informed' | 'kept';
+export interface DeletionNotice {
+  id: string;
+  userId: string;
+  name: string | null;
+  state: NoticeState;
+  problem: 'not_sent' | 'returned' | 'no_mail' | 'unknown' | null;
+  sentAt: string | null;
+  deleteOn: string | null;
+  handled: { at: string; by: TaskPerson | null; note: string } | null;
+}
+
+export const getDeletionSettings = async (): Promise<{
+  live: LiveDeletion;
+  noticesStartOn: string | null;
+}> => (await apiClient.get(`${BASE}/settings`)).data;
+
+export const setNoticesStart = async (
+  startOn: string | null
+): Promise<void> => {
+  await apiClient.put(`${BASE}/notices`, { startOn });
+};
+
+export const getNotices = async (batchId: string): Promise<DeletionNotice[]> =>
+  (await apiClient.get(`${BASE}/batches/${batchId}/notices`)).data.notices;
+
+export const noticeReturned = async (id: string): Promise<void> => {
+  await apiClient.post(`${BASE}/notices/${id}/returned`, {});
+};
+
+export const resolveNotice = async (
+  id: string,
+  input: { decision: 'informed' | 'kept'; note: string }
+): Promise<void> => {
+  await apiClient.post(`${BASE}/notices/${id}/resolve`, input);
+};
 
 export const setLiveDeletion = async (input: {
   on: boolean;

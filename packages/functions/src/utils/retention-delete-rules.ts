@@ -29,6 +29,7 @@ export const DELETION_REASONS: Record<string, string> = {
   notice_missing: 'The client was not told about the deletion yet',
   notice_waiting: 'The date named to the client is not reached yet',
   notice_failed: 'The notice to the client did not arrive: a person decides',
+  notice_kept: 'A person decided to keep the account',
   signed_in: 'The client signed in after the notice',
   error: 'Technical error, nothing was deleted; it can be tried again',
 };

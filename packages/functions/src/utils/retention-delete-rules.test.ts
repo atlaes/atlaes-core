@@ -140,4 +140,15 @@ describe('the screen', () => {
       } as any)
     ).toBe('Hold: tax');
   });
+
+  it('names the state of a notice', () => {
+    const text = (n: object) => screen.noticeText(n as any, (d) => d ?? '');
+    expect(text({ state: 'sent', deleteOn: '2027-01-31' }).text).toBe(
+      'Sent, deletion from 2027-01-31'
+    );
+    expect(text({ state: 'problem', problem: 'returned' })).toEqual({
+      tone: 'bad',
+      text: 'The e-mail came back',
+    });
+  });
 });

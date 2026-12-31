@@ -375,6 +375,7 @@ describe('the privacy code writes its own tables only', () => {
     'retentionDeletions',
     'retentionFiles',
     'retentionHolds',
+    'retentionNotices',
     'retentionSettings',
     'staffTasks',
   ];
@@ -414,6 +415,12 @@ describe('the privacy code writes its own tables only', () => {
     ]);
     expect(users(/\bRetentionDeleteService\.run\(/)).toEqual([
       'routes/retention-delete-admin.ts',
+    ]);
+  });
+
+  it('only the notices before a deletion may send an e-mail', () => {
+    expect(files.filter((f) => /gpr-mail'/.test(source(f)))).toEqual([
+      'services/privacy/deletion-notices.ts',
     ]);
   });
 

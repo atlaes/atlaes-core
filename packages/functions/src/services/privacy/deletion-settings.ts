@@ -9,9 +9,12 @@ import { db } from '../../utils/db';
 import { retentionSettings } from '../../drizzle/schema/retention-deletion';
 import { auditLogs } from '../../drizzle/schema/shared';
 import { TURN_ON_PHRASE } from '../../utils/retention-delete-rules';
+import { whenTableExists } from '../../utils/missing-table';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
+import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import type { Tx } from './erase';
+import { PrivacyPeriodsService } from './periods';
 
 export interface LiveDeletionView {
   on: boolean;
@@ -30,6 +33,20 @@ export async function liveDeletionOn(tx: Tx): Promise<boolean> {
     .where(eq(retentionSettings.id, 1))
     .for('share');
   return row?.on === true;
+}
+
+/** First day for notices to inactive accounts; null: none is sent. */
+export async function noticesStartOn(): Promise<IsoDate | null> {
+  // The list of scheduled jobs asks too, also before the migration ran.
+  const [row] = await whenTableExists(
+    () =>
+      db
+        .select({ on: retentionSettings.noticesStartOn })
+        .from(retentionSettings)
+        .where(eq(retentionSettings.id, 1)),
+    []
+  );
+  return row?.on ?? null;
 }
 
 export const deletionIsOff = () =>
@@ -84,5 +101,40 @@ export class DeletionSettingsService {
       });
     });
     return this.live();
+  }
+
+  /** Null turns the notices off. */
+  static async setNoticesStart(
+    startOn: IsoDate | null,
+    actor: TaskViewer,
+    today: IsoDate = todayBerlin()
+  ): Promise<IsoDate | null> {
+    if (startOn !== null) {
+      if (!isIsoDate(startOn)) throw new StaffTaskError('Enter a date', 400);
+      if (startOn < today && startOn !== (await noticesStartOn()))
+        throw new StaffTaskError('The start date is in the past', 400);
+      if (!(await PrivacyPeriodsService.one('deletion_notice')).confirmed)
+        throw new StaffTaskError(
+          'Confirm the period “Notice to the client before an account is deleted” first.',
+          409,
+          'period_not_confirmed'
+        );
+    }
+    await db.transaction(async (tx: Tx) => {
+      await tx
+        .insert(retentionSettings)
+        .values({ id: 1, noticesStartOn: startOn })
+        .onConflictDoUpdate({
+          target: retentionSettings.id,
+          set: { noticesStartOn: startOn },
+        });
+      await tx.insert(auditLogs).values({
+        userId: actor.id,
+        action: 'deletion_notices_start',
+        resource: 'retention_settings',
+        details: { startOn },
+      });
+    });
+    return noticesStartOn();
   }
 }

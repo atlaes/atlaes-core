@@ -1064,7 +1064,7 @@ describe('trial runs', () => {
   it('the daily job is off by default, then runs once per period', async () => {
     await makeLead('job');
     const run = async () => JSON.parse((await retentionJob({})).body);
-    expect(await run()).toEqual({ on: false, prepared: 0 });
+    expect(await run()).toMatchObject({ on: false, prepared: 0 });
     await call('manager', 'PUT', '/privacy/retention', { automatic: true });
     const january = '2027-01-15';
     expect(await RetentionService.runDaily(january)).toEqual({
@@ -1110,7 +1110,7 @@ describe('trial runs', () => {
     );
     expect((await task()).status).toBe('done');
     await call('manager', 'PUT', '/privacy/retention', { automatic: false });
-    expect(await run()).toEqual({ on: false, prepared: 0 });
+    expect(await run()).toMatchObject({ on: false, prepared: 0 });
   });
 
   it('each record kind is in the class the handover gives it', async () => {
