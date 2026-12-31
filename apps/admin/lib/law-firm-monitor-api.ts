@@ -40,6 +40,8 @@ export interface MonitorCase {
   releasedOn: string;
   downloadedOn: string | null;
   postedOn: string | null;
+  /** Also when nobody recorded the day. */
+  posted: boolean;
   days: number;
   onHold: boolean;
   ended: 'withdrawn' | 'rejected' | 'completed' | null;
@@ -85,14 +87,29 @@ export interface FirmExceptions {
 
 export const LAW_FIRM_MONITOR_KEY = ['law-firm-monitor'];
 
-export async function getLawFirmMonitor(): Promise<MonitorOverview | null> {
-  const { data } = await apiClient.get('/admin/law-firm-monitor');
+/** The choice of the management dashboard; empty: the plain report. */
+export interface MonitorChoice {
+  /** YYYY-MM for the first two figures; default: this month. */
+  month?: string;
+  /** A posting recorded by staff counts too. */
+  posted?: 'any';
+}
+
+export async function getLawFirmMonitor(
+  choice: MonitorChoice = {}
+): Promise<MonitorOverview | null> {
+  const { data } = await apiClient.get('/admin/law-firm-monitor', {
+    params: { month: choice.month, posted: choice.posted },
+  });
   return data.overview;
 }
 
 export async function getMonitorRecords(
-  list: MonitorList
+  list: MonitorList,
+  choice: MonitorChoice = {}
 ): Promise<MonitorRecords> {
-  const { data } = await apiClient.get(`/admin/law-firm-monitor/${list}`);
+  const { data } = await apiClient.get(`/admin/law-firm-monitor/${list}`, {
+    params: { month: choice.month, posted: choice.posted },
+  });
   return data;
 }

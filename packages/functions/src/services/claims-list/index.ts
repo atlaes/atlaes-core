@@ -441,7 +441,10 @@ type Rest = Awaited<ReturnType<typeof loadRest>>;
 type ReleaseRow = typeof payoutReleases.$inferSelect;
 
 /** As in the payments overview (payout-flow/overview.ts). */
-function releaseFacts(r: ReleaseRow, rest: Rest): ReleaseFacts {
+export function releaseFacts(
+  r: ReleaseRow,
+  rest: Pick<Rest, 'lines' | 'releaseHolds' | 'returned'>
+): ReleaseFacts {
   const t = clientTransfer(rest.lines.get(r.id) ?? []);
   const method = r.route === 'B' ? 'FX' : r.route === 'C' ? 'SWIFT' : 'SEPA';
   const sent = method === 'FX' ? r.onwardTransferDate : t?.completedOn;
