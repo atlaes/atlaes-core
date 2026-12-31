@@ -1633,6 +1633,9 @@ describe('a signature only stands on what the client signed', () => {
       resourceId: switched,
       details: { previousRoute: 'law_firm', handlingRoute: 'direct' },
     });
+    // The list compares milliseconds: the changes must be older than the
+    // versions that the migration creates.
+    await new Promise((done) => setTimeout(done, 20));
     const file = new URL(
       '../drizzle/migrations/0124_document_authorisations.sql',
       import.meta.url
