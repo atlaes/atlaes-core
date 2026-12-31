@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   ENTRY_TEXT,
   HOLD_TEXT,
+  actionLabel,
+  cutText,
   eur,
   missingFor,
   rewardActions,
@@ -37,7 +39,11 @@ describe('friend referral screens', () => {
     });
     expect(rewardActions(at('held'))).toEqual(['approve', 'decline']);
     expect(rewardActions(at('declined'))).toEqual(['reopen']);
-    expect(rewardActions(at('approved'))).toEqual(['settle']);
+    expect(rewardActions(at('approved'))).toEqual(['settle', 'decline']);
+    expect(actionLabel('decline', 'approved')).toBe('Take the approval back');
+    expect(actionLabel('decline', 'held')).toBe('Decline');
+    expect(cutText(200, 200)).toBeNull();
+    expect(cutText(200, 260)).toMatch(/200 of 260/);
     const paid = { status: 'approved' as const, settled: {} };
     expect(rewardActions(paid)).toEqual([]);
     expect(rewardState(paid).tone).toBe('good');

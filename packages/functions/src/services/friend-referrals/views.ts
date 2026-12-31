@@ -1,5 +1,5 @@
 /** What staff see of friend referrals. */
-import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   friendCodes,
@@ -8,20 +8,37 @@ import {
   type FriendReferral,
   type FriendReward,
 } from '../../drizzle/schema/friend-referrals';
+import { leads } from '../../drizzle/schema/leads';
 import { users } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
 import {
   MIN_REFUND_CENTS,
   REWARD_CENTS,
+  beforeOrder,
+  earlierDay,
   partnerOrder,
+  validIntroductions,
+  withoutPlus,
   type PartnerOrder,
 } from '../../utils/friend-referral-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import { PARTNER_REGISTER } from '../partner-attribution';
+import { todayBerlin } from '../payout-flow/deadlines';
 import { PayoutReleaseDetailService } from '../payout-flow/release-detail';
 import { bankChoice, signedAccounts } from './account';
-import { introductionsOf, partnerSources, peopleOf } from './facts';
+import {
+  firstOrderAt,
+  gprClaimsOf,
+  introductionsOf,
+  partnerSources,
+  peopleOf,
+} from './facts';
 import { FriendReferralError, audit } from './introductions';
+import {
+  APPROVAL_ENDED,
+  approvalStands,
+  changedSinceApproval,
+} from './rewards';
 
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 const partnerName = (id: string) =>
@@ -39,6 +56,8 @@ const introduction = (i: FriendReferral, people: People) => ({
   entry: i.entry,
   introducedAt: i.introducedAt.toISOString(),
   dayOnly: i.dayOnly,
+  /** False: only the address was given in a form; it claims nothing. */
+  confirmed: !!i.confirmedAt,
   note: i.note,
   conflict: i.conflictAt
     ? {
@@ -61,21 +80,80 @@ async function sourcesOf(friendUserId: string, first?: FriendReferral) {
   }));
 }
 
-const REMARK_DAY = 24 * 60 * 60 * 1000;
-
 /** Things a manager should ask about; they hold nothing by themselves. */
-function remarks(first: FriendReferral | undefined, joined: Date | null) {
+async function remarksOf(
+  r: FriendReward,
+  first: FriendReferral | undefined,
+  intros: FriendReferral[],
+  people: People
+): Promise<string[]> {
   const out: string[] = [];
-  if (!first || !joined) return out;
-  const gap = joined.getTime() - first.introducedAt.getTime();
-  if (gap < 0 && !first.dayOnly)
-    out.push('The person had an account before the introduction.');
-  if (first.entry === 'signup' && gap > REMARK_DAY)
+  if (r.status === 'approved' && (await changedSinceApproval(db, r)).length)
     out.push(
-      'The code was used for this address, but the account was opened more than a day later. Ask the client who introduced them.'
+      r.settledOn
+        ? 'The records changed after this reward was paid: the refund was taken back, or something new speaks against it. Decide outside the platform what follows.'
+        : 'The records changed since the approval. The reward is held when you go on, or with the next daily check.'
+    );
+  if (!first || !r.friendUserId) return out;
+  const claimed = intros.filter((i) => !i.voidedAt && i.id !== first.id);
+  if (claimed.length)
+    out.push(
+      `More than one client claims this person. Ask them who introduced them. Also: ${claimed
+        .map(
+          (i) =>
+            `${people.get(i.referrerId)?.email ?? 'a deleted account'}${i.confirmedAt ? '' : ' (not confirmed by the person)'}`
+        )
+        .join(', ')}.`
+    );
+  const [friend] = await db
+    .select({ createdAt: users.createdAt, email: users.email })
+    .from(users)
+    .where(eq(users.id, r.friendUserId));
+  if (
+    friend?.createdAt &&
+    friend.createdAt < first.introducedAt &&
+    !first.dayOnly
+  )
+    out.push('The person had an account before the introduction.');
+  const addresses = [
+    ...new Set(
+      [first.friendEmail, friend?.email.toLowerCase()].filter(
+        (e): e is string => !!e
+      )
+    ),
+  ];
+  const plus = addresses.find((e) => withoutPlus(e));
+  if (plus)
+    out.push(
+      withoutPlus(plus) === referrerMailbox(people, first)
+        ? `${plus} reaches the mailbox of the referrer.`
+        : `${plus} is an extra address of the mailbox ${withoutPlus(plus)}. Check that this is a new client.`
+    );
+  const [enquiry] = await db
+    .select({ at: leads.createdAt })
+    .from(leads)
+    .where(
+      or(
+        eq(leads.userId, r.friendUserId),
+        inArray(sql`lower(${leads.email})`, [
+          ...addresses,
+          ...addresses.flatMap((e) => withoutPlus(e) ?? []),
+        ])
+      )
+    )
+    .orderBy(asc(leads.createdAt))
+    .limit(1);
+  if (enquiry && earlierDay(enquiry.at, first.introducedAt))
+    out.push(
+      `The person had sent an enquiry on ${todayBerlin(enquiry.at)}, before the introduction.`
     );
   return out;
 }
+
+const referrerMailbox = (people: People, i: FriendReferral) => {
+  const email = people.get(i.referrerId)?.email.toLowerCase();
+  return email ? (withoutPlus(email) ?? email) : null;
+};
 
 async function rewardView(r: FriendReward) {
   const intros: FriendReferral[] = r.friendUserId
@@ -89,12 +167,6 @@ async function rewardView(r: FriendReward) {
     ...intros.flatMap((i) => [i.referrerId, i.friendUserId, i.conflictBy]),
   ]);
   const first = intros.find((i) => i.id === r.referralId);
-  const [friend] = r.friendUserId
-    ? await db
-        .select({ createdAt: users.createdAt })
-        .from(users)
-        .where(eq(users.id, r.friendUserId))
-    : [];
   const [code] = r.referrerId
     ? await db
         .select()
@@ -119,7 +191,7 @@ async function rewardView(r: FriendReward) {
     referralId: r.referralId,
     introductions: intros.map((i) => introduction(i, people)),
     partners: r.friendUserId ? await sourcesOf(r.friendUserId, first) : [],
-    remarks: remarks(first, friend?.createdAt ?? null),
+    remarks: await remarksOf(r, first, intros, people),
     /** Of the referrer, never the friend's payout account. */
     bank: {
       state: choice.state,
@@ -151,23 +223,35 @@ async function rewardView(r: FriendReward) {
 
 export type RewardFilter = 'todo' | 'all';
 
+export const REWARDS_SHOWN = 200;
+
 export async function listRewards(filter: RewardFilter) {
+  const where =
+    filter === 'todo'
+      ? sql`${friendRewards.status} in ('review', 'held') or (${friendRewards.status} = 'approved' and ${friendRewards.settledOn} is null)`
+      : undefined;
+  const [{ total }] = await whenTableExists(
+    () =>
+      db
+        .select({ total: sql<number>`count(*)::int` })
+        .from(friendRewards)
+        .where(where),
+    [{ total: 0 }]
+  );
   const rows: FriendReward[] = await whenTableExists(
     () =>
       db
         .select()
         .from(friendRewards)
-        .where(
-          filter === 'todo'
-            ? sql`${friendRewards.status} in ('review', 'held') or (${friendRewards.status} = 'approved' and ${friendRewards.settledOn} is null)`
-            : undefined
-        )
+        .where(where)
         .orderBy(desc(friendRewards.earnedAt), desc(friendRewards.id))
-        .limit(200),
+        .limit(REWARDS_SHOWN),
     []
   );
   return {
     terms: { amountCents: REWARD_CENTS, minRefundCents: MIN_REFUND_CENTS },
+    /** More than the rows below: the page says so. */
+    total,
     rewards: await Promise.all(rows.map(rewardView)),
   };
 }
@@ -246,7 +330,12 @@ export async function claimReferral(claimId: string) {
     );
     return {
       introductions: intros.map((i) => introduction(i, people)),
-      partners: live.length ? await sourcesOf(claim.userId, live[0]) : [],
+      partners: live.length
+        ? await sourcesOf(
+            claim.userId,
+            live.find((i) => i.confirmedAt) ?? live[0]
+          )
+        : [],
       reward: (reward ?? null) as RewardMark | null,
     };
   };
@@ -255,6 +344,58 @@ export async function claimReferral(claimId: string) {
     partners: [],
     reward: null,
   });
+}
+
+export interface FriendOnRecord {
+  referralId: string;
+  introducedAt: Date;
+  /** Only the day is known. */
+  dayOnly: boolean;
+  /** The introduction is from the day of the order. */
+  orderUnclear: boolean;
+  /** Null until the refund is complete and high enough. */
+  reward: FriendReward['status'] | null;
+  /** The day the reward was paid outside the platform. */
+  settledOn: string | null;
+}
+
+/**
+ * For the partner side: did a friend introduce the client of this claim, at
+ * any stage of it, also long before a reward exists? Null: nobody did, or
+ * the person never confirmed it.
+ */
+export async function friendIntroductionOfClaim(
+  claimId: string
+): Promise<FriendOnRecord | null> {
+  return whenTableExists(async () => {
+    const [claim] = await db
+      .select({ userId: claimsTable.userId })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, claimId));
+    if (!claim) return null;
+    const ordered = firstOrderAt(await gprClaimsOf(db, claim.userId));
+    const [first]: FriendReferral[] = validIntroductions(
+      (await introductionsOf(db, claim.userId)) as FriendReferral[],
+      claim.userId,
+      ordered
+    );
+    if (!first) return null;
+    const [reward] = await db
+      .select({
+        status: friendRewards.status,
+        settledOn: friendRewards.settledOn,
+      })
+      .from(friendRewards)
+      .where(eq(friendRewards.friendUserId, claim.userId));
+    return {
+      referralId: first.id,
+      introducedAt: first.introducedAt,
+      dayOnly: first.dayOnly,
+      orderUnclear: beforeOrder(first, ordered) === 'unclear',
+      reward: reward?.status ?? null,
+      settledOn: reward?.settledOn ?? null,
+    };
+  }, null);
 }
 
 /**
@@ -301,6 +442,8 @@ export async function rewardBankDetails(
     throw new FriendReferralError(
       'Bank details are shown once the reward is approved.'
     );
+  if (!r.settledOn && !(await approvalStands(id, actor.id)))
+    throw new FriendReferralError(APPROVAL_ENDED);
   const [code] = await db
     .select()
     .from(friendCodes)

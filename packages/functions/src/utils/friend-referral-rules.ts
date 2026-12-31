@@ -30,8 +30,13 @@ export type FriendRewardStatus = 'review' | 'held' | 'approved' | 'declined';
 export const HOLD_REASONS = {
   partner: 'A partner also introduced this person',
   same_person: 'Referrer and friend may be the same person',
+  same_account: 'Referrer and friend use the same bank account',
+  two_referrers: 'More than one client introduced this person',
   order_unclear: 'Two clients introduced this person on the same day',
+  order_day: 'The introduction is from the day of the order, without a time',
   conflict: 'Somebody of the team reported a conflict',
+  refund_gone:
+    'The refund was cancelled, withdrawn or paid back, or it is below the minimum',
 } as const;
 export type HoldReason = keyof typeof HOLD_REASONS;
 
@@ -61,12 +66,28 @@ export interface Introduction {
   referrerId: string;
   introducedAt: Date;
   dayOnly: boolean;
+  /**
+   * When the person themself used the code in their own account, or staff
+   * vouched for it. Null: somebody typed their address into a form.
+   */
+  confirmedAt: Date | null;
   voidedAt: Date | null;
 }
 
+/** `unclear`: the day of the order, and only the day is known. */
+export function beforeOrder(
+  i: Pick<Introduction, 'introducedAt' | 'dayOnly'>,
+  firstOrderAt: Date | null
+): 'yes' | 'no' | 'unclear' {
+  if (!firstOrderAt) return 'yes';
+  if (!i.dayOnly) return i.introducedAt < firstOrderAt ? 'yes' : 'no';
+  const [day, order] = [berlinDay(i.introducedAt), berlinDay(firstOrderAt)];
+  return day === order ? 'unclear' : day < order ? 'yes' : 'no';
+}
+
 /**
- * The introductions that can earn a reward, the first one first: not taken
- * back, not by the person themself, and before their first order.
+ * The introductions that can earn a reward, the first one first: confirmed,
+ * not taken back, not by the person themself, and before their first order.
  */
 export function validIntroductions<T extends Introduction>(
   all: T[],
@@ -76,9 +97,10 @@ export function validIntroductions<T extends Introduction>(
   return all
     .filter(
       (i) =>
+        !!i.confirmedAt &&
         !i.voidedAt &&
         i.referrerId !== friendUserId &&
-        (!firstOrderAt || i.introducedAt < firstOrderAt)
+        beforeOrder(i, firstOrderAt) !== 'no'
     )
     .sort(
       (a, b) =>
@@ -115,6 +137,8 @@ export interface PersonFacts {
   lastName: string | null;
   dateOfBirth: string | null;
   passportNumber: string | null;
+  /** Pension insurance number. */
+  vsnr: string | null;
 }
 const plain = (s: string | null) =>
   (s ?? '')
@@ -129,6 +153,7 @@ export function maybeSamePerson(a: PersonFacts[], b: PersonFacts[]): boolean {
       (y) =>
         (!!plain(x.passportNumber) &&
           plain(x.passportNumber) === plain(y.passportNumber)) ||
+        (!!plain(x.vsnr) && plain(x.vsnr) === plain(y.vsnr)) ||
         (!!x.dateOfBirth &&
           x.dateOfBirth === y.dateOfBirth &&
           !!plain(x.lastName) &&
@@ -136,6 +161,25 @@ export function maybeSamePerson(a: PersonFacts[], b: PersonFacts[]): boolean {
     )
   );
 }
+
+/** One account number in both lists; nothing says which one. */
+export function sharesAccount(
+  a: (string | null | undefined)[],
+  b: (string | null | undefined)[]
+): boolean {
+  const known = new Set(a.map((n) => plain(n ?? null)).filter(Boolean));
+  return b.some((n) => known.has(plain(n ?? null)));
+}
+
+/** "ana+2@example.com" → "ana@example.com"; null: no such address. */
+export function withoutPlus(email: string): string | null {
+  const m = /^([^+@]+)\+[^@]*(@.+)$/.exec(email.trim().toLowerCase());
+  return m ? m[1] + m[2] : null;
+}
+
+/** For comparing days as staff read them. */
+export const earlierDay = (a: Date, b: Date): boolean =>
+  berlinDay(a) < berlinDay(b);
 
 export const toCents = (amount: string | number | null): number =>
   Math.round(Number(amount ?? 0) * 100);

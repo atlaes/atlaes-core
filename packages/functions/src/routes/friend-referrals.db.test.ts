@@ -2,7 +2,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { claimsTable } from '../drizzle/schema/claims';
+import { claimsTable, contractWithdrawals } from '../drizzle/schema/claims';
 import {
   friendCodes,
   friendReferrals,
@@ -10,6 +10,7 @@ import {
 } from '../drizzle/schema/friend-referrals';
 import { leads } from '../drizzle/schema/leads';
 import { payoutReleases } from '../drizzle/schema/payout';
+import { privacyRequests } from '../drizzle/schema/privacy';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { serviceEvents } from '../drizzle/schema/service-events';
 import { staffRoles } from '../drizzle/schema/staff-roles';
@@ -23,7 +24,11 @@ import {
   introduceByCode,
   linkFriends,
 } from '../services/friend-referrals/introductions';
-import { friendRewardOfClaim } from '../services/friend-referrals/views';
+import {
+  friendIntroductionOfClaim,
+  friendRewardOfClaim,
+} from '../services/friend-referrals/views';
+import { PrivacyRequestsService } from '../services/privacy/requests';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { clearOpsSettingsCache } from '../services/ops-settings';
 import { gprOrders } from '../test/gpr-order';
@@ -31,12 +36,19 @@ import { AuthService } from '../utils/auth';
 import { db } from '../utils/db';
 import auth from './auth';
 import eligibilityLeads from './eligibility-leads';
-import { accountFriends, adminFriends } from './friend-referrals';
+import {
+  accountFriends,
+  adminFriends,
+  publicFriends,
+} from './friend-referrals';
 
 const t = gprOrders('friends');
 const app = new Hono()
   .route('/account', accountFriends)
   .route('/admin', adminFriends)
+  // The closed-case guard reads the real path.
+  .route('/api/admin/friend-referrals', adminFriends)
+  .route('/public', publicFriends)
   .route('/leads', eligibilityLeads)
   .route('/auth', auth);
 type Person = { id: string; email: string };
@@ -76,7 +88,8 @@ let born = 0;
 async function finished(
   user: Person,
   eur: number,
-  over: Partial<typeof claimsTable.$inferInsert> = {}
+  over: Partial<typeof claimsTable.$inferInsert> = {},
+  accountNumber?: string
 ) {
   born += 1;
   const [claim] = await db
@@ -112,7 +125,7 @@ async function finished(
         bank: 'Sample Bank',
         country: 'DE',
         currency: 'EUR',
-        accountNumber: '000011112222',
+        accountNumber: accountNumber ?? `90000000${born}`,
       },
     } as never)
     .returning();
@@ -133,7 +146,7 @@ const enable = async (enabled: boolean) => {
 /** A client with a finished refund, and their code. */
 async function referrer() {
   const user = await t.newUser();
-  const own = await finished(user, 3000);
+  const own = await finished(user, 3000, {}, '000011112222');
   const { body } = await call(user, 'POST', '/account/open');
   return { ...user, ...own, code: body.referral.code as string };
 }
@@ -283,7 +296,8 @@ describe('introductions', () => {
       friendUserId: null,
       referrerId: r.id,
     });
-    expect(await eventsOf(r.id)).toEqual(['referral_made', 'referral_offered']);
+    // Counted once the person confirms it.
+    expect(await eventsOf(r.id)).toEqual(['referral_offered']);
     await db.delete(leads).where(eq(leads.email, email));
   });
 
@@ -599,4 +613,447 @@ describe('the reward', () => {
     expect(res.status).toBe(409);
     expect((await rewardOf(f.id)).status).toBe('held');
   });
+});
+
+const act = (
+  who: Person & { admin?: boolean },
+  id: string,
+  what: string,
+  body: object
+) => call(who, 'POST', `/admin/rewards/${id}/${what}`, body);
+const settleToday = () => ({ settledOn: todayBerlin(new Date()) });
+const listed = async (manager: Person & { admin: boolean }, id: string) =>
+  (await call(manager, 'GET', '/admin/rewards?filter=all')).body.rewards.find(
+    (x: any) => x.id === id
+  );
+
+/** A reward that a manager has approved. */
+async function approved(over: Parameters<typeof finished>[2] = {}) {
+  const r = await referrer();
+  const manager = await staff('manager');
+  const f = await referred(r, 9000, over);
+  await evaluateRewards();
+  const { id } = await rewardOf(f.id);
+  expect((await act(manager, id, 'approve', seen())).status).toBe(200);
+  return { r, manager, f, id: id as string };
+}
+const cancelRefund = (releaseId: string) =>
+  db
+    .update(payoutReleases)
+    .set({ status: 'cancelled' })
+    .where(eq(payoutReleases.id, releaseId));
+const withdraw = (f: Person & { claimId: string }) =>
+  db.insert(contractWithdrawals).values({
+    claimId: f.claimId,
+    userId: f.id,
+    policyVersion: 'test',
+    declarationText: 'I withdraw',
+  } as never);
+
+describe('an approval', () => {
+  it.each([
+    ['cancelled', (f: any) => cancelRefund(f.releaseId)],
+    ['withdrawn', (f: any) => withdraw(f)],
+    [
+      'not received',
+      (f: any) =>
+        db
+          .update(payoutReleases)
+          .set({ receiptStatus: 'not_received', completedAt: null })
+          .where(eq(payoutReleases.id, f.releaseId)),
+    ],
+  ])('cannot be paid once the refund is %s', async (_what, undo) => {
+    const { r, manager, f, id } = await approved();
+    await undo(f);
+    // At once, before the daily job.
+    const paid = await act(manager, id, 'settle', settleToday());
+    expect(paid.status).toBe(409);
+    expect(await rewardOf(f.id)).toMatchObject({
+      status: 'held',
+      holdReasons: ['refund_gone'],
+      settledOn: null,
+      decidedAt: null,
+    });
+    expect((await taskOf(id)).title).toBe('Decide on a friend referral reward');
+    expect((await act(manager, id, 'settle', settleToday())).status).toBe(409);
+    expect(
+      (
+        await act(
+          manager,
+          id,
+          'approve',
+          seen(['refund_gone'], { note: 'x y z' })
+        )
+      ).status
+    ).toBe(409);
+    expect((await call(r, 'GET', '/account')).body.referral.rewards).toEqual(
+      []
+    );
+  });
+
+  it('is held by the daily job, and shows no bank details then', async () => {
+    const one = await approved();
+    const two = await approved();
+    await cancelRefund(one.f.releaseId);
+    await cancelRefund(two.f.releaseId);
+    expect((await act(two.manager, two.id, 'bank-details', {})).status).toBe(
+      409
+    );
+    await runFriendReferralsDaily(() => undefined);
+    expect((await rewardOf(one.f.id)).status).toBe('held');
+    expect((await rewardOf(two.f.id)).status).toBe('held');
+    const logs = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.resourceId, one.id));
+    expect(logs.map((l: { action: string }) => l.action)).toContain(
+      'friend_reward_approval_ended'
+    );
+    // The refund came after all: a manager decides again.
+    await db
+      .update(payoutReleases)
+      .set({ status: 'signed' })
+      .where(eq(payoutReleases.id, one.f.releaseId));
+    await evaluateRewards();
+    expect((await rewardOf(one.f.id)).status).toBe('review');
+  });
+
+  it('is held for a partner who turns up later, not for one that was seen', async () => {
+    const { manager, f, id } = await approved();
+    await db.update(users).set({ partner: 'phoebe' }).where(eq(users.id, f.id));
+    await evaluateRewards();
+    expect((await rewardOf(f.id)).holdReasons).toEqual(['partner']);
+    await act(
+      manager,
+      id,
+      'approve',
+      seen(['partner'], { note: 'Checked', partnerNotPaid: true })
+    );
+    await evaluateRewards();
+    expect((await rewardOf(f.id)).status).toBe('approved');
+    expect((await act(manager, id, 'settle', settleToday())).status).toBe(200);
+  });
+
+  it('is taken back with a reason until the reward is paid', async () => {
+    const { manager, f, id } = await approved();
+    expect((await act(manager, id, 'decline', {})).status).toBe(400);
+    expect(
+      (await act(manager, id, 'decline', { note: 'Approved by mistake' }))
+        .status
+    ).toBe(200);
+    expect(await rewardOf(f.id)).toMatchObject({
+      status: 'declined',
+      decisionNote: 'Approved by mistake',
+    });
+    expect((await taskOf(id)).status).toBe('done');
+    expect((await act(manager, id, 'settle', settleToday())).status).toBe(409);
+    await act(manager, id, 'reopen', { note: 'It was right' });
+    await act(manager, id, 'approve', seen());
+    await act(manager, id, 'settle', settleToday());
+    expect(
+      (await act(manager, id, 'decline', { note: 'Too late now' })).status
+    ).toBe(409);
+    // After the payment the manager is only told.
+    expect((await listed(manager, id)).remarks).toEqual([]);
+    await cancelRefund(f.releaseId);
+    await evaluateRewards();
+    expect(await rewardOf(f.id)).toMatchObject({ status: 'approved' });
+    expect((await listed(manager, id)).remarks[0]).toMatch(/after .* paid/);
+  });
+});
+
+describe('an address somebody else entered', () => {
+  const enter = (code: string, email: string) =>
+    introduceByCode({ code, email, entry: 'reminder' });
+  const ask = async (p: Person) =>
+    (await call(p, 'GET', '/account')).body.question;
+
+  it('claims nothing, and does not beat the real friend', async () => {
+    const [stranger, real] = [await referrer(), await referrer()];
+    const manager = await staff('manager');
+    const friend = await t.newUser();
+    expect(await enter(stranger.code, friend.email)).toBe('recorded');
+    expect(await ask(friend)).toEqual({
+      open: true,
+      pending: true,
+      code: stranger.code,
+    });
+    expect(
+      (await call(friend, 'POST', '/account/code', { code: real.code })).status
+    ).toBe(200);
+    expect(await ask(friend)).toMatchObject({ pending: false, code: null });
+    await finished(friend, 9000);
+    await evaluateRewards();
+    const reward = await rewardOf(friend.id);
+    expect(reward).toMatchObject({ referrerId: real.id, status: 'review' });
+    const row = await listed(manager, reward.id);
+    expect(row.introductions.map((i: any) => i.confirmed)).toEqual([
+      false,
+      true,
+    ]);
+    expect(row.remarks.join()).toContain(stranger.email);
+  });
+
+  it('earns no reward alone, also when the account is opened later', async () => {
+    const r = await referrer();
+    const friend = await t.newUser();
+    await enter(r.code, friend.email);
+    const f = await finished(friend, 9000);
+    await runFriendReferralsDaily(() => undefined);
+    expect(await rewardOf(friend.id)).toBeUndefined();
+    expect(await friendIntroductionOfClaim(f.claimId)).toBeNull();
+    // The person confirms it, also after the order: the first date stands.
+    const before = await db
+      .select()
+      .from(friendReferrals)
+      .where(eq(friendReferrals.friendUserId, friend.id));
+    await db
+      .update(claimsTable)
+      .set({ submittedAt: new Date() })
+      .where(eq(claimsTable.id, f.claimId));
+    expect(
+      (await call(friend, 'POST', '/account/code', { code: r.code })).status
+    ).toBe(200);
+    const [after] = await db
+      .select()
+      .from(friendReferrals)
+      .where(eq(friendReferrals.friendUserId, friend.id));
+    expect(after.introducedAt).toEqual(before[0].introducedAt);
+    expect(await eventsOf(r.id)).toContain('referral_made');
+    await evaluateRewards();
+    expect((await rewardOf(friend.id)).referrerId).toBe(r.id);
+  });
+
+  it('is asked about without a code when several were given', async () => {
+    const [a, b] = [await referrer(), await referrer()];
+    const friend = await t.newUser();
+    await enter(a.code, friend.email);
+    await enter(b.code, friend.email);
+    expect(await ask(friend)).toEqual({
+      open: true,
+      pending: true,
+      code: null,
+    });
+  });
+
+  it('counts when staff vouch for it', async () => {
+    const r = await referrer();
+    const manager = await staff('manager');
+    const friend = await t.newUser();
+    await enter(r.code, friend.email);
+    const res = await call(manager, 'POST', '/admin/introductions', {
+      referrerEmail: r.email,
+      friendEmail: friend.email,
+      introducedOn: '2026-12-20',
+      note: 'The friend wrote to us',
+    });
+    expect(res.status).toBe(200);
+    const f = await finished(friend, 9000);
+    await evaluateRewards();
+    expect((await rewardOf(friend.id)).referrerId).toBe(r.id);
+    expect(await friendIntroductionOfClaim(f.claimId)).toMatchObject({
+      reward: 'review',
+    });
+  });
+
+  it('two confirmed referrers hold the reward', async () => {
+    const [a, b] = [await referrer(), await referrer()];
+    const manager = await staff('manager');
+    const friend = await t.newUser();
+    for (const r of [a, b])
+      await call(friend, 'POST', '/account/code', { code: r.code });
+    await finished(friend, 9000);
+    await evaluateRewards();
+    const reward = await rewardOf(friend.id);
+    expect(reward).toMatchObject({
+      status: 'held',
+      holdReasons: ['two_referrers'],
+      referrerId: a.id,
+    });
+    expect((await listed(manager, reward.id)).remarks.join()).toContain(
+      b.email
+    );
+  });
+});
+
+it('while it is switched off no form asks for a code and none is taken', async () => {
+  const r = await referrer();
+  const friend = await t.newUser();
+  const open = async () => (await (await app.request('/public')).json()) as any;
+  expect((await open()).open).toBe(true);
+  await enable(false);
+  expect((await open()).open).toBe(false);
+  expect((await call(friend, 'GET', '/account')).body.question).toEqual({
+    open: false,
+    pending: false,
+    code: null,
+  });
+  expect(
+    await introduceByCode({
+      code: r.code,
+      email: friend.email,
+      entry: 'signup',
+    })
+  ).toBeNull();
+  expect(
+    (await call(friend, 'POST', '/account/code', { code: r.code })).status
+  ).toBe(409);
+  expect(
+    await db
+      .select()
+      .from(friendReferrals)
+      .where(eq(friendReferrals.referrerId, r.id))
+  ).toEqual([]);
+});
+
+describe('what a manager looks at', () => {
+  it('one insurance number or one bank account in both cases', async () => {
+    const manager = await staff('manager');
+    const r = await referrer();
+    await db
+      .update(claimsTable)
+      .set({ vsnr: '00 000000 A 000' })
+      .where(eq(claimsTable.id, r.claimId));
+    const a = await referred(r, 9000, { vsnr: '00000000A000' });
+    const b = await t.newUser();
+    await call(b, 'POST', '/account/code', { code: r.code });
+    await finished(b, 9000, {}, '0000 1111 2222');
+    await evaluateRewards();
+    expect((await rewardOf(a.id)).holdReasons).toEqual(['same_person']);
+    const reward = await rewardOf(b.id);
+    expect(reward).toMatchObject({
+      status: 'held',
+      holdReasons: ['same_account'],
+    });
+    expect(JSON.stringify(await listed(manager, reward.id))).not.toMatch(
+      /0000 ?1111 ?2222/
+    );
+  });
+
+  it('a plus address and an earlier enquiry', async () => {
+    const manager = await staff('manager');
+    const r = await referrer();
+    const friend = await t.newUser();
+    const email = r.email.replace('@', '+2@');
+    await db.update(users).set({ email }).where(eq(users.id, friend.id));
+    await db.insert(leads).values({
+      type: 'gpr-elig-reminder',
+      email,
+      userId: friend.id,
+      createdAt: new Date('2025-03-04T10:00:00Z'),
+    } as never);
+    const plus = { id: friend.id, email };
+    await call(plus, 'POST', '/account/code', { code: r.code });
+    await finished(friend, 9000);
+    await evaluateRewards();
+    const reward = await rewardOf(friend.id);
+    expect(reward.status).toBe('review');
+    const { remarks } = await listed(manager, reward.id);
+    expect(remarks.join()).toMatch(/mailbox of the referrer/);
+    expect(remarks.join()).toMatch(/enquiry on 2025-03-04/);
+  });
+
+  it('an introduction by staff on the day of the order', async () => {
+    const r = await referrer();
+    const manager = await staff('manager');
+    const friend = await t.newUser();
+    const f = await finished(friend, 9000);
+    const record = (introducedOn: string) =>
+      call(manager, 'POST', '/admin/introductions', {
+        referrerEmail: r.email,
+        friendEmail: friend.email,
+        introducedOn,
+        note: 'By phone',
+      });
+    await db
+      .update(claimsTable)
+      .set({ submittedAt: new Date('2026-12-10T08:00:00Z') })
+      .where(eq(claimsTable.id, f.claimId));
+    expect((await record('2026-12-11')).status).toBe(409);
+    expect((await record('2026-12-10')).status).toBe(200);
+    await evaluateRewards();
+    expect((await rewardOf(friend.id)).holdReasons).toEqual(['order_day']);
+    expect(await friendIntroductionOfClaim(f.claimId)).toMatchObject({
+      orderUnclear: true,
+    });
+  });
+
+  it('a conflict a case manager reports on a completed claim', async () => {
+    const r = await referrer();
+    const caseManager = await staff('case_manager');
+    const f = await referred(r, 9000);
+    await evaluateRewards();
+    const res = await call(
+      caseManager,
+      'POST',
+      `/api/admin/friend-referrals/claims/${f.claimId}/conflict`,
+      { note: 'The client names somebody else' }
+    );
+    expect(res.status).toBe(200);
+    expect((await rewardOf(f.id)).holdReasons).toEqual(['conflict']);
+  });
+
+  it('how many rewards there are in all', async () => {
+    const manager = await staff('manager');
+    const { body } = await call(manager, 'GET', '/admin/rewards?filter=all');
+    expect(body.total).toBe(body.rewards.length);
+    expect(body.total).toBeGreaterThan(0);
+  });
+});
+
+it('a friend on record is known long before the refund', async () => {
+  const r = await referrer();
+  const draft = await t.draft();
+  await call(draft.user, 'POST', '/account/code', { code: r.code });
+  expect(await friendRewardOfClaim(draft.claimId)).toBeNull();
+  expect(await friendIntroductionOfClaim(draft.claimId)).toMatchObject({
+    reward: null,
+    settledOn: null,
+    orderUnclear: false,
+  });
+  const nobody = await t.draft();
+  expect(await friendIntroductionOfClaim(nobody.claimId)).toBeNull();
+});
+
+it('a privacy request lists the referrals, without the other person', async () => {
+  const r = await referrer();
+  const manager = await staff('manager');
+  const f = await referred(r, 9000);
+  const gone = `nobody-${f.email}`;
+  await introduceByCode({ code: r.code, email: gone, entry: 'reminder' });
+  await evaluateRewards();
+  const viewer = { id: manager.id, role: 'manager' } as never;
+  const recordsOf = async (who: { userId?: string; personEmail: string }) => {
+    const [row] = await db
+      .insert(privacyRequests)
+      .values({
+        kind: 'access',
+        personName: 'Ana Specimen',
+        receivedOn: '2027-01-01',
+        receivedVia: 'email',
+        responseDueOn: '2027-02-01',
+        ...who,
+      } as never)
+      .returning();
+    const records = await PrivacyRequestsService.linkedRecords(row.id, viewer);
+    await db.delete(privacyRequests).where(eq(privacyRequests.id, row.id));
+    return records;
+  };
+  const mine = await recordsOf({ userId: r.id, personEmail: r.email });
+  expect(mine.counts.friendReferrals).toBe(2);
+  expect(mine.friendCode).toBe(r.code);
+  expect(mine.friendReferrals[0]).toMatchObject({
+    role: 'referrer',
+    reward: { status: 'review', amountCents: 5000 },
+  });
+  expect(JSON.stringify(mine)).not.toContain(f.email);
+  const theirs = await recordsOf({ userId: f.id, personEmail: f.email });
+  expect(theirs.friendReferrals).toMatchObject([
+    { role: 'friend', reward: null },
+  ]);
+  expect(JSON.stringify(theirs)).not.toContain(r.email);
+  // Somebody who never had an account.
+  expect((await recordsOf({ personEmail: gone })).counts.friendReferrals).toBe(
+    1
+  );
 });

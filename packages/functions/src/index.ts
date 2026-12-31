@@ -91,7 +91,11 @@ import e2e from './routes/e2e';
 import files from './routes/files';
 import reviewOptOut from './routes/review-opt-out';
 import contactHistoryAdmin from './routes/contact-history-admin';
-import { accountFriends, adminFriends } from './routes/friend-referrals';
+import {
+  accountFriends,
+  adminFriends,
+  publicFriends,
+} from './routes/friend-referrals';
 import { customerViewGate } from './middleware/customer-view';
 import customerView, { customerViewsAdmin } from './routes/customer-view';
 
@@ -147,6 +151,7 @@ app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
 app.route('/api/eligibility-exclusions', eligibilityExclusions);
 app.route('/api/account/originals', accountOriginals);
+app.route('/api/friend-referrals', publicFriends);
 app.route('/api/account/friend-referral', accountFriends);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);

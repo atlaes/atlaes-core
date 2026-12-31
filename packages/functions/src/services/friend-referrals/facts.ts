@@ -4,11 +4,22 @@
  * The partner tables belong to services/partners.ts; nothing is written or
  * decided there.
  */
-import { and, asc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { friendReferrals } from '../../drizzle/schema/friend-referrals';
 import { leads } from '../../drizzle/schema/leads';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
+import { payoutReturns } from '../../drizzle/schema/payout-holds';
 import {
   partnerIntroductions,
   profiles,
@@ -17,8 +28,10 @@ import {
 import {
   MIN_REFUND_CENTS,
   awardedCents,
+  beforeOrder,
   maybeSamePerson,
   orderUnclear,
+  sharesAccount,
   toCents,
   validIntroductions,
   type HoldReason,
@@ -78,6 +91,8 @@ export async function finishedRefundCents(
     .select({
       amount: payoutReleases.amountReceivedEur,
       completedAt: payoutReleases.completedAt,
+      receiptStatus: payoutReleases.receiptStatus,
+      stoppedAt: payoutReleases.assignmentStoppedAt,
     })
     .from(payoutReleases)
     .where(
@@ -87,6 +102,22 @@ export async function finishedRefundCents(
       )
     );
   if (!live.length) return null;
+  // Not received, or the money may belong to somebody else.
+  if (
+    live.some(
+      (r: { receiptStatus: string | null; stoppedAt: Date | null }) =>
+        r.receiptStatus === 'not_received' || !!r.stoppedAt
+    )
+  )
+    return null;
+  const [cameBack] = await tx
+    .select({ id: payoutReturns.id })
+    .from(payoutReturns)
+    .where(
+      and(eq(payoutReturns.claimId, claim.id), isNull(payoutReturns.closedAt))
+    )
+    .limit(1);
+  if (cameBack) return null;
   if (
     ended !== 'completed' &&
     live.some((r: { completedAt: Date | null }) => !r.completedAt)
@@ -229,13 +260,36 @@ export function introductionsOf(tx: Executor, userId: string) {
     .orderBy(asc(friendReferrals.introducedAt), asc(friendReferrals.id));
 }
 
+/** Of the claims and their payouts; compared only, never shown or logged. */
+async function accountNumbers(tx: Executor, claims: GprClaim[]) {
+  if (!claims.length) return [];
+  const paid: { account: typeof payoutReleases.$inferSelect.account }[] =
+    await tx
+      .select({ account: payoutReleases.account })
+      .from(payoutReleases)
+      .where(
+        and(
+          inArray(
+            payoutReleases.claimId,
+            claims.map((c) => c.claim.id)
+          ),
+          isNotNull(payoutReleases.account)
+        )
+      );
+  return [
+    ...claims.flatMap(({ claim: c }) => [c.iban, c.accountNumber]),
+    ...paid.flatMap((r) => [r.account?.iban, r.account?.accountNumber]),
+  ];
+}
+
 /** Null: nothing is owed for this person (yet). */
 export async function earnedReward(tx: Executor, friendUserId: string) {
   const claims = await gprClaimsOf(tx, friendUserId);
+  const ordered = firstOrderAt(claims);
   const valid = validIntroductions(
     await introductionsOf(tx, friendUserId),
     friendUserId,
-    firstOrderAt(claims)
+    ordered
   );
   if (!valid.length) return null;
   let best: { claimId: string; refundCents: number } | null = null;
@@ -258,6 +312,15 @@ export async function earnedReward(tx: Executor, friendUserId: string) {
     )
   )
     holdReasons.push('same_person');
+  if (
+    sharesAccount(
+      await accountNumbers(tx, referrer),
+      await accountNumbers(tx, claims)
+    )
+  )
+    holdReasons.push('same_account');
+  if (valid.length > 1) holdReasons.push('two_referrers');
+  if (beforeOrder(first, ordered) === 'unclear') holdReasons.push('order_day');
   if (orderUnclear(valid)) holdReasons.push('order_unclear');
   if (valid.some((i) => i.conflictAt)) holdReasons.push('conflict');
   return { first, best, holdReasons };

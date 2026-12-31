@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS "shared"."friend_referrals" (
   "entry" varchar(12) NOT NULL,
   "introduced_at" timestamp with time zone NOT NULL,
   "day_only" boolean DEFAULT false NOT NULL,
+  -- Null: only their address was given in a form; it claims nothing yet.
+  "confirmed_at" timestamp with time zone,
   "note" text,
   "created_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
   "conflict_note" text,

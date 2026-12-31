@@ -63,6 +63,11 @@ export const friendReferrals = shared.table(
     introducedAt: at('introduced_at').notNull(),
     /** Entered by staff: the day is known, the time is not. */
     dayOnly: boolean('day_only').notNull().default(false),
+    /**
+     * The person themself used the code in their account, or staff vouched
+     * for it. Null: only their address was given; it claims nothing.
+     */
+    confirmedAt: at('confirmed_at'),
     /** What staff base an introduction on. */
     note: text('note'),
     createdBy: staff('created_by'),

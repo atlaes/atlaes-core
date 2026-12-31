@@ -3,7 +3,7 @@
  * the friend's e-mail address or account, given together with the code.
  */
 import { randomBytes } from 'crypto';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   friendCodes,
@@ -14,11 +14,13 @@ import { leads } from '../../drizzle/schema/leads';
 import { auditLogs, users } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
 import {
+  beforeOrder,
   codeFromBytes,
   normaliseFriendCode,
   type FriendEntry,
 } from '../../utils/friend-referral-rules';
 import { logger, toErrorMeta } from '../../utils/logger';
+import { OpsSettingsService } from '../ops-settings';
 import { recordServiceEvent } from '../service-events';
 import type { Executor } from '../staff-tasks/store';
 import { firstOrderAt, gprClaimsOf } from './facts';
@@ -37,7 +39,8 @@ export const friendCodeField = z.unknown().transform(normaliseFriendCode);
 
 export const audit = (
   tx: Executor,
-  actorId: string,
+  /** Null: the platform itself. */
+  actorId: string | null,
   action: string,
   resource: 'friend_referral' | 'friend_reward' | 'friend_code',
   resourceId: string,
@@ -64,7 +67,48 @@ export interface NewIntroduction {
   createdBy?: string | null;
 }
 
-/** Checks and records one introduction; the first date stands. */
+/** The figures count an introduction once it is confirmed. */
+const recordMade = (tx: Executor, row: FriendReferral) =>
+  recordServiceEvent(
+    {
+      event: 'referral_made',
+      key: `friend:${row.id}`,
+      userId: row.referrerId,
+      source: row.entry === 'staff' ? 'staff_entry' : 'friend_code',
+      route: row.entry === 'staff' ? 'staff' : 'unknown',
+      reference: row.id,
+      occurredAt: row.introducedAt,
+      actorId: row.createdBy,
+    },
+    tx as typeof db
+  );
+
+/**
+ * The person themself gave the code in their own account, or staff vouch
+ * for it: from now on it counts, with the date it was first given.
+ */
+export async function confirmIntroduction(
+  tx: Executor,
+  id: string
+): Promise<void> {
+  const [row] = await tx
+    .update(friendReferrals)
+    .set({ confirmedAt: new Date() })
+    .where(
+      and(
+        eq(friendReferrals.id, id),
+        isNull(friendReferrals.confirmedAt),
+        isNull(friendReferrals.voidedAt)
+      )
+    )
+    .returning();
+  if (row) await recordMade(tx, row);
+}
+
+/**
+ * Checks and records one introduction; the first date stands. Given on a
+ * public form it claims nothing until the person confirms it.
+ */
 export async function addIntroduction(
   tx: Executor,
   i: NewIntroduction
@@ -96,7 +140,13 @@ export async function addIntroduction(
     return { outcome: 'self', row: null };
   if (friend) {
     const ordered = firstOrderAt(await gprClaimsOf(tx, friend.id));
-    if (friend.role !== 'user' || (ordered && ordered <= i.introducedAt))
+    if (
+      friend.role !== 'user' ||
+      beforeOrder(
+        { introducedAt: i.introducedAt, dayOnly: i.dayOnly ?? false },
+        ordered
+      ) === 'no'
+    )
       return { outcome: 'existing_client', row: null };
   }
   const [row] = await tx
@@ -108,6 +158,8 @@ export async function addIntroduction(
       entry: i.entry,
       introducedAt: i.introducedAt,
       dayOnly: i.dayOnly ?? false,
+      confirmedAt:
+        i.entry === 'account' || i.entry === 'staff' ? new Date() : null,
       note: i.note ?? null,
       createdBy: i.createdBy ?? null,
     })
@@ -125,19 +177,7 @@ export async function addIntroduction(
       );
     return { outcome: 'already_recorded', row: known ?? null };
   }
-  await recordServiceEvent(
-    {
-      event: 'referral_made',
-      key: `friend:${row.id}`,
-      userId: i.referrerId,
-      source: i.entry === 'staff' ? 'staff_entry' : 'friend_code',
-      route: i.entry === 'staff' ? 'staff' : 'unknown',
-      reference: row.id,
-      occurredAt: i.introducedAt,
-      actorId: i.createdBy ?? null,
-    },
-    tx as typeof db
-  );
+  if (row.confirmedAt) await recordMade(tx, row);
   return { outcome: 'recorded', row };
 }
 
@@ -154,6 +194,8 @@ export async function introduceByCode(i: {
   const code = normaliseFriendCode(i.code);
   if (!code) return null;
   try {
+    // Switched off: the site does not ask for codes, and none is taken.
+    if (!(await OpsSettingsService.friendReferrals()).enabled) return null;
     const [owner] = await db
       .select({ userId: friendCodes.userId })
       .from(friendCodes)
@@ -172,6 +214,32 @@ export async function introduceByCode(i: {
     logger.error('Friend referral not recorded', toErrorMeta(error));
     return null;
   }
+}
+
+/** What this account has on file under its address or its id. */
+export function introductionOf(
+  tx: Executor,
+  friend: { id: string; email: string },
+  referrerId: string
+): Promise<FriendReferral | null> {
+  return tx
+    .select()
+    .from(friendReferrals)
+    .where(
+      and(
+        eq(friendReferrals.referrerId, referrerId),
+        isNull(friendReferrals.voidedAt),
+        or(
+          eq(friendReferrals.friendUserId, friend.id),
+          and(
+            isNull(friendReferrals.friendUserId),
+            eq(friendReferrals.friendEmail, friend.email.toLowerCase())
+          )
+        )
+      )
+    )
+    .limit(1)
+    .then((rows: FriendReferral[]) => rows[0] ?? null);
 }
 
 /** The personal code of a client, made the first time it is needed. */

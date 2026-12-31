@@ -4,7 +4,7 @@
  * e-mailed from here, and the friend's claim is never touched. Any doubt
  * (a partner, the same person, a reported conflict) holds the reward only.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
   friendReferrals,
@@ -35,6 +35,7 @@ import {
   FriendReferralError,
   addIntroduction,
   audit,
+  confirmIntroduction,
   linkFriends,
 } from './introductions';
 
@@ -94,7 +95,10 @@ const lockReward = async (
       .for('update')
   )[0] ?? null;
 
-/** Brings an undecided reward in line with the records as they are now. */
+/**
+ * Brings a reward in line with the records as they are now, and back to the
+ * manager. Without a complete refund it is held.
+ */
 async function refresh(
   tx: Executor,
   r: FriendReward,
@@ -102,12 +106,19 @@ async function refresh(
 ): Promise<{ row: FriendReward; earned: boolean }> {
   const now = new Date();
   const facts = r.friendUserId ? await earnedReward(tx, r.friendUserId) : null;
+  const holdReasons: HoldReason[] = [
+    ...(facts?.holdReasons ?? []),
+    ...(facts?.best ? [] : (['refund_gone'] as const)),
+  ];
   const set: Partial<FriendReward> = facts
     ? {
         referralId: facts.first.id,
         referrerId: facts.first.referrerId,
-        holdReasons: facts.holdReasons,
-        status: facts.holdReasons.length ? 'held' : 'review',
+        holdReasons,
+        status: holdReasons.length ? 'held' : 'review',
+        decidedAt: null,
+        decidedBy: null,
+        decisionNote: null,
         ...(facts.best ?? {}),
       }
     : {
@@ -126,8 +137,65 @@ async function refresh(
 }
 
 /**
+ * Why an approval does not stand any more; empty: it stands. What the
+ * manager saw when they approved (`holdReasons` of the row) is accepted.
+ */
+export async function changedSinceApproval(
+  tx: Executor,
+  r: FriendReward
+): Promise<HoldReason[]> {
+  // The account of the friend was deleted: nothing left to compare.
+  if (!r.friendUserId) return [];
+  const facts = await earnedReward(tx, r.friendUserId);
+  if (!facts?.best || facts.best.claimId !== r.claimId) return ['refund_gone'];
+  const added = facts.holdReasons.filter((h) => !r.holdReasons.includes(h));
+  return facts.first.referrerId === r.referrerId || added.length
+    ? added
+    : ['two_referrers'];
+}
+
+/**
+ * An approved reward that is not recorded as paid goes back to the manager
+ * when the refund was taken back or something new speaks against it.
+ */
+async function recheckApproval(
+  tx: Executor,
+  r: FriendReward,
+  actorId: string | null
+): Promise<boolean> {
+  if (r.status !== 'approved' || r.settledOn) return true;
+  const changed = await changedSinceApproval(tx, r);
+  if (!changed.length) return true;
+  await refresh(tx, r, actorId);
+  await audit(
+    tx,
+    actorId,
+    'friend_reward_approval_ended',
+    'friend_reward',
+    r.id,
+    {
+      reasons: changed,
+      approvedAt: r.decidedAt?.toISOString() ?? null,
+      approvedBy: r.decidedBy,
+      note: r.decisionNote,
+    }
+  );
+  return false;
+}
+
+export const APPROVAL_ENDED =
+  'The records changed since the approval, so the reward is held. Check it again.';
+
+/** Before anything is done with an approval; false: the reward is held now. */
+export const approvalStands = (id: string, actorId: string): Promise<boolean> =>
+  db.transaction(async (tx) => {
+    const r = await lockReward(tx, id);
+    return !r || recheckApproval(tx, r, actorId);
+  });
+
+/**
  * Daily, and safe to repeat: new rewards for referred clients whose refund
- * is complete, and the undecided ones checked again.
+ * is complete, and those not paid yet checked again.
  */
 export async function evaluateRewards(): Promise<{
   opened: number;
@@ -142,6 +210,7 @@ export async function evaluateRewards(): Promise<{
     .where(
       and(
         isNull(friendReferrals.voidedAt),
+        isNotNull(friendReferrals.confirmedAt),
         isNotNull(claimsTable.submittedAt),
         isNull(friendRewards.id)
       )
@@ -181,18 +250,28 @@ export async function evaluateRewards(): Promise<{
         opened += 1;
       })
     );
-  const undecided: { id: string }[] = await db
+  const unpaid: { id: string }[] = await db
     .select({ id: friendRewards.id })
     .from(friendRewards)
-    .where(inArray(friendRewards.status, ['review', 'held']));
-  for (const { id } of undecided)
+    .where(
+      or(
+        inArray(friendRewards.status, ['review', 'held']),
+        and(
+          eq(friendRewards.status, 'approved'),
+          isNull(friendRewards.settledOn)
+        )
+      )
+    );
+  for (const { id } of unpaid)
     await attempt(() =>
       db.transaction(async (tx) => {
         const r = await lockReward(tx, id);
-        if (r && isOpenReward(r.status)) await refresh(tx, r, null);
+        if (!r) return;
+        if (isOpenReward(r.status)) await refresh(tx, r, null);
+        else await recheckApproval(tx, r, null);
       })
     );
-  if (failed && !opened && failed === friends.length + undecided.length)
+  if (failed && !opened && failed === friends.length + unpaid.length)
     throw firstError;
   return { opened, failed };
 }
@@ -301,13 +380,17 @@ async function change(
   action: string,
   note: string | null,
   allowed: (r: FriendReward) => string | null,
-  set: Partial<FriendReward>
+  set: Partial<FriendReward>,
+  /** Only while the approval stands; otherwise the reward is held now. */
+  needsApproval = false
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  const ended = await db.transaction(async (tx) => {
     const r = await lockReward(tx, id);
     if (!r) throw new FriendReferralError('Reward not found', 404);
     const refused = allowed(r);
     if (refused) throw new FriendReferralError(refused);
+    // Returned, not thrown: that the reward is held now has to stay.
+    if (needsApproval && !(await recheckApproval(tx, r, actorId))) return true;
     await tx
       .update(friendRewards)
       .set({ ...set, updatedAt: new Date() })
@@ -318,16 +401,24 @@ async function change(
       ...(set.settledOn ? { settledOn: set.settledOn } : {}),
     });
     await syncRewardTask(tx, id, actorId);
+    return false;
   });
+  if (ended) throw new FriendReferralError(APPROVAL_ENDED);
 }
 
+/** Also takes an approval back, until the reward is recorded as paid. */
 export const declineReward = (id: string, note: string, actorId: string) =>
   change(
     id,
     actorId,
     'friend_reward_declined',
     note,
-    (r) => (isOpenReward(r.status) ? null : 'This reward was decided already.'),
+    (r) =>
+      r.settledOn
+        ? 'This reward is recorded as paid already.'
+        : r.status === 'declined'
+          ? 'This reward was decided already.'
+          : null,
     {
       status: 'declined',
       decidedAt: new Date(),
@@ -349,17 +440,9 @@ export async function reopenReward(
       throw new FriendReferralError(
         'Only a declined reward can be opened again.'
       );
-    const { row } = await refresh(
-      tx,
-      { ...r, decidedAt: null } as FriendReward,
-      actorId
-    );
+    const { row } = await refresh(tx, r, actorId);
     if (row.status === 'declined')
       throw new FriendReferralError('There is no valid introduction.');
-    await tx
-      .update(friendRewards)
-      .set({ decidedAt: null, decidedBy: null, decisionNote: null })
-      .where(eq(friendRewards.id, id));
     await audit(tx, actorId, 'friend_reward_reopened', 'friend_reward', id, {
       note,
       before: r.decisionNote,
@@ -368,7 +451,7 @@ export async function reopenReward(
 }
 
 /** The credit note and the transfer were made outside the platform. */
-export function settleReward(
+export async function settleReward(
   id: string,
   input: { settledOn: string; note: string | null },
   actorId: string
@@ -382,7 +465,9 @@ export function settleReward(
     input.note,
     (r) =>
       r.status !== 'approved'
-        ? 'Approve the reward first.'
+        ? r.status === 'held'
+          ? 'This reward is held. Decide on it first.'
+          : 'Approve the reward first.'
         : r.settledOn
           ? 'This reward is recorded as paid already.'
           : null,
@@ -390,7 +475,8 @@ export function settleReward(
       settledOn: input.settledOn,
       settledBy: actorId,
       settledNote: input.note,
-    }
+    },
+    true
   );
 }
 
@@ -414,7 +500,7 @@ async function refreshFriend(
 const REFUSED = {
   unknown_code: 'There is no client account with the address of the referrer.',
   self: 'Nobody can refer themself.',
-  existing_client: 'This person had ordered already on that day.',
+  existing_client: 'This person had ordered before that day.',
 } as const;
 
 /** An introduction by e-mail or phone, or one the site missed. */
@@ -454,11 +540,12 @@ export async function recordByStaff(
       throw new FriendReferralError(REFUSED[outcome as keyof typeof REFUSED]);
     if (!row) throw new Error('Friend referral not stored');
     if (outcome === 'already_recorded') {
-      if (!row.voidedAt)
+      if (!row.voidedAt && row.confirmedAt)
         throw new FriendReferralError(
           `This introduction is on file since ${todayBerlin(row.introducedAt)}.`
         );
-      // Withdrawn before: it counts again, with the day given now.
+      // Withdrawn before, or never confirmed by the person: staff vouch for
+      // it, with the day given now.
       await tx
         .update(friendReferrals)
         .set({
@@ -467,11 +554,13 @@ export async function recordByStaff(
           dayOnly: true,
           note: input.note,
           createdBy: actorId,
+          confirmedAt: null,
           voidedAt: null,
           voidedBy: null,
           voidReason: null,
         })
         .where(eq(friendReferrals.id, row.id));
+      await confirmIntroduction(tx, row.id);
     }
     await audit(
       tx,
@@ -482,12 +571,13 @@ export async function recordByStaff(
       {
         introducedOn: input.introducedOn,
         note: input.note,
-        before: row.voidedAt
-          ? {
-              introducedAt: row.introducedAt.toISOString(),
-              voidReason: row.voidReason,
-            }
-          : null,
+        before:
+          outcome === 'already_recorded'
+            ? {
+                introducedAt: row.introducedAt.toISOString(),
+                voidReason: row.voidReason,
+              }
+            : null,
       }
     );
     await refreshFriend(tx, row.friendUserId, actorId);
@@ -520,7 +610,7 @@ export async function voidIntroduction(
       );
     if (paid)
       throw new FriendReferralError(
-        'A reward was approved for this introduction, so it stays.'
+        'A reward was approved for this introduction. Take the approval back first; once it is paid, the introduction stays.'
       );
     await tx
       .update(friendReferrals)

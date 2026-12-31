@@ -73,8 +73,9 @@
  *   DRV letter or an account statement of the law firm the overview for
  *   managers warns (ch. 12). It sends nothing.
  *
- * - "friend_referrals": the referral card in the client's account (ch. 10,
- *   services/friend-referrals). Off by default.
+ * - "friend_referrals": the referral card in the client's account and the
+ *   field for a friend's code (ch. 10, services/friend-referrals). Off by
+ *   default; while it is off no code is taken.
  *
  * Cached 30 s per container and cleared on change. Every change writes an
  * audit row.
@@ -1052,7 +1053,7 @@ const SETTINGS = {
     fallback: DEFAULT_REFILING as unknown,
   },
   friend_referrals: {
-    label: 'Referral card in the client account (GPR)',
+    label: 'Refer a friend: card and field for a code (GPR)',
     schema: friendReferralsSettingSchema,
     fallback: { enabled: false } as unknown,
   },

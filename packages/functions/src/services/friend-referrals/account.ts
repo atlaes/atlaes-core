@@ -22,12 +22,14 @@ import { todayBerlin } from '../payout-flow/deadlines';
 import { maskedBeneficiary } from '../payout-flow/release-detail';
 import { recordServiceEvent } from '../service-events';
 import type { Executor } from '../staff-tasks/store';
-import { finishedRefundCents, gprClaimsOf } from './facts';
+import { finishedRefundCents, gprClaimsOf, introductionsOf } from './facts';
 import {
   FriendReferralError,
   addIntroduction,
   audit,
   codeFor,
+  confirmIntroduction,
+  introductionOf,
 } from './introductions';
 
 /** Signed payment instructions of this client that are in force. */
@@ -205,7 +207,35 @@ export async function chooseAccount(
   return clientCard(userId);
 }
 
-/** A friend with an account already types the code in, before they order. */
+export interface CodeQuestion {
+  open: boolean;
+  pending: boolean;
+  code: string | null;
+}
+/**
+ * What the client's pages need to ask for a friend's code. `pending`: a
+ * code was given with this address in a form and claims nothing until this
+ * person confirms it. With more than one the page asks without naming any.
+ */
+export async function codeQuestion(userId: string): Promise<CodeQuestion> {
+  const none: CodeQuestion = { open: false, pending: false, code: null };
+  if (!(await OpsSettingsService.friendReferrals()).enabled) return none;
+  return whenTableExists<CodeQuestion>(async () => {
+    const live = (await introductionsOf(db, userId)).filter(
+      (i) => !i.voidedAt && i.referrerId !== userId
+    );
+    if (!live.length || live.some((i) => i.confirmedAt))
+      return { ...none, open: true };
+    const code =
+      live.length === 1 ? (await codeRow(live[0].referrerId))?.code : null;
+    return { open: true, pending: true, code: code ?? null };
+  }, none);
+}
+
+/**
+ * A friend signed in to their account gives the code: before they order, or
+ * later to confirm one that was given with their address before the order.
+ */
 export async function enterCode(
   userId: string,
   code: string | null
@@ -214,6 +244,10 @@ export async function enterCode(
     'We do not know this code. Please check it.',
     400
   );
+  if (!(await OpsSettingsService.friendReferrals()).enabled)
+    throw new FriendReferralError(
+      'Friends’ codes cannot be added at the moment.'
+    );
   if (!code) throw wrong;
   const [owner] = await db
     .select({ userId: friendCodes.userId })
@@ -225,14 +259,25 @@ export async function enterCode(
     .from(users)
     .where(eq(users.id, userId));
   if (!me) throw wrong;
-  const { outcome } = await db.transaction((tx) =>
-    addIntroduction(tx, {
-      referrerId: owner.userId,
-      email: me.email,
-      entry: 'account',
-      introducedAt: new Date(),
-    })
-  );
+  const outcome = await db.transaction(async (tx) => {
+    const known = await introductionOf(
+      tx,
+      { id: userId, email: me.email },
+      owner.userId
+    );
+    if (known) {
+      await confirmIntroduction(tx, known.id);
+      return 'already_recorded' as const;
+    }
+    return (
+      await addIntroduction(tx, {
+        referrerId: owner.userId,
+        email: me.email,
+        entry: 'account',
+        introducedAt: new Date(),
+      })
+    ).outcome;
+  });
   if (outcome === 'unknown_code') throw wrong;
   if (outcome === 'self')
     throw new FriendReferralError('This is your own code.', 400);

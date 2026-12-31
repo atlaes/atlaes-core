@@ -2,10 +2,14 @@
  * Friend referrals (services/friend-referrals, task 131).
  *
  *  - `accountFriends` → /api/account/friend-referral
- *      GET  /          { referral } the card, or null
+ *      GET  /          { referral } the card, or null; { question } whether
+ *                      the pages ask for a friend's code
  *      POST /open      the card was shown: makes the code the first time
  *      PUT  /account   { releaseId, version } | { other: true }
- *      POST /code      { code } a friend types a code in, before the order
+ *      POST /code      { code } a friend gives a code, or confirms the one
+ *                      that was given with their address
+ *  - `publicFriends` → /api/friend-referrals
+ *      GET  /          { open } do the public forms ask for a code
  *  - `adminFriends` → /api/admin/friend-referrals
  *      GET  /claims/:claimId            who introduced this client; no amounts
  *      POST /claims/:claimId/conflict   { note } holds the reward only
@@ -15,7 +19,8 @@
  *                                         introducedOn, note }
  *      POST /introductions/:id/withdraw { reason }
  *      POST /rewards/:id/approve        { note, seenReasons, partnerNotPaid }
- *      POST /rewards/:id/decline, /reopen  { note }
+ *      POST /rewards/:id/decline, /reopen  { note }; decline also takes an
+ *                                       approval back until it is paid
  *      POST /rewards/:id/settle         { settledOn, note }
  *      POST /rewards/:id/bank-details   logged; a POST, so nothing caches it
  *
@@ -32,6 +37,7 @@ import { validateUuidParams } from '../middleware/validate-uuid';
 import {
   chooseAccount,
   clientCard,
+  codeQuestion,
   enterCode,
   openCard,
 } from '../services/friend-referrals/account';
@@ -54,6 +60,7 @@ import {
   listRewards,
   rewardBankDetails,
 } from '../services/friend-referrals/views';
+import { OpsSettingsService } from '../services/ops-settings';
 import { PayoutFlowError } from '../services/payout-flow';
 import { HOLD_REASONS, type HoldReason } from '../utils/friend-referral-rules';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -89,6 +96,17 @@ const json = (c: Context) => c.req.json().catch(() => ({}));
 const param = (c: Context, name: string) => c.req.param(name) as string;
 const me = (c: Context) => c.get('user').id as string;
 
+// ------------------------------------------------------------- the public
+
+export const publicFriends = new Hono();
+publicFriends.get(
+  '/',
+  answer(async (c) => {
+    c.header('Cache-Control', 'public, max-age=60');
+    return { open: (await OpsSettingsService.friendReferrals()).enabled };
+  })
+);
+
 // ------------------------------------------------------------- the client
 
 export const accountFriends = new Hono();
@@ -96,7 +114,10 @@ accountFriends.use('*', authMiddleware);
 
 accountFriends.get(
   '/',
-  answer(async (c) => ({ referral: await clientCard(me(c)) }))
+  answer(async (c) => ({
+    referral: await clientCard(me(c)),
+    question: await codeQuestion(me(c)),
+  }))
 );
 accountFriends.post(
   '/open',
