@@ -22,7 +22,7 @@ import {
 } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
@@ -211,16 +211,12 @@ export async function openSignatureTasks(): Promise<number> {
  * pack", or a link the client can sign with. All of them end. Only the
  * claims that have one are read, and each is settled once.
  */
-export async function endSigningOfPosted(): Promise<number> {
-  const claims: Pick<
-    ClaimRow,
-    'id' | 'lawFirmSubmittedAt' | 'submissionDispatchedAt'
-  >[] = await db
-    .select({
-      id: claimsTable.id,
-      lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
-      submissionDispatchedAt: claimsTable.submissionDispatchedAt,
-    })
+export async function endSigningOfPosted(): Promise<{
+  ended: number;
+  failed: number;
+}> {
+  const claims: ClaimRow[] = await db
+    .select()
     .from(claimsTable)
     .where(
       or(
@@ -252,8 +248,10 @@ export async function endSigningOfPosted(): Promise<number> {
         )
       )
     );
+  const gpr = claims.filter((c) => resolveCaseType(c) === 'drv_refund');
   let ended = 0;
-  for (const claimId of await postedOf(claims))
+  let failed = 0;
+  for (const claimId of await postedOf(gpr))
     try {
       await db.transaction(async (tx: any) => {
         await tx
@@ -265,12 +263,13 @@ export async function endSigningOfPosted(): Promise<number> {
       });
       ended++;
     } catch (error) {
+      failed++;
       logger.error('Signing again of a posted claim not ended', {
         claimId,
         ...toErrorMeta(error),
       });
     }
-  return ended;
+  return { ended, failed };
 }
 
 // ------------------------------------------- the decision about the office

@@ -19,7 +19,15 @@ export async function runPaperOriginalsDaily(problem: NoteProblem) {
   };
   const packs = await step(() => resetStalePacks(), 0);
   const tasks = await step(() => openRequestTasks(), 0);
-  const ended = await step(() => endSigningOfPosted(), 0);
+  const ended = await step(() => endSigningOfPosted(), {
+    ended: 0,
+    failed: 0,
+  });
+  if (ended.failed)
+    problem(
+      'Signing again of posted applications',
+      `${ended.failed} not ended, see the log`
+    );
   const signatures = await step(() => openSignatureTasks(), 0);
   const mails = await step(() => sendDueReceiptMails(), { sent: 0, failed: 0 });
   const stuck = await step(() => openStuckMailTasks(), 0);

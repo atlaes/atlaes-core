@@ -53,6 +53,7 @@ import {
   packOutOfDate,
   packsOutOfDate,
 } from '../services/document-signing/pack-current';
+import * as signatureTask from '../services/identity-signature-task';
 import { signaturesMissing } from '../services/identity-correction-state';
 import {
   endSigningOfPosted,
@@ -570,13 +571,15 @@ describe('a signed document changes', () => {
       const refused = await sign(requestId, list);
       expect([refused.status, refused.body.error]).toEqual([400, every]);
     }
-    const without = await call(
-      'client',
-      'POST',
-      `/api/account/signing/${requestId}/confirm`,
-      {}
-    );
-    expect([without.status, without.body.error]).toEqual([400, every]);
+    const odd = [{}, { documents: [null] }, { documents: [1] }, [], 'x'];
+    for (const body of odd) {
+      const path = `/api/account/signing/${requestId}/confirm`;
+      const r = await call('client', 'POST', path, body as object);
+      expect([r.status, r.body.error], JSON.stringify(body)).toEqual([
+        400,
+        every,
+      ]);
+    }
     expect((await sign(requestId)).status).toBe(200);
     expect(await signaturesMissing(id)).toBe(false);
     expect(await packOf(id)).toMatchObject({ renewed: {} });
@@ -756,7 +759,7 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect(await openTasks(notPosted)).toHaveLength(1);
     expect((await open(stillOpen)).body.signing.state).toBe('open');
     // Nothing is left for the next day.
-    expect(await endSigningOfPosted()).toBe(0);
+    expect(await endSigningOfPosted()).toEqual({ ended: 0, failed: 0 });
   });
 
   it('a link without a task ends, too', async () => {
@@ -765,7 +768,7 @@ describe('a posting that staff recorded, not the law firm', () => {
     const requestId = await asked(id);
     await db.delete(staffTasks).where(eq(staffTasks.claimId, id));
     await set(id, { lawFirmSubmittedAt: new Date() });
-    expect(await endSigningOfPosted()).toBe(1);
+    expect(await endSigningOfPosted()).toEqual({ ended: 1, failed: 0 });
     expect((await requestOf(requestId)).state).toBe('closed');
   });
 
@@ -889,6 +892,41 @@ describe('a posting that staff recorded, not the law firm', () => {
     const { block, message } = await gprGateOf(await claimOf(id));
     expect(block).toBe('posting_recorded');
     expect(message).toMatch(/a posting date is recorded for this application/);
+  });
+
+  it('the daily run reports a claim that failed, and goes on', async () => {
+    const ids = [await makeClaim(), await makeClaim()];
+    for (const id of ids) {
+      await move(id);
+      await asked(id);
+      await dateOnly(id);
+    }
+    const real = signatureTask.syncSignatureTask;
+    const spy = vi
+      .spyOn(signatureTask, 'syncSignatureTask')
+      .mockImplementation(async (tx, id, actorId) => {
+        if (id === ids[0]) throw new Error('Specimen failure');
+        return real(tx, id, actorId);
+      });
+    const problems: unknown[][] = [];
+    await runPaperOriginalsDaily((...p) => void problems.push(p));
+    expect(problems).toEqual([
+      ['Signing again of posted applications', '1 not ended, see the log'],
+    ]);
+    expect(await openTasks(ids[0])).toHaveLength(1);
+    expect(await openTasks(ids[1])).toHaveLength(0);
+    spy.mockRestore();
+    expect(await endSigningOfPosted()).toEqual({ ended: 1, failed: 0 });
+  });
+
+  it('the daily run is for pension refunds only', async () => {
+    const id = await makeClaim();
+    await move(id);
+    const requestId = await asked(id);
+    await dateOnly(id);
+    await set(id, { caseType: 'bav_cashout' });
+    expect(await endSigningOfPosted()).toEqual({ ended: 0, failed: 0 });
+    expect((await requestOf(requestId)).state).toBe('open');
   });
 
   it('a full second application can be signed until it is filed', async () => {

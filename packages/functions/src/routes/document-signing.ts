@@ -167,15 +167,19 @@ accountSigning.use('*', authMiddleware);
 const request = validateUuidParams('requestId');
 
 const CONFIRM_EVERY = 'Please confirm every document.';
-const confirmSchema = z.object({
-  documents: z
-    .array(z.string().uuid(CONFIRM_EVERY), {
-      required_error: CONFIRM_EVERY,
-      invalid_type_error: CONFIRM_EVERY,
-    })
-    .min(1, CONFIRM_EVERY)
-    .max(10, CONFIRM_EVERY),
-});
+const every = {
+  required_error: CONFIRM_EVERY,
+  invalid_type_error: CONFIRM_EVERY,
+};
+const confirmSchema = z.object(
+  {
+    documents: z
+      .array(z.string(every).uuid(CONFIRM_EVERY), every)
+      .min(1, CONFIRM_EVERY)
+      .max(10, CONFIRM_EVERY),
+  },
+  every
+);
 
 accountSigning.get('/:requestId', request, (c) =>
   answer(c, none, async () => ({
