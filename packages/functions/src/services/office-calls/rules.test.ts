@@ -108,7 +108,12 @@ describe('suggested follow-up', () => {
     promised: null,
     decisionMissing: false,
     closures: new Set(),
-    rules: { retryWorkingDays: 2, daysBeforeClientUpdate: 3 },
+    failedBefore: 0,
+    rules: {
+      retryWorkingDays: 2,
+      daysBeforeClientUpdate: 3,
+      failedCallsBeforeLetter: 3,
+    },
   };
   const date = (over: Partial<SuggestInput>) =>
     suggestFollowUp({ ...base, ...over }).dueDate;

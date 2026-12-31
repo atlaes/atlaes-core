@@ -6,6 +6,7 @@ import { getClientUpdateCase } from '@/lib/client-emails-api';
 import { getClientRequests } from '@/lib/client-requests-api';
 import type { ClaimTab } from '@/lib/claim-tabs';
 import { stageNotice } from '@/lib/claim-stage-rules';
+import { HELD_AT_FIRM } from '@/lib/promise-rules';
 import { ErrorText, Spinner, StatusDot, formatDate } from '@/components/ui';
 
 const STAGE_LABELS: Record<string, string> = {
@@ -88,6 +89,8 @@ export function ClaimStageCard({
       due: action.dueDate,
       tab: 'communication',
     });
+  if (c?.heldAtFirm)
+    next.push({ text: HELD_AT_FIRM, due: null, tab: 'communication' });
   if (c?.nextClientUpdateDue)
     next.push({
       text: `Client update (${c.communicationOwner})`,

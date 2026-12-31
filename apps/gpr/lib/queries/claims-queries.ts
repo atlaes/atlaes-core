@@ -4,6 +4,7 @@ import claimsApi, {
   ClaimDocument,
   ClaimStepName,
   ClaimDocumentRole,
+  IdentityChangesInput,
   OrderChoices,
   UpdateClaimRequest,
   UploadDocumentResult,
@@ -286,6 +287,23 @@ export function useRecordIdentityFormDownloadMutation() {
       claimsApi.recordIdentityFormDownload(claimId),
     onSuccess: (_, claimId) => {
       queryClient.invalidateQueries({ queryKey: claimsKeys.detail(claimId) });
+    },
+  });
+}
+
+/** "Has anything changed?": the certificate, or our check, follows. */
+export function useIdentityAnswersMutation(claimId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (answers: IdentityChangesInput) =>
+      claimsApi.answerIdentityQuestions(claimId, answers),
+    // Also after a refusal: another tab may have answered.
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: claimsKeys.lists() });
+      return queryClient.invalidateQueries({
+        queryKey: claimsKeys.detail(claimId),
+      });
     },
   });
 }

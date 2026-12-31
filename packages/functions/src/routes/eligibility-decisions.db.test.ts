@@ -9,13 +9,21 @@ import { eq, inArray } from 'drizzle-orm';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
 import { logger } from '../utils/logger';
-import { auditLogs, lawFirms, profiles, users } from '../drizzle/schema/shared';
+import {
+  documents,
+  auditLogs,
+  lawFirms,
+  profiles,
+  users,
+} from '../drizzle/schema/shared';
 import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
 import { eligibilityDecisions } from '../drizzle/schema/eligibility-decisions';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { DirectSubmissionService } from '../services/direct-submission';
 import { ClaimReviewService } from '../services/claim-review';
+import { releaseByPerson } from '../services/firm-release';
+import { dateA1002, passChecks } from '../test/review-checks';
 import { EligibilityDecisionsService } from '../services/eligibility-decisions';
 import { StaffTaskSources } from '../services/staff-tasks/sources';
 import { claimCase } from '../services/client-updates/case-columns';
@@ -160,6 +168,7 @@ afterAll(async () => {
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, all));
   await db.delete(profiles).where(inArray(profiles.userId, all));
+  await db.delete(documents).where(inArray(documents.userId, all));
   await db.delete(users).where(inArray(users.id, all));
   await db.delete(lawFirms).where(eq(lawFirms.id, firmId));
 });
@@ -313,8 +322,27 @@ describe('decide', () => {
     last.mockRestore();
   });
 
-  it('eligible later: on the date it is released only after a new check', async () => {
-    const id = await makeClaim(released({ submissionPackS3Key: null }));
+  it('eligible later: on the date it is released only after a new check, by a person', async () => {
+    const id = await makeClaim(
+      released({
+        submissionPackS3Key: null,
+        dateOfBirth: '1990-03-12',
+        nationality: 'JP',
+        passportNumber: 'X0000000',
+        placeOfBirth: 'Osaka',
+        currentAddressLine1: '1 Example Road',
+        currentCity: 'Osaka',
+        currentPostalCode: '530-0001',
+        currentCountry: 'JP',
+        germanStreet: 'Musterstraße 1',
+        germanPostalCode: '10115',
+        germanCity: 'Berlin',
+        moveOutDate: '2023-01-31',
+        vsnr: '65120390S512',
+        sex: 'female',
+        germanContributionMonths: 38,
+      })
+    );
     await decide('manager', id, {
       outcome: 'eligible_later',
       earliestFilingDate: later,
@@ -326,11 +354,18 @@ describe('decide', () => {
     const theDay = new Date(`${addDaysIso(later, 1)}T12:00:00Z`);
     await ClaimReviewService.runDaily(theDay);
     expect((await row(id)).lawFirmReleasedAt).toBeNull();
+    await passChecks(id, ids.manager);
     expect(await ClaimReviewService.approve(id, ids.manager)).toMatchObject({
       released: false,
       block: 'file_from',
     });
     await ClaimReviewService.runDaily(theDay);
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+    await dateA1002(id, theDay);
+    expect(await releaseByPerson(id, ids.manager, theDay)).toMatchObject({
+      released: true,
+      block: null,
+    });
     expect((await row(id)).lawFirmReleasedAt).not.toBeNull();
   });
 

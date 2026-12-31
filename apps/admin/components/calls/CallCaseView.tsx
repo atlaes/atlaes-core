@@ -48,8 +48,11 @@ function History({ entries }: { entries: CallHistoryEntry[] }) {
           </p>
           {h.clientNote && (
             <p className="text-gray-700">
-              For the client update (the client has not seen this):{' '}
-              {h.clientNote}
+              For the client update (
+              {h.told
+                ? 'an update went out since'
+                : 'the client has not seen this'}
+              ): {h.clientNote}
             </p>
           )}
           {h.newOffice && (

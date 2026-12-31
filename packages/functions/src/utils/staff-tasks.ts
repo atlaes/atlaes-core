@@ -41,6 +41,12 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 2,
   },
+  // "Has anything changed?" before the A1002 (services/identity-window).
+  identity_change_review: {
+    label: 'Check changes the client reported',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
   eligibility_review: {
     label: 'Answer free eligibility review',
     capability: 'cases.work',
@@ -48,6 +54,12 @@ export const STAFF_TASK_TYPES = {
   },
   drv_letter: {
     label: 'Review DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 1,
+  },
+  // Without a complete translation (services/drv-letters/original-check.ts).
+  letter_original: {
+    label: 'Check the German original of a DRV letter',
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
@@ -82,6 +94,13 @@ export const STAFF_TASK_TYPES = {
     label: 'Client needs help or more time',
     capability: 'customer.contact',
     targetWorkingDays: 0,
+  },
+  // Approved GPR claim whose filing date has come: a person releases it
+  // (services/staff-tasks/release-ready.ts).
+  firm_release: {
+    label: 'Release to the law firm',
+    capability: 'claims.release',
+    targetWorkingDays: 1,
   },
   // Six months without a decision (services/client-updates/senior-review.ts).
   senior_review: {
@@ -142,12 +161,15 @@ export type StaffTaskPriority = (typeof STAFF_TASK_PRIORITIES)[number];
 export type StaffTaskSource =
   | 'claim_review'
   | 'claim_upload'
+  | 'claim_identity'
   | 'drv_letter'
+  | 'letter_text'
   | 'lead'
   | 'payout_task'
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'firm_release'
   | 'senior_review'
   | 'privacy_request'
   | 'retention_batch'

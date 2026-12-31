@@ -2,6 +2,7 @@ import {
   boolean,
   date,
   index,
+  integer,
   text,
   timestamp,
   uniqueIndex,
@@ -9,7 +10,7 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { claims, claimsTable } from './claims';
-import { clientContactLog } from './client-updates';
+import { clientContactLog, clientUpdateTasks } from './client-updates';
 import { lawFirmLetters } from './law-firm-letters';
 import { shared, users } from './shared';
 import { staffTasks } from './staff-tasks';
@@ -52,6 +53,26 @@ export const officeCallLog = claims.table(
     customerTaskId: uuid('customer_task_id').references(() => staffTasks.id, {
       onDelete: 'set null',
     }),
+    // Migration 0103. The enquiry this try belonged to (`CallItem.key`; the
+    // planned call's, for one that had none), and the number of the failed
+    // try in a row. Null: reached, or logged before the count began.
+    enquiryKey: varchar('enquiry_key', { length: 120 }),
+    failedInRow: integer('failed_in_row'),
+    // The case manager's task to decide on a letter to the office.
+    letterTaskId: uuid('letter_task_id').references(() => staffTasks.id, {
+      onDelete: 'set null',
+    }),
+    // What the caller proposed for the client: now | next | none.
+    clientUpdate: varchar('client_update', { length: 10 }),
+    // "now": the task that tells the case manager.
+    updateTaskId: uuid('update_task_id').references(() => staffTasks.id, {
+      onDelete: 'set null',
+    }),
+    // The sent client update that followed; null: the client was not told.
+    toldInTaskId: uuid('told_in_task_id').references(
+      () => clientUpdateTasks.id,
+      { onDelete: 'set null' }
+    ),
     loggedBy: uuid('logged_by').references(() => users.id, {
       onDelete: 'set null',
     }),
@@ -63,6 +84,10 @@ export const officeCallLog = claims.table(
     requestUq: uniqueIndex('office_call_log_request_uq').on(t.requestId),
     claimIdx: index('office_call_log_claim_idx').on(t.claimId, t.createdAt),
     taskIdx: index('office_call_log_task_idx').on(t.taskId),
+    enquiryIdx: index('office_call_log_enquiry_idx').on(
+      t.enquiryKey,
+      t.createdAt
+    ),
   })
 );
 

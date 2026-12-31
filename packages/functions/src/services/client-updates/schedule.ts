@@ -208,25 +208,6 @@ export function latestNextUpdate(
   return clientDateOnOrBefore(intervalEnd(submissionDate, sentOn));
 }
 
-/**
- * The date to store as nextClientUpdateDue after a successful send. The
- * date promised in the e-mail wins when it is within the interval, also on a
- * weekend or holiday (the client has it); a later promise is clamped to the
- * suggested date; no promise → the suggested date.
- */
-export function nextUpdateDueAfterSend(input: {
-  submissionDate: IsoDate;
-  sentOn: IsoDate;
-  promisedDate?: IsoDate | null;
-}): IsoDate {
-  const latest = latestNextUpdate(input.submissionDate, input.sentOn);
-  if (!input.promisedDate) return latest;
-  if (input.promisedDate <= input.sentOn) return latest;
-  return input.promisedDate <= intervalEnd(input.submissionDate, input.sentOn)
-    ? input.promisedDate
-    : latest;
-}
-
 /** The first client date after M0: submission + 28 days, or just before. */
 export function initialNextUpdateDue(submissionDate: IsoDate): IsoDate {
   return clientDateOnOrBefore(plainFirstUpdateDue(submissionDate));

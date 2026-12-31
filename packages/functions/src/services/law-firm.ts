@@ -68,6 +68,7 @@ import { mailBrandForClaim } from './mail-brand';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
+import { hasUncheckedChange } from './identity-window/state';
 import { endedState, type EndedState } from './claim-ended';
 import { claimCase } from './client-updates/case-columns';
 import { UserService } from './user';
@@ -107,6 +108,7 @@ import {
   isoToday,
   releaseBlockMessage,
   releaseBlockWithPapers,
+  type OrdinaryBlock,
   type ReleaseBlock,
   type ReleaseGateInput,
 } from './claim-review-rules';
@@ -120,6 +122,22 @@ import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import type { PackVersionRow } from '../drizzle/schema/submission-packs';
 import { PACK_DOWNLOADED, PackVersionsService } from './pack-versions';
 import { endStop, isStopped, postedWhileStopped } from './firm-stop';
+import { askForNextUpdate } from './next-update-task';
+import { A1002_RAN_OUT, a1002RanOut, recheckA1002 } from './a1002-watch';
+import {
+  gprGateOf,
+  releaseByPerson,
+  releasedByPersonOnly,
+} from './firm-release';
+import {
+  mustDownloadAgain,
+  openCorrectionHold,
+  postingRefused,
+  refusePostingDuringHold,
+  waitsForFirm,
+} from './correction-hold-state';
+import { papersToRenew, signaturesMissing } from './identity-correction-state';
+import { syncSignatureTask } from './identity-signature-task';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
 export const DEFAULT_LAW_FIRM_ID = '4d7c1a2e-5b3f-4c8a-9e1d-2f6b7a8c9d01';
@@ -475,14 +493,27 @@ export async function releaseBlockOf(
     id: string;
     orderFlow?: string | null;
   },
-  now = new Date()
-): Promise<ReleaseBlock | null> {
+  now = new Date(),
+  opts: {
+    /** The caller's transaction; every query here has to use it. */
+    tx?: any;
+    /** Asked by "Resume submission" for a case held for a correction. */
+    duringCorrection?: boolean;
+  } = {}
+): Promise<OrdinaryBlock | null> {
+  const exec = opts.tx ?? db;
   const block = releaseBlockWithPapers(gateInputOf(claim, now), {
-    missing: (await missingPapersOf(claim)).length,
-    unchecked: (await openUncheckedUploads(claim)).length,
+    missing: (await missingPapersOf(claim, exec)).length,
+    unchecked: (await openUncheckedUploads(claim, exec)).length,
+    // Whatever `duringCorrection` says.
+    identityChange: await hasUncheckedChange(claim.id, exec),
   });
   if (block) return block;
-  return (await hasEffectiveWithdrawal(claim.id)) ? 'ended' : null;
+  if (await hasEffectiveWithdrawal(claim.id, exec)) return 'ended';
+  if (await signaturesMissing(claim.id, exec)) return 'signatures_missing';
+  return !opts.duringCorrection && (await waitsForFirm(claim.id, exec))
+    ? 'correction_hold'
+    : null;
 }
 
 function visibilityOf(claim: ClaimRow, now = new Date()): CaseVisibility {
@@ -513,7 +544,7 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
         }
       : null,
     carrier:
-      resolveCaseType(claim) === 'drv_refund' ? carrierOf(claim) : undefined,
+      resolveCaseType(claim) === 'drv_refund' ? officeOf(claim) : undefined,
   });
 }
 
@@ -523,7 +554,7 @@ export function caseCopyFieldsFor(claim: ClaimRow) {
  * data does not name one office, and for a surviving spouse, whose pack
  * ATLAES prepares by hand.
  */
-function carrierOf(claim: ClaimRow): {
+export function officeOf(claim: ClaimRow): {
   name: string | null;
   address: string | null;
 } {
@@ -1039,7 +1070,8 @@ export class LawFirmService {
    * ATLAES check, earliest filing date) and it is not released yet, then
    * mails the firm. Assigns it first when no firm is set. Used after
    * approval, when a hold is cleared, on the filing date (daily cron).
-   * Returns what blocked it, or null when it is (now) with the firm.
+   * Returns what blocked it, or null when it is (now) with the firm. A GPR
+   * case is never released here: that is a person's step.
    */
   static async releaseIfReady(
     claimId: string,
@@ -1048,6 +1080,14 @@ export class LawFirmService {
   ): Promise<{ released: boolean; block: ReleaseBlock | null }> {
     const row = await this.getClaimRow(claimId);
     if (!row) throw new Error('Claim not found');
+    // GPR: only a person releases a case or ends its stop
+    // (services/firm-release.ts). Nothing but the assignment happens here.
+    if (releasedByPersonOnly(row)) {
+      const { block } = await gprGateOf(row, asOf);
+      if (!block && !row.lawFirmId)
+        await this.assignClaimToDefaultFirm(claimId, actorId);
+      return { released: false, block };
+    }
     const block = await releaseBlockOf(row, asOf);
     if (block) return { released: false, block };
     if (!row.lawFirmId) {
@@ -1420,8 +1460,21 @@ export class LawFirmService {
     return (
       [claim.submissionPackS3Key, claim.copyPdfS3Key].includes(packKey) &&
       !this.holdStop(claim) &&
-      !this.downloadStop(claim, await this.endedStateOf(claimId))
+      !this.downloadStop(claim, await this.endedStateOf(claimId)) &&
+      (packKey !== claim.submissionPackS3Key || !(await a1002RanOut(claim)))
     );
+  }
+
+  /**
+   * "Recheck at actual dispatch, including after a delay" (launch handover
+   * v1.2): the pack of a case that is not posted is not handed out once the
+   * recorded certification date is too old. Staff get one task; nobody
+   * writes to the firm.
+   */
+  private static async oldA1002Stop(claim: ClaimRow): Promise<string | null> {
+    if (!(await a1002RanOut(claim))) return null;
+    await recheckA1002(claim.id);
+    return A1002_RAN_OUT;
   }
 
   /**
@@ -1446,7 +1499,9 @@ export class LawFirmService {
     });
     const ended = await this.endedStateOf(claimId);
     const stop = this.downloadStop(claim, ended);
-    const refused = stop ?? this.holdStop(claim);
+    const refused =
+      stop ?? this.holdStop(claim) ?? (await this.oldA1002Stop(claim));
+    const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
     const drv =
@@ -1528,6 +1583,13 @@ export class LawFirmService {
           isStopped(claim),
         /** On hold after a download; a posting can still be recorded. */
         dataCheck: isStopped(claim),
+        postingOpen: !postingRefused(hold, !!ended),
+        /** Resumed after an earlier download: that copy is not valid. */
+        dataCorrected:
+          !isStopped(claim) &&
+          !claim.lawFirmSubmittedAt &&
+          !ended &&
+          (await mustDownloadAgain(claimId)),
         download: refused
           ? { allowed: false as const, reason: refused }
           : gate.ok
@@ -1625,6 +1687,10 @@ export class LawFirmService {
       if (stop) throw new Error(`Invalid download: ${stop}`);
     };
     await refuseStopped(claim);
+    if (kind === 'package') {
+      const tooOld = await this.oldA1002Stop(claim);
+      if (tooOld) throw new Error(`Invalid download: ${tooOld}`);
+    }
 
     let key: string | null;
     let fileName: string;
@@ -2207,7 +2273,7 @@ export class LawFirmService {
       const docs = await this.loadClaimAttachments(claim.id);
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
-      const signature = await this.loadClientSignature(claim.signatureId);
+      const { signature, renewed } = await this.loadPackSignatures(claim);
       const pack = await buildSubmissionPack({
         aktenzeichen: opts.aktenzeichen,
         date: opts.date,
@@ -2220,13 +2286,62 @@ export class LawFirmService {
         payslipPdf: docs.payslip,
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
-        certifiedA1002Pdf: docs.certifiedA1002,
+        certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
+        renewed: renewed.papers,
       });
       bytes = pack.pdf;
       manifest = pack.manifest;
     }
 
     return { bytes, manifest };
+  }
+
+  /**
+   * What may stand on the signature lines of a pack, on any route: the
+   * online signature, and the papers that must not carry it because the
+   * client's details were corrected since. Every pack builder takes both
+   * from here. Throws when a new paper cannot be read: the pack must not
+   * fall back to the old signature.
+   */
+  static async loadPackSignatures(claim: Pick<ClaimRow, 'id' | 'signatureId'>) {
+    const files = await papersToRenew(claim.id);
+    const papers: Partial<
+      Record<'a1310' | 'poa' | 'reply', Uint8Array | null>
+    > = {};
+    for (const key of ['a1310', 'poa', 'reply'] as const) {
+      const documentId = files.get(key)?.evidenceDocumentId;
+      if (documentId === undefined) continue;
+      if (documentId === null) {
+        papers[key] = null;
+        continue;
+      }
+      const [row] = await db
+        .select({ s3Key: documents.s3Key, fileType: documents.fileType })
+        .from(documents)
+        .where(eq(documents.id, documentId))
+        .limit(1);
+      const pdf =
+        row &&
+        (await attachmentAsPdf(
+          new Uint8Array(await downloadFile(row.s3Key)),
+          row.fileType
+        ));
+      if (!pdf)
+        throw new Error(
+          'Invalid download: a newly signed paper of the client is not readable'
+        );
+      papers[key] = pdf;
+    }
+    return {
+      // On the direct route every form is signed online.
+      signature: files.has('direct_forms')
+        ? null
+        : await this.loadClientSignature(claim.signatureId),
+      renewed: {
+        papers,
+        a1002Missing: files.get('a1002')?.evidenceDocumentId === null,
+      },
+    };
   }
 
   /**
@@ -2425,6 +2540,17 @@ export class LawFirmService {
   ): Promise<{ releasedAt: Date; skipped?: true }> {
     const claim = await this.getClaimRow(claimId);
     if (!claim) throw new Error('Claim not found');
+    if (releasedByPersonOnly(claim)) {
+      if (!adminUserId)
+        throw new Error('Invalid release: a person has to release this case');
+      const r = await releaseByPerson(claimId, adminUserId, asOf);
+      if (!r.releasedAt)
+        throw new Error(r.message ?? 'Invalid release: not released');
+      return {
+        releasedAt: r.releasedAt,
+        ...(r.alreadyReleased ? { skipped: true as const } : {}),
+      };
+    }
     const route =
       claim.handlingRoute ?? defaultHandlingRoute(resolveCaseType(claim));
     if (route !== 'law_firm' || !claim.lawFirmId) {
@@ -2436,6 +2562,17 @@ export class LawFirmService {
     if (block) throw new Error(releaseBlockMessage(block, gate));
     const now = new Date();
     const released = await db.transaction(async (tx: any) => {
+      // Held or stopped since the gate was checked.
+      const [locked] = await tx
+        .select({
+          lawFirmStoppedAt: claimsTable.lawFirmStoppedAt,
+          lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+        })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (await waitsForFirm(claimId, tx))
+        throw new Error(releaseBlockMessage('correction_hold', gate));
       const updated = await tx
         .update(claimsTable)
         .set({
@@ -2455,6 +2592,14 @@ export class LawFirmService {
         )
         .returning({ id: claimsTable.id });
       if (updated.length === 0) return false;
+      await syncSignatureTask(tx, claimId, adminUserId);
+      if (isStopped(locked))
+        await askForNextUpdate(
+          tx,
+          claimId,
+          locked.lawFirmStoppedAt,
+          adminUserId
+        );
       await tx.insert(auditLogs).values({
         userId: adminUserId,
         action: 'law_firm_case_released',
@@ -2602,6 +2747,27 @@ export class LawFirmService {
         return row?.lawFirmReleasedAt && !row.lawFirmSubmittedAt ? row : null;
       };
       let claim = await released();
+      // The pack was reset or the case resumed since: the firm had one.
+      if (
+        claim &&
+        !claim.lawFirmDownloadedAt &&
+        resolveCaseType(claim) === 'drv_refund'
+      ) {
+        const last = await PackVersionsService.lastDownloaded(db, claimId);
+        if (last) {
+          await db
+            .update(claimsTable)
+            .set({ lawFirmDownloadedAt: last.firstDownloadedAt })
+            .where(
+              and(
+                eq(claimsTable.id, claimId),
+                isNull(claimsTable.lawFirmDownloadedAt),
+                isNull(claimsTable.lawFirmSubmittedAt)
+              )
+            );
+          claim = await released();
+        }
+      }
       if (claim && !claim.lawFirmDownloadedAt) {
         const { withdrawn } = await this.withdrawRelease(
           claimId,
@@ -2997,6 +3163,8 @@ export class LawFirmService {
     }
     const stopped = isStopped(claim);
     const postedAnyway = (!!ended || stopped) && !!claim.lawFirmDownloadedAt;
+    if (input.event === 'submitted' && stopped)
+      refusePostingDuringHold(await openCorrectionHold(claimId), !!ended);
     if (input.event === 'submitted' && claim.submissionHold && !postedAnyway) {
       throw new Error(
         'Invalid event: ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
@@ -3062,9 +3230,17 @@ export class LawFirmService {
           (await this.endedStateOf(claimId, tx)) !== ended)
       )
         return false;
+      const correction =
+        input.event === 'submitted' && stopped
+          ? await openCorrectionHold(claimId, tx)
+          : null;
+      refusePostingDuringHold(correction, !!ended);
       const posted =
         input.event === 'submitted'
-          ? await this.versionPosted(tx, claimId, postedAnyway, input)
+          ? await this.versionPosted(tx, claimId, postedAnyway, {
+              // What the firm told ATLAES counts before what the page shows.
+              packVersion: correction?.postedVersion ?? input.packVersion,
+            })
           : null;
       const updated = await tx
         .update(claimsTable)
@@ -3097,8 +3273,10 @@ export class LawFirmService {
         await postedWhileStopped(
           tx,
           claim,
+          correction,
           input.date!,
-          posted?.version ?? null
+          posted?.version ?? null,
+          userId
         );
       // The posting date alone; a client who withdrew gets no updates.
       if (input.event === 'submitted' && ended === 'withdrawn')
@@ -3183,6 +3361,9 @@ export class LawFirmService {
       }).catch(() => false);
     }
 
+    // Never refuses the posting; staff get a task (a1002-watch.ts).
+    if (input.event === 'submitted' && input.date)
+      await recheckA1002(claimId, input.date);
     if (input.event === 'submitted' && input.date && ended !== 'withdrawn') {
       await this.startClientUpdates(claimId, input.date);
     }
@@ -3355,6 +3536,7 @@ export class LawFirmService {
       return { previousDate, schedule };
     });
 
+    await recheckA1002(claimId, date);
     // The schedule never started (see startClientUpdates): start it now.
     if (!saved.schedule) await this.startClientUpdates(claimId, date, true);
     return {

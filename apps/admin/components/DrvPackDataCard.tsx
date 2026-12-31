@@ -11,6 +11,11 @@ import {
   type DrvPackDataValues,
   type DrvPackSex,
 } from '@/lib/admin-api';
+import { chargeKey } from '@/lib/deregistration-surcharge-api';
+import {
+  DeregistrationChargeNotice,
+  useDeregistrationCharge,
+} from '@/components/DeregistrationChargeNotice';
 import { Button, ErrorText, Field, inputClass } from '@/components/ui';
 
 const SEX_LABEL: Record<DrvPackSex, string> = {
@@ -99,9 +104,19 @@ function AbmeldungUpload({
   onUploaded: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const charge = useDeregistrationCharge(claimId);
+  // Never preset, also when the client ordered the service: the certificate
+  // can be one the client sent. Only a person knows who obtained it.
+  const [paidService, setPaidService] = useState(false);
   const upload = useMutation({
-    mutationFn: (file: File) => uploadAbmeldung(claimId, file),
-    onSuccess: () => {
+    mutationFn: (file: File) => uploadAbmeldung(claimId, file, paidService),
+    onSuccess: (result) => {
+      setPaidService(false);
+      // Null: the upload is saved, only the check of the charge failed.
+      if (result.charge)
+        queryClient.setQueryData(chargeKey(claimId), result.charge);
+      else queryClient.invalidateQueries({ queryKey: chargeKey(claimId) });
       if (fileRef.current) fileRef.current.value = '';
       onUploaded();
     },
@@ -119,6 +134,16 @@ function AbmeldungUpload({
         account. The address and move-out date are read from it and fill the
         empty fields below.
       </p>
+      <label className="mt-2 flex items-start gap-2 text-sm text-gray-800">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={paidService}
+          disabled={upload.isPending}
+          onChange={(e) => setPaidService(e.target.checked)}
+        />
+        We obtained it as the paid deregistration service (€50)
+      </label>
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <input
           ref={fileRef}
@@ -158,6 +183,7 @@ function AbmeldungUpload({
             </p>
           )}
           {r.packNote && <p className="text-xs text-amber-800">{r.packNote}</p>}
+          <DeregistrationChargeNotice charge={charge.data} />
         </div>
       )}
       {upload.isError && (

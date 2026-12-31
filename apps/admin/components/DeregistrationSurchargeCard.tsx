@@ -3,9 +3,14 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  chargeKey,
   getDeregistrationSurcharge,
   setDeregistrationSurcharge,
 } from '@/lib/deregistration-surcharge-api';
+import {
+  DeregistrationChargeNotice,
+  useDeregistrationCharge,
+} from '@/components/DeregistrationChargeNotice';
 import {
   Button,
   ErrorText,
@@ -38,6 +43,7 @@ export function DeregistrationSurchargeCard({
     queryKey: key,
     queryFn: () => getDeregistrationSurcharge(claimId),
   });
+  const charge = useDeregistrationCharge(claimId);
   const [reason, setReason] = useState('');
   const save = useMutation({
     mutationFn: (enabled: boolean) =>
@@ -45,6 +51,7 @@ export function DeregistrationSurchargeCard({
     onSuccess: (data) => {
       setReason('');
       queryClient.setQueryData(key, data);
+      queryClient.invalidateQueries({ queryKey: chargeKey(claimId) });
     },
   });
 
@@ -61,6 +68,7 @@ export function DeregistrationSurchargeCard({
   const amount = eur(s.appliedEur ?? s.amountEur);
   return wrap(
     <div className="space-y-3 text-sm">
+      <DeregistrationChargeNotice charge={charge.data} />
       <div className="flex flex-wrap items-center gap-3">
         <StatusDot tone={s.enabled ? 'wait' : 'neutral'}>
           {s.enabled

@@ -19,6 +19,7 @@ import { can } from '../../utils/staff-roles';
 import type { TaskViewer } from '../../utils/staff-tasks';
 import {
   claimCase,
+  heldAtFirm,
   isClientUpdateCase,
   isClosedCase,
   updatesOff,
@@ -50,6 +51,8 @@ import {
   findOffice,
   type PensionOfficeView,
 } from './offices';
+import { failedInRow } from './failed-calls';
+import type { ClientUpdateChoice } from './client-proposal';
 import { callItems, type CallItem } from './queue';
 import { suggestFollowUp, type Suggestion } from './suggest';
 
@@ -66,6 +69,10 @@ export interface CallHistoryEntry {
   outcome: string;
   /** Proposed for the client update; the client does not see it. */
   clientNote: string | null;
+  /** What the caller proposed; null: logged another way, or before. */
+  clientUpdate: ClientUpdateChoice | null;
+  /** A client update went out after it. */
+  told: boolean;
   uncertain: boolean;
   newOffice: string | null;
   loggedBy: string | null;
@@ -96,6 +103,8 @@ export interface CallCase extends CaseDatesView {
   directory: PensionOfficeView | null;
   communicationOwner: string;
   promisedUpdate: IsoDate | null;
+  /** The client gets updates on this case: ask what the call means. */
+  clientUpdates: boolean;
   /** Open calls on this case the viewer may log. */
   calls: CallItem[];
   history: CallHistoryEntry[];
@@ -197,6 +206,9 @@ export class OfficeCallsService {
           personReached: call?.personReached ?? null,
           outcome: c.outcome,
           clientNote: call?.clientNote ?? null,
+          clientUpdate:
+            (call?.clientUpdate as ClientUpdateChoice | null) ?? null,
+          told: !!call?.toldInTaskId,
           uncertain: c.uncertain,
           newOffice: c.newOffice,
           loggedBy: by ? (by.name ?? by.email) : c.loggedByName,
@@ -300,7 +312,7 @@ export class OfficeCallsService {
     const owner = row.communicationOwner || DEFAULT_COMMUNICATION_OWNER;
     const promised = updatesOff(row)
       ? openPromiseOf(row)
-      : row.clientUpdateStoppedAt
+      : row.clientUpdateStoppedAt || heldAtFirm(row)
         ? null
         : row.nextClientUpdateDue;
     // The request the client has to answer first, by the client's own date.
@@ -421,7 +433,10 @@ export class OfficeCallsService {
       communicationOwner: row.communicationOwner || DEFAULT_COMMUNICATION_OWNER,
       promisedUpdate: updatesOff(row)
         ? openPromiseOf(row)
-        : row.nextClientUpdateDue,
+        : heldAtFirm(row)
+          ? null
+          : row.nextClientUpdateDue,
+      clientUpdates: !updatesOff(row),
       ...view,
       calls,
       history,
@@ -493,6 +508,7 @@ export class OfficeCallsService {
           : null;
     return suggestFollowUp({
       reached: input.reached,
+      failedBefore: input.reached ? 0 : await failedInRow(db, input.itemKey),
       contactDate: input.contactDate,
       today,
       otherCall:
@@ -501,10 +517,13 @@ export class OfficeCallsService {
         )?.dueDate ?? null,
       scheduled: waiting ?? scheduled,
       submissionDate: active ? row.submissionDate : null,
-      promised: active ? row.nextClientUpdateDue : null,
+      promised: active && !heldAtFirm(row) ? row.nextClientUpdateDue : null,
       decisionMissing: !!input.itemKey?.startsWith('decision:'),
       closures,
-      rules,
+      // The letter task is for GPR cases only (./log.ts).
+      rules: isClientUpdateCase(row)
+        ? rules
+        : { ...rules, failedCallsBeforeLetter: Infinity },
     });
   }
 }

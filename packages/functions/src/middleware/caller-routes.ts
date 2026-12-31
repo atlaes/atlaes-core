@@ -176,7 +176,7 @@ export function callerContactProblem(input: {
     return 'Your role can log a call to the pension office or an unsuccessful attempt. Please ask a case manager to record anything else.';
   if (input.customerAction?.trim() || input.updateWarranted)
     return 'Your role cannot set a client task or prepare an e-mail to the client. Put it in the outcome and tell the case manager.';
-  // Shown in the client's account at once.
+  // Offered to the text of the next client update.
   if (input.summaryEn?.trim())
     return 'Your role cannot write to the client. Log the call under DRV calls and use "For the client update" there.';
   return null;

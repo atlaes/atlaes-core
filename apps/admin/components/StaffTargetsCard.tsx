@@ -17,9 +17,12 @@ const QUERY_KEY = ['admin-ops-settings'];
 const PREVIEW_KEY = ['staff-alert-preview'];
 const ROWS: [keyof StaffTaskTargetsSetting, string][] = [
   ['drv_letter', 'DRV letter: first review'],
+  ['letter_original', 'DRV letter: check the German original'],
   ['correction_review', 'Replacement document: check'],
   ['upload_check', 'Uploaded document: verify'],
+  ['identity_change_review', 'Change before the certificate: check'],
   ['client_request', 'Client needs help: answer'],
+  ['firm_release', 'Approved application: release to the firm'],
   ['application_review', 'New application: check'],
   ['eligibility_review', 'Free eligibility review: answer'],
   ['payout_alert', 'Payment check'],

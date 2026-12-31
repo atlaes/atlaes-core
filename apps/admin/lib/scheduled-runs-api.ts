@@ -5,7 +5,9 @@ export interface ScheduledJob {
   job: string;
   label: string;
   /** Every day at this time, UTC, e.g. "06:30". */
-  dailyAtUtc: string;
+  dailyAtUtc?: string;
+  /** Or every hour at this minute. */
+  hourlyAtMinute?: number;
   state:
     | 'ok'
     | 'problems'

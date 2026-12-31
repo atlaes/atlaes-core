@@ -4,8 +4,9 @@
  * handed to the firm at submission any more. Ops compare the passport,
  * signatures, the certified A1002 and the other uploads with the data the
  * client entered, then either
- *   - approve it: released to the firm now, or on the earliest filing date
- *     (file_from) when that is later, or
+ *   - approve it: a GPR case then waits for a person to release it
+ *     (firm-release.ts); others are released to the firm now, or on the
+ *     earliest filing date (file_from) when that is later, or
  *   - request a correction: the client gets an e-mail and a task in their
  *     account; their upload (optionally replacing one claim document, e.g.
  *     the A1002) puts the claim back up for the check.
@@ -52,11 +53,23 @@ import {
 import { mailBrandForClaim } from './mail-brand';
 import { adminClaimUrl } from './claim-holds';
 import { isStopped } from './firm-stop';
+import type { CheckState } from './claim-check-rules';
+import {
+  checksOf,
+  filesChanged,
+  mustBeChecked,
+  recordApproval,
+  type A1002View,
+} from './claim-checks';
+import { gprGateOf, releasedByPersonOnly, withFirm } from './firm-release';
+import { watchReleases } from './a1002-watch';
+import { closeReleaseTaskUnlessReady } from './staff-tasks/release-ready';
 import {
   cleanChecklist,
   DOCUMENT_ROLE_LABELS,
   fileFromConfirmDue,
   futureFileFrom,
+  IDENTITY_CHANGE_UNCHECKED,
   isoToday,
   isReplaceableRole,
   releaseBlockMessage,
@@ -70,6 +83,13 @@ import { GPR_ELIG_SIGNUP_TYPE } from './leads/gpr-eligibility';
 import { isSurvivorClaim } from './survivor-claim';
 import { StaffTaskSources } from './staff-tasks/sources';
 import { hasEffectiveWithdrawal } from './contract-withdrawal';
+import {
+  hasUncheckedChange,
+  fileFromMail,
+  hasIdentityWindow,
+  windowForNewDate,
+  type FileFromMail,
+} from './identity-window/state';
 import { getOrder, isOrderFirst, missingPapersOf, ORDER_FIRST } from './orders';
 import { markOrderPaperStep, startCheckIfComplete } from './order-papers';
 import {
@@ -120,9 +140,17 @@ export interface ReviewState {
   approvedBy: string | null;
   checklist: ReviewChecklistItem[];
   checked: Record<string, true>;
+  /** GPR: every point with its answer (claim-checks.ts); null for others. */
+  checks: CheckState[] | null;
+  /** GPR: the certification date and how long the form can be filed. */
+  a1002: A1002View | null;
+  /** GPR: approval does not release it; a person does. */
+  releasedByPerson: boolean;
   note: string | null;
   fileFrom: string | null;
   fileFromConfirmSentAt: Date | null;
+  /** The e-mail that still follows before that date. */
+  fileFromMail: FileFromMail;
   /** The first correction asked of the client, while open. */
   correction: ReviewCorrection | null;
   /** All of them: still with the client, or back and to be checked. */
@@ -224,7 +252,11 @@ export class ClaimReviewService {
     const survivor = isSurvivorClaim(row);
     const { gateInputOf, releaseBlockOf } = await import('./law-firm');
     const gate = gateInputOf(row);
-    const block = await releaseBlockOf(row);
+    const byPerson = releasedByPersonOnly(row);
+    const gpr = byPerson && !withFirm(row) ? await gprGateOf(row) : null;
+    const checks = gpr?.checks ?? (byPerson ? await checksOf(row) : null);
+    const ordinary = gpr ? null : await releaseBlockOf(row);
+    const block = gpr ? gpr.block : ordinary;
     const corrections = await this.correctionsOf(row, survivor);
     let approvedBy: string | null = null;
     if (row.reviewApprovedBy) {
@@ -246,10 +278,20 @@ export class ClaimReviewService {
       statusAt: row.reviewStatusAt ?? null,
       approvedBy,
       checklist: reviewChecklistFor(caseType, survivor),
-      checked: cleanChecklist(caseType, row.reviewChecklist, survivor),
+      checked: checks
+        ? Object.fromEntries(
+            checks.states
+              .filter((s) => s.answer === 'ok')
+              .map((s) => [s.key, true as const])
+          )
+        : cleanChecklist(caseType, row.reviewChecklist, survivor),
+      checks: checks?.states ?? null,
+      a1002: checks?.a1002 ?? null,
+      releasedByPerson: byPerson,
       note: row.reviewNote ?? null,
       fileFrom: row.fileFrom ?? null,
       fileFromConfirmSentAt: row.fileFromConfirmSentAt ?? null,
+      fileFromMail: await fileFromMail(row),
       correction: corrections[0] ?? null,
       corrections,
       severalCorrections: mailBrandForClaim(row) === 'gpr',
@@ -260,7 +302,11 @@ export class ClaimReviewService {
         firmSubmittedAt: row.lawFirmSubmittedAt ?? null,
         stoppedAt: isStopped(row) ? row.lawFirmStoppedAt : null,
         block,
-        blockMessage: block ? releaseBlockMessage(block, gate) : null,
+        blockMessage: gpr
+          ? gpr.message
+          : ordinary
+            ? releaseBlockMessage(ordinary, gate)
+            : null,
       },
       canResetPack: !!row.submissionPackS3Key && !row.lawFirmSubmittedAt,
       packByHand: survivor,
@@ -320,7 +366,8 @@ export class ClaimReviewService {
     if (row.reviewStatus) return;
     const fileFrom =
       row.fileFrom ??
-      (resolveCaseType(row) === 'drv_refund'
+      // The check was about the person's own refund, not a late spouse's.
+      (resolveCaseType(row) === 'drv_refund' && !isSurvivorClaim(row)
         ? await this.fileFromLead(row.userId)
         : null);
     const now = new Date();
@@ -366,7 +413,9 @@ export class ClaimReviewService {
         'Compare the passport, signatures and uploads with the data the client entered, then approve the claim or ask the client for a correction. The law firm only sees it after approval.',
         ...(fileFrom
           ? [
-              `Earliest filing date: ${fileFrom}. An approved claim goes to the firm on that day.`,
+              releasedByPersonOnly(row)
+                ? `Earliest filing date: ${fileFrom}. Staff release an approved claim to the firm from that day.`
+                : `Earliest filing date: ${fileFrom}. An approved claim goes to the firm on that day.`,
             ]
           : []),
       ],
@@ -404,7 +453,7 @@ export class ClaimReviewService {
    * have two). A date too many only holds the claim, and ops can clear it;
    * a missed one could send the claim to the firm too early.
    */
-  private static async fileFromLead(userId: string): Promise<string | null> {
+  static async fileFromLead(userId: string): Promise<string | null> {
     const [u] = await db
       .select({ email: users.email })
       .from(users)
@@ -434,8 +483,11 @@ export class ClaimReviewService {
   }
 
   /**
-   * Ops approve the claim. A correction task still open is closed. The
-   * claim goes to the firm now, or on its filing date (daily cron).
+   * Ops approve the claim. A correction task still open is closed. Refused
+   * while a point of the checklist is open: for GPR the answers saved for
+   * the current files count, not what the call says; others send their
+   * ticks. GPR then waits for a person to release it; other claims go to
+   * the firm now, or on their filing date (daily cron).
    */
   static async approve(
     claimId: string,
@@ -468,13 +520,33 @@ export class ClaimReviewService {
           .join(', ')}`
       );
     }
-    const checked = cleanChecklist(
+    const gpr = releasedByPersonOnly(row);
+    const ticks = cleanChecklist(
       resolveCaseType(row),
       input.checklist,
       isSurvivorClaim(row)
     );
+    const open = gpr
+      ? []
+      : reviewChecklistFor(resolveCaseType(row)).filter((i) => !ticks[i.key]);
+    if (open.length > 0) {
+      throw new Error(
+        `Invalid review: not checked yet: ${open.map((i) => i.label).join('; ')}`
+      );
+    }
     const now = new Date();
     await db.transaction(async (tx: any) => {
+      const [locked]: ClaimRow[] = await tx
+        .select()
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claimId))
+        .for('update');
+      if (locked.reviewStatus === 'approved') {
+        throw new Error('Invalid review: the claim is already approved');
+      }
+      if (await hasUncheckedChange(claimId, tx))
+        throw new Error(`Invalid review: ${IDENTITY_CHANGE_UNCHECKED}`);
+      const checked = gpr ? await mustBeChecked(tx, locked) : ticks;
       await tx
         .update(claimsTable)
         .set({
@@ -502,6 +574,7 @@ export class ClaimReviewService {
           closedTasks: closed,
         }
       );
+      if (gpr) await recordApproval(tx, claimId, adminUserId);
       await StaffTaskSources.reviewChanged(tx, claimId, {
         actorId: adminUserId,
         reason: 'Claim approved',
@@ -713,6 +786,12 @@ export class ClaimReviewService {
     claimId: string,
     adminUserId: string
   ): Promise<boolean> {
+    // A pack the firm has cannot be called back: held in its portal instead.
+    const { CorrectionHoldsService } = await import('./correction-holds');
+    if (
+      await CorrectionHoldsService.holdForClientCorrection(claimId, adminUserId)
+    )
+      return true;
     const { LawFirmService } = await import('./law-firm');
     const { withdrawn } = await LawFirmService.withdrawRelease(
       claimId,
@@ -965,6 +1044,8 @@ export class ClaimReviewService {
           updatedAt: now,
         })
         .where(eq(claimsTable.id, claimId));
+      if (fileFrom && fileFrom !== row.fileFrom)
+        await windowForNewDate(row, fileFrom, tx);
       await this.record(
         tx,
         row,
@@ -972,6 +1053,10 @@ export class ClaimReviewService {
         'review_file_from_set',
         { fileFrom, previous: row.fileFrom ?? null }
       );
+      await closeReleaseTaskUnlessReady(tx, claimId, {
+        actorId: adminUserId,
+        reason: 'The filing date was changed',
+      });
     });
     const { LawFirmService } = await import('./law-firm');
     return LawFirmService.releaseIfReady(claimId, adminUserId);
@@ -1042,6 +1127,10 @@ export class ClaimReviewService {
       await syncUploadTask(tx, claimId, {
         actorId: adminUserId,
         reason: 'Replaced by staff',
+      });
+      await filesChanged(tx, claimId, {
+        actorId: adminUserId,
+        reason: `${roleLabel(role)} replaced by ATLAES`,
       });
       return doc.id as string;
     });
@@ -1125,11 +1214,14 @@ export class ClaimReviewService {
 
   /**
    * Daily: approved claims whose filing date has come (or whose release
-   * failed earlier) go to the firm; clients waiting for their filing date
-   * get the "nothing changed?" mail about two months before it.
+   * failed earlier) go to the firm; a GPR claim gets a staff task to
+   * release it instead. Clients waiting for their filing date get the
+   * "nothing changed?" mail about two months before it.
    */
   static async runDaily(now = new Date()): Promise<{
     released: number;
+    /** GPR claims waiting for a person to release them. */
+    readyForRelease: number;
     confirmationsSent: number;
   }> {
     const today = isoToday(now);
@@ -1178,6 +1270,15 @@ export class ClaimReviewService {
       }
     }
 
+    let readyForRelease = 0;
+    try {
+      readyForRelease = await watchReleases(now);
+    } catch (error) {
+      logger.error('Release tasks not opened', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
     const waiting = await db
       .select()
       .from(claimsTable)
@@ -1208,6 +1309,8 @@ export class ClaimReviewService {
         })
       )
         continue;
+      // Orders get the one invitation instead (services/identity-window).
+      if (await hasIdentityWindow(row.id)) continue;
       const ctx = await ClientMessagesService.getContext(row.id);
       if (!ctx?.to) continue;
       const sent = await sendFileFromConfirmEmail(ctx.to, {
@@ -1234,7 +1337,7 @@ export class ClaimReviewService {
       });
       confirmationsSent++;
     }
-    return { released, confirmationsSent };
+    return { released, readyForRelease, confirmationsSent };
   }
 }
 

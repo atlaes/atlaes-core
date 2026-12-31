@@ -9,6 +9,7 @@ import {
   startMistralDeadline,
   type MistralDeadline,
 } from './mistral-chat';
+import { logger } from '../utils/logger';
 
 const originalFetch = global.fetch;
 
@@ -103,6 +104,27 @@ describe('postMistralChat', () => {
       ]);
     }
   );
+
+  it('logs the status and the request id of a rejection, never its body', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockReturnValue(logger as never);
+    const secret = 'Sehr geehrte Frau Muster';
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: secret }), {
+          status: 422,
+          headers: { 'mistral-correlation-id': 'req-1' },
+        })
+      )
+      .mockResolvedValueOnce(ok());
+    await call();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(secret);
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ status: 422, requestId: 'req-1' })
+    );
+    warn.mockRestore();
+  });
 
   it('returns a key error (401) at once', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(fail(401));

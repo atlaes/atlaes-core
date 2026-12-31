@@ -2,6 +2,9 @@ import apiClient from './api';
 import type { ClaimCaseType } from './admin-api';
 import type { TaskPerson } from './staff-tasks-api';
 
+/** What a call means for the client: tell them now, with the next update. */
+export type ClientUpdateChoice = 'now' | 'next' | 'none';
+
 /** Pension office calls (backend routes/office-calls-admin.ts). */
 export interface CallItem {
   key: string;
@@ -44,6 +47,9 @@ export interface CallHistoryEntry {
   personReached: string | null;
   outcome: string;
   clientNote: string | null;
+  clientUpdate: ClientUpdateChoice | null;
+  /** A client update went out after it. */
+  told: boolean;
   uncertain: boolean;
   newOffice: string | null;
   loggedBy: string | null;
@@ -132,6 +138,7 @@ export interface CallCase extends CaseDates {
   directory: PensionOffice | null;
   communicationOwner: string;
   promisedUpdate: string | null;
+  clientUpdates: boolean;
   calls: CallItem[];
   history: CallHistoryEntry[];
   contacts: CaseContacts;
@@ -168,6 +175,8 @@ export interface LogCallInput {
     agreed: boolean;
     reason: string | null;
   } | null;
+  clientUpdate: ClientUpdateChoice | null;
+  askForLetter: boolean;
   clientTask: {
     reason: string;
     dueDate: string;

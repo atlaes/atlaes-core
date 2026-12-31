@@ -4,13 +4,16 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, RotateCcw, Upload } from 'lucide-react';
 import {
+  answerReviewCheck,
   approveReview,
   closeCorrection,
   getReview,
   previewPackUrl,
   replaceClaimDocument,
+  releaseToFirmByPerson,
   requestCorrection,
   resetFirmPack,
+  saveA1002Date,
   setFileFrom,
   type ReviewState,
 } from '@/lib/review-api';
@@ -22,7 +25,14 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
+import { FILE_FROM_MAIL } from '@/lib/identity-window-rules';
 import { approvalStop } from '@/lib/order-rules';
+import {
+  checksOpen,
+  releaseButton,
+  releaseResultText,
+} from '@/lib/review-check-rules';
+import { ReviewChecks } from '@/components/ReviewChecks';
 import type { ViewerDoc } from '@/components/DocumentViewer';
 
 interface CorrectionItem {
@@ -46,14 +56,23 @@ const BLOCK_HINT: Record<string, string> = {
     'Waiting for the certified A1002. The check starts with the upload.',
   unchecked_upload:
     'An upload needs a look first: see “Order and uploads” on this page.',
+  identity_change_unchecked:
+    'The client reported a change. Check it before the case goes on.',
   file_from: 'Checked. It goes to the firm on its earliest filing date.',
+};
+/** A GPR case is released by a person. */
+const GPR_HINT: Record<string, string> = {
+  hold: 'Resolve the hold first; then the case can be released.',
+  file_from:
+    'Checked. It can be released from its earliest filing date; you get a task on that day.',
 };
 
 /**
  * Claim page: the ATLAES check before the law firm (15 Dec 2026). Ops
  * compare the passport, signatures and uploads with what the client
- * entered, preview the pack the firm will get, then approve the claim (it
- * goes to the firm now, or on its earliest filing date) or ask the client
+ * entered, preview the pack the firm will get, then approve the claim (a
+ * GPR case then waits for “Release to the law firm”; others go to the firm
+ * now, or on their earliest filing date) or ask the client
  * for a correction (e-mail + a task in their account; their upload can
  * replace one document). Ops can also replace a document themselves and
  * discard a pack the firm has not sent yet. Renders nothing for claims
@@ -104,11 +123,34 @@ export function ClaimReviewCard({
         data,
         data.release.released && !data.release.stoppedAt
           ? 'Approved and released to the law firm.'
-          : data.release.block === 'file_from'
+          : data.release.block === 'file_from' && !data.releasedByPerson
             ? `Approved. It goes to the firm on ${formatDate(data.fileFrom)}.`
             : data.release.block === 'survivor_pack'
               ? 'Approved. Not released: the paperwork is prepared by hand.'
-              : 'Approved.'
+              : data.releasedByPerson
+                ? 'Approved. Not released yet: that is a separate step.'
+                : 'Approved.'
+      ),
+  });
+  const answer = useMutation({
+    mutationFn: (input: Parameters<typeof answerReviewCheck>[1]) =>
+      answerReviewCheck(claimId, input),
+    onSuccess: (data) => done(data),
+  });
+  const certified = useMutation({
+    mutationFn: (input: Parameters<typeof saveA1002Date>[1]) =>
+      saveA1002Date(claimId, input),
+    onSuccess: (data) => done(data, 'Certification date saved.'),
+  });
+  const release = useMutation({
+    mutationFn: async (askClient: boolean) => {
+      const result = await releaseToFirmByPerson(claimId, askClient);
+      return { result, review: await getReview(claimId) };
+    },
+    onSuccess: (r) =>
+      done(
+        r.review,
+        releaseResultText(r.result, (d) => formatDate(d, true))
       ),
   });
   const ask = useMutation({
@@ -185,6 +227,9 @@ export function ClaimReviewCard({
 
   const busy =
     approve.isPending ||
+    answer.isPending ||
+    certified.isPending ||
+    release.isPending ||
     ask.isPending ||
     close.isPending ||
     fileFrom.isPending ||
@@ -192,6 +237,9 @@ export function ClaimReviewCard({
     reset.isPending;
   const error =
     approve.error ??
+    answer.error ??
+    certified.error ??
+    release.error ??
     ask.error ??
     close.error ??
     fileFrom.error ??
@@ -204,8 +252,17 @@ export function ClaimReviewCard({
       : s.status === 'changes_requested'
         ? 'wait'
         : 'info';
-  const stop = approvalStop(s);
-  const allTicked = s.checklist.every((i) => ticked[i.key]);
+  const stop =
+    approvalStop(s) ??
+    (s.release.block === 'identity_change_unchecked'
+      ? BLOCK_HINT.identity_change_unchecked
+      : null);
+  const notChecked = s.checks
+    ? checksOpen(s.checks)
+    : s.checklist.every((i) => ticked[i.key])
+      ? null
+      : 'Tick every check first';
+  const firm = releaseButton(s);
   const pickReplacement = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -226,10 +283,14 @@ export function ClaimReviewCard({
         )}
         <span className="text-xs text-gray-500">
           {s.release.released
-            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. Approve only when the firm has confirmed that it did not post the pack.` : ''}`
-            : s.release.block && BLOCK_HINT[s.release.block]
-              ? BLOCK_HINT[s.release.block]
-              : 'Not visible to the law firm until approved.'}
+            ? `With the firm since ${formatDate(s.release.releasedAt, true)}${s.release.downloadedAt ? `, pack downloaded ${formatDate(s.release.downloadedAt, true)}` : ''}${sent ? `, sent ${formatDate(s.release.firmSubmittedAt)}` : ''}${s.release.stoppedAt ? `. Stopped ${formatDate(s.release.stoppedAt, true)}: the portal shows “Versand gesperrt”. It goes back only with “Resume submission”, after the firm’s answer is recorded.` : ''}`
+            : s.release.block && s.releasedByPerson && GPR_HINT[s.release.block]
+              ? GPR_HINT[s.release.block]
+              : s.releasedByPerson && s.status === 'approved'
+                ? 'Approved, not released to the law firm yet.'
+                : s.release.block && BLOCK_HINT[s.release.block]
+                  ? BLOCK_HINT[s.release.block]
+                  : 'Not visible to the law firm until approved.'}
         </span>
       </div>
 
@@ -311,7 +372,24 @@ export function ClaimReviewCard({
         </div>
       )}
 
-      {s.status !== 'approved' && (
+      {s.checks && (
+        <ReviewChecks
+          state={s}
+          busy={busy}
+          onAnswer={(check, value, note) =>
+            answer.mutate({
+              item: check.key,
+              answer: value,
+              note,
+              seen: check.version,
+            })
+          }
+          onCertifiedOn={(certifiedOn) =>
+            certified.mutate({ certifiedOn, seen: s.a1002?.version ?? '' })
+          }
+        />
+      )}
+      {!s.checks && s.status !== 'approved' && (
         <fieldset className="space-y-1.5">
           <legend className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">
             Checked
@@ -336,13 +414,13 @@ export function ClaimReviewCard({
         <div className="flex flex-wrap gap-2">
           <Button
             variant="primary"
-            disabled={busy || !allTicked || !!stop}
-            title={stop ?? (allTicked ? undefined : 'Tick every check first')}
+            disabled={busy || !!notChecked || !!stop}
+            title={stop ?? notChecked ?? undefined}
             onClick={() => approve.mutate()}
           >
             {approve.isPending
               ? 'Approving…'
-              : s.packByHand
+              : s.packByHand || s.releasedByPerson
                 ? 'Approve'
                 : 'Approve and release to the firm'}
           </Button>
@@ -352,6 +430,25 @@ export function ClaimReviewCard({
           >
             Ask the client for a correction
           </Button>
+        </div>
+      )}
+      {s.checks && s.status !== 'approved' && notChecked && (
+        <p className="text-xs text-gray-500">{notChecked}.</p>
+      )}
+      {firm && !correction && (
+        <div className="space-y-1">
+          <Button
+            variant="primary"
+            disabled={busy || !!firm.stop}
+            onClick={() => release.mutate(firm.askClient)}
+          >
+            {release.isPending ? 'Working…' : firm.label}
+          </Button>
+          {(firm.stop ?? firm.warning) && (
+            <p className="text-xs text-amber-700">
+              {firm.stop ?? firm.warning}
+            </p>
+          )}
         </div>
       )}
       {s.status === 'approved' && !sent && !correction && (
@@ -521,9 +618,11 @@ export function ClaimReviewCard({
           <p className="mt-1 text-xs text-gray-500">
             {s.packByHand
               ? 'For your reference: this claim is not released automatically.'
-              : s.fileFrom
-                ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : 'The client gets an “anything changed?” e-mail two months before.'}`
-                : 'Empty: released as soon as it is checked.'}
+              : s.releasedByPerson
+                ? `${s.fileFrom ? 'You can release it from this day once it is approved.' : 'Empty: you can release it once it is approved.'}${s.fileFromConfirmSentAt ? ` “Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : s.fileFrom ? ` ${FILE_FROM_MAIL[s.fileFromMail]}` : ''}`
+                : s.fileFrom
+                  ? `Released on this day once checked. ${s.fileFromConfirmSentAt ? `“Anything changed?” e-mail sent ${formatDate(s.fileFromConfirmSentAt)}.` : FILE_FROM_MAIL[s.fileFromMail]}`
+                  : 'Empty: released as soon as it is checked.'}
           </p>
         </div>
         <div>

@@ -20,6 +20,9 @@ vi.mock('./services/law-firm', () => ({
 vi.mock('./services/claim-review', () => ({
   ClaimReviewService: { runDaily: h.step('review', null) },
 }));
+vi.mock('./services/identity-window', () => ({
+  sendIdentityInvitations: h.step('invitations', { sent: 0, failed: 0 }),
+}));
 vi.mock('./services/client-updates', () => ({
   ClientUpdatesService: { runDaily: () => h.runDaily() },
 }));
@@ -53,7 +56,13 @@ describe('client updates cron', () => {
   it('checks the staff tasks after the client updates', async () => {
     h.runDaily.mockImplementation(h.step('updates', { warnings: [] }));
     const res = await handler({});
-    expect(h.order).toEqual(['overdue', 'review', 'updates', 'tasks']);
+    expect(h.order).toEqual([
+      'overdue',
+      'review',
+      'invitations',
+      'updates',
+      'tasks',
+    ]);
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).staffTasks).toEqual(h.tasks);
     expect(await lastRun()).toMatchObject({

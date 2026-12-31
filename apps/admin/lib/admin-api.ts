@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { DeregistrationCharge } from './deregistration-charge-rules';
 import type {
   CaseEventEntry,
   CorrespondenceItem,
@@ -775,6 +776,8 @@ export interface AbmeldungAttachResult {
     'germanStreet' | 'germanPostalCode' | 'germanCity' | 'moveOutDate'
   >;
   packNote: string | null;
+  /** Whether the paid service still lacks its charge; null: not known. */
+  charge: DeregistrationCharge | null;
 }
 
 /**
@@ -783,10 +786,13 @@ export interface AbmeldungAttachResult {
  */
 export async function uploadAbmeldung(
   claimId: string,
-  file: File
+  file: File,
+  /** ATLAES obtained it as the paid service. */
+  paidService: boolean
 ): Promise<AbmeldungAttachResult> {
   const form = new FormData();
   form.append('file', file);
+  form.append('paidService', String(paidService));
   const { data } = await apiClient.post(
     `/admin/claims/${claimId}/abmeldung`,
     form,

@@ -29,7 +29,12 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   ],
   postingDate: [`POST ${CLAIM}/law-firm/posting-date`],
   hold: [`POST ${CLAIM}/submission-hold/resolve`],
+  correctionHold: ['open', 'answer', 'resume', 'settle'].map(
+    (a) => `POST /api/admin/correction-holds/claims/c1/${a}`
+  ),
   review: [
+    'PUT /api/admin/review/claims/c1/checks',
+    'PUT /api/admin/review/claims/c1/a1002-date',
     'POST /api/admin/review/claims/c1/approve',
     'POST /api/admin/review/claims/c1/request-correction',
     'POST /api/admin/review/claims/c1/close-correction',
@@ -45,6 +50,9 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     ),
   ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
+  identity: ['', '/preview', '/k1/papers'].map(
+    (p) => `POST /api/admin/identity-corrections/claims/c1${p}`
+  ),
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
   directSubmission: [

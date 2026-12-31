@@ -26,6 +26,7 @@ import {
   type EligibilityLeadStatus,
   type SignupState,
 } from '@/lib/eligibility-leads-api';
+import { ApplicationReminders } from '@/components/ApplicationReminders';
 import {
   changeQuery,
   changeTab,
@@ -185,7 +186,9 @@ export default function EligibilityLeadsPage() {
         {TABS.map((t) => (
           <button
             key={t.kind}
-            onClick={() => setQuery((q) => ({ ...changeTab(q, t.kind), id: undefined }))}
+            onClick={() =>
+              setQuery((q) => ({ ...changeTab(q, t.kind), id: undefined }))
+            }
             className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm ${
               kind === t.kind
                 ? 'border-brand-dark font-medium text-brand-dark'
@@ -439,8 +442,13 @@ function SignupLine({
       <span>Last activity: {formatDate(s.lastActivityAt, true)}</span>
       <span>Last completed step: {s.lastStep?.label ?? 'none'}</span>
       {s.accountEmail && <span>E-mail now: {s.accountEmail}</span>}
-      {/* GAP, to-do 43: the e-mails after 24 hours and 7 days do not exist
-          yet. Show their status here once they do. */}
+      {s.claimId && s.reminders && (
+        <ApplicationReminders
+          claimId={s.claimId}
+          open={s.state !== 'order_placed' && s.state !== 'ended'}
+          status={s.reminders}
+        />
+      )}
       {s.claimId ? (
         <Link
           href={`/claims/${s.claimId}`}

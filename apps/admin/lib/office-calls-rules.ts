@@ -8,6 +8,7 @@ import type {
   CallItem,
   CallSuggestion,
   CaseDate,
+  ClientUpdateChoice,
   ContactFields,
   Elapsed,
   LogCallInput,
@@ -109,6 +110,9 @@ export interface CallForm {
   nextTime: string;
   nextAgreed: boolean;
   nextReason: string;
+  /** Null until the person changes it: the suggestion applies. */
+  clientUpdate: ClientUpdateChoice | null;
+  askForLetter: boolean;
   clientTask: boolean;
   clientReason: string;
   clientDue: string;
@@ -131,6 +135,8 @@ export const emptyForm = (today: string, itemKey: string): CallForm => ({
   nextTime: '',
   nextAgreed: false,
   nextReason: '',
+  clientUpdate: null,
+  askForLetter: true,
   clientTask: false,
   clientReason: '',
   clientDue: '',
@@ -142,6 +148,41 @@ export const nextDateOf = (
   f: Pick<CallForm, 'nextDate'>,
   s: Pick<CallSuggestion, 'dueDate'> | undefined
 ) => f.nextDate ?? s?.dueDate ?? '';
+
+/** Suggested from the outcome; the person can choose another one. */
+export function suggestClientUpdate(
+  f: Pick<
+    CallForm,
+    'reached' | 'uncertain' | 'newOffice' | 'correctsContactId'
+  >,
+  history: { reached: boolean }[]
+): { choice: ClientUpdateChoice; reason: string } {
+  if (f.reached !== 'yes')
+    return { choice: 'none', reason: 'nobody was reached' };
+  if (f.correctsContactId)
+    return { choice: 'now', reason: 'an earlier answer was corrected' };
+  if (f.newOffice.trim())
+    return { choice: 'now', reason: 'another office has the case' };
+  if (f.uncertain)
+    return {
+      choice: 'now',
+      reason: 'a new estimate: the case manager decides what is safe to say',
+    };
+  if (!history.some((h) => h.reached))
+    return { choice: 'now', reason: 'the first answer from the office' };
+  return { choice: 'next', reason: 'no change since the last answer' };
+}
+
+/** Null: the client gets no updates on this case, nothing to choose. */
+export const clientUpdateOf = (
+  f: CallForm,
+  data: { clientUpdates: boolean; history: { reached: boolean }[] }
+): ClientUpdateChoice | null =>
+  !data.clientUpdates
+    ? null
+    : f.reached !== 'yes'
+      ? 'none'
+      : (f.clientUpdate ?? suggestClientUpdate(f, data.history).choice);
 
 /** Why the form cannot be saved yet; null: it can. */
 export function missing(f: CallForm, nextDate: string): string | null {
@@ -163,7 +204,8 @@ const text = (v: string) => v.trim() || null;
 export function toInput(
   f: CallForm,
   nextDate: string,
-  requestId: string
+  requestId: string,
+  clientUpdate: ClientUpdateChoice | null = null
 ): LogCallInput {
   // The fields for an answer are hidden otherwise, and may still hold text.
   const reached = f.reached === 'yes';
@@ -194,6 +236,8 @@ export function toInput(
           reason: text(f.nextReason),
         }
       : null,
+    clientUpdate,
+    askForLetter: f.askForLetter,
     clientTask: f.clientTask
       ? {
           reason: f.clientReason.trim(),

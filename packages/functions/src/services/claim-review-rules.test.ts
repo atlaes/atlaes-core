@@ -168,11 +168,11 @@ describe('checklist', () => {
     const drv = reviewChecklistFor('drv_refund').map((i) => i.key);
     const bav = reviewChecklistFor('bav_cashout').map((i) => i.key);
     expect(drv).toEqual(
-      expect.arrayContaining(['passport', 'signatures', 'a1002'])
+      expect.arrayContaining(['passport', 'signatures', 'a1002_identity'])
     );
     expect(drv).not.toContain('provider');
     expect(bav).toEqual(expect.arrayContaining(['passport', 'provider']));
-    expect(bav).not.toContain('a1002');
+    expect(bav).not.toContain('a1002_identity');
   });
 
   it('checks the certificates instead of the Abmeldung for a survivor', () => {
@@ -181,7 +181,12 @@ describe('checklist', () => {
       'passport',
       'signatures',
       'bank',
-      'a1002',
+      'a1002_identity',
+      'a1002_client_signature',
+      'a1002_date',
+      'a1002_certification',
+      'a1002_official_signature',
+      'a1002_official_stamp',
       'late_spouse',
       'marriage_certificate',
     ]);

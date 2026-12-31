@@ -17,6 +17,7 @@ import {
   type MailBrand,
 } from './mail-brand';
 import { mailbox } from '../utils/mail-headers';
+import { personalSignoff, type PersonalSignoff } from './personal-signoff';
 import { OpsSettingsService } from './ops-settings';
 
 const REGION = env.SES_REGION;
@@ -659,6 +660,8 @@ interface BrandedEmail {
   brand?: MailBrand;
   /** Sign-off line in the GPR layout (MAIL_BRANDS[brand].team); none if unset. */
   signature?: string;
+  /** GPR: a person's sign-off and name instead of the team's. */
+  personal?: { fromName: string; signoff: PersonalSignoff };
   /** Where the recipient's reply goes; default: no Reply-To header. */
   replyTo?: string | null;
   /** 'de' for the law firm's portal mails; default English. */
@@ -702,6 +705,7 @@ export function gprBrandedEmail(email: BrandedEmail): PayoutEmailContent {
     blocks,
     closing: '',
     signature: email.signature ?? '',
+    ...(email.personal ? { customSignoff: email.personal.signoff } : {}),
     ...(email.lang ? { lang: email.lang } : {}),
   };
 }
@@ -816,7 +820,12 @@ async function sendBrandedEmail(
   try {
     await sesClient.send(
       new SendEmailCommand({
-        Source: mailbox(named?.fromName ?? MAIL_BRANDS[brand].name, FROM_EMAIL),
+        Source: mailbox(
+          email.personal?.fromName ??
+            named?.fromName ??
+            MAIL_BRANDS[brand].name,
+          FROM_EMAIL
+        ),
         Destination: { ToAddresses: splitRecipients(to) },
         ReplyToAddresses: email.replyTo
           ? splitRecipients(email.replyTo)
@@ -927,12 +936,23 @@ export async function sendClientMessageEmail(
     body: string;
     brand: MailBrand;
     replyTo?: string | null;
+    /** The person who took over the contact; the text ends with their name. */
+    signer?: { name: string; headshotUrl: string | null } | null;
   }
 ): Promise<boolean> {
   const paragraphs = message.body
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean);
+  const personal = message.signer
+    ? {
+        fromName: message.signer.name,
+        signoff: personalSignoff(
+          paragraphs.pop() ?? '',
+          message.signer.headshotUrl
+        ),
+      }
+    : undefined;
   return sendBrandedEmail(
     to,
     {
@@ -940,6 +960,7 @@ export async function sendClientMessageEmail(
       subject: message.subject,
       heading: message.subject,
       paragraphs,
+      personal,
       replyTo: message.replyTo ?? gprReplyTo(message.brand),
     },
     'client message'

@@ -12,6 +12,7 @@ import { isE2eTestAddress } from '../../../utils/e2e';
 import { splitRecipients } from '../../../utils/email-recipients';
 import { isLinked } from '../../../utils/sst-links';
 import { mailbox } from '../../../utils/mail-headers';
+import { personalSignoff } from '../../personal-signoff';
 
 const sesClient = new SESClient({ region: env.SES_REGION });
 // Backend and crons alike (a Lambda gets no SST_RESOURCE_* env vars).
@@ -36,9 +37,13 @@ export function renderClientUpdateHtml(input: {
   subject: string;
   paragraphs: string[];
   button?: { label: string; url: string } | null;
+  photo?: string | null;
 }): string {
   const blocks = input.paragraphs
-    .map((p) => {
+    .map((p, i) => {
+      // The last paragraph is the sign-off.
+      if (input.photo && i === input.paragraphs.length - 1)
+        return `<table role="presentation" cellpadding="0" cellspacing="0">${personalSignoff(p, input.photo).html}</table>`;
       if (input.button && p === `${input.button.label}: ${input.button.url}`) {
         return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:8px 0 24px;">
                 <tr>
@@ -94,6 +99,8 @@ export interface ClientUpdateMail {
   button?: { label: string; url: string } | null;
   /** Sender display name. */
   fromName: string;
+  /** Photo beside the sign-off (a personal takeover); default none. */
+  photo?: string | null;
   replyTo?: string | null;
 }
 

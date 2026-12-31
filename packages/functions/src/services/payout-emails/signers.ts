@@ -67,6 +67,15 @@ export function signerProfile(
   return byFirst.length === 1 ? byFirst[0] : null;
 }
 
+/** The photo of a person with a profile; null: none, or no site address. */
+export function signerHeadshotUrl(name: string): string | null {
+  const profile = signerProfile(name);
+  const base = siteBase();
+  return profile && base
+    ? `${base}/email/signatures/${profile.headshot}`
+    : null;
+}
+
 export interface SenderIdentity {
   fromName: string;
   signer: PayoutEmailSigner;
@@ -105,7 +114,6 @@ export function senderIdentity(
     };
   }
   const profile = signerProfile(name);
-  const base = siteBase();
   const fullName = profile?.name ?? name;
   return {
     fromName: `${fullName.split(/\s+/)[0]} | ${brand}`,
@@ -114,8 +122,7 @@ export function senderIdentity(
       name: fullName,
       role: profile?.role ?? 'Your case manager',
       brand,
-      headshotUrl:
-        profile && base ? `${base}/email/signatures/${profile.headshot}` : null,
+      headshotUrl: signerHeadshotUrl(name),
       trustpilot,
     },
   };

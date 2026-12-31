@@ -47,8 +47,8 @@ export function ScheduledRunsCard() {
     <section className="rounded-lg border border-gray-200 bg-white p-4">
       <h2 className="text-sm font-semibold text-gray-900">Scheduled runs</h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
-        Work the platform does by itself every day, for all services. Tell the
-        developers when one failed, had problems or did not run.
+        Work the platform does by itself every day or hour, for all services.
+        Tell the developers when one failed, had problems or did not run.
       </p>
       {jobs.isLoading ? (
         <Spinner />
@@ -70,7 +70,10 @@ export function ScheduledRunsCard() {
                   <StatusDot tone={tone}>{label}</StatusDot>
                 </div>
                 <p className="text-xs text-gray-500">
-                  Daily at {localTime(j.dailyAtUtc)} · Last run{' '}
+                  {j.dailyAtUtc
+                    ? `Daily at ${localTime(j.dailyAtUtc)}`
+                    : `Every hour at minute ${j.hourlyAtMinute}`}{' '}
+                  · Last run{' '}
                   {j.lastRun ? formatDate(j.lastRun.startedAt, true) : 'none'} ·
                   Last success{' '}
                   {j.lastSuccessAt ? formatDate(j.lastSuccessAt, true) : 'none'}

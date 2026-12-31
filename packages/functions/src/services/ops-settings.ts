@@ -42,9 +42,19 @@
  *   and to which (same chapter). No manager by default: to all of them.
  * - "statement_warning": calendar days without a bank statement from the law
  *   firm until Funds received warns about it (same handover, ch. 07).
+ * - "letter_translation": English translation of DRV letters (`enabled`,
+ *   default off) and who may check a German original (`german_readers`).
  * - "statement_import": `confirm_every_file` (default on): nothing of a bank
  *   statement is booked before a person confirmed its summary
  *   (services/statement-import/confirm.ts).
+ *
+ * - "identity_window": how many days before the filing date the identity
+ *   step of an order opens, and from when on the invitation is e-mailed
+ *   (GPR; default 45 days, no e-mail; services/identity-window).
+ *
+ * - "application_reminders": when the two reminders for an unfinished
+ *   application go out, and from when on (GPR; default 24 hours and 7 days,
+ *   off; services/application-reminders).
  *
  * - "law_firm_monitor": after how many calendar days without a posting, a
  *   DRV letter or an account statement of the law firm the overview for
@@ -57,6 +67,7 @@
 import { eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../utils/db';
+import { IDENTITY_WINDOW_DAYS } from '../utils/identity-window-rules';
 import { logger, toErrorMeta } from '../utils/logger';
 import { auditLogs, users } from '../drizzle/schema/shared';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -307,6 +318,50 @@ export type PayoutCompletionSetting = z.output<
 export const DEFAULT_PAYOUT_COMPLETION: PayoutCompletionSetting =
   payoutCompletionSettingSchema.parse({});
 
+/** GPR: the identity step of an order that waits (services/identity-window). */
+export const identityWindowSettingSchema = z.object({
+  /** Opens this many calendar days before the earliest filing date. */
+  windowDays: z.number().int().min(1).max(180).default(IDENTITY_WINDOW_DAYS),
+  /** Invites from this day on, also orders already open; null = off. */
+  invitationStartsOn: realDate.nullable().default(null),
+});
+export type IdentityWindowSetting = z.output<
+  typeof identityWindowSettingSchema
+>;
+export const DEFAULT_IDENTITY_WINDOW: IdentityWindowSetting =
+  identityWindowSettingSchema.parse({});
+
+export const applicationRemindersSettingSchema = z
+  .object({
+    /** Hours after the client's last step until the first e-mail. */
+    firstHours: z.number().int().min(1).max(168).default(24),
+    /** Days after the client's last step until the second. */
+    secondDays: z.number().int().min(2).max(60).default(7),
+    /** Sends what falls due on or after this day; null = off. */
+    startsOn: realDate.nullable().default(null),
+  })
+  .refine((v) => v.secondDays * 24 >= v.firstHours + 24, {
+    path: ['secondDays'],
+    message: 'The second e-mail has to follow at least a day after the first',
+  });
+export type ApplicationRemindersSetting = z.output<
+  typeof applicationRemindersSettingSchema
+>;
+export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
+  applicationRemindersSettingSchema.parse({});
+
+export const letterTranslationSettingSchema = z.object({
+  /** Off: no letter text is sent to the translation service. */
+  enabled: z.boolean().default(false),
+  /** Staff who may check a German original, besides the managers. */
+  german_readers: z.array(z.string().uuid()).max(50).default([]),
+});
+export type LetterTranslationSetting = z.output<
+  typeof letterTranslationSettingSchema
+>;
+export const DEFAULT_LETTER_TRANSLATION: LetterTranslationSetting =
+  letterTranslationSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -317,13 +372,30 @@ export type ClientMoreTimeSetting = z.output<
 export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
   clientMoreTimeSettingSchema.parse({});
 
+/** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
+export const a1002ValiditySettingSchema = z.object({
+  /** Whole calendar months after the certification, that day included. */
+  months: z.number().int().min(1).max(12).default(3),
+  /**
+   * No date recorded: staff record it first (the handover), or count from
+   * the upload (against the handover: "The upload date has no bearing").
+   */
+  withoutDate: z.enum(['upload', 'staff']).default('staff'),
+});
+export type A1002ValiditySetting = z.output<typeof a1002ValiditySettingSchema>;
+export const DEFAULT_A1002_VALIDITY: A1002ValiditySetting =
+  a1002ValiditySettingSchema.parse({});
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
   correction_review: taskOwner,
   upload_check: taskOwner,
+  identity_change_review: taskOwner,
   eligibility_review: taskOwner,
   drv_letter: taskOwner,
+  /** A German reader: a manager, or named in `letter_translation`. */
+  letter_original: taskOwner,
   outside_payment: taskOwner,
   payout_alert: taskOwner,
   /** Only a manager may decide. */
@@ -339,6 +411,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   pension_office_call: taskOwner,
   /** "I need help" and "I need more time". */
   client_request: taskOwner,
+  /** Approved, and the filing date has come. */
+  firm_release: taskOwner,
 });
 export type StaffTaskOwnersSetting = z.output<
   typeof staffTaskOwnersSettingSchema
@@ -356,13 +430,16 @@ export const staffTaskTargetsSettingSchema = z.object({
   application_review: taskTarget('application_review'),
   correction_review: taskTarget('correction_review'),
   upload_check: taskTarget('upload_check'),
+  identity_change_review: taskTarget('identity_change_review'),
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
+  letter_original: taskTarget('letter_original'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
+  firm_release: taskTarget('firm_release'),
 });
 export type StaffTaskTargetsSetting = z.output<
   typeof staffTaskTargetsSettingSchema
@@ -418,6 +495,8 @@ export const officeCallRulesSettingSchema = z.object({
   retryWorkingDays: z.number().int().min(1).max(20).default(2),
   /** A flexible call at least this long before the promised client update. */
   daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
+  /** So many failed tries in a row: suggest a letter to the office. */
+  failedCallsBeforeLetter: z.number().int().min(1).max(20).default(3),
 });
 export type OfficeCallRulesSetting = z.output<
   typeof officeCallRulesSettingSchema
@@ -551,6 +630,16 @@ const SETTINGS = {
     schema: payoutCompletionSettingSchema,
     fallback: DEFAULT_PAYOUT_COMPLETION as unknown,
   },
+  identity_window: {
+    label: 'Identity step of orders that wait (GPR)',
+    schema: identityWindowSettingSchema,
+    fallback: DEFAULT_IDENTITY_WINDOW as unknown,
+  },
+  application_reminders: {
+    label: 'Reminders for unfinished applications (GPR)',
+    schema: applicationRemindersSettingSchema,
+    fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
+  },
   staff_task_owners: {
     label: 'Who gets new automatic tasks',
     schema: staffTaskOwnersSettingSchema,
@@ -565,6 +654,11 @@ const SETTINGS = {
     label: '“I need more time”: how long (GPR)',
     schema: clientMoreTimeSettingSchema,
     fallback: DEFAULT_CLIENT_MORE_TIME as unknown,
+  },
+  a1002_validity: {
+    label: 'Certified A1002: how long it can be filed (GPR)',
+    schema: a1002ValiditySettingSchema,
+    fallback: DEFAULT_A1002_VALIDITY as unknown,
   },
   staff_overdue_alert: {
     label: 'Alert for overdue staff tasks',
@@ -596,6 +690,11 @@ const SETTINGS = {
     schema: statementImportSettingSchema,
     fallback: DEFAULT_STATEMENT_IMPORT as unknown,
   },
+  letter_translation: {
+    label: 'DRV letters: English translation and German readers',
+    schema: letterTranslationSettingSchema,
+    fallback: DEFAULT_LETTER_TRANSLATION as unknown,
+  },
 } as const;
 
 export type OpsSettingKey = keyof typeof SETTINGS;
@@ -617,7 +716,12 @@ export interface Actor {
 }
 
 const CACHE_MS = 30_000;
-let cache: { at: number; rows: Map<string, OpsSettingView> } | null = null;
+let cache: {
+  at: number;
+  rows: Map<string, OpsSettingView>;
+  /** Saved, but not in a form this version knows. */
+  invalid: Set<string>;
+} | null = null;
 
 /** Tests only (and after every change). */
 export function clearOpsSettingsCache(): void {
@@ -636,11 +740,15 @@ async function load(): Promise<Map<string, OpsSettingView>> {
     .from(opsSettings)
     .leftJoin(users, eq(users.id, opsSettings.updatedBy));
   const map = new Map<string, OpsSettingView>();
+  const invalid = new Set<string>();
   for (const r of rows) {
     if (!(r.key in SETTINGS)) continue;
     const key = r.key as OpsSettingKey;
     const parsed = SETTINGS[key].schema.safeParse(r.value);
-    if (!parsed.success) continue;
+    if (!parsed.success) {
+      invalid.add(key);
+      continue;
+    }
     map.set(key, {
       key,
       label: SETTINGS[key].label,
@@ -650,7 +758,7 @@ async function load(): Promise<Map<string, OpsSettingView>> {
       updatedByEmail: r.updatedByEmail ?? null,
     });
   }
-  cache = { at: Date.now(), rows: map };
+  cache = { at: Date.now(), rows: map, invalid };
   return map;
 }
 
@@ -806,6 +914,28 @@ export class OpsSettingsService {
     }
   }
 
+  /** Fails to the usual days and no e-mail. */
+  static async identityWindow(): Promise<IdentityWindowSetting> {
+    try {
+      return view('identity_window', await load())
+        .value as IdentityWindowSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_IDENTITY_WINDOW;
+    }
+  }
+
+  /** When it cannot be read: off, so nothing goes out. */
+  static async applicationReminders(): Promise<ApplicationRemindersSetting> {
+    try {
+      return view('application_reminders', await load())
+        .value as ApplicationRemindersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_APPLICATION_REMINDERS;
+    }
+  }
+
   static async summitFxStall(): Promise<SummitFxStallSetting> {
     try {
       return view('summitfx_stall', await load()).value as SummitFxStallSetting;
@@ -831,6 +961,18 @@ export class OpsSettingsService {
     }
   }
 
+  /** Read through the caller's transaction, never from the cache. */
+  static async a1002Validity(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<A1002ValiditySetting> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'a1002_validity'));
+    const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
+  }
+
   /** When it cannot be read, a person confirms every file. */
   static async statementImport(): Promise<StatementImportSetting> {
     try {
@@ -839,6 +981,26 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('Ops setting load failed', toErrorMeta(error));
       return DEFAULT_STATEMENT_IMPORT;
+    }
+  }
+
+  /** When the setting cannot be read, nothing is sent for translation. */
+  /** Unknown counts as off: then no letter is sent anywhere. */
+  static async letterTranslation(): Promise<LetterTranslationSetting> {
+    return (
+      (await this.letterTranslationIfKnown()) ?? DEFAULT_LETTER_TRANSLATION
+    );
+  }
+
+  /** Null: it could not be loaded. For rules that must not be lifted by that. */
+  static async letterTranslationIfKnown(): Promise<LetterTranslationSetting | null> {
+    try {
+      const rows = await load();
+      if (cache?.invalid.has('letter_translation')) return null;
+      return view('letter_translation', rows).value as LetterTranslationSetting;
+    } catch (error) {
+      logger.error('Ops setting load failed', toErrorMeta(error));
+      return null;
     }
   }
 

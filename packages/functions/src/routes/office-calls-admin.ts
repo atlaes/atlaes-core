@@ -30,6 +30,7 @@ import {
 } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { OfficeCallsService, logCall } from '../services/office-calls';
+import { CLIENT_UPDATE_CHOICES } from '../services/office-calls/client-proposal';
 import { CaseContactsService } from '../services/office-calls/contacts';
 import { PensionOfficesService } from '../services/office-calls/offices';
 import { StaffTaskError } from '../services/staff-tasks';
@@ -141,6 +142,8 @@ const callSchema = z.object({
       reason: short(2000),
     })
     .nullish(),
+  clientUpdate: z.enum(CLIENT_UPDATE_CHOICES).nullish(),
+  askForLetter: z.boolean().optional(),
   clientTask: z
     .object({
       reason: z.string().trim().min(1).max(200),

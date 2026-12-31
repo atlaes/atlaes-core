@@ -32,6 +32,8 @@ import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
+import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
 import { SentUpdateLink } from '@/components/ClientUpdateTools';
@@ -44,6 +46,8 @@ import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
 import { EligibilityCard } from '@/components/EligibilityCard';
+import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
+import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
@@ -312,6 +316,8 @@ export default function ClaimDetailPage() {
       if (meta.type === 'posting_date_corrected') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `Posting date corrected from ${formatDate(meta.previousDate)} to ${formatDate(meta.correctedDate)}`, body: meta.reason ?? null, actor: meta.adminEmail ?? 'ops' };
       }
+      const identityTitle = identityHistoryTitle(meta);
+      if (identityTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: identityTitle, body: meta.note ?? null, actor: entry.triggeredBy };
       if (meta.action === 'submission_hold_set') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `On hold: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.reason ?? null, actor: entry.triggeredBy };
       }
@@ -341,6 +347,8 @@ export default function ClaimDetailPage() {
         const title = ({
           review_pending: 'Waiting for the ATLAES check',
           review_approved: 'Checked and approved by ATLAES',
+          review_files_changed: 'A file changed: back to the check',
+          released_to_firm: 'Released to the law firm by ATLAES',
           review_changes_requested: 'Correction requested from the client',
           review_correction_received: `Client uploaded the correction${meta.fileName ? `: ${meta.fileName}` : ''}`,
           review_correction_accepted: 'Correction accepted',
@@ -416,7 +424,8 @@ export default function ClaimDetailPage() {
             ? 'yes, marked “Versand gesperrt” (the firm has the pack and may have posted it)'
             : 'visible to the firm';
   // The firm sees a case only after the ATLAES check (ClaimReviewCard).
-  const canRelease = currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && claim.reviewStatus === 'approved';
+  // GPR: “Release to the law firm” is in the ATLAES check below.
+  const canRelease = claim.caseType !== 'drv_refund' && currentRoute === 'law_firm' && !!claim.lawFirmId && claim.status !== 'draft' && !ended && !claim.submissionHold && !claim.lawFirmSubmittedAt && !claim.lawFirmStoppedAt && claim.reviewStatus === 'approved';
   const canRerelease = currentRoute === 'law_firm' && !!claim.lawFirmReleasedAt && !!claim.lawFirmSubmittedAt && !rereleaseActive;
   const stage = claim.stageDetails ?? {};
   const openRecipientEditor = () => {
@@ -653,6 +662,16 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
+            {isDrv && claim.status !== 'draft' && (
+              <IdentityCorrectionCard
+                claimId={claim.id}
+                clientName={name}
+                claimRef={claim.id.slice(0, 8)}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="identity" title="Correct client details"><ClosedCaseLock control="identity" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
+
             <PartnerAttributionCard
               claimId={claim.id}
               wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
@@ -679,6 +698,7 @@ export default function ClaimDetailPage() {
 
             {isDrv && <ClientRequestsCard claimId={claim.id} wrap={(body, action) => <div id="client-requests" className="scroll-mt-6"><Section title="Requests to the client" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
+            {isDrv && claim.status !== 'draft' && <IdentityStepCard claimId={claim.id} wrap={(body) => <Section id="identity" title="Identity step">{body}</Section>} onChanged={invalidate} />}
             <ClaimReviewCard
               claimId={claim.id}
               claimName={name}
@@ -686,6 +706,14 @@ export default function ClaimDetailPage() {
               onPreview={setViewer}
               onChanged={invalidate}
             />
+
+            {isLawFirmClaim && isDrv && (
+              <CorrectionHoldCard
+                claimId={claim.id}
+                onChanged={invalidate}
+                wrap={(body) => <Section id="correction-hold" title="Hold for a correction"><ClosedCaseLock control="correctionHold" note>{body}</ClosedCaseLock></Section>}
+              />
+            )}
 
             {isLawFirmClaim && (
               <PackVersionsCard

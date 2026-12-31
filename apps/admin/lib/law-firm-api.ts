@@ -203,6 +203,10 @@ export interface FirmCaseDetail {
     onHold?: boolean;
     /** On hold after a download; a posting can still be recorded. */
     dataCheck?: boolean;
+    /** False while ATLAES corrects the client's data. */
+    postingOpen?: boolean;
+    /** Corrected since the firm's last download: download again. */
+    dataCorrected?: boolean;
     submissionDeadline?: string | null;
     aktenzeichenValid?: boolean;
     blocked?: FirmBlock | null;

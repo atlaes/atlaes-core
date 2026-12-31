@@ -61,6 +61,12 @@ import internalReviewsAdmin from './routes/internal-reviews-admin';
 import privacyAdmin from './routes/privacy-admin';
 import packVersionsAdmin from './routes/pack-versions-admin';
 import eligibilityDecisionsAdmin from './routes/eligibility-decisions-admin';
+import identityWindowAdmin from './routes/identity-window-admin';
+import applicationReminders, {
+  applicationRemindersAdmin,
+} from './routes/application-reminders';
+import correctionHoldsAdmin from './routes/correction-holds-admin';
+import identityCorrectionsAdmin from './routes/identity-corrections-admin';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
@@ -136,7 +142,12 @@ app.route('/api/admin/employers', employersAdmin);
 app.route('/api/admin/privacy', privacyAdmin);
 app.route('/api/admin/pack-versions', packVersionsAdmin);
 app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
+app.route('/api/admin/correction-holds', correctionHoldsAdmin);
+app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
+app.route('/api/admin/identity-window', identityWindowAdmin);
+app.route('/api/application-reminders', applicationReminders);
+app.route('/api/admin/application-reminders', applicationRemindersAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);
@@ -168,6 +179,7 @@ app.notFound((c) => {
 // Run startup migrations before starting server
 import { runStartupMigrations } from './utils/db';
 import { startEcbRefresh } from './services/payout-flow/ecb';
+import { startLetterSweep } from './services/drv-letters/reading-sweep';
 runStartupMigrations();
 
 // Start server (both development and production)
@@ -182,6 +194,7 @@ serve({
 });
 
 if (process.env.NODE_ENV !== 'test') startEcbRefresh();
+if (process.env.NODE_ENV !== 'test') startLetterSweep();
 
 console.log(`🚀 Server running at http://localhost:${port}`);
 console.log(`📊 Health check: http://localhost:${port}/api/health`);
