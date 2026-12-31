@@ -136,7 +136,11 @@ import {
   refusePostingDuringHold,
   waitsForFirm,
 } from './correction-hold-state';
-import { papersToRenew, signaturesMissing } from './identity-correction-state';
+import {
+  papersToRenew,
+  signaturesMissing,
+  signedAgainOn,
+} from './identity-correction-state';
 import { syncSignatureTask } from './identity-signature-task';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
@@ -448,6 +452,9 @@ export function firmVisibleScope(firmId: string) {
 }
 
 type ClaimRow = typeof claimsTable.$inferSelect;
+
+const SIGNATURE_WAITED_FOR =
+  'Invalid download: a document changed and the client has not signed it again yet; please contact ATLAES';
 
 /** Clears the frozen pack: the next firm download builds it again. */
 const PACK_RESET_FIELDS = {
@@ -1980,6 +1987,9 @@ export class LawFirmService {
     if (stop) throw new Error(`Invalid download: ${stop}`);
     if (now.submissionPackS3Key) return now.submissionPackS3Key;
     this.refuseNewPackIfPosted(now);
+    // Changed while the pack was built.
+    if (await signaturesMissing(claim.id, tx))
+      throw new Error(SIGNATURE_WAITED_FOR);
     await tx
       .update(claimsTable)
       .set({
@@ -2273,7 +2283,12 @@ export class LawFirmService {
       const docs = await this.loadClaimAttachments(claim.id);
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
-      const { signature, renewed } = await this.loadPackSignatures(claim);
+      // What the firm gets is built from authorised versions only; the
+      // preview shows the missing signature as an empty line.
+      if (!opts.preview && (await signaturesMissing(claim.id)))
+        throw new Error(SIGNATURE_WAITED_FOR);
+      const { signature, signedOn, renewed } =
+        await this.loadPackSignatures(claim);
       const pack = await buildSubmissionPack({
         aktenzeichen: opts.aktenzeichen,
         date: opts.date,
@@ -2288,6 +2303,7 @@ export class LawFirmService {
         abmeldebestaetigungPdf: docs.abmeldung,
         certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
         renewed: renewed.papers,
+        signedOn,
       });
       bytes = pack.pdf;
       manifest = pack.manifest;
@@ -2332,11 +2348,15 @@ export class LawFirmService {
         );
       papers[key] = pdf;
     }
+    const signedOn = await signedAgainOn(claim.id);
+    // On the direct route every form is signed online.
+    const signature = files.has('direct_forms')
+      ? null
+      : await this.loadClientSignature(claim.signatureId);
     return {
-      // On the direct route every form is signed online.
-      signature: files.has('direct_forms')
-        ? null
-        : await this.loadClientSignature(claim.signatureId),
+      signature,
+      /** Papers signed again, with the day of the new authorisation. */
+      signedOn,
       renewed: {
         papers,
         a1002Missing: files.get('a1002')?.evidenceDocumentId === null,

@@ -148,7 +148,7 @@ async function claimOf(claimId: string): Promise<ClaimRow> {
   return row;
 }
 
-async function goingOn(claimId: string): Promise<ClaimRow> {
+export async function goingOn(claimId: string): Promise<ClaimRow> {
   const claim = await claimOf(claimId);
   const [{ ended }] = await db
     .select({ ended: sql<EndedState | null>`${endedState}` })
@@ -215,7 +215,7 @@ const checkHistory = async (
 };
 
 /** Before anything is saved: the dates in the e-mail are accounted for. */
-async function checkDates(
+export async function checkDates(
   claimId: string,
   message: ClientMessageInput | null | undefined
 ) {
@@ -229,7 +229,7 @@ async function checkDates(
  * A message staff wrote or checked; it goes out as they left it, once per
  * round of what it is about.
  */
-async function send(
+export async function send(
   claimId: string,
   actor: StaffActor,
   requestIds: string[],
@@ -768,6 +768,11 @@ export class StaffRequests {
       await audit(tx, actor, 'client_request_closed', r, {
         reason: input.reason,
       });
+      if (r.accepts === 'signature') {
+        const { syncSignatureTask } =
+          await import('../identity-signature-task');
+        await syncSignatureTask(tx, r.claimId, actor.id);
+      }
       await checkHistory(
         tx,
         claim,
@@ -797,6 +802,12 @@ export class StaffRequests {
   ): Promise<MailResult> {
     const request = await requestOf(id);
     if (request.state === 'open') throw alreadyOpen();
+    if (request.accepts === 'signature')
+      throw new ClientRequestError(
+        'Ask for a signature under “Sign again”: it is always for the documents as they are now.',
+        409,
+        'sign_again'
+      );
     await goingOn(request.claimId);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     if (request.kind === 'correction') {

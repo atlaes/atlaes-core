@@ -707,7 +707,7 @@ describe('an old signature on another route or paper', () => {
     const [task] = (
       await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
     ).filter((t) => t.status === 'open' && t.title === TASK);
-    expect(task.detail).toMatch(/on paper and upload the scan/);
+    expect(task.detail).toMatch(/under “Sign again”/);
     const now = (await admin(id)).body.identity.history[0].signed;
     expect(
       now.filter((d: { settledAt: string | null }) => !d.settledAt)

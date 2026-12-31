@@ -10,13 +10,15 @@ import { and, eq, like } from 'drizzle-orm';
 import { claimsTable } from '../drizzle/schema/claims';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { openCorrectionHold } from './correction-hold-state';
+import { withdrawOutdated } from './document-signing/outdated';
 import { addFirmTask } from './firm-task';
 import { paperLabel } from './identity-correction-rules';
 import { papersToRenew } from './identity-correction-state';
+import { todayBerlin } from './payout-flow/deadlines';
 import { closeForSource } from './staff-tasks/store';
 
 export const DIRECT_FORMS_HELP =
-  'The client cannot sign online again after the submission yet, so the direct pack stays blocked. Today: ask the client to sign the corrected forms on paper and upload the scan to this claim. It is kept as proof, but the direct pack cannot use it. If the case goes to the law firm instead, confirm the scans under “Correct client details”.';
+  'The direct pack cannot use a scan. Ask the client to sign the changed forms in the account, under “Sign again”. Until then the direct pack stays blocked.';
 
 export async function syncSignatureTask(
   tx: any,
@@ -53,6 +55,8 @@ export async function syncSignatureTask(
         like(staffTasks.dedupeKey, `${prefix}%`)
       )
     );
+  // Asked for a version that changed since: that link stops working.
+  const asked = await withdrawOutdated(tx, claimId, missing, actorId);
   if (!missing.length) {
     await closeForSource(
       tx,
@@ -66,10 +70,16 @@ export async function syncSignatureTask(
     );
     return;
   }
-  const detail = `Signed with the old details: ${missing.map(paperLabel).join(', ')}. ${
+  const since = (key: string) => {
+    const at = asked.get(key);
+    return at ? ` (with the client since ${todayBerlin(at)})` : '';
+  };
+  const detail = `Signed with the old details: ${missing
+    .map((key) => paperLabel(key) + since(key))
+    .join(', ')}. ${
     missing.includes('direct_forms')
       ? DIRECT_FORMS_HELP
-      : 'The claim is not released until the new papers are on file and confirmed under “Correct client details”.'
+      : 'Ask the client to sign them in the account under “Sign again”, or confirm signed papers on file. No new pack is built or released before that.'
   }`;
   if (!open.length)
     await addFirmTask(tx, {

@@ -24,6 +24,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { syncSignatureTask } from './identity-signature-task';
 
 export const DRV_PACK_SEXES = ['male', 'female', 'diverse', 'none'] as const;
 
@@ -195,6 +196,7 @@ export class DrvPackDataService {
         .update(claimsTable)
         .set({ ...patch, updatedAt: now })
         .where(eq(claimsTable.id, claimId));
+      await syncSignatureTask(tx, claimId, adminUserId);
       await tx.insert(claimWorkflowStates).values({
         claimId,
         state: claim.status,

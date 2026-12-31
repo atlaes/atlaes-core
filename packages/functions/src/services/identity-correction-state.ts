@@ -5,6 +5,10 @@
  * Read from the corrections themselves, so a later change of route or of
  * the stage cannot bring an old signature back. Asked by the release gates
  * and the pack builders; imports nothing of the service.
+ *
+ * Next to the corrections it compares each document with the version the
+ * client authorised (document-signing): whatever changed it since, only
+ * that document needs a new signature.
  */
 
 import { and, asc, eq } from 'drizzle-orm';
@@ -17,11 +21,13 @@ import {
   type SignedDocument,
 } from '../drizzle/schema/identity-corrections';
 import { documents, signatures } from '../drizzle/schema/shared';
+import { papersOnRoute, sameContent } from './document-signing/rules';
+import { versionsOf } from './document-signing/store';
 import { hasReply, signedPapers } from './identity-correction-rules';
 
 export interface PaperToRenew {
-  /** The last correction that changed the paper. */
-  correctionId: string;
+  /** The last correction that changed the paper; null: another change. */
+  correctionId: string | null;
   /** The file that replaces it; null while it is missing. */
   evidenceDocumentId: string | null;
 }
@@ -51,18 +57,22 @@ export async function papersToRenew(
       ),
     []
   );
-  if (!rows.length) return out;
-  const [claim] = await exec
-    .select({
-      route: claimsTable.handlingRoute,
-      nationality: claimsTable.nationality,
-      months: claimsTable.germanContributionMonths,
-      signatureId: claimsTable.signatureId,
-      signedAt: signatures.createdAt,
-    })
+  const current = (await versionsOf(claimId, exec)).filter(
+    (v) => v.state === 'authorised'
+  );
+  if (!rows.length && !current.length) return out;
+  const [{ claim: row, signedAt }] = await exec
+    .select({ claim: claimsTable, signedAt: signatures.createdAt })
     .from(claimsTable)
     .leftJoin(signatures, eq(signatures.id, claimsTable.signatureId))
     .where(eq(claimsTable.id, claimId));
+  const claim = {
+    route: row.handlingRoute,
+    nationality: row.nationality,
+    months: row.germanContributionMonths,
+    signatureId: row.signatureId,
+    signedAt,
+  };
   const certified: { at: Date | null }[] = await exec
     .select({ at: documents.createdAt })
     .from(claimDocuments)
@@ -87,6 +97,18 @@ export async function papersToRenew(
     for (const key of keys) {
       if (key !== 'a1002' && claim.signedAt && claim.signedAt > r.createdAt)
         continue;
+      // Signed again online since.
+      if (
+        current.some(
+          (v) =>
+            v.paper === key &&
+            v.source === 'online' &&
+            v.authorisedAt! > r.createdAt
+        )
+      ) {
+        out.delete(key);
+        continue;
+      }
       const settled = r.signedDocuments.find(
         (d) => d.key === key && d.settledAt
       );
@@ -96,8 +118,34 @@ export async function papersToRenew(
       });
     }
   }
+  // The survivor pack is prepared and signed by hand.
+  if (row.claimType !== 'surviving_spouse')
+    for (const v of current) {
+      if (!papersOnRoute(row).includes(v.paper)) continue;
+      const same = sameContent(v.paper, v.details, row);
+      // A signed paper stays in the pack until another version replaces it.
+      if (same && (v.source !== 'paper' || out.has(v.paper))) continue;
+      out.set(v.paper, {
+        correctionId: out.get(v.paper)?.correctionId ?? null,
+        evidenceDocumentId: same ? v.documentId : null,
+      });
+    }
   if (!hasReply(claim.nationality, claim.months)) out.delete('reply');
   return out;
+}
+
+/**
+ * When the client signed a document again online: the day printed on it.
+ * The other documents keep the day of the order.
+ */
+export async function signedAgainOn(
+  claimId: string
+): Promise<Partial<Record<SignedDocument['key'], Date>>> {
+  return Object.fromEntries(
+    (await versionsOf(claimId))
+      .filter((v) => v.state === 'authorised' && v.source === 'online')
+      .map((v) => [v.paper, v.authorisedAt!])
+  );
 }
 
 /** Release gate of every route. */

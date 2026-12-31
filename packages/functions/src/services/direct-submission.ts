@@ -561,7 +561,7 @@ export class DirectSubmissionService {
     // this module's callers.
     const { LawFirmService } = await import('./law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
-    const { signature, renewed } =
+    const { signature, signedOn, renewed } =
       await LawFirmService.loadPackSignatures(claim);
     const generatedAt = new Date();
     let pack;
@@ -571,7 +571,7 @@ export class DirectSubmissionService {
         client: {
           ...mapping.client,
           signaturePng: signature?.png ?? null,
-          signedAt: signature?.signedAt ?? null,
+          signedAt: signedOn.direct_forms ?? signature?.signedAt ?? null,
         },
         bank: mapping.bank,
         resolution,

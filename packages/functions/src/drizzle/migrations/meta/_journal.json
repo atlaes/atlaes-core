@@ -729,6 +729,20 @@
       "when": 1799005400000,
       "tag": "0112_after_payout",
       "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1799006600000,
+      "tag": "0124_document_authorisations",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1799006700000,
+      "tag": "0125_signature_requests",
+      "breakpoints": true
     }
   ]
 }

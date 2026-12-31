@@ -22,6 +22,7 @@ import {
   resolveCaseType,
 } from '../drizzle/schema/claims';
 import { frozenReason } from './drv-pack-data-admin';
+import { syncSignatureTask } from './identity-signature-task';
 import { linkSignupsToAccount } from './partners';
 
 const optionalText = (max: number) =>
@@ -194,6 +195,9 @@ export class ClientDetailsService {
           .update(claimsTable)
           .set({ ...patch, updatedAt: now })
           .where(eq(claimsTable.id, claimId));
+        // A signed document may show the old address.
+        if (resolveCaseType(claim) === 'drv_refund')
+          await syncSignatureTask(tx, claimId, adminUserId);
       }
       if (newEmail) {
         // Sign-ups not linked yet are matched by the old address only.
