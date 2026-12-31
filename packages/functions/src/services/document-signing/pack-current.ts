@@ -39,7 +39,7 @@ import { heldAsPosted } from '../correction-hold-state';
 import { claimsMissingSignatures } from '../identity-correction-state';
 import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
 import { survivorContent } from '../drv-pack/survivor';
-import { survivorPacksSwitchedOff } from '../survivor-pack';
+import { survivorPacksSwitchedOff, withSurvivorPacks } from '../survivor-pack';
 import { DETAIL_CHANGES } from './contents';
 import { detailsOf, type PaperDetails } from './rules';
 import { contentOf, versionsOfAll } from './store';
@@ -217,8 +217,11 @@ export async function packsOutOfDate(
     .from(claimsTable)
     .where(inArray(claimsTable.id, claimIds));
   const posted = await postedOf(rows, exec);
-  const claims = rows.filter(
-    (c) => resolveCaseType(c) === 'drv_refund' && !posted.has(c.id)
+  const claims = await withSurvivorPacks(
+    rows.filter(
+      (c) => resolveCaseType(c) === 'drv_refund' && !posted.has(c.id)
+    ),
+    exec
   );
   if (!claims.length) return out;
   const ids = claims.map((c) => c.id);
@@ -282,7 +285,7 @@ export async function outOfDateSince(
       )
     )
     .orderBy(desc(auditLogs.createdAt));
-  let then: PaperDetails & ClaimRow = await contentOf<ClaimRow>(claim);
+  let then: PaperDetails & ClaimRow = await contentOf<ClaimRow>(claim, exec);
   const states = changes.map(({ at, action, details }) => {
     const before = (details as { before?: any } | null)?.before;
     then = {

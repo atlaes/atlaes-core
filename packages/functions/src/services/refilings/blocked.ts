@@ -35,6 +35,7 @@ import { answeredRejections, filingsOf, type Filing } from '../filings';
 import { filingOf, refilingObjections } from '../filings/rejections';
 import { signaturesMissing } from '../identity-correction-state';
 import { drvPackClientFromClaim } from '../law-firm-pack';
+import { enclosuresNotOnFile } from '../survivor-check';
 import { withSurvivorPack } from '../survivor-pack';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
@@ -302,9 +303,10 @@ async function toPrepare(
   }
   if (!chosen.length && !row?.fullPackReason) out.push('Choose the enclosures');
   if (row?.fullPackReason) {
-    const { missing } = drvPackClientFromClaim(
-      await withSurvivorPack(claim, exec)
-    );
+    const insured = await withSurvivorPack(claim, exec);
+    const { missing } = drvPackClientFromClaim(insured);
+    if (insured.survivorPack)
+      missing.push(...(await enclosuresNotOnFile(claim.id, exec)));
     if (missing.length)
       out.push(`The full application needs: ${missing.join(', ')}`);
   }

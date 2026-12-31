@@ -211,7 +211,7 @@ router.put('/claims/:id/file-from', validateUuidParams('id'), async (c) => {
 
 router.get('/claims/:id/preview-pack', validateUuidParams('id'), async (c) => {
   try {
-    const { bytes, fileName } = await ClaimReviewService.previewPack(
+    const { bytes, fileName, warnings } = await ClaimReviewService.previewPack(
       id(c),
       userId(c)
     );
@@ -221,6 +221,8 @@ router.get('/claims/:id/preview-pack', validateUuidParams('id'), async (c) => {
         'Content-Type': 'application/pdf',
         'Content-Disposition': `inline; filename="${fileName.replace(/[^\w.-]/g, '_')}"`,
         'Cache-Control': 'no-store',
+        // The body is the PDF; a header carries ASCII only.
+        'X-Pack-Warnings': encodeURIComponent(JSON.stringify(warnings)),
       },
     });
   } catch (error) {

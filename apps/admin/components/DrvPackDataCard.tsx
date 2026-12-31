@@ -239,8 +239,8 @@ export function DrvPackDataCard({
 
   // Saved on its own so unsaved edits in the form below stay put.
   const waive = useMutation({
-    mutationFn: (vsnrWaived: boolean) =>
-      setDrvPackData(claimId, { vsnrWaived }),
+    mutationFn: (v: { vsnrWaived?: boolean; leftGermanyUnknown?: boolean }) =>
+      setDrvPackData(claimId, v),
     onSuccess: (st: DrvPackDataState) => {
       queryClient.setQueryData(key, st);
       queryClient.invalidateQueries({ queryKey: ['admin-claim', claimId] });
@@ -318,7 +318,7 @@ export function DrvPackDataCard({
                 className="mt-0.5"
                 checked={!!s.vsnrWaivedAt}
                 disabled={waive.isPending}
-                onChange={(e) => waive.mutate(e.target.checked)}
+                onChange={(e) => waive.mutate({ vsnrWaived: e.target.checked })}
               />
               <span>
                 Send without an insurance number
@@ -356,10 +356,7 @@ export function DrvPackDataCard({
             ))}
           </select>
         </Field>
-        <Field
-          label="German contribution time"
-          hint="From 60 months a Willenserklärung is added for non-agreement states."
-        >
+        <Field label="German contribution time" hint={words.months}>
           <div className="flex gap-2">
             <input
               className={inputClass}
@@ -390,6 +387,21 @@ export function DrvPackDataCard({
             value={form.moveOutDate}
             onChange={(e) => set({ moveOutDate: e.target.value })}
           />
+          {s.lateSpouseIsInsured && !s.values.moveOutDate && (
+            <span className="mt-2 flex items-start gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                aria-label="Never left Germany, or the day is not known"
+                checked={!!s.leftGermanyUnknown}
+                disabled={waive.isPending}
+                onChange={(e) =>
+                  waive.mutate({ leftGermanyUnknown: e.target.checked })
+                }
+              />
+              Never left Germany, or the day is not known (stays empty)
+            </span>
+          )}
         </Field>
         <Field label={words.street}>
           <input

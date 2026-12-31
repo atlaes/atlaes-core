@@ -105,9 +105,12 @@ const PAPER_LABELS: Record<string, string> = {
   reply: 'Reply form (Rückantwort or Willenserklärung)',
   a1002: 'A1002 certificate of life and nationality',
   direct_forms: 'Signed application forms (direct route)',
-  survivor_pack: 'Survivor pack (V0901 1.2)',
+  survivor_pack: 'Survivor pack (prepared by hand)',
 };
 export const paperLabel = (key: string): string => PAPER_LABELS[key] ?? key;
+/** On a surviving-spouse claim whose pack is built here. */
+export const survivorPaperLabel = (key: string): string =>
+  key === 'survivor_pack' ? 'Survivor pack (V0901 1.2)' : paperLabel(key);
 
 export interface PaperContext {
   direct: boolean;

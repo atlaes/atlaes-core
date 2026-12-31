@@ -116,6 +116,7 @@ import { a1002LanguageForResidence } from './drv-pack/a1002-form';
 import { resolveCarrierForPack } from './drv-pack/resolve-carrier';
 import { isNamedAdmin } from '../utils/admin-allowlist';
 import { survivorCopyFields } from './drv-pack/survivor';
+import { SURVIVOR_FIELD_LABELS } from './drv-pack/survivor-texts';
 import {
   loadSurvivorEnclosures,
   missingEnclosures,
@@ -124,6 +125,9 @@ import {
 import {
   packByHand,
   withSurvivorPack,
+  withSurvivorPacks,
+  isSwitchedOff,
+  PACKS_SWITCHED_OFF,
   type SurvivorPackFlag,
 } from './survivor-pack';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
@@ -593,6 +597,9 @@ export function caseCopyFieldsFor(claim: ClaimRow & SurvivorPackFlag) {
     carrier:
       resolveCaseType(claim) === 'drv_refund' ? officeOf(claim) : undefined,
   });
+  if (claim.survivorPack)
+    for (const f of [...fields.details, ...fields.german])
+      f.label = SURVIVOR_FIELD_LABELS[f.key] ?? f.label;
   fields.details.push(...survivorCopyFields(claim));
   return fields;
 }
@@ -1359,6 +1366,9 @@ export class LawFirmService {
         caseType: claimsTable.caseType,
         applicationId: claimsTable.applicationId,
         vsnr: claimsTable.vsnr,
+        claimType: claimsTable.claimType,
+        handlingRoute: claimsTable.handlingRoute,
+        lateSpouse: claimsTable.lateSpouse,
         bavContractReference: claimsTable.bavContractReference,
         drvRefundReceived: claimsTable.drvRefundReceived,
         lawFirmRef: claimsTable.lawFirmRef,
@@ -1384,6 +1394,9 @@ export class LawFirmService {
       .limit(limit)
       .offset(offset);
     const originals = await firmOriginals(rows.map((r) => r.id));
+    const insured = new Map(
+      (await withSurvivorPacks(rows)).map((r) => [r.id, r])
+    );
 
     // As `outdatedStop`, in one go for the page.
     const outdated = await packsOutOfDate(
@@ -1402,7 +1415,7 @@ export class LawFirmService {
         pensionType: r.pensionType,
         caseType: resolveCaseType(r),
         caseTypeLabel: caseTypeLabel(resolveCaseType(r)),
-        caseIdentifier: caseIdentifier(r),
+        caseIdentifier: caseIdentifier(insured.get(r.id) ?? r),
         bavRoute: bavRoute(r.drvRefundReceived),
         lawFirmRef: r.lawFirmRef,
         caseState: (r.lawFirmCaseState ?? 'new') as LawFirmCaseState,
@@ -1549,7 +1562,9 @@ export class LawFirmService {
     return claim.submissionPackS3Key &&
       !claim.lawFirmSubmittedAt &&
       (await packOutOfDate(claim.id, exec))
-      ? PACK_OUT_OF_DATE
+      ? (await isSwitchedOff(claim.id, exec))
+        ? PACKS_SWITCHED_OFF
+        : PACK_OUT_OF_DATE
       : null;
   }
 
@@ -2311,7 +2326,13 @@ export class LawFirmService {
   static async buildPack(
     claim: ClaimRow,
     userId: string,
-    opts: { aktenzeichen: string; date: Date; preview: boolean }
+    opts: {
+      aktenzeichen: string;
+      date: Date;
+      preview: boolean;
+      /** Goes out although it is built like a preview: nothing may lack. */
+      complete?: boolean;
+    }
   ): Promise<{
     bytes: Uint8Array;
     manifest: PackManifest | Record<string, unknown>;
@@ -2398,8 +2419,17 @@ export class LawFirmService {
       const enclosures = mapping.client.survivor
         ? await loadSurvivorEnclosures(await this.latestAttachments(claim.id))
         : null;
-      if (enclosures?.missing.length && !opts.preview)
-        throw new Error(missingEnclosures(enclosures.missing));
+      if (enclosures?.missing.length && (!opts.preview || opts.complete)) {
+        const told =
+          !opts.preview &&
+          (await this.reportMissingData(
+            claim,
+            enclosures.missing.map((m) => `${m} (not on file or not readable)`)
+          ));
+        throw new Error(
+          `${missingEnclosures(enclosures.missing)}${told ? '; ATLAES has been informed' : ''}`
+        );
+      }
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
       // What the firm gets is built from authorised versions only; the
@@ -2518,6 +2548,12 @@ export class LawFirmService {
       png: new Uint8Array(Buffer.from(match[1], 'base64')),
       signedAt: row.createdAt ?? null,
     };
+  }
+
+  /** Certificates of a survivor pack that are not there or not readable. */
+  static async survivorEnclosuresMissing(claimId: string): Promise<string[]> {
+    return (await loadSurvivorEnclosures(await this.latestAttachments(claimId)))
+      .missing;
   }
 
   /** The latest upload of the claim per document role. */

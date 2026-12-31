@@ -346,7 +346,7 @@ export async function ask(
   actor: SigningActor
 ): Promise<{ requestId: string; papers: SignablePaper[]; emailed: boolean }> {
   mustBeAble(actor, 'customer.contact');
-  const claim = await goingOn(claimId);
+  const claim = await withSurvivorPack<ClaimRow>(await goingOn(claimId));
   const text = input.message.trim();
   if (!text) throw new ClientRequestError('Write what the client should know');
   const dueDate = input.dueDate?.trim() || null;
@@ -589,7 +589,11 @@ async function ofRequest(userId: string, requestId: string) {
   const rows = (await versionsOf(own.claim.id)).filter(
     (v) => v.requestId === requestId
   );
-  return { ...own, rows };
+  return {
+    ...own,
+    claim: await withSurvivorPack<ClaimRow>(own.claim),
+    rows,
+  };
 }
 
 export async function signingFor(

@@ -24,7 +24,7 @@ import {
 } from '../drizzle/schema/claims';
 import { clientRequests } from '../drizzle/schema/client-requests';
 import { auditLogs, users } from '../drizzle/schema/shared';
-import type { A1002Age } from './claim-check-rules';
+import { SURVIVOR_ITEM, type A1002Age } from './claim-check-rules';
 import { checksOf, filesChanged, type ClaimChecks } from './claim-checks';
 import { releaseBlockMessage, type ReleaseBlock } from './claim-review-rules';
 import { postedByDate } from './document-signing/pack-current';
@@ -32,6 +32,8 @@ import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
 import { drvPackClientFromClaim } from './law-firm-pack';
+import { enclosuresNotOnFile } from './survivor-check';
+import { compactNumber } from './survivor-claim';
 import { withSurvivorPack } from './survivor-pack';
 import { closeReleaseTask } from './staff-tasks/release-ready';
 import type { Executor } from './staff-tasks/store';
@@ -62,7 +64,12 @@ export interface GprGate {
   block: ReleaseBlock | null;
   message: string | null;
   checks: ClaimChecks;
+  /** Why the claim goes back to the check, when it is not a file. */
+  reopened?: string;
 }
+
+const enclosuresText = (missing: string[]) =>
+  `the survivor pack cannot be built: missing or not readable: ${missing.join(', ')}. Ask the client for a new file or replace it on the claim`;
 
 /**
  * Everything that is checked before the firm gets a GPR case, for the first
@@ -111,6 +118,19 @@ export async function gprGateOf(
       'pack_data_missing',
       `the pack cannot be built yet; missing: ${missing.join(', ')}`
     );
+  if (claim.survivorPack) {
+    if (checks.states.some((s) => s.key === SURVIVOR_ITEM && s.answer !== 'ok'))
+      return {
+        ...no(
+          'files_changed',
+          'the late spouse’s pack data or the pack’s warnings changed after the approval; check and approve the claim again'
+        ),
+        reopened: 'The late spouse’s pack data changed after the approval',
+      };
+    const enclosures = await enclosuresNotOnFile(row.id, opts.tx ?? db);
+    if (enclosures.length)
+      return no('enclosures_missing', enclosuresText(enclosures));
+  }
   const office = officeOf(claim);
   if (!office.name || !office.address)
     return no(
@@ -177,7 +197,25 @@ export async function releaseByPerson(
   if (!releasedByPersonOnly(before))
     throw new Error('Invalid release: only for German pension refunds');
   if (opts.askClient) return askClient(before, staffId, asOf);
-  if (!before.lawFirmId && !(await gprGateOf(before, asOf)).block)
+  const survivorPack = (await withSurvivorPack(before)).survivorPack;
+  const open =
+    !before.lawFirmId || survivorPack
+      ? !(await gprGateOf(before, asOf)).block
+      : false;
+  // Opens every page, so not in the gate, which every screen asks.
+  if (survivorPack && open && !withFirm(before)) {
+    const unreadable = await LawFirmService.survivorEnclosuresMissing(claimId);
+    if (unreadable.length)
+      return {
+        released: false,
+        alreadyReleased: false,
+        releasedAt: null,
+        block: 'enclosures_missing',
+        message: `Invalid release: ${enclosuresText(unreadable)}`,
+        asked: null,
+      };
+  }
+  if (!before.lawFirmId && open)
     await LawFirmService.assignClaimToDefaultFirm(claimId, staffId);
 
   const result = await db.transaction(
@@ -208,10 +246,17 @@ export async function releaseByPerson(
         if (gate.block === 'files_changed')
           await filesChanged(tx, claimId, {
             actorId: staffId,
-            reason: 'A file changed after the approval',
+            reason: gate.reopened ?? 'A file changed after the approval',
           });
         return { ...none, block: gate.block, message: gate.message };
       }
+      // The number other services find the claim by: the insured person's.
+      const number = survivorPack && compactNumber(row.lateSpouse?.svNummer);
+      if (number && number !== row.vsnr)
+        await tx
+          .update(claimsTable)
+          .set({ vsnr: number })
+          .where(eq(claimsTable.id, claimId));
       if (!row.lawFirmId)
         return {
           ...none,

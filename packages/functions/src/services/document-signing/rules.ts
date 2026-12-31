@@ -232,13 +232,13 @@ export function sameContent(
 export const papersOnRoute = (
   claim: PaperDetails & {
     handlingRoute?: string | null;
-    claimType?: string | null;
+    survivorPack?: boolean;
   }
 ): SignablePaper[] =>
   claim.handlingRoute === 'direct'
     ? ['direct_forms']
     : // A survivor pack has no reply form.
-      claim.claimType !== 'surviving_spouse' &&
+      !claim.survivorPack &&
         hasReply(
           (claim.nationality as string | null) ?? null,
           (claim.germanContributionMonths as number | null) ?? null

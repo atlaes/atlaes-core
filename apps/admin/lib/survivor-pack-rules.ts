@@ -7,6 +7,7 @@ export interface PackDataWords {
   typed: string;
   notTyped: string;
   sex: string;
+  months: string;
   /** Above the form; null: nothing to say. */
   note: string | null;
 }
@@ -21,7 +22,9 @@ export const packDataWords = (lateSpouseIsInsured?: boolean): PackDataWords =>
         typed: 'Client typed for the late spouse',
         notTyped: 'The client did not give one for the late spouse',
         sex: 'Sex of the client (V0901 section 3)',
-        note: 'Surviving spouse: the late spouse is the insured person. The insurance number, the date of leaving Germany and the last German address are the late spouse’s; the sex is the client’s. Values that were entered before are not changed: check whose they are.',
+        months:
+          'The late spouse’s. From 60 months a refund may not be possible: ask the law firm.',
+        note: 'Surviving spouse: the late spouse is the insured person. The insurance number, the contribution time, the date of leaving Germany and the last German address are the late spouse’s; the sex is the client’s. What the client entered about themselves is never used here: an empty field is missing for the pack.',
       }
     : {
         vsnr: 'Insurance number (VSNR)',
@@ -30,6 +33,8 @@ export const packDataWords = (lateSpouseIsInsured?: boolean): PackDataWords =>
         typed: 'Client typed',
         notTyped: 'The client did not give one',
         sex: 'Sex (V0901)',
+        months:
+          'From 60 months a Willenserklärung is added for non-agreement states.',
         note: null,
       };
 

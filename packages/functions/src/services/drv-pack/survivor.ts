@@ -1,11 +1,16 @@
 /**
  * Claim row -> input of the surviving-spouse pack (launch task 182). Pure.
  * Two people: the late spouse is the insured person, the client applies.
- * On these claims the pack data staff keep (insurance number, date of
- * leaving Germany, last German address) is the late spouse's; the sex is
- * the client's.
+ * The insured person's data (insurance number, date of leaving Germany,
+ * last German address, contribution time) comes from claims.late_spouse
+ * only: what is empty there is missing, whatever the client entered about
+ * themselves. The sex on the claim is the client's.
  */
-import type { LateSpouseDetails } from '../survivor-claim';
+import {
+  compactNumber,
+  withInsuredPerson,
+  type LateSpouseDetails,
+} from '../survivor-claim';
 import {
   countryIso,
   countryNameDe,
@@ -26,9 +31,6 @@ export function survivorAnswersOf(v0901Answers: unknown): SurvivorAnswers {
   return s && typeof s === 'object' ? s : {};
 }
 
-const compact = (v: string | null | undefined) =>
-  (v ?? '').replace(/[\s\-/.]+/g, '').toUpperCase();
-
 /** The client is checked like any other client, without what is not theirs. */
 const OF_THE_INSURED = [
   'insurance number (VSNR)',
@@ -37,14 +39,19 @@ const OF_THE_INSURED = [
   'German contribution months',
 ];
 
-export function survivorPackMapping(c: DrvClaimFields): DrvPackMapping {
+/** Months from which the insured person had met the waiting period. */
+const WAITING_PERIOD_MONTHS = 60;
+
+export function survivorPackMapping(claim: DrvClaimFields): DrvPackMapping {
+  const c = withInsuredPerson(claim);
   const own = drvPackClientFromClaim({
     ...c,
     claimType: null,
     // Not printed for a survivor: no reply form (Johannes, 17 Dec 2026).
     germanContributionMonths: c.germanContributionMonths ?? 0,
-    // Asked of nobody who never left: a warning is enough.
-    moveOutDate: c.moveOutDate || '-',
+    // Staff said that there is no day to print.
+    moveOutDate:
+      c.moveOutDate || (claim.lateSpouse?.leftGermanyUnknown ? '-' : null),
   });
   const missing = own.missing.map((m) =>
     OF_THE_INSURED.some((o) => m.startsWith(o)) ? `late spouse: ${m}` : m
@@ -78,15 +85,32 @@ export function survivorPackMapping(c: DrvClaimFields): DrvPackMapping {
   const notes: string[] = [];
   if (!c.moveOutDate)
     notes.push(
-      'V0901 section 2: the day the late spouse left Germany is not recorded; the field is empty.'
+      'V0901 section 2: staff marked that the late spouse never left Germany or that the day is not known; the field is empty.'
     );
-  if (ls.svNummer && compact(ls.svNummer) !== compact(c.vsnr))
+  if (!c.vsnr)
     notes.push(
-      'The insurance number differs from the one the client gave for the late spouse; compare them.'
+      'The late spouse’s insurance number is not known; the forms leave it empty.'
     );
-  else if (!ls.svNummer && c.vsnr && compact(c.vsnr) === compact(c.svNummer))
+  else {
+    if (c.vsnr === compactNumber(claim.svNummer))
+      notes.push(
+        'The insurance number is also the one the client gave as their own; check that it is the late spouse’s.'
+      );
+    // Digits 3 to 8 of the number: the date of birth, DDMMYY.
+    const [y, m, d] = ls.dateOfBirth!.split('-');
+    if (c.vsnr.slice(2, 8) !== `${d}${m}${y.slice(2)}`)
+      notes.push(
+        'The insurance number contains another date of birth than the late spouse’s; check whose number it is.'
+      );
+  }
+  const months = c.germanContributionMonths;
+  if (months === null)
     notes.push(
-      'The insurance number was entered as the client’s own; check that it is the late spouse’s.'
+      `The late spouse’s German contribution time is not recorded. From ${WAITING_PERIOD_MONTHS} months a refund may not be possible: check it.`
+    );
+  else if (months >= WAITING_PERIOD_MONTHS)
+    notes.push(
+      `The late spouse has ${months} months of German contributions. From ${WAITING_PERIOD_MONTHS} months a refund may not be possible: ask the law firm.`
     );
   const officeFor = (citizenship: string) =>
     resolveCarrierForPack({

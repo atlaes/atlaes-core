@@ -34,7 +34,7 @@ import * as email from '../services/email';
 import * as s3 from '../utils/s3';
 import { db } from '../utils/db';
 import { letterWorld } from '../test/letters';
-import { dateA1002 } from '../test/review-checks';
+import { addClaimFile, dateA1002 } from '../test/review-checks';
 import { correctionHolds } from '../drizzle/schema/correction-holds';
 import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
@@ -61,6 +61,7 @@ import { LawFirmService } from '../services/law-firm';
 import { OpsSettingsService } from '../services/ops-settings';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { RefilingsService } from '../services/refilings';
+import * as refilingLetter from '../services/refilings/letter';
 import { StaffTasksService } from '../services/staff-tasks';
 
 const w = letterWorld();
@@ -1313,6 +1314,56 @@ describe('the full application', () => {
       (await w.one(claimsTable, eq(claimsTable.id, c.id))).submissionPackS3Key
     ).toBe('packs/first.pdf');
     build.mockRestore();
+  });
+
+  it('surviving spouse: the letter names both people, and no certificate may lack', async () => {
+    await db
+      .insert(opsSettings)
+      .values({ key: 'survivor_packs', value: { enabled: true } });
+    try {
+      await setting({
+        letterText: 'TEST {{client}} {{insuranceNumber}}',
+      });
+      const c = await full({
+        ...DATA,
+        claimType: 'surviving_spouse',
+        lateSpouse: {
+          firstName: 'Ravi',
+          lastName: 'Muster',
+          dateOfBirth: '1985-05-20',
+          placeOfBirth: 'Mumbai',
+          nationality: 'IN',
+          gender: 'male',
+          dateOfDeath: '2025-08-09',
+          causeUnknown: true,
+          deathFromAccident: false,
+          svNummer: '65200585M512',
+          germanStreet: 'Musterweg 2',
+          germanCity: 'Berlin',
+          moveOutDate: '2023-01-31',
+        },
+      });
+      const wanted = /Sterbeurkunde|death certificate/;
+      expect((await view(c.id)).refiling.problems.join()).toMatch(wanted);
+      expect((await release(c.id, 4)).body.error).toMatch(wanted);
+      const viewer = { id: w.ids.manager, role: 'manager' } as never;
+      await expect(RefilingsService.file(c.id, viewer)).rejects.toThrow(wanted);
+
+      const written = vi.spyOn(refilingLetter, 'buildRefilingPack');
+      for (const role of [
+        'death_certificate',
+        'marriage_certificate',
+        'deceased_passport',
+      ])
+        await addClaimFile(c.id, role);
+      await RefilingsService.file(c.id, viewer);
+      expect(written.mock.calls[0][0]).toMatch(
+        /antragstellende hinterbliebene Person\) 65200585M512 \(versicherte Person: Ravi Muster, geboren am 20\.05\.1985, verstorben am 09\.08\.2025\)/
+      );
+      written.mockRestore();
+    } finally {
+      await db.delete(opsSettings).where(eq(opsSettings.key, 'survivor_packs'));
+    }
   });
 
   it.each([

@@ -734,6 +734,8 @@ export interface DrvPackDataState {
   values: DrvPackDataValues;
   /** Survivor pack: all but the sex is about the late spouse. */
   lateSpouseIsInsured?: boolean;
+  /** Survivor pack: the day of leaving stays empty on purpose. */
+  leftGermanyUnknown?: boolean;
   intake: { svNummer: string | null; gender: string | null };
   missing: string[];
   /** When ops allowed the pack without a VSNR, or null. */
@@ -751,7 +753,10 @@ export async function getDrvPackData(
 
 export async function setDrvPackData(
   claimId: string,
-  values: Partial<DrvPackDataValues> & { vsnrWaived?: boolean }
+  values: Partial<DrvPackDataValues> & {
+    vsnrWaived?: boolean;
+    leftGermanyUnknown?: boolean;
+  }
 ): Promise<DrvPackDataState> {
   const { data } = await apiClient.put(
     `/admin/claims/${claimId}/drv-pack-data`,

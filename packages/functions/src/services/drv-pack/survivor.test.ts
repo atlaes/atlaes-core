@@ -5,11 +5,14 @@ import {
   packDataWords,
   survivorPackLine,
 } from '../../../../../apps/admin/lib/survivor-pack-rules';
+import { packWarnings } from '../../../../../apps/admin/lib/pack-warnings';
 import { drvPackClientFromClaim, type DrvClaimFields } from '../law-firm-pack';
 import { loadGprAsset } from './assets';
 import { buildSubmissionPack, type PackAttachment } from './pack';
 import { resolveCarrierForPack } from './resolve-carrier';
 import { survivorAnswersOf, survivorContent } from './survivor';
+import { survivorLetterFacts } from './survivor-texts';
+import { paperLabel, survivorPaperLabel } from '../identity-correction-rules';
 import { fillV0901Fields } from './v0901-form';
 
 const claim: DrvClaimFields = {
@@ -26,11 +29,13 @@ const claim: DrvClaimFields = {
   currentCity: 'Pune',
   currentPostalCode: '411001',
   currentCountry: 'IN',
-  germanStreet: 'Musterstraße 1',
-  germanPostalCode: '10115',
-  germanCity: 'Berlin',
-  moveOutDate: '2023-01-31',
-  vsnr: '65200585M512',
+  // The client's own, from an own refund begun first: never printed.
+  germanStreet: 'Clientweg 9',
+  germanPostalCode: '20095',
+  germanCity: 'Hamburg',
+  moveOutDate: '2024-06-30',
+  vsnr: '65120390S512',
+  svNummer: '65120390S512',
   sex: 'female',
   birthName: 'Beispiel',
   phone: '+91 00 0000 0000',
@@ -49,6 +54,11 @@ const claim: DrvClaimFields = {
     causeOfDeath: 'Test cause',
     deathFromAccident: false,
     svNummer: '65 200585 M 512',
+    germanStreet: 'Musterstraße 1',
+    germanPostalCode: '10115',
+    germanCity: 'Berlin',
+    moveOutDate: '2023-01-31',
+    germanContributionMonths: 38,
   },
 };
 type Extra = Omit<Partial<DrvClaimFields>, 'lateSpouse'> & {
@@ -116,9 +126,49 @@ describe('the claim', () => {
     expect(r.missing.join()).toMatch(/survivor pack .*not automated/);
   });
 
-  it('is complete without the contribution months and the leave date', () => {
-    expect(mapped({ moveOutDate: null }).missing).toEqual([]);
-    expect(mapped().missing).toEqual([]);
+  it('prints the late spouse’s number, address and date, not the client’s', () => {
+    const { client, missing } = mapped();
+    expect(missing).toEqual([]);
+    expect(client).toMatchObject({
+      vsnr: '65200585M512',
+      lastGermanAddress: 'Musterstraße 1, 10115 Berlin',
+      dateLeftGermany: '2023-01-31',
+    });
+    expect(client!.survivor!.notes).toEqual([]);
+  });
+
+  it('never falls back to what the client entered about themselves', () => {
+    const r = mapped({
+      lateSpouse: {
+        svNummer: undefined,
+        germanStreet: undefined,
+        moveOutDate: undefined,
+      },
+    });
+    expect(r.client).toBeNull();
+    expect(r.missing).toEqual([
+      expect.stringMatching(/^late spouse: insurance number/),
+      expect.stringMatching(/^late spouse: date of leaving Germany/),
+      expect.stringMatching(/^late spouse: last German address/),
+    ]);
+  });
+
+  it('goes without the day of leaving only when staff say so', () => {
+    const { client } = mapped({
+      lateSpouse: { moveOutDate: undefined, leftGermanyUnknown: true },
+    });
+    expect(client!.dateLeftGermany).toBe('');
+    expect(client!.survivor!.notes.join()).toMatch(/never left Germany/);
+  });
+
+  it.each([
+    [undefined, /not recorded/],
+    [60, /has 60 months/],
+  ])('warns about %s contribution months', (months, words) => {
+    const { client } = mapped({
+      lateSpouse: { germanContributionMonths: months },
+    });
+    expect(client!.survivor!.notes.join()).toMatch(words);
   });
 
   it.each([
@@ -139,13 +189,6 @@ describe('the claim', () => {
     ]);
   });
 
-  it('names whose insurance number and address are missing', () => {
-    expect(mapped({ vsnr: null, germanStreet: null }).missing).toEqual([
-      expect.stringMatching(/^late spouse: insurance number/),
-      expect.stringMatching(/^late spouse: last German address/),
-    ]);
-  });
-
   it('does not ask for a cause the client does not know', () => {
     const r = mapped({
       lateSpouse: { causeOfDeath: 'typed before', causeUnknown: true },
@@ -155,23 +198,21 @@ describe('the claim', () => {
   });
 
   it('takes the late spouse’s nationality for the office', () => {
-    const r = mapped({ nationality: 'GR', vsnr: '12200585M512' });
+    const r = mapped({
+      nationality: 'GR',
+      lateSpouse: { svNummer: '12200585M512' },
+    });
     expect(r.citizenshipIso).toBe('IN');
     expect(r.client!.citizenshipIso).toBe('GR');
     expect(r.client!.survivor!.notes.join()).toMatch(/another office/);
-    expect(mapped().client!.survivor!.notes).toEqual([]);
   });
 
   it('points out a number that may be someone else’s', () => {
-    expect(
-      mapped({ vsnr: '65120390S512' }).client!.survivor!.notes.join()
-    ).toMatch(/differs from the one the client gave/);
-    expect(
-      mapped({
-        svNummer: '65200585M512',
-        lateSpouse: { svNummer: undefined },
-      }).client!.survivor!.notes.join()
-    ).toMatch(/entered as the client’s own/);
+    const said = mapped({
+      lateSpouse: { svNummer: '65 120390 S 512' },
+    }).client!.survivor!.notes.join();
+    expect(said).toMatch(/the one the client gave as their own/);
+    expect(said).toMatch(/another date of birth/);
   });
 
   it('counts the late spouse as content for a survivor only', () => {
@@ -221,7 +262,6 @@ describe('V0901', () => {
   it('leaves empty what nobody told us', async () => {
     const f = await form({
       v0901Answers: null,
-      moveOutDate: null,
       lateSpouse: { gender: 'other', causeUnknown: true },
     });
     expect(f.box('Q_PAF_Vers_Geschlecht')).toBe('Off');
@@ -266,7 +306,49 @@ describe('the pack', () => {
     });
 });
 
+describe('the texts that name two people', () => {
+  it('the short letter says whose name and whose number it is', () => {
+    const f = survivorLetterFacts({
+      client: 'Asha Specimen',
+      dateOfBirth: '12.03.1990',
+      insured: 'Ravi Muster',
+      insuredDateOfBirth: '20.05.1985',
+      dateOfDeath: '09.08.2025',
+      vsnr: '65200585M512',
+    });
+    expect(f.client).toMatch(/^Asha Specimen \(antragstellende/);
+    expect(f.dateOfBirth).toMatch(/antragstellende/);
+    expect(f.insuranceNumber).toBe(
+      '65200585M512 (versicherte Person: Ravi Muster, geboren am 20.05.1985, verstorben am 09.08.2025)'
+    );
+    expect(
+      survivorLetterFacts({
+        client: 'A',
+        dateOfBirth: null,
+        insured: 'B',
+        insuredDateOfBirth: null,
+        dateOfDeath: null,
+        vsnr: null,
+      })
+    ).toMatchObject({ dateOfBirth: null, insuranceNumber: null });
+  });
+
+  it('a correction names the pack as it is made', () => {
+    expect(paperLabel('survivor_pack')).toMatch(/by hand/);
+    expect(survivorPaperLabel('survivor_pack')).not.toMatch(/by hand/);
+  });
+});
+
 describe('the admin words', () => {
+  it('reads the warnings of the preview from its header', () => {
+    const list = ['the late spouse’s number', 'V0901: ja'];
+    expect(packWarnings(encodeURIComponent(JSON.stringify(list)))).toEqual(
+      list
+    );
+    for (const bad of [undefined, '', '%', '{}', '"x"'])
+      expect(packWarnings(bad)).toEqual([]);
+  });
+
   it('say whose data it is only when the pack is built here', () => {
     expect(packDataWords(true).vsnr).toMatch(/^Late spouse/);
     expect(packDataWords(false).vsnr).toBe('Insurance number (VSNR)');

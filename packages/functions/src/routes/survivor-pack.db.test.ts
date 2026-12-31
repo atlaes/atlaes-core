@@ -21,9 +21,16 @@ import {
   users,
 } from '../drizzle/schema/shared';
 import { staffRoles } from '../drizzle/schema/staff-roles';
+import { staffTasks } from '../drizzle/schema/staff-tasks';
 import * as drvPack from '../services/drv-pack/pack';
+import { SURVIVOR_ITEM } from '../services/claim-check-rules';
 import { ClaimReviewService } from '../services/claim-review';
-import { ask, state as signingState } from '../services/document-signing';
+import {
+  ask,
+  confirm,
+  signingFor,
+  state as signingState,
+} from '../services/document-signing';
 import { packOutOfDate } from '../services/document-signing/pack-current';
 import { recordOrderSignature } from '../services/document-signing/store';
 import { DrvPackDataService } from '../services/drv-pack-data-admin';
@@ -32,12 +39,21 @@ import { getLateSpouse } from '../services/late-spouse-admin';
 import { LawFirmService } from '../services/law-firm';
 import { readyToRelease } from '../services/staff-tasks/release-ready';
 import { V0901AnswersService } from '../services/v0901-answers-admin';
-import { addClaimFile, passChecks } from '../test/review-checks';
+import { addClaimFile, checksFor, passChecks } from '../test/review-checks';
+import * as abmeldungOcr from '../services/abmeldung-ocr';
+import { AbmeldungAdminService } from '../services/abmeldung-admin';
+import { packWarnings } from '../../../../apps/admin/lib/pack-warnings';
+import { corsMiddleware } from '../middleware/cors';
+import claimReview from './claim-review-admin';
+import integrations from './integrations-admin';
 import survivorPack from './survivor-pack-admin';
 
 const tag = `sp${Math.random().toString(36).slice(2, 8)}`;
 const app = new Hono();
+app.use('*', corsMiddleware);
 app.route('/api/admin/survivor-pack', survivorPack);
+app.route('/api/admin/review', claimReview);
+app.route('/api/admin/integrations', integrations);
 
 const ids: Record<string, string> = {};
 const tokens: Record<string, string> = {};
@@ -57,6 +73,20 @@ const LATE_SPOUSE = {
   dateOfDeath: '2025-08-09',
   causeOfDeath: 'Test cause',
   deathFromAccident: false,
+  svNummer: '65200585M512',
+  germanStreet: 'Musterstraße 1',
+  germanPostalCode: '10115',
+  germanCity: 'Berlin',
+  moveOutDate: '2023-01-31',
+};
+/** The client's own data, from an own refund begun first. */
+const CLIENTS_OWN = {
+  svNummer: '65120390S512',
+  vsnr: '65120390S512',
+  germanStreet: 'Clientweg 9',
+  germanPostalCode: '20095',
+  germanCity: 'Hamburg',
+  moveOutDate: '2024-06-30',
 };
 const CERTIFICATES = [
   'death_certificate',
@@ -103,11 +133,7 @@ async function makeClaim(
       currentCity: 'Pune',
       currentPostalCode: '411001',
       currentCountry: 'IN',
-      germanStreet: 'Musterstraße 1',
-      germanPostalCode: '10115',
-      germanCity: 'Berlin',
-      moveOutDate: '2023-01-31',
-      vsnr: '65200585M512',
+      ...CLIENTS_OWN,
       sex: 'female',
       handlingRoute: 'law_firm',
       lawFirmId: firmId,
@@ -122,10 +148,25 @@ async function makeClaim(
   await db.transaction((tx: any) => recordOrderSignature(tx, claim, signedAt));
   for (const role of ['passport', 'certified_id_form', ...files])
     await addClaimFile(claim.id, role, signedAt);
-  await passChecks(claim.id, ids.manager);
-  await ClaimReviewService.approve(claim.id, ids.manager);
+  await checkAgain(claim.id);
   return claim.id;
 }
+async function checkAgain(id: string) {
+  await passChecks(id, ids.manager);
+  await ClaimReviewService.approve(id, ids.manager);
+}
+const patchSpouse = async (
+  id: string,
+  extra: Partial<Record<keyof typeof LATE_SPOUSE, undefined | string>>
+) =>
+  db
+    .update(claimsTable)
+    .set({ lateSpouse: { ...LATE_SPOUSE, ...extra } as never })
+    .where(eq(claimsTable.id, id));
+const pointOf = async (id: string) =>
+  (await checksFor(id)).states.find((s) => s.key === SURVIVOR_ITEM);
+const tasksOf = (id: string) =>
+  db.select().from(staffTasks).where(eq(staffTasks.claimId, id));
 const manager = () => ({
   id: ids.manager,
   role: 'manager' as const,
@@ -253,6 +294,11 @@ it('on: released after the check, and the firm gets the survivor pack', async ()
     firstName: 'Ravi',
     dateOfDeath: '2025-08-09',
   });
+  expect(input.client).toMatchObject({
+    vsnr: '65200585M512',
+    lastGermanAddress: 'Musterstraße 1, 10115 Berlin',
+    dateLeftGermany: '2023-01-31',
+  });
   expect(input.extraDocuments?.map((d) => d.label)).toEqual([
     'Sterbeurkunde',
     'Heiratsurkunde',
@@ -300,14 +346,45 @@ it('switched off between release and first download: refused', async () => {
   expect((await row(id)).submissionPackS3Key).toBeNull();
 });
 
-it('a certificate that is missing or unreadable stops the download', async () => {
+it('a missing or unreadable certificate stops the release and the download', async () => {
   await turn(true);
   const id = await makeClaim({}, ['death_certificate', 'deceased_passport']);
-  await release(id);
+  const refused = await release(id);
+  expect(refused).toMatchObject({
+    released: false,
+    block: 'enclosures_missing',
+  });
+  expect(refused.message).toMatch(/marriage certificate/);
+  // The reason is on the claim page before anybody tries.
+  expect((await ClaimReviewService.getState(id)).release).toMatchObject({
+    block: 'enclosures_missing',
+    blockMessage: expect.stringMatching(/marriage certificate/),
+  });
+
+  const broken = await makeClaim();
+  const read = vi.spyOn(s3, 'downloadFile').mockRejectedValue(new Error('x'));
+  expect(await release(broken)).toMatchObject({
+    released: false,
+    block: 'enclosures_missing',
+  });
+  read.mockImplementation(async () => pdf);
+
+  // Lost after the release: the firm is refused, and ATLAES is told.
+  await db
+    .update(claimsTable)
+    .set({ lawFirmReleasedAt: new Date() })
+    .where(eq(claimsTable.id, id));
   await expect(download(id)).rejects.toThrow(
     /^Invalid download: .*marriage certificate/
   );
   expect((await row(id)).submissionPackS3Key).toBeNull();
+  const notices = await db
+    .select()
+    .from(auditLogs)
+    .where(eq(auditLogs.resourceId, id));
+  expect(
+    notices.find((n) => n.action === 'law_firm_notice_data_missing')?.details
+  ).toMatchObject({ key: expect.stringMatching(/marriage certificate/) });
   // Staff can still look at it, and are told.
   const preview = await LawFirmService.buildPack(await row(id), ids.manager, {
     aktenzeichen: 'AZ-1',
@@ -369,6 +446,10 @@ it('staff answer the two questions until the pack is frozen', async () => {
     logged.filter((l) => l.action === 'claim_v0901_answers_updated')
   ).toHaveLength(3);
 
+  // The answers changed what the pack warns about: checked again first.
+  expect(await release(id)).toMatchObject({ block: 'files_changed' });
+  expect((await row(id)).reviewStatus).toBe('pending');
+  await checkAgain(id);
   await release(id);
   await download(id);
   const frozen = await call('manager', 'PUT', id, answers);
@@ -397,4 +478,198 @@ it('an own refund does not notice the setting', async () => {
       })
     ).status
   ).toBe(409);
+});
+
+it('never prints the client’s own number, address or date for the late spouse', async () => {
+  await turn(true);
+  const id = await makeClaim();
+  const released = await release(id);
+  expect(released.released).toBe(true);
+  // The case screen and the list of the firm say whose number it is.
+  const detail: any = await LawFirmService.getCaseDetailForFirm(firmId, id, {
+    letters: true,
+    payouts: false,
+  } as never);
+  const field = (key: string) =>
+    [
+      ...detail.claim.copyFields.details,
+      ...detail.claim.copyFields.german,
+    ].find((f: any) => f.key === key);
+  expect(field('identifier')).toMatchObject({
+    label: expect.stringMatching(/versicherten Person/),
+    value: '65200585M512',
+  });
+  expect(field('leftGermany')).toMatchObject({
+    label: expect.stringMatching(/versicherten Person/),
+    value: '31.01.2023',
+  });
+
+  for (const [empty, words] of [
+    ['svNummer', 'insurance number'],
+    ['germanStreet', 'last German address'],
+    ['moveOutDate', 'date of leaving Germany'],
+  ] as const) {
+    const other = await makeClaim();
+    await patchSpouse(other, { [empty]: undefined });
+    const r = await release(other);
+    // The signed A1310 shows the number: without it that comes first.
+    expect(r).toMatchObject({
+      released: false,
+      block: empty === 'svNummer' ? 'signatures_missing' : 'pack_data_missing',
+    });
+    expect((await DrvPackDataService.get(other)).missing).toEqual([
+      expect.stringContaining(`late spouse: ${words}`),
+    ]);
+    expect((await pointOf(other))?.incomplete).toBe(true);
+  }
+});
+
+it('staff complete the late spouse’s data without touching the client’s', async () => {
+  await turn(true);
+  const id = await makeClaim();
+  await patchSpouse(id, { germanStreet: undefined, moveOutDate: undefined });
+  const saved = await DrvPackDataService.update(id, ids.manager, {
+    germanStreet: 'Neue Straße 2',
+    leftGermanyUnknown: true,
+  });
+  expect(saved).toMatchObject({
+    missing: [],
+    leftGermanyUnknown: true,
+    values: { germanStreet: 'Neue Straße 2', moveOutDate: null },
+  });
+  const after = await row(id);
+  expect(after.lateSpouse).toMatchObject({ germanStreet: 'Neue Straße 2' });
+  expect(after).toMatchObject({
+    germanStreet: CLIENTS_OWN.germanStreet,
+    moveOutDate: CLIENTS_OWN.moveOutDate,
+  });
+});
+
+it('the warnings are in the preview and have to be checked before the approval', async () => {
+  await turn(true);
+  const id = await makeClaim();
+  const res = await app.request(`/api/admin/review/claims/${id}/preview-pack`, {
+    headers: {
+      Authorization: `Bearer ${tokens.manager}`,
+      Origin: 'http://localhost:3000',
+    },
+  });
+  expect(res.status).toBe(200);
+  // Without this the browser hides the header from the claim page.
+  expect(res.headers.get('access-control-expose-headers')).toMatch(
+    /X-Pack-Warnings/i
+  );
+  const warnings = packWarnings(res.headers.get('x-pack-warnings'));
+  expect(warnings.join('\n')).toContain('marital status is empty');
+  const point = await pointOf(id);
+  expect(point?.label).toContain('marital status is empty');
+  expect(point?.label).toContain('65200585M512');
+
+  // Another number: the approval is not worth anything for it.
+  await DrvPackDataService.update(id, ids.manager, { vsnr: '65120390S512' });
+  expect((await pointOf(id))?.answer).toBeNull();
+  expect(await release(id)).toMatchObject({
+    released: false,
+    block: 'signatures_missing',
+  });
+});
+
+it('approval is refused while the point is open', async () => {
+  await turn(false);
+  const id = await makeClaim({ vsnr: null, svNummer: null });
+  expect(await pointOf(id)).toBeUndefined();
+  await turn(true);
+  expect(await release(id)).toMatchObject({ block: 'files_changed' });
+  await expect(ClaimReviewService.approve(id, ids.manager)).rejects.toThrow(
+    /not checked yet/
+  );
+  await checkAgain(id);
+  expect(await release(id)).toMatchObject({ released: true });
+});
+
+it('sign again: changed data, asked, signed by the client, released, downloaded', async () => {
+  await turn(true);
+  const id = await makeClaim();
+  await DrvPackDataService.update(id, ids.manager, { vsnr: '65200585M520' });
+  expect(await release(id)).toMatchObject({ block: 'signatures_missing' });
+
+  const { requestId, papers } = await ask(
+    id,
+    { message: 'Please sign again.' },
+    manager()
+  );
+  expect(papers).toEqual(['a1310']);
+  const shown = await signingFor(ids.client, requestId);
+  expect(shown.state).toBe('open');
+  const signed = await confirm(
+    ids.client,
+    requestId,
+    shown.documents.map((d) => d.id)
+  );
+  expect(signed.state).toBe('signed');
+
+  await checkAgain(id);
+  expect(await release(id)).toMatchObject({ released: true });
+  const build = vi.spyOn(drvPack, 'buildSubmissionPack');
+  expect(await download(id)).toBeTruthy();
+  expect(build.mock.calls[0][0].client.vsnr).toBe('65200585M520');
+  expect(await packOutOfDate(id)).toBe(false);
+});
+
+it('switching off takes the request to sign back and tells staff about the pack', async () => {
+  await turn(true);
+  const waiting = await makeClaim();
+  await DrvPackDataService.update(waiting, ids.manager, {
+    vsnr: '65200585M520',
+  });
+  const { requestId } = await ask(
+    waiting,
+    { message: 'Please sign again.' },
+    manager()
+  );
+  const built = await makeClaim();
+  await release(built);
+  await download(built);
+
+  vi.mocked(mail.sendClaimCorrectionRequestEmail).mockClear();
+  // As a manager does it on the settings page.
+  const set = await app.request(
+    '/api/admin/integrations/ops-settings/survivor_packs',
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${tokens.manager}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ enabled: false }),
+    }
+  );
+  expect(set.status).toBe(200);
+  await expect(signingFor(ids.client, requestId)).resolves.toMatchObject({
+    state: 'outdated',
+  });
+  expect((await tasksOf(built)).map((t) => t.title)).toContainEqual(
+    expect.stringMatching(/switched off/)
+  );
+  // The firm reads the real reason, not that details changed.
+  await expect(download(built)).rejects.toThrow(/switched off/);
+  expect(mail.sendClaimCorrectionRequestEmail).not.toHaveBeenCalled();
+});
+
+it('a deregistration certificate does not fill in the client’s address', async () => {
+  await turn(true);
+  const id = await makeClaim();
+  await patchSpouse(id, { germanStreet: undefined, moveOutDate: undefined });
+  vi.spyOn(abmeldungOcr, 'extractAbmeldungData').mockResolvedValue({
+    success: true,
+    data: { streetAddress: 'Clientweg 9', city: 'Hamburg' },
+  } as never);
+  const r = await AbmeldungAdminService.attach(
+    id,
+    ids.manager,
+    new File([new Uint8Array(pdf)], 'a.pdf', { type: 'application/pdf' })
+  );
+  expect(r.filled).toEqual([]);
+  expect(r.packNote).toMatch(/late spouse’s/);
+  expect((await DrvPackDataService.get(id)).values.germanStreet).toBeNull();
 });

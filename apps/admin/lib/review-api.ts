@@ -1,3 +1,4 @@
+import { packWarnings } from './pack-warnings';
 import apiClient from './api';
 import type { ClaimReviewStatus } from './admin-api';
 
@@ -23,6 +24,7 @@ export type ReleaseBlock =
   | 'posting_recorded'
   | 'files_changed'
   | 'pack_data_missing'
+  | 'enclosures_missing'
   | 'office_unknown'
   | 'a1002_date_unknown'
   | 'a1002_too_old';
@@ -270,12 +272,16 @@ export async function resetFirmPack(
 /** The firm's pack stamped PREVIEW, as an object URL for the viewer. */
 export async function previewPackUrl(
   claimId: string
-): Promise<{ downloadUrl: string | null }> {
+): Promise<{ downloadUrl: string | null; warnings: string[] }> {
   try {
-    const { data } = await apiClient.get(`${base(claimId)}/preview-pack`, {
-      responseType: 'blob',
-    });
-    return { downloadUrl: URL.createObjectURL(data as Blob) };
+    const { data, headers } = await apiClient.get(
+      `${base(claimId)}/preview-pack`,
+      { responseType: 'blob' }
+    );
+    return {
+      downloadUrl: URL.createObjectURL(data as Blob),
+      warnings: packWarnings(headers['x-pack-warnings']),
+    };
   } catch (error) {
     // A blob response hides the JSON error; surface its message.
     const body = (error as { response?: { data?: unknown } }).response?.data;

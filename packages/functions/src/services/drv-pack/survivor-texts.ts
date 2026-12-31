@@ -31,6 +31,42 @@ export const SURVIVOR_COPY_LABELS = {
   dateOfDeath: 'Todestag der versicherten Person',
 } as const;
 
+/** Fields of the case screen that are not the client's on such a case. */
+export const SURVIVOR_FIELD_LABELS: Record<string, string> = {
+  identifier: 'Versicherungsnummer der versicherten Person',
+  leftGermany: 'Wegzug der versicherten Person aus Deutschland',
+};
+
+/**
+ * What {{client}}, {{dateOfBirth}} and {{insuranceNumber}} stand for in the
+ * short letter of a second application: two people, each one named.
+ */
+export function survivorLetterFacts(d: {
+  client: string;
+  dateOfBirth: string | null;
+  insured: string;
+  insuredDateOfBirth: string | null;
+  dateOfDeath: string | null;
+  vsnr: string | null;
+}): {
+  client: string;
+  dateOfBirth: string | null;
+  insuranceNumber: string | null;
+} {
+  const insured = [
+    d.insured,
+    d.insuredDateOfBirth && `geboren am ${d.insuredDateOfBirth}`,
+    d.dateOfDeath && `verstorben am ${d.dateOfDeath}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return {
+    client: `${d.client} (antragstellende hinterbliebene Person)`,
+    dateOfBirth: d.dateOfBirth && `${d.dateOfBirth} (antragstellende Person)`,
+    insuranceNumber: d.vsnr && `${d.vsnr} (versicherte Person: ${insured})`,
+  };
+}
+
 /** The paragraph of the cover letter that names client and insured person. */
 export function survivorCoverIntro(d: {
   client: { firstName: string; lastName: string };

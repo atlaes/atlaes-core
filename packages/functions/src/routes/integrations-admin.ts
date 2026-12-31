@@ -34,6 +34,7 @@ import {
   type PayoutAccountKey,
 } from '../services/payout-accounts';
 import { letterSettingChanged } from '../services/drv-letters/reading-sweep';
+import { survivorPacksSwitched } from '../services/survivor-switch';
 import {
   OPS_SETTING_KEYS,
   OpsSettingsError,
@@ -222,6 +223,7 @@ router.put('/ops-settings/:key', async (c) => {
       actorOf(c)
     );
     if (key === 'letter_translation') letterSettingChanged();
+    if (key === 'survivor_packs') await survivorPacksSwitched(actorOf(c).id);
     return c.json({ success: true, setting });
   } catch (error) {
     if (error instanceof OpsSettingsError) {
