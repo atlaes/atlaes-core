@@ -27,6 +27,8 @@ export interface EscrowTransfer {
   onwardAmount: number | null;
   onwardCurrency: string | null;
   onwardTransferDate: string | null;
+  /** The client withdrew before it was sent: nothing may be recorded. */
+  withdrawalOpen?: boolean;
   hasReceipt: boolean;
   expectedArrivalDate: string | null;
   receiptStatus: 'confirmed' | 'not_received' | null;

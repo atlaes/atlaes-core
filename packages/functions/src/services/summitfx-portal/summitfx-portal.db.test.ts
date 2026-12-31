@@ -34,6 +34,7 @@ import { AuthService } from '../../utils/auth';
 import { db } from '../../utils/db';
 import * as s3 from '../../utils/s3';
 import { consumeMagicLinkToken } from '../../utils/link-tokens';
+import { ClosedCasesService } from '../closed-cases';
 import { clearOpsSettingsCache, OpsSettingsService } from '../ops-settings';
 import * as mail from '../email';
 import { PayoutEmailService } from '../payout-emails';
@@ -481,6 +482,98 @@ describe('the portal switched off', () => {
       await turn({ enabled: true });
     }
   });
+});
+
+describe('a withdrawal while the portal is off', () => {
+  const settle = (p: P) =>
+    db
+      .update(contractWithdrawals)
+      .set({ notEffectiveAt: new Date() })
+      .where(eq(contractWithdrawals.claimId, p.claimId));
+  const off = async (run: () => Promise<void>) => {
+    await turn({ enabled: false });
+    try {
+      await run();
+    } finally {
+      await turn({ enabled: true });
+    }
+  };
+  const holder = async (p: P) => (await row(p)).account!.accountHolder;
+  const onList = async (p: P) => {
+    const name = await holder(p);
+    return (await pendingTransferMateRows()).some((r) => r[4] === name);
+  };
+  const shown = async (p: P) =>
+    (await PayoutEscrowService.adminView(p.claimId)).transfers.find(
+      (t: any) => t.releaseId === p.id
+    )!.withdrawalOpen;
+
+  it.each(['GPR', 'bAV'])('%s: off the list until it is settled', (kind) =>
+    off(async () => {
+      const p = await payout();
+      const free = await payout();
+      if (kind === 'bAV') await setClaim(p, { caseType: 'bav_cashout' });
+      expect(await onList(p)).toBe(true);
+      await withdraw(p);
+      expect(await onList(p)).toBe(false);
+      expect(await onList(free)).toBe(true);
+      expect(await shown(p)).toBe(true);
+      const file = await w.call(
+        'manager',
+        'GET',
+        '/admin/payouts/transfermate.csv'
+      );
+      expect(file.status).toBe(200);
+      expect(String(file.body)).toContain(await holder(free));
+      expect(String(file.body)).not.toContain(await holder(p));
+      expect((await row(p)).providerListedAt).toBeNull();
+      await settle(p);
+      expect(await onList(p)).toBe(true);
+      expect(await shown(p)).toBe(false);
+    })
+  );
+
+  it.each([
+    ['manager', 'GPR'],
+    ['case_manager', 'GPR'],
+    ['manager', 'bAV'],
+    ['case_manager', 'bAV'],
+  ] as const)('a %s cannot record it (%s) until it is settled', (who, kind) =>
+    off(async () => {
+      const p = await payout();
+      if (kind === 'bAV') await setClaim(p, { caseType: 'bav_cashout' });
+      await withdraw(p);
+      // Closed to case managers by now, unless a manager opens it again.
+      if (kind === 'GPR' && who === 'case_manager') {
+        expect((await staffRecord(who, p)).status).toBe(403);
+        await ClosedCasesService.restore(p.claimId, 'Test', {
+          id: w.ids.manager,
+        });
+      }
+      const res = await staffRecord(who, p, { reason: 'It has left' });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('claim_withdrawn');
+      expect(res.body.error).toMatch(/withdrawn from the contract/);
+      expect(await row(p)).toMatchObject({
+        onwardTransferDate: null,
+        onwardAmount: null,
+      });
+      await settle(p);
+      expect((await staffRecord(who, p)).status).toBe(200);
+      expect((await row(p)).onwardTransferDate).toBe(today);
+    })
+  );
+
+  it('one sent before the withdrawal can still be corrected', () =>
+    off(async () => {
+      const p = await payout();
+      expect((await staffRecord('case_manager', p)).status).toBe(200);
+      await withdraw(p);
+      expect((await staffRecord('manager', p, { amount: '2.00' })).status).toBe(
+        200
+      );
+      expect((await row(p)).onwardAmount).toBe('2.00');
+    }));
 });
 
 describe('setup, booking and dispatch', () => {

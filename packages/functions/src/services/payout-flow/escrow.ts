@@ -86,7 +86,11 @@ import {
   suggestedPriorAward,
   type AwardBasis,
 } from './additional-award';
-import { endedCauses, inviteDecisions } from '../payout-emails/ended-claim';
+import {
+  endedCauses,
+  inviteDecisions,
+  withdrawalStops,
+} from '../payout-emails/ended-claim';
 import { confirmedDispatches } from '../summitfx-portal/confirmed';
 import type { EndedCause } from '../payout-emails/planner';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -740,6 +744,20 @@ export class PayoutEscrowService {
     return r;
   }
 
+  /** Nothing is sent, so nothing is recorded, while a withdrawal is open. */
+  private static async refuseWithdrawn(
+    claimId: string,
+    releaseId: string,
+    exec: Pick<typeof db, 'select'> = db
+  ): Promise<void> {
+    if (await withdrawalStops(claimId, releaseId, exec))
+      throw new PayoutFlowError(
+        'The client has withdrawn from the contract. Nothing may be sent, and no payment is recorded, until the withdrawal is settled.',
+        409,
+        'claim_withdrawn'
+      );
+  }
+
   /**
    * Route B: the TransferMate onward payment. E4B goes once the amount,
    * currency, date, expected arrival and the client's receipt are all
@@ -782,6 +800,9 @@ export class PayoutEscrowService {
       throw new PayoutFlowError(
         'Upload the evidence as a payment confirmation; it stays private until you publish it.'
       );
+    // Before a receipt is stored; GPR checks again on the locked row.
+    if (!gated && !r.onwardTransferDate)
+      await this.refuseWithdrawn(claimId, r.id);
     const set: Partial<typeof payoutReleases.$inferInsert> = {
       onwardRecordedAt: new Date(),
       onwardRecordedBy: actor.id,
@@ -866,6 +887,9 @@ export class PayoutEscrowService {
             409,
             'payout_hold'
           );
+        // The portal has its own check and words for this.
+        if (!input.portal && !input.duringHold && !locked.onwardOn)
+          await this.refuseWithdrawn(claimId, r.id, tx);
         if (portalOnly && !locked.onwardOn)
           throw new PayoutFlowError(
             'SummitFX confirms this payment in the payment portal. It is not recorded here.',
@@ -1582,6 +1606,11 @@ export class PayoutEscrowService {
               r.onwardAmount !== null ? Number(r.onwardAmount) : null,
             onwardCurrency: r.onwardCurrency ?? r.account?.currency ?? null,
             onwardTransferDate: r.onwardTransferDate ?? null,
+            // Not sent yet, and the client withdrew: nothing to record.
+            withdrawalOpen:
+              r.route === 'B' &&
+              !r.onwardTransferDate &&
+              (await withdrawalStops(claimId, r.id)),
             hasReceipt: !!r.onwardReceiptDocumentId,
             expectedArrivalDate: r.expectedArrivalDate ?? null,
             receiptStatus: r.receiptStatus ?? null,

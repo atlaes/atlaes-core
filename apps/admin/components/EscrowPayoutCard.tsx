@@ -55,7 +55,11 @@ import { PayoutReleaseDetail } from './PayoutReleaseDetail';
 import { mayComplete, taskNoteHint } from '@/lib/payout-task-rules';
 import { useCan } from '@/contexts/AuthContext';
 import { ReviewInvitationPanel } from './ReviewInvitationPanel';
-import { DelayNote, TransferProgress } from './TransferProgress';
+import {
+  DelayNote,
+  TransferProgress,
+  WithdrawalStop,
+} from './TransferProgress';
 import {
   Button,
   ErrorText,
@@ -1675,7 +1679,9 @@ function TransferRow({
               : 'Receipt not confirmed yet'}
         </StatusDot>
       </div>
-      {t.route === 'B' ? (
+      {t.withdrawalOpen ? (
+        <WithdrawalStop />
+      ) : t.route === 'B' ? (
         <>
           <p className="text-xs text-gray-600">
             Record the TransferMate payment to the client. E4B goes once the
@@ -1753,7 +1759,11 @@ function TransferRow({
           </Field>
         </div>
       )}
-      <Button size="sm" disabled={save.isPending} onClick={() => save.mutate()}>
+      <Button
+        size="sm"
+        disabled={save.isPending || t.withdrawalOpen}
+        onClick={() => save.mutate()}
+      >
         Save
       </Button>
       {save.isError && (

@@ -107,25 +107,29 @@ export function TransferProgress({
             releaseId={t.releaseId}
             dispatched={!!t.onwardTransferDate}
           >
-            {(confirmed) => (
-              <OnwardForm
-                key={`${t.onwardAmount}-${t.onwardTransferDate}-${t.expectedArrivalDate}`}
-                t={t}
-                today={today}
-                busy={act.isPending}
-                confirmed={confirmed}
-                onSave={(input) =>
-                  act.mutate(() =>
-                    recordOnwardTransfer(claimId, t.releaseId, input)
-                  )
-                }
-                onReturned={(reason) =>
-                  act.mutate(() =>
-                    reportOnwardReturned(claimId, t.releaseId, reason)
-                  )
-                }
-              />
-            )}
+            {(confirmed) =>
+              t.withdrawalOpen ? (
+                <WithdrawalStop />
+              ) : (
+                <OnwardForm
+                  key={`${t.onwardAmount}-${t.onwardTransferDate}-${t.expectedArrivalDate}`}
+                  t={t}
+                  today={today}
+                  busy={act.isPending}
+                  confirmed={confirmed}
+                  onSave={(input) =>
+                    act.mutate(() =>
+                      recordOnwardTransfer(claimId, t.releaseId, input)
+                    )
+                  }
+                  onReturned={(reason) =>
+                    act.mutate(() =>
+                      reportOnwardReturned(claimId, t.releaseId, reason)
+                    )
+                  }
+                />
+              )
+            }
           </SummitFxProgress>
         ) : (
           sent && (
@@ -177,6 +181,17 @@ export function TransferProgress({
         </ClosedCaseLock>
       ) : null}
     </div>
+  );
+}
+
+/** In place of the dispatch form, for every role. */
+export function WithdrawalStop() {
+  return (
+    <p className="rounded-md bg-amber-50 p-3 text-xs text-amber-900">
+      <strong>Held: the client has withdrawn from the contract.</strong> Nothing
+      may be sent, and the payout is not on the TransferMate list. It comes back
+      once the withdrawal is settled.
+    </p>
   );
 }
 

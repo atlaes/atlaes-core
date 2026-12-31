@@ -52,6 +52,25 @@ export async function endedCauses(
   return causes.filter((c) => !keys.has(inviteAnywayKey(releaseId, c)));
 }
 
+/**
+ * The client withdrew and nobody decided that this payout goes on: the
+ * payment to the client is neither listed nor recorded. Every case type;
+ * over as soon as the withdrawal is settled.
+ */
+export async function withdrawalStops(
+  claimId: string,
+  releaseId: string,
+  exec: Pick<typeof db, 'select'> = db
+): Promise<boolean> {
+  if (!(await hasEffectiveWithdrawal(claimId, exec))) return false;
+  const [decided] = await exec
+    .select({ key: payoutEmailLog.eventKey })
+    .from(payoutEmailLog)
+    .where(eq(payoutEmailLog.eventKey, inviteAnywayKey(releaseId, 'withdrawn')))
+    .limit(1);
+  return !decided;
+}
+
 export interface InviteDecision {
   at: string | null;
   by: string | null;
