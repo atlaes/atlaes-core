@@ -112,11 +112,14 @@ describe('reminders on the claim page', () => {
 
   it('the task opens the card', () => {
     expect(
-      taskTarget({
-        type: 'document_follow_up',
-        claim: { id: 'c1' },
-        source: { type: 'client_reminder', id: 'a1002' },
-      } as never)
+      taskTarget(
+        {
+          type: 'document_follow_up',
+          claim: { id: 'c1' },
+          source: { type: 'client_reminder', id: 'a1002' },
+        } as never,
+        true
+      )
     ).toEqual({
       path: '/claims/c1',
       hash: 'document-reminders',
