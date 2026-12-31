@@ -139,6 +139,7 @@ import {
   uninvitedCases,
   type PayoutCaseView,
 } from './client-cases';
+import { gprAccountCases, payoutLinkQuery } from '../service-scope';
 import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
@@ -962,8 +963,13 @@ export class PayoutFlowService {
    * claim of the same account; among several, the one that has a payout
    * decision, then the most recently updated.
    *
+   * A client with a pension refund that is still a draft gets no VBL or bAV
+   * claim instead (service-scope.ts).
+   *
    * `claimId`: the case the client chose or was invited to; it has to be
-   * theirs. With a payout customer's case in the account, see client-cases.
+   * theirs, and may be a CompanyPension claim: the links of its payout
+   * e-mails name it, and these are its only payout screens. With a payout
+   * customer's case in the account, see client-cases.
    */
   static async claimForUser(
     userId: string,
@@ -975,9 +981,10 @@ export class PayoutFlowService {
       if (!own) throw new PayoutFlowError('No application found', 404);
       return own;
     }
-    const cases = await payoutCasesOf(submitted);
+    const own = await gprAccountCases(userId, submitted);
+    const cases = await payoutCasesOf(own);
     if (cases?.length) return cases[0].claim;
-    const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
+    const drv = own.filter((r) => resolveCaseType(r) === 'drv_refund');
     let row: ClaimRow | undefined = drv[0];
     if (drv.length > 1) {
       const withDecision = await db
@@ -995,7 +1002,7 @@ export class PayoutFlowService {
       const ids = new Set(withDecision.map((d) => d.claimId));
       row = drv.find((r) => ids.has(r.id)) ?? drv[0];
     }
-    row = row ?? submitted[0];
+    row = row ?? own[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
     return row;
   }
@@ -3134,7 +3141,7 @@ export class PayoutFlowService {
       const names = await OpsSettingsService.payoutSigner();
       const button = {
         label: 'Continue with your payout',
-        url: `${accountUrl()}/payout/release`,
+        url: `${accountUrl()}/payout/release${await payoutLinkQuery(claim)}`,
       };
       // The spec promises this message but gives no text for it.
       await sendClientUpdateEmail({

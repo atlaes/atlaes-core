@@ -267,6 +267,7 @@ import {
   uploadForRequest,
   type AccountRequest,
 } from '../client-requests/client';
+import { gprAccountCases } from '../service-scope';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -5072,6 +5073,9 @@ export class ClientUpdatesService {
    *    closed claim is a leftover and does not count;
    * 4. the newest.
    *
+   * Never a CompanyPension claim once the client has a pension refund here,
+   * also one they only started (service-scope.ts).
+   *
    * An account with an invited payout customer's case shows the case the
    * client asked for (`claimId`, or the one of an open `requestId`; anything
    * else is ignored), else the one the payout screens show while its payout
@@ -5123,7 +5127,10 @@ export class ClientUpdatesService {
       )
       .orderBy(desc(claimCase.updatedAt));
     const hidden = await uninvitedCases(rows);
-    return rows.filter((r) => !hidden.has(r.id));
+    return gprAccountCases(
+      userId,
+      rows.filter((r) => !hidden.has(r.id))
+    );
   }
 
   private static async payoutCases(rows: ClaimCaseRow[]) {

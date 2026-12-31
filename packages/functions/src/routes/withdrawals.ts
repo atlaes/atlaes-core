@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { optionalAuthMiddleware } from '../middleware/auth';
+import { siteOf } from '../middleware/service-site';
 import { rateLimiter } from '../middleware/rate-limiter';
 import {
   ContractWithdrawalService,
@@ -10,6 +11,7 @@ import {
   WithdrawalDuplicateError,
   WITHDRAWAL_NOT_FOUND_MESSAGE,
 } from '../services/contract-withdrawal';
+import { isOtherServiceClaim } from '../services/service-scope';
 import { recordSentMail } from '../services/contact-history/sent-mail';
 
 const withdrawals = new Hono();
@@ -55,10 +57,13 @@ withdrawals.post(
     try {
       const input = c.req.valid('json');
       const user = c.get('user'); // set when a valid token is sent
-      const contract = await ContractWithdrawalService.identify({
-        ...input,
-        actorUserId: user?.id,
-      });
+      // A contract of the other service is withdrawn from on its own site.
+      const contract = (await isOtherServiceClaim(siteOf(c), input.claimId))
+        ? null
+        : await ContractWithdrawalService.identify({
+            ...input,
+            actorUserId: user?.id,
+          });
 
       if (!contract) {
         // Never reveal which field (or whether the claim) matched.
@@ -91,6 +96,9 @@ withdrawals.post(
     try {
       const body = c.req.valid('json');
       const user = c.get('user'); // undefined on the public path
+
+      if (await isOtherServiceClaim(siteOf(c), body.claimId))
+        throw new WithdrawalNotFoundError();
 
       const result = await ContractWithdrawalService.confirm({
         claimId: body.claimId,

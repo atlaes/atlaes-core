@@ -92,6 +92,7 @@ import files from './routes/files';
 import reviewOptOut from './routes/review-opt-out';
 import contactHistoryAdmin from './routes/contact-history-admin';
 import { customerViewGate } from './middleware/customer-view';
+import { accountSiteGate, claimSiteGate } from './middleware/service-site';
 import customerView, { customerViewsAdmin } from './routes/customer-view';
 
 // Fail fast before serving traffic if this backend would expose
@@ -115,6 +116,9 @@ app.use('*', errorHandler);
 // Staff "View as customer": refuses everything but listed reads. Must stay
 // before every route.
 app.use('*', customerViewGate);
+// Each client site works on the claims of its own service only.
+app.use('/api/claims/*', claimSiteGate);
+app.use('/api/account/*', accountSiteGate);
 
 // Routes
 app.route('/api/health', health);

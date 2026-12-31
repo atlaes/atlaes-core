@@ -3,11 +3,13 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import Stripe from 'stripe';
 import { authMiddleware } from '../middleware/auth';
+import { siteOf } from '../middleware/service-site';
 import {
   PAYMENT_PROCESSING_MESSAGE,
   PaymentConfigError,
   PaymentService,
 } from '../services/payment';
+import { isOtherServiceClaim } from '../services/service-scope';
 import { env } from '../utils/env';
 import { logger } from '../utils/logger';
 
@@ -37,6 +39,8 @@ payments.post(
     try {
       const user = c.get('user');
       const { claimId } = c.req.valid('json');
+      if (await isOtherServiceClaim(siteOf(c), claimId))
+        return c.json({ success: false, error: 'Claim not found' }, 404);
 
       const frontendUrl = env.FRONTEND_URL;
       const successUrl = `${frontendUrl}/get-started?payment=success&session_id={CHECKOUT_SESSION_ID}`;
@@ -62,7 +66,9 @@ payments.post(
         return c.json({ success: false, error: error.message }, 503);
       }
       const message =
-        error instanceof Error ? error.message : 'Failed to create checkout session';
+        error instanceof Error
+          ? error.message
+          : 'Failed to create checkout session';
       const status = message.includes('already completed')
         ? 400
         : message === PAYMENT_PROCESSING_MESSAGE
@@ -104,7 +110,8 @@ payments.post(
       return c.json(
         {
           success: false,
-          error: error instanceof Error ? error.message : 'Failed to verify session',
+          error:
+            error instanceof Error ? error.message : 'Failed to verify session',
         },
         500
       );

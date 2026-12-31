@@ -56,6 +56,13 @@ export function dropPayoutClaim(id: string) {
   listeners.forEach((l) => l());
 }
 
+/** Back to the refund the account opens on; the case can be chosen again. */
+export function leavePayoutClaim(id: string) {
+  if (claimInQuery(window.location.search) === id) refused = id;
+  if (stored === id) save(null);
+  listeners.forEach((l) => l());
+}
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => {
