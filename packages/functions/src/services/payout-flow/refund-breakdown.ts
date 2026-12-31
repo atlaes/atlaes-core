@@ -51,9 +51,20 @@ export interface ReleaseFigures {
   additional?: boolean;
   /** Fees charged by then; an additional refund without them is held. */
   prior?: PriorFees | null;
+  /** Missing after a transfer came back (due.ts). */
+  notReturned?: number;
 }
 
-export type BreakdownRowKind = 'refund' | 'fee' | 'deregistration' | 'total';
+export type BreakdownRowKind =
+  | 'refund'
+  | 'fee'
+  | 'deregistration'
+  | 'not_returned'
+  | 'total';
+
+/** Also shown by the client's payout page. */
+export const NOT_RETURNED_LABEL =
+  'Did not come back with your returned transfer (for example bank charges)';
 
 export interface BreakdownRow {
   kind: BreakdownRowKind;
@@ -108,11 +119,20 @@ export function buildRefundBreakdown(
       amount: `− ${eur(f.deregistration)}`,
       value: f.deregistration,
     });
+  const notReturned = f.notReturned ?? 0;
+  if (notReturned > 0)
+    rows.push({
+      kind: 'not_returned',
+      label: NOT_RETURNED_LABEL,
+      amount: `− ${eur(notReturned)}`,
+      value: notReturned,
+    });
+  const total = round2(f.clientAmount - notReturned);
   rows.push({
     kind: 'total',
     label: 'Amount available for payout',
-    amount: eur(f.clientAmount),
-    value: f.clientAmount,
+    amount: eur(total),
+    value: total,
   });
   return {
     rows,

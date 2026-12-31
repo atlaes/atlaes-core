@@ -34,6 +34,7 @@ import {
   payoutSummaries,
   type PayoutAccount,
 } from '../drizzle/schema/payout';
+import { refundConfirmations } from '../drizzle/schema/after-payout';
 import { invoices } from '../drizzle/schema/payout-queue';
 import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { isUuid } from '../middleware/validate-uuid';
@@ -180,6 +181,7 @@ export async function classifyFile(
     letters,
     decisions,
     summaries,
+    confirmations,
     uploads,
     firmLetters,
     bills,
@@ -223,6 +225,15 @@ export async function classifyFile(
         eq(payoutReleases.id, payoutSummaries.releaseId)
       )
       .where(inArray(payoutSummaries.documentId, docs)),
+    // Names no account number.
+    whenTableExists(
+      () =>
+        db
+          .select({ claimId: refundConfirmations.claimId })
+          .from(refundConfirmations)
+          .where(inArray(refundConfirmations.documentId, docs)),
+      []
+    ),
     db
       .select({ claimId: clientLetters.claimId })
       .from(clientLetters)
@@ -246,9 +257,14 @@ export async function classifyFile(
       claimId: r.claimId,
       open: r.direction !== 'package_out' && r.direction !== 'copy_out',
     })),
-    ...[...decisions, ...summaries, ...uploads, ...firmLetters, ...bills].map(
-      (r) => ({ claimId: r.claimId, open: true })
-    ),
+    ...[
+      ...decisions,
+      ...summaries,
+      ...confirmations,
+      ...uploads,
+      ...firmLetters,
+      ...bills,
+    ].map((r) => ({ claimId: r.claimId, open: true })),
     ...requested.map((r) => ({ claimId: r.claimId, open: false })),
   ];
   return {

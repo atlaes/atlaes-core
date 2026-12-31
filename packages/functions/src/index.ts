@@ -73,6 +73,7 @@ import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
 import e2e from './routes/e2e';
 import files from './routes/files';
+import reviewOptOut from './routes/review-opt-out';
 
 // Fail fast before serving traffic if this backend would expose
 // /api/migrations/run with the publicly-known dev token, or sign sessions
@@ -153,6 +154,7 @@ app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);
+app.route('/api/review-opt-out', reviewOptOut);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).
 app.route('/api/e2e', e2e);
 

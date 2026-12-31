@@ -18,6 +18,7 @@ import {
   payoutEmailLog,
   payoutTasks,
 } from '../../drizzle/schema/payout-emails';
+import { resendReturned } from '../../test/payout';
 import { clearPayoutAccountCache } from '../payout-accounts';
 import { OpsSettingsService } from '../ops-settings';
 import { PayoutEmailService } from '../payout-emails';
@@ -458,10 +459,11 @@ describe('direct payment', () => {
     ).toEqual(['withdrawn']);
     expect(await openTasks(p.claimId)).toEqual([
       'payment_not_received',
-      'transfer_corrected',
+      'payment_returned',
     ]);
     expect(subjects()).toEqual([]);
     today = '2026-12-10';
+    await resendReturned(p.claimId, p.id, actor());
     await pay(lines[1].id, today);
     s = await state(p.userId);
     expect(s.receiptStatus).toBeNull();

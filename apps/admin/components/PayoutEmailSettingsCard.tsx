@@ -10,6 +10,7 @@ import {
   type PayoutTimers,
   type PayoutTimersSetting,
 } from '@/lib/ops-settings-api';
+import { ReviewInvitationSettings } from '@/components/ReviewInvitationSettings';
 import {
   Button,
   ErrorText,
@@ -96,6 +97,12 @@ export function PayoutEmailSettingsCard() {
           )}
           {byKey('payout_reviews') && (
             <ReviewsRow setting={byKey('payout_reviews')!} />
+          )}
+          {byKey('review_invitation') && (
+            <ReviewInvitationSettings
+              key={byKey('review_invitation')!.updatedAt}
+              setting={byKey('review_invitation')!}
+            />
           )}
         </div>
       )}
@@ -323,7 +330,7 @@ function ReviewsRow({ setting }: { setting: OpsSetting }) {
     <div className="py-4 first:pt-0 last:pb-0">
       <RowHeader
         setting={setting}
-        text="The arrival check (E5) asks confirmed clients for a review once per client. Without links or a BCC the invitation is left out."
+        text="The arrival check (E5) asks confirmed clients for a review once per client. Without links or a BCC the invitation is left out. GPR: from the start date below on, the separate review invitation takes over; only the Trustpilot BCC here still counts then."
       />
       {!editing ? (
         <div className="mt-3 space-y-2">

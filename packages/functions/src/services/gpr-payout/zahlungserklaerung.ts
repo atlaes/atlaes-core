@@ -27,6 +27,7 @@ import type { BankAddress } from '../payout-flow/bank-validation';
 import type { PriorFees } from '../payout-flow/additional-award';
 import {
   computeFeeSplit,
+  round2,
   type FeeConfig,
   type FeeSplit,
 } from '../drv-pack/fee';
@@ -88,6 +89,8 @@ export interface ZahlungserklaerungInput {
   deregistrationSurchargeEur?: number;
   /** Additional refund: the fees charged by the earlier payouts. */
   priorFees?: PriorFees | null;
+  /** Missing after a transfer came back; not paid out again. */
+  notReturnedEur?: number;
 }
 
 export interface ZeSection {
@@ -292,6 +295,8 @@ export function buildZahlungserklaerungText(
   const de = (n: number) => `${EUR_DE.format(n)} EUR`;
   const en = (n: number) => `€${EUR_EN.format(n)}`;
   const additional = !!input.priorFees;
+  const missing = input.notReturnedEur ?? 0;
+  const payout = round2(split.clientAmount - missing);
   // Positions without an amount are left out and the rest renumbered.
   const toAtlaes = split.atlaesShare > 0;
   const retained = split.lawFirmFee > 0;
@@ -344,8 +349,12 @@ export function buildZahlungserklaerungText(
         ]),
     {
       lines: [
-        `${last}. Auszahlung des Restbetrags · ${de(split.clientAmount)}`,
-        ...routeLines(input, split.clientAmount, 'de'),
+        `${last}. Auszahlung des Restbetrags · ${de(payout)}`,
+        // Figures only: a German sentence needs Vividius's approval.
+        ...(missing > 0
+          ? [`${de(split.clientAmount)} – ${de(missing)} = ${de(payout)}`]
+          : []),
+        ...routeLines(input, payout, 'de'),
       ],
     },
     {
@@ -398,8 +407,13 @@ export function buildZahlungserklaerungText(
         ]),
     {
       lines: [
-        `${last}. Payout of the remaining amount · ${en(split.clientAmount)}`,
-        ...routeLines(input, split.clientAmount, 'en'),
+        `${last}. Payout of the remaining amount · ${en(payout)}`,
+        ...(missing > 0
+          ? [
+              `${en(split.clientAmount)} – ${en(missing)} = ${en(payout)}. An earlier transfer came back and ${en(missing)} of it did not (for example bank charges).`,
+            ]
+          : []),
+        ...routeLines(input, payout, 'en'),
       ],
     },
     {

@@ -1,13 +1,15 @@
 /**
- * What a hold on one release means (bank-change.ts places and lifts it).
- * Reading only, so the queue, the e-mails and the overview can use it.
+ * What a hold on one release means (bank-change.ts and
+ * returned-payments.ts place and lift it). Nearly only reading, so the queue, the e-mails and the overview can use it.
  */
 
-import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   payoutReleaseHolds,
   payoutTransferReports,
+  type PayoutHoldKind,
   type PayoutReleaseHold,
   type PayoutTransferReport,
   type RemovedPayoutLine,
@@ -46,7 +48,8 @@ export function holdStep(
 
 /** The oldest hold in force per release. */
 export async function openHolds(
-  releaseIds: string[]
+  releaseIds: string[],
+  kind?: PayoutHoldKind
 ): Promise<Map<string, PayoutReleaseHold>> {
   if (!releaseIds.length) return new Map();
   const rows = await db
@@ -55,13 +58,41 @@ export async function openHolds(
     .where(
       and(
         inArray(payoutReleaseHolds.releaseId, releaseIds),
-        isNull(payoutReleaseHolds.liftedAt)
+        isNull(payoutReleaseHolds.liftedAt),
+        kind ? eq(payoutReleaseHolds.kind, kind) : undefined
       )
     )
     .orderBy(payoutReleaseHolds.placedAt);
   const out = new Map<string, PayoutReleaseHold>();
   for (const h of rows) if (!out.has(h.releaseId)) out.set(h.releaseId, h);
   return out;
+}
+
+/**
+ * The one place where a returned payment lets its release go again. Call it
+ * after the hold was lifted; while another hold is open the release stays
+ * stopped. `set` is written either way.
+ */
+export async function clearHeldAt(
+  tx: any,
+  releaseId: string,
+  set: Partial<typeof payoutReleases.$inferInsert> = {}
+): Promise<void> {
+  const [other] = await tx
+    .select({ id: payoutReleaseHolds.id })
+    .from(payoutReleaseHolds)
+    .where(
+      and(
+        eq(payoutReleaseHolds.releaseId, releaseId),
+        isNull(payoutReleaseHolds.liftedAt)
+      )
+    )
+    .limit(1);
+  // MERGE: check U2's stop here
+  await tx
+    .update(payoutReleases)
+    .set({ ...set, ...(other ? {} : { heldAt: null }), updatedAt: new Date() })
+    .where(eq(payoutReleases.id, releaseId));
 }
 
 /** Transfers of replaced instructions, sent or not. */

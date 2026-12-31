@@ -68,6 +68,7 @@ import {
   fullyConfirmed,
   PayoutConfirmationService,
 } from '../payout-flow/confirmations';
+import { RefundConfirmationService } from '../payout-flow/refund-confirmation';
 import { PayoutSummaryService } from '../payout-flow/summary';
 import { PayoutCompletionService } from '../payout-flow/completion';
 import {
@@ -96,6 +97,7 @@ import {
 } from './templates';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { alertEndedPayout, endedCauses } from './ended-claim';
+import { ReviewInvitationService } from './review-invitation';
 import { senderIdentity } from './signers';
 import { sendRawPayoutEmail, type RawMailAttachment } from './send';
 
@@ -176,12 +178,16 @@ export const PAYOUT_TASK_LABELS: Record<PayoutTaskKind, string> = {
   award_mismatch: 'Decision and payment do not match',
   bank_change_hold: 'Bank change after signing: payout on hold',
   transfer_reported: 'Law firm reports a stopped transfer as sent',
+  payment_returned: 'Payment came back: check it before it is sent again',
+  confirmation_failed: 'Confirmation document not saved',
 };
 
 /** Shown in the platform only; no staff e-mail when they open. */
 const PLATFORM_ONLY_TASKS: readonly PayoutTaskKind[] = [
+  'confirmation_failed',
   'bank_change_hold',
   'transfer_reported',
+  'payment_returned',
 ];
 
 /** Open while the state of the case calls for them (retireStateTasks). */
@@ -216,7 +222,9 @@ export class PayoutEmailService {
   /** Plan and execute for one case. Never throws. */
   static async run(
     claimId: string,
-    now: Date = new Date()
+    now: Date = new Date(),
+    /** The daily check: review invitations go out together, after it. */
+    daily = false
   ): Promise<PlannedAction[]> {
     await PayoutCompletionService.sync(claimId, now);
     try {
@@ -235,9 +243,12 @@ export class PayoutEmailService {
       const actions = planPayoutActions(snap.plan);
       await this.retireStateTasks(claimId, actions, snap);
       await this.syncFigureTasks(snap);
+      const thanks: PlannedAction[] = [];
       for (const a of actions) {
         try {
-          if (a.kind === 'task') {
+          if (a.kind === 'email' && a.unlessInvited) {
+            thanks.push(a);
+          } else if (a.kind === 'task') {
             // Deadline alerts are internal: the task notice goes to the
             // case owner or the ops mailbox, never to the law firm.
             const opened = await this.openTask(snap, a);
@@ -281,6 +292,15 @@ export class PayoutEmailService {
           });
         }
       }
+      if (!daily) await ReviewInvitationService.run(claimId, now);
+      // After the invitation, and after the alerts it depends on.
+      for (const a of thanks)
+        if (
+          a.kind === 'email' &&
+          (await ReviewInvitationService.thankInstead(claimId, now))
+        )
+          await this.sendEmail(snap, a);
+      await RefundConfirmationService.sync(claimId, now);
       // Alerts this run ended, escalated or described anew.
       await StaffTaskSources.payoutAlertsChanged(db, claimId);
       return actions;
@@ -327,13 +347,26 @@ export class PayoutEmailService {
         [...fromDecisions, ...fromReleases, ...noted].map((r) => r.claimId)
       ),
     ];
+    // Steps of a returned payment that a crash left open.
+    const { ReturnedPaymentService } =
+      await import('../payout-flow/returned-payments');
+    await ReturnedPaymentService.settleAll().catch((error) =>
+      logger.error('Returned payments: daily check failed', toErrorMeta(error))
+    );
     let emails = 0;
     let tasks = 0;
     for (const id of ids) {
-      const done = await this.run(id, now);
+      const done = await this.run(id, now, true);
       emails += done.filter((a) => a.kind === 'email').length;
       tasks += done.filter((a) => a.kind === 'task').length;
     }
+    emails += await ReviewInvitationService.runDue(now).catch((error) => {
+      logger.error(
+        'Review invitations: daily check failed',
+        toErrorMeta(error)
+      );
+      return 0;
+    });
     return { cases: ids.length, emails, tasks };
   }
 
@@ -469,7 +502,8 @@ export class PayoutEmailService {
         : new Map<string, string>();
 
     const holds = await openHolds(
-      releases.filter((r) => r.heldAt).map((r) => r.id)
+      releases.filter((r) => r.heldAt).map((r) => r.id),
+      'bank_change'
     );
     const plannerReleases: PlannerRelease[] = releases.map((r) => {
       const hold = holds.get(r.id);
@@ -527,7 +561,10 @@ export class PayoutEmailService {
               ),
               since: todayBerlin(hold.placedAt),
             }
-          : null,
+          : r.heldAt
+            ? // A returned payment has its own task (returned-payments.ts).
+              { step: null, since: todayBerlin(r.heldAt) }
+            : null,
       };
     });
 
@@ -583,6 +620,8 @@ export class PayoutEmailService {
           (claim.status === 'completed' &&
             !releases.some((r) => r.status !== 'cancelled')),
         closures,
+        reviewInvitationsFrom: (await OpsSettingsService.reviewInvitation())
+          .startsOn,
         refundTasks,
       },
     };
@@ -794,7 +833,8 @@ export class PayoutEmailService {
     const inviteReview =
       !!a.inviteReview &&
       !!reviews &&
-      (reviews.links.length > 0 || !!reviews.trustpilotBcc);
+      (reviews.links.length > 0 || !!reviews.trustpilotBcc) &&
+      !(product === 'gpr' && (await ReviewInvitationService.refuses(claim.id)));
     const vars = this.vars(snap, a, release, sender.hasManager, {
       inviteReview,
       reviewLinks: reviews?.links ?? [],

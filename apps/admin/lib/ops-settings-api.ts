@@ -14,6 +14,8 @@ export type OpsSettingKey =
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
+  | 'review_invitation'
+  | 'refund_confirmation'
   | 'staff_task_owners'
   | 'staff_task_targets'
   | 'staff_overdue_alert'
@@ -82,6 +84,28 @@ export interface ApplicationRemindersSetting {
   secondDays: number;
   /** Null: off. */
   startsOn: string | null;
+}
+
+/** GPR: the one review invitation per claim. */
+export interface ReviewInvitationSetting {
+  /** Null: off. */
+  startsOn: string | null;
+  destination: 'google' | 'provenexpert';
+  googleUrl: string | null;
+  provenExpertUrl: string | null;
+}
+
+/** GPR: the confirmation document, for payouts completed from this day. */
+export interface RefundConfirmationSetting {
+  /** Null: off. */
+  startsOn: string | null;
+  /** The firm's approval of one version of the text; null: not recorded. */
+  approval: {
+    textVersion: string;
+    approvedOn: string;
+    note: string;
+    recordedAt?: string;
+  } | null;
 }
 
 /** New automatic staff tasks: a staff user id per type, null = nobody. */
@@ -235,6 +259,8 @@ export interface OpsSetting {
   source: 'admin' | 'default';
   updatedAt: string | null;
   updatedByEmail: string | null;
+  /** refund_confirmation: the text an approval is recorded for. */
+  textVersion?: string;
 }
 
 export async function getOpsSettings(): Promise<OpsSetting[]> {
@@ -294,6 +320,14 @@ export async function saveOpsSetting(
 export async function saveOpsSetting(
   key: 'application_reminders',
   value: ApplicationRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'review_invitation',
+  value: ReviewInvitationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refund_confirmation',
+  value: RefundConfirmationSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'staff_task_owners',

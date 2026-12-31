@@ -27,11 +27,13 @@ import { maskNumber } from '../closed-cases';
 import { payoutFeeConfig } from '../payout-queue/config';
 import { PAYOUT_TASK_LABELS } from '../payout-emails';
 import { BankChangeService } from './bank-change';
+import { clientDueEur } from './due';
 import { payoutMethodName } from './method-names';
 import { PayoutMissingService } from './missing-payment';
 import { PayoutOverviewService } from './overview';
 import { readinessGated } from './readiness';
 import { buildRefundBreakdown } from './refund-breakdown';
+import { ReturnedPaymentService } from './returned-payments';
 import { PayoutSummaryService, countryName, maskedAccount } from './summary';
 import { PayoutFlowError, PayoutFlowService, releaseFigures } from '.';
 
@@ -175,6 +177,7 @@ export class PayoutReleaseDetailService {
       tasks,
       summaries,
       investigations,
+      returned,
     ] = await Promise.all([
       PayoutOverviewService.list(undefined, claimId),
       BankChangeService.views(claimId),
@@ -217,6 +220,7 @@ export class PayoutReleaseDetailService {
         .orderBy(desc(payoutTasks.createdAt)),
       PayoutSummaryService.history(releaseId),
       PayoutMissingService.forReleases(claimId, [releaseId]),
+      ReturnedPaymentService.views(claimId),
     ]);
     const signed = r.status === 'signed';
     // Unsigned, the account is a draft the client may still change.
@@ -233,6 +237,7 @@ export class PayoutReleaseDetailService {
         ? { reason: claim.payoutHoldReason, at: iso(claim.payoutHoldAt) }
         : null,
       bankChange: changes[releaseId] ?? null,
+      returned: returned[releaseId] ?? null,
       instruction: {
         version: r.instructionVersion,
         signedAt: iso(r.signedAt),
@@ -264,7 +269,7 @@ export class PayoutReleaseDetailService {
         : null,
       figures: {
         grossEur: Number(r.amountReceivedEur),
-        netEur: Number(r.clientAmountEur),
+        netEur: clientDueEur(r),
         receivedOn: r.valueDate,
         breakdown: buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
         invoiceNumber: r.invoiceNumber ?? null,

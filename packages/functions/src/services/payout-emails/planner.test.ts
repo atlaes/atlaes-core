@@ -832,8 +832,20 @@ describe('GPR after the signature (spec v1.5, screens 5 and 6)', () => {
         template: 'E5',
         key: 'E5T:r1',
         inviteReview: true,
+        alsoKeys: ['E5:r1', 'REVIEWINV:c1'],
       }),
     ]);
+    // The review invitation takes over from its start date on, and the
+    // thank-you is for those who get none.
+    const from = (day: string) =>
+      at('2026-12-10', done, sent, { reviewInvitationsFrom: day })[0];
+    expect(from('2026-12-11')).toMatchObject({ inviteReview: true });
+    expect(from('2026-12-10')).toMatchObject({
+      key: 'E5T:r1',
+      unlessInvited: true,
+      alsoKeys: ['E5:r1'],
+    });
+    expect(from('2026-12-10')).not.toHaveProperty('inviteReview');
     // Answers from before this flow are not thanked weeks later.
     expect(at('2026-12-30', done, sent)).toEqual([]);
   });

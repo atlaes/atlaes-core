@@ -87,6 +87,11 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'PUT /api/admin/payouts/releases/r1/priority',
     'POST /api/admin/payouts/releases/r1/transfer-plan',
     `PUT ${RELEASE}/delay`,
+    `POST ${RELEASE}/returned`,
+    `POST ${RELEASE}/returned/check`,
+    `POST ${RELEASE}/returned/authorise`,
+    `POST ${RELEASE}/returned/close`,
+    `POST ${RELEASE}/refund-confirmation`,
   ],
   payoutTransfer: [
     `POST ${RELEASE}/onward`,
@@ -130,7 +135,10 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     `POST ${UPDATES}/tasks/t1/complete`,
     `POST ${UPDATES}/tasks/t1/discard`,
   ],
-  contactPause: [`PUT ${PAYOUT}/claims/c1/contact-pause`],
+  contactPause: [
+    `PUT ${PAYOUT}/claims/c1/contact-pause`,
+    `PUT ${PAYOUT}/claims/c1/review-opt-out`,
+  ],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
   clientReports: [`POST ${PAYOUT}/customer-inputs/x1/resolve`],

@@ -44,7 +44,7 @@ export const SIGNER_PROFILES: SignerProfile[] = [
 /** GPR Trustbox link (owner, 30 Oct 2026). */
 export const GPR_TRUSTPILOT_URL = 'https://trstp.lt/CtAJbfLICS';
 
-function siteBase(): string {
+export function siteBase(): string {
   return (process.env.GPR_FRONTEND_URL || process.env.FRONTEND_URL || '')
     .trim()
     .replace(/\/$/, '');

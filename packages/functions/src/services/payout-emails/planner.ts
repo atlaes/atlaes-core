@@ -193,6 +193,12 @@ export interface PlannerCase {
   timers: PayoutTimers;
   /** Rejected, or finished without a payout here: nothing to chase. */
   closed?: boolean;
+  /**
+   * GPR: receipts from this day on are answered by the review invitation
+   * (review-invitation.ts), and by a plain thank-you for those who get none.
+   * Before it, or while it is off, the thank-you asks for the review.
+   */
+  reviewInvitationsFrom?: IsoDate | null;
   /** Closed days besides weekends. */
   closures?: Closures;
   /** Gated: staff tasks for a missing Bescheid or payment (part C). */
@@ -218,6 +224,8 @@ export type PlannedAction =
       marksInvitation?: boolean;
       /** E5: carries the review invitation. */
       inviteReview?: boolean;
+      /** Only if the claim gets no review invitation (review-invitation.ts). */
+      unlessInvited?: boolean;
       /** E2A/E1A after the review date: the "as soon as possible" text. */
       reviewOverdue?: boolean;
       /** E2R: the review is done, only the signature is open. */
@@ -396,14 +404,20 @@ function planSignedPayout(
 
   // Feedback is asked for separately, and only after the client confirmed.
   if (r.receiptStatus === 'confirmed') {
+    const from = c.reviewInvitationsFrom ?? null;
+    const separate = !!from && !!r.receiptStatusOn && r.receiptStatusOn >= from;
     if (
       r.receiptStatusOn &&
       diffDays(r.receiptStatusOn, c.today) <= PROMPT_DAYS &&
       !has(`REVIEWINV:${c.claimId}`)
     )
       email('E5', `E5T:${r.id}`, r.id, {
-        inviteReview: true,
-        alsoKeys: [`E5:${r.id}`, `REVIEWINV:${c.claimId}`],
+        ...(separate
+          ? { unlessInvited: true, alsoKeys: [`E5:${r.id}`] }
+          : {
+              inviteReview: true,
+              alsoKeys: [`E5:${r.id}`, `REVIEWINV:${c.claimId}`],
+            }),
       });
     return;
   }

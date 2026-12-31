@@ -28,6 +28,9 @@
  *   POST /release/:id/receipt           { status: confirmed | not_received } (E5)
  *   GET  /release/:id/transfer-receipt  { url } payment confirmation (GPR:
  *                                        once published; ?part=2)
+ *   GET  /release/:id/documents         { documents: [{ kind, name }] }
+ *   GET  /release/:id/documents/:kind   { url } one of them
+ *   GET  /release/:id/documents.zip     all of them
  */
 
 import { Hono, type Context } from 'hono';
@@ -37,6 +40,7 @@ import { authMiddleware } from '../middleware/auth';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { PayoutFlowError, PayoutFlowService } from '../services/payout-flow';
 import { PayoutEscrowService } from '../services/payout-flow/escrow';
+import { ClientDocumentsService } from '../services/payout-flow/client-documents';
 import { DecisionReportService } from '../services/payout-flow/decision-report';
 
 const router = new Hono();
@@ -419,6 +423,55 @@ router.get(
       return c.json({ success: true, url });
     } catch (error) {
       return payoutFail(c, error, 'Payout transfer receipt');
+    }
+  }
+);
+
+// "Your refund documents" (handover ch. 08): one payout of the client.
+router.get('/release/:id/documents', validateUuidParams('id'), async (c) => {
+  try {
+    const docs = await ClientDocumentsService.list(userId(c), pid(c, 'id'));
+    return c.json({
+      success: true,
+      documents: docs.map(({ kind, name }) => ({ kind, name })),
+    });
+  } catch (error) {
+    return payoutFail(c, error, 'Payout documents');
+  }
+});
+
+router.get(
+  '/release/:id/documents.zip',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      const file = await ClientDocumentsService.all(userId(c), pid(c, 'id'));
+      return c.body(new Uint8Array(file), 200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': 'attachment; filename="Refund-documents.zip"',
+        'Cache-Control': 'private, no-store',
+      });
+    } catch (error) {
+      return payoutFail(c, error, 'Payout documents download');
+    }
+  }
+);
+
+router.get(
+  '/release/:id/documents/:kind',
+  validateUuidParams('id'),
+  async (c) => {
+    try {
+      return c.json({
+        success: true,
+        url: await ClientDocumentsService.url(
+          userId(c),
+          pid(c, 'id'),
+          pid(c, 'kind')
+        ),
+      });
+    } catch (error) {
+      return payoutFail(c, error, 'Payout document');
     }
   }
 );

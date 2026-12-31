@@ -14,7 +14,9 @@ export const GPR_BRAND = 'Germany Pension Refund';
 export type PayoutEmailBlock =
   | { kind: 'p'; text: string }
   | { kind: 'bullets'; items: string[] }
-  | { kind: 'button'; label: string; url: string };
+  | { kind: 'button'; label: string; url: string }
+  /** Small, below the text ("Don't ask me again"). */
+  | { kind: 'link'; label: string; url: string };
 
 /**
  * Case-manager signature of the escrow payout e-mails (spec 30 Oct 2026):
@@ -149,6 +151,10 @@ export function renderPayoutEmailHtml(email: PayoutEmailContent): string {
     .map((b) => {
       if (b.kind === 'p') return row(paragraph(b.text));
       if (b.kind === 'bullets') return row(bullets(b.items));
+      if (b.kind === 'link')
+        return row(
+          `<a href="${escapeHtml(b.url)}" target="_blank" style="font-family:${FONT};font-size:13px;line-height:18px;color:${MUTED};">${escapeHtml(b.label)}</a>`
+        );
       return row(button(b.label, b.url));
     })
     .join('\n');

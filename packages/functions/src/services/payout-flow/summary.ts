@@ -34,6 +34,7 @@ import { payoutLines } from '../../drizzle/schema/payout-queue';
 import { wrapText } from '../claim-pdf/text-layout';
 import { clientTransfer, type ClientTransfer } from '../payout-queue/lines';
 import type { IsoDate } from './deadlines';
+import { clientDueEur } from './due';
 import { readinessGated } from './readiness';
 
 type ReleaseRow = typeof payoutReleases.$inferSelect;
@@ -117,7 +118,8 @@ export function summaryContent(
     | 'onwardCurrency'
     | 'onwardTransferDate'
     | 'expectedArrivalDate'
-  >,
+  > &
+    Partial<Pick<ReleaseRow, 'returnShortfallEur'>>,
   t: ClientTransfer | null
 ): SummaryContent | null {
   const account = (r.account as PayoutAccount | null) ?? null;
@@ -133,7 +135,7 @@ export function summaryContent(
   if (r.route === 'B') {
     if (!r.onwardTransferDate || r.onwardAmount === null || !r.onwardCurrency)
       return null;
-    const eur = Number(r.clientAmountEur);
+    const eur = clientDueEur(r);
     const sent = Number(r.onwardAmount);
     return {
       ...base,

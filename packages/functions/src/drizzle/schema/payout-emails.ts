@@ -86,6 +86,10 @@ export const PAYOUT_TASK_KINDS = [
   'bank_change_hold',
   // The law firm marked a stopped or replaced transfer as paid.
   'transfer_reported',
+  // Launch ch. 09: a payment came back (returned-payments.ts).
+  'payment_returned',
+  // Launch ch. 08: the confirmation document could not be written.
+  'confirmation_failed',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 
