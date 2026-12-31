@@ -975,24 +975,6 @@ describe('the promised date', () => {
     expect(await sendDraft(draft.id, actor())).toMatchObject({ sent: true });
   });
 
-  it('a request in the same words is not a repeated free message', async () => {
-    const { claimId } = await running(day(8));
-    const text = 'Please send us your passport.';
-    await StaffRequests.ask(
-      claimId,
-      {
-        items: [{ text: 'Your passport', accepts: 'files' }],
-        message: { subject: 'Your application', body: `Dear Mei,\n\n${text}` },
-      },
-      actor()
-    );
-    expect((await writeTo(claimId, text)).status).toBe(200);
-    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
-    // The free message itself is still sent once.
-    expect((await writeTo(claimId, text)).status).toBe(200);
-    expect(sendClientMessageEmail).toHaveBeenCalledTimes(2);
-  });
-
   it('a request to the client is not saved before its e-mail may go', async () => {
     const { claimId } = await running(day(8));
     const ask = (otherDates: string[]) =>

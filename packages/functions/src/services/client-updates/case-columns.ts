@@ -112,6 +112,9 @@ export function updatesOff(row: CaseKind & Pick<ClaimCaseRow, 'status'>) {
 /**
  * Closed, stopped, or stopped at the law firm (firm-stop.ts, a correction
  * hold too): no next update can be promised to the client.
+ *
+ * A posted case with an open correction hold is not stopped: its updates
+ * still run, and each one needs a date.
  */
 export function noNextUpdate(
   row: CaseKind &
