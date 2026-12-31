@@ -86,8 +86,11 @@ export function LetterFacts({
                 field={field}
                 fact={fact}
                 review={review}
-                // The answer goes out after the letter was handled.
-                editable={open || field === 'reply_date'}
+                // Also after the letter was handled: the answer goes out then,
+                // and the date on it orders the deadlines of open actions.
+                editable={
+                  open || field === 'reply_date' || field === 'issue_date'
+                }
                 onPage={onPage}
               />
             )

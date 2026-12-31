@@ -22,6 +22,7 @@ import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import {
   LETTER_ACTION_KINDS,
   REQUEST_FOLLOW_UP_DAYS,
+  deadlineOutcome,
   kindOfRequest,
   statusOfRequest,
   type LetterActionKind,
@@ -46,6 +47,8 @@ import {
 } from '../staff-tasks/store';
 
 export const actionTaskKey = (id: string) => `letter_action:${id}`;
+/** One letter gives a deadline that has passed: which one counts? */
+export const passedDateKey = (id: string) => `letter_deadline:${id}`;
 
 export interface By {
   actorId: string | null;
@@ -281,6 +284,35 @@ export async function moveTask(
 export const dueBy = (deadline: IsoDate) => (now: IsoDate) =>
   now > deadline ? deadline : now;
 
+/** Open while the letters give a passed deadline beside one still ahead. */
+async function syncPassedDate(
+  tx: Executor,
+  a: LetterActionRow,
+  by: By
+): Promise<void> {
+  const says = (await lettersAbout(tx, [a])).get(a.id) ?? [];
+  const { counts, passed } = deadlineOutcome(says);
+  const dedupeKey = passedDateKey(a.id);
+  if (a.status !== 'open' || !counts || !passed) {
+    await closeForSource(tx, { dedupeKeys: [dedupeKey] }, by);
+    return;
+  }
+  await openForSource(tx, {
+    type: 'letter_action',
+    dedupeKey,
+    source: { type: 'letter_action', id: a.letterId },
+    claimId: a.claimId,
+    title:
+      'A letter gives an office deadline that has already passed: check which one counts',
+    detail: `${a.title}\nPassed: ${passed.deadline}. Worked to until then: ${counts.deadline}.`,
+    dueDate: todayBerlin(),
+    hardDeadline: counts.deadline,
+    receivedAt: new Date(),
+    rule: 'letter_deadline_passed',
+    reopenReason: by.reason,
+  });
+}
+
 /**
  * A date behind the deadline changed: the tasks of the action, and of the
  * request to the client, go by the deadline as it is now.
@@ -294,6 +326,7 @@ export async function deadlineChanged(
   if (a.status !== 'open') return;
   const before = (await taskOf(tx, a.id))?.hardDeadline ?? null;
   await refreshTask(tx, a, by);
+  await syncPassedDate(tx, a, by);
   const deadline = await deadlineOf(tx, a);
   if (deadline && !opts.keepDue) await moveTask(tx, a.id, by, dueBy(deadline));
   if (!a.clientRequestId || !a.claimId) return;
@@ -483,11 +516,13 @@ export async function setStatus(
     by.reason,
     evidence ? { evidence } : null
   );
-  if (open) await openTask(tx, next, by);
-  else
+  if (open) {
+    await openTask(tx, next, by);
+    await syncPassedDate(tx, next, by);
+  } else
     await closeForSource(
       tx,
-      { dedupeKeys: [actionTaskKey(a.id)] },
+      { dedupeKeys: [actionTaskKey(a.id), passedDateKey(a.id)] },
       by,
       status === 'done' ? 'done' : 'cancelled'
     );
@@ -824,7 +859,7 @@ export async function actionsMoved(
       from: a.claimId,
       to: claimId,
     });
-    await refreshTask(tx, next, by);
+    await deadlineChanged(tx, next, by, { keepDue: true });
   }
   return { blocked: false };
 }

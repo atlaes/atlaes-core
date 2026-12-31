@@ -18,6 +18,7 @@ import {
   letterActions,
   letterReviews,
 } from '../drizzle/schema/letter-actions';
+import { auditLogs } from '../drizzle/schema/shared';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { changeAllowedOnClosedCase } from '../middleware/closed-case-guard';
 import {
@@ -1003,7 +1004,7 @@ describe('reminders', () => {
       officeDeadline: inDays(3),
       dueDate: inDays(2),
     });
-    const reminder = await filed(c, `${c.letter}\nErinnerung`);
+    const reminder = await filed(c, `${dated(c, -5)}\nErinnerung`);
     const { others } = (await api('GET', reminder.id)).body;
     expect(others.map((x: any) => x.id)).toEqual([a.id]);
     const link = {
@@ -1045,8 +1046,8 @@ describe('reminders', () => {
       officeDeadline: inDays(3),
       dueDate: inDays(3),
     });
-    const remind = async (deadline: string, text: string) => {
-      const l = await filed(c, `${c.letter}\n${text}`);
+    const remind = async (deadline: string, text: string, days: number) => {
+      const l = await filed(c, `${dated(c, days)}\n${text}`);
       const r = await api('POST', l.id, '/links', {
         actionId: a.id,
         role: 'reminder',
@@ -1064,11 +1065,11 @@ describe('reminders', () => {
       expect((await actionTask(a.id)).hardDeadline).toBe(deadline);
       return actions[0];
     };
-    await remind(inDays(30), 'Erinnerung');
-    await remind(inDays(12), 'Zweite Erinnerung');
+    await remind(inDays(30), 'Erinnerung', -9);
+    await remind(inDays(12), 'Zweite Erinnerung', -6);
     await counts(inDays(12));
 
-    await remind(inDays(400), 'Dritte Erinnerung');
+    await remind(inDays(400), 'Dritte Erinnerung', -3);
     await counts(inDays(400));
     const correct = (body: object) =>
       api('PATCH', original.id, `/${a.id}`, body);
@@ -1118,18 +1119,112 @@ describe('reminders', () => {
     });
 
     it.each([
-      ['in the order received', [0, 1]],
-      ['the later one first', [1, 0]],
-    ])('same date: the later received, linked %s', async (_, order) => {
+      ['the earlier deadline first', [12, 30]],
+      ['the later deadline first', [30, 12]],
+    ])('same date: the earlier deadline, %s', async (_, days) => {
       const c = await newCase();
       const { l, a } = await first(c);
-      const ids = [
-        (await filed(c, `${dated(c, -5)}\nErinnerung`)).id,
-        (await filed(c, `${dated(c, -5)}\nErinnerung, zweiter Brief`)).id,
-      ];
-      for (const i of order)
-        await link(ids[i], a.id, { deadline: inDays([30, 12][i]) });
+      for (const [i, n] of days.entries()) {
+        const { id } = await filed(c, `${dated(c, -5)}\nErinnerung ${i}`);
+        await link(id, a.id, { deadline: inDays(n) });
+      }
       expect(await now(l.id, a.id)).toBe(inDays(12));
+      const { actions } = (await api('GET', l.id)).body;
+      expect(actions[0].deadlineUnsure).toBe('same_date');
+    });
+
+    const undatedText = (c: Case, text = 'Erinnerung') =>
+      `${c.letter.replace(/Datum: .*/, '')}\n${text}`;
+    const fact = (letterId: string, field: string, value: unknown) =>
+      call('case_manager', 'POST', `/admin/letters/${letterId}/facts`, {
+        field,
+        value,
+      });
+
+    it('the date of a handled letter can still be confirmed, nothing else', async () => {
+      const c = await newCase();
+      const { l, a } = await first(c);
+      const reminder = await filed(c, undatedText(c));
+      await link(reminder.id, a.id, { deadline: inDays(14) });
+      expect((await complete(reminder.id, handled)).status).toBe(200);
+      expect(await now(l.id, a.id)).toBe(inDays(3));
+
+      expect((await fact(reminder.id, 'deadline', inDays(20))).status).toBe(
+        409
+      );
+      const r = await fact(reminder.id, 'issue_date', inDays(-1));
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(await now(l.id, a.id)).toBe(inDays(14));
+      expect((await dbLetter(reminder.id)).nextStepStatus).toBe('done');
+      const logged = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.resourceId, reminder.id),
+            eq(auditLogs.action, 'drv_letter_fact_decided')
+          )
+        );
+      expect(logged).toHaveLength(1);
+    });
+
+    it('a first letter whose deadline has passed asks, and moves nothing', async () => {
+      const c = await newCase();
+      const reminder = await filed(c, undatedText(c));
+      const a = await add(reminder.id, { officeDeadline: inDays(9) });
+      const due = (await actionTask(a.id)).dueDate;
+      const original = await filed(c, dated(c, -40));
+      const r = await link(original.id, a.id, {
+        role: 'original',
+        deadline: inDays(-10),
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(await now(reminder.id, a.id)).toBe(inDays(9));
+      expect((await actionTask(a.id)).dueDate).toBe(due);
+      const question = () => taskOf(state.passedDateKey(a.id));
+      const shown = async () =>
+        (await api('GET', reminder.id)).body.actions[0].passedDeadline;
+      expect(await shown()).toBe(inDays(-10));
+      expect(await question()).toMatchObject({
+        status: 'open',
+        hardDeadline: inDays(9),
+      });
+
+      // The daily check leaves it; the date of the reminder answers it.
+      await StaffTaskSources.refresh(db, await question());
+      expect((await question()).status).toBe('open');
+      await fact(reminder.id, 'issue_date', inDays(-3));
+      expect(await shown()).toBeNull();
+      expect((await question()).status).toBe('done');
+      expect(await now(reminder.id, a.id)).toBe(inDays(9));
+    });
+
+    it('a newer letter whose deadline has passed asks as well', async () => {
+      const c = await newCase();
+      const { l, a } = await first(c);
+      const late = await filed(c, dated(c, -20));
+      await link(late.id, a.id, { deadline: inDays(-4) });
+      expect(await now(l.id, a.id)).toBe(inDays(3));
+      const question = () => taskOf(state.passedDateKey(a.id));
+      expect((await question()).status).toBe('open');
+      // Corrected on that letter: it counts, and the question is answered.
+      const r = await api('PATCH', l.id, `/${a.id}`, {
+        officeDeadline: inDays(2),
+        deadlineLetterId: late.id,
+        reason: 'Misread',
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect(await now(l.id, a.id)).toBe(inDays(2));
+      expect((await question()).status).toBe('done');
+    });
+
+    it('the question goes with its action', async () => {
+      const c = await newCase();
+      const { l, a } = await first(c);
+      const late = await filed(c, dated(c, -20));
+      await link(late.id, a.id, { deadline: inDays(-4) });
+      expect((await settle(l.id, a.id)).status).toBe(200);
+      expect((await taskOf(state.passedDateKey(a.id))).status).toBe('done');
     });
 
     it('a date that was not read: the earlier deadline until it is known', async () => {
@@ -1183,7 +1278,7 @@ describe('reminders', () => {
   it('filed to another claim, takes its date along', async () => {
     const c = await newCase();
     const a = await add((await filed(c)).id, { officeDeadline: inDays(9) });
-    const reminder = await filed(c, `${c.letter}\nErinnerung`);
+    const reminder = await filed(c, `${dated(c, -5)}\nErinnerung`);
     await api('POST', reminder.id, '/links', {
       actionId: a.id,
       role: 'reminder',

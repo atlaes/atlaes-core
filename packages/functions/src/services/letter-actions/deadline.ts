@@ -22,7 +22,7 @@ import {
   type LetterDeadline,
 } from '../../utils/letter-actions';
 import { receivedOn, type LetterRow } from '../drv-letters/filing';
-import { isIsoDate, type IsoDate } from '../payout-flow/deadlines';
+import { isIsoDate, todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import type { Executor } from '../staff-tasks/store';
 import { actionsExist } from './state';
 
@@ -70,7 +70,7 @@ export async function lettersAbout(
   exec: Executor,
   actions: Pick<
     LetterActionRow,
-    'id' | 'letterId' | 'officeDeadline' | 'clientRequestId'
+    'id' | 'letterId' | 'officeDeadline' | 'clientRequestId' | 'createdAt'
   >[]
 ): Promise<Map<string, LetterDeadline[]>> {
   if (!actions.length) return new Map();
@@ -106,17 +106,15 @@ export async function lettersAbout(
   const says = (
     letterId: string,
     role: LetterDeadline['role'],
-    deadline: string | null
-  ): LetterDeadline => {
-    const l = letters.find((x) => x.id === letterId);
-    return {
-      letterId,
-      role,
-      deadline,
-      letterDate: dates.get(letterId) ?? null,
-      received: l ? `${receivedOn(l)} ${l.createdAt.toISOString()}` : '',
-    };
-  };
+    deadline: string | null,
+    recorded: Date
+  ): LetterDeadline => ({
+    letterId,
+    role,
+    deadline,
+    letterDate: dates.get(letterId) ?? null,
+    recordedOn: todayBerlin(recorded),
+  });
   return new Map(
     actions.map((a) => {
       const request = requests.find((r) => r.id === a.clientRequestId);
@@ -126,11 +124,12 @@ export async function lettersAbout(
           says(
             a.letterId,
             'own',
-            request ? request.deadline : a.officeDeadline
+            request ? request.deadline : a.officeDeadline,
+            a.createdAt
           ),
           ...links
             .filter((l) => l.actionId === a.id)
-            .map((l) => says(l.letterId, l.role, l.deadline)),
+            .map((l) => says(l.letterId, l.role, l.deadline, l.createdAt)),
         ],
       ];
     })

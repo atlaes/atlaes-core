@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   deadlineHint,
-  undatedLetters,
+  deadlineNotices,
   ACTION_GROUPS,
   choiceOf,
   emptyDraft,
@@ -17,6 +17,7 @@ import {
 import {
   ADDABLE_KINDS,
   countingDeadline,
+  deadlineOutcome,
   kindOfRequest,
   LETTER_ACTION_KINDS,
   REQUEST_KINDS,
@@ -181,7 +182,7 @@ describe('the deadline that counts', () => {
     role: 'reminder',
     letterDate,
     deadline,
-    received: '2026-12-20',
+    recordedOn: '2026-12-20',
     ...over,
   });
   const own = letter('2026-12-01', '2027-01-05', { role: 'own' });
@@ -204,13 +205,17 @@ describe('the deadline that counts', () => {
     );
   });
 
-  it('of two with the same date, of the one received later', () => {
-    expect(
-      counts(
-        letter('2026-12-10', '2027-01-30', { received: '2026-12-21' }),
-        letter('2026-12-10', '2027-01-12', { received: '2026-12-22' })
-      )
-    ).toEqual(both('2027-01-12'));
+  it('of two with the same date, is the earlier one, and says so', () => {
+    const same = [
+      letter('2026-12-10', '2027-01-12'),
+      letter('2026-12-10', '2027-01-30'),
+    ];
+    expect(counts(own, ...same)).toEqual(both('2027-01-12'));
+    expect(deadlineOutcome([own, ...same]).unsure).toBe('same_date');
+    // Older letters of one day, or the same deadline: nothing is unclear.
+    const newer = letter('2026-12-20', '2027-02-01');
+    expect(deadlineOutcome([...same, newer]).unsure).toBeNull();
+    expect(deadlineOutcome([same[0], same[0]]).unsure).toBeNull();
   });
 
   it('is the earlier one while a letter date is not known', () => {
@@ -219,11 +224,42 @@ describe('the deadline that counts', () => {
   });
 
   it('is of the first letter only if no other gives one', () => {
-    const original = letter(null, '2026-12-05', { role: 'original' });
+    const original = letter(null, '2027-01-02', { role: 'original' });
+    const undated = { ...own, letterDate: null };
     expect(counts(own, original)).toEqual(both('2027-01-05'));
-    expect(counts({ ...own, deadline: null }, original)).toEqual(
-      both('2026-12-05')
+    expect(counts(undated, { ...original, letterDate: '2026-11-01' })).toEqual(
+      both('2027-01-05')
     );
+    expect(counts({ ...own, deadline: null }, original)).toEqual(
+      both('2027-01-02')
+    );
+  });
+
+  it('is not one that had passed when it was recorded, if another is ahead', () => {
+    const late = letter('2026-12-15', '2026-12-18');
+    expect(counts(own, late)).toEqual(both('2027-01-05'));
+    expect(deadlineOutcome([own, late]).passed).toBe(late);
+    // Nothing else to work to, or an older letter: no question.
+    expect(counts({ ...own, deadline: null }, late)).toEqual(
+      both('2026-12-18')
+    );
+    expect(deadlineOutcome([late]).passed).toBeNull();
+    const old = letter('2026-11-10', '2026-12-18');
+    expect(deadlineOutcome([own, old]).passed).toBeNull();
+    // It passed after it was recorded: it stays the one that counts.
+    const known = { ...late, recordedOn: '2026-12-16' };
+    expect(counts(own, known)).toEqual(both('2026-12-18'));
+    expect(deadlineOutcome([own, known]).passed).toBeNull();
+  });
+
+  it('asks about a passed first letter while the reminder has no date', () => {
+    const original = letter('2026-11-01', '2026-12-01', { role: 'original' });
+    const undated = { ...own, letterDate: null };
+    expect(deadlineOutcome([undated, original])).toMatchObject({
+      counts: { deadline: '2027-01-05' },
+      passed: { deadline: '2026-12-01' },
+    });
+    expect(deadlineOutcome([own, original]).passed).toBeNull();
   });
 });
 
@@ -247,12 +283,21 @@ describe('the letters behind a deadline on the screen', () => {
     expect(deadlineHint([one, two], 'one')).toContain('Another letter’s date');
   });
 
-  it('warns while the order of two deadlines is not known', () => {
-    const undated = says('two', { letterDate: null });
-    expect(undatedLetters([says('one'), undated])).toBe(true);
-    expect(undatedLetters([undated])).toBe(false);
-    expect(undatedLetters([says('one'), { ...undated, deadline: null }])).toBe(
-      false
-    );
+  it('says why a deadline is used, while the action is open', () => {
+    const a = {
+      status: 'open' as const,
+      currentDeadline: '2027-01-12',
+      deadlineUnsure: null,
+      passedDeadline: null,
+    };
+    const texts = (over: object) =>
+      deadlineNotices({ ...a, ...over }, (v) => v ?? '');
+    expect(texts({})).toEqual([]);
+    expect(texts({ deadlineUnsure: 'same_date' })[0]).toContain('same date');
+    expect(texts({ deadlineUnsure: 'undated' })[0]).toContain('not known');
+    const [passed] = texts({ passedDeadline: '2026-12-01' });
+    expect(passed).toContain('2026-12-01');
+    expect(passed).toContain('2027-01-12');
+    expect(texts({ passedDeadline: '2026-12-01', status: 'done' })).toEqual([]);
   });
 });

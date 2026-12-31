@@ -404,8 +404,13 @@ export async function decideFact(
       .where(eq(lawFirmLetters.id, letterId))
       .for('update');
     if (!letter) throw new FactError('Letter not found', 404);
-    // The reply goes out after the letter was handled.
-    if (!isOpen(letter) && input.field !== 'reply_date')
+    // The reply goes out after the letter was handled, and the date on it may
+    // still order the deadlines of an open action.
+    if (
+      !isOpen(letter) &&
+      input.field !== 'reply_date' &&
+      input.field !== 'issue_date'
+    )
       throw new FactError(
         'This letter is closed. Its details can no longer be changed.',
         409

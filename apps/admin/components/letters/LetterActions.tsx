@@ -14,7 +14,7 @@ import {
   newAction,
   reviewHint,
   settledElsewhere,
-  undatedLetters,
+  deadlineNotices,
   suggestedActions,
   type ActionDraft,
 } from '@/lib/letter-action-rules';
@@ -695,7 +695,7 @@ function LinkForm({
               id={`letter-date-${letterId}`}
               label="Date on the letter"
               type="date"
-              hint="Of several letters, the one with the newest date counts."
+              hint="Of several letters, the one with the newest date counts; with the same date, the earlier deadline."
               value={letterDate}
               onChange={setLetterDate}
             />
@@ -901,12 +901,11 @@ function ActionRow({
           {a.evidence && (
             <p className="text-gray-700">Evidence: {a.evidence}</p>
           )}
-          {a.status === 'open' && undatedLetters(a.deadlines) && (
-            <p className="text-amber-700">
-              The date on one of the letters is not known, so the earlier
-              deadline counts. Confirm the letter’s date in its review.
+          {deadlineNotices(a, formatDate).map((text) => (
+            <p key={text} className="text-amber-700">
+              {text}
             </p>
-          )}
+          ))}
           {a.links.map((x) => (
             <p key={x.letterId} className="text-gray-600">
               {x.role === 'reminder' ? 'Reminder' : 'First letter'}:{' '}

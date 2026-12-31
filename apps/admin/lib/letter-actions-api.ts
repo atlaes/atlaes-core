@@ -54,6 +54,10 @@ export interface LetterAction {
     deadline: string | null;
     counts: boolean;
   }[];
+  /** Why the earlier of several deadlines counts; null: the order is clear. */
+  deadlineUnsure: 'undated' | 'same_date' | null;
+  /** One letter gives this deadline, which had passed when it was linked. */
+  passedDeadline: string | null;
   status: ActionStatus;
   outcome: string | null;
   evidence: string | null;

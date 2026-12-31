@@ -200,13 +200,27 @@ export function deadlineHint(
   if (letters.length < 2) return 'The old date stays in the history.';
   return chosen?.counts
     ? 'This letter’s date counts now. The old date stays in the history.'
-    : 'Another letter’s date counts now: the one with the newest letter date.';
+    : 'Another letter’s date counts now.';
 }
 
-/** Letters whose place in the order is not known. */
-export const undatedLetters = (letters: LetterAction['deadlines']): boolean =>
-  letters.filter((l) => l.deadline).length > 1 &&
-  letters.some((l) => l.deadline && !l.letterDate);
+/** What staff have to know about the deadline that counts. */
+export function deadlineNotices(
+  a: Pick<
+    LetterAction,
+    'status' | 'currentDeadline' | 'deadlineUnsure' | 'passedDeadline'
+  >,
+  formatDate: (v: string | null) => string
+): string[] {
+  if (a.status !== 'open') return [];
+  return [
+    a.passedDeadline &&
+      `One of the letters gives a deadline that has already passed (${formatDate(a.passedDeadline)}). Until it is clear which one counts, ${formatDate(a.currentDeadline)} is used. Check the letters: confirm their dates in the review, or correct the deadline under “Change”.`,
+    a.deadlineUnsure === 'undated' &&
+      'The date on one of the letters is not known, so the earlier deadline counts. Confirm the letter’s date in its review.',
+    a.deadlineUnsure === 'same_date' &&
+      'Two letters have the same date, so the earlier deadline counts. If that is wrong, correct the dates.',
+  ].filter((v): v is string => !!v);
+}
 
 const valueOf = (facts: FactView[], field: string): unknown => {
   const f = facts.find((x) => x.field === field);

@@ -89,38 +89,76 @@ export interface LetterDeadline {
   deadline: string | null;
   /** On the paper; null: not known. */
   letterDate: string | null;
-  /** Sorts by when the letter came in. */
-  received: string;
+  /** The day it was linked, or the action added. */
+  recordedOn: string;
 }
 
-const inOrder = (a: LetterDeadline, b: LetterDeadline): number => {
-  const by = (x: LetterDeadline) => [
-    x.letterDate ?? '',
-    // The first letter is never newer than its reminder.
-    x.role === 'original' ? '0' : '1',
-    x.received,
-  ];
-  const [m, n] = [by(a), by(b)];
-  const i = m.findIndex((v, k) => v !== n[k]);
-  return i < 0 ? 0 : m[i] < n[i] ? -1 : 1;
-};
+export interface DeadlineOutcome {
+  counts: LetterDeadline | null;
+  /** Why the earlier of several deadlines counts: the order is not known. */
+  unsure: 'undated' | 'same_date' | null;
+  /**
+   * Its deadline had passed already when it was recorded, and it may be the
+   * one that counts. A person decides; until then the other one is worked to.
+   */
+  passed: LetterDeadline | null;
+}
 
-/**
- * The letter whose deadline counts: the one with the newest letter date, of
- * two with the same date the one received later; whatever order they were
- * recorded in. A letter without a known date could be the newest, so its
- * deadline counts while it is the earlier one: never later than the real one.
- */
-export function countingDeadline(
-  letters: LetterDeadline[]
-): LetterDeadline | null {
-  const given = letters.filter((l) => l.deadline).sort(inOrder);
-  const newest = given.filter((l) => l.letterDate).at(-1);
-  const undated = given.filter((l) => !l.letterDate && l.role !== 'original');
-  const candidates = [...(newest ? [newest] : []), ...undated];
-  return (
-    candidates.sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))[0] ??
-    given.at(-1) ??
+const earliest = (letters: LetterDeadline[]): LetterDeadline | null =>
+  letters.reduce<LetterDeadline | null>(
+    (a, b) => (a && a.deadline! <= b.deadline! ? a : b),
     null
   );
+
+/**
+ * Of the newest letter date. Where the order is not known (the same date, or
+ * no date) the earlier deadline: never later than the real one.
+ */
+function pick(given: LetterDeadline[]): LetterDeadline | null {
+  const newest = given
+    .map((l) => l.letterDate ?? '')
+    .sort()
+    .at(-1);
+  return earliest(
+    given.filter((l) => !l.letterDate || l.letterDate === newest)
+  );
 }
+
+/** Which deadline counts, whatever order the letters were recorded in. */
+export function deadlineOutcome(letters: LetterDeadline[]): DeadlineOutcome {
+  const given = letters.filter((l) => l.deadline);
+  // The first letter is never newer than its reminder.
+  const later = given.filter((l) => l.role !== 'original');
+  const all = later.length ? later : given;
+  // Fixed on the day it was recorded: a deadline that passes later on stays.
+  const hadPassed = (l: LetterDeadline) => l.deadline! < l.recordedOn;
+  const ahead = all.filter((l) => !hadPassed(l));
+  const first = pick(all);
+  const counts = pick(ahead) ?? first;
+  const among = ahead.length ? ahead : all;
+  const passed =
+    first && first !== counts && hadPassed(first)
+      ? first
+      : counts && later.length && !counts.letterDate
+        ? (given.find((l) => l.role === 'original' && hadPassed(l)) ?? null)
+        : null;
+  return {
+    counts,
+    unsure: !among.some((l) => l.deadline !== counts?.deadline)
+      ? null
+      : among.some((l) => !l.letterDate)
+        ? 'undated'
+        : among.some(
+              (l) =>
+                l.letterDate === counts?.letterDate &&
+                l.deadline !== counts?.deadline
+            )
+          ? 'same_date'
+          : null,
+    passed,
+  };
+}
+
+export const countingDeadline = (
+  letters: LetterDeadline[]
+): LetterDeadline | null => deadlineOutcome(letters).counts;

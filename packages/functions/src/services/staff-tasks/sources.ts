@@ -1150,7 +1150,7 @@ export const SOURCE_HINTS: Record<string, string> = {
   letter_text:
     'It closes when a German reader confirms the original on the letter.',
   letter_action:
-    'It closes when the action is settled under “Actions” on the letter.',
+    'It closes when the action is settled under “Actions” on the letter; a question about its deadline also when the dates are put right there.',
   drv_rejection:
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
   outside_handoff:

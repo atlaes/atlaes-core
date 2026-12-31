@@ -30,6 +30,8 @@ import {
 import {
   LETTER_ACTION_KINDS,
   countingDeadline,
+  deadlineOutcome,
+  type DeadlineOutcome,
   type LetterActionKind,
   type LetterDeadline,
   type LetterLinkRole,
@@ -103,6 +105,10 @@ export interface ActionView {
     LetterDeadline,
     'letterId' | 'role' | 'letterDate' | 'deadline'
   > & { fileName: string; counts: boolean })[];
+  /** Why the earlier of several deadlines counts; null: the order is clear. */
+  deadlineUnsure: DeadlineOutcome['unsure'];
+  /** A letter gives this one, which had passed already: to be decided. */
+  passedDeadline: IsoDate | null;
   status: LetterActionRow['status'];
   outcome: string | null;
   evidence: string | null;
@@ -366,7 +372,7 @@ export class LetterActionsService {
         (t: StaffTaskRow) => t.dedupeKey === actionTaskKey(r.id)
       );
       const says = about.get(r.id) ?? [];
-      const counts = countingDeadline(says);
+      const { counts, unsure, passed } = deadlineOutcome(says);
       const own = links.filter(
         (l: (typeof links)[number]) => l.link.actionId === r.id
       );
@@ -397,6 +403,8 @@ export class LetterActionsService {
           deadline,
           counts: letterId === counts?.letterId,
         })),
+        deadlineUnsure: unsure,
+        passedDeadline: passed?.deadline ?? null,
         status: r.status,
         outcome: r.outcome,
         evidence: r.evidence,
@@ -928,7 +936,8 @@ export function refreshActionTask(
   task: StaffTaskRow,
   by: By
 ): Promise<void> {
-  const id = task.dedupeKey?.slice(actionTaskKey('').length) ?? '';
+  // Its own task, or the question about its deadline.
+  const id = task.dedupeKey?.split(':')[1] ?? '';
   return guarded(exec, 'letter action', { id }, async (tx) => {
     const [open]: LetterActionRow[] = await tx
       .select()
