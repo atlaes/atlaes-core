@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import DocumentUpload from '../DocumentUpload';
@@ -13,6 +13,7 @@ import {
   useRemoveDocumentMutation,
 } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { useClaimPrefill } from '@/lib/claim-prefill';
 import { apiErrorMessage } from '@/lib/api';
 
 interface GermanSocialInsuranceProps {
@@ -46,13 +47,18 @@ export default function GermanSocialInsurance({
     }
   }, [claim?.germanSocialInsuranceNumber]);
 
+  // Else the months from the eligibility check, before anything is typed.
+  const prefill = useClaimPrefill(claim);
+  const suggestedMonths = prefill?.germanContributionMonths;
+  const typed = useRef(false);
   useEffect(() => {
-    const total = claim?.germanContributionMonths;
+    const saved = claim?.germanContributionMonths;
+    const total = saved || (typed.current ? undefined : suggestedMonths);
     if (typeof total === 'number' && total > 0) {
       setYears(String(Math.floor(total / 12)));
       setMonths(String(total % 12));
     }
-  }, [claim?.germanContributionMonths]);
+  }, [claim?.germanContributionMonths, suggestedMonths]);
 
   const yearsNum = years === '' ? 0 : Number(years);
   const monthsNum = months === '' ? 0 : Number(months);
@@ -146,7 +152,10 @@ export default function GermanSocialInsurance({
                 min={0}
                 max={50}
                 value={years}
-                onChange={(e) => setYears(e.target.value)}
+                onChange={(e) => {
+                  typed.current = true;
+                  setYears(e.target.value);
+                }}
                 placeholder="e.g. 3"
                 className="claims-input"
                 disabled={isSubmitting}
@@ -160,7 +169,10 @@ export default function GermanSocialInsurance({
                 min={0}
                 max={11}
                 value={months}
-                onChange={(e) => setMonths(e.target.value)}
+                onChange={(e) => {
+                  typed.current = true;
+                  setMonths(e.target.value);
+                }}
                 placeholder="e.g. 6"
                 className="claims-input"
                 disabled={isSubmitting}

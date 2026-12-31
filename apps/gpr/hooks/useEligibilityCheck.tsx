@@ -38,7 +38,11 @@ import {
   parseAttributionParams,
   type Attribution,
 } from '@/lib/attribution';
-import { countryByCode, resolveCountry } from '@/lib/country-search';
+import {
+  confirmedMonths,
+  openingStep,
+  parseCheckPrefill,
+} from '@/lib/check-prefill';
 import {
   loadServiceExclusions,
   recordServiceExclusion,
@@ -294,15 +298,6 @@ function calculatorFacts(calc: GPRFormData | null): {
   return { last: best, months };
 }
 
-/** URL prefill value (ISO code or a country name/alias) → ISO code. */
-function prefillCode(v: string | null): string | null {
-  if (!v) return null;
-  const byCode = countryByCode(v.toUpperCase());
-  if (byCode) return byCode.code;
-  const byName = resolveCountry(v);
-  return byName ? byName.code : null;
-}
-
 function attributionFields(a: Attribution | null, search = '') {
   const { capturedAt: _capturedAt, ...fields } = attributionPayload(
     a,
@@ -409,33 +404,35 @@ export function EligibilityProvider({
     setAttestedAt(v ? new Date().toISOString() : null);
   }, []);
 
-  // Prefill from the marketing hero card (?citizenship=…&residence=…):
-  // step-1 answers are never re-asked. Codes and names are both accepted.
+  // Prefill from the link: the marketing hero card and partner widgets
+  // (lib/check-prefill.ts). Answers given there are not asked again; the
+  // flow opens at the first question still open.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     // First-touch attribution for visitors who land on the funnel directly.
     captureAttribution();
-    const params = new URLSearchParams(window.location.search);
-    const citizenship = prefillCode(params.get('citizenship'));
-    const residence = prefillCode(params.get('residence'));
-    if (!citizenship && !residence) return;
-    const patch: Partial<EligibilityFormData> = {};
-    if (citizenship) patch.citizenship = citizenship;
-    if (residence) patch.residence = residence;
-    setFormData((prev) => ({ ...prev, ...patch }));
-    if (citizenship && residence && !isCalc) {
-      // The configured service exclusions decide too: wait for them (the
-      // defaults apply if they cannot be loaded).
-      void loadServiceExclusions().then(() => {
-        const block = countryBlock({ citizenship, residence });
-        if (block) {
-          setDecision(decide({ citizenship, residence }));
-          setCurrentStep(resultIndex);
-        } else {
-          setCurrentStep(1);
-        }
-      });
-    }
+    const prefill = parseCheckPrefill(window.location.search);
+    if (!Object.keys(prefill.form).length) return;
+    const form = { ...initialFormData, ...prefill.form };
+    setFormData((prev) => ({ ...prev, ...prefill.form }));
+    if (!form.citizenship || !form.residence || isCalc) return;
+    // The configured service exclusions decide too: wait for them (the
+    // defaults apply if they cannot be loaded).
+    void loadServiceExclusions().then(() => {
+      const last = toYearMonth(
+        form.lastContributionMonth,
+        form.lastContributionYear
+      );
+      const opening = openingStep(
+        prefill,
+        isEstimateMode ? estimateFieldsOf(form, last).valid : null
+      );
+      if (opening.step === 'result') {
+        setDecision(decide(opening.answers));
+        setResultFrom(steps.indexOf(opening.from));
+      }
+      setCurrentStep(steps.indexOf(opening.step));
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -726,6 +723,10 @@ export function EligibilityProvider({
   const record = useCallback(() => {
     const d = decision;
     const a = answers;
+    // Exact months from a partner widget; the calculator has its own.
+    const linkMonths = isEstimateMode
+      ? null
+      : confirmedMonths(formData, a.germanMonths);
     return {
       ruleSet: RULE_SET_ID,
       result: d ? d.result : null,
@@ -744,6 +745,7 @@ export function EligibilityProvider({
         effectiveLastMonth:
           d && d.effectiveLast ? toMonthString(d.effectiveLast) : null,
         germanMonths: a.germanMonths || null,
+        ...(linkMonths ? { contributionMonths: linkMonths } : {}),
       },
       // Calculator mode adds the estimate inputs and result (brief § 6).
       estimate:

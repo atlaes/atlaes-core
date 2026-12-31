@@ -21,6 +21,7 @@ import vblPendingCalculatorSessions from './routes/vbl-pending-calculator-sessio
 import vblReminders from './routes/vbl-reminders';
 import gpr from './routes/gpr';
 import claims from './routes/claims';
+import claimPrefill from './routes/claim-prefill';
 import withdrawals from './routes/withdrawals';
 import documentsRouter from './routes/documents';
 import signaturesRouter from './routes/signatures';
@@ -104,6 +105,7 @@ app.route('/api/vbl/reminders', vblReminders);
 app.route('/api/vbl', vbl);
 app.route('/api/gpr', gpr);
 app.route('/api/claims', claims);
+app.route('/api/claims', claimPrefill);
 app.route('/api/withdrawals', withdrawals);
 app.route('/api/documents', documentsRouter);
 app.route('/api/signatures', signaturesRouter);

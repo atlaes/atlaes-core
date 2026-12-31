@@ -5,6 +5,7 @@ import { Calendar, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import UploadZone from '../UploadZone';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { suggest, useClaimPrefill } from '@/lib/claim-prefill';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -152,6 +153,12 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
       setPreviousSurname(!!(claim.birthName || claim.formerNames));
     }
   }, [claim]);
+
+  // Citizenship from the eligibility check, while the field is empty.
+  const prefill = useClaimPrefill(claim);
+  useEffect(() => {
+    setFormData((prev) => suggest(prev, 'nationality', prefill?.nationality));
+  }, [claim, prefill]);
 
   // Surviving spouse: this is the client's own passport, after the late
   // spouse's (Johannes, 17 Dec 2026).

@@ -5,6 +5,7 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import { useClaimQuery, useUpdateClaimMutation, useCompleteStepMutation } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { COUNTRY_OPTIONS } from '@/content/offices';
+import { suggest, useClaimPrefill } from '@/lib/claim-prefill';
 import { useGooglePlacesAutocomplete } from '@/hooks/useGooglePlacesAutocomplete';
 
 // Full ISO list shared with the eligibility widgets (codes stored as before).
@@ -69,6 +70,14 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
       });
     }
   }, [claim?.currentAddress]);
+
+  // Country of residence from the eligibility check, while it is empty.
+  const prefill = useClaimPrefill(claim);
+  useEffect(() => {
+    const known = COUNTRIES.some((c) => c.code === prefill?.currentCountry);
+    if (known)
+      setFormData((prev) => suggest(prev, 'country', prefill?.currentCountry));
+  }, [claim?.currentAddress, prefill]);
 
   // Validate form
   const validate = (): boolean => {
