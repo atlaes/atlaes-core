@@ -81,6 +81,7 @@ import documentSigningAdmin, {
 import clarificationsAdmin, {
   accountClarification,
 } from './routes/clarifications';
+import childRaisingAdmin, { accountChildRaising } from './routes/child-raising';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
 import documentDispatchesAdmin from './routes/document-dispatches-admin';
@@ -181,6 +182,8 @@ app.route('/api/admin/document-signing', documentSigningAdmin);
 app.route('/api/account/signing', accountSigning);
 app.route('/api/admin/clarifications', clarificationsAdmin);
 app.route('/api/account/clarification', accountClarification);
+app.route('/api/admin/child-raising', childRaisingAdmin);
+app.route('/api/account/child-raising', accountChildRaising);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);

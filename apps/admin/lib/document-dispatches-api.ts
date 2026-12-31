@@ -24,6 +24,8 @@ export interface DispatchCandidate {
   fileType: string | null;
   answer: string | null;
   label: string;
+  /** Of a child-raising form or its answers. */
+  version: number | null;
   /** YYYY-MM-DD */
   receivedOn: string | null;
   /** The days it was recorded as sent. */
@@ -51,6 +53,7 @@ export interface DispatchRecord {
     documentId: string | null;
     fileType: string | null;
     answer: string | null;
+    version: number | null;
     requestId: string | null;
   }[];
   proofs: { documentId: string; fileName: string; fileType: string }[];

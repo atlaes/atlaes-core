@@ -432,20 +432,25 @@ function RequestRow({
                 Continue under “Kontenklärung”
               </a>
             )}
-            {r.state === 'received' && r.accepts !== 'questions' && (
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() =>
-                  open({ kind: 'accept', text: '', makeCurrent: false })
-                }
-              >
-                Accept
-              </Button>
+            {r.accepts === 'children' && (
+              <a href="#child-raising" className="text-xs underline">
+                Check the answers under “Raising children (V0800)”
+              </a>
             )}
+            {r.state === 'received' &&
+              !['questions', 'children'].includes(r.accepts) && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() =>
+                    open({ kind: 'accept', text: '', makeCurrent: false })
+                  }
+                >
+                  Accept
+                </Button>
+              )}
             {r.state !== 'open' &&
-              r.accepts !== 'signature' &&
-              r.accepts !== 'questions' && (
+              !['signature', 'questions', 'children'].includes(r.accepts) && (
                 <Button
                   size="sm"
                   onClick={() =>

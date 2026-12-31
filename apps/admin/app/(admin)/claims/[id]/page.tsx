@@ -54,6 +54,7 @@ import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
 import { DocumentSigningCard } from '@/components/DocumentSigningCard';
 import { ClarificationCard } from '@/components/ClarificationCard';
+import { ChildRaisingCard } from '@/components/ChildRaisingCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
 import { ComplaintCard } from '@/components/ComplaintCard';
@@ -730,6 +731,7 @@ export default function ClaimDetailPage() {
 
             {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
             {isDrv && claim.status !== 'draft' && <ClarificationCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="kontenklaerung" title="Kontenklärung"><ClosedCaseLock control="clarification" note>{body}</ClosedCaseLock></Section>} />}
+            {isDrv && claim.status !== 'draft' && <ChildRaisingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="child-raising" title="Raising children (V0800)">{body}</Section>} />}
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard
                 claimId={claim.id}

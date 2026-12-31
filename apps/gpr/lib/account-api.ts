@@ -51,13 +51,15 @@ export type AccountTaskButton =
 /**
  * 'signature': changed documents to sign again (/account/sign/[id]).
  * 'questions': about the insurance record (/account/clarification/[id]).
+ * 'children': the questionnaire (/account/child-raising/[id]).
  */
 export type AccountTaskAccepts =
   | 'files'
   | 'text'
   | 'both'
   | 'signature'
-  | 'questions';
+  | 'questions'
+  | 'children';
 
 export interface AccountNextOfficeAction {
   type: string;
@@ -304,7 +306,7 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
     button:
       v.accepts === 'signature'
         ? 'sign'
-        : v.accepts === 'questions'
+        : v.accepts === 'questions' || v.accepts === 'children'
           ? 'questions'
           : taskButtonOf(v.button),
     receivedAt: isoDate(v.documentsReceivedAt),
@@ -315,7 +317,8 @@ function openTaskOf(v: unknown): AccountOpenTask | null {
       v.accepts === 'text' ||
       v.accepts === 'both' ||
       v.accepts === 'signature' ||
-      v.accepts === 'questions'
+      v.accepts === 'questions' ||
+      v.accepts === 'children'
         ? v.accepts
         : 'files',
     helpAskedAt: isoDate(v.helpAskedAt),

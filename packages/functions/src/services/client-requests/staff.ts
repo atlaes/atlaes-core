@@ -32,6 +32,7 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
 import { filesChanged } from '../claim-checks';
+import { closeParentRequests } from '../child-raising/closing';
 import type { ClientMessageInput } from '../client-messages';
 import {
   earlierVersions,
@@ -200,6 +201,12 @@ const notByHand = (r: Pick<ClientRequestRow, 'accepts'>) => {
       'clarification'
     );
 };
+const onItsCard = () =>
+  new ClientRequestError(
+    'Use the card “Raising children (V0800)”: the forms are checked there.',
+    409,
+    'child_raising'
+  );
 
 const realDate = (value: string | null | undefined, what: string) => {
   const v = value?.trim() || null;
@@ -672,6 +679,7 @@ export class StaffRequests {
   ): Promise<void> {
     const before = await requestOf(id);
     notByHand(before);
+    if (before.accepts === 'children') throw onItsCard();
     const claim = await claimOf(before.claimId);
     const role = before.documentRole;
     if (input.makeCurrent) {
@@ -872,6 +880,17 @@ export class StaffRequests {
       await audit(tx, actor, 'client_request_closed', r, {
         reason: input.reason,
       });
+      if (r.accepts === 'children')
+        for (const parent of await closeParentRequests(
+          tx,
+          id,
+          actor.id,
+          `The questionnaire was closed: ${input.reason}`
+        ))
+          await audit(tx, actor, 'client_request_closed', parent, {
+            reason: input.reason,
+            withRequestId: id,
+          });
       if (r.accepts === 'signature') {
         const { syncSignatureTask } =
           await import('../identity-signature-task');
@@ -913,6 +932,7 @@ export class StaffRequests {
         409,
         'sign_again'
       );
+    if (request.accepts === 'children') throw onItsCard();
     await goingOn(request.claimId);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     if (request.kind === 'correction') {

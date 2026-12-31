@@ -23,6 +23,7 @@ export const ACCEPTS_LABEL: Record<RequestAccepts, string> = {
   both: 'Documents or a written answer',
   signature: 'A signature',
   questions: 'questions about the insurance record',
+  children: 'The questions about raising children',
 };
 
 /** What a request can be made with here; signatures have their own card. */
@@ -125,6 +126,7 @@ const EVENT: Record<RequestEvent['action'], string> = {
   file_removed: 'Took out a file',
   answered: 'Answered',
   accepted: 'Accepted',
+  accept_withdrawn: 'Acceptance taken back',
   forwarded: 'Forwarded to the pension office',
   forward_undone: 'Forwarding recorded in error, open again',
   closed: 'Closed',

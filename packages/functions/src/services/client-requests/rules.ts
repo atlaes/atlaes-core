@@ -41,13 +41,15 @@ export const isActive = (state: RequestState): boolean =>
 /**
  * 'signature': opened by services/document-signing only.
  * 'questions': opened by services/clarifications only.
+ * 'children': the V0800 questionnaire, by services/child-raising only.
  */
 export type RequestAccepts =
   | 'files'
   | 'text'
   | 'both'
   | 'signature'
-  | 'questions';
+  | 'questions'
+  | 'children';
 
 export type RequestAction =
   | 'opened'
@@ -55,6 +57,7 @@ export type RequestAction =
   | 'file_removed'
   | 'answered'
   | 'accepted'
+  | 'accept_withdrawn'
   | 'forwarded'
   | 'forward_undone'
   | 'closed'

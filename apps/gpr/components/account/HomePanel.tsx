@@ -4,6 +4,7 @@ import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
 import { clarificationHref } from '@/lib/account-clarification';
 import { ClarificationComplete } from './clarification/Complete';
 import { signHref } from '@/lib/account-signing';
+import { childRaisingHref } from '@/lib/account-child-raising';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
 import { formatLongDate, formatShortDate } from './format';
@@ -116,7 +117,10 @@ export function taskButton(task: AccountOpenTask) {
   }
   if (task.button === 'questions') {
     return {
-      href: clarificationHref(task.id),
+      href:
+        task.accepts === 'children'
+          ? childRaisingHref(task.id)
+          : clarificationHref(task.id),
       label: HOME_COPY.buttons.questions,
     };
   }
@@ -207,9 +211,9 @@ function RequestCard({ task }: { task: AccountOpenTask }) {
           {HOME_COPY.anythingToDo.yourRequest}: {task.text}
         </p>
         {button &&
-        task.accepts !== 'text' &&
-        task.accepts !== 'signature' &&
-        task.accepts !== 'questions' ? (
+        !['text', 'signature', 'questions', 'children'].includes(
+          task.accepts
+        ) ? (
           <div className="acc-actions">
             <TextLink href={button.href}>
               {HOME_COPY.anythingToDo.addAnother}

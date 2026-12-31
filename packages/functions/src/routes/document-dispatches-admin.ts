@@ -33,7 +33,9 @@ import {
   ITEM_SOURCES,
   LIMITS,
 } from '../services/document-dispatches/rules';
+import { notMigratedYet } from '../services/client-requests/store';
 import { logger, toErrorMeta } from '../utils/logger';
+import { isMissingColumn } from '../utils/missing-table';
 
 const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
@@ -64,6 +66,9 @@ const run =
           { success: false, error: error.message, code: error.code },
           error.status
         );
+      // Between a deploy and its migration a new column is missing.
+      if (isMissingColumn(error))
+        return c.json({ success: false, error: notMigratedYet().message }, 503);
       logger.error('Document dispatch failed', toErrorMeta(error));
       return c.json({ success: false, error: 'Request failed' }, 500);
     }

@@ -8,6 +8,7 @@ import { apiErrorMessage } from '@/lib/account-api';
 import { answerProblem, dueSentence } from '@/lib/account-requests';
 import { clarificationHref } from '@/lib/account-clarification';
 import { signHref } from '@/lib/account-signing';
+import { childRaisingHref } from '@/lib/account-child-raising';
 import { AccountStateView } from '@/components/account/AccountStates';
 import { Dropzone } from '@/components/account/Dropzone';
 import { formatLongDate, todayIso } from '@/components/account/format';
@@ -103,15 +104,26 @@ export default function TaskUploadPage() {
     );
   }
 
-  if (task.accepts === 'questions') {
+  if (task.accepts === 'questions' || task.accepts === 'children') {
+    const children = task.accepts === 'children';
     return (
       <Column width={640}>
         <BackLink href="/account">← Back to your application</BackLink>
-        <PageTitle>{task.title ?? 'Answer the questions'}</PageTitle>
+        <PageTitle>
+          {children
+            ? 'Questions about raising your children'
+            : (task.title ?? 'Answer the questions')}
+        </PageTitle>
         <Card>
           <p>{task.text}</p>
           <div className="acc-actions">
-            <LinkButton href={clarificationHref(task.id)}>
+            <LinkButton
+              href={
+                children
+                  ? childRaisingHref(task.id)
+                  : clarificationHref(task.id)
+              }
+            >
               Answer the questions
             </LinkButton>
           </div>

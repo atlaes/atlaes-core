@@ -7,8 +7,15 @@ import type { ClientRequestRow } from '../../drizzle/schema/client-requests';
  */
 export const REMIND_OF_CLARIFICATION: boolean = false;
 
+/** The same for the child-raising questionnaire (accepts 'children'). */
+export const REMIND_OF_CHILD_RAISING: boolean = false;
+
 /** Requests of which a reminder e-mail may speak at all. */
 export const mayBeReminded = (
   r: Pick<ClientRequestRow, 'accepts'>,
-  remindOfClarification = REMIND_OF_CLARIFICATION
-): boolean => r.accepts !== 'questions' || remindOfClarification;
+  remind = r.accepts === 'questions'
+    ? REMIND_OF_CLARIFICATION
+    : r.accepts === 'children'
+      ? REMIND_OF_CHILD_RAISING
+      : true
+): boolean => remind;
