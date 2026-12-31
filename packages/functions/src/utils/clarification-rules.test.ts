@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   CHECK_LABELS,
+  DECISION_CHECK_LABELS,
   emptyLine,
   eventLine,
   evidenceLine,
@@ -16,6 +17,7 @@ import type {
   ClarificationInterval,
 } from '../../../../apps/admin/lib/clarifications-api';
 import {
+  DECISION_CHECKS,
   NEEDS_INSTITUTION,
   REVIEW_CHECKS,
 } from '../services/clarifications/rules';
@@ -26,6 +28,7 @@ const interval = (v: Partial<ClarificationInterval>) =>
 describe('Kontenklärung card', () => {
   it('asks staff to confirm what the server wants confirmed', () => {
     expect(CHECK_LABELS).toEqual(REVIEW_CHECKS);
+    expect(DECISION_CHECK_LABELS).toEqual(DECISION_CHECKS);
   });
 
   it('asks for an employer or school exactly where the server does', () => {

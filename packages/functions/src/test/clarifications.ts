@@ -258,6 +258,11 @@ export function clarificationWorld() {
       vi.spyOn(s3, 'deleteFile').mockImplementation(async (key) => {
         files.delete(key);
       });
+      vi.spyOn(s3, 'downloadFile').mockImplementation(async (key) => {
+        const file = files.get(key);
+        if (!file) throw new Error('No such test file');
+        return file;
+      });
       vi.spyOn(s3, 'getPresignedUrl').mockImplementation(
         async (key) => `https://files.example/${key}`
       );

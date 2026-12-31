@@ -76,6 +76,18 @@ export const REVIEW_CHECKS = {
 } as const;
 export type ReviewCheck = keyof typeof REVIEW_CHECKS;
 
+/** Confirmed one by one before a Feststellungsbescheid goes to the client. */
+export const DECISION_CHECKS = {
+  customer: 'The decision is addressed to this client',
+  claim: 'It belongs to this claim and to this Kontenklärung',
+  type: 'It is a Feststellungsbescheid, not a decision about the refund',
+  complete: 'All pages and enclosures are there and readable',
+  version: 'It is the newest version of this decision',
+  dates: 'I compared the periods and dates with the record',
+  amounts: 'I compared the amounts; every difference is in the note',
+} as const;
+export type DecisionCheck = keyof typeof DECISION_CHECKS;
+
 export const LIMITS = {
   items: 40,
   activities: 20,
@@ -310,22 +322,29 @@ export function flagsOf(
   const dated = (a: Activity) => `${a.id}@${a.from}/${a.to ?? ''}/${a.country}`;
   const recordStart = periods.map((p) => p.from).sort()[0];
   if (recordStart) {
-    const said = [
-      ...periods.flatMap((p) =>
-        p.answer === 'corrected' && p.correctedFrom
-          ? [{ from: p.correctedFrom, a: null, p, i: null }]
-          : [{ from: p.from, a: null, p: null, i: null }]
-      ),
-      ...intervals.flatMap((i) =>
-        i.activities
-          .filter(
-            (a) =>
-              isGermanWork(a) ||
-              (a.country === 'DE' && a.kind === 'self_employment')
-          )
-          .map((a) => ({ from: a.from, a, p: null, i }))
-      ),
-    ].sort((x, y) => firstDay(x.from).localeCompare(firstDay(y.from)))[0];
+    const said = (
+      [
+        ...periods.map((p) =>
+          p.answer === 'corrected' && p.correctedFrom
+            ? { from: p.correctedFrom, a: null, p, i: null }
+            : { from: p.from, a: null, p: null, i: null }
+        ),
+        ...intervals.flatMap((i) =>
+          i.activities
+            .filter(
+              (a) =>
+                isGermanWork(a) ||
+                (a.country === 'DE' && a.kind === 'self_employment')
+            )
+            .map((a) => ({ from: a.from, a, p: null, i }))
+        ),
+      ] as {
+        from: string;
+        a: Activity | null;
+        p: AnsweredPeriod | null;
+        i: AnsweredInterval | null;
+      }[]
+    ).sort((x, y) => firstDay(x.from).localeCompare(firstDay(y.from)))[0];
     const years = [said.from.slice(0, 4), recordStart.slice(0, 4)];
     if (years[0] !== years[1] && (said.a || said.p))
       flags.push({

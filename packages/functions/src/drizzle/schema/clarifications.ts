@@ -93,6 +93,22 @@ export const clarifications = claims.table(
     endedAt: at('ended_at'),
     endedBy: by('ended_by'),
     endReason: text('end_reason'),
+    /** The Feststellungsbescheid that ended it (migration 0139). */
+    decisionLetterId: uuid('decision_letter_id').references(
+      () => lawFirmLetters.id,
+      { onDelete: 'set null' }
+    ),
+    /** As the client sees it in the account. */
+    decisionDocumentId: uuid('decision_document_id').references(
+      () => documents.id,
+      { onDelete: 'set null' }
+    ),
+    /** Internal. */
+    decisionNote: text('decision_note'),
+    /** What the client says is not right in it; open until settled. */
+    discrepancyText: text('discrepancy_text'),
+    discrepancyAt: at('discrepancy_at'),
+    discrepancySettledAt: at('discrepancy_settled_at'),
   },
   (t) => ({
     claimIdx: index('clarifications_claim_idx').on(t.claimId, t.createdAt),

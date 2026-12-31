@@ -145,6 +145,15 @@ export interface Clarification {
 }
 
 export interface ClarificationView {
+  /** For the Feststellungsbescheid; null without an open Kontenklärung. */
+  decision: {
+    letters: { id: string; fileName: string; receivedDate: string }[];
+    /** Address of the account it goes to. */
+    email: string | null;
+    draft: { subject: string; body: string };
+  } | null;
+  /** The client says that a decision is not right; waits for an answer. */
+  discrepancies: { id: string; text: string | null; at: string }[];
   claimId: string;
   startable: { actionId: string; letterId: string; title: string }[];
   /** This person may write to clients. */
@@ -166,6 +175,7 @@ export interface ChangeResult {
   state: ClarificationView;
   /** Only where an e-mail could be sent. */
   emailed?: boolean;
+  emailProblems?: string[];
 }
 
 /** Every change answers with the Kontenklärung as it is now. */

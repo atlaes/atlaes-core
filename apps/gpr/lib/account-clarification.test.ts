@@ -4,6 +4,7 @@ import {
   dateWords,
   flagsLeft,
   isChanged,
+  isNews,
   joinDate,
   needsSignature,
   newActivity,
@@ -56,5 +57,12 @@ describe('questions about the insurance record', () => {
     expect(needsSignature(c({ hasSignature: false, signed: false }))).toBe(
       false
     );
+  });
+
+  it('shows the decision on the overview for four weeks', () => {
+    const r = { endedOn: '2027-01-01' };
+    expect(isNews(r, '2027-01-01')).toBe(true);
+    expect(isNews(r, '2027-01-29')).toBe(true);
+    expect(isNews(r, '2027-01-30')).toBe(false);
   });
 });

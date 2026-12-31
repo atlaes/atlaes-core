@@ -17,11 +17,15 @@
  *   POST   /return              ask again for single items
  *   POST   /approve             the German reply, ready to forward
  *   POST   /cancel              { reason }
+ *   POST   /decision            { letterId, email, checked, note?, mail? }:
+ *          the Feststellungsbescheid ends the Kontenklärung only
+ *   POST   /discrepancies/:itemId   { note }: the client's message is settled
  *   GET    /documents/:documentId   { url }
  *
  * /api/account/clarification/:requestId, the client's own only:
  *   GET /, PUT /intervals/:itemId, /periods/:itemId, /questions,
  *   POST /files, DELETE /files/:fileId, POST /form, POST /submit
+ * /api/account/clarification/results: GET, POST /:itemId/discrepancy { text }
  */
 
 import { Hono, type Context } from 'hono';
@@ -37,10 +41,13 @@ import { QUESTION_KEYS } from '../services/clarifications/a0111';
 import * as Answers from '../services/clarifications/answers';
 import {
   ACTIVITY_KINDS,
+  DECISION_CHECKS,
   LIMITS,
   REVIEW_CHECKS,
+  type DecisionCheck,
   type ReviewCheck,
 } from '../services/clarifications/rules';
+import * as Decision from '../services/clarifications/decision';
 import * as Staff from '../services/clarifications/staff';
 import * as Submit from '../services/clarifications/submit';
 import { CLIENT_MESSAGE_LIMITS } from '../services/client-messages';
@@ -216,7 +223,10 @@ const claimId = (c: Context) => param(c, 'claimId');
 /** Every change answers with the Kontenklärung as it is now. */
 const now = async (c: Context, more: object = {}) => ({
   ...more,
-  state: await Staff.state(claimId(c), await actorOf(c)),
+  state: {
+    ...(await Staff.state(claimId(c), await actorOf(c))),
+    ...(await Decision.forStaff(claimId(c))),
+  },
 });
 const staffWho = (
   c: Context,
@@ -405,6 +415,45 @@ admin.post(`${base}/cancel`, claim, (c) =>
     }
   )
 );
+admin.post(`${base}/decision`, claim, contact, (c) =>
+  answer(
+    c,
+    z.object({
+      letterId: z.string().uuid(),
+      email: z.string().trim().min(1).max(320),
+      checked: z.array(
+        z.enum(
+          Object.keys(DECISION_CHECKS) as [DecisionCheck, ...DecisionCheck[]]
+        )
+      ),
+      note: optional(LIMITS.text),
+      mail,
+    }),
+    async (data) => {
+      const sent = await Decision.closeWithDecision(
+        claimId(c),
+        data,
+        await actorOf(c)
+      );
+      return now(c, sent);
+    }
+  )
+);
+admin.post(`${base}/discrepancies/:itemId`, item, contact, (c) =>
+  answer(
+    c,
+    z.object({ note: required('Write what you did', LIMITS.text) }),
+    async (data) => {
+      await Decision.settleDiscrepancy(
+        claimId(c),
+        param(c, 'itemId'),
+        data.note,
+        await actorOf(c)
+      );
+      return now(c);
+    }
+  )
+);
 admin.get(
   `${base}/documents/:documentId`,
   validateUuidParams('claimId', 'documentId'),
@@ -428,6 +477,30 @@ const mine = async (c: Context, more: object = {}) => ({
   clarification: await Submit.clientView(userId(c), requestId(c)),
 });
 
+// Before '/:requestId'.
+const results = async (c: Context) => ({
+  results: await Decision.resultsOf(userId(c)),
+});
+accountClarification.get('/results', (c) => run(c, () => results(c)));
+accountClarification.post(
+  '/results/:itemId/discrepancy',
+  validateUuidParams('itemId'),
+  (c) =>
+    answer(
+      c,
+      z.object({
+        text: required('Tell us what does not look right', LIMITS.text),
+      }),
+      async (data) => {
+        await Decision.tellDiscrepancy(
+          userId(c),
+          param(c, 'itemId'),
+          data.text
+        );
+        return results(c);
+      }
+    )
+);
 accountClarification.get('/:requestId', own, (c) => run(c, () => mine(c)));
 accountClarification.put('/:requestId/intervals/:itemId', ownItem, (c) =>
   answer(c, intervalSchema, async (data) => {

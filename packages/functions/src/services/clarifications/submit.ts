@@ -271,7 +271,7 @@ export async function clientView(
 export async function prepareForm(
   userId: string,
   requestId: string
-): Promise<{ formId: string; url: string }> {
+): Promise<{ formId: string; url: string | null }> {
   const { claim, c } = await own(userId, requestId, true);
   const template = a0111.template;
   if (!c.useA0111 || !template) throw refuse('No form is needed here');
@@ -347,11 +347,12 @@ export async function prepareForm(
   return { formId: form.id, url: await getPresignedUrl(s3Key, 900) };
 }
 
-async function urlOf(documentId: string): Promise<string> {
+async function urlOf(documentId: string): Promise<string | null> {
   const [doc] = await db
     .select({ key: documents.s3Key })
     .from(documents)
     .where(eq(documents.id, documentId));
+  if (!doc?.key) throw new ClientRequestError('File not found', 404);
   return getPresignedUrl(doc.key, 900);
 }
 

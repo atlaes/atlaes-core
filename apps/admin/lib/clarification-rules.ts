@@ -37,6 +37,17 @@ export const CHECK_LABELS = {
 } as const;
 export type CheckKey = keyof typeof CHECK_LABELS;
 
+export const DECISION_CHECK_LABELS = {
+  customer: 'The decision is addressed to this client',
+  claim: 'It belongs to this claim and to this Kontenklärung',
+  type: 'It is a Feststellungsbescheid, not a decision about the refund',
+  complete: 'All pages and enclosures are there and readable',
+  version: 'It is the newest version of this decision',
+  dates: 'I compared the periods and dates with the record',
+  amounts: 'I compared the amounts; every difference is in the note',
+} as const;
+export type DecisionCheckKey = keyof typeof DECISION_CHECK_LABELS;
+
 /** "2015", "03/2015" or "04.03.2015": as exact as the client was. */
 export function shownDate(d: string): string {
   const [y, m, day] = d.split('-');
@@ -209,6 +220,9 @@ const EVENTS: Record<string, string> = {
   signature_requested: 'Client asked to sign the form',
   item_reviewed: 'German text checked',
   reply_approved: 'Reply approved',
+  decision_received: 'Feststellungsbescheid put into the account',
+  discrepancy_told: 'Client says the decision is not right',
+  discrepancy_settled: 'Message about the decision settled',
   ended: 'Ended',
 };
 const VIA: Record<string, string> = {

@@ -158,3 +158,20 @@ export const askDraft = {
 /** How the reply is called in the e-mail that it was forwarded. */
 export const REPLY_LABEL = 'answers about your insurance record';
 export const FORM_LABEL = 'signed insurance record form (A0111)';
+
+// ------------------------------------------ Feststellungsbescheid (drafts)
+
+/** The file in the client's account. */
+export const DECISION_TITLE = 'Decision about your insurance record';
+export const DECISION_REASON =
+  'The pension office decided about the insurance record (Feststellungsbescheid)';
+
+/** For staff to change and send when the clarification is complete. */
+export const decisionDraft = {
+  subject: 'The clarification of your insurance record is complete',
+  body: [
+    'The German pension office has completed the clarification of your insurance record. You can find its decision in your account.',
+    'Processing of your refund application continues. We will be in touch when there is news.',
+    'You do not need to approve anything. If something in the decision does not look right to you, please tell us in your account.',
+  ].join('\n\n'),
+};

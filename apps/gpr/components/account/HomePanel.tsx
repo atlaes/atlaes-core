@@ -2,6 +2,7 @@
 
 import type { AccountCase, AccountOpenTask } from '@/lib/account-api';
 import { clarificationHref } from '@/lib/account-clarification';
+import { ClarificationComplete } from './clarification/Complete';
 import { signHref } from '@/lib/account-signing';
 import { t } from '@/content/tokens';
 import { SmartLink } from '@/components/marketing/ui/SmartLink';
@@ -398,6 +399,7 @@ export function HomePanel({ data }: { data: AccountCase }) {
       </PageTitle>
 
       <Stepper steps={data.stepper} />
+      <ClarificationComplete />
 
       <div className="acc-grid">
         <div className="acc-stack">

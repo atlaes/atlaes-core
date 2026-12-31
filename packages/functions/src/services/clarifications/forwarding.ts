@@ -9,11 +9,12 @@ import { clarifications } from '../../drizzle/schema/clarifications';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
+import type { ItemSource } from '../document-dispatches/rules';
 import { forwardedOn, partsOf, readyResponse, type Exec } from './store';
 import { FORM_LABEL, REPLY_LABEL } from './texts';
 
 interface Candidate {
-  source: string;
+  source: ItemSource;
   id: string;
   documentId: string | null;
   requestId: string | null;

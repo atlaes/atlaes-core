@@ -131,7 +131,7 @@ export async function gprClaim(claimId: string): Promise<ClaimRow> {
   return claim;
 }
 
-const audit = (
+export const audit = (
   tx: Exec,
   actor: { id: string },
   action: string,
@@ -1047,7 +1047,7 @@ export async function fileUrl(
   claimId: string,
   documentId: string,
   actor: { id: string }
-): Promise<{ url: string }> {
+): Promise<{ url: string | null }> {
   const rows: ClarificationRow[] = await db
     .select()
     .from(clarifications)
@@ -1066,7 +1066,7 @@ export async function fileUrl(
     .select({ key: documents.s3Key })
     .from(documents)
     .where(inArray(documents.id, [documentId]));
-  if (!doc) throw new ClientRequestError('File not found', 404);
+  if (!doc?.key) throw new ClientRequestError('File not found', 404);
   await audit(db, actor, 'clarification_file_opened', claimId, { documentId });
   return { url: await getPresignedUrl(doc.key, 900) };
 }

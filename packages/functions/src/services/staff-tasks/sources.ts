@@ -987,6 +987,12 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
         });
       }
+      case 'clarification': {
+        // Loaded on use: that file imports this folder.
+        const { syncDiscrepancyTask } =
+          await import('../clarifications/decision');
+        return syncDiscrepancyTask(exec, sourceId, by);
+      }
       case 'drv_letter':
         return this.letterChanged(exec, sourceId, by);
       case 'letter_text':
@@ -1163,6 +1169,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
     'It closes when you settle the request, or put its date right, under “Requests to the client” on the claim.',
+  clarification:
+    'It closes when you settle the client’s message under “Kontenklärung” on the claim.',
   client_reminder:
     'It closes when the documents arrive, or when you record the follow-up under “Document reminders” on the claim.',
   firm_release:

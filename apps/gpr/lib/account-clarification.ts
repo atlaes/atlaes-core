@@ -299,3 +299,38 @@ export async function sendAnswers(
   const { data } = await apiClient.post(url(requestId, '/submit'), body);
   return data;
 }
+
+// ------------------------------------------------ the decision of the office
+
+export interface ClarificationResult {
+  id: string;
+  /** YYYY-MM-DD */
+  endedOn: string;
+  document: { title: string; url: string } | null;
+  discrepancy: { text: string; sentOn: string; settled: boolean } | null;
+}
+export const RESULTS_HREF = '/account/clarification';
+
+/** Shown on the overview for four weeks. */
+export const isNews = (
+  r: Pick<ClarificationResult, 'endedOn'>,
+  today: string
+): boolean => Date.parse(today) - Date.parse(r.endedOn) <= 28 * 86_400_000;
+
+export async function getClarificationResults(): Promise<
+  ClarificationResult[]
+> {
+  const { data } = await apiClient.get('/account/clarification/results');
+  return data.results ?? [];
+}
+
+export async function tellDiscrepancy(
+  id: string,
+  text: string
+): Promise<ClarificationResult[]> {
+  const { data } = await apiClient.post(
+    `/account/clarification/results/${id}/discrepancy`,
+    { text }
+  );
+  return data.results ?? [];
+}

@@ -221,6 +221,8 @@ export function taskTarget(
     return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
+  if (t.source?.type === 'clarification')
+    return { path, hash: 'kontenklaerung', label: 'Open Kontenklärung' };
   if (t.source?.type === 'client_reminder')
     return { path, hash: 'document-reminders', label: 'Open reminders' };
   if (t.source?.type === 'payout_task')

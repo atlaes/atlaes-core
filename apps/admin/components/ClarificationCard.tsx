@@ -8,9 +8,11 @@ import {
   getClarification,
   proposeIntervals,
   type Clarification,
+  type ClarificationView,
 } from '@/lib/clarifications-api';
 import {
   CHECK_LABELS,
+  DECISION_CHECK_LABELS,
   emptyLine,
   eventLine,
   pagesFrom,
@@ -18,6 +20,7 @@ import {
   shownSpan,
   stageOf,
   type CheckKey,
+  type DecisionCheckKey,
   type RecordLine,
 } from '@/lib/clarification-rules';
 import {
@@ -77,7 +80,13 @@ export function ClarificationCard({
         fallback="Could not load the Kontenklärung"
       />
     );
-  const { clarification: c, startable, mayAsk } = query.data;
+  const {
+    clarification: c,
+    startable,
+    mayAsk,
+    decision,
+    discrepancies,
+  } = query.data;
   // Nothing to show on a claim without one.
   if (!c && !startable.length) return null;
   const busy = work.isPending;
@@ -85,6 +94,9 @@ export function ClarificationCard({
 
   return wrap(
     <div className="space-y-4 text-sm">
+      {discrepancies.map((d) => (
+        <Discrepancy key={d.id} d={d} mayAsk={mayAsk} {...{ busy, change }} />
+      ))}
       {(!c || c.state === 'ended') &&
         startable.map((s) => (
           <div key={s.actionId} className="flex flex-wrap items-center gap-3">
@@ -163,6 +175,14 @@ export function ClarificationCard({
             </>
           )}
           <Responses c={c} />
+          {decision && mayAsk && (
+            <Decision
+              key={c.id}
+              decision={decision}
+              busy={busy}
+              change={change}
+            />
+          )}
           {c.state !== 'ended' && <End busy={busy} change={change} />}
           <details>
             <summary className="cursor-pointer text-gray-600">History</summary>
@@ -183,8 +203,8 @@ export function ClarificationCard({
       )}
       {work.data?.emailed === false && (
         <p className="text-amber-800">
-          Saved. No e-mail was sent; the client sees the questions in the
-          account.
+          Saved. No e-mail was sent; the client sees it in the account.{' '}
+          {work.data.emailProblems?.join(' ')}
         </p>
       )}
       <ErrorText error={work.error} fallback="Could not save" />
@@ -761,6 +781,176 @@ function Responses({ c }: { c: Clarification }) {
           </Button>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** The office decided: only the Kontenklärung ends, the refund goes on. */
+function Decision({
+  decision,
+  busy,
+  change,
+}: Omit<CardProps, 'c'> & {
+  decision: NonNullable<ClarificationView['decision']>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [letterId, setLetterId] = useState('');
+  const [checked, setChecked] = useState<DecisionCheckKey[]>([]);
+  const [note, setNote] = useState('');
+  const [mail, setMail] = useState<Clarification['askDraft'] | null>(
+    decision.draft
+  );
+  const all = Object.keys(DECISION_CHECK_LABELS) as DecisionCheckKey[];
+  if (!open)
+    return (
+      <div>
+        <Button size="sm" onClick={() => setOpen(true)}>
+          The Feststellungsbescheid is here
+        </Button>
+      </div>
+    );
+  return (
+    <div className="space-y-3 rounded-md border border-gray-200 p-3">
+      <p className="text-gray-600">
+        This ends the Kontenklärung only. The refund claim, its deadlines and
+        its other tasks stay as they are. The letter goes into the account of{' '}
+        {decision.email ?? 'the client'}.
+      </p>
+      {decision.letters.length ? (
+        <Field label="Letter">
+          <select
+            className={inputClass}
+            value={letterId}
+            onChange={(e) => {
+              setLetterId(e.target.value);
+              // Checked was the other letter.
+              setChecked([]);
+            }}
+          >
+            <option value="">Choose the letter</option>
+            {decision.letters.map((l) => (
+              <option key={l.id} value={l.id}>
+                {formatDate(l.receivedDate)}: {l.fileName}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : (
+        <p>
+          No other letter is filed on this claim yet. File the decision in the
+          letter queue first.
+        </p>
+      )}
+      {letterId && (
+        <>
+          <a
+            href={`/letters/${letterId}`}
+            target="_blank"
+            rel="noreferrer"
+            className="text-brand-dark underline"
+          >
+            Open the letter
+          </a>
+          {all.map((k) => (
+            <label key={k} className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={checked.includes(k)}
+                onChange={(e) =>
+                  setChecked(
+                    e.target.checked
+                      ? [...checked, k]
+                      : checked.filter((x) => x !== k)
+                  )
+                }
+              />
+              {DECISION_CHECK_LABELS[k]}
+            </label>
+          ))}
+          <Field label="Internal note (an estimate, a period left out, a difference)">
+            <textarea
+              className={inputClass}
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </Field>
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={!!mail}
+              onChange={(e) =>
+                setMail(e.target.checked ? decision.draft : null)
+              }
+            />
+            Also send an e-mail
+          </label>
+          <Mail mail={mail} set={setMail} />
+        </>
+      )}
+      <div className="flex gap-2">
+        <Button
+          variant="primary"
+          disabled={
+            busy ||
+            !letterId ||
+            !decision.email ||
+            checked.length !== all.length
+          }
+          onClick={() =>
+            change('post', '/decision', {
+              letterId,
+              email: decision.email,
+              checked,
+              note: note.trim() || null,
+              mail,
+            })
+          }
+        >
+          Clarification complete
+        </Button>
+        <Button variant="ghost" onClick={() => setOpen(false)}>
+          Close
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Discrepancy({
+  d,
+  mayAsk,
+  busy,
+  change,
+}: Omit<CardProps, 'c'> & {
+  d: ClarificationView['discrepancies'][number];
+  mayAsk: boolean;
+}) {
+  const [note, setNote] = useState('');
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3">
+      <p className="font-medium">
+        The client says that the decision is not right ({formatDate(d.at)})
+      </p>
+      <p className="whitespace-pre-line">{d.text}</p>
+      {mayAsk && (
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="What you did">
+            <input
+              className={inputClass}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </Field>
+          <Button
+            size="sm"
+            disabled={busy || !note.trim()}
+            onClick={() => change('post', `/discrepancies/${d.id}`, { note })}
+          >
+            Settled
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
