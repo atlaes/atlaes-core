@@ -21,6 +21,9 @@
  * decision, which looks at the percentage fee only. It never takes the
  * client amount below zero.
  *
+ * A mandate from before the platform can be agreed without a fee (rate or
+ * cap of 0): that is no small refund and not in the annual settlement.
+ *
  * Rate, cap, law-firm fee, surcharge and the ATLAES IBAN are configuration
  * values — pass them in; the defaults below mirror the brief.
  */
@@ -108,8 +111,11 @@ export function computeFeeSplit(
   const cap = Math.max(0, round2(cfg.capEur - (prior?.percentageFee ?? 0)));
   const capped = raw > cap;
   const percentageFee = capped ? cap : raw;
-  const smallRefund = !prior && percentageFee <= cfg.lawFirmFeeEur;
-  const lawFirmFee = prior || smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
+  // Agreed without a fee: nothing to share, and no small refund either.
+  const noFee = cfg.rate === 0 || cfg.capEur === 0;
+  const smallRefund = !prior && !noFee && percentageFee <= cfg.lawFirmFeeEur;
+  const lawFirmFee =
+    prior || noFee || smallRefund ? 0 : round2(cfg.lawFirmFeeEur);
   const deregistrationSurcharge = Math.max(
     0,
     Math.min(

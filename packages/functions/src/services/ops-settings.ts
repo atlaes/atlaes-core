@@ -53,10 +53,17 @@
  * - "statement_import": `confirm_every_file` (default on): nothing of a bank
  *   statement is booked before a person confirmed its summary
  *   (services/statement-import/confirm.ts).
+ * - "paper_originals": GPR, two originals signed by hand (ch. 03): the law
+ *   firm's checked postal address, from when on it applies, and from when on
+ *   the postal receipt is e-mailed. All empty = off (services/paper-originals).
  *
  * - "identity_window": how many days before the filing date the identity
  *   step of an order opens, and from when on the invitation is e-mailed
  *   (GPR; default 45 days, no e-mail; services/identity-window).
+ *
+ * - "document_reminders": the days of the reminders for the A1002 and for
+ *   other documents, and from when on they are sent (GPR; default off;
+ *   services/client-reminders). `officeRequests`: requests with a date.
  *
  * - "application_reminders": when the two reminders for an unfinished
  *   application go out, and from when on (GPR; default 24 hours and 7 days,
@@ -80,7 +87,9 @@ import { opsSettings } from '../drizzle/schema/ops-settings';
 import { STAFF_TASK_TYPES } from '../utils/staff-tasks';
 import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
+import { unknownPlaceholders } from './refilings/placeholders';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
+import { OFFICE_WORKING_DAYS } from '../utils/client-due-date-rules';
 
 const line = (max: number) =>
   z
@@ -494,6 +503,71 @@ export type ApplicationRemindersSetting = z.output<
 export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
   applicationRemindersSettingSchema.parse({});
 
+const reminderSequence = (
+  first: [number, number, number],
+  followUpDay: number
+) => {
+  const day = z.number().int().min(1).max(365);
+  return z
+    .object({
+      /** Calendar days after the request, for the three e-mails. */
+      days: z.tuple([day, day, day]).default(first),
+      /** The day of the staff task. */
+      followUpDay: day.default(followUpDay),
+      /** Sends what falls due on or after this day; null = off. */
+      startsOn: realDate.nullable().default(null),
+    })
+    .refine(
+      ({ days: [a, b, c], followUpDay: end }) => a < b && b < c && c < end,
+      { message: 'Each day has to be later than the one before' }
+    )
+    .default({});
+};
+/** Requests with a date (utils/client-due-date-rules.ts). */
+const dueDateReminders = z
+  .object({
+    /** Calendar days the client gets … */
+    windowDays: z.number().int().min(1).max(90).default(14),
+    /** … or working days before the office's deadline, if that is earlier. */
+    officeWorkingDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(30)
+      .default(OFFICE_WORKING_DAYS),
+    /** First e-mail: days after the request. */
+    firstAfterDays: z.number().int().min(1).max(90).default(7),
+    /** Second e-mail: days before the client's date. */
+    lastBeforeDays: z.number().int().min(1).max(30).default(2),
+    /** Fewer days between the two: only the second. */
+    minSpacingDays: z.number().int().min(1).max(30).default(3),
+    /** Fewer days than this for the client: a person at once, no e-mail. */
+    shortWindowDays: z.number().int().min(1).max(30).default(5),
+    /** Staff task: days after the client's date. */
+    followUpAfterDays: z.number().int().min(1).max(30).default(1),
+    /** Sends what falls due on or after this day; null = off. */
+    startsOn: realDate.nullable().default(null),
+  })
+  .refine((v) => v.lastBeforeDays < v.shortWindowDays, {
+    path: ['lastBeforeDays'],
+    message: 'The second e-mail has to fall inside the shortest time given',
+  })
+  .refine((v) => v.shortWindowDays <= v.windowDays, {
+    path: ['shortWindowDays'],
+    message: 'The shortest time cannot be longer than the usual one',
+  })
+  .default({});
+export const documentRemindersSettingSchema = z.object({
+  a1002: reminderSequence([7, 14, 28], 35),
+  evidence: reminderSequence([3, 7, 14], 21),
+  officeRequests: dueDateReminders,
+});
+export type DocumentRemindersSetting = z.output<
+  typeof documentRemindersSettingSchema
+>;
+export const DEFAULT_DOCUMENT_REMINDERS: DocumentRemindersSetting =
+  documentRemindersSettingSchema.parse({});
+
 export const letterTranslationSettingSchema = z.object({
   /** Off: no letter text is sent to the translation service. */
   enabled: z.boolean().default(false),
@@ -506,6 +580,24 @@ export type LetterTranslationSetting = z.output<
 export const DEFAULT_LETTER_TRANSLATION: LetterTranslationSetting =
   letterTranslationSettingSchema.parse({});
 
+/** GPR: power of attorney and payment declaration on paper (ch. 03). */
+export const paperOriginalsSettingSchema = z.object({
+  /** Where clients post them, one line each; empty = the flow is off. */
+  firmAddress: z
+    .array(line(100).pipe(z.string().min(1)))
+    .max(8)
+    .default([]),
+  /** Applies to orders placed from this day on; null = off. */
+  startsOn: realDate.nullable().default(null),
+  /** E-mails the client about receipts recorded from this day on. */
+  receiptMailFrom: realDate.nullable().default(null),
+});
+export type PaperOriginalsSetting = z.output<
+  typeof paperOriginalsSettingSchema
+>;
+export const DEFAULT_PAPER_ORIGINALS: PaperOriginalsSetting =
+  paperOriginalsSettingSchema.parse({});
+
 export const clientMoreTimeSettingSchema = z.object({
   /** In all per round of a request, from the first time the client asks. */
   maxDays: z.number().int().min(1).max(365).default(MORE_TIME_MAX_DAYS),
@@ -515,6 +607,22 @@ export type ClientMoreTimeSetting = z.output<
 >;
 export const DEFAULT_CLIENT_MORE_TIME: ClientMoreTimeSetting =
   clientMoreTimeSettingSchema.parse({});
+
+/**
+ * Intake checks of a GPR claim (services/intake-check-rules.ts): "warn" lets
+ * the client go on and staff look at it, "refuse" stops the client there.
+ */
+const intakeMode = z.enum(['warn', 'refuse']).default('warn');
+export const intakeChecksSettingSchema = z.object({
+  national_id: intakeMode,
+  expired_passport: intakeMode,
+  po_box: intakeMode,
+  /** Pays into the state pension system of Türkiye or an ex-Yugoslav state. */
+  paying_abroad: intakeMode,
+});
+export type IntakeChecksSetting = z.output<typeof intakeChecksSettingSchema>;
+export const DEFAULT_INTAKE_CHECKS: IntakeChecksSetting =
+  intakeChecksSettingSchema.parse({});
 
 /** How long a certified A1002 can be filed (services/claim-check-rules.ts). */
 export const a1002ValiditySettingSchema = z.object({
@@ -530,6 +638,38 @@ export type A1002ValiditySetting = z.output<typeof a1002ValiditySettingSchema>;
 export const DEFAULT_A1002_VALIDITY: A1002ValiditySetting =
   a1002ValiditySettingSchema.parse({});
 
+/**
+ * A second application after a rejection (services/refilings). The German
+ * letter is not approved and the law firm has not confirmed channel and
+ * signature: no text, and nothing can be released, until a manager enters
+ * and enables both.
+ */
+export const refilingSettingSchema = z
+  .object({
+    releaseEnabled: z.boolean().default(false),
+    letterText: z
+      .string()
+      .trim()
+      .max(6000, 'Use at most 6000 characters')
+      .default('')
+      .superRefine((t, ctx) => {
+        const unknown = unknownPlaceholders(t);
+        if (unknown.length)
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `Unknown placeholder: ${unknown.join(', ')}`,
+          });
+      }),
+  })
+  .refine((v) => !v.releaseEnabled || !!v.letterText, {
+    message: 'Enter the approved letter text first',
+    path: ['letterText'],
+  });
+export type RefilingSetting = z.output<typeof refilingSettingSchema>;
+export const DEFAULT_REFILING: RefilingSetting = refilingSettingSchema.parse(
+  {}
+);
+
 const taskOwner = z.string().uuid().nullable().default(null);
 export const staffTaskOwnersSettingSchema = z.object({
   application_review: taskOwner,
@@ -540,6 +680,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   drv_letter: taskOwner,
   /** A German reader: a manager, or named in `letter_translation`. */
   letter_original: taskOwner,
+  /** Several actions on one letter, each with its own task. */
+  letter_action: taskOwner,
   outside_payment: taskOwner,
   /** Senior person for rejections and objection deadlines; a manager. */
   rejection_review: taskOwner,
@@ -558,6 +700,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   pension_office_call: taskOwner,
   /** "I need help" and "I need more time". */
   client_request: taskOwner,
+  /** The client still owes documents after three reminders. */
+  document_follow_up: taskOwner,
   /** Approved, and the filing date has come. */
   firm_release: taskOwner,
 });
@@ -585,11 +729,13 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   letter_original: taskTarget('letter_original'),
+  letter_action: taskTarget('letter_action'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
+  document_follow_up: taskTarget('document_follow_up'),
   firm_release: taskTarget('firm_release'),
 });
 export type StaffTaskTargetsSetting = z.output<
@@ -648,12 +794,25 @@ export const officeCallRulesSettingSchema = z.object({
   daysBeforeClientUpdate: z.number().int().min(0).max(20).default(3),
   /** So many failed tries in a row: suggest a letter to the office. */
   failedCallsBeforeLetter: z.number().int().min(1).max(20).default(3),
+  /** The call after a complaint: this many calendar days after sending. */
+  complaintCallDays: z.number().int().min(1).max(60).default(14),
 });
 export type OfficeCallRulesSetting = z.output<
   typeof officeCallRulesSettingSchema
 >;
 export const DEFAULT_OFFICE_CALL_RULES: OfficeCallRulesSetting =
   officeCallRulesSettingSchema.parse({});
+
+/** Objections against a rejection (services/objections). */
+export const objectionsSettingSchema = z.object({
+  /** While one is pending the client hears from us every so many days. */
+  updateDays: z.number().int().min(7).max(90).default(28),
+  /** Calendar months after the filing: one review, whatever was sent. */
+  reviewMonths: z.number().int().min(1).max(24).default(6),
+});
+export type ObjectionsSetting = z.output<typeof objectionsSettingSchema>;
+export const DEFAULT_OBJECTIONS: ObjectionsSetting =
+  objectionsSettingSchema.parse({});
 
 export const statementWarningSettingSchema = z.object({
   days: z.number().int().min(1).max(90).default(7),
@@ -791,6 +950,11 @@ const SETTINGS = {
     schema: applicationRemindersSettingSchema,
     fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
   },
+  document_reminders: {
+    label: 'Reminders for missing documents (GPR)',
+    schema: documentRemindersSettingSchema,
+    fallback: DEFAULT_DOCUMENT_REMINDERS as unknown,
+  },
   review_invitation: {
     label: 'Review invitation destination (GPR)',
     schema: reviewInvitationSettingSchema,
@@ -841,6 +1005,11 @@ const SETTINGS = {
     schema: officeCallRulesSettingSchema,
     fallback: DEFAULT_OFFICE_CALL_RULES as unknown,
   },
+  objections: {
+    label: 'Objections: updates and review (GPR)',
+    schema: objectionsSettingSchema,
+    fallback: DEFAULT_OBJECTIONS as unknown,
+  },
   statement_warning: {
     label: 'Warning when no bank statement arrives',
     schema: statementWarningSettingSchema,
@@ -855,6 +1024,21 @@ const SETTINGS = {
     label: 'DRV letters: English translation and German readers',
     schema: letterTranslationSettingSchema,
     fallback: DEFAULT_LETTER_TRANSLATION as unknown,
+  },
+  paper_originals: {
+    label: 'Two paper originals to the law firm (GPR)',
+    schema: paperOriginalsSettingSchema,
+    fallback: DEFAULT_PAPER_ORIGINALS as unknown,
+  },
+  intake_checks: {
+    label: 'Checks in the application: warn or refuse (GPR)',
+    schema: intakeChecksSettingSchema,
+    fallback: DEFAULT_INTAKE_CHECKS as unknown,
+  },
+  refiling: {
+    label: 'Second application after a rejection (GPR)',
+    schema: refilingSettingSchema,
+    fallback: DEFAULT_REFILING as unknown,
   },
 } as const;
 
@@ -980,6 +1164,15 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_OFFICE_CALL_RULES;
+    }
+  }
+
+  static async objections(): Promise<ObjectionsSetting> {
+    try {
+      return view('objections', await load()).value as ObjectionsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_OBJECTIONS;
     }
   }
 
@@ -1111,6 +1304,17 @@ export class OpsSettingsService {
     }
   }
 
+  /** Fails to "off": no client is told to post anything. */
+  static async paperOriginals(): Promise<PaperOriginalsSetting> {
+    try {
+      return view('paper_originals', await load())
+        .value as PaperOriginalsSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_PAPER_ORIGINALS;
+    }
+  }
+
   /** When it cannot be read: off, so nothing goes out. */
   static async applicationReminders(): Promise<ApplicationRemindersSetting> {
     try {
@@ -1119,6 +1323,38 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_APPLICATION_REMINDERS;
+    }
+  }
+
+  /** When it cannot be read: off, so nothing goes out. */
+  static async documentReminders(): Promise<DocumentRemindersSetting> {
+    try {
+      return view('document_reminders', await load())
+        .value as DocumentRemindersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS;
+    }
+  }
+
+  /**
+   * The part for requests with a date, read through the caller's
+   * transaction. When it cannot be read: off.
+   */
+  static async dueDateReminders(
+    executor: Pick<typeof db, 'select'>
+  ): Promise<DocumentRemindersSetting['officeRequests']> {
+    try {
+      const [row]: { value: unknown }[] = await executor
+        .select({ value: opsSettings.value })
+        .from(opsSettings)
+        .where(eq(opsSettings.key, 'document_reminders'));
+      const saved = documentRemindersSettingSchema.safeParse(row?.value);
+      return (saved.success ? saved.data : DEFAULT_DOCUMENT_REMINDERS)
+        .officeRequests;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS.officeRequests;
     }
   }
 
@@ -1158,6 +1394,18 @@ export class OpsSettingsService {
     }
   }
 
+  /** Never from the cache; off when it cannot be read. */
+  static async refiling(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<RefilingSetting> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'refiling'));
+    const parsed = refilingSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_REFILING;
+  }
+
   /** Read through the caller's transaction, never from the cache. */
   static async a1002Validity(
     executor: Pick<typeof db, 'select'> = db
@@ -1168,6 +1416,18 @@ export class OpsSettingsService {
       .where(eq(opsSettings.key, 'a1002_validity'));
     const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
     return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
+  }
+
+  /** Read through the caller's transaction, never from the cache. */
+  static async intakeChecks(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<IntakeChecksSetting> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'intake_checks'));
+    const parsed = intakeChecksSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data : DEFAULT_INTAKE_CHECKS;
   }
 
   /** When it cannot be read, a person confirms every file. */
@@ -1306,6 +1566,36 @@ export class OpsSettingsService {
         const message = 'The start date cannot be in the past';
         throw new OpsSettingsError(message, [{ path: 'startsOn', message }]);
       }
+    }
+    if (key === 'paper_originals') {
+      // Orders and receipts of the past stay as they are.
+      const stands = before?.value as Partial<PaperOriginalsSetting>;
+      for (const path of ['startsOn', 'receiptMailFrom'] as const) {
+        const day = (parsed.data as PaperOriginalsSetting)[path];
+        if (day && day !== stands?.[path] && day < todayBerlin(now)) {
+          const message = 'The start date cannot be in the past';
+          throw new OpsSettingsError(message, [{ path, message }]);
+        }
+      }
+    }
+    if (key === 'document_reminders') {
+      // A day in the past would open tasks for old cases; one that stands may
+      // stay.
+      const stands = (before?.value ?? {}) as Partial<
+        Record<string, { startsOn?: string | null }>
+      >;
+      for (const [part, { startsOn }] of Object.entries(
+        parsed.data as DocumentRemindersSetting
+      ))
+        if (
+          startsOn &&
+          startsOn !== stands[part]?.startsOn &&
+          startsOn < todayBerlin(now)
+        ) {
+          const message = 'The start date cannot be in the past';
+          const path = `${part}.startsOn`;
+          throw new OpsSettingsError(message, [{ path, message }]);
+        }
     }
     const value =
       key === 'refund_confirmation'

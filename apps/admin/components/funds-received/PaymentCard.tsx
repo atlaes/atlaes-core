@@ -24,6 +24,11 @@ import {
 } from '@/components/ui';
 import { ManagerOnly } from '@/components/ManagerOnly';
 import { OutsideForm } from '@/components/OutsideHandoff';
+import { PayoutCustomerButton } from '@/components/payout-customers/PayoutCustomerForm';
+import { ConfirmEarlierCase } from '@/components/payout-customers/EarlierCustomer';
+import { TermsCheck } from '@/components/payout-customers/TermsCheck';
+import { bookFirstCredit } from '@/lib/payout-customers-api';
+import { matchReasons, type TermsBody } from '@/lib/payout-customer-rules';
 
 /**
  * One credit of Needs attention: no case fits, it may be a duplicate, its
@@ -84,10 +89,18 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
   const assign = useMutation<
     void,
     Error & { response?: { data?: { error?: string } } },
-    { claimId: string; confirmation?: AssignConfirmation }
+    {
+      claimId: string;
+      note: string;
+      confirmation?: AssignConfirmation;
+      /** First credit of a payout customer: booked with its checked terms. */
+      terms?: TermsBody;
+    }
   >({
     mutationFn: (v) =>
-      assignPayment(l.id, v.claimId, note.trim(), v.confirmation),
+      v.terms
+        ? bookFirstCredit(l.id, v.claimId, v.note, v.terms, v.confirmation)
+        : assignPayment(l.id, v.claimId, v.note, v.confirmation),
     onSuccess: refresh,
   });
   const [reason, setReason] = useState('');
@@ -97,9 +110,24 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
   const confirm = (more: AssignConfirmation) =>
     assign.variables &&
     assign.mutate({
-      claimId: assign.variables.claimId,
+      ...assign.variables,
       confirmation: { ...assign.variables.confirmation, ...more },
     });
+  /** The payout customer whose terms are to be checked for this credit. */
+  const [termsFor, setTermsFor] = useState<string | null>(null);
+  const start = (claimId: string, why = note.trim()) => {
+    setReason('');
+    setEvidence('');
+    setTermsFor(null);
+    assign.mutate(
+      { claimId, note: why },
+      {
+        onError: (error) =>
+          assignQuestion(error) === 'terms_check_required' &&
+          setTermsFor(claimId),
+      }
+    );
+  };
   const dismiss = useMutation({
     mutationFn: () =>
       dismissPayment(
@@ -126,11 +154,7 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
         size="sm"
         variant="primary"
         disabled={note.trim().length < 3 || assign.isPending}
-        onClick={() => {
-          setReason('');
-          setEvidence('');
-          assign.mutate({ claimId: c.claimId });
-        }}
+        onClick={() => start(c.claimId)}
       >
         Assign {eur(l.amount)} to this case
       </Button>
@@ -266,8 +290,36 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
                   {assign.error?.response?.data?.error}
                 </p>
               )}
-              {assign.isError && question !== 'second_payment_waits' && (
-                <ErrorText error={assign.error} fallback="Could not assign" />
+              {termsFor && (
+                <TermsCheck
+                  key={termsFor}
+                  lineId={l.id}
+                  claimId={termsFor}
+                  amount={l.amount}
+                  noteReady={note.trim().length >= 3}
+                  busy={assign.isPending}
+                  onBook={(terms) => {
+                    setReason('');
+                    setEvidence('');
+                    assign.mutate({
+                      claimId: termsFor,
+                      note: note.trim(),
+                      terms,
+                    });
+                  }}
+                />
+              )}
+              {assign.isError &&
+                question !== 'second_payment_waits' &&
+                question !== 'terms_check_required' && (
+                  <ErrorText error={assign.error} fallback="Could not assign" />
+                )}
+              {question === 'credit_of_other_customer' && (
+                <ConfirmEarlierCase
+                  lineId={l.id}
+                  busy={assign.isPending}
+                  onConfirm={(earlierCase) => confirm({ earlierCase })}
+                />
               )}
               {question === 'recorded_on_other_case' && (
                 <ManagerOnly capability="money.reassign">
@@ -376,6 +428,26 @@ function PaymentDetail({ line: l }: { line: UnmatchedPayment }) {
                     </Button>
                   </div>
                 </ManagerOnly>
+              )}
+              {!termsFor && (
+                <PayoutCustomerButton
+                  source={{ lineId: l.id }}
+                  useLabel={`Assign ${eur(l.amount)} to this case`}
+                  busy={assign.isPending}
+                  onUse={(m) => {
+                    const why =
+                      note.trim().length >= 3
+                        ? note.trim()
+                        : `Record on file: ${matchReasons(m)}`;
+                    setNote(why);
+                    start(m.claimId, why);
+                  }}
+                  onCreated={(claimId) => {
+                    if (note.trim().length < 3)
+                      setNote('Payout customer created from this payment');
+                    setTermsFor(claimId);
+                  }}
+                />
               )}
             </section>
           )}

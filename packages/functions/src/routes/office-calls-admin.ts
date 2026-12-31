@@ -142,6 +142,7 @@ const callSchema = z.object({
       reason: short(2000),
     })
     .nullish(),
+  noNextStep: z.boolean().optional(),
   clientUpdate: z.enum(CLIENT_UPDATE_CHOICES).nullish(),
   askForLetter: z.boolean().optional(),
   clientTask: z

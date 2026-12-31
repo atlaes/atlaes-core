@@ -110,6 +110,7 @@ describe('admin ops settings', () => {
       'payout_completion',
       'identity_window',
       'application_reminders',
+      'document_reminders',
       'review_invitation',
       'refund_confirmation',
       'staff_task_owners',
@@ -120,9 +121,13 @@ describe('admin ops settings', () => {
       'law_firm_monitor',
       'retention_trial_runs',
       'office_call_rules',
+      'objections',
       'statement_warning',
       'statement_import',
       'letter_translation',
+      'paper_originals',
+      'intake_checks',
+      'refiling',
     ]);
     expect(body.settings[0]).toMatchObject({
       source: 'default',

@@ -8,6 +8,7 @@ import { caseState } from '@/lib/portal/case-state';
 import { LOAD_FAILED, portalError } from '@/lib/portal/errors';
 import { count, fmtDate } from '@/lib/portal/format';
 import { identifierLabel } from '@/lib/portal/labels';
+import { EarlyOriginalsCard } from './EarlyOriginalsCard';
 import { RetryButton } from '@/components/portal/reload-button';
 import { Spinner } from '@/components/ui';
 import {
@@ -123,6 +124,7 @@ export function CaseList() {
           </p>
         </div>
       )}
+      <EarlyOriginalsCard />
     </PortalColumn>
   );
 }

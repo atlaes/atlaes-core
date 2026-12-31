@@ -96,6 +96,14 @@ export function LawFirmMonitorCard() {
             value={o.counts.overdue}
             tone={o.counts.overdue ? 'amber' : 'none'}
           />
+          {o.counts.originals > 0 && (
+            <Figure
+              list="originals"
+              label={label('originals')}
+              value={o.counts.originals}
+              note="Not counted as awaiting submission"
+            />
+          )}
           <Figure
             list="letters"
             label={label('letters')}

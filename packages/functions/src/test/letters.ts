@@ -30,16 +30,25 @@ import lawFirmLettersRoutes, { adminLetters } from '../routes/law-firm-letters';
 import { adminPayouts } from '../routes/law-firm-payouts';
 import payoutAdmin from '../routes/payout-admin';
 import rejectionsAdmin from '../routes/rejections-admin';
+import refilingsAdmin, { firmRefilings } from '../routes/refilings';
+import objectionsAdmin from '../routes/objections-admin';
 
 type Who = 'manager' | 'case_manager' | 'caller' | 'client' | 'firm';
 
-export function letterWorld() {
+export function letterWorld(
+  /** Further routes a test needs, mounted before /api/admin. */
+  more: Record<string, Hono> = {}
+) {
   const tag = Math.random().toString(36).slice(2, 8);
   const app = new Hono();
+  for (const [path, routes] of Object.entries(more)) app.route(path, routes);
   app.route('/api/admin/letters', adminLetters);
   app.route('/api/admin/payouts', adminPayouts);
   app.route('/api/admin/payout', payoutAdmin);
   app.route('/api/admin/rejections', rejectionsAdmin);
+  app.route('/api/admin/refilings', refilingsAdmin);
+  app.route('/api/law-firm/refilings', firmRefilings);
+  app.route('/api/admin/objections', objectionsAdmin);
   app.route('/api/admin', admin);
   app.route('/api/law-firm/letters', lawFirmLettersRoutes);
 

@@ -55,7 +55,10 @@ import {
   paperLabel,
   type IdentityField,
 } from './identity-correction-rules';
-import { papersToRenew } from './identity-correction-state';
+import { catchUp, isNewerThanChange } from './document-signing/contents';
+import { isSignable, SCAN_NEEDS, SCAN_TOO_OLD } from './document-signing/rules';
+import { recordSignedPaper } from './document-signing/store';
+import { papersMissing, papersToRenew } from './identity-correction-state';
 import {
   DIRECT_FORMS_HELP,
   syncSignatureTask,
@@ -66,6 +69,8 @@ import { PackVersionsService } from './pack-versions';
 import { todayBerlin } from './payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from './staff-tasks';
 import { isSurvivorClaim } from './survivor-claim';
+import { officeFactsChanged } from './paper-originals/exits';
+import { signedByPost } from './paper-originals/state';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
 type Values = Partial<Record<IdentityField, string | null>>;
@@ -221,7 +226,7 @@ function changesOf(claim: ClaimRow, input: CorrectionInput): IdentityChange[] {
   return changes;
 }
 
-interface ClaimFile {
+export interface ClaimFile {
   documentId: string;
   fileName: string;
   fileType: string;
@@ -231,7 +236,10 @@ interface ClaimFile {
 }
 
 /** Files of the claim: its documents and what the client sent on request. */
-async function filesOf(claimId: string, exec: any = db): Promise<ClaimFile[]> {
+export async function filesOf(
+  claimId: string,
+  exec: any = db
+): Promise<ClaimFile[]> {
   const file = {
     documentId: documents.id,
     fileName: documents.fileName,
@@ -268,7 +276,7 @@ async function filesOf(claimId: string, exec: any = db): Promise<ClaimFile[]> {
   return [...byId.values()];
 }
 
-function evidenceIn(files: ClaimFile[], documentId: string): ClaimFile {
+export function evidenceIn(files: ClaimFile[], documentId: string): ClaimFile {
   const file = files.find((f) => f.documentId === documentId);
   if (!file) throw invalid('Choose a document of this claim');
   if (!file.checked)
@@ -341,11 +349,7 @@ export class IdentityCorrectionsService {
     const blocked = blockedReason(claim);
     const stage = stageOf(claim, await openCorrectionHold(claimId));
     // What is missing now, on the route of today, under its correction.
-    const missing = packStays(stage)
-      ? []
-      : [...(await papersToRenew(claimId))].filter(
-          ([, p]) => !p.evidenceDocumentId
-        );
+    const missing = packStays(stage) ? [] : await papersMissing(claimId);
     return {
       claimId,
       stage: claim.status === 'draft' ? 'draft' : stage,
@@ -508,6 +512,7 @@ export class IdentityCorrectionsService {
       });
       if (!packStays(stage)) await checkAgain(tx, claim.id, actor.id);
       await this.tasks(tx, claim, row, actor.id);
+      await officeFactsChanged(tx, claimId);
       return opened?.stopped ? claim : null;
     });
     // An internal e-mail; the firm is not told.
@@ -551,10 +556,19 @@ export class IdentityCorrectionsService {
   static async settle(
     claimId: string,
     correctionId: string,
-    input: { key: string; evidenceDocumentId: string; note?: string | null },
+    input: {
+      key: string;
+      evidenceDocumentId: string;
+      note: string;
+      /** "I opened it": staff compared it with the details. */
+      opened: boolean;
+    },
     actor: TaskViewer
   ): Promise<IdentityState> {
     mustBeAble(actor);
+    const note = input.note?.trim();
+    if (!note || input.opened !== true) throw invalid(SCAN_NEEDS);
+    await db.transaction((tx: any) => catchUp(tx, claimId));
     await db.transaction(async (tx: any) => {
       const claim = await gprClaim(claimId, tx, true);
       const [row]: IdentityCorrectionRow[] = await tx
@@ -574,6 +588,16 @@ export class IdentityCorrectionsService {
       if (needed[1].evidenceDocumentId)
         throw conflict('This paper is already confirmed. Reload.', 'changed');
       const doc = { key: needed[0] };
+      if ((await signedByPost(claimId, tx)).has(doc.key))
+        throw conflict(
+          'This paper comes by post as an original. Its receipt is recorded under “Paper originals”.',
+          'paper_original'
+        );
+      if (!needed[1].correctionId)
+        throw conflict(
+          'This document changed for another reason. Settle it under “Sign again”.',
+          'changed'
+        );
       if (needed[1].correctionId !== row.id)
         throw conflict(
           'The details were corrected again. Reload and confirm the paper there.',
@@ -585,6 +609,21 @@ export class IdentityCorrectionsService {
       );
       if (!file.addedAt || file.addedAt <= row.createdAt)
         throw invalid('This file is older than the correction');
+      if (
+        row.signedDocuments.some(
+          (d) =>
+            d.key === doc.key &&
+            d.evidenceDocumentId === input.evidenceDocumentId
+        )
+      )
+        throw invalid(
+          'This file shows the details from before the last change'
+        );
+      if (
+        isSignable(doc.key) &&
+        !(await isNewerThanChange(tx, claim, doc.key, file.addedAt))
+      )
+        throw invalid(SCAN_TOO_OLD);
       if (doc.key === 'direct_forms')
         throw conflict(DIRECT_FORMS_HELP, 'online_signature_needed');
       if (!attachmentUsable(file.fileType))
@@ -601,11 +640,16 @@ export class IdentityCorrectionsService {
               settledAt: new Date().toISOString(),
               settledBy: actor.id,
               evidenceDocumentId: file.documentId,
-              note: input.note?.trim() || null,
+              note,
             },
           ],
         })
         .where(eq(table.id, row.id));
+      await recordSignedPaper(tx, claim, doc.key, {
+        documentId: file.documentId,
+        note,
+        confirmedBy: actor.id,
+      });
       await syncSignatureTask(tx, claimId, actor.id);
       await this.record(tx, claim, actor.id, 'client_identity_paper_renewed', {
         correctionId: row.id,

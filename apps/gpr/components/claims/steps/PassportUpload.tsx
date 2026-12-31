@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Calendar, ChevronDown, Info } from 'lucide-react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
 import UploadZone from '../UploadZone';
+import { IntakeWarnings, useIntakeChecks } from '../IntakeChecks';
+import { PLACE_OF_BIRTH_HINT } from '@/lib/intake-checks';
 import { useClaimsStore } from '@/lib/stores/claims-store';
+import { suggest, useClaimPrefill } from '@/lib/claim-prefill';
 import {
   useClaimQuery,
   useClaimDocumentsQuery,
@@ -105,6 +108,8 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
 
+  const intake = useIntakeChecks(claimId, 'passportUpload');
+
   // Zustand for navigation
   const { goToNextStep } = useClaimsStore();
 
@@ -153,6 +158,16 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
     }
   }, [claim]);
 
+  // Citizenship from the eligibility check, while the field is empty.
+  const prefill = useClaimPrefill(claim);
+  const nationalityEdited = useRef(false);
+  useEffect(() => {
+    const edited = nationalityEdited.current;
+    setFormData((prev) =>
+      suggest(prev, 'nationality', prefill?.nationality, edited)
+    );
+  }, [claim, prefill]);
+
   // Surviving spouse: this is the client's own passport, after the late
   // spouse's (Johannes, 17 Dec 2026).
   const survivor = claim?.claimType === 'surviving_spouse';
@@ -192,6 +207,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         passportExpiryDate: normalizeDateToISO(result.ocr.passportExpiryDate),
         passportNumber: result.ocr.passportNumber || '',
       };
+      if (normalizedData.nationality) nationalityEdited.current = true;
       setFormData(normalizedData);
       setOcrNotice(null);
     } else {
@@ -207,6 +223,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
   };
 
   const handleInputChange = (field: string, value: string) => {
+    if (field === 'nationality') nationalityEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 
@@ -235,6 +252,8 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
         formerNames: previousSurname ? formerNames.trim() : '',
       },
     });
+
+    if (!(await intake.mayGoOn())) return;
 
     // Mark step as complete
     await completeMutation.mutateAsync({
@@ -459,6 +478,9 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
                 handleInputChange('placeOfBirth', e.target.value)
               }
             />
+            {!formData.placeOfBirth.trim() && (
+              <p className="claims-help-text">{PLACE_OF_BIRTH_HINT}</p>
+            )}
           </div>
           <div className="claims-form-group">
             <label className="claims-form-label">Nationality</label>
@@ -519,6 +541,7 @@ export default function PassportUpload({ claimId }: PassportUploadProps) {
             }
           />
         </div>
+        <IntakeWarnings warnings={intake.shown} />
       </div>
     </ClaimsStepContainer>
   );

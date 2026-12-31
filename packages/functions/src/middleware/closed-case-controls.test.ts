@@ -48,10 +48,21 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     ...['accept', 'close', 'reopen', 'dates', 'settle'].map(
       (a) => `POST /api/admin/client-requests/r1/${a}`
     ),
+    'POST /api/admin/document-dispatches/claims/c1',
+    'POST /api/admin/document-dispatches/claims/c1/files',
+    'POST /api/admin/document-dispatches/claims/c1/d1/take-back',
+    'PUT /api/admin/document-dispatches/claims/c1/d1/access-code',
+  ],
+  accountFiles: [
+    'POST /api/admin/account-files/claims/c1',
+    'POST /api/admin/account-files/claims/c1/d1/withdraw',
   ],
   clientDetails: [`PUT ${CLAIM}/client-details`],
   identity: ['', '/preview', '/k1/papers'].map(
     (p) => `POST /api/admin/identity-corrections/claims/c1${p}`
+  ),
+  documentSigning: ['ask', 'scan'].map(
+    (a) => `POST /api/admin/document-signing/claims/c1/${a}`
   ),
   packData: [`PUT ${CLAIM}/drv-pack-data`, `POST ${CLAIM}/abmeldung`],
   v0901: [`PUT ${CLAIM}/v0901-answers`],
@@ -138,6 +149,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
   contactPause: [
     `PUT ${PAYOUT}/claims/c1/contact-pause`,
     `PUT ${PAYOUT}/claims/c1/review-opt-out`,
+    'PUT /api/admin/contact-history/claims/c1/opt-out',
   ],
   paymentReceipt: [`POST ${RELEASE}/receipt`, `POST ${RELEASE}/follow-up`],
   payoutTasks: [`POST ${PAYOUT}/tasks/t1/resolve`],
@@ -146,6 +158,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/claims/c1/drv-letters',
     'POST /api/admin/claims/c1/client-files/f1/reviewed',
   ],
+  viewAsCustomer: ['POST /api/admin/customer-views/claims/c1'],
 };
 
 const controls = Object.keys(CLAIM_CONTROLS) as ClaimControl[];

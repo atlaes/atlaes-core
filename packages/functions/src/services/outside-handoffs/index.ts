@@ -20,6 +20,7 @@
  * reason, when they are two credits.
  */
 
+import { countsOfLetter, openActionsText } from '../letter-actions/state';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { auditLogs, lawFirms } from '../../drizzle/schema/shared';
@@ -92,6 +93,11 @@ async function markLetter(
     );
   if (l.status === 'dismissed' || l.nextStepStatus === 'done')
     throw new OutsideError('This letter was already handled in the platform.');
+  const { required } = await countsOfLetter(tx, id);
+  if (required)
+    throw new OutsideError(
+      `${openActionsText(required)}. Settle them before the letter is handed over.`
+    );
   await tx
     .update(lawFirmLetters)
     .set({

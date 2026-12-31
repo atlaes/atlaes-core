@@ -42,9 +42,17 @@ const facts = (over: Partial<TemplateFacts> = {}): TemplateFacts => ({
   ...over,
 });
 
+/** Updates without news (R2_PROCESSING needs the office's name). */
+const ANY_TIME = ['R1_ROUTINE', 'R3_WAIT'];
+
 describe('which template fits the case', () => {
   it('a waiting case without contacts: only the scheduled texts', () => {
-    expect(applicableTemplates(facts())).toEqual(['M1', 'M2', 'M3_ONWARD']);
+    expect(applicableTemplates(facts())).toEqual([
+      'M1',
+      'M2',
+      'M3_ONWARD',
+      ...ANY_TIME,
+    ]);
   });
 
   it('after a call, a letter, a reminder: the text of that event', () => {
@@ -101,7 +109,7 @@ describe('which template fits the case', () => {
         })
       )
     ).toContain('use M6A');
-    expect(applicableTemplates(facts(old))).toEqual(['M6_ONWARD']);
+    expect(applicableTemplates(facts(old))).toEqual(['M6_ONWARD', ...ANY_TIME]);
   });
 
   it('no "still waiting" text once a decision is on file', () => {

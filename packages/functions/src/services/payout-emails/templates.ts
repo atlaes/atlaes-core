@@ -19,6 +19,7 @@ export const PAYOUT_TEMPLATE_VERSION = 'v1.5-2026-12-18';
 
 export const PAYOUT_TEMPLATES = [
   'E1R',
+  'E1P',
   'E2R',
   'E2G',
   'E1A',
@@ -128,6 +129,8 @@ export interface PayoutEmailParts {
   subject: string;
   preheader: string;
   blocks: PayoutEmailBlock[];
+  /** The blocks end with the sign-off; no signature is added. */
+  ownSignoff?: boolean;
 }
 
 const p = (text: string): PayoutEmailBlock => ({ kind: 'p', text });
@@ -209,6 +212,40 @@ export function payoutEmail(
           p(
             'You can also sign in to Germany Pension Refund as usual and open your case.'
           ),
+        ],
+      };
+    case 'E1P':
+      // Launch handover v1.2 ch. 08, invitation of a payout customer,
+      // verbatim with its own sign-off.
+      return {
+        template,
+        subject: 'Your German pension refund is ready for payout',
+        preheader: 'Good news! Your German pension refund has been approved.',
+        ownSignoff: true,
+        blocks: [
+          p(`Dear ${v.firstName},`),
+          p(
+            'Good news! Your German pension refund has been approved, and the funds have arrived in the escrow account of our partner law firm, Vividius Rechtsanwälte.'
+          ),
+          p('You can now arrange your payout through our secure portal.'),
+          p('There, you can:'),
+          {
+            kind: 'bullets',
+            items: [
+              'Review your official refund decision.',
+              'See the exact amount you will receive.',
+              'Choose how you would like to receive your money.',
+              'Confirm your bank details and digitally sign your payment instruction.',
+            ],
+          },
+          p(
+            'Even if you have previously provided us with your bank details, we kindly ask you to enter them again in the secure portal. This ensures that your refund is transferred to the account of your choice.'
+          ),
+          btn('Review my refund and arrange payout →', v.links.review),
+          p(
+            'If you have any questions, we’re always happy to help. For your security, please do not send bank details by email.'
+          ),
+          p('Kind regards,\nYour Germany Pension Refund Team'),
         ],
       };
     case 'E2G':

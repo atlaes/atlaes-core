@@ -145,6 +145,16 @@ export interface IdentityWaiting {
   emailed: boolean;
 }
 
+/** What the client asked about their certificate. Dates: YYYY-MM-DD. */
+export interface IdentityQuestionsState {
+  /** False: the step is not open, nothing to ask. */
+  open: boolean;
+  helpAskedAt: string | null;
+  expectedDate: string | null;
+  /** The last day that can be chosen; null: none. */
+  moreTimeUntil: string | null;
+}
+
 export interface IdentityChangesInput {
   residence: boolean;
   citizenship: boolean;
@@ -751,6 +761,35 @@ export const claimsApi = {
     answers: IdentityChangesInput
   ): Promise<void> {
     await apiClient.post(`/claims/${claimId}/identity/changes`, answers);
+  },
+
+  // "I need help" and "I need more time" for the certificate of an order
+  async getIdentityQuestions(claimId: string): Promise<IdentityQuestionsState> {
+    const { data } = await apiClient.get(
+      `/claims/${claimId}/identity/questions`
+    );
+    return data.questions;
+  },
+
+  async askIdentityHelp(
+    claimId: string,
+    message: string
+  ): Promise<IdentityQuestionsState> {
+    const { data } = await apiClient.post(`/claims/${claimId}/identity/help`, {
+      message,
+    });
+    return data.questions;
+  },
+
+  async askIdentityMoreTime(
+    claimId: string,
+    expectedDate: string
+  ): Promise<IdentityQuestionsState> {
+    const { data } = await apiClient.post(
+      `/claims/${claimId}/identity/more-time`,
+      { expectedDate }
+    );
+    return data.questions;
   },
 
   // E-mails the client the link to the identity step again

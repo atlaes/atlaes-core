@@ -40,6 +40,10 @@ import {
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
+import {
+  currentCustomerView,
+  onlyViewedClaim,
+} from '../../utils/customer-view-context';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { getPresignedUrl, uploadFile, downloadFile } from '../../utils/s3';
 import { forbiddenMessage } from '../../utils/staff-roles';
@@ -119,6 +123,7 @@ import { dailyTransferLimitEur } from '../payout-queue/config';
 import { sendClientUpdateEmail } from '../client-updates/emails/send';
 import { accountUrl, adminCaseUrl } from '../client-updates';
 import { payoutFeeConfig, ROUTE_DISCLOSURE_VERSION } from './config';
+import { addPrior, type BookingTerms } from '../payout-customers/terms';
 import {
   capReviewDate,
   formalDeadline,
@@ -129,6 +134,11 @@ import {
   type FormalDeadline,
   type IsoDate,
 } from './deadlines';
+import {
+  payoutCasesOf,
+  uninvitedCases,
+  type PayoutCaseView,
+} from './client-cases';
 import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
@@ -141,6 +151,7 @@ import {
   AWARD_BASES,
   awardFigures,
   awardState,
+  isAdditionalRefund,
   priorFeesOf,
   type AwardBasis,
   type AwardFigures,
@@ -387,6 +398,10 @@ export interface ClientPayoutState {
   transfer: ClientTransferView | null;
   /** Every payout of the case, once there is more than one. */
   history: RefundHistoryEntry[];
+  /** The refunds of an account that has more than one (client-cases). */
+  cases: PayoutCaseView[];
+  /** Nothing says which one is meant: the client chooses first. */
+  choose: boolean;
 }
 
 export interface RefundHistoryEntry {
@@ -597,11 +612,17 @@ export function releaseFigures(r: ReleaseRow): ReleaseFigures {
     clientAmount: Number(r.clientAmountEur),
     capped: r.feeCapped,
     smallRefund: r.smallRefund,
-    additional: !!r.previousReleaseId,
+    additional: isAdditionalRefund(r),
     prior: r.priorFees ?? null,
     notReturned: Number(r.returnShortfallEur ?? 0),
   };
 }
+
+/** Rate and cap this release was booked with, else the standard terms. */
+export const feeConfigOf = (r: Pick<ReleaseRow, 'feeConfig'>) => ({
+  ...payoutFeeConfig(),
+  ...r.feeConfig,
+});
 
 /**
  * Fee split of newly received funds. GPR, after an earlier payout of the
@@ -612,10 +633,14 @@ export function splitReceivedFunds(
   claim: Pick<ClaimRow, 'deregistrationSurcharge'> &
     Parameters<typeof readinessGated>[0],
   releases: ReleaseRow[],
-  amountEur: number
+  amountEur: number,
+  /** Checked terms of a mandate from before the platform. */
+  terms: BookingTerms | null = null
 ): { split: FeeSplit; prior: PriorFees | null; previousId: string | null } {
-  const cfg = payoutFeeConfig();
-  const prior = readinessGated(claim) ? priorFeesOf(releases) : null;
+  const cfg = { ...payoutFeeConfig(), ...terms?.config };
+  const prior = readinessGated(claim)
+    ? addPrior(priorFeesOf(releases), terms?.prior ?? null)
+    : null;
   const previous = prior
     ? releases
         .filter(wasInstructed)
@@ -626,7 +651,7 @@ export function splitReceivedFunds(
   return {
     split: computeFeeSplit(amountEur, cfg, {
       deregistrationSurchargeEur: deregistrationSurchargeFor(
-        claim.deregistrationSurcharge,
+        terms ? terms.deregistration : claim.deregistrationSurcharge,
         cfg
       ),
       prior,
@@ -663,7 +688,7 @@ export async function releaseFigureProblems(r: ReleaseRow): Promise<string[]> {
     : [];
   return figureProblems(
     figures,
-    payoutFeeConfig(),
+    feeConfigOf(r),
     invoice
       ? {
           gross: Number(invoice.gross),
@@ -802,10 +827,10 @@ async function releaseView(
     status: r.status,
     valueDate: r.valueDate,
     amountReceivedEur: Number(r.amountReceivedEur),
-    additional: !!r.previousReleaseId,
+    additional: isAdditionalRefund(r),
     breakdown: blockers.includes('figures_check')
       ? null
-      : buildRefundBreakdown(releaseFigures(r), payoutFeeConfig()),
+      : buildRefundBreakdown(releaseFigures(r), feeConfigOf(r)),
     sepaReady: sepaReady(c, r),
     account: (r.account as PayoutAccount | null) ?? null,
     prefill: intakeAccount(c),
@@ -936,14 +961,22 @@ export class PayoutFlowService {
    * only, so a DRV refund wins over a more recently touched VBL or bAV
    * claim of the same account; among several, the one that has a payout
    * decision, then the most recently updated.
+   *
+   * `claimId`: the case the client chose or was invited to; it has to be
+   * theirs. With a payout customer's case in the account, see client-cases.
    */
-  static async claimForUser(userId: string): Promise<ClaimRow> {
-    const rows = await db
-      .select()
-      .from(claimsTable)
-      .where(eq(claimsTable.userId, userId))
-      .orderBy(desc(claimsTable.updatedAt));
-    const submitted = rows.filter((r) => r.status !== 'draft');
+  static async claimForUser(
+    userId: string,
+    claimId: string | null = null
+  ): Promise<ClaimRow> {
+    const submitted = await this.submittedClaims(userId);
+    if (claimId) {
+      const own = submitted.find((r) => r.id === claimId);
+      if (!own) throw new PayoutFlowError('No application found', 404);
+      return own;
+    }
+    const cases = await payoutCasesOf(submitted);
+    if (cases?.length) return cases[0].claim;
     const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
     let row: ClaimRow | undefined = drv[0];
     if (drv.length > 1) {
@@ -965,6 +998,43 @@ export class PayoutFlowService {
     row = row ?? submitted[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
     return row;
+  }
+
+  /** Without a payout customer's case nobody has invited yet. */
+  private static async submittedClaims(userId: string): Promise<ClaimRow[]> {
+    const rows: ClaimRow[] = await db
+      .select()
+      .from(claimsTable)
+      .where(
+        and(eq(claimsTable.userId, userId), onlyViewedClaim(claimsTable.id))
+      )
+      .orderBy(desc(claimsTable.updatedAt));
+    const hidden = await uninvitedCases(rows);
+    return rows.filter((r) => r.status !== 'draft' && !hidden.has(r.id));
+  }
+
+  /**
+   * The case a decision, payout or report belongs to, when it is this
+   * client's: an account can have two. Anything else ends as before, in
+   * "not found" on the client's own case.
+   */
+  static async claimOfItem(
+    userId: string,
+    table:
+      | typeof payoutDecisions
+      | typeof payoutReleases
+      | typeof payoutCustomerInputs,
+    id: string
+  ): Promise<ClaimRow> {
+    const [item] = await db
+      .select({ claimId: table.claimId })
+      .from(table)
+      .where(eq(table.id, id))
+      .limit(1);
+    const own =
+      item &&
+      (await this.submittedClaims(userId)).find((c) => c.id === item.claimId);
+    return own ?? this.claimForUser(userId);
   }
 
   private static async latestDecision(
@@ -1161,12 +1231,18 @@ export class PayoutFlowService {
           .where(
             and(
               eq(claimsTable.id, release.claimId),
-              eq(claimsTable.userId, userId)
+              eq(claimsTable.userId, userId),
+              onlyViewedClaim(claimsTable.id)
             )
           )
           .limit(1)
       : [];
-    if (!release || !claim || claim.status === 'draft')
+    if (
+      !release ||
+      !claim ||
+      claim.status === 'draft' ||
+      (await uninvitedCases([claim])).has(claim.id)
+    )
       throw new PayoutFlowError('Release not found', 404);
     // Direct client submission: no bank step, route choice or ZE signing
     // on an open release (a signed one stays viewable).
@@ -1182,7 +1258,7 @@ export class PayoutFlowService {
     userId: string,
     decisionId: string
   ): Promise<{ claim: ClaimRow; decision: DecisionRow }> {
-    const claim = await this.claimForUser(userId);
+    const claim = await this.claimOfItem(userId, payoutDecisions, decisionId);
     const [decision] = await db
       .select()
       .from(payoutDecisions)
@@ -1349,6 +1425,7 @@ export class PayoutFlowService {
       confirmSeparatePayment?: boolean;
       /** A credit of an account statement, not typed in by hand. */
       fromStatement?: boolean;
+      terms?: BookingTerms | null;
       /** Written with the release or not at all (funds receipt, line). */
       beforeBooking?: (tx: any) => Promise<void>;
       onBooked?: (tx: any, releaseId: string) => Promise<void>;
@@ -1430,6 +1507,7 @@ export class PayoutFlowService {
       confirmAdditionalPayment?: boolean;
       confirmSeparatePayment?: boolean;
       fromStatement?: boolean;
+      terms?: BookingTerms | null;
     }
   ): Promise<{
     release: ReleaseRow;
@@ -1474,7 +1552,8 @@ export class PayoutFlowService {
     const { split, prior, previousId } = splitReceivedFunds(
       claim,
       existing,
-      input.amountEur
+      input.amountEur,
+      input.terms
     );
     const [release] = await tx
       .insert(payoutReleases)
@@ -1492,6 +1571,7 @@ export class PayoutFlowService {
         deregistrationSurchargeEur: split.deregistrationSurcharge.toFixed(2),
         previousReleaseId: previousId,
         priorFees: prior,
+        feeConfig: input.terms?.config ?? null,
       })
       .returning();
     // The annual settlement still covers an earlier small refund.
@@ -3304,9 +3384,13 @@ export class PayoutFlowService {
 
   // ---------------- client ----------------
 
-  static async getClientState(userId: string): Promise<ClientPayoutState> {
+  static async getClientState(
+    userId: string,
+    claimId: string | null = null
+  ): Promise<ClientPayoutState> {
     const atlaesIban = await currentAtlaesIban();
-    const claim = await this.claimForUser(userId);
+    const claim = await this.claimForUser(userId, claimId);
+    const cases = await this.clientCases(userId);
     const direct = isDirectDrvRefund(claim);
     const gated = !direct && readinessGated(claim);
     const allRows = await this.releases(claim.id);
@@ -3341,7 +3425,7 @@ export class PayoutFlowService {
       (await endedCauses(claim, release.id)).length > 0;
 
     const tasks: ClientPayoutTask[] = [];
-    const additional = gated && !!release?.previousReleaseId;
+    const additional = gated && !!release && isAdditionalRefund(release);
     if (decision && !decision.reviewOutcome && !ended) {
       tasks.push({
         kind: 'review_decision',
@@ -3401,7 +3485,31 @@ export class PayoutFlowService {
       reportDraft,
       report,
       history: gated ? await this.refundHistory(claim, rows) : [],
+      cases,
+      choose: !claimId && cases.length > 1,
     };
+  }
+
+  /** More than one refund to choose from, else empty. */
+  private static async clientCases(userId: string): Promise<PayoutCaseView[]> {
+    const cases = await payoutCasesOf(await this.submittedClaims(userId));
+    if (!cases || cases.length < 2) return [];
+    return Promise.all(
+      cases.map(async ({ claim, release: r }) => ({
+        claimId: claim.id,
+        name: claimantName(claim),
+        insuredName:
+          [claim.lateSpouse?.firstName, claim.lateSpouse?.lastName]
+            .filter(Boolean)
+            .join(' ') || null,
+        receivedOn: r.valueDate,
+        amountEur:
+          r.status === 'signed' || !(await releaseFigureProblems(r)).length
+            ? clientDueEur(r)
+            : null,
+        open: r.status === 'open',
+      }))
+    );
   }
 
   /** Earlier payouts keep their own instruction and confirmation. */
@@ -3419,7 +3527,7 @@ export class PayoutFlowService {
         const signed = r.status === 'signed';
         return {
           releaseId: r.id,
-          additional: !!r.previousReleaseId,
+          additional: isAdditionalRefund(r),
           decisionDate: d?.decisionDate ?? null,
           amountEur:
             signed || !(await releaseFigureProblems(r)).length
@@ -3582,6 +3690,8 @@ export class PayoutFlowService {
     d: Destination,
     plan: MethodPlan
   ): Promise<void> {
+    // Staff looking at the account is no question from the client.
+    if (currentCustomerView()) return;
     const where = `${d.currency} to an account in ${countryName(d.country) || d.country}`;
     await PayoutEmailService.openTask(
       { claim, managerEmail: null },
@@ -3850,6 +3960,9 @@ export class PayoutFlowService {
     const next = withQuote(choice, quote);
     if (!termsChanged)
       next.earlierQuotes = [old, ...(choice.earlierQuotes ?? [])].slice(0, 20);
+    // Staff looking at the account: shown, not stored.
+    if (currentCustomerView())
+      return { release: { ...read, routeChoice: next }, termsChanged };
     // On the row as it is now: another request may have changed it since.
     const release = await db.transaction(async (tx: any) => {
       const [row] = await tx
@@ -3952,11 +4065,11 @@ export class PayoutFlowService {
       // often the client is credited, so the document does not mention them.
       twoTransfers: route !== 'B' && sent > limit && sent <= 2 * limit,
       signature,
-      feeConfig: payoutFeeConfig(),
+      feeConfig: feeConfigOf(release),
       deregistrationSurchargeEur: Number(
         release.deregistrationSurchargeEur ?? 0
       ),
-      priorFees: release.previousReleaseId ? release.priorFees : null,
+      priorFees: release.priorFees ?? null,
       notReturnedEur: Number(release.returnShortfallEur ?? 0),
     };
   }

@@ -19,6 +19,9 @@ import {
 
 const account = new Hono();
 
+/** The case the client looks at, in an account with more than one. */
+const claimId = (c: Context) => c.req.query('claim') || null;
+
 account.use('*', authMiddleware);
 
 /**
@@ -30,7 +33,11 @@ account.use('*', authMiddleware);
 account.get('/case', async (c) => {
   try {
     const user = c.get('user');
-    const panel = await ClientUpdatesService.getAccountCase(user.id);
+    const panel = await ClientUpdatesService.getAccountCase(
+      user.id,
+      claimId(c),
+      c.req.query('task') || null
+    );
     if (!panel) {
       return c.json({ success: false, error: 'No application found' }, 404);
     }
@@ -45,7 +52,10 @@ account.get('/case', async (c) => {
 account.get('/updates', async (c) => {
   try {
     const user = c.get('user');
-    const panel = await ClientUpdatesService.getAccountCase(user.id);
+    const panel = await ClientUpdatesService.getAccountCase(
+      user.id,
+      claimId(c)
+    );
     if (!panel) {
       return c.json({ success: false, error: 'No application found' }, 404);
     }
@@ -60,7 +70,10 @@ account.get('/updates', async (c) => {
 account.get('/documents', async (c) => {
   try {
     const user = c.get('user');
-    const panel = await ClientUpdatesService.getAccountCase(user.id);
+    const panel = await ClientUpdatesService.getAccountCase(
+      user.id,
+      claimId(c)
+    );
     if (!panel) {
       return c.json({ success: false, error: 'No application found' }, 404);
     }
@@ -95,6 +108,7 @@ account.post('/letters', async (c) => {
     const result = await ClientUpdatesService.uploadLetter(user.id, file, {
       receivedDate,
       note,
+      claimId: claimId(c),
     });
     return c.json({ success: true, ...result });
   } catch (error) {

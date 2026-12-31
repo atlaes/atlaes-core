@@ -21,7 +21,13 @@ export const ACCEPTS_LABEL: Record<RequestAccepts, string> = {
   files: 'Documents',
   text: 'A written answer',
   both: 'Documents or a written answer',
+  signature: 'A signature',
 };
+
+/** What a request can be made with here; signatures have their own card. */
+export const ACCEPTS_CHOICES = (['files', 'text', 'both'] as const).map(
+  (value) => ({ value, label: ACCEPTS_LABEL[value] })
+);
 
 export const isActive = (r: Pick<ClientRequest, 'state'>) =>
   r.state === 'open' || r.state === 'received';
@@ -78,6 +84,13 @@ export function dateLine(
     .join(' · ');
 }
 
+/** The office's deadline moved to before the date the client was given. */
+export const lateDateText = (
+  r: Pick<ClientRequest, 'dueDate' | 'officeDeadline'>,
+  formatDate: FormatDate
+): string =>
+  `The client’s date (${formatDate(r.dueDate)}) is after the office deadline (${formatDate(r.officeDeadline)}). Set a new date under “Change dates” and tell the client. Nothing was sent to the client.`;
+
 /** Files of the latest round, which are the ones to check. */
 export const filesToCheck = <T extends Pick<ClientRequest, 'files' | 'round'>>(
   r: T
@@ -111,6 +124,8 @@ const EVENT: Record<RequestEvent['action'], string> = {
   file_removed: 'Took out a file',
   answered: 'Answered',
   accepted: 'Accepted',
+  forwarded: 'Forwarded to the pension office',
+  forward_undone: 'Forwarding recorded in error, open again',
   closed: 'Closed',
   reopened: 'Asked again',
   dates_changed: 'Dates changed',
@@ -225,7 +240,14 @@ export function mailStart(
 export type RowForm =
   | { kind: 'accept'; text: string; makeCurrent: boolean }
   | { kind: 'close'; text: string }
-  | { kind: 'reopen'; text: string; part: string; dueDate: string }
+  | {
+      kind: 'reopen';
+      text: string;
+      part: string;
+      dueDate: string;
+      /** Not for corrections: they have none. */
+      officeDeadline?: string;
+    }
   | { kind: 'dates'; text: string; dueDate: string; officeDeadline: string }
   | { kind: 'remove'; text: string; documentId: string; fileName: string }
   | { kind: 'help' | 'more_time'; text: string };
@@ -249,6 +271,9 @@ export function changeOf(f: RowForm): RequestChange | null {
           reason: text,
           part: f.part.trim() || null,
           dueDate: f.dueDate || null,
+          ...(f.officeDeadline !== undefined && {
+            officeDeadline: f.officeDeadline || null,
+          }),
         },
       };
     case 'dates':

@@ -9,10 +9,19 @@ import { db } from '../../utils/db';
 import { drvRejectionMessages as messages } from '../../drizzle/schema/drv-rejections';
 import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
+import { answeredRejections } from '../filings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
+import { formatLongDate } from '../client-updates/schedule';
+import {
+  endedObjections,
+  isObjectionKind,
+  refiledObjections,
+  type EndedOutcome,
+} from '../objections/state';
 import {
   CLIENT_STATUSES,
   MESSAGE_TEXTS,
+  OBJECTION_ENDED,
   type ClientStatus,
   type MessageKind,
 } from './texts';
@@ -28,10 +37,17 @@ export interface PublishedRejection extends ClientRejectionStatus {
   promisedDate: string | null;
   sentAt: Date;
   document: typeof documents.$inferSelect | null;
+  /** The application was filed again after it: history now. */
+  filedAgain: boolean;
 }
 
 const statusOf = (kind: string): ClientRejectionStatus => {
   const { status } = MESSAGE_TEXTS[kind as MessageKind];
+  return { status, label: CLIENT_STATUSES[status] };
+};
+
+const endedStatus = (outcome: EndedOutcome): ClientRejectionStatus => {
+  const { status } = OBJECTION_ENDED[outcome];
   return { status, label: CLIENT_STATUSES[status] };
 };
 
@@ -40,10 +56,16 @@ export async function publishedStatuses(
   claimIds: string[]
 ): Promise<Map<string, ClientRejectionStatus>> {
   if (!claimIds.length) return new Map();
-  const rows = await whenTableExists<{ claimId: string; kind: string }[]>(
+  const rows = await whenTableExists<
+    { id: string; claimId: string; kind: string }[]
+  >(
     () =>
       db
-        .select({ claimId: messages.claimId, kind: messages.kind })
+        .select({
+          id: messages.rejectionId,
+          claimId: messages.claimId,
+          kind: messages.kind,
+        })
         .from(messages)
         .where(
           and(inArray(messages.claimId, claimIds), eq(messages.status, 'sent'))
@@ -51,7 +73,18 @@ export async function publishedStatuses(
         .orderBy(messages.sentAt),
     []
   );
-  return new Map(rows.map((r) => [r.claimId, statusOf(r.kind)]));
+  const over = await answeredRejections([
+    ...new Set(rows.map((r) => r.claimId)),
+  ]);
+  const ended = await endedObjections(rows.map((r) => r.id));
+  return new Map(
+    rows
+      .filter((r) => !over.has(r.id))
+      .map((r) => {
+        const end = isObjectionKind(r.kind) && ended.get(r.id);
+        return [r.claimId, end ? endedStatus(end.outcome) : statusOf(r.kind)];
+      })
+  );
 }
 
 /**
@@ -93,12 +126,43 @@ export async function publishedRejections(
         .orderBy(desc(messages.sentAt)),
     []
   );
+  const over = rows.length ? await answeredRejections([claimId]) : null;
+  const ids = rows.map((r) => r.m.rejectionId);
+  const ended = await endedObjections(ids);
+  const refiled = await refiledObjections(ids);
+  const shown = (m: (typeof rows)[number]['m']) => {
+    const end = isObjectionKind(m.kind) && ended.get(m.rejectionId);
+    if (end)
+      return {
+        ...endedStatus(end.outcome),
+        heading: OBJECTION_ENDED[end.outcome].heading,
+        paragraphs: OBJECTION_ENDED[end.outcome].account(
+          formatLongDate(end.on)
+        ),
+      };
+    // Sent about an earlier filing: the account names the day of this one.
+    const again = isObjectionKind(m.kind) && refiled.get(m.rejectionId);
+    if (again && m.sentAt! <= again.since) {
+      const { heading, account } = MESSAGE_TEXTS.objection_submitted;
+      return {
+        ...statusOf('objection_submitted'),
+        heading,
+        paragraphs: account.map((p) =>
+          p.replace('{objectionFiledOn}', formatLongDate(again.filedOn))
+        ),
+      };
+    }
+    return {
+      ...statusOf(m.kind),
+      heading: m.accountHeading,
+      paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
+    };
+  };
   return rows.map(({ m, document }) => ({
-    ...statusOf(m.kind),
-    heading: m.accountHeading,
-    paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
+    ...shown(m),
     promisedDate: m.promisedDate,
     sentAt: m.sentAt!,
     document,
+    filedAgain: !!over?.has(m.rejectionId),
   }));
 }

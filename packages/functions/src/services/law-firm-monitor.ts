@@ -11,8 +11,10 @@
  * late on the next Monday.
  */
 
-import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
+import { claimFilings } from '../drizzle/schema/claim-filings';
+import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import {
   claimCorrespondence,
   claimsTable,
@@ -26,14 +28,18 @@ import { endedState, type EndedState } from './claim-ended';
 import { diffDays, type IsoDate } from './client-updates/schedule';
 import { LawFirmService } from './law-firm';
 import { OpsSettingsService } from './ops-settings';
+import { firmOriginals } from './paper-originals/state';
 import { todayBerlin } from './payout-flow/deadlines';
+import { refilingBlockedBy } from './refilings/blocked';
 import { logger, toErrorMeta } from '../utils/logger';
+import { whenTableExists } from '../utils/missing-table';
 
 export const MONITOR_LISTS = [
   'released',
   'submitted',
   'awaiting',
   'overdue',
+  'originals',
   'letters',
   'statements',
 ] as const;
@@ -50,8 +56,15 @@ export interface MonitorCase {
   days: number;
   onHold: boolean;
   ended: EndedState | null;
-  /** Not posted and at or past the threshold. */
+  /** Not ready to post: the client's paper originals are outstanding. */
+  waitsForOriginals: boolean;
+  /**
+   * Not posted and at or past the threshold. Not while originals are
+   * outstanding; with them the days count from the day they were here.
+   */
   overdue: boolean;
+  /** Filed again after a rejection (services/refilings). */
+  secondApplication: boolean;
 }
 
 /** One successful upload of the firm. */
@@ -86,7 +99,7 @@ const ageOf = (
 /** The records of a counter. Pure. */
 export function casesOf(
   cases: MonitorCase[],
-  list: Extract<MonitorList, 'released' | 'submitted' | 'awaiting' | 'overdue'>,
+  list: Exclude<MonitorList, 'letters' | 'statements'>,
   today: IsoDate
 ): MonitorCase[] {
   if (list === 'released' || list === 'submitted') {
@@ -98,7 +111,11 @@ export function casesOf(
     );
   }
   return cases.filter(
-    (c) => !c.postedOn && !c.ended && (list === 'awaiting' || c.overdue)
+    (c) =>
+      !c.postedOn &&
+      !c.ended &&
+      (list === 'originals') === c.waitsForOriginals &&
+      (list !== 'overdue' || c.overdue)
   );
 }
 
@@ -188,9 +205,80 @@ export class LawFirmMonitorService {
         )
       )
       .orderBy(claimsTable.lawFirmReleasedAt);
-    return rows
-      .filter((r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund')
-      .map((r: (typeof rows)[number]): MonitorCase => {
+    const refunds = rows.filter(
+      (r: (typeof rows)[number]) => resolveCaseType(r) === 'drv_refund'
+    );
+    const originals = await firmOriginals(
+      refunds
+        .filter((r: (typeof rows)[number]) => !r.postedAt && !r.ended)
+        .map((r: (typeof rows)[number]) => r.id)
+    );
+    return refunds.map((r: (typeof rows)[number]): MonitorCase => {
+      const releasedOn = dayOf(r.releasedAt)!;
+      const days = diffDays(releasedOn, today);
+      const papers = originals.get(r.id);
+      const waitsForOriginals = !!papers && papers.state !== 'received';
+      const readyDays = papers?.receivedOn
+        ? Math.min(days, diffDays(papers.receivedOn, today))
+        : days;
+      return {
+        claimId: r.id,
+        claimant:
+          [r.firstName, r.lastName].filter(Boolean).join(' ') || 'Unnamed',
+        lawFirmRef: r.lawFirmRef,
+        releasedOn,
+        downloadedOn: dayOf(r.downloadedAt),
+        postedOn: dayOf(r.postedAt),
+        days,
+        // Also stopped after the download (firm-stop.ts).
+        onHold: !!r.hold || (!!r.stoppedAt && !r.postedAt),
+        ended: r.ended ?? null,
+        waitsForOriginals,
+        overdue:
+          !r.postedAt &&
+          !r.ended &&
+          !waitsForOriginals &&
+          readyDays >= postingDays,
+        secondApplication: false,
+      };
+    });
+  }
+
+  /** Second applications released to the firm, each with its own dates. */
+  private static async secondApplications(
+    firmId: string,
+    today: IsoDate,
+    postingDays: number
+  ): Promise<MonitorCase[]> {
+    const rows = await whenTableExists(
+      () =>
+        db
+          .select({
+            id: claimsTable.id,
+            firstName: claimsTable.firstName,
+            lastName: claimsTable.lastName,
+            lawFirmRef: claimsTable.lawFirmRef,
+            releasedAt: claimRefilings.releasedAt,
+            downloadedAt: claimRefilings.downloadedAt,
+            postedOn: claimFilings.filedOn,
+            ended: sql<EndedState | null>`${endedState}`,
+          })
+          .from(claimRefilings)
+          .innerJoin(claimsTable, eq(claimsTable.id, claimRefilings.claimId))
+          .leftJoin(claimFilings, eq(claimFilings.id, claimRefilings.filingId))
+          .where(
+            and(
+              eq(claimsTable.lawFirmId, firmId),
+              inArray(claimRefilings.state, ['released', 'filed']),
+              isNotNull(claimRefilings.releasedAt),
+              sql`${effectiveHandlingRouteSql()} = 'law_firm'`,
+              sql`${claimsTable.status} not in ('draft', 'deleted')`
+            )
+          ),
+      []
+    );
+    return Promise.all(
+      rows.map(async (r: any): Promise<MonitorCase> => {
         const releasedOn = dayOf(r.releasedAt)!;
         const days = diffDays(releasedOn, today);
         return {
@@ -200,14 +288,34 @@ export class LawFirmMonitorService {
           lawFirmRef: r.lawFirmRef,
           releasedOn,
           downloadedOn: dayOf(r.downloadedAt),
-          postedOn: dayOf(r.postedAt),
+          postedOn: r.postedOn,
           days,
-          // Also stopped after the download (firm-stop.ts).
-          onHold: !!r.hold || (!!r.stoppedAt && !r.postedAt),
+          onHold: !r.postedOn && (await refilingBlockedBy(r.id)).length > 0,
           ended: r.ended ?? null,
-          overdue: !r.postedAt && !r.ended && days >= postingDays,
+          // A claim that needs originals gets no full second application.
+          waitsForOriginals: false,
+          overdue: !r.postedOn && !r.ended && days >= postingDays,
+          secondApplication: true,
         };
-      });
+      })
+    );
+  }
+
+  /** Both, longest waiting first. */
+  private static async applications(
+    firmId: string,
+    today: IsoDate,
+    postingDays: number
+  ): Promise<MonitorCase[]> {
+    const [first, second] = await Promise.all([
+      this.cases(firmId, today, postingDays),
+      this.secondApplications(firmId, today, postingDays),
+    ]);
+    return second.length
+      ? [...first, ...second].sort((a, b) =>
+          a.releasedOn.localeCompare(b.releasedOn)
+        )
+      : first;
   }
 
   /**
@@ -351,7 +459,7 @@ export class LawFirmMonitorService {
     const today = todayBerlin(now);
     const thresholds = await OpsSettingsService.lawFirmMonitor();
     const [cases, letters, statements] = await Promise.all([
-      this.cases(firm.id, today, thresholds.postingDays),
+      this.applications(firm.id, today, thresholds.postingDays),
       this.letters(firm.id),
       this.statements(firm.id),
     ]);
@@ -366,6 +474,7 @@ export class LawFirmMonitorService {
         submitted: count('submitted'),
         awaiting: count('awaiting'),
         overdue: count('overdue'),
+        originals: count('originals'),
       },
       letters: ageOf(
         letters[0]?.uploadedOn ?? null,
@@ -425,7 +534,11 @@ export class LawFirmMonitorService {
       return { ...base, cases: [], uploads: await this.letters(firm.id) };
     if (list === 'statements')
       return { ...base, cases: [], uploads: await this.statements(firm.id) };
-    const cases = await this.cases(firm.id, today, thresholds.postingDays);
+    const cases = await this.applications(
+      firm.id,
+      today,
+      thresholds.postingDays
+    );
     return { ...base, cases: casesOf(cases, list, today), uploads: [] };
   }
 }

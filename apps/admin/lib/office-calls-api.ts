@@ -26,6 +26,8 @@ export interface CallItem {
   taskId: string | null;
   owner: { id: string; name: string } | null;
   coverFor: string | null;
+  /** The call after a complaint. */
+  complaint: boolean;
   mine: boolean;
   postedOn: string | null;
   elapsedPercent: number | null;
@@ -175,6 +177,8 @@ export interface LogCallInput {
     agreed: boolean;
     reason: string | null;
   } | null;
+  /** After a complaint: the office named no next step. */
+  noNextStep: boolean;
   clientUpdate: ClientUpdateChoice | null;
   askForLetter: boolean;
   clientTask: {

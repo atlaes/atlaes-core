@@ -42,6 +42,7 @@ describe('normalizeAccountCase: open customer task', () => {
             expectedDate: '2027-01-20',
             answers: [{ text: 'Berlin', at: '2026-12-20T08:00:00Z' }],
           },
+          { id: 'c', text: 'Sign', accepts: 'signature', button: 'Upload' },
           { text: 'no id' },
         ],
       },
@@ -56,6 +57,7 @@ describe('normalizeAccountCase: open customer task', () => {
         expectedDate: '2027-01-20',
         answers: ['Berlin'],
       },
+      { id: 'c', button: 'sign', accepts: 'signature' },
     ]);
     expect(c.openCustomerTask?.id).toBe(task.id);
     expect(normalizeAccountCase({}).openTasks).toEqual([]);
@@ -74,5 +76,30 @@ describe('normalizeAccountCase: a message sent in error', () => {
       sentInErrorOn: '2026-12-31',
     });
     expect(updates[1].sentInErrorOn).toBeUndefined();
+  });
+});
+
+describe('normalizeAccountCase: documents', () => {
+  it('shows a file our team shared under the name they gave it', () => {
+    const { documents } = normalizeAccountCase({
+      documents: [
+        {
+          id: 'a',
+          kind: 'claim',
+          role: 'account_file',
+          title: 'Copy of your letter',
+          fileName: 'scan-1.pdf',
+          uploadedAt: '2026-12-31T08:00:00Z',
+          url: 'https://api.example.com/api/files/token',
+        },
+        { id: 'b', kind: 'claim', role: 'passport', fileName: 'p.jpg' },
+      ],
+    });
+    expect(documents.find((d) => d.id === 'a')).toMatchObject({
+      group: 'shared',
+      name: 'Copy of your letter',
+      status: 'Available',
+    });
+    expect(documents.find((d) => d.id === 'b')?.group).toBe('provided');
   });
 });

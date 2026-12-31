@@ -99,6 +99,18 @@ async function record(
 
 const taskKey = (claimId: string) => `identity_change:${claimId}`;
 
+/** The task for the missing certificate rests while a change is checked. */
+async function syncReminders(
+  tx: Executor,
+  claimId: string,
+  actorId: string | null,
+  reason: string
+): Promise<void> {
+  // Loaded on use: that folder imports this file.
+  const { syncReminderTasks } = await import('../client-reminders/follow-up');
+  await syncReminderTasks(tx, claimId, { actorId, reason });
+}
+
 /** Open while a change the client reported is not checked. */
 export function syncIdentityTask(
   exec: Executor,
@@ -219,6 +231,7 @@ export async function answerIdentityQuestions(
       actorId: null,
       reason: 'The client reported another change',
     });
+    await syncReminders(tx, claimId, null, 'The client answered');
   });
 }
 
@@ -445,6 +458,7 @@ export async function resolveIdentityChange(
       actorId: staffId,
       reason: 'Reported changes checked',
     });
+    await syncReminders(tx, claimId, staffId, 'Reported changes checked');
   });
   if (!input.notify) return { notified: false };
   const state = await identityStepState(claim, now);
@@ -461,8 +475,11 @@ export async function resolveIdentityChange(
 // ------------------------------------------------------- the invitation
 
 /** An open request to a manager whether the claim is eligible at all. */
-async function eligibilityAsked(claimId: string): Promise<boolean> {
-  const [last] = await db
+async function eligibilityAsked(
+  claimId: string,
+  exec: Pick<typeof db, 'select'>
+): Promise<boolean> {
+  const [last] = await exec
     .select({ kind: eligibilityDecisions.kind })
     .from(eligibilityDecisions)
     .where(eq(eligibilityDecisions.claimId, claimId))
@@ -472,11 +489,15 @@ async function eligibilityAsked(claimId: string): Promise<boolean> {
 }
 
 /** Not while the claim is held or staff paused contact: a later run asks again. */
-async function onHold(claim: ClaimRow, today: IsoDate): Promise<boolean> {
+export async function onHold(
+  claim: ClaimRow,
+  today: IsoDate,
+  exec: Pick<typeof db, 'select'> = db
+): Promise<boolean> {
   return (
     !!claim.submissionHold ||
     isContactPaused(claim, today) ||
-    (await eligibilityAsked(claim.id))
+    (await eligibilityAsked(claim.id, exec))
   );
 }
 

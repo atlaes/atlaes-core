@@ -58,6 +58,8 @@ export const PAYOUT_TASK_KINDS = [
   'no_signature',
   // Matched payout, but the claim is rejected or the client withdrew.
   'ended_claim_payout',
+  // Task 110: a payout customer is ready; a person sends the invitation.
+  'invite_payout_customer',
   'transfer_record_incomplete',
   'payment_not_received',
   'email_fields_missing',

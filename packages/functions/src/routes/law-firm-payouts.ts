@@ -487,6 +487,8 @@ adminPayouts.post(
           reassignmentReason: z.string().trim().max(1000).nullish(),
           separateReason: z.string().trim().min(3).max(500).optional(),
           duplicateEvidence: z.string().trim().min(3).max(1000).optional(),
+          // The payout customer it was entered for, confirmed.
+          earlierCase: z.string().uuid().optional(),
         })
       );
       if (!parsed.success) return invalid(c, parsed);
@@ -509,6 +511,7 @@ adminPayouts.post(
         reassignmentReason: parsed.data.reassignmentReason,
         separateReason: parsed.data.separateReason,
         duplicateEvidence: parsed.data.duplicateEvidence,
+        earlierCase: parsed.data.earlierCase,
       });
       return c.json({ success: true });
     } catch (error) {

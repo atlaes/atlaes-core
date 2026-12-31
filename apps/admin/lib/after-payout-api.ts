@@ -19,7 +19,8 @@ export interface ReviewInvitationView {
     | 'thanked'
     | null;
   dueOn: string | null;
-  optOut: { note: string; at: string } | null;
+  /** `byClient`: by the link, so staff cannot take it back. */
+  optOut: { note: string; at: string; byClient: boolean } | null;
 }
 
 export async function getReviewInvitation(

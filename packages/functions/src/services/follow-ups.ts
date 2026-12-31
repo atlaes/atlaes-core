@@ -302,6 +302,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
         pensionType: claimsTable.pensionType,
         applicationId: claimsTable.applicationId,
         handlingRoute: claimsTable.handlingRoute,
+        payoutOnly: claimsTable.payoutOnly,
         lawFirmRef: claimsTable.lawFirmRef,
       })
       .from(claimsTable)
@@ -326,6 +327,7 @@ async function loadCases(claimId?: string): Promise<FollowUpCase[]> {
       caseType: m.caseType,
       pensionType: m.pensionType,
       applicationId: m.applicationId,
+      payoutOnly: m.payoutOnly,
     };
     return {
       id: r.id,

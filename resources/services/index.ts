@@ -288,6 +288,27 @@ export const applicationRemindersCron = new sst.aws.Cron(
   }
 );
 
+// Daily reminders for documents a client still owes (days 7, 14 and 28 for
+// the A1002, days 3, 7 and 14 for others) and the staff task after them.
+// Does nothing until a manager sets a start date in the settings. 07:30 UTC.
+export const documentRemindersCron = new sst.aws.Cron('DocumentRemindersCron', {
+  schedule: 'cron(30 7 * * ? *)',
+  function: {
+    handler: 'packages/functions/src/document-reminders-cron.handler.handler',
+    runtime: 'nodejs20.x',
+    timeout: '5 minutes',
+    memory: '512 MB',
+    vpc,
+    link: [postgres, email],
+    environment: {
+      APP_STAGE: $app.stage,
+      NODE_ENV: 'production',
+      SES_FROM_EMAIL,
+      GPR_FRONTEND_URL,
+    },
+  },
+});
+
 // Daily retention job: when a manager turned it on, lists once a quarter
 // (and in January once for the year) what the retention rules would affect.
 // Deletes nothing and sends nothing. 05:30 UTC, before the others.

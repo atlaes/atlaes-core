@@ -17,6 +17,7 @@ import {
   StatTile,
   formatDate,
 } from '@/components/ui';
+import { ChangedAfterSigning } from './ChangedAfterSigning';
 
 const FIRM_EVENT_LABELS: Record<string, string> = {
   downloaded: 'downloaded the package',
@@ -198,6 +199,7 @@ export function OverviewPanel() {
             ageLabel={(i) => i.paymentStatus ?? 'pending'}
             empty="All payments are in."
           />
+          <ChangedAfterSigning />
         </div>
 
         <aside>

@@ -15,6 +15,7 @@ import {
   type ClaimDocumentRole,
 } from '../drizzle/schema/claims';
 import { auditLogs } from '../drizzle/schema/shared';
+import { confirmA1002Received } from './client-reminders/deliveries';
 import { REFUSALS } from './identity-window/copy';
 import { identityStepState } from './identity-window/state';
 import { isOrderFirst, PAPERS_AFTER_ORDER, STEPS_AFTER_ORDER } from './orders';
@@ -78,6 +79,12 @@ export async function markOrderPaperStep(
       updatedAt: new Date(),
     })
     .where(eq(claimsTable.id, claim.id));
+  // Loaded on use: that folder imports this file.
+  const { syncReminderTasks } = await import('./client-reminders/follow-up');
+  await syncReminderTasks(tx, claim.id, {
+    actorId: null,
+    reason: 'The document has arrived',
+  });
 }
 
 /** The certified form arrived after the order. The upload itself stands. */
@@ -91,7 +98,9 @@ export async function onOrderPaperReceived(
     documentId: by.documentId,
     fileName: by.fileName,
   };
-  await db.transaction(async (tx: any) => {
+  // Loaded on use: the requests import the check, which imports this file.
+  const { answerWithOrderPaper } = await import('./client-requests/client');
+  const tellTeam = await db.transaction(async (tx: any) => {
     const [row] = await tx
       .select({
         id: claimsTable.id,
@@ -118,7 +127,9 @@ export async function onOrderPaperReceived(
       resourceId: claimId,
       details,
     });
+    return answerWithOrderPaper(tx, claimId, role, by);
   });
+  await tellTeam();
   await startCheckIfComplete(claimId, 'user', by.userId);
 }
 
@@ -169,5 +180,6 @@ export async function recordIdentityFormDownload(
     .update(claimsTable)
     .set({ identityFormDownloadedAt: now, updatedAt: now })
     .where(eq(claimsTable.id, claimId));
+  await confirmA1002Received(claimId, userId, now);
   return 'recorded';
 }

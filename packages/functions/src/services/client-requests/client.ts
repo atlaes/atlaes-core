@@ -8,6 +8,8 @@
 import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
+import { onlyViewedClaim } from '../../utils/customer-view-context';
+import { clientDateOf } from '../../utils/client-due-date-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import { getPresignedUrl, uploadFile } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -24,6 +26,7 @@ import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { adminClaimUrl } from '../claim-holds';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { OpsSettingsService } from '../ops-settings';
+import { requestDatesChanged } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -50,11 +53,13 @@ import {
 type ClaimRow = typeof claimsTable.$inferSelect;
 
 const notFound = () => new ClientRequestError('Task not found', 404);
+const signOnly = () =>
+  new ClientRequestError('Please sign the documents in your account.');
 const claimant = (c: Pick<ClaimRow, 'firstName' | 'lastName'>) =>
   [c.firstName, c.lastName].filter(Boolean).join(' ').trim() || 'A claimant';
 
 /** A request of this client's own, submitted claim. */
-async function ownRequest(
+export async function ownRequest(
   userId: string,
   requestId: string
 ): Promise<{ request: ClientRequestRow; claim: ClaimRow }> {
@@ -65,7 +70,11 @@ async function ownRequest(
         .from(clientRequests)
         .innerJoin(claimsTable, eq(claimsTable.id, clientRequests.claimId))
         .where(
-          and(eq(clientRequests.id, requestId), eq(claimsTable.userId, userId))
+          and(
+            eq(clientRequests.id, requestId),
+            eq(claimsTable.userId, userId),
+            onlyViewedClaim(claimsTable.id)
+          )
         )
         .limit(1),
     null
@@ -79,7 +88,7 @@ async function ownRequest(
 }
 
 /** Still wanted from the client. */
-async function activeOwnRequest(userId: string, requestId: string) {
+export async function activeOwnRequest(userId: string, requestId: string) {
   const own = await ownRequest(userId, requestId);
   // A correction asked in the check ends with a rejected claim.
   if (!isActive(own.request.state) || hidden(own.claim, own.request))
@@ -113,90 +122,103 @@ const touch = (tx: Executor, claimId: string) =>
     .set({ lastCustomerActivityAt: new Date() })
     .where(eq(claimsTable.id, claimId));
 
-async function answered(
+type NewFile = { name: string; type: string; size: number; s3Key: string };
+/** `documentId`: the client's file is stored already. */
+type Answer =
+  | { answer: string }
+  | { file: NewFile | { name: string; documentId: string } };
+
+/** Everything an answer changes, inside the caller's transaction. */
+async function recordAnswer(
+  tx: any,
   userId: string,
   request: ClientRequestRow,
-  claim: ClaimRow,
-  what:
-    | { answer: string }
-    | { file: { name: string; type: string; size: number; s3Key: string } }
-): Promise<string | null> {
+  what: Answer
+) {
   const by = { actorId: userId, byClient: true };
   // Loaded on use: the check imports this folder.
   const { ClaimReviewService } = await import('../claim-review');
-  const { documentId, saved, correction } = await db.transaction(
-    async (tx: any) => {
-      let documentId: string | null = null;
-      if ('file' in what) {
-        const [doc] = await tx
-          .insert(documents)
-          .values({
-            userId,
-            fileName: what.file.name,
-            fileType: what.file.type,
-            fileSize: what.file.size,
-            s3Key: what.file.s3Key,
-            documentType: 'task_document',
-            status: 'completed',
-          })
-          .returning({ id: documents.id });
-        documentId = doc.id as string;
-      }
-      const saved = await returnRequest(
-        tx,
-        request.id,
-        by,
-        'file' in what
-          ? { documentId: documentId!, fileName: what.file.name }
-          : { answer: what.answer }
-      );
-      let sameRound: string[] = [];
-      if (documentId) {
-        const before: { id: string }[] = await tx
-          .select({ id: clientTaskDocuments.documentId })
-          .from(clientTaskDocuments)
-          .where(
-            and(
-              eq(clientTaskDocuments.customerTaskId, saved.id),
-              eq(clientTaskDocuments.round, saved.round),
-              isNull(clientTaskDocuments.removedAt)
-            )
-          );
-        sameRound = before.map((d) => d.id);
-        await tx.insert(clientTaskDocuments).values({
-          claimId: claim.id,
-          customerTaskId: saved.id,
-          documentId,
-          uploadedBy: userId,
-          round: saved.round,
-        });
-      }
-      const correction =
-        saved.kind === 'correction'
-          ? await ClaimReviewService.onCorrectionReturned(
-              tx,
-              saved,
-              userId,
-              'file' in what
-                ? {
-                    documentId: documentId!,
-                    fileName: what.file.name,
-                    sameRound,
-                  }
-                : null
-            )
-          : null;
-      await touch(tx, claim.id);
-      await audit(
-        tx,
+  let documentId: string | null = null;
+  const file = 'file' in what ? what.file : null;
+  if (file && 'documentId' in file) documentId = file.documentId;
+  else if (file) {
+    const [doc] = await tx
+      .insert(documents)
+      .values({
         userId,
-        documentId ? 'client_task_document_uploaded' : 'client_task_answered',
-        claim.id,
-        { customerTaskId: saved.id, documentId }
-      );
-      return { documentId, saved, correction };
-    }
+        fileName: file.name,
+        fileType: file.type,
+        fileSize: file.size,
+        s3Key: file.s3Key,
+        documentType: 'task_document',
+        status: 'completed',
+      })
+      .returning({ id: documents.id });
+    documentId = doc.id as string;
+  }
+  const saved = await returnRequest(
+    tx,
+    request.id,
+    by,
+    'file' in what
+      ? { documentId: documentId!, fileName: what.file.name }
+      : { answer: what.answer }
   );
+  let sameRound: string[] = [];
+  if (documentId) {
+    const before: { id: string }[] = await tx
+      .select({ id: clientTaskDocuments.documentId })
+      .from(clientTaskDocuments)
+      .where(
+        and(
+          eq(clientTaskDocuments.customerTaskId, saved.id),
+          eq(clientTaskDocuments.round, saved.round),
+          isNull(clientTaskDocuments.removedAt)
+        )
+      );
+    sameRound = before.map((d) => d.id);
+    await tx.insert(clientTaskDocuments).values({
+      claimId: request.claimId,
+      customerTaskId: saved.id,
+      documentId,
+      uploadedBy: userId,
+      round: saved.round,
+    });
+  }
+  const correction =
+    saved.kind === 'correction'
+      ? await ClaimReviewService.onCorrectionReturned(
+          tx,
+          saved,
+          userId,
+          'file' in what
+            ? {
+                documentId: documentId!,
+                fileName: what.file.name,
+                sameRound,
+              }
+            : null
+        )
+      : null;
+  await touch(tx, request.claimId);
+  await audit(
+    tx,
+    userId,
+    documentId ? 'client_task_document_uploaded' : 'client_task_answered',
+    request.claimId,
+    { customerTaskId: saved.id, documentId }
+  );
+  return { documentId, saved, correction };
+}
+type Recorded = Awaited<ReturnType<typeof recordAnswer>>;
+
+/** Tells the team, once it is saved. */
+async function answerSaved(
+  { saved, correction }: Recorded,
+  claim: ClaimRow,
+  what: Answer
+): Promise<void> {
+  const { ClaimReviewService } = await import('../claim-review');
   const fileName = 'file' in what ? what.file.name : null;
   if (correction)
     await ClaimReviewService.notifyCorrectionReturned(
@@ -214,12 +236,69 @@ async function answered(
         : `${claimant(claim)} wrote an answer for "${saved.text}".`,
       detailLines: [
         saved.kind === 'drv_request'
-          ? 'Forward it to the office and log "documents forwarded" (E3) when done.'
+          ? 'Send it to the office, then use "Mark as forwarded" on the claim page.'
           : 'Check it on the claim page and accept it or ask again.',
       ],
       claimUrl: adminClaimUrl(claim.id),
     }).catch(() => false);
-  return documentId;
+}
+
+async function answered(
+  userId: string,
+  request: ClientRequestRow,
+  claim: ClaimRow,
+  what: Answer
+): Promise<string | null> {
+  const done = await db.transaction((tx: any) =>
+    recordAnswer(tx, userId, request, what)
+  );
+  await answerSaved(done, claim, what);
+  return done.documentId;
+}
+
+/**
+ * The client uploaded this document on the order page instead of on the
+ * request: every open request for the same document is answered with it.
+ * Returns what tells the team, to call once the transaction is saved.
+ */
+export async function answerWithOrderPaper(
+  tx: any,
+  claimId: string,
+  role: string,
+  by: { userId: string; documentId: string; fileName: string }
+): Promise<() => Promise<void>> {
+  // A savepoint: a missing table must not end the caller's transaction.
+  const open: { request: ClientRequestRow; claim: ClaimRow }[] =
+    await whenTableExists(
+      () =>
+        tx.transaction((sp: any) =>
+          sp
+            .select({ request: clientRequests, claim: claimsTable })
+            .from(clientRequests)
+            .innerJoin(claimsTable, eq(claimsTable.id, clientRequests.claimId))
+            .where(
+              and(
+                eq(clientRequests.claimId, claimId),
+                eq(clientRequests.documentRole, role),
+                eq(clientRequests.state, 'open'),
+                // A written answer or a signature is wanted: a file is none.
+                inArray(clientRequests.accepts, ['files', 'both'])
+              )
+            )
+            .orderBy(asc(clientRequests.createdAt))
+        ),
+      []
+    );
+  const what = { file: { name: by.fileName, documentId: by.documentId } };
+  const done: { recorded: Recorded; claim: ClaimRow }[] = [];
+  for (const { request, claim } of open)
+    done.push({
+      recorded: await recordAnswer(tx, by.userId, request, what),
+      claim,
+    });
+  return async () => {
+    for (const d of done) await answerSaved(d.recorded, d.claim, what);
+  };
 }
 
 /** One file; the account sends several one after the other. */
@@ -229,14 +308,29 @@ export async function uploadForRequest(
   file: File
 ): Promise<{ documentId: string; taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
+  if (request.accepts === 'signature') throw signOnly();
   if (request.accepts === 'text')
     throw new ClientRequestError('Please answer this request in writing.');
   const ext = file.name.split('.').pop() || 'bin';
   const s3Key = `claims/${claim.id}/tasks/${request.id}/${randomUUID()}.${ext}`;
-  await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+  const buffer = Buffer.from(await file.arrayBuffer());
+  await uploadFile(s3Key, buffer, file.type);
   const documentId = await answered(userId, request, claim, {
     file: { name: file.name, type: file.type, size: file.size, s3Key },
   });
+  if (
+    request.kind === 'correction' &&
+    request.documentRole === 'passport' &&
+    !request.part
+  ) {
+    // Loaded on use, as the check above; the client does not wait for it.
+    const { readReplacedPassport } = await import('../intake-checks');
+    void readReplacedPassport(claim.id, documentId!, {
+      buffer,
+      name: file.name,
+      type: file.type,
+    });
+  }
   return { documentId: documentId!, taskId: request.id };
 }
 
@@ -246,6 +340,7 @@ export async function answerRequest(
   answer: string
 ): Promise<{ taskId: string }> {
   const { request, claim } = await activeOwnRequest(userId, requestId);
+  if (request.accepts === 'signature') throw signOnly();
   if (request.accepts === 'files')
     throw new ClientRequestError('Please upload the documents asked for.');
   await answered(userId, request, claim, { answer });
@@ -365,12 +460,11 @@ export async function askForMoreTime(
       requestId: row.id,
       expectedDate,
     });
-    await StaffTaskSources.requestsChanged(
-      tx,
-      claim.id,
-      { actorId: null, reason: 'The client asked for more time' },
-      { movedDate: row.id }
-    );
+    const by = { actorId: null, reason: 'The client asked for more time' };
+    await requestDatesChanged(tx, now, row, by);
+    await StaffTaskSources.requestsChanged(tx, claim.id, by, {
+      movedDate: row.id,
+    });
   });
   return { taskId: request.id, expectedDate };
 }
@@ -482,7 +576,8 @@ export async function accountRequests(
         reopenReason: r.reopenReason,
         part: r.part,
         accepts: r.accepts,
-        dueDate: r.dueDate,
+        // Never later than the office's own deadline.
+        dueDate: clientDateOf(r),
         button: r.button,
         contactLogId: r.contactLogId,
         createdAt: r.createdAt.toISOString(),

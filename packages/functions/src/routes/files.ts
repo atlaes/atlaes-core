@@ -17,13 +17,18 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import { payoutLines } from '../drizzle/schema/payout-queue';
 import { fileOpenToCaseManager } from '../services/closed-cases';
 import { LawFirmService } from '../services/law-firm';
+import {
+  accountFileOpenToClient,
+  recordAccountFileOpened,
+} from '../services/account-files/client';
 import { StaffRolesService } from '../services/staff-roles';
 import { FirmIpAllowlistService } from '../services/totp/service';
 import { ipAllowed } from '../services/totp/ip-allowlist';
 import { portalClientIp } from '../services/totp/portal-guard';
 
 /**
- * Files behind the links staff and the law firm get (utils/file-link.ts).
+ * Files behind the links staff and the law firm get, and the client for
+ * files staff published (utils/file-link.ts).
  * No session header here: the browser opens the link itself. The link names
  * the person, and what that person may do is read again each time.
  */
@@ -47,6 +52,13 @@ const TEXTS = {
     expired: 'This link has expired. Please open the file again from the case.',
     missing: 'File not found',
     failed: 'The file could not be opened',
+  },
+  client: {
+    refused: 'This file is no longer available.',
+    expired:
+      'This link has expired. Please open the file again from your account.',
+    missing: 'This file is no longer available.',
+    failed: 'The file could not be opened. Please try again later.',
   },
 };
 
@@ -120,6 +132,7 @@ async function staffMayOpen(
 
 async function mayOpen(c: Context, link: FileLink): Promise<boolean> {
   const a = link.audience;
+  if (a.kind === 'client') return accountFileOpenToClient(a);
   const [user] = await db
     .select({ email: users.email, role: users.role })
     .from(users)
@@ -184,6 +197,8 @@ files.get('/:token', async (c) => {
         link.key,
         portalClientIp(c)
       );
+    if (file.stream && a.kind === 'client')
+      await recordAccountFileOpened(a, portalClientIp(c));
     const inline = INLINE.test(file.contentType) && !link.downloadName;
     const name = (link.downloadName ?? link.key.split('/').pop()!).replace(
       /[^\w. -]/g,

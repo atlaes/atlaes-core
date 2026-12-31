@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'util';
 import { eq, and, sql, count, desc, inArray } from 'drizzle-orm';
 import { CLIENT_SUBMISSION_MARK } from './client-updates/case-columns';
 import { db } from '../utils/db';
+import { onlyViewedClaim } from '../utils/customer-view-context';
 import {
   claimsTable,
   claimDocuments,
@@ -36,6 +37,7 @@ import {
   validateBavClientIntake,
   validateBavRecipient,
 } from './bav-letters/intake-validation';
+import { uninvitedCases } from './payout-flow/client-cases';
 import { ClaimHoldService } from './claim-holds';
 import { directProviderCodeOf } from './provider-refund/providers';
 import { submittedToDrv } from './drv-pack/route';
@@ -93,6 +95,7 @@ import {
   STEPS_AFTER_ORDER,
 } from './orders';
 import { startIdentityWindow } from './identity-window/state';
+import { recordOrderSignature } from './document-signing/store';
 import {
   IdentityStepClosedError,
   identityStepOpen,
@@ -101,6 +104,17 @@ import {
   onOrderPaperReceived,
 } from './order-papers';
 import { syncUploadTask, uncheckedReasonOnAttach } from './unchecked-uploads';
+import { officeFactsChanged } from './paper-originals/exits';
+import {
+  claimListConditions,
+  type ClaimListFilters,
+} from './claims-list/filters';
+import {
+  IntakeCheckError,
+  intakeStops,
+  localPensionToV0901,
+  startIntakeChecks,
+} from './intake-checks';
 
 // Types for completed steps tracking
 export interface CompletedSteps {
@@ -723,7 +737,7 @@ function calculateAge(dateOfBirth: string, now = new Date()): number | null {
  * retried submit) cannot both pass the "not sent yet" check. Replaced by
  * the job id on success, cleared again on failure.
  */
-const LETTERSHOP_SEND_PENDING = 'pending';
+export const LETTERSHOP_SEND_PENDING = 'pending';
 
 /** Case types the VBL app charges the deposit for before submission. */
 export const PAID_UP_FRONT_CASE_TYPES: ReadonlySet<ClaimCaseType> =
@@ -863,6 +877,7 @@ export class ClaimsApplicationService {
             ],
           })
           .returning();
+        await startIntakeChecks(tx, newClaim);
 
         // Create initial workflow state
         await tx.insert(claimWorkflowStates).values({
@@ -918,10 +933,17 @@ export class ClaimsApplicationService {
       const result = await db
         .select()
         .from(claimsTable)
-        .where(and(eq(claimsTable.id, claimId), eq(claimsTable.userId, userId)))
+        .where(
+          and(
+            eq(claimsTable.id, claimId),
+            eq(claimsTable.userId, userId),
+            onlyViewedClaim(claimsTable.id)
+          )
+        )
         .limit(1);
 
-      if (result.length === 0) {
+      // A payout customer's case is not theirs to see before the invitation.
+      if (result.length === 0 || (await uninvitedCases(result)).size) {
         return null;
       }
 
@@ -940,10 +962,15 @@ export class ClaimsApplicationService {
       const result = await db
         .select()
         .from(claimsTable)
-        .where(eq(claimsTable.userId, userId))
+        .where(
+          and(eq(claimsTable.userId, userId), onlyViewedClaim(claimsTable.id))
+        )
         .orderBy(sql`${claimsTable.createdAt} DESC`);
 
-      return result.map(mapRowToClaim);
+      const hidden = await uninvitedCases(result);
+      return result
+        .filter((r: (typeof result)[number]) => !hidden.has(r.id))
+        .map(mapRowToClaim);
     } catch (error) {
       logger.error('Error getting user claims:', error);
       throw new Error('Failed to get user claims');
@@ -1105,6 +1132,8 @@ export class ClaimsApplicationService {
         throw new Error('Claim not found');
       }
       assertDraft(existing);
+      const [stop] = await intakeStops(existing, step);
+      if (stop) throw new IntakeCheckError(stop);
 
       const updatedSteps: CompletedSteps = {
         ...existing.completedSteps,
@@ -1127,6 +1156,7 @@ export class ClaimsApplicationService {
       logger.info(`Step marked complete: ${step} for claim: ${claimId}`);
       return updatedSteps;
     } catch (error) {
+      if (error instanceof IntakeCheckError) throw error;
       logger.error('Error marking step complete:', error);
       throw error;
     }
@@ -1553,8 +1583,14 @@ export class ClaimsApplicationService {
         .where(eq(claimWorkflowStates.claimId, claimId))
         .orderBy(sql`${claimWorkflowStates.createdAt} DESC`);
 
-      // The client's own view: staff reasons on uploads and letters stay out.
-      const internal = ['decision_type_overridden', 'decision_upload_rejected'];
+      // The client's own view: staff reasons on uploads and letters
+      // stay out, and a staff upload is not a step of the claim.
+      const internal = [
+        'decision_type_overridden',
+        'decision_upload_rejected',
+        'account_file_published',
+        'account_file_withdrawn',
+      ];
       const shown = result.filter(
         (row) => !internal.includes(String((row.metadata as any)?.action))
       );
@@ -1602,7 +1638,13 @@ export class ClaimsApplicationService {
         }
       }
       if (!claim.nationality) errors.push('Nationality is required');
-      if (!claim.placeOfBirth) errors.push('Place of birth is required');
+      // Spaces only: missing for GPR; the other services stay as they were.
+      if (
+        !(claim.caseType === 'drv_refund'
+          ? claim.placeOfBirth?.trim()
+          : claim.placeOfBirth)
+      )
+        errors.push('Place of birth is required');
       if (!claim.passportNumber) errors.push('Passport number is required');
       if (!claim.currentAddressLine1)
         errors.push('Current address is required');
@@ -1652,6 +1694,7 @@ export class ClaimsApplicationService {
       // claim with a German address is still a VBL claim.
       if (claim.caseType === 'drv_refund') {
         if (!claim.claimType) errors.push('Claim type is required');
+        errors.push(...(await intakeStops(claim, null)));
         // Surviving spouse (F2 S01–S13): the late spouse is the insured
         // person and the flow has no last-address step of its own.
         const survivor = isSurvivorClaim(claim);
@@ -1868,11 +1911,13 @@ export class ClaimsApplicationService {
             termsTextVersion: choices.termsTextVersion ?? null,
             consequencesTextVersion: choices.consequencesTextVersion ?? null,
           });
+          await recordOrderSignature(tx, updatedClaim, submittedAt);
           await startIdentityWindow(
             { id: claimId, orderFlow: current.orderFlow },
             fileFrom ?? current.fileFrom ?? null,
             tx
           );
+          await localPensionToV0901(tx, updatedClaim);
         }
 
         // Record workflow transition
@@ -2381,21 +2426,14 @@ export class ClaimsApplicationService {
   /**
    * Get all claims with optional status filter and pagination (admin only)
    */
-  static async getAllClaims(filters: {
-    status?: string;
-    handlingRoute?: string;
-    pensionType?: string;
-    caseType?: string;
-    /** 'any' = every claim on hold, else one ClaimSubmissionHold. */
-    submissionHold?: string;
-    /** ATLAES check: 'open' = pending or correction requested. */
-    reviewStatus?: string;
-    search?: string;
-    sort?: 'submittedAt' | 'updatedAt' | 'createdAt';
-    dir?: 'asc' | 'desc';
-    page?: number;
-    limit?: number;
-  }): Promise<{ claims: any[]; total: number; page: number; limit: number }> {
+  static async getAllClaims(
+    filters: ClaimListFilters & {
+      sort?: 'submittedAt' | 'updatedAt' | 'createdAt';
+      dir?: 'asc' | 'desc';
+      page?: number;
+      limit?: number;
+    }
+  ): Promise<{ claims: any[]; total: number; page: number; limit: number }> {
     try {
       const page = filters.page || 1;
       const limit = filters.limit || 20;
@@ -2411,56 +2449,7 @@ export class ClaimsApplicationService {
           ? sql`${sortColumn} asc nulls last`
           : desc(sortColumn);
 
-      // Build where clause. A NULL handling_route means "not chosen", so
-      // filter on the effective route (bAV and DRV → law firm, VBL direct;
-      // same rule as defaultHandlingRoute).
-      const conditions = [];
-      if (filters.status)
-        conditions.push(eq(claimsTable.status, filters.status));
-      if (filters.handlingRoute) {
-        conditions.push(
-          sql`${effectiveHandlingRouteSql()} = ${filters.handlingRoute}`
-        );
-      }
-      if (filters.pensionType) {
-        conditions.push(eq(claimsTable.pensionType, filters.pensionType));
-      }
-      if (filters.caseType) {
-        conditions.push(eq(claimsTable.caseType, filters.caseType));
-      }
-      if (filters.submissionHold === 'any') {
-        conditions.push(sql`${claimsTable.submissionHold} is not null`);
-      } else if (filters.submissionHold) {
-        conditions.push(eq(claimsTable.submissionHold, filters.submissionHold));
-      }
-      if (filters.reviewStatus) {
-        // Only open law-firm claims: a rejected or completed claim, or one
-        // switched to direct, has nothing left to check.
-        conditions.push(
-          filters.reviewStatus === 'open'
-            ? inArray(claimsTable.reviewStatus, [
-                'pending',
-                'changes_requested',
-              ])
-            : eq(claimsTable.reviewStatus, filters.reviewStatus),
-          inArray(claimsTable.status, ['submitted', 'processing']),
-          sql`${effectiveHandlingRouteSql()} = 'law_firm'`
-        );
-      }
-      // Search by claimant name, account email or the law firm's file number.
-      const search = filters.search?.trim();
-      if (search) {
-        const pattern = `%${search}%`;
-        conditions.push(
-          sql`(
-            concat(coalesce(${claimsTable.firstName}, ''), ' ', coalesce(${claimsTable.lastName}, '')) ILIKE ${pattern}
-            OR ${users.email} ILIKE ${pattern}
-            OR coalesce(${claimsTable.lawFirmRef}, '') ILIKE ${pattern}
-            OR ${claimsTable.id}::text ILIKE ${pattern}
-          )`
-        );
-      }
-      const whereClause = conditions.length ? and(...conditions) : undefined;
+      const whereClause = claimListConditions(filters);
 
       // Get total count (joined so the email search applies here too)
       const [countResult] = await db
@@ -2469,6 +2458,18 @@ export class ClaimsApplicationService {
         .leftJoin(users, eq(claimsTable.userId, users.id))
         .where(whereClause);
       const total = countResult?.value || 0;
+
+      // One profile per user: a second row must not repeat a claim, which
+      // would push another one off the page.
+      const profile = db
+        .selectDistinctOn([profiles.userId], {
+          userId: profiles.userId,
+          firstName: profiles.firstName,
+          lastName: profiles.lastName,
+        })
+        .from(profiles)
+        .orderBy(profiles.userId, desc(profiles.updatedAt), profiles.id)
+        .as('profile');
 
       // Get claims with user info
       const result = await db
@@ -2498,12 +2499,12 @@ export class ClaimsApplicationService {
           createdAt: claimsTable.createdAt,
           updatedAt: claimsTable.updatedAt,
           userEmail: users.email,
-          profileFirstName: profiles.firstName,
-          profileLastName: profiles.lastName,
+          profileFirstName: profile.firstName,
+          profileLastName: profile.lastName,
         })
         .from(claimsTable)
         .leftJoin(users, eq(claimsTable.userId, users.id))
-        .leftJoin(profiles, eq(profiles.userId, users.id))
+        .leftJoin(profile, eq(profile.userId, users.id))
         .where(whereClause)
         .orderBy(orderBy)
         .limit(limit)
@@ -2895,8 +2896,10 @@ export class ClaimsApplicationService {
           })
           .where(eq(claimsTable.id, claimId))
           .returning();
-        if (routeChanged && claim.caseType === 'drv_refund')
+        if (routeChanged && claim.caseType === 'drv_refund') {
           await syncSignatureTask(tx, claimId, adminUserId);
+          await officeFactsChanged(tx, claimId);
+        }
         if (routeChanged && locked.lawFirmStoppedAt)
           await askForNextUpdate(
             tx,

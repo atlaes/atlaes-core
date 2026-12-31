@@ -5,6 +5,8 @@ import type { ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { apiErrorMessage } from '@/lib/account-api';
 import type { PayoutState } from '@/lib/payout-api';
+import { CaseChoice } from './CaseChoice';
+import { CASES_COPY } from './copy';
 import type { PayoutView } from './usePayout';
 
 const HELP_HREF = '/contact-us';
@@ -153,6 +155,11 @@ export function PayoutStateView({
         </div>
       ) : view.state === 'empty' ? (
         <NothingOpen />
+      ) : view.state === 'choose' ? (
+        <>
+          <Question title={CASES_COPY.title} lead={CASES_COPY.lead} />
+          <CaseChoice cases={view.cases} />
+        </>
       ) : (
         <>
           <Question title="We could not load this task" />

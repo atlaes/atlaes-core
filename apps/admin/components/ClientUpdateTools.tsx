@@ -30,7 +30,7 @@ export function TemplateSwitch({
 }) {
   const [asked, setAsked] = useState<string | null>(null);
   const change = useMutation({
-    mutationFn: (templateKey: string) => updateTaskDraft(task.id, { templateKey, replaceEdits: switchNeedsConfirm(task, unsaved) }),
+    mutationFn: (templateKey: string) => updateTaskDraft(task.id, { templateKey, replaceEdits: switchNeedsConfirm(task, unsaved), seenVersion: task.version }),
     onSuccess: () => { setAsked(null); onChanged(); },
   });
   const choices = templateChoices(templates, applicable, task.templateKey);

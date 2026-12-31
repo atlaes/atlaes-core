@@ -21,6 +21,7 @@ import {
   eq,
   gte,
   inArray,
+  isNotNull,
   isNull,
   ne,
   or,
@@ -51,6 +52,11 @@ import {
   renderPayoutEmailHtml,
   renderPayoutEmailText,
 } from '../gpr-payout/email-templates/layout';
+import {
+  endPermission,
+  optionalOptOutAt,
+  permissionGivenAt,
+} from '../contact-history/permission';
 import { clientReplyTo, mailBrandForClaim } from '../mail-brand';
 import { OpsSettingsService } from '../ops-settings';
 import { finalDispatchOn } from '../payout-flow/completion';
@@ -79,7 +85,7 @@ export const REVIEW_TEMPLATE = 'E5R';
 export const REVIEW_INVITATIONS_PER_RUN = 20;
 
 /** Open alerts that mean the payment itself is in question. */
-const PAYMENT_PROBLEMS = [
+export const PAYMENT_PROBLEMS = [
   'payment_not_received',
   'transfer_corrected',
   'transfer_reported',
@@ -130,7 +136,7 @@ interface Loaded {
   sentAt: Date | null;
   /** An older e-mail (before this service) carried it. */
   older: boolean;
-  optOut: { note: string; at: Date } | null;
+  optOut: { note: string; at: Date; byClient: boolean } | null;
   decision: ReviewDecision;
 }
 
@@ -169,7 +175,11 @@ export class ReviewInvitationService {
       .where(eq(payoutEmailLog.eventKey, reviewInvitationKey(claimId)))
       .limit(1);
     const [optOut] = await db
-      .select({ note: reviewOptOuts.note, at: reviewOptOuts.createdAt })
+      .select({
+        note: reviewOptOuts.note,
+        at: reviewOptOuts.createdAt,
+        byClient: sql<boolean>`${reviewOptOuts.createdBy} is null`,
+      })
       .from(reviewOptOuts)
       .where(eq(reviewOptOuts.userId, claim.userId))
       .limit(1);
@@ -235,7 +245,7 @@ export class ReviewInvitationService {
       invited:
         older ||
         (!!record && record.status !== 'failed' && record.id !== ownAttempt),
-      optedOut: !!optOut,
+      optedOut: !!optOut || !!(await optionalOptOutAt(claim.userId)),
       privacy: await privacyStop(claim),
       contactPaused: isContactPaused(claim, today),
       ended:
@@ -397,7 +407,11 @@ export class ReviewInvitationService {
       .from(reviewOptOuts)
       .where(eq(reviewOptOuts.userId, claim.userId))
       .limit(1);
-    return !!optOut || (await privacyStop(claim));
+    return (
+      !!optOut ||
+      !!(await optionalOptOutAt(claim.userId)) ||
+      (await privacyStop(claim))
+    );
   }
 
   /** Claims the invitation for this run; null: another run has it. */
@@ -564,12 +578,21 @@ export class ReviewInvitationService {
       block: block === 'invited' ? null : block,
       dueOn: c.decision.due ? null : c.decision.dueOn,
       optOut: c.optOut
-        ? { note: c.optOut.note, at: c.optOut.at.toISOString() }
+        ? {
+            note: c.optOut.note,
+            at: c.optOut.at.toISOString(),
+            /** By the link: staff cannot take it back. */
+            byClient: c.optOut.byClient,
+          }
         : null,
     };
   }
 
-  /** The client asked for no review requests, or takes that back. */
+  /**
+   * The client asked for no review requests, or staff take back an entry of
+   * theirs. What the client did by link only the client can undo; an entry
+   * whose staff account was deleted counts as the client's.
+   */
   static async setOptOut(
     claimId: string,
     input: { optedOut: boolean; note: string },
@@ -585,6 +608,10 @@ export class ReviewInvitationService {
       const { PayoutFlowError } = await import('../payout-flow');
       throw new PayoutFlowError('Claim not found', 404);
     }
+    const byLink = !actor.id;
+    const givenAt = input.optedOut
+      ? null
+      : await permissionGivenAt(claim.userId);
     await db.transaction(async (tx: any) => {
       const rows = input.optedOut
         ? await tx
@@ -594,12 +621,43 @@ export class ReviewInvitationService {
               note: input.note,
               createdBy: actor.id,
             })
-            .onConflictDoNothing({ target: reviewOptOuts.userId })
-            .returning({ userId: reviewOptOuts.userId })
+            // The client's own word replaces an entry of staff, never
+            // the other way round.
+            .onConflictDoUpdate({
+              target: reviewOptOuts.userId,
+              set: { note: input.note, createdBy: null, createdAt: new Date() },
+              setWhere: byLink
+                ? isNotNull(reviewOptOuts.createdBy)
+                : sql`false`,
+            })
+            .returning({ at: reviewOptOuts.createdAt })
         : await tx
             .delete(reviewOptOuts)
-            .where(eq(reviewOptOuts.userId, claim.userId))
-            .returning({ userId: reviewOptOuts.userId });
+            .where(
+              and(
+                eq(reviewOptOuts.userId, claim.userId),
+                isNotNull(reviewOptOuts.createdBy)
+              )
+            )
+            .returning({ at: reviewOptOuts.createdAt });
+      if (!input.optedOut && !rows.length) {
+        const [kept] = await tx
+          .select({ userId: reviewOptOuts.userId })
+          .from(reviewOptOuts)
+          .where(eq(reviewOptOuts.userId, claim.userId));
+        if (kept) {
+          const { PayoutFlowError } = await import('../payout-flow');
+          throw new PayoutFlowError(
+            'The client opted out themselves. Only they can undo that.',
+            409
+          );
+        }
+      }
+      if (!input.optedOut && rows.length && givenAt && givenAt <= rows[0].at)
+        await endPermission(tx, claim.userId, {
+          staffId: actor.id,
+          note: input.note,
+        });
       if (rows.length)
         await tx.insert(auditLogs).values({
           userId: actor.id,

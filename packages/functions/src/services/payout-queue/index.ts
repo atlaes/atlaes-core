@@ -51,6 +51,7 @@ import { isDirectDrvRefund } from '../drv-pack/route';
 import { round2 } from '../drv-pack/fee';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin } from '../payout-flow/deadlines';
+import { isAdditionalRefund } from '../payout-flow/additional-award';
 import { clientDueEur } from '../payout-flow/due';
 import { readinessGated } from '../payout-flow/readiness';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -338,13 +339,13 @@ export class PayoutQueueService {
         // Less after a payment that came back short (due.ts).
         clientAmount: clientDueEur(release),
         deregistrationSurcharge: n(release.deregistrationSurchargeEur),
-        additional: !!release.previousReleaseId,
+        additional: isAdditionalRefund(release),
         invoiceNumber,
         route,
         account: release.account ?? null,
       },
       atlaes: await atlaesAccount(),
-      feeCapEur: payoutFeeConfig().capEur,
+      feeCapEur: release.feeConfig?.capEur ?? payoutFeeConfig().capEur,
       // Route B pays into the SummitFX (TransferMate) collection account.
       collectionAccount:
         route === 'B' ? await collectionAccount('summitfx_collection') : null,

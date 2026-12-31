@@ -26,6 +26,7 @@ import {
 } from '../services/law-firm-letters';
 import { PayoutFlowError } from '../services/payout-flow';
 import { letterQueue } from './drv-letters-admin';
+import { letterActionRoutes } from './letter-actions-admin';
 import { letterReviewRoutes } from './letter-review-admin';
 
 declare module 'hono' {
@@ -273,6 +274,7 @@ adminLetters.post('/:id/complete', validateUuidParams('id'), async (c) => {
 });
 
 adminLetters.route('/', letterReviewRoutes);
+adminLetters.route('/', letterActionRoutes);
 // Last, so that its GET /:id does not take /count.
 adminLetters.route('/', letterQueue);
 

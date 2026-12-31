@@ -30,12 +30,16 @@ import { employersShown } from '@/lib/claim-employer-rules';
 import { ClientDetailsCard } from '@/components/ClientDetailsCard';
 import { EscrowPayoutCard } from '@/components/EscrowPayoutCard';
 import { DeregistrationSurchargeCard } from '@/components/DeregistrationSurchargeCard';
+import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustomerPanel';
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
+import { DocumentRemindersCard } from '@/components/DocumentRemindersCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
+import { ContactHistoryCard } from '@/components/ContactHistoryCard';
 import { SentUpdateLink } from '@/components/ClientUpdateTools';
 import { StaffTasksCard } from '@/components/StaffTasksCard';
 import { ClaimStageCard } from '@/components/claim/ClaimStageCard';
@@ -45,12 +49,19 @@ import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
+import { CustomerViewLog, ViewAsCustomerButton } from '@/components/CustomerView';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
+import { DocumentSigningCard } from '@/components/DocumentSigningCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
 import { RejectionCard } from '@/components/RejectionCard';
+import { ComplaintCard } from '@/components/ComplaintCard';
+import { RefilingCard } from '@/components/RefilingCard';
 import { CaseDatesCard } from '@/components/CaseDatesCard';
 import { ClientRequestsCard } from '@/components/ClientRequestsCard';
+import { DocumentDispatchCard } from '@/components/DocumentDispatchCard';
+import { AccountFilesCard } from '@/components/AccountFilesCard';
+import { accountFileHistoryTitle } from '@/lib/account-file-rules';
 import { ClaimLettersCard } from '@/components/ClaimLettersCard';
 import {
   Button,
@@ -132,6 +143,7 @@ const ROLE_LABELS: Record<string, string> = {
   death_certificate: 'Death certificate',
   deceased_passport: 'Late spouse’s passport',
   marriage_certificate: 'Marriage certificate',
+  account_file: 'Uploaded to the client’s account',
 };
 
 function maskIban(iban: string | null) {
@@ -319,6 +331,8 @@ export default function ClaimDetailPage() {
       }
       const identityTitle = identityHistoryTitle(meta);
       if (identityTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: identityTitle, body: meta.note ?? null, actor: entry.triggeredBy };
+      const accountFileTitle = accountFileHistoryTitle(meta);
+      if (accountFileTitle) return { id: entry.id, at: entry.createdAt, kind: 'handling', title: accountFileTitle, body: meta.note ?? null, actor: 'ops' };
       if (meta.action === 'submission_hold_set') {
         return { id: entry.id, at: entry.createdAt, kind: 'handling', title: `On hold: ${String(meta.hold).replace(/_/g, ' ')}`, body: meta.reason ?? null, actor: entry.triggeredBy };
       }
@@ -459,6 +473,7 @@ export default function ClaimDetailPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isDrv && <ViewAsCustomerButton claimId={claim.id} />}
             {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
               <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
@@ -698,8 +713,10 @@ export default function ClaimDetailPage() {
             )}
 
             {isDrv && <ClientRequestsCard claimId={claim.id} wrap={(body, action) => <div id="client-requests" className="scroll-mt-6"><Section title="Requests to the client" action={action}>{body}</Section></div>} />}
+            {isDrv && <DocumentDispatchCard claimId={claim.id} wrap={(body, action) => <div id="forwarded" className="scroll-mt-6"><Section title="Forwarded to the pension office" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
             {isDrv && claim.status !== 'draft' && <IdentityStepCard claimId={claim.id} wrap={(body) => <Section id="identity" title="Identity step">{body}</Section>} onChanged={invalidate} />}
+            {isDrv && claim.status !== 'draft' && <DocumentRemindersCard claimId={claim.id} wrap={(body) => <Section id="document-reminders" title="Document reminders">{body}</Section>} onChanged={invalidate} />}
             <ClaimReviewCard
               claimId={claim.id}
               claimName={name}
@@ -708,6 +725,9 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
+            {isDrv && claim.status !== 'draft' && <PaperOriginalsCard claimId={claim.id} wrap={(body) => <Section id="paper-originals" title="Paper originals">{body}</Section>} onChanged={invalidate} />}
+
+            {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
             {isLawFirmClaim && isDrv && (
               <CorrectionHoldCard
                 claimId={claim.id}
@@ -723,6 +743,7 @@ export default function ClaimDetailPage() {
               />
             )}
 
+            {isDrv && <AccountFilesCard claimId={claim.id} wrap={(body) => <Section id="account-files" title="Files in the client’s account">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />}
             <Section id="claim-documents" title="Documents">
               {!claim.pdfS3Key && documents.length === 0 && correspondenceFiles.length === 0 ? (
                 <p className="text-sm text-gray-400">No files yet.</p>
@@ -861,6 +882,8 @@ export default function ClaimDetailPage() {
               </Section>
             )}
             {isDrv && claim.status !== 'draft' && <RejectionCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="rejection" title="DRV rejection" action={action}>{body}</Section>} />}
+            {isDrv && claim.status !== 'draft' && <ComplaintCard claimId={claim.id} onChanged={invalidate} wrap={(body, action) => <Section id="complaints" title="Complaints to the pension office" action={action}>{body}</Section>} />}
+            {isDrv && claim.status !== 'draft' && <RefilingCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="refiling" title="Applications to the DRV">{body}</Section>} />}
             {isDrv && <ClaimLettersCard claimId={claim.id} onPreview={setViewer} wrap={(body, action) => <Section id="client-files" title="From the client and the pension office" action={action}>{body}</Section>} />}
             <ClientEmailsCard
               claimId={claim.id}
@@ -879,6 +902,8 @@ export default function ClaimDetailPage() {
                 wrap={(body) => <Section id="payout" title="Escrow payout">{body}</Section>}
               />
             )}
+
+            {isDrv && <PayoutCustomerPanel claimId={claim.id} clientName={[claim.firstName, claim.lastName].filter(Boolean).join(' ')} onChanged={invalidate} wrap={(body) => <Section title="Payout customer">{body}</Section>} />}
 
             {isDrv && (
               <DeregistrationSurchargeCard
@@ -914,6 +939,7 @@ export default function ClaimDetailPage() {
           </ClaimTabPanel>
 
           <ClaimTabPanel tab="history" open={tab}>
+            <ContactHistoryCard claimId={claim.id} wrap={(body) => <Section id="contact-history" title="Contact history of this client">{body}</Section>} />
             {/* The full chronology */}
             <Section
               title="Timeline"
@@ -931,6 +957,7 @@ export default function ClaimDetailPage() {
               )}
               <TimelineList items={timeline} />
             </Section>
+            {isDrv && <CustomerViewLog claimId={claim.id} />}
           </ClaimTabPanel>
         </div>
 

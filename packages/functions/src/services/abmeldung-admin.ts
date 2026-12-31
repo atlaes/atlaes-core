@@ -104,7 +104,12 @@ export class AbmeldungAdminService {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const ocr = await extractAbmeldungData(buffer, file.name, file.type);
-    if (!ocr.success && ocr.reason === 'not_deregistration_certificate') {
+    // Unsure: staff know the paper, and it goes on without what was read.
+    if (
+      !ocr.success &&
+      ocr.reason === 'not_deregistration_certificate' &&
+      !ocr.unsure
+    ) {
       throw new AbmeldungAdminError(
         'This does not look like a German deregistration certificate (Abmeldebestätigung)',
         400

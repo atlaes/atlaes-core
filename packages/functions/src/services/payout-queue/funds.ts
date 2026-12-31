@@ -54,6 +54,14 @@ import {
 import { awardState } from '../payout-flow/additional-award';
 import { readinessGated } from '../payout-flow/readiness';
 import { DIRECT_ROUTE_NO_ESCROW, isDirectDrvRefund } from '../drv-pack/route';
+import { lockedTerms, needsTermsCheck } from '../payout-customers/gate';
+import {
+  TERMS_CHECK_REQUIRED,
+  TERMS_CHECK_TEXT,
+  TERMS_LOCKED,
+  TERMS_LOCKED_TEXT,
+  type BookingTerms,
+} from '../payout-customers/terms';
 
 export { isAmountMismatch };
 
@@ -89,6 +97,8 @@ export interface RecordFundsInput {
    * it carries the reference of one already recorded (statement import).
    */
   confirmSeparatePayment?: boolean;
+  /** Checked in this same booking (services/payout-customers). */
+  terms?: BookingTerms | null;
   /**
    * Run in the transaction of the booking; a throw undoes it. While they
    * run nobody else books the same amount for the firm, so what
@@ -124,6 +134,7 @@ export class FundsService {
         caseType: claimsTable.caseType,
         pensionType: claimsTable.pensionType,
         applicationId: claimsTable.applicationId,
+        payoutOnly: claimsTable.payoutOnly,
       })
       .from(claimsTable)
       .where(eq(claimsTable.id, input.claimId))
@@ -135,11 +146,18 @@ export class FundsService {
     if (isDirectDrvRefund(claim))
       throw new PayoutFlowError(DIRECT_ROUTE_NO_ESCROW, 409, 'direct_route');
 
-    const cfg = payoutFeeConfig();
+    const terms =
+      input.terms ?? (claim.payoutOnly ? await lockedTerms(claim.id) : null);
+    const cfg = { ...payoutFeeConfig(), ...terms?.config };
     // The same split the release gets: earlier payouts are not touched by
     // recording these funds.
     const earlier = await PayoutFlowService.releases(claim.id);
-    const { split } = splitReceivedFunds(claim, earlier, input.amountEur);
+    const { split } = splitReceivedFunds(
+      claim,
+      earlier,
+      input.amountEur,
+      terms
+    );
 
     const [decision] = await db
       .select()
@@ -184,6 +202,7 @@ export class FundsService {
       confirmAdditionalPayment: input.confirmAdditionalPayment ?? false,
       confirmSeparatePayment: input.confirmSeparatePayment ?? false,
       fromStatement: !!input.statementLineId,
+      terms,
       beforeBooking: async (tx) => {
         await lockCredit(tx, claim.lawFirmId, split.amountReceived);
         // Paid by the process before the platform? A manager decides first.
@@ -217,6 +236,16 @@ export class FundsService {
             400,
             'not_sender_reason_required'
           );
+        // Also for a match the statement import made by itself.
+        const needed = await needsTermsCheck(tx, claim.id);
+        if (needed && !input.terms)
+          throw new PayoutFlowError(
+            TERMS_CHECK_TEXT,
+            409,
+            TERMS_CHECK_REQUIRED
+          );
+        if (input.terms && !needed)
+          throw new PayoutFlowError(TERMS_LOCKED_TEXT, 409, TERMS_LOCKED);
         await input.beforeBooking?.(tx);
         if (input.statementLineId)
           await this.takeStatementLine(

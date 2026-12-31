@@ -19,6 +19,7 @@ import {
   clientUpdateTasks,
 } from '../drizzle/schema/client-updates';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
+import { officeComplaints } from '../drizzle/schema/complaints';
 import { internalReviews } from '../drizzle/schema/internal-reviews';
 import { lawFirmLetters } from '../drizzle/schema/law-firm-letters';
 import { payoutCustomerInputs, payoutReleases } from '../drizzle/schema/payout';
@@ -50,6 +51,8 @@ const BY_RECORD: [RegExp, WithClaim][] = [
   [/^\/api\/admin\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/letters\/([^/]+)/, lawFirmLetters],
   [/^\/api\/admin\/rejections\/([^/]+)/, drvRejections],
+  [/^\/api\/admin\/complaints\/([^/]+)/, officeComplaints],
+  [/^\/api\/admin\/objections\/([^/]+)/, drvRejections],
   [/^\/api\/admin\/staff-tasks\/([^/]+)/, staffTasks],
   [/^\/api\/admin\/internal-reviews\/([^/]+)/, internalReviews],
   [/^\/api\/admin\/privacy\/requests\/([^/]+)/, privacyRequests],
@@ -135,6 +138,7 @@ const FOLLOW_UP: RegExp[] = [
   `PATCH ${UPDATES}/tasks/${ID}`,
   `POST ${UPDATES}/tasks/${ID}/(confirm-dates|send|complete|discard)`,
   `PUT ${PAYOUT}/claims/${ID}/(contact-pause|review-opt-out)`,
+  `PUT /api/admin/contact-history/claims/${ID}/opt-out`,
   `POST ${PAYOUT}/claims/${ID}/releases/${ID}/(receipt|follow-up)`,
   `POST ${PAYOUT}/(tasks|customer-inputs)/${ID}/resolve`,
   `POST ${PAYOUT}/outstanding/${ID}/follow-up`,
@@ -142,6 +146,9 @@ const FOLLOW_UP: RegExp[] = [
   `POST /api/admin/letters/${ID}/outside/(acknowledge|reverse)`,
   // What a late letter says, and that somebody read the German original.
   `POST /api/admin/letters/${ID}/(facts|original-checked|translate)`,
+  // The actions that follow from it. Asking the client is another route.
+  `POST /api/admin/letters/${ID}/actions(/(review|links|office))?`,
+  `(PATCH|POST) /api/admin/letters/${ID}/actions/${ID}(/(settle|reopen))?`,
   // A late letter of the pension office, and checking what came in.
   `POST ${CLAIM}/drv-letters`,
   `POST ${CLAIM}/client-files/${ID}/reviewed`,
@@ -151,6 +158,9 @@ const FOLLOW_UP: RegExp[] = [
   `POST /api/admin/staff-tasks/${ID}/(assign|due-date|priority|hard-deadline|edit|close|reopen)`,
   // The result of such a call, and who to ask for at the office.
   `POST /api/admin/office-calls/claims/${ID}/(calls|contacts)`,
+  // Looking at the client's account changes nothing either; what it shows of
+  // a closed case is limited in middleware/customer-view.ts.
+  `POST /api/admin/customer-views/claims/${ID}`,
   // Internal advice changes nothing on the claim.
   `POST /api/admin/internal-reviews/claims/${ID}/(requests|decisions)`,
   `POST /api/admin/internal-reviews/${ID}/(answer|corrections)`,

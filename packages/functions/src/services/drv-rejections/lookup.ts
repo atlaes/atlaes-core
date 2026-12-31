@@ -1,9 +1,9 @@
 /**
  * What the rest of the platform asks about a rejection. No imports from
- * other services; each answer is "no" until migrations 0107/0108 have run.
+ * other services but the filings; each answer is "no" until migrations 0107/0108 have run.
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   drvRejectionMessages,
@@ -11,6 +11,7 @@ import {
   type DrvRejectionRow,
 } from '../../drizzle/schema/drv-rejections';
 import { whenTableExists } from '../../utils/missing-table';
+import { answeredRejections } from '../filings';
 
 const recordedOn = (claimId: string) =>
   and(eq(drvRejections.claimId, claimId), eq(drvRejections.state, 'recorded'));
@@ -36,17 +37,23 @@ export async function openPossible(
   return row ?? null;
 }
 
-export async function hasRecordedRejection(claimId: string): Promise<boolean> {
+/** Recorded, and the application was not filed again after it. */
+async function openRecorded(claimId: string): Promise<string[]> {
   const rows = await whenTableExists<{ id: string }[]>(
     () =>
       db
         .select({ id: drvRejections.id })
         .from(drvRejections)
-        .where(recordedOn(claimId))
-        .limit(1),
+        .where(recordedOn(claimId)),
     []
   );
-  return rows.length > 0;
+  if (!rows.length) return [];
+  const over = await answeredRejections([claimId]);
+  return rows.flatMap((r) => (over.has(r.id) ? [] : [r.id]));
+}
+
+export async function hasRecordedRejection(claimId: string): Promise<boolean> {
+  return (await openRecorded(claimId)).length > 0;
 }
 
 /** This file was recorded as a rejection. */
@@ -71,23 +78,30 @@ export async function isRejectionDocument(
   return rows.length > 0;
 }
 
-/** A recorded rejection the client has not been told about. */
-export async function unexplainedRejection(claimId: string): Promise<boolean> {
+/** Of these, the client was told. */
+async function toldOf(ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
   const rows = await whenTableExists<{ id: string }[]>(
     () =>
       db
-        .select({ id: drvRejections.id })
-        .from(drvRejections)
+        .select({ id: drvRejectionMessages.rejectionId })
+        .from(drvRejectionMessages)
         .where(
           and(
-            recordedOn(claimId),
-            sql`not exists (select 1 from ${drvRejectionMessages} where ${drvRejectionMessages.rejectionId} = ${drvRejections.id} and ${drvRejectionMessages.status} = 'sent')`
+            inArray(drvRejectionMessages.rejectionId, ids),
+            eq(drvRejectionMessages.status, 'sent')
           )
-        )
-        .limit(1),
+        ),
     []
   );
-  return rows.length > 0;
+  return new Set(rows.map((r) => r.id));
+}
+
+/** A recorded rejection the client has not been told about. */
+export async function unexplainedRejection(claimId: string): Promise<boolean> {
+  const ids = await openRecorded(claimId);
+  const told = await toldOf(ids);
+  return ids.some((id) => !told.has(id));
 }
 
 /**
@@ -96,21 +110,6 @@ export async function unexplainedRejection(claimId: string): Promise<boolean> {
  * was promised, whatever staff decided about an objection.
  */
 export async function rejectionIsInternal(claimId: string): Promise<boolean> {
-  if (!(await hasRecordedRejection(claimId))) return false;
-  const told = await whenTableExists<{ id: string }[]>(
-    () =>
-      db
-        .select({ id: drvRejections.id })
-        .from(drvRejections)
-        .innerJoin(
-          drvRejectionMessages,
-          eq(drvRejectionMessages.rejectionId, drvRejections.id)
-        )
-        .where(
-          and(recordedOn(claimId), eq(drvRejectionMessages.status, 'sent'))
-        )
-        .limit(1),
-    []
-  );
-  return told.length === 0;
+  const ids = await openRecorded(claimId);
+  return ids.length > 0 && !(await toldOf(ids)).size;
 }

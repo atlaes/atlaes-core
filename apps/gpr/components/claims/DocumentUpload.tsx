@@ -2,7 +2,7 @@
 
 import React, { useCallback, useState } from 'react';
 import { Upload, X, FileText, Image, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
-import { isNotRecognised, uploadErrorMessage } from '@/lib/upload-check';
+import { isNotRecognised, namedRefusal, uploadErrorMessage } from '@/lib/upload-check';
 import ManualCheckNotice from './ManualCheckNotice';
 
 interface DocumentUploadProps {
@@ -52,6 +52,7 @@ export default function DocumentUpload({
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [refused, setRefused] = useState<File | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   const displayError = error || localError;
@@ -99,8 +100,10 @@ export default function DocumentUpload({
       await onUpload(file, manualVerification);
       setRefused(null);
     } catch (err) {
-      if (document && isNotRecognised(err)) setRefused(file);
-      else setLocalError(uploadErrorMessage(err));
+      if (document && isNotRecognised(err)) {
+        setRefused(file);
+        setReason(namedRefusal(err));
+      } else setLocalError(uploadErrorMessage(err));
     }
   }, [validateFile, onUpload, document]);
 
@@ -198,6 +201,7 @@ export default function DocumentUpload({
         accept={accept}
         busy={isUploading}
         error={displayError}
+        reason={reason}
         onFile={(file) => void handleFile(file)}
         onProceed={() => void handleFile(refused, true)}
       />

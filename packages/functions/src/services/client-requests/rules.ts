@@ -38,7 +38,8 @@ export const ACTIVE_STATES = ['open', 'received'] as const;
 export const isActive = (state: RequestState): boolean =>
   state === 'open' || state === 'received';
 
-export type RequestAccepts = 'files' | 'text' | 'both';
+/** 'signature': opened by services/document-signing only. */
+export type RequestAccepts = 'files' | 'text' | 'both' | 'signature';
 
 export type RequestAction =
   | 'opened'
@@ -46,6 +47,8 @@ export type RequestAction =
   | 'file_removed'
   | 'answered'
   | 'accepted'
+  | 'forwarded'
+  | 'forward_undone'
   | 'closed'
   | 'reopened'
   | 'dates_changed'
@@ -123,6 +126,23 @@ export const lateForOffice = (
   r: Pick<Dates, 'officeDeadline' | 'expectedDate'>
 ): boolean =>
   !!r.officeDeadline && !!r.expectedDate && r.expectedDate > r.officeDeadline;
+
+/**
+ * The latest date a client may be given: the office's own deadline, as
+ * `officeDeadlinesOf` (services/letter-actions/deadline.ts) works it out.
+ * Null: no limit. The one rule for setting a date and for checking it later.
+ */
+export const latestClientDate = (
+  officeDeadline: IsoDate | null
+): IsoDate | null => officeDeadline;
+
+/** The office's deadline moved to before the date the client works to. */
+export function clientDateTooLate(
+  r: Pick<Dates, 'state' | 'dueDate' | 'officeDeadline'>
+): boolean {
+  const latest = latestClientDate(r.officeDeadline);
+  return r.state === 'open' && !!r.dueDate && !!latest && r.dueDate > latest;
+}
 
 /**
  * The day from which this request may be chased: the date the client gave,

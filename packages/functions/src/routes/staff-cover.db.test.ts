@@ -221,11 +221,13 @@ describe('targets', () => {
       eligibility_review: 1,
       drv_letter: 3,
       letter_original: 1,
+      letter_action: 2,
       payout_alert: 0,
       possible_duplicate: 1,
       internal_review: 1,
       senior_review: 1,
       client_request: 0,
+      document_follow_up: 0,
       identity_change_review: 1,
       firm_release: 1,
     });

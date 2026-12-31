@@ -47,6 +47,8 @@ const router = new Hono();
 router.use('*', authMiddleware);
 
 const userId = (c: Context) => (c.get('user') as { id: string }).id;
+/** ?claim=: the refund chosen in the account, checked by the service. */
+const claimId = (c: Context) => c.req.query('claim') || null;
 export const pid = (c: Context, name: string): string =>
   c.req.param(name) ?? '';
 
@@ -78,7 +80,7 @@ router.get('/', async (c) => {
   try {
     return c.json({
       success: true,
-      ...(await PayoutFlowService.getClientState(userId(c))),
+      ...(await PayoutFlowService.getClientState(userId(c), claimId(c))),
     });
   } catch (error) {
     return payoutFail(c, error, 'Payout state');
@@ -367,7 +369,8 @@ router.post('/decision-upload', async (c) => {
       .filter((f) => typeof f !== 'string') as unknown as File[];
     const result = await PayoutEscrowService.clientUploadDecision(
       userId(c),
-      files
+      files,
+      claimId(c)
     );
     return c.json({ success: true, ...result }, 201);
   } catch (error) {
@@ -377,7 +380,7 @@ router.post('/decision-upload', async (c) => {
 
 router.post('/decision-not-received', async (c) => {
   try {
-    await PayoutEscrowService.clientDecisionNotReceived(userId(c));
+    await PayoutEscrowService.clientDecisionNotReceived(userId(c), claimId(c));
     return c.json({ success: true });
   } catch (error) {
     return payoutFail(c, error, 'Payout decision not received');

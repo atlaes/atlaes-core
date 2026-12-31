@@ -11,6 +11,8 @@
 // gets a staff task instead: only a person releases it), and clients
 // waiting for that date get the "has anything changed?" mail. Orders get the
 // one invitation to the identity step instead (services/identity-window).
+// Then the paper originals: a staff task per client to ask, and postal
+// receipt e-mails not sent yet (services/paper-originals/daily.ts).
 // Last, the staff tasks are compared with the work behind them
 // (services/staff-tasks/sources.ts, daily), and overdue ones are shown to a
 // manager; it sends nothing. Each run is recorded for the managers
@@ -19,6 +21,7 @@ import { ClaimReviewService } from './services/claim-review';
 import { ClientUpdatesService } from './services/client-updates';
 import { LawFirmService } from './services/law-firm';
 import { sendIdentityInvitations } from './services/identity-window';
+import { runPaperOriginalsDaily } from './services/paper-originals/daily';
 import { recordRun, type NoteProblem } from './services/scheduled-runs';
 import { StaffTaskSources } from './services/staff-tasks/sources';
 import { logger, toErrorMeta } from './utils/logger';
@@ -81,6 +84,7 @@ async function run(problem: NoteProblem) {
   const overdueWarningsSent = await runOverdueCheck(problem);
   const review = await runReviewDaily(problem);
   const identityInvitations = await runInvitations(problem);
+  const paperOriginals = await runPaperOriginalsDaily(problem);
   try {
     const result = await ClientUpdatesService.runDaily();
     const staffTasks = await runTasksDaily(problem);
@@ -92,6 +96,7 @@ async function run(problem: NoteProblem) {
         overdueWarningsSent,
         review,
         identityInvitations,
+        paperOriginals,
         staffTasks,
       }),
     };
@@ -106,6 +111,7 @@ async function run(problem: NoteProblem) {
         overdueWarningsSent,
         review,
         identityInvitations,
+        paperOriginals,
         staffTasks,
       }),
     };

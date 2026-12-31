@@ -46,6 +46,8 @@ export interface SuggestInput {
   promised: IsoDate | null;
   /** Paid, but the decision letter is missing. */
   decisionMissing: boolean;
+  /** The last day this person may save (complaint calls); null: no limit. */
+  latest?: IsoDate | null;
   /** Closed days in Settings; weekends and Berlin's holidays are added. */
   closures: Closures;
   rules: {
@@ -70,7 +72,22 @@ export function workingDaysBefore(
   return day;
 }
 
+/** The proposal, never later than the person may save. */
 export function suggestFollowUp(i: SuggestInput): Suggestion {
+  const proposed = propose(i);
+  if (!i.latest || !proposed.dueDate || proposed.dueDate <= i.latest)
+    return proposed;
+  const closed = berlinClosures(addDays(i.today, -31), i.closures);
+  const day = workingDaysBefore(i.latest, 0, closed);
+  return {
+    ...proposed,
+    dueDate: day < i.today ? i.latest : day,
+    reason:
+      'The latest day for the call after a complaint; a later one needs a manager',
+  };
+}
+
+function propose(i: SuggestInput): Suggestion {
   const from = i.contactDate > i.today ? i.contactDate : i.today;
   const closed = berlinClosures(addDays(i.contactDate, -31), i.closures);
   const days = (n: number) => (n === 1 ? '1 working day' : `${n} working days`);

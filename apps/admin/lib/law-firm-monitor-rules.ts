@@ -15,6 +15,7 @@ export const MONITOR_LISTS: MonitorList[] = [
   'submitted',
   'awaiting',
   'overdue',
+  'originals',
   'letters',
   'statements',
 ];
@@ -37,6 +38,8 @@ export function monitorLabel(
       return 'Awaiting submission (all months)';
     case 'overdue':
       return `Awaiting submission for ${t.postingDays}+ days`;
+    case 'originals':
+      return 'Waiting for paper originals';
     case 'letters':
       return 'Last DRV correspondence uploaded';
     case 'statements':
@@ -73,10 +76,12 @@ export function firmExceptionText(
 
 /** Where an application of the lists stands. */
 export function monitorState(
-  c: Pick<MonitorCase, 'postedOn' | 'ended' | 'onHold' | 'downloadedOn'>
+  c: Pick<MonitorCase, 'postedOn' | 'ended' | 'onHold' | 'downloadedOn'> &
+    Partial<Pick<MonitorCase, 'waitsForOriginals'>>
 ): string {
   if (c.postedOn) return 'Submitted to DRV';
   if (c.ended) return `Ended (${c.ended})`;
   if (c.onHold) return 'On hold';
+  if (c.waitsForOriginals) return 'Waiting for paper originals';
   return c.downloadedOn ? 'Downloaded, not posted' : 'Not downloaded yet';
 }

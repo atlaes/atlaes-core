@@ -96,8 +96,8 @@ export interface PoaData {
   passportNumber: string;
   /** Place of residence, e.g. "Lagos, Nigeria" (owner, 13 Oct 2026). */
   placeOfResidence: string;
-  /** Day the client signed online. */
-  date: Date;
+  /** Day the client signed online; null: dated by hand (paper original). */
+  date: Date | null;
   clientSignaturePng?: Uint8Array | null;
 }
 
@@ -177,7 +177,9 @@ export async function renderPoa(
   } else {
     w.blank(3);
   }
-  w.line(`${data.placeOfResidence}, ${formatDateDe(data.date)}`);
+  w.line(
+    `${data.placeOfResidence}, ${data.date ? formatDateDe(data.date) : '____________________'}`
+  );
   w.line(name);
 }
 

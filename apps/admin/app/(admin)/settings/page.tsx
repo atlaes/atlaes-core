@@ -30,7 +30,10 @@ import { RefundConfirmationCard } from '@/components/RefundConfirmationCard';
 import { PayoutEmailSettingsCard } from '@/components/PayoutEmailSettingsCard';
 import { WorkingCalendarCard } from '@/components/WorkingCalendarCard';
 import { ApplicationRemindersCard } from '@/components/ApplicationRemindersCard';
+import { DocumentRemindersSettingsCard } from '@/components/DocumentRemindersSettingsCard';
+import { DueDateRemindersSettingsCard } from '@/components/DueDateRemindersSettingsCard';
 import { IdentityWindowSettingsCard } from '@/components/IdentityWindowSettingsCard';
+import { PaperOriginalsSettingsCard } from '@/components/PaperOriginalsSettingsCard';
 import { PayoutServiceCard } from '@/components/PayoutServiceCard';
 import { PayoutSigningCard } from '@/components/PayoutSigningCard';
 import { RefundDocumentsCard } from '@/components/RefundDocumentsCard';
@@ -39,13 +42,17 @@ import { StaffRolesCard } from '@/components/StaffRolesCard';
 import { StaffTaskOwnersCard } from '@/components/StaffTaskOwnersCard';
 import { StaffTargetsCard } from '@/components/StaffTargetsCard';
 import { OfficeCallSettingsCard } from '@/components/OfficeCallSettingsCard';
+import { ObjectionSettingsCard } from '@/components/ObjectionSettingsCard';
 import { StatementConfirmCard } from '@/components/StatementConfirmCard';
 import { LetterTranslationCard } from '@/components/letters/LetterTranslationCard';
 import { StatementWarningCard } from '@/components/StatementWarningCard';
 import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
+import { IntakeChecksCard } from '@/components/IntakeChecksCard';
+import { RefilingSettingsCard } from '@/components/RefilingSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
+import { CustomerViewLog } from '@/components/CustomerView';
 
 const SOURCE_LABEL: Record<LexofficeStatus['source'], string> = {
   admin: 'Connected (key set here)',
@@ -77,7 +84,10 @@ function SettingsContent() {
         <PayoutServiceCard />
         <PayoutCompletionCard />
         <ApplicationRemindersCard />
+        <DocumentRemindersSettingsCard />
+        <DueDateRemindersSettingsCard />
         <IdentityWindowSettingsCard />
+        <PaperOriginalsSettingsCard />
         <RefundConfirmationCard />
         <PayoutAccountsCard />
         <OpsSettingsCard />
@@ -94,9 +104,13 @@ function SettingsContent() {
         <LetterTranslationCard />
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
+        <IntakeChecksCard />
+        <RefilingSettingsCard />
         <OfficeCallSettingsCard />
+        <ObjectionSettingsCard />
         <AbsenceCoverCard />
         <ScheduledRunsCard />
+        <CustomerViewLog />
         <div id="eligibility-rules" className="scroll-mt-6 space-y-3">
           <h2 className="text-base font-semibold text-gray-900">
             Eligibility rules

@@ -4,7 +4,7 @@
  * there where possible, with what does not fit the case shown next to it.
  * "Verify and publish" is the only way out, besides rejecting it.
  */
-import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { downloadFile } from '../../utils/s3';
 import { documents } from '../../drizzle/schema/shared';
@@ -413,6 +413,8 @@ export async function reopenLetter(
   documentId: string,
   actor: Actor
 ): Promise<void> {
+  const { decisionTakenBack } = await import('../letter-actions/state');
+  const back = await decisionTakenBack(tx, documentId, actor.id);
   const [letter] = await tx
     .update(lawFirmLetters)
     .set({
@@ -426,14 +428,26 @@ export async function reopenLetter(
     .where(
       and(
         eq(lawFirmLetters.documentId, documentId),
-        eq(lawFirmLetters.nextStepAction, 'record_decision')
+        // Or closed later, by its last step, with the decision behind it.
+        or(
+          eq(lawFirmLetters.nextStepAction, 'record_decision'),
+          back.length
+            ? and(
+                inArray(lawFirmLetters.id, back),
+                eq(lawFirmLetters.nextStepStatus, 'done')
+              )
+            : undefined
+        )
       )
     )
     .returning({ id: lawFirmLetters.id });
-  if (!letter) return;
+  // One that stayed open for its other actions needs its review again.
+  const again = new Set(letter ? [...back, letter.id] : back);
+  if (!again.size) return;
   const { StaffTaskSources } = await import('../staff-tasks/sources');
-  await StaffTaskSources.letterChanged(tx, letter.id, {
-    actorId: actor.id,
-    reason: 'Not the refund decision: choose another next step',
-  });
+  for (const id of again)
+    await StaffTaskSources.letterChanged(tx, id, {
+      actorId: actor.id,
+      reason: 'Not the refund decision: choose another next step',
+    });
 }

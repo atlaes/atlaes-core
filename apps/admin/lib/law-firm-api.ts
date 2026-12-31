@@ -1,4 +1,5 @@
 import apiClient from './api';
+import type { FirmOriginals } from './portal/originals-texts';
 
 // Client for /api/law-firm — the partner law firm's own view. Every
 // endpoint is scoped server-side to the caller's firm.
@@ -127,6 +128,7 @@ export interface FirmClaimListItem {
   firmSubmittedAt?: string | null;
   /** End of the firm's access after the posting date was saved. */
   availableUntil?: string | null;
+  originals?: FirmOriginals | null;
   updatedAt: string | null;
 }
 
@@ -200,6 +202,7 @@ export interface FirmCaseDetail {
     redownloadUntil?: string | null;
     /** End of the firm's access: re-download window or re-release. */
     availableUntil?: string | null;
+    originals?: FirmOriginals | null;
     onHold?: boolean;
     /** On hold after a download; a posting can still be recorded. */
     dataCheck?: boolean;

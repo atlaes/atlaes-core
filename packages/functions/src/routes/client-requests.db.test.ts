@@ -855,6 +855,11 @@ describe('who may do it, and where', () => {
     expect(state.corrections).toMatchObject([
       { text: 'Payslip', channel: 'email' },
     ]);
+    // Each e-mail is noted for the contact history.
+    const noted = await db.execute(
+      sql`select id from shared.audit_logs where resource_id = ${c.claimId} and action = 'correction_request_emailed'`
+    );
+    expect([...noted]).toHaveLength(2);
   });
 });
 
