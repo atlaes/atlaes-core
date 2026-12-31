@@ -154,7 +154,6 @@ import {
   evidenceFor,
   supportedScheduled,
   switchVariables,
-  notWaitingProblem,
   templateProblem,
   REJECTED_HELD,
   WAITING_HELD,
@@ -996,20 +995,17 @@ export class ClientUpdatesService {
     return result;
   }
 
-  /**
-   * Why the updates may not start again on a claim that was filed again: the
-   * rule every "we are waiting" text follows. Its rejections are settled by
-   * the caller.
-   */
-  static async notWaiting(
-    row: ClaimCaseRow,
+  /** A refund decision on the claim: nothing may say that we wait for one. */
+  static async decisionState(
+    claimId: string,
     exec: any = db
-  ): Promise<string | null> {
-    return notWaitingProblem({
-      decisionOnFile: !!row.decisionReceivedAt,
-      decisionWaiting: await uncheckedDecision(row.id, exec),
-      officeRejected: false,
-    });
+  ): Promise<'on_file' | 'unchecked' | null> {
+    const [row] = await exec
+      .select({ receivedAt: claimCase.decisionReceivedAt })
+      .from(claimCase)
+      .where(eq(claimCase.id, claimId));
+    if (await uncheckedDecision(claimId, exec)) return 'unchecked';
+    return row?.receivedAt ? 'on_file' : null;
   }
 
   /** The M0 draft of an application that was filed again (services/filings). */

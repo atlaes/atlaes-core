@@ -544,6 +544,25 @@ const BLOCKS: [string, RegExp, (c: { id: string }) => Promise<unknown>][] = [
       }),
   ],
   [
+    'a decision nobody checked',
+    /waits to be checked/,
+    (c) =>
+      db.insert(payoutDecisions).values({
+        claimId: c.id,
+        receivedAt: today,
+        clientReviewBy: today,
+      }),
+  ],
+  [
+    'a decision on file',
+    /decision is on file/,
+    (c) =>
+      db
+        .update(claimCase)
+        .set({ decisionReceivedAt: new Date() })
+        .where(eq(claimCase.id, c.id)),
+  ],
+  [
     'a payout',
     /payout/,
     (c) =>
@@ -643,15 +662,61 @@ describe('what must wait', () => {
   });
 
   it.each([
-    ['submitted, no outcome', 'objection_submitted', 'pending', true],
-    ['submitted before its record began', 'objection_submitted', null, true],
-    ['taken back by mistake', 'objection_submitted', 'cancelled', true],
-    ['under review', 'under_review', null, true],
-    ['under review again after one', 'under_review', 'resolved', true],
-    ['resolved', 'objection_submitted', 'resolved', false],
+    [
+      'submitted, no outcome',
+      'objection_submitted',
+      'pending',
+      null,
+      'is pending',
+    ],
+    [
+      'submitted before its record began',
+      'objection_submitted',
+      null,
+      null,
+      'is pending',
+    ],
+    [
+      'taken back by mistake',
+      'objection_submitted',
+      'cancelled',
+      null,
+      'is pending',
+    ],
+    ['under review', 'under_review', null, null, 'Whether to object'],
+    [
+      'under review again after one',
+      'under_review',
+      'resolved',
+      'rejected',
+      'Whether to object',
+    ],
+    [
+      'upheld',
+      'objection_submitted',
+      'resolved',
+      'upheld',
+      'agreed to the objection',
+    ],
+    [
+      'partly upheld',
+      'objection_submitted',
+      'resolved',
+      'partly_upheld',
+      'agreed to part of the objection',
+    ],
+    ['rejected', 'objection_submitted', 'resolved', 'rejected', null],
+    ['withdrawn', 'objection_submitted', 'resolved', 'withdrawn', null],
+    [
+      'ended in another way',
+      'objection_submitted',
+      'resolved',
+      'other',
+      'another outcome',
+    ],
   ] as const)(
     'an objection that is %s',
-    async (_, disposition, state, blocks) => {
+    async (_, disposition, state, outcome, blocks) => {
       const c = await ready();
       await objection(disposition)(c);
       const [r] = await db
@@ -662,12 +727,14 @@ describe('what must wait', () => {
         await db.insert(drvObjections).values({
           rejectionId: r.id,
           state,
-          ...(state === 'resolved'
-            ? { outcome: 'rejected' as const, outcomeOn: today }
-            : {}),
+          ...(outcome ? { outcome, outcomeOn: today } : {}),
         });
-      expect((await release(c.id)).status).toBe(blocks ? 409 : 200);
-      if (blocks) return;
+      const released = await release(c.id);
+      expect(released.status).toBe(blocks ? 409 : 200);
+      if (blocks) {
+        expect(released.body.error).toContain(blocks);
+        return;
+      }
       await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
       expect((await firmPosted(c.id)).status).toBe(200);
       expect(await postedTask(c.id)).toBeUndefined();
@@ -820,25 +887,6 @@ describe('what must wait', () => {
           .update(claimsTable)
           .set({ submissionHold: 'manual_submission_required' })
           .where(eq(claimsTable.id, c.id)),
-    ],
-    [
-      'a decision nobody checked',
-      /waits to be checked/,
-      (c: { id: string }) =>
-        db.insert(payoutDecisions).values({
-          claimId: c.id,
-          receivedAt: today,
-          clientReviewBy: today,
-        }),
-    ],
-    [
-      'a decision on file',
-      /decision is on file/,
-      (c: { id: string }) =>
-        db
-          .update(claimCase)
-          .set({ decisionReceivedAt: new Date() })
-          .where(eq(claimCase.id, c.id)),
     ],
   ] as typeof BLOCKS)(
     '%s keeps held updates on hold',

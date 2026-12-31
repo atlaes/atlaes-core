@@ -5,6 +5,7 @@
 
 import type { DrvRejectionRow } from '../../drizzle/schema/drv-rejections';
 import type { IsoDate } from '../payout-flow/deadlines';
+import type { ObjectionOutcome } from '../../utils/objections';
 import type { Disposition } from '../../utils/rejections';
 import { objectionOf } from '../objections/state';
 
@@ -21,19 +22,36 @@ export const BLOCKING_OBJECTIONS: Partial<Record<Disposition, string>> = {
 };
 
 /**
+ * How a filed objection ended, when that still keeps the application from
+ * being filed again. Only one without success leaves the way free; "other"
+ * says nothing about it, so staff decide.
+ */
+const BLOCKING_OUTCOMES: Record<ObjectionOutcome, string | null> = {
+  upheld:
+    'The pension office agreed to the objection: the first application continues, record its new decision instead',
+  partly_upheld:
+    'The pension office agreed to part of the objection: the first application continues, record its new decision instead',
+  rejected: null,
+  withdrawn: null,
+  other:
+    'The objection ended with another outcome: if the application may be filed again, choose “No objection required” in the rejection',
+};
+
+/**
  * Why this rejection keeps the application from being filed again; null: it
  * does not. A filed objection counts until its outcome is recorded. Per
- * rejection: `objectionBlocksRefiling` (services/objections) is claim-wide.
+ * rejection: `objectionBlocksRefiling` (services/objections) is claim-wide
+ * and does not look at the outcome.
  */
 export async function blockingObjection(
   r: DrvRejectionRow,
   exec: any
 ): Promise<string | null> {
-  if (
-    r.disposition === 'objection_submitted' &&
-    (await objectionOf(r.id, exec))?.state === 'resolved'
-  )
-    return null;
+  if (r.disposition === 'objection_submitted') {
+    const objection = await objectionOf(r.id, exec);
+    if (objection?.state === 'resolved' && objection.outcome)
+      return BLOCKING_OUTCOMES[objection.outcome];
+  }
   return (r.disposition && BLOCKING_OBJECTIONS[r.disposition]) || null;
 }
 

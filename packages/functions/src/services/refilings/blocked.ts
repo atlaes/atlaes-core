@@ -27,6 +27,7 @@ import { fundsReceipts } from '../../drizzle/schema/payout-queue';
 import { documents } from '../../drizzle/schema/shared';
 import { checksOf } from '../claim-checks';
 import { endedState, type EndedState } from '../claim-ended';
+import { ClientUpdatesService } from '../client-updates';
 import { claimCase } from '../client-updates/case-columns';
 import { activeRequests } from '../client-requests/store';
 import { openCorrectionHold } from '../correction-hold-state';
@@ -274,6 +275,13 @@ export async function claimStops(
   out.push(...(await objections(claim.id, exec)));
   const paid = await paidOrDecided(claim.id, exec);
   if (paid) out.push(paid);
+  const decision = await ClientUpdatesService.decisionState(claim.id, exec);
+  if (decision === 'unchecked')
+    out.push(
+      'A refund decision waits to be checked: publish or reject it first'
+    );
+  else if (decision && !paid)
+    out.push('A refund decision is on file, so nothing goes on as before');
   return out;
 }
 

@@ -444,8 +444,6 @@ export async function heldUpdates(
   const filings = await filingsOf(claimId, exec);
   if (open.some((r) => filingOf(r, filings) === filing.number)) return null;
   const stops = await stopsOf(claimId, exec);
-  const untrue = await ClientUpdatesService.notWaiting(row, exec);
-  if (untrue) stops.push(`The client updates cannot go on: ${untrue}`);
   return {
     filing,
     answers: open,
