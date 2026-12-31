@@ -163,17 +163,18 @@ const draftPatchSchema = z.object({
 router.patch('/tasks/:taskId', validateUuidParams('taskId'), async (c) => {
   const parsed = await parseJson(c, draftPatchSchema);
   if (!parsed.ok) return parsed.res;
+  const taskId = c.req.param('taskId') as string;
   try {
     const { seenVersion, draftBody, draftSubject } = parsed.data;
     // A page from before this rule names no version. Its text may be older
     // than what the engine wrote.
     if (!seenVersion && (draftBody ?? draftSubject) !== undefined) {
-      const now = await ClientUpdatesService.getTask(c.req.param('taskId'));
+      const now = await ClientUpdatesService.getTask(taskId);
       if (historyOf(now?.variables ?? null).length)
         throw new Error(DRAFT_CHANGED);
     }
     const task = await ClientUpdatesService.updateTaskDraft(
-      c.req.param('taskId'),
+      taskId,
       parsed.data,
       actorOf(c)
     );

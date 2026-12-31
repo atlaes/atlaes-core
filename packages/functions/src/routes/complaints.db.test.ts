@@ -1052,9 +1052,9 @@ describe('how far the complaint call may be moved', () => {
       reason: 'Office closed',
     });
   /** The call, with a caller. */
-  async function handedOver(set: object = {}) {
+  async function handedOver(set: object = {}, callOn?: string) {
     const id = await newCase(set);
-    await sent(id);
+    await sent(id, { callOn });
     const [task] = await calls(id);
     await w.call('manager', 'POST', `/admin/staff-tasks/${task.id}/assign`, {
       ownerId: w.ids.caller,
@@ -1117,6 +1117,48 @@ describe('how far the complaint call may be moved', () => {
     );
     // After an answer the promised update does not limit the next step.
     expect((await log('caller', true, { dueDate: day(14) })).status).toBe(201);
+  });
+
+  it('the form proposes a day the same person may save', async () => {
+    const proposed = async (
+      who: Who,
+      id: string,
+      taskId: string,
+      reached: boolean
+    ) =>
+      (
+        await w.call(
+          who,
+          'GET',
+          `/admin/office-calls/claims/${id}/suggestion?itemKey=task:${taskId}&reached=${reached}&contactDate=${today}`
+        )
+      ).body.suggestion.dueDate as string;
+    for (const who of ['caller', 'case_manager'] as const) {
+      // Reached, the client was promised news in 9 days.
+      const a = await handedOver({ nextClientUpdateDue: day(9) });
+      expect((await proposed('manager', a.id, a.taskId, true)) > day(14)).toBe(
+        true
+      );
+      const next = await proposed(who, a.id, a.taskId, true);
+      expect(next > day(9) && next <= day(14)).toBe(true);
+      const saved = await logCall(who, a.id, a.taskId, {
+        next: { dueDate: next },
+      });
+      expect(saved.status).toBe(201);
+
+      // Nobody there, and the promised update is nearer than the next try.
+      const b = await handedOver({ nextClientUpdateDue: today }, today);
+      expect((await proposed('manager', b.id, b.taskId, false)) > today).toBe(
+        true
+      );
+      const retry = await proposed(who, b.id, b.taskId, false);
+      expect(retry).toBe(today);
+      const tried = await logCall(who, b.id, b.taskId, {
+        reached: false,
+        next: { dueDate: retry },
+      });
+      expect(tried.status).toBe(201);
+    }
   });
 
   it('other calls stay as they were', async () => {
