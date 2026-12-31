@@ -66,9 +66,7 @@ payments.post(
         return c.json({ success: false, error: error.message }, 503);
       }
       const message =
-        error instanceof Error
-          ? error.message
-          : 'Failed to create checkout session';
+        error instanceof Error ? error.message : 'Failed to create checkout session';
       const status = message.includes('already completed')
         ? 400
         : message === PAYMENT_PROCESSING_MESSAGE
@@ -110,8 +108,7 @@ payments.post(
       return c.json(
         {
           success: false,
-          error:
-            error instanceof Error ? error.message : 'Failed to verify session',
+          error: error instanceof Error ? error.message : 'Failed to verify session',
         },
         500
       );
