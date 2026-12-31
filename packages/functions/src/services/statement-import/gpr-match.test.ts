@@ -27,15 +27,6 @@ const gpr = (
   awardCents: null,
   ...more,
 });
-/** With the rule for a field that holds only the name switched on. */
-const named = (...args: Parameters<typeof match>) => {
-  NAME_RULE.nameAloneIsNoReference = true;
-  try {
-    return match(...args);
-  } finally {
-    NAME_RULE.nameAloneIsNoReference = false;
-  }
-};
 const match = (reference: string, cases: GprCandidate[], amountEur = 1000) =>
   matchGprCredit(
     { reference, payer: 'DRV Bund', amountCents: Math.round(amountEur * 100) },
@@ -174,7 +165,7 @@ describe('which GPR case a credit belongs to', () => {
       reason: 'case_not_open',
       suggestions: ['a'],
     });
-    expect(named('MICHAEL ANDERSON', [closed])).toMatchObject({
+    expect(match('MICHAEL ANDERSON', [closed])).toMatchObject({
       claimId: null,
       reason: 'case_not_open',
     });
@@ -219,16 +210,16 @@ describe('which GPR case a credit belongs to', () => {
 
   it('books a name with the verified amount to the cent', () => {
     const ready = { ...a, awardCents: 1845632 };
-    expect(named('ANDERSON MICHAEL', [ready, b], 18456.32)).toMatchObject({
+    expect(match('ANDERSON MICHAEL', [ready, b], 18456.32)).toMatchObject({
       claimId: 'a',
       reason: 'name+amount',
     });
-    expect(named('ANDERSON MICHAEL', [ready, b], 18456.33)).toMatchObject({
+    expect(match('ANDERSON MICHAEL', [ready, b], 18456.33)).toMatchObject({
       claimId: null,
       reason: 'name_other_amount',
       suggestions: ['a'],
     });
-    expect(named('ANDERSON MICHAEL', [a, b], 18456.32)).toMatchObject({
+    expect(match('ANDERSON MICHAEL', [a, b], 18456.32)).toMatchObject({
       claimId: null,
       reason: 'name_no_decision',
       suggestions: ['a'],
@@ -261,15 +252,14 @@ describe('which GPR case a credit belongs to', () => {
       `${ref} MICHAEL ANDERSON`,
       `ERSTATTUNG MICHAEL ANDERSON ${ref}`,
     ]) {
-      for (const m of [match(text, [ready, b]), named(text, [ready, b])]) {
-        expect(m.claimId).toBeNull();
-        expect([
-          'ref_unclear',
-          'az_unknown',
-          'vsnr_unknown',
-          'name_only',
-        ]).toContain(m.reason);
-      }
+      const m = match(text, [ready, b]);
+      expect(m.claimId).toBeNull();
+      expect([
+        'ref_unclear',
+        'az_unknown',
+        'vsnr_unknown',
+        'name_only',
+      ]).toContain(m.reason);
     }
   });
 
@@ -282,12 +272,72 @@ describe('which GPR case a credit belongs to', () => {
     '§ 210 ABS. 1',
     '1.000,00 EUR',
     'EUR 1.000,00',
-  ])('%s is no reference', (text) => {
+  ])('%s beside the name is more than the name', (text) => {
     const ready = { ...a, awardCents: 100000 };
-    expect(named(`MICHAEL ANDERSON ${text}`, [ready, b])).toMatchObject({
-      claimId: 'a',
+    expect(match(`MICHAEL ANDERSON ${text}`, [ready, b])).toMatchObject({
+      claimId: null,
+      reason: 'ref_unclear',
+      suggestions: ['a'],
+    });
+  });
+
+  it.each([
+    ['ANDERSON MICHAEL', 'Michael James', 'Anderson'],
+    ['Anderson, Michael', 'Michael James', 'Anderson'],
+    ['MICHAEL JAMES ANDERSON', 'Michael James', 'Anderson'],
+    ['MICHAEL ANDERSON / MICHAEL ANDERSON', 'Michael', 'Anderson'],
+    ['Müller, José', 'José', 'Müller'],
+    ['MUELLER JOSE', 'José', 'Müller'],
+    ['MULLER JOSE', 'José', 'Müller'],
+    ['VANDERBERG HANSPETER', 'Hans-Peter', 'van der Berg'],
+    ['MARIA GARCIA-LOPEZ', 'Maria', 'Garcia Lopez'],
+  ])('%s alone books %s %s with the verified amount', (text, first, last) => {
+    const c = gpr('c', first, last, { awardCents: 100000 });
+    expect(match(text, [c, b])).toMatchObject({
+      claimId: 'c',
       reason: 'name+amount',
     });
+    expect(match(text, [c, b], 1000.01).claimId).toBeNull();
+    expect(match(text, [{ ...c, awardCents: null }, b]).claimId).toBeNull();
+  });
+
+  it.each([
+    [
+      'another middle name',
+      'MICHAEL PAUL ANDERSON',
+      'Michael James',
+      'Anderson',
+    ],
+    ['an initial for the first name', 'M ANDERSON', 'Michael', 'Anderson'],
+    ['a further initial', 'MICHAEL J ANDERSON', 'Michael James', 'Anderson'],
+    ['an initial on file', 'M ANDERSON', 'M', 'Anderson'],
+    ['a part of the surname', 'MICHAEL ANDERS', 'Michael', 'Anderson'],
+    ['a longer surname', 'MICHAEL ANDERSONS', 'Michael', 'Anderson'],
+    ['a longer first name', 'MICHAELA ANDERSON', 'Michael', 'Anderson'],
+    ['the surname alone', 'ANDERSON', 'Michael', 'Anderson'],
+    ['the first name alone', 'MICHAEL', 'Michael', 'Anderson'],
+    ['the shorter surname on file', 'MARIA GARCIA LOPEZ', 'Maria', 'Garcia'],
+    [
+      'the shorter surname in the text',
+      'MARIA GARCIA',
+      'Maria',
+      'Garcia Lopez',
+    ],
+    ['a second person', 'MICHAEL ANDERSON MEI CHEN', 'Michael', 'Anderson'],
+    ['another script', 'MICHAEL ANDERSON Иван', 'Michael', 'Anderson'],
+    ['an unreadable sign', 'MICHAEL ANDERSON \uFFFD', 'Michael', 'Anderson'],
+    ['question marks', 'MICHAEL ANDERSON ??', 'Michael', 'Anderson'],
+  ])('%s goes to a person', (_what, text, first, last) => {
+    const c = gpr('c', first, last, { awardCents: 100000 });
+    expect(match(text, [c, b]).claimId).toBeNull();
+  });
+
+  it('never picks the shorter of two compound surnames', () => {
+    const short = gpr('s', 'Maria', 'Garcia', { awardCents: 100000 });
+    const long = gpr('l', 'Maria', 'Garcia Lopez', { awardCents: 200000 });
+    for (const text of ['MARIA GARCIA LOPEZ', 'GARCIA LOPEZ MARIA'])
+      expect(match(text, [short, long]).claimId).toBeNull();
+    expect(match('MARIA GARCIA', [short, long]).claimId).toBeNull();
   });
 
   it.each([
@@ -297,25 +347,31 @@ describe('which GPR case a credit belongs to', () => {
     'MICHAEL ANDERSON X',
   ])('%s: words without a number are a reference nobody knows', (text) => {
     const ready = { ...a, awardCents: 100000 };
-    for (const m of [match(text, [ready, b]), named(text, [ready, b])]) {
-      expect(m.claimId).toBeNull();
-      expect(m.suggestions).toEqual(['a']);
+    const m = match(text, [ready, b]);
+    expect(m.claimId).toBeNull();
+    expect(m.suggestions).toEqual(['a']);
+  });
+
+  it('books nothing on name and amount when the rule is switched off', () => {
+    const ready = { ...a, awardCents: 100000 };
+    expect(NAME_RULE.nameAloneIsNoReference).toBe(true);
+    NAME_RULE.nameAloneIsNoReference = false;
+    try {
+      expect(match('MICHAEL ANDERSON', [ready, b])).toMatchObject({
+        claimId: null,
+        reason: 'ref_unclear',
+        suggestions: ['a'],
+      });
+    } finally {
+      NAME_RULE.nameAloneIsNoReference = true;
     }
   });
 
-  it('nothing is booked on name and amount while the rule is off', () => {
-    const ready = { ...a, awardCents: 100000 };
-    expect(NAME_RULE.nameAloneIsNoReference).toBe(false);
-    expect(match('MICHAEL ANDERSON', [ready, b])).toMatchObject({
+  it.each(['', '  ', '-', '. / -'])('"%s" names nobody', (empty) => {
+    expect(match(empty, [{ ...a, awardCents: 100000 }, b])).toMatchObject({
       claimId: null,
-      reason: 'ref_unclear',
-      suggestions: ['a'],
+      reason: 'none',
     });
-    for (const empty of ['', '  ', '-', '. / -'])
-      expect(match(empty, [ready, b])).toMatchObject({
-        claimId: null,
-        reason: 'none',
-      });
   });
 
   it('reads an Aktenzeichen with a long dash and a VSNR with dashes', () => {
@@ -356,7 +412,7 @@ describe('which GPR case a credit belongs to', () => {
     const one = gpr('1', 'Mei', 'Chen', { awardCents: 1845632 });
     const two = gpr('2', 'Mei', 'Chen', { awardCents: 1287419 });
     const credit = (cases: GprCandidate[]) =>
-      named('MEI CHEN', cases, 18456.32);
+      match('MEI CHEN', cases, 18456.32);
     expect(credit([one, two]).claimId).toBe('1');
     expect(credit([one, { ...two, awardCents: null }])).toMatchObject({
       claimId: null,

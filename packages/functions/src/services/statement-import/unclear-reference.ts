@@ -74,15 +74,6 @@ function without(text: string, known: string[]): string {
 export const hasReferenceText = (reference: string | null): boolean =>
   /[\p{L}\p{N}]/u.test(reference ?? '');
 
-/** More than what is known (names), days and amounts, also only a word. */
-export const hasOtherText = (text: string, known: string[]): boolean =>
-  hasReferenceText(
-    without(
-      text,
-      known.flatMap((k) => [k, ...normalizeText(k).split(' ')])
-    )
-  );
-
 /** Anything that may be a reference is left in the text. */
 export function hasUnclearReference(text: string, known: string[]): boolean {
   const rest = without(text, known);

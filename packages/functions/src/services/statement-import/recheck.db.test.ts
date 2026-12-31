@@ -11,7 +11,6 @@ import { statementLines } from '../../drizzle/schema/payout-queue';
 import { moneyWorld } from '../../test/money';
 import { setInvoiceProviderForTests } from '../invoicing';
 import { PayoutFlowService } from '../payout-flow';
-import { NAME_RULE } from './gpr-match';
 import { StatementImportService } from '.';
 import { listStatements } from './overview';
 import { similarCredits } from './duplicates';
@@ -44,37 +43,49 @@ afterAll(async () => {
 });
 
 describe('name and amount without a reference', () => {
-  it('stay with a person, also when the decision agrees', async () => {
+  it('any other word beside the name keeps it with a person', async () => {
     const c = await w.newCase();
-    const { lines } = await w.credits([
-      [`Rente Erstattung ${c.name}`, 4300],
-      [c.name, 4300],
-    ]);
+    const { lines } = await w.credits([[`Rente Erstattung ${c.name}`, 4300]]);
     await w.decide(c.id, 4300);
     await recheck();
-    for (const id of lines)
-      expect(await w.line(id)).toMatchObject({
-        status: 'unmatched',
-        matchReason: 'ref_unclear',
-        suggestedClaimIds: [c.id],
-      });
+    expect(await w.line(lines[0])).toMatchObject({
+      status: 'unmatched',
+      matchReason: 'ref_unclear',
+      suggestedClaimIds: [c.id],
+    });
+    expect(await w.releases(c.id)).toHaveLength(0);
+  });
+
+  it('a suspected duplicate of the first credit waits for a person', async () => {
+    const c = await w.newCase();
+    const first = await w.credits([[c.name, 4310]]);
+    const second = await w.credits([[c.name, 4310]]);
+    await w.decide(c.id, 4310);
+    await recheck();
+    expect(await w.line(first.lines[0])).toMatchObject({
+      status: 'matched',
+      matchReason: 'name+amount',
+    });
+    expect((await w.line(second.lines[0])).status).toBe('unmatched');
+    expect(await w.releases(c.id)).toHaveLength(1);
+  });
+
+  it('a credit like one handled outside is not booked', async () => {
+    const c = await w.newCase();
+    const first = await w.credits([[c.name, 4320]]);
+    await db
+      .update(statementLines)
+      .set({ status: 'outside' })
+      .where(eq(statementLines.id, first.lines[0]));
+    const second = await w.credits([[c.name, 4320]]);
+    await w.decide(c.id, 4320);
+    await recheck();
+    expect((await w.line(second.lines[0])).status).toBe('unmatched');
     expect(await w.releases(c.id)).toHaveLength(0);
   });
 });
 
-/** The rule for a field that holds only the name is off; these keep it safe. */
-const withNameRule = () => {
-  beforeAll(() => {
-    NAME_RULE.nameAloneIsNoReference = true;
-  });
-  afterAll(() => {
-    NAME_RULE.nameAloneIsNoReference = false;
-  });
-};
-
 describe('a published decision', () => {
-  withNameRule();
-
   it('books the credit that waited for it, once, with the evidence', async () => {
     const c = await w.newCase();
     const { lines } = await w.credits([[c.name, 4321.5]]);
@@ -164,8 +175,6 @@ describe('a published decision', () => {
 });
 
 describe('a corrected decision', () => {
-  withNameRule();
-
   it('settles a known difference only when a manager corrected it', async () => {
     const [a, b] = [await w.newCase(), await w.newCase()];
     const { lines } = await w.credits([

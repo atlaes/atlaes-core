@@ -9,8 +9,8 @@
  *    also no further given name or surname;
  *  - `vsnr+name`: the VSNR of exactly one open case in the same way, and no
  *    Aktenzeichen, not even one that cannot be read (VSNR_WITH_NAME_BOOKS);
- *  - `name+amount`, switched off (NAME_RULE): nothing in the field for the
- *    reference but the full name of the customer, days and amounts, and a verified decision on that very case whose
+ *  - `name+amount` (NAME_RULE): nothing in the field for the reference but
+ *    the full name of the customer, and a verified decision on that very case whose
  *    payable amount is the credit to the cent. With several people of that
  *    name every one of them needs a verified decision, and one amount fits.
  *
@@ -34,7 +34,6 @@ import {
   type MatchReason,
 } from './match';
 import {
-  hasOtherText,
   hasReferenceText,
   hasSecondReference,
   hasUnclearReference,
@@ -57,12 +56,12 @@ export const VSNR_WITH_NAME_BOOKS = true;
 
 /**
  * May a credit be booked on name and amount when the field for the reference
- * holds nothing but the customer's name? Off: only an empty field counts as
- * "no reference", and an empty field names nobody. So no credit is booked on
- * name and amount, and staff get the case as a suggestion. On: the rule of
- * the handover for texts without an identifier. Any other word stops it.
+ * holds nothing but the customer's name? On: the handover's rule for
+ * "neither identifier present". Any other word, number or sign that cannot
+ * be read stops it. Off: only an empty field is "no reference", and staff
+ * get the case as a suggestion.
  */
-export const NAME_RULE = { nameAloneIsNoReference: false };
+export const NAME_RULE = { nameAloneIsNoReference: true };
 
 export interface GprCandidate extends MatchCandidate {
   /** False: another service of ATLAES. */
@@ -202,6 +201,33 @@ export function nameFit(
         }
   }
   return seen ? 'unclear' : 'none';
+}
+
+/**
+ * The text is made of the names of these people and nothing else, in the
+ * spellings nameFit() knows. A letter of another script, or what a bank
+ * writes for a character it cannot print, is something else.
+ */
+export function onlyNames(
+  text: string,
+  people: { firstName: string | null; lastName: string | null }[]
+): boolean {
+  if (/[^\p{Script=Latin}\p{M}\s.,;:/'’`´()+\-\u2010-\u2015]/u.test(text))
+    return false;
+  const words = normalizeText(text).trim().split(' ');
+  const names = people
+    .flatMap((p) => [
+      ...(p.firstName ?? '').trim().split(/\s+/),
+      p.lastName ?? '',
+    ])
+    .map(spellings)
+    .filter((n) => n.length);
+  const reached = new Set([0]);
+  for (let at = 0; at < words.length; at++)
+    if (reached.has(at))
+      for (const n of names)
+        for (const end of endsOf(words, at, n)) reached.add(end);
+  return reached.has(words.length);
 }
 
 // ------------------------------------------------------------- references
@@ -470,14 +496,14 @@ export function matchGprCredit(
   const names = named.flatMap((c) => [c.firstName ?? '', c.lastName ?? '']);
   if (
     (NAME_RULE.nameAloneIsNoReference
-      ? hasOtherText(text, names)
+      ? !onlyNames(text, named)
       : hasReferenceText(text)) ||
     hasUnclearReference(text, names) ||
     hasSecondReference(line.payer, [])
   )
     return stays(
       'ref_unclear',
-      'The text has a reference that leads to no case, so name and amount do not decide.'
+      'The text has more than the name, and it leads to no case. So name and amount do not decide.'
     );
   if (named.some((c) => compared.get(c.claimId)!.name !== 'full'))
     return stays(
