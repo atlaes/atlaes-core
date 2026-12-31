@@ -107,6 +107,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'customer.contact',
     targetWorkingDays: 0,
   },
+  // The reminders did not help, or "I need help" beside the A1002
+  // (services/client-reminders).
+  document_follow_up: {
+    label: 'Follow up on incomplete application',
+    capability: 'customer.contact',
+    targetWorkingDays: 0,
+  },
   // Approved GPR claim whose filing date has come: a person releases it
   // (services/staff-tasks/release-ready.ts).
   firm_release: {
@@ -186,6 +193,7 @@ export type StaffTaskSource =
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'client_reminder'
   | 'firm_release'
   | 'senior_review'
   | 'privacy_request'

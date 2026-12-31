@@ -18,6 +18,7 @@ import {
   identityStepView,
   type IdentityStepView,
 } from '../services/identity-window/state';
+import { identityQuestionRoutes } from './document-reminders';
 import identityStepRoutes from './identity-step';
 import { isOrderFirst } from '../services/orders';
 import {
@@ -1426,5 +1427,7 @@ claims.get(
 
 // "Has anything changed?" and "Resend email" of the identity step.
 claims.route('/', identityStepRoutes);
+// "I need help" and "I need more time" beside the certificate.
+claims.route('/', identityQuestionRoutes);
 
 export default claims;

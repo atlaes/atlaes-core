@@ -226,6 +226,7 @@ describe('targets', () => {
       internal_review: 1,
       senior_review: 1,
       client_request: 0,
+      document_follow_up: 0,
       identity_change_review: 1,
       firm_release: 1,
     });

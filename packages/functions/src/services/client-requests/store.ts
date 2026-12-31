@@ -211,6 +211,11 @@ export async function settled(
   if (opts.movedDate)
     await StaffTaskSources.requestsChanged(tx, claimId, who, opts);
   await StaffTaskSources.reviewChanged(tx, claimId, who);
+  if (request.kind === 'evidence') {
+    // Loaded on use: that folder imports this one.
+    const { syncReminderTasks } = await import('../client-reminders/follow-up');
+    await syncReminderTasks(tx, claimId, who);
+  }
 }
 
 const askedReason = (r: Pick<ClientRequestRow, 'kind'>) =>

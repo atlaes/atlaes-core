@@ -58,6 +58,10 @@
  *   step of an order opens, and from when on the invitation is e-mailed
  *   (GPR; default 45 days, no e-mail; services/identity-window).
  *
+ * - "document_reminders": the days of the reminders for the A1002 and for
+ *   other documents, and from when on they are sent (GPR; default off;
+ *   services/client-reminders).
+ *
  * - "application_reminders": when the two reminders for an unfinished
  *   application go out, and from when on (GPR; default 24 hours and 7 days,
  *   off; services/application-reminders).
@@ -494,6 +498,36 @@ export type ApplicationRemindersSetting = z.output<
 export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
   applicationRemindersSettingSchema.parse({});
 
+const reminderSequence = (
+  first: [number, number, number],
+  followUpDay: number
+) => {
+  const day = z.number().int().min(1).max(365);
+  return z
+    .object({
+      /** Calendar days after the request, for the three e-mails. */
+      days: z.tuple([day, day, day]).default(first),
+      /** The day of the staff task. */
+      followUpDay: day.default(followUpDay),
+      /** Sends what falls due on or after this day; null = off. */
+      startsOn: realDate.nullable().default(null),
+    })
+    .refine(
+      ({ days: [a, b, c], followUpDay: end }) => a < b && b < c && c < end,
+      { message: 'Each day has to be later than the one before' }
+    )
+    .default({});
+};
+export const documentRemindersSettingSchema = z.object({
+  a1002: reminderSequence([7, 14, 28], 35),
+  evidence: reminderSequence([3, 7, 14], 21),
+});
+export type DocumentRemindersSetting = z.output<
+  typeof documentRemindersSettingSchema
+>;
+export const DEFAULT_DOCUMENT_REMINDERS: DocumentRemindersSetting =
+  documentRemindersSettingSchema.parse({});
+
 export const letterTranslationSettingSchema = z.object({
   /** Off: no letter text is sent to the translation service. */
   enabled: z.boolean().default(false),
@@ -558,6 +592,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   pension_office_call: taskOwner,
   /** "I need help" and "I need more time". */
   client_request: taskOwner,
+  /** The client still owes documents after three reminders. */
+  document_follow_up: taskOwner,
   /** Approved, and the filing date has come. */
   firm_release: taskOwner,
 });
@@ -590,6 +626,7 @@ export const staffTaskTargetsSettingSchema = z.object({
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
+  document_follow_up: taskTarget('document_follow_up'),
   firm_release: taskTarget('firm_release'),
 });
 export type StaffTaskTargetsSetting = z.output<
@@ -790,6 +827,11 @@ const SETTINGS = {
     label: 'Reminders for unfinished applications (GPR)',
     schema: applicationRemindersSettingSchema,
     fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
+  },
+  document_reminders: {
+    label: 'Reminders for missing documents (GPR)',
+    schema: documentRemindersSettingSchema,
+    fallback: DEFAULT_DOCUMENT_REMINDERS as unknown,
   },
   review_invitation: {
     label: 'Review invitation destination (GPR)',
@@ -1119,6 +1161,17 @@ export class OpsSettingsService {
     } catch (error) {
       logger.error('[OpsSettings] load failed', toErrorMeta(error));
       return DEFAULT_APPLICATION_REMINDERS;
+    }
+  }
+
+  /** When it cannot be read: off, so nothing goes out. */
+  static async documentReminders(): Promise<DocumentRemindersSetting> {
+    try {
+      return view('document_reminders', await load())
+        .value as DocumentRemindersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS;
     }
   }
 

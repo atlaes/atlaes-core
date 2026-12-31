@@ -472,7 +472,10 @@ async function eligibilityAsked(claimId: string): Promise<boolean> {
 }
 
 /** Not while the claim is held or staff paused contact: a later run asks again. */
-async function onHold(claim: ClaimRow, today: IsoDate): Promise<boolean> {
+export async function onHold(
+  claim: ClaimRow,
+  today: IsoDate
+): Promise<boolean> {
   return (
     !!claim.submissionHold ||
     isContactPaused(claim, today) ||

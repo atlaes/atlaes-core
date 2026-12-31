@@ -968,6 +968,11 @@ export class StaffTaskSources {
         const { syncIdentityTask } = await import('../identity-window');
         return syncIdentityTask(exec, sourceId, by);
       }
+      case 'client_reminder': {
+        const { syncReminderTasks } =
+          await import('../client-reminders/follow-up');
+        return syncReminderTasks(exec, sourceId, by);
+      }
       case 'client_request': {
         if (task.claimId) return this.requestsChanged(exec, task.claimId, by);
         return guarded(exec, 'request gone', { sourceId }, async (tx) => {
@@ -1122,6 +1127,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
     'It closes when you settle the request under “Requests to the client” on the claim.',
+  client_reminder:
+    'It closes when the documents arrive, or when you record the follow-up under “Document reminders” on the claim.',
   firm_release:
     'It closes when you release the case to the law firm in the ATLAES check.',
   claim_upload:

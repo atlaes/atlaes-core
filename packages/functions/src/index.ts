@@ -65,6 +65,7 @@ import identityWindowAdmin from './routes/identity-window-admin';
 import applicationReminders, {
   applicationRemindersAdmin,
 } from './routes/application-reminders';
+import documentRemindersAdmin from './routes/document-reminders';
 import correctionHoldsAdmin from './routes/correction-holds-admin';
 import identityCorrectionsAdmin from './routes/identity-corrections-admin';
 import clientRequestsAdmin from './routes/client-requests-admin';
@@ -150,6 +151,7 @@ app.route('/api/admin/client-requests', clientRequestsAdmin);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);
+app.route('/api/admin/document-reminders', documentRemindersAdmin);
 app.route('/api/admin/rejections', rejectionsAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);

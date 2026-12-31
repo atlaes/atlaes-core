@@ -99,7 +99,7 @@ const TYPE_FILTERS: TypeFilter[] = [
   {
     key: 'documents',
     label: 'Documents',
-    types: ['correction_review', 'upload_check'],
+    types: ['correction_review', 'upload_check', 'document_follow_up'],
   },
   {
     key: 'applications',

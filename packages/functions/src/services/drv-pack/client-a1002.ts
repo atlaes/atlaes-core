@@ -12,6 +12,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
+import { recordA1002Issued } from '../client-reminders/deliveries';
 import { identityStepRefusal } from '../order-papers';
 import { countryIso, countryNameDe } from '../law-firm-pack';
 import { COUNTRY_NAME_DE } from './register';
@@ -154,6 +155,7 @@ export async function buildClientA1002(
 
   const { doc, language } = await buildA1002(data);
   const bytes = await doc.save();
+  await recordA1002Issued(claimId, userId, data);
   // The first download is what the identity step's old "form downloaded"
   // flag recorded; keep it for ops.
   await db

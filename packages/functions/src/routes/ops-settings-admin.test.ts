@@ -110,6 +110,7 @@ describe('admin ops settings', () => {
       'payout_completion',
       'identity_window',
       'application_reminders',
+      'document_reminders',
       'review_invitation',
       'refund_confirmation',
       'staff_task_owners',

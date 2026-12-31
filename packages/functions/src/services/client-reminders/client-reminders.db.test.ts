@@ -1,0 +1,597 @@
+/**
+ * Reminders for the A1002 (to-do 47) and for other documents of the first
+ * application (48), against PostgreSQL. The days are played with `now`;
+ * mails and S3 are stubbed.
+ */
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+import { db } from '../../utils/db';
+import { claimsTable } from '../../drizzle/schema/claims';
+import {
+  clientRequestEvents,
+  clientRequests,
+} from '../../drizzle/schema/client-requests';
+import {
+  clientFormDeliveries,
+  clientReminderItems,
+  clientReminderMessages,
+} from '../../drizzle/schema/document-reminders';
+import { identityWindows } from '../../drizzle/schema/identity-windows';
+import { privacyRequests } from '../../drizzle/schema/privacy';
+import { refundOrders } from '../../drizzle/schema/refund-orders';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
+import claimsRouter from '../../routes/claims';
+import remindersAdmin from '../../routes/document-reminders';
+import { gprOrders, requestsAs, type TestClaim } from '../../test/gpr-order';
+import { StaffRolesService } from '../staff-roles';
+import {
+  answerRequest,
+  askForHelp,
+  askForMoreTime,
+} from '../client-requests/client';
+import {
+  closeRequest,
+  openRequest,
+  reopenRequest,
+  type NewRequest,
+} from '../client-requests/store';
+import * as mail from '../email';
+import {
+  DEFAULT_DOCUMENT_REMINDERS,
+  OpsSettingsService,
+} from '../ops-settings';
+import * as rawMail from '../payout-emails/send';
+import { addDaysIso, todayBerlin } from '../payout-flow/deadlines';
+import { StaffTaskSources } from '../staff-tasks/sources';
+import { runDocumentReminders } from './index';
+
+const g = gprOrders('reminders');
+let sent: { to: string; subject: string; text: string }[] = [];
+let sending: ReturnType<typeof vi.spyOn>;
+
+const at = (day: string) => new Date(`${day}T07:30:00Z`);
+const switchOn = (startsOn: string | null) =>
+  vi.spyOn(OpsSettingsService, 'documentReminders').mockResolvedValue({
+    a1002: { ...DEFAULT_DOCUMENT_REMINDERS.a1002, startsOn },
+    evidence: { ...DEFAULT_DOCUMENT_REMINDERS.evidence, startsOn },
+  });
+
+beforeEach(() => {
+  sent = [];
+  vi.spyOn(mail, 'sendOpsClaimAttentionEmail').mockResolvedValue(true as never);
+  vi.spyOn(mail, 'sendOpsLawFirmActivityEmail').mockResolvedValue(
+    true as never
+  );
+  sending = vi.spyOn(rawMail, 'sendRawPayoutEmail').mockImplementation((async (
+    m: any
+  ) => {
+    sent.push(m);
+    return true;
+  }) as never);
+  switchOn('2027-01-01');
+});
+afterEach(() => vi.restoreAllMocks());
+afterAll(() => g.cleanUp());
+
+async function ordered(day = '2027-02-15'): Promise<TestClaim> {
+  const c = await g.readyToOrder();
+  await g.order(c);
+  await db
+    .update(refundOrders)
+    .set({ placedAt: at(day) })
+    .where(eq(refundOrders.claimId, c.claimId));
+  return c;
+}
+/** Runs the job on each of these days; returns "day: what happened". */
+async function play(c: TestClaim, from: string, days: number) {
+  const log: string[] = [];
+  for (let i = 0; i < days; i++) {
+    const day = addDaysIso(from, i);
+    const before = sent.length;
+    const r = await runDocumentReminders(at(day), [c.claimId]);
+    for (const m of sent.slice(before)) log.push(`${day} ${m.subject}`);
+    if (r.followUps) log.push(`${day} task`);
+  }
+  return log;
+}
+const tasks = (c: TestClaim) =>
+  db
+    .select()
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, c.claimId),
+        eq(staffTasks.type, 'document_follow_up')
+      )
+    );
+const openTasks = async (c: TestClaim) =>
+  (await tasks(c)).filter((t: any) => t.status === 'open');
+const itemsIn = (c: TestClaim) =>
+  db
+    .select()
+    .from(clientReminderItems)
+    .where(eq(clientReminderItems.claimId, c.claimId));
+const client = (c: TestClaim) => requestsAs('/claims', claimsRouter, c.user);
+
+const SUBJECTS = {
+  d7before: 'One more step before we can file your pension refund claim',
+  d7: 'A quick reminder about your identity certificate',
+  d14: 'Do you need help confirming your identity?',
+  d28: 'Do you need more time to complete your identity confirmation?',
+  o3: 'A few more steps to complete your pension refund application',
+  o7: 'Do you need help with your documents?',
+  o14: 'Do you need a little more time?',
+};
+
+/** Asked for by staff on this day. */
+async function ask(c: TestClaim, day: string, over: Partial<NewRequest> = {}) {
+  return db.transaction(async (tx: any) => {
+    const { request } = await openRequest(
+      tx,
+      {
+        claimId: c.claimId,
+        kind: 'evidence',
+        title: 'Payslip 2019',
+        text: 'Please upload one payslip from 2019.',
+        ...over,
+      },
+      { actorId: null }
+    );
+    await tx
+      .update(clientRequestEvents)
+      .set({ createdAt: at(day) })
+      .where(eq(clientRequestEvents.requestId, request.id));
+    return request.id as string;
+  });
+}
+/** Leaves only the other documents: the certificate is on file. */
+const withCertificate = async (c: TestClaim) => {
+  await g.upload(c.user.id, c.claimId, 'certified_id_form');
+};
+
+// ------------------------------------------------------------- the A1002
+
+it('the example of the handover: 22 Feb, 1 Mar, 15 Mar and one task', async () => {
+  const c = await ordered();
+  expect(await play(c, '2027-02-15', 45)).toEqual([
+    `2027-02-22 ${SUBJECTS.d7before}`,
+    `2027-03-01 ${SUBJECTS.d14}`,
+    `2027-03-15 ${SUBJECTS.d28}`,
+    '2027-03-22 task',
+  ]);
+  expect(sent[0].to).toBe(c.user.email);
+  expect(sent[0].text).toContain('Hi Juan,');
+  expect(sent[0].text).toContain(`/claims/${c.claimId}`);
+  expect(sent[0].text).not.toContain('undefined');
+  const [task, ...more] = await openTasks(c);
+  expect(more).toEqual([]);
+  expect(task.title).toBe(
+    'Follow up on incomplete application: identity confirmation'
+  );
+  expect(task.detail).toContain('asked for on 15 February 2027');
+  expect(task.detail).toContain(
+    'Reminders sent: 22 February 2027, 1 March 2027, 15 March 2027.'
+  );
+});
+
+it('switched off: nothing is written, sent or opened', async () => {
+  switchOn(null);
+  const c = await ordered();
+  expect(await play(c, '2027-02-22', 1)).toEqual([]);
+  expect(await play(c, '2027-03-22', 1)).toEqual([]);
+  expect(await itemsIn(c)).toEqual([]);
+});
+
+it('a case past its days at the start gets nothing for them', async () => {
+  switchOn('2027-03-02');
+  const c = await ordered();
+  expect(await play(c, '2027-03-02', 30)).toEqual([
+    `2027-03-15 ${SUBJECTS.d28}`,
+    '2027-03-22 task',
+  ]);
+  switchOn('2027-04-10');
+  const old = await ordered();
+  expect(await play(old, '2027-04-10', 5)).toEqual([]);
+  expect(await tasks(old)).toEqual([]);
+});
+
+it('two runs at once and a second run send one e-mail', async () => {
+  const c = await ordered();
+  await Promise.all([
+    runDocumentReminders(at('2027-02-22'), [c.claimId]),
+    runDocumentReminders(at('2027-02-22'), [c.claimId]),
+  ]);
+  await runDocumentReminders(at('2027-02-22'), [c.claimId]);
+  await runDocumentReminders(at('2027-02-23'), [c.claimId]);
+  expect(sent).toHaveLength(1);
+});
+
+it('a failed e-mail is tried on the next day, not later', async () => {
+  const c = await ordered();
+  sending.mockResolvedValue(false as never);
+  const r = await runDocumentReminders(at('2027-02-22'), [c.claimId]);
+  expect(r).toMatchObject({ due: 1, sent: 0, failed: 1 });
+  expect(
+    await db
+      .select()
+      .from(clientReminderMessages)
+      .where(eq(clientReminderMessages.claimId, c.claimId))
+  ).toEqual([]);
+  sending.mockImplementation((async (m: any) => !!sent.push(m)) as never);
+  expect(await play(c, '2027-02-23', 1)).toHaveLength(1);
+});
+
+it('nothing once the certificate is on file, and the task closes', async () => {
+  const c = await ordered();
+  await runDocumentReminders(at('2027-03-22'), [c.claimId]);
+  expect(await openTasks(c)).toHaveLength(1);
+  // The upload itself closes it, through the client's own route.
+  const id = await g.upload(c.user.id, c.claimId, 'certified_id_form');
+  const { onOrderPaperReceived } = await import('../order-papers');
+  await onOrderPaperReceived(c.claimId, 'certified_id_form', {
+    userId: c.user.id,
+    documentId: id,
+    fileName: 'a1002.pdf',
+  });
+  expect(await openTasks(c)).toEqual([]);
+  expect(await play(c, '2027-03-23', 3)).toEqual([]);
+  expect((await itemsIn(c))[0].inactiveSince).toBe('2027-03-23');
+});
+
+it('an early order counts from the invitation, not from the order', async () => {
+  const c = await ordered('2026-12-01');
+  await db
+    .update(claimsTable)
+    .set({ fileFrom: '2027-04-01' })
+    .where(eq(claimsTable.id, c.claimId));
+  const window = (set: object) =>
+    db
+      .insert(identityWindows)
+      .values({ claimId: c.claimId, waited: true, ...set })
+      .onConflictDoUpdate({ target: identityWindows.claimId, set });
+  await window({ waited: true });
+  // The step is open since 15 February, but nobody has asked the client.
+  expect(await play(c, '2027-02-10', 20)).toEqual([]);
+  await window({ invitedAt: at('2027-03-02'), invitedFileFrom: '2027-04-01' });
+  expect(await play(c, '2027-03-02', 10)).toEqual([
+    `2027-03-09 ${SUBJECTS.d7before}`,
+  ]);
+  // A reported change is with staff: no e-mail until they checked it.
+  const changes = { residence: true, citizenship: false, work: false };
+  await window({ answeredAt: at('2027-03-12'), changes });
+  expect(await play(c, '2027-03-12', 10)).toEqual([]);
+  await window({ checkedAt: at('2027-03-22') });
+  expect(await play(c, '2027-03-22', 40)).toEqual([
+    `2027-04-05 ${SUBJECTS.d14}`,
+    `2027-04-19 ${SUBJECTS.d28}`,
+    '2027-04-26 task',
+  ]);
+});
+
+it('held, on a break or with a privacy request: no e-mail', async () => {
+  const set = (c: TestClaim, values: object) =>
+    db
+      .update(claimsTable)
+      .set(values as never)
+      .where(eq(claimsTable.id, c.claimId));
+  const c = await ordered();
+  await set(c, { submissionHold: 'manual_submission_required' });
+  expect(await play(c, '2027-02-22', 1)).toEqual([]);
+  expect(await play(c, '2027-03-22', 1)).toEqual([]);
+  // The task follows once the hold ends.
+  await set(c, { submissionHold: null });
+  expect(await play(c, '2027-03-25', 1)).toEqual(['2027-03-25 task']);
+
+  const p = await ordered();
+  await db.insert(privacyRequests).values({
+    kind: 'access',
+    claimId: p.claimId,
+    userId: p.user.id,
+    personEmail: p.user.email,
+    receivedOn: '2027-02-01',
+    receivedVia: 'email',
+    responseDueOn: '2027-03-01',
+  } as never);
+  expect(await play(p, '2027-02-22', 1)).toEqual([]);
+  expect(await play(p, '2027-03-22', 1)).toEqual(['2027-03-22 task']);
+  await db
+    .delete(privacyRequests)
+    .where(eq(privacyRequests.claimId, p.claimId));
+});
+
+it('the wording follows what the client really downloaded', async () => {
+  const deliveries = (c: TestClaim) =>
+    db
+      .select()
+      .from(clientFormDeliveries)
+      .where(eq(clientFormDeliveries.claimId, c.claimId));
+  // Asked for, never confirmed: neutral.
+  const c = await ordered();
+  expect((await client(c)(`/${c.claimId}/forms/a1002`)).status).toBe(200);
+  expect((await deliveries(c))[0].confirmedAt).toBeNull();
+  await play(c, '2027-02-22', 1);
+  expect(sent[0].subject).toBe(SUBJECTS.d7);
+  expect(sent[0].text).toContain('If you still need the form');
+  // Received by the browser: "already had it confirmed?".
+  const posted = await client(c)(`/${c.claimId}/identity-form-downloaded`, {});
+  expect(posted.status).toBe(200);
+  expect((await deliveries(c))[0].confirmedAt).not.toBeNull();
+  await play(c, '2027-03-01', 1);
+  expect(sent[1].text).toContain('View instructions and upload certificate');
+  // The details changed: the client has an old version.
+  const d = await ordered();
+  await client(d)(`/${d.claimId}/forms/a1002`);
+  await client(d)(`/${d.claimId}/identity-form-downloaded`, {});
+  await play(d, '2027-02-22', 1);
+  expect(sent[2].text).toContain('leave section A3 unsigned');
+  await db
+    .update(claimsTable)
+    .set({ currentCity: 'Another City' })
+    .where(eq(claimsTable.id, d.claimId));
+  await play(d, '2027-03-01', 1);
+  expect(sent[3].text).toContain('If you still need the form');
+});
+
+// ------------------------------------------- help and more time (A1002)
+
+it('"I need help" opens one task at once, also when switched off', async () => {
+  switchOn(null);
+  const c = await ordered(addDaysIso(todayBerlin(), -2));
+  const other = await g.newUser();
+  const stranger = requestsAs('/claims', claimsRouter, other);
+  const path = `/${c.claimId}/identity`;
+  expect((await stranger(`${path}/help`, {})).status).toBe(404);
+  expect((await stranger(`${path}/questions`)).status).toBe(404);
+
+  const r = await client(c)(`${path}/help`, { message: 'No notary here' });
+  expect(r.status).toBe(200);
+  expect(((await r.json()) as any).questions.helpAskedAt).toBeTruthy();
+  await client(c)(`${path}/help`, { message: 'No notary here' });
+  await client(c)(`${path}/help`, { message: 'The consulate is closed' });
+  const open = await openTasks(c);
+  expect(open).toHaveLength(1);
+  expect(open[0].detail).toContain('The client asked for help.');
+  expect((await itemsIn(c))[0].helpMessage).toBe(
+    'No notary here\n\nThe consulate is closed'
+  );
+  // The daily check leaves it open.
+  await StaffTaskSources.refresh(db, open[0]);
+  expect(await openTasks(c)).toHaveLength(1);
+
+  // Before the step is open there is nothing to ask.
+  const early = await ordered();
+  await db
+    .update(claimsTable)
+    .set({ fileFrom: addDaysIso(todayBerlin(), 200) })
+    .where(eq(claimsTable.id, early.claimId));
+  await db
+    .update(identityWindows)
+    .set({ waited: true })
+    .where(eq(identityWindows.claimId, early.claimId));
+  expect(
+    (await client(early)(`/${early.claimId}/identity/help`, {})).status
+  ).toBe(409);
+});
+
+it('"I need more time": quiet until the day, no backlog', async () => {
+  const today = todayBerlin();
+  const c = await ordered(today);
+  const day = (n: number) => addDaysIso(today, n);
+  switchOn(day(-1));
+  const post = (expectedDate: string) =>
+    client(c)(`/${c.claimId}/identity/more-time`, { expectedDate });
+  expect((await post(today)).status).toBe(400);
+  expect((await post(day(400))).status).toBe(400);
+  expect((await post(day(20))).status).toBe(200);
+  expect(await play(c, today, 45)).toEqual([
+    `${day(28)} ${SUBJECTS.d28}`,
+    `${day(35)} task`,
+  ]);
+  // Asked again while the task is open: it waits for the new day.
+  await db
+    .update(clientReminderItems)
+    .set({ expectedDate: day(60) })
+    .where(eq(clientReminderItems.claimId, c.claimId));
+  expect(await play(c, day(46), 5)).toEqual([]);
+  expect(await openTasks(c)).toEqual([]);
+  await play(c, day(60), 1);
+  const [task] = await openTasks(c);
+  expect(task.dueDate >= day(60)).toBe(true);
+});
+
+// ------------------------------------------------------- other documents
+
+it('other documents: days 3, 7 and 14, one task on day 21', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  const id = await ask(c, '2027-02-01');
+  expect(await play(c, '2027-02-01', 30)).toEqual([
+    `2027-02-04 ${SUBJECTS.o3}`,
+    `2027-02-08 ${SUBJECTS.o7}`,
+    `2027-02-15 ${SUBJECTS.o14}`,
+    '2027-02-22 task',
+  ]);
+  expect(sent[0].text).toContain('Payslip 2019');
+  expect(sent[0].text).toContain(`/account/tasks/${id}`);
+  expect(sent[1].text).toContain('Please upload one payslip from 2019.');
+  expect(await openTasks(c)).toHaveLength(1);
+  // The answer closes it at once.
+  await db
+    .update(clientRequests)
+    .set({ accepts: 'both' })
+    .where(eq(clientRequests.id, id));
+  await answerRequest(c.user.id, id, 'I do not have it any more.');
+  expect(await openTasks(c)).toEqual([]);
+});
+
+it('the A1002 and the other documents run side by side', async () => {
+  const c = await ordered('2027-02-01');
+  await ask(c, '2027-02-01');
+  // Asked for as a document too: still only in its own sequence.
+  await ask(c, '2027-02-01', {
+    title: 'Certificate',
+    documentRole: 'certified_id_form',
+  });
+  expect(await play(c, '2027-02-01', 10)).toEqual([
+    `2027-02-04 ${SUBJECTS.o3}`,
+    `2027-02-08 ${SUBJECTS.d7before}`,
+    `2027-02-08 ${SUBJECTS.o7}`,
+  ]);
+  expect(sent.map((m) => m.text).join()).not.toContain('Certificate\n');
+});
+
+it('one e-mail lists what is still missing and nothing else', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  const first = await ask(c, '2027-02-01');
+  await ask(c, '2027-02-02', { title: 'Marriage certificate' });
+  await play(c, '2027-02-04', 1);
+  expect(sent[0].text).toContain('Payslip 2019');
+  expect(sent[0].text).toContain('Marriage certificate');
+  expect(sent[0].text).toContain('/account/open-items');
+  // The day-3 e-mail of the second one was the same e-mail.
+  expect(await play(c, '2027-02-05', 3)).toEqual([]);
+  // Settled just before the next one: not in it, and nothing begins again.
+  await db.transaction((tx: any) =>
+    closeRequest(tx, first, { actorId: null }, 'Found elsewhere')
+  );
+  expect(await play(c, '2027-02-08', 14)).toEqual([
+    `2027-02-09 ${SUBJECTS.o7}`,
+    `2027-02-16 ${SUBJECTS.o14}`,
+  ]);
+  expect(sent[1].text).not.toContain('Payslip 2019');
+});
+
+it('everything received: no empty e-mail', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  const id = await ask(c, '2027-02-01');
+  await play(c, '2027-02-04', 1);
+  await db.transaction((tx: any) =>
+    closeRequest(tx, id, { actorId: null }, 'Settled')
+  );
+  expect(await play(c, '2027-02-08', 20)).toEqual([]);
+});
+
+it('staff ask again: a new sequence of its own', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  const id = await ask(c, '2027-02-01');
+  await play(c, '2027-02-01', 23);
+  await db.transaction(async (tx: any) => {
+    await closeRequest(tx, id, { actorId: null }, 'Settled');
+    await reopenRequest(tx, id, { actorId: null }, { reason: 'Page 2 please' });
+    await tx
+      .update(clientRequestEvents)
+      .set({ createdAt: at('2027-03-01') })
+      .where(
+        and(
+          eq(clientRequestEvents.requestId, id),
+          eq(clientRequestEvents.action, 'reopened')
+        )
+      );
+  });
+  expect(await play(c, '2027-03-01', 5)).toEqual([`2027-03-04 ${SUBJECTS.o3}`]);
+});
+
+it('more time for one document leaves the others alone', async () => {
+  const today = todayBerlin();
+  const day = (n: number) => addDaysIso(today, n);
+  switchOn(day(-10));
+  const c = await ordered(today);
+  await withCertificate(c);
+  const first = await ask(c, today);
+  await ask(c, today, { title: 'Marriage certificate' });
+  await askForMoreTime(c.user.id, first, day(10));
+  await play(c, day(3), 1);
+  expect(sent[0].text).toContain('Marriage certificate');
+  expect(sent[0].text).not.toContain('Payslip 2019');
+  await play(c, day(14), 1);
+  expect(sent[1].text).toContain('Payslip 2019');
+  // Somebody helps with it already: no second task for that one.
+  await askForHelp(c.user.id, first, null);
+  await play(c, day(21), 1);
+  const [task] = await openTasks(c);
+  expect(task.detail).toContain('Marriage certificate');
+  expect(task.detail).not.toContain('Payslip 2019');
+});
+
+it('not here: office requests, corrections and claims already filed', async () => {
+  const c = await ordered();
+  await withCertificate(c);
+  await ask(c, '2027-02-01', { officeDeadline: '2027-04-01' });
+  await ask(c, '2027-02-01', { kind: 'correction' });
+  await ask(c, '2027-02-01', { kind: 'drv_request' });
+  expect(await play(c, '2027-02-01', 25)).toEqual([]);
+  const filed = await ordered();
+  await withCertificate(filed);
+  await ask(filed, '2027-02-01');
+  await db
+    .update(claimsTable)
+    .set({ lawFirmSubmittedAt: at('2027-01-20') })
+    .where(eq(claimsTable.id, filed.claimId));
+  expect(await play(filed, '2027-02-01', 25)).toEqual([]);
+});
+
+// --------------------------------------------------------------- staff
+
+it('staff see, pause, follow up and settle help; others may not', async () => {
+  const today = todayBerlin();
+  const day = (n: number) => addDaysIso(today, n);
+  switchOn(day(-60));
+  const c = await ordered(day(-35));
+  const worker = await g.newUser('admin');
+  const staff = requestsAs('/reminders', remindersAdmin, worker, 'admin');
+  vi.spyOn(StaffRolesService, 'staffRole').mockResolvedValue('case_manager');
+  const path = `/claims/${c.claimId}`;
+  const change = async (body: object) => {
+    const r = await staff(path, {
+      kind: 'a1002',
+      subjectKey: 'a1002',
+      ...body,
+    });
+    return { status: r.status, body: (await r.json()) as any };
+  };
+  expect(
+    (await requestsAs('/reminders', remindersAdmin, c.user)(path)).status
+  ).toBe(403);
+
+  await runDocumentReminders(new Date(), [c.claimId]);
+  expect(await openTasks(c)).toHaveLength(1);
+  const view = ((await (await staff(path)).json()) as any).reminders;
+  expect(view.status).toEqual(['Identity confirmation pending']);
+  expect(view.formDownload).toBe('none');
+  expect(view.sequences[0].items[0]).toMatchObject({
+    dayZero: day(-35),
+    ageDays: 35,
+    next: null,
+    followUp: { doneAt: null },
+  });
+
+  const done = { action: 'followed_up', note: 'Called the client' };
+  expect((await change({ ...done, againOn: today })).status).toBe(400);
+  expect((await change({ ...done, note: ' ', againOn: day(7) })).status).toBe(
+    400
+  );
+  expect((await change({ ...done, againOn: day(7) })).status).toBe(200);
+  expect(await openTasks(c)).toEqual([]);
+  expect((await change({ ...done, againOn: day(7) })).status).toBe(409);
+  // Still missing a week later: the same task opens again, no e-mail.
+  sent = [];
+  expect(await play(c, day(1), 9)).toEqual([`${day(7)} task`]);
+  expect(await openTasks(c)).toHaveLength(1);
+  expect(await tasks(c)).toHaveLength(1);
+
+  await change({ action: 'pause', until: day(30) });
+  expect(await openTasks(c)).toEqual([]);
+  const resumed = await change({ action: 'pause', until: null });
+  expect(resumed.body.reminders.sequences[0].items[0].pausedUntil).toBeNull();
+  expect(await openTasks(c)).toHaveLength(1);
+
+  expect((await change({ action: 'help_done' })).status).toBe(409);
+  await client(c)(`/${c.claimId}/identity/help`, {});
+  expect((await change({ action: 'help_done' })).status).toBe(200);
+  expect((await change({ subjectKey: 'x', action: 'help_done' })).status).toBe(
+    409
+  );
+});
