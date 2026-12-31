@@ -251,8 +251,9 @@ export async function releaseByPerson(
         return { ...none, block: gate.block, message: gate.message };
       }
       // The number other services find the claim by: the insured person's.
-      const number = survivorPack && compactNumber(row.lateSpouse?.svNummer);
-      if (number && number !== row.vsnr)
+      // Waived: none, or letters and payouts would find it by the client's own.
+      const number = compactNumber(row.lateSpouse?.svNummer) || null;
+      if (survivorPack && number !== row.vsnr)
         await tx
           .update(claimsTable)
           .set({ vsnr: number })
@@ -288,6 +289,9 @@ export async function releaseByPerson(
         approvedBy: row.reviewApprovedBy,
         office: officeOf(await withSurvivorPack(row, tx)).name,
         documents: gate.checks.documentVersion,
+        ...(survivorPack && row.vsnr && number !== row.vsnr
+          ? { replacedInsuranceNumber: row.vsnr }
+          : {}),
         a1002: {
           basis: gate.checks.a1002.basis,
           date: gate.checks.a1002.date,

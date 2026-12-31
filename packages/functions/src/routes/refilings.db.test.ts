@@ -1339,6 +1339,7 @@ describe('the full application', () => {
           deathFromAccident: false,
           svNummer: '65200585M512',
           germanStreet: 'Musterweg 2',
+          germanPostalCode: '10115',
           germanCity: 'Berlin',
           moveOutDate: '2023-01-31',
         },

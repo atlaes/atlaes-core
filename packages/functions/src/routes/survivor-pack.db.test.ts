@@ -5,7 +5,7 @@
  */
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import { db } from '../utils/db';
 import * as s3 from '../utils/s3';
@@ -37,6 +37,7 @@ import { DrvPackDataService } from '../services/drv-pack-data-admin';
 import { releaseByPerson } from '../services/firm-release';
 import { getLateSpouse } from '../services/late-spouse-admin';
 import { LawFirmService } from '../services/law-firm';
+import { watchReleases } from '../services/a1002-watch';
 import { readyToRelease } from '../services/staff-tasks/release-ready';
 import { V0901AnswersService } from '../services/v0901-answers-admin';
 import { addClaimFile, checksFor, passChecks } from '../test/review-checks';
@@ -361,6 +362,26 @@ it('a missing or unreadable certificate stops the release and the download', asy
     blockMessage: expect.stringMatching(/marriage certificate/),
   });
 
+  // No daily reminder to release what cannot be released.
+  expect(await readyToRelease(db, id)).toBe(false);
+  await watchReleases();
+  const reminders = async () =>
+    (await tasksOf(id)).filter(
+      (t) => t.type === 'firm_release' && t.status === 'open'
+    );
+  expect(await reminders()).toHaveLength(0);
+  await addClaimFile(id, 'marriage_certificate');
+  await watchReleases();
+  expect(await reminders()).toHaveLength(1);
+  await db
+    .delete(claimDocuments)
+    .where(
+      and(
+        eq(claimDocuments.claimId, id),
+        eq(claimDocuments.documentRole, 'marriage_certificate')
+      )
+    );
+
   const broken = await makeClaim();
   const read = vi.spyOn(s3, 'downloadFile').mockRejectedValue(new Error('x'));
   expect(await release(broken)).toMatchObject({
@@ -507,6 +528,7 @@ it('never prints the client’s own number, address or date for the late spouse'
   for (const [empty, words] of [
     ['svNummer', 'insurance number'],
     ['germanStreet', 'last German address'],
+    ['germanPostalCode', 'postal code of the last German address'],
     ['moveOutDate', 'date of leaving Germany'],
   ] as const) {
     const other = await makeClaim();
@@ -672,4 +694,41 @@ it('a deregistration certificate does not fill in the client’s address', async
   expect(r.filled).toEqual([]);
   expect(r.packNote).toMatch(/late spouse’s/);
   expect((await DrvPackDataService.get(id)).values.germanStreet).toBeNull();
+});
+
+it('a waived number: the release takes the client’s own off the claim', async () => {
+  await turn(true);
+  const id = await makeClaim({
+    lateSpouse: { ...LATE_SPOUSE, svNummer: undefined },
+    vsnrWaivedAt: new Date(),
+  });
+  expect((await row(id)).vsnr).toBe(CLIENTS_OWN.vsnr);
+  expect(await release(id)).toMatchObject({ released: true });
+  expect((await row(id)).vsnr).toBeNull();
+});
+
+it('two claims for one late spouse: staff read it, and no approval is lost', async () => {
+  await turn(true);
+  // Not the late spouse of the other tests here.
+  const theirs = {
+    ...LATE_SPOUSE,
+    lastName: 'Doppel',
+    svNummer: '65200585D512',
+  };
+  const first = await makeClaim({ lateSpouse: theirs });
+  const hint = /Another open claim names the same late spouse/;
+  expect((await pointOf(first))?.label).not.toMatch(hint);
+  // Same number, or the same person without one.
+  const second = await makeClaim({
+    lateSpouse: { ...theirs, svNummer: undefined },
+    vsnrWaivedAt: new Date(),
+    firstName: 'Bela',
+  });
+  expect((await pointOf(second))?.label).toMatch(
+    /names the same late spouse: Asha Specimen/
+  );
+  const seen = await pointOf(first);
+  expect(seen?.label).toMatch(/names the same late spouse: Bela Specimen/);
+  expect(seen?.answer).toBe('ok');
+  expect(await release(first)).toMatchObject({ released: true });
 });

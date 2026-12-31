@@ -6,18 +6,25 @@
  * the pack cannot go without.
  */
 import { createHash } from 'crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { PDFDocument, StandardFonts, type PDFFont } from 'pdf-lib';
 import {
   claimDocuments,
+  claimsTable,
   resolveCaseType,
-  type claimsTable,
 } from '../drizzle/schema/claims';
 import { documents } from '../drizzle/schema/shared';
 import { db } from '../utils/db';
+import { endedState } from './claim-ended';
 import { SURVIVOR_ENCLOSURES } from './drv-pack/survivor-texts';
 import { survivorWarnings } from './drv-pack/v0901-survivor';
 import { attachmentUsable, drvPackClientFromClaim } from './law-firm-pack';
+import {
+  compactNumber,
+  readingsDiffer,
+  SURVIVOR_CLAIM_TYPE,
+  type LateSpouseDetails,
+} from './survivor-claim';
 import { withSurvivorPack } from './survivor-pack';
 
 type ClaimRow = typeof claimsTable.$inferSelect;
@@ -36,6 +43,46 @@ const helvetica = () =>
   (font ??= PDFDocument.create().then((d) =>
     d.embedStandardFont(StandardFonts.Helvetica)
   ));
+
+const samePerson = (a: LateSpouseDetails, b: LateSpouseDetails): boolean => {
+  const number = compactNumber(a.svNummer);
+  if (number && number === compactNumber(b.svNummer)) return true;
+  return (
+    ['firstName', 'lastName', 'dateOfBirth', 'dateOfDeath'] as const
+  ).every((k) => a[k] && b[k] && !readingsDiffer(a[k], b[k]));
+};
+
+/** Clients of other open claims that name the same late spouse. */
+async function othersWithSameSpouse(
+  row: ClaimRow,
+  exec: any
+): Promise<string[]> {
+  const mine = row.lateSpouse;
+  if (!mine) return [];
+  const rows: Pick<ClaimRow, 'id' | 'firstName' | 'lastName' | 'lateSpouse'>[] =
+    await exec
+      .select({
+        id: claimsTable.id,
+        firstName: claimsTable.firstName,
+        lastName: claimsTable.lastName,
+        lateSpouse: claimsTable.lateSpouse,
+      })
+      .from(claimsTable)
+      .where(
+        and(
+          eq(claimsTable.claimType, SURVIVOR_CLAIM_TYPE),
+          ne(claimsTable.id, row.id),
+          inArray(claimsTable.status, ['submitted', 'processing']),
+          sql`${endedState} is null`
+        )
+      );
+  return rows
+    .filter((r) => r.lateSpouse && samePerson(mine, r.lateSpouse))
+    .map(
+      (r) =>
+        `${[r.firstName, r.lastName].filter(Boolean).join(' ') || 'no name'} (${r.id.slice(0, 8)})`
+    );
+}
 
 /** Null: no survivor pack is built here for this claim. */
 export async function survivorPackNote(
@@ -68,9 +115,14 @@ export async function survivorPackNote(
   ]
     .filter(Boolean)
     .join(' ');
+  const others = await othersWithSameSpouse(claim, exec);
   return {
+    // Without the other claims: one that comes or goes later must not take
+    // back an approval.
     key: createHash('sha256').update(text).digest('hex').slice(0, 16),
-    text,
+    text: others.length
+      ? `${text} Another open claim names the same late spouse: ${others.join(', ')}. Check whether both can apply.`
+      : text,
     incomplete: missing.length > 0,
   };
 }

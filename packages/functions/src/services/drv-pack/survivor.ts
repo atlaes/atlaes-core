@@ -69,6 +69,7 @@ export function survivorPackMapping(claim: DrvClaimFields): DrvPackMapping {
   if (ls.nationality)
     need('nationality as a recognised country', citizenshipIso);
   need('sex', ls.gender);
+  need('postal code of the last German address', c.germanPostalCode);
   need('date of death', ls.dateOfDeath);
   need(
     'cause of death, or that it is not known',
