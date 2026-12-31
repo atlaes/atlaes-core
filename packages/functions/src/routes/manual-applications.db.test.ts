@@ -43,6 +43,7 @@ import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ClaimReviewService } from '../services/claim-review';
 import { DirectSubmissionService } from '../services/direct-submission';
+import { claimCase } from '../services/client-updates/case-columns';
 import { ClientDetailsService } from '../services/client-details-admin';
 import {
   ask,
@@ -970,7 +971,11 @@ describe('a new Aktenzeichen', () => {
 
 describe('small points', () => {
   it('a posting date and no pack: the page says what the download says', async () => {
-    const id = await released({ submissionDate: '2026-12-20' } as never);
+    const id = await released();
+    await db
+      .update(claimCase)
+      .set({ submissionDate: '2026-12-20' })
+      .where(eq(claimCase.id, id));
     const page = await call('firm', 'GET', `/law-firm/claims/${id}`);
     expect(page.body.claim.download.allowed).toBe(false);
     expect((await download(id)).status).toBe(400);
