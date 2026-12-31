@@ -5,11 +5,11 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import app from '../index';
 import { db } from '../utils/db';
 import { AuthService } from '../utils/auth';
-import { documents, users } from '../drizzle/schema/shared';
+import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import {
   claimDocuments,
   claimsTable,
@@ -260,6 +260,20 @@ describe('the claims of each site', () => {
       email: p.email,
       pensionTypeOrInstitution: 'Example',
     });
+    const attempts = (id: string) =>
+      db
+        .select({
+          userId: auditLogs.userId,
+          resource: auditLogs.resource,
+          details: auditLogs.details,
+        })
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.resourceId, id),
+            eq(auditLogs.action, 'contract_withdrawal_attempt_other_site')
+          )
+        );
     const answer = async (
       who: Person | null,
       site: string,
@@ -274,19 +288,39 @@ describe('the claims of each site', () => {
       [GPR, b, COMPANY],
     ])
       for (const step of ['identify', 'confirm']) {
-        // Refused, with the way to the right site.
-        for (const who of [p, null]) {
-          const [status, error] = await answer(who, site, step, input(id));
-          expect(status).toBe(404);
-          expect(error).toContain(`${url}/withdraw-contract`);
-        }
-        // Not for somebody who did not identify the contract.
+        await db.delete(auditLogs).where(eq(auditLogs.resourceId, id));
+        // Neutral, and not noted, for somebody who did not identify it.
         expect(
           await answer(null, site, step, {
             ...input(id),
             email: 'someone-else@example.com',
           })
         ).toEqual([404, WITHDRAWAL_NOT_FOUND_MESSAGE]);
+        expect(await attempts(id)).toEqual([]);
+        // Refused, with the way to the right site.
+        for (const who of [p, null]) {
+          const [status, error] = await answer(who, site, step, input(id));
+          expect(status).toBe(404);
+          expect(error).toContain(`${url}/withdraw-contract`);
+        }
+        // Noted for the owner, once a day.
+        expect(await attempts(id)).toEqual([
+          {
+            userId: p.id,
+            resource: 'claim',
+            details: {
+              site: site === GPR ? 'gpr' : 'company_pension',
+              step,
+              signedIn: true,
+            },
+          },
+        ]);
+        await db
+          .update(auditLogs)
+          .set({ createdAt: new Date(Date.now() - 25 * 3600_000) })
+          .where(eq(auditLogs.resourceId, id));
+        await answer(null, site, step, input(id));
+        expect(await attempts(id)).toHaveLength(2);
       }
     expect(
       await db
@@ -435,15 +469,37 @@ describe('the account of the GPR site', () => {
       // The refund's own payout comes first, unless only the other is open.
       await release(d, 'open');
       expect(await shown(p, '/account/payout')).toBe(d);
-      expect(await overview()).toMatchObject({
-        claimId: d,
-        companyPayout: null,
-      });
+      // The company pension stays within reach in every state of the refund.
+      expect(await overview()).toMatchObject({ claimId: d, companyPayout: b });
       await setRelease(d, 'signed');
+      expect(await overview()).toMatchObject({ claimId: d, companyPayout: b });
       await setRelease(b, 'open');
       expect(await shown(p, '/account/payout')).toBe(b);
     }
   );
+
+  it('names the second payout, also after the first was signed', async () => {
+    const p = await person();
+    const d = await claim(p, 'drv_refund');
+    const b = await claim(p, 'bav_cashout');
+    const other = async (path: string) =>
+      ((await (await call(p, GPR, path)).json()) as any).otherPayout;
+    await release(d, 'open');
+    expect(await other('/account/payout')).toBeNull();
+    await release(b, 'open');
+    const company = { claimId: b, service: 'company_pension', open: true };
+    expect(await shown(p, '/account/payout')).toBe(d);
+    expect(await other('/account/payout')).toEqual(company);
+    await setRelease(d, 'signed');
+    // The tab stays on the claim it opened (claimToKeep).
+    expect(await shown(p, `/account/payout?claim=${d}`)).toBe(d);
+    expect(await other(`/account/payout?claim=${d}`)).toEqual(company);
+    expect(await other(`/account/payout?claim=${b}`)).toEqual({
+      claimId: d,
+      service: 'gpr',
+      open: false,
+    });
+  });
 
   it('opens the refund with the open payout, of two', async () => {
     const p = await person();

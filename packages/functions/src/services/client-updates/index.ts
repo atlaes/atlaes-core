@@ -267,7 +267,7 @@ import {
   uploadForRequest,
   type AccountRequest,
 } from '../client-requests/client';
-import { companyPayoutFirst, gprAccountCases } from '../service-scope';
+import { companyPayoutOf, gprAccountCases } from '../service-scope';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -566,8 +566,8 @@ export interface AccountPanel {
   claimId: string;
   cases: AccountCaseRef[];
   /**
-   * The client's CompanyPension claim whose payout a link without a claim
-   * opens now, instead of this case's.
+   * The client's CompanyPension claim with a payout or decision they can
+   * open, whatever the state of this case.
    */
   companyPayout: string | null;
   stage: ReturnType<typeof stageFor>;
@@ -5514,8 +5514,7 @@ export class ClientUpdatesService {
       claimId: row.id,
       cases: await this.accountCases(userId),
       companyPayout: isClientUpdateCase(row)
-        ? ((await companyPayoutFirst(await this.submittedCases(userId)))?.id ??
-          null)
+        ? await companyPayoutOf(await this.submittedCases(userId))
         : null,
       stage,
       stopped,

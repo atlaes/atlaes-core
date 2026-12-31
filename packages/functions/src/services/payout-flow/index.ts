@@ -141,8 +141,10 @@ import {
 } from './client-cases';
 import {
   companyPayoutFirst,
+  otherPayoutOf,
   payoutLinkQuery,
   withOpenPayout,
+  type OtherPayoutView,
 } from '../service-scope';
 import { clientDueEur } from './due';
 import {
@@ -407,6 +409,8 @@ export interface ClientPayoutState {
   cases: PayoutCaseView[];
   /** Nothing says which one is meant: the client chooses first. */
   choose: boolean;
+  /** Another claim of the account with a payout; the open one first. */
+  otherPayout: OtherPayoutView | null;
 }
 
 export interface RefundHistoryEntry {
@@ -3503,6 +3507,10 @@ export class PayoutFlowService {
         !claimId &&
         cases.length > 1 &&
         cases.some((c) => c.claimId === claim.id),
+      otherPayout: await otherPayoutOf(
+        claim.id,
+        await this.submittedClaims(userId)
+      ),
     };
   }
 

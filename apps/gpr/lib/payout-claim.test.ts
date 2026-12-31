@@ -44,6 +44,14 @@ describe('the refund shown in a tab', () => {
     expect(m.currentPayoutClaim()).toBe(B);
   });
 
+  it('stays the one the server opened, until a link names another', async () => {
+    const m = await import('./payout-claim');
+    m.keepPayoutClaim(A);
+    expect(m.currentPayoutClaim()).toBe(A);
+    location.search = `?claim=${B}`;
+    expect(m.currentPayoutClaim()).toBe(B);
+  });
+
   it('is dropped when the server does not know it, link or not', async () => {
     const m = await import('./payout-claim');
     location.search = `?claim=${A}`;

@@ -124,6 +124,45 @@ export async function companyPayoutFirst<T extends PayoutKind>(
   return standing(best) > refunds ? best : null;
 }
 
+/** Of these claims, the one with the most to see; null: none has anything. */
+async function mostToSee<T extends PayoutKind>(
+  claims: T[]
+): Promise<{ claim: T; open: boolean } | null> {
+  if (!claims.length) return null;
+  const standing = await payoutStandings(claims);
+  const best = claims.reduce((a, b) => (standing(b) > standing(a) ? b : a));
+  return standing(best) ? { claim: best, open: standing(best) === 2 } : null;
+}
+
+/** The CompanyPension claim with a payout or decision the client can open. */
+export const companyPayoutOf = async (
+  submitted: PayoutKind[]
+): Promise<string | null> =>
+  (await mostToSee(submitted.filter((c) => !onSite('gpr', c))))?.claim.id ??
+  null;
+
+/** Next to the payout on the screen: another one of the same account. */
+export interface OtherPayoutView {
+  claimId: string;
+  service: SiteService;
+  /** The client still has to authorise it. */
+  open: boolean;
+}
+
+export async function otherPayoutOf(
+  claimId: string,
+  submitted: PayoutKind[]
+): Promise<OtherPayoutView | null> {
+  const other = await mostToSee(submitted.filter((c) => c.id !== claimId));
+  return (
+    other && {
+      claimId: other.claim.id,
+      service: onSite('gpr', other.claim) ? 'gpr' : 'company_pension',
+      open: other.open,
+    }
+  );
+}
+
 /** On a client site: where the client's claims of the other service are. */
 export function otherSiteOf(
   site: SiteService | null,
