@@ -38,6 +38,7 @@ export type ReleaseBlock =
   | 'survivor_pack'
   | 'file_from'
   // GPR only, checked when a person releases it (services/firm-release.ts).
+  | 'posting_recorded'
   | 'files_changed'
   | 'pack_data_missing'
   | 'office_unknown'
@@ -104,6 +105,7 @@ export function releaseBlockWithPapers(
 /** The ordinary gate; services/firm-release.ts words its own blocks. */
 export type OrdinaryBlock = Exclude<
   ReleaseBlock,
+  | 'posting_recorded'
   | 'files_changed'
   | 'pack_data_missing'
   | 'office_unknown'

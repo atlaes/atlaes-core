@@ -60,6 +60,7 @@ import {
 } from '../services/paper-originals/exits';
 import { runPaperOriginalsDaily } from '../services/paper-originals/daily';
 import { CorrectionHoldsService } from '../services/correction-holds';
+import { gprGateOf } from '../services/firm-release';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import { addClaimFile, dateA1002, passChecks } from '../test/review-checks';
@@ -878,6 +879,16 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect(ready.resumeBlock).toBeNull();
     await CorrectionHoldsService.resume(id, { holdId }, manager());
     expect((await claimOf(id)).lawFirmStoppedAt).toBeNull();
+  });
+
+  it('never released, a detail changes: one reason, not two', async () => {
+    const id = await makeClaim();
+    await record(id);
+    await move(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+    const { block, message } = await gprGateOf(await claimOf(id));
+    expect(block).toBe('posting_recorded');
+    expect(message).toMatch(/a posting date is recorded for this application/);
   });
 
   it('a full second application can be signed until it is filed', async () => {

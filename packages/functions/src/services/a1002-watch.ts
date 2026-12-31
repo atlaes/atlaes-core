@@ -26,6 +26,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../utils/staff-tasks';
 import { logger } from '../utils/logger';
 import { checksOf, type A1002View } from './claim-checks';
+import { postedByDate } from './document-signing/pack-current';
 import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
 import { OpsSettingsService } from './ops-settings';
@@ -33,6 +34,7 @@ import { todayBerlin } from './payout-flow/deadlines';
 import { guarded } from './staff-tasks/guarded';
 import {
   gprClaim,
+  closeReleaseTask,
   openReleaseTask,
   readyToRelease,
   releaseTaskOpen,
@@ -157,9 +159,14 @@ async function settle(
     .select({ state: sql<EndedState | null>`${endedState}` })
     .from(claimsTable)
     .where(eq(claimsTable.id, claim.id));
+  // Posted, says the date staff recorded: there is nothing to release.
+  const dated =
+    !postedOn &&
+    !withFirm &&
+    (await postedByDate([claim.id], tx)).has(claim.id);
   // In the check, or waiting for the client: the review card shows it.
   const finding =
-    !end?.state && (withFirm || claim.reviewStatus === 'approved')
+    !end?.state && !dated && (withFirm || claim.reviewStatus === 'approved')
       ? a1002Finding((await checksOf(claim, tx, now)).a1002, claim, {
           withFirm,
           stopped: !!claim.lawFirmStoppedAt,
@@ -167,7 +174,13 @@ async function settle(
           postedOn,
         })
       : null;
-  const ready = !postedOn && (await readyToRelease(tx, claim.id, now));
+  if (dated)
+    await closeReleaseTask(tx, claim.id, {
+      actorId: null,
+      reason: 'A posting date is recorded for this application',
+    });
+  const ready =
+    !postedOn && !dated && (await readyToRelease(tx, claim.id, now));
   // Between the daily runs only a task that is there is brought up to date.
   if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
     await openReleaseTask(
