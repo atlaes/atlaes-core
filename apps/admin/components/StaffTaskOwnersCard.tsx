@@ -17,6 +17,7 @@ const ROWS: [Row, string][] = [
   ['upload_check', 'Uploaded document to verify'],
   ['identity_change_review', 'Change reported before the certificate'],
   ['client_request', 'Client needs help or more time'],
+  ['document_follow_up', 'Documents still missing after the reminders'],
   ['firm_release', 'Approved application to release to the firm'],
   ['eligibility_review', 'Free eligibility review'],
   ['drv_letter', 'DRV letter'],

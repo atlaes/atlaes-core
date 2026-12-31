@@ -14,6 +14,7 @@ export type OpsSettingKey =
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
+  | 'document_reminders'
   | 'review_invitation'
   | 'refund_confirmation'
   | 'staff_task_owners'
@@ -86,6 +87,20 @@ export interface ApplicationRemindersSetting {
   startsOn: string | null;
 }
 
+/** One sequence: three e-mails, then a staff task. Calendar days. */
+export interface DocumentReminderSequence {
+  days: [number, number, number];
+  followUpDay: number;
+  /** Null: off. */
+  startsOn: string | null;
+}
+
+/** GPR: reminders for documents the client still owes. */
+export interface DocumentRemindersSetting {
+  a1002: DocumentReminderSequence;
+  evidence: DocumentReminderSequence;
+}
+
 /** GPR: the one review invitation per claim. */
 export interface ReviewInvitationSetting {
   /** Null: off. */
@@ -137,6 +152,8 @@ export interface StaffTaskOwnersSetting {
   pension_office_call: string | null;
   /** "I need help" and "I need more time" in the client's account. */
   client_request: string | null;
+  /** Documents still missing after the reminders. */
+  document_follow_up: string | null;
   /** Approved GPR claims whose filing date has come. */
   firm_release: string | null;
 }
@@ -324,6 +341,10 @@ export async function saveOpsSetting(
   value: ApplicationRemindersSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'document_reminders',
+  value: DocumentRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'review_invitation',
   value: ReviewInvitationSetting
 ): Promise<OpsSetting>;
@@ -382,6 +403,7 @@ export async function saveOpsSetting(
     | PayoutCompletionSetting
     | IdentityWindowSetting
     | ApplicationRemindersSetting
+    | DocumentRemindersSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting

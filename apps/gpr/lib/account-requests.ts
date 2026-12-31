@@ -1,5 +1,5 @@
 /** Rules of the page for one request (/account/tasks/[id]). Pure. */
-import type { AccountTaskAccepts } from './account-api';
+import type { AccountOpenTask, AccountTaskAccepts } from './account-api';
 
 /** Why the form cannot be sent yet; null when it can. */
 export function answerProblem(
@@ -33,3 +33,14 @@ export function moreTimeRange(
   const min = plusDays(today, 1);
   return until && until >= min ? { min, max: until } : null;
 }
+
+/**
+ * What the client still owes, for the page the reminders link to: answered
+ * requests are left out, the earliest due date comes first.
+ */
+export const owedTasks = (
+  tasks: readonly AccountOpenTask[]
+): AccountOpenTask[] =>
+  tasks
+    .filter((t) => !t.receivedAt)
+    .sort((a, b) => (a.dueDate ?? '9').localeCompare(b.dueDate ?? '9'));

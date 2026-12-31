@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { answerProblem, moreTimeRange } from './account-requests';
+import type { AccountOpenTask } from './account-api';
+import { answerProblem, moreTimeRange, owedTasks } from './account-requests';
 
 describe('answering a request', () => {
   it('needs what was asked for', () => {
@@ -23,4 +24,16 @@ describe('answering a request', () => {
     expect(moreTimeRange('2026-12-31', '2026-12-31')).toBeNull();
     expect(moreTimeRange('2026-12-31', null)).toBeNull();
   });
+});
+
+it('open items: only what is still owed, the earliest first', () => {
+  const task = (id: string, over: Partial<AccountOpenTask>) =>
+    ({ id, dueDate: null, receivedAt: null, ...over }) as AccountOpenTask;
+  const tasks = [
+    task('open', {}),
+    task('received', { receivedAt: '2027-02-01' }),
+    task('due', { dueDate: '2027-03-01' }),
+  ];
+  expect(owedTasks(tasks).map((t) => t.id)).toEqual(['due', 'open']);
+  expect(owedTasks([tasks[1]])).toEqual([]);
 });

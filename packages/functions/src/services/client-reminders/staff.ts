@@ -275,7 +275,9 @@ export async function changeReminder(
           ? 'Followed up with the client'
           : change.action === 'help_done'
             ? 'Help given'
-            : 'Reminders paused',
+            : change.action === 'pause' && !change.until
+              ? 'Pause ended'
+              : 'Reminders paused',
       now,
     });
   });
