@@ -11,6 +11,10 @@ export interface FirmOriginals {
   state: OriginalsState;
   /** Day of the last receipt once both are here. */
   receivedOn: string | null;
+  papers: Record<
+    PaperKey,
+    { state: 'awaited' | 'received' | 'problem'; receivedOn: string | null }
+  >;
 }
 
 export const ORIGINALS_LABEL: Record<
@@ -36,6 +40,10 @@ export const PAPER_LABELS = [
   ['payment', 'Zahlungserklärung'],
 ] as const;
 export type PaperKey = (typeof PAPER_LABELS)[number][0];
+
+/** Papers the firm can still confirm. */
+export const openPapers = (o: FirmOriginals): PaperKey[] =>
+  PAPER_LABELS.map(([k]) => k).filter((k) => o.papers[k].state !== 'received');
 
 /** The server refuses the posting as well. */
 export const postingWaitsForOriginals = (

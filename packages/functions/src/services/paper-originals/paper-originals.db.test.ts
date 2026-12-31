@@ -23,11 +23,13 @@ import { AuthService } from '../../utils/auth';
 import {
   auditLogs,
   lawFirmMembers,
+  documents,
   lawFirms,
+  signatures,
   users,
 } from '../../drizzle/schema/shared';
 import { opsSettings } from '../../drizzle/schema/ops-settings';
-import { claimsTable } from '../../drizzle/schema/claims';
+import { claimDocuments, claimsTable } from '../../drizzle/schema/claims';
 import { identityCorrections } from '../../drizzle/schema/identity-corrections';
 import {
   paperOriginalEvents,
@@ -46,7 +48,16 @@ import {
   adminOriginals,
   firmOriginals,
 } from '../../routes/paper-originals';
-import { openRequestTasks } from './index';
+import { signaturesMissing } from '../identity-correction-state';
+import { releaseByPerson } from '../firm-release';
+import { ClaimReviewService } from '../claim-review';
+import { LawFirmService } from '../law-firm';
+import { LawFirmMonitorService } from '../law-firm-monitor';
+import { passChecks } from '../../test/review-checks';
+import correctionHolds from '../../routes/correction-holds-admin';
+import identityRoutes from '../../routes/identity-corrections-admin';
+import { openRequestTasks, resetStalePacks } from './index';
+import { openStuckMailTasks } from './receipt-mail';
 import { sendDueReceiptMails } from './receipt-mail';
 
 const tag = `po${Math.random().toString(36).slice(2, 8)}`;
@@ -55,6 +66,8 @@ app.route('/api/law-firm/originals', firmOriginals);
 app.route('/api/law-firm', lawFirm);
 app.route('/api/admin/paper-originals', adminOriginals);
 app.route('/api/account/originals', accountOriginals);
+app.route('/api/admin/correction-holds', correctionHolds);
+app.route('/api/admin/identity-corrections', identityRoutes);
 
 const userIds: string[] = [];
 const claimIds: string[] = [];
@@ -152,8 +165,14 @@ async function call(as: string, method: string, path: string, body?: unknown) {
 }
 const firm = (id: string, path: string, body: object, as = member.token) =>
   call(as, 'POST', `/api/law-firm/originals/claims/${id}/${path}`, body);
-const receipt = (id: string, receivedOn = today, as = member.token) =>
-  firm(id, 'receipt', { receivedOn }, as);
+const receipt = (
+  id: string,
+  receivedOn = today,
+  as = member.token,
+  papers = ['poa', 'payment']
+) => firm(id, 'receipt', { papers, receivedOn }, as);
+const got = (id: string, ...papers: string[]) =>
+  receipt(id, today, member.token, papers);
 const detail = async (id: string) =>
   (await call(member.token, 'GET', `/api/law-firm/claims/${id}`)).body.claim;
 const download = (id: string) =>
@@ -191,6 +210,34 @@ async function switchOn(extra: object = {}) {
   await set({ firmAddress: ADDRESS, startsOn: today, ...extra });
   expect((await uploadGuide()).status).toBe(200);
 }
+/** The flow began ten days ago: orders of the last days count. */
+async function startedEarlier() {
+  await db
+    .update(opsSettings)
+    .set({ value: { firmAddress: ADDRESS, startsOn: addDaysIso(today, -10) } })
+    .where(eq(opsSettings.key, 'paper_originals'));
+  clearOpsSettingsCache();
+}
+const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000);
+const older = () => ({
+  submittedAt: daysAgo(5),
+  lawFirmReleasedAt: daysAgo(3),
+});
+const change = (id: string, set: Partial<typeof claimsTable.$inferInsert>) =>
+  db.update(claimsTable).set(set).where(eq(claimsTable.id, id));
+const claimOf = async (id: string) =>
+  (await db.select().from(claimsTable).where(eq(claimsTable.id, id)))[0];
+const corrected = (id: string, before: string, after: string) =>
+  db.insert(identityCorrections).values({
+    claimId: id,
+    person: 'applicant',
+    changes: [{ field: 'lastName', before, after }],
+    reason: 'test',
+    stage: 'with_firm',
+    affectedDocuments: [],
+    signedDocuments: [],
+  });
+
 async function switchOff() {
   await db.delete(opsSettings).where(eq(opsSettings.key, 'paper_originals'));
   await db.delete(paperOriginalGuides);
@@ -251,6 +298,8 @@ afterAll(async () => {
     .delete(paperOriginalEvents)
     .where(eq(paperOriginalEvents.lawFirmId, firmId));
   await db.delete(claimsTable).where(inArray(claimsTable.id, claimIds));
+  await db.delete(documents).where(inArray(documents.userId, userIds));
+  await db.delete(signatures).where(inArray(signatures.userId, userIds));
   await db.delete(auditLogs).where(inArray(auditLogs.resourceId, claimIds));
   await db.delete(auditLogs).where(inArray(auditLogs.userId, userIds));
   await db.delete(lawFirmMembers).where(eq(lawFirmMembers.lawFirmId, firmId));
@@ -320,8 +369,9 @@ describe('at the law firm', () => {
   beforeEach(() => switchOn());
 
   it('downloads, but posts only once both originals are here', async () => {
-    const id = await makeClaim();
-    expect((await detail(id)).originals).toEqual({
+    await startedEarlier();
+    const id = await makeClaim(older());
+    expect((await detail(id)).originals).toMatchObject({
       state: 'awaited',
       receivedOn: null,
     });
@@ -333,7 +383,7 @@ describe('at the law firm', () => {
 
     const yesterday = addDaysIso(today, -1);
     expect((await receipt(id, yesterday)).status).toBe(200);
-    expect((await detail(id)).originals).toEqual({
+    expect((await detail(id)).originals).toMatchObject({
       state: 'received',
       receivedOn: yesterday,
     });
@@ -378,6 +428,8 @@ describe('at the law firm', () => {
     expect(task).toMatchObject({ priority: 'urgent', status: 'open' });
     expect(task.detail).toContain('payment declaration');
     expect(task.detail).not.toContain('power of attorney,');
+    expect((await rowOf(id)).poaState).toBe('awaited');
+    expect((await got(id, 'poa')).status).toBe(200);
     // Staff look at it first.
     expect((await account(id)).body.originals).toBeNull();
 
@@ -396,7 +448,7 @@ describe('at the law firm', () => {
     });
 
     // The replacement completes it: the first receipt of both.
-    expect((await receipt(id)).status).toBe(200);
+    expect((await got(id, 'payment')).status).toBe(200);
     expect(mails).toHaveLength(2);
     expect((await post(id)).status).toBe(200);
   });
@@ -423,17 +475,11 @@ describe('at the law firm', () => {
   });
 
   it('a corrected name makes the originals out of date', async () => {
-    const id = await makeClaim();
+    await startedEarlier();
+    const id = await makeClaim(older());
     await receipt(id, addDaysIso(today, -1));
-    await db.insert(identityCorrections).values({
-      claimId: id,
-      person: 'applicant',
-      changes: [{ field: 'lastName', before: 'Specimen', after: 'Example' }],
-      reason: 'test',
-      stage: 'with_firm',
-      affectedDocuments: [],
-      signedDocuments: [],
-    });
+    await change(id, { lastName: 'Example' });
+    await corrected(id, 'Specimen', 'Example');
     expect((await detail(id)).originals.state).toBe('awaited');
     expect((await receipt(id, addDaysIso(today, -1))).status).toBe(400);
   });
@@ -557,10 +603,469 @@ describe('postal receipt e-mail', () => {
     });
     // A second receipt after a problem sends no second one.
     await firm(id, 'problem', { papers: ['poa'], receivedOn: today });
-    await receipt(id);
+    await got(id, 'poa');
     await sendDueReceiptMails();
     expect(
       mails.filter((m) => m.to === `${tag}-client@example.com`)
     ).toHaveLength(1);
   });
+});
+
+/** The cases of the independent review. */
+describe('each paper on its own', () => {
+  beforeEach(() => switchOn());
+  const problem = (id: string, ...papers: string[]) =>
+    firm(id, 'problem', { papers, receivedOn: today });
+  const states = async (id: string) => (await admin(id)).body.originals.papers;
+
+  it('a second report leaves the first paper as it was', async () => {
+    const id = await makeClaim();
+    await download(id);
+    await problem(id, 'poa');
+    await problem(id, 'payment');
+    expect(await states(id)).toEqual({ poa: 'problem', payment: 'problem' });
+    await got(id, 'payment');
+    expect(await states(id)).toEqual({ poa: 'problem', payment: 'received' });
+    expect((await post(id)).status).toBe(400);
+    await got(id, 'poa');
+    expect((await post(id)).status).toBe(200);
+  });
+
+  it('a paper asked for again does not arrive with a report about the other', async () => {
+    const id = await makeClaim();
+    await problem(id, 'poa');
+    expect((await admin(id, '/ask', {})).body.sent).toBe(true);
+    await problem(id, 'payment');
+    expect(await states(id)).toEqual({ poa: 'awaited', payment: 'problem' });
+    expect((await rowOf(id)).poaReceivedOn).toBeNull();
+  });
+
+  it('a receipt has to name its papers', async () => {
+    const id = await makeClaim();
+    expect((await firm(id, 'receipt', { receivedOn: today })).status).toBe(400);
+    await got(id, 'poa');
+    expect((await detail(id)).originals).toMatchObject({
+      state: 'incomplete',
+      papers: {
+        poa: { state: 'received', receivedOn: today },
+        payment: { state: 'awaited', receivedOn: null },
+      },
+    });
+    expect((await rowOf(id)).completedAt).toBeNull();
+  });
+
+  it('a reference on an envelope repairs no reported paper', async () => {
+    const id = await makeClaim();
+    await problem(id, 'poa');
+    await call(member.token, 'POST', '/api/law-firm/originals/by-reference', {
+      reference: originalsReference(id),
+      receivedOn: today,
+    });
+    expect(await states(id)).toEqual({ poa: 'problem', payment: 'awaited' });
+  });
+});
+
+describe('a decision is for its office and details', () => {
+  beforeEach(() => switchOn());
+  const decide = (id: string, needed: boolean) =>
+    admin(id, '/decision', { needed, reason: 'Office asked' });
+
+  it('"not needed" ends when the office becomes Oldenburg-Bremen', async () => {
+    // Number of an office in the north, client in India.
+    const id = await makeClaim({
+      nationality: 'IN',
+      currentCountry: 'IN',
+      vsnr: '65120390S512',
+    });
+    await decide(id, false);
+    await download(id);
+    expect((await admin(id)).body.originals).toMatchObject({ needed: false });
+    await change(id, {
+      nationality: 'AU',
+      currentCountry: 'AU',
+      vsnr: '28120390S512',
+    });
+    const now = (await admin(id)).body.originals;
+    expect(now.need).toBe('required');
+    expect(now.needed).toBe(true);
+    expect(now.decision.lapsed).toEqual(
+      expect.arrayContaining(['pension office', 'nationality'])
+    );
+    // The pack with the online signature can no longer go out.
+    expect((await post(id)).status).toBe(400);
+    expect(await resetStalePacks()).toBeGreaterThan(0);
+    expect((await claimOf(id)).submissionPackS3Key).toBeNull();
+    await download(id);
+    expect((await claimOf(id)).submissionPackManifest).toMatchObject({
+      paperOriginals: true,
+    });
+    const row = await rowOf(id);
+    expect(row).toMatchObject({ needed: true, source: 'rule' });
+    expect(row.reason).toContain('nationality');
+    // Staff are asked to look again.
+    expect((await post(id)).status).toBe(400);
+    await receipt(id);
+    expect((await post(id)).status).toBe(200);
+  });
+
+  it('staff get a task when their decision lapsed', async () => {
+    const id = await makeClaim();
+    await decide(id, false);
+    await openRequestTasks();
+    expect(await tasksOf(id)).toHaveLength(0);
+    await change(id, { nationality: 'NZ' });
+    await openRequestTasks();
+    const titles = (await tasksOf(id)).map((t) => t.title);
+    expect(titles).toContain(
+      'Decide whether the client has to post paper originals'
+    );
+  });
+
+  it('"needed" by the rule ends when the office changes away', async () => {
+    const id = await makeClaim();
+    await download(id);
+    expect((await post(id)).status).toBe(400);
+    await change(id, {
+      nationality: 'IN',
+      currentCountry: 'IN',
+      vsnr: '65120390S512',
+    });
+    const s = (await admin(id)).body.originals;
+    expect(s.need).not.toBe('required');
+    expect(s.needed).toBe(false);
+    expect((await detail(id)).originals).toBeNull();
+    // Not with the crossed-out pack: the next download builds another.
+    expect((await post(id)).status).toBe(400);
+    await download(id);
+    expect((await claimOf(id)).submissionPackManifest).not.toHaveProperty(
+      'paperOriginals'
+    );
+    expect((await post(id)).status).toBe(200);
+  });
+
+  it.each([
+    ['not needed', false],
+    ['needed', true],
+  ])('"%s" saved while a pack is built is not lost', async (_t, needed) => {
+    const id = await makeClaim();
+    if (needed) await decide(id, false);
+    const real = LawFirmService.buildPack.bind(LawFirmService);
+    vi.spyOn(LawFirmService, 'buildPack').mockImplementationOnce(
+      async (...args) => {
+        const built = await real(...args);
+        expect((await decide(id, needed)).status).toBe(200);
+        return built;
+      }
+    );
+    expect((await download(id)).status).not.toBe(200);
+    expect((await claimOf(id)).submissionPackS3Key).toBeNull();
+    expect((await rowOf(id)).needed).toBe(needed);
+    expect((await download(id)).status).toBe(200);
+    expect((await post(id)).status).toBe(needed ? 400 : 200);
+  });
+
+  it('a reset that failed is made up for', async () => {
+    const id = await makeClaim();
+    await download(id);
+    vi.spyOn(LawFirmService, 'resetSubmissionPack').mockRejectedValueOnce(
+      new Error('down')
+    );
+    expect((await decide(id, false)).status).toBe(500);
+    expect((await post(id)).status).toBe(400);
+    expect((await decide(id, false)).status).toBe(200);
+    expect((await claimOf(id)).submissionPackS3Key).toBeNull();
+  });
+
+  it('a case to check gets one task, closed by the decision', async () => {
+    const id = await makeClaim({
+      currentCountry: 'IN',
+      vsnr: '65120390S512',
+    });
+    expect((await admin(id)).body.originals.need).toBe('check');
+    await openRequestTasks();
+    await openRequestTasks();
+    const [task, ...more] = await tasksOf(id);
+    expect(more).toHaveLength(0);
+    expect(task.title).toMatch(/^Decide whether/);
+    await decide(id, false);
+    expect((await tasksOf(id))[0].status).toBe('done');
+    await openRequestTasks();
+    expect(await tasksOf(id)).toHaveLength(1);
+  });
+});
+
+describe('after a correction', () => {
+  beforeEach(() => switchOn());
+  const PNG =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  async function signed(extra: Partial<typeof claimsTable.$inferInsert> = {}) {
+    const [sig] = await db
+      .insert(signatures)
+      .values({ userId: client.id, signatureData: PNG })
+      .returning();
+    const id = await makeClaim({ signatureId: sig.id, ...extra });
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        userId: client.id,
+        fileName: 'passport.pdf',
+        fileType: 'application/pdf',
+        fileSize: 100,
+        s3Key: `test/${id}/passport.pdf`,
+        documentType: 'passport',
+      })
+      .returning();
+    await db.insert(claimDocuments).values({
+      claimId: id,
+      documentId: doc.id,
+      documentRole: 'passport',
+    });
+    return { id, evidence: doc.id };
+  }
+  const rename = async (c: { id: string; evidence: string }) => {
+    const res = await call(
+      manager.token,
+      'POST',
+      `/api/admin/identity-corrections/claims/${c.id}`,
+      {
+        reason: 'As in the passport',
+        evidenceDocumentId: c.evidence,
+        person: 'applicant',
+        values: { lastName: 'Example' },
+        shown: { lastName: 'Specimen' },
+      }
+    );
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+  };
+  const approve = async (id: string) => {
+    await passChecks(id, manager.id);
+    return ClaimReviewService.approve(id, manager.id);
+  };
+  const signatureTasks = async (id: string) =>
+    (await tasksOf(id)).filter(
+      (t) => t.title === 'Get new signatures after the correction'
+    );
+
+  it('no scan is asked for the two papers; the release goes on', async () => {
+    const c = await signed({ lawFirmReleasedAt: null });
+    await rename(c);
+    expect(await signaturesMissing(c.id)).toBe(false);
+    expect(await signatureTasks(c.id)).toHaveLength(0);
+    expect(await approve(c.id)).not.toMatchObject({
+      block: 'signatures_missing',
+    });
+    expect(await releaseByPerson(c.id, manager.id)).toMatchObject({
+      released: true,
+    });
+    // The posting still waits for the originals.
+    await download(c.id);
+    expect((await post(c.id)).status).toBe(400);
+  });
+
+  it('a claim without paper originals still needs the scans', async () => {
+    const c = await signed({
+      lawFirmReleasedAt: null,
+      nationality: 'IN',
+      currentCountry: 'IN',
+      vsnr: '65120390S512',
+    });
+    await rename(c);
+    expect(await signaturesMissing(c.id)).toBe(true);
+    expect(await approve(c.id)).toMatchObject({ block: 'signatures_missing' });
+  });
+
+  it('a held case resumes without scans', async () => {
+    const c = await signed();
+    await download(c.id);
+    await rename(c);
+    const hold = (path: string, body: object) =>
+      call(
+        manager.token,
+        'POST',
+        `/api/admin/correction-holds/claims/${c.id}/${path}`,
+        body
+      );
+    const [{ holdId }] = await db
+      .select()
+      .from(identityCorrections)
+      .where(eq(identityCorrections.claimId, c.id));
+    const said = await hold('answer', {
+      holdId,
+      note: 'x',
+      answer: 'not_posted',
+      copiesSetAside: true,
+    });
+    expect(said.status, JSON.stringify(said.body)).toBe(200);
+    await approve(c.id);
+    const resumed = await hold('resume', { holdId });
+    expect(resumed.status, JSON.stringify(resumed.body)).toBe(200);
+  });
+
+  it.each([
+    ['the insurance number', { vsnr: '28120390S529' }, 'payment'],
+    ['the street', { currentAddressLine1: '2 Example Road' }, 'payment'],
+    ['the postal code', { currentPostalCode: '6001' }, 'payment'],
+    ['the passport number', { passportNumber: 'X1111111' }, 'poa'],
+    ['the town', { currentCity: 'Hobart' }, 'both'],
+  ])(
+    'another %s makes the paper that prints it out of date',
+    async (_t, set, hit) => {
+      const id = await makeClaim();
+      await receipt(id);
+      await change(id, set);
+      expect((await admin(id)).body.originals.papers).toEqual({
+        poa: hit === 'payment' ? 'received' : 'awaited',
+        payment: hit === 'poa' ? 'received' : 'awaited',
+      });
+    }
+  );
+
+  it('capitals and spaces do not', async () => {
+    const id = await makeClaim({ lastName: 'SPECIMEN' });
+    await receipt(id);
+    await change(id, { lastName: 'Specimen', vsnr: '28 120390 S 512' });
+    await corrected(id, 'SPECIMEN', 'Specimen');
+    expect((await detail(id)).originals.state).toBe('received');
+  });
+
+  it('staff are told to ask again; forms with old details do not count', async () => {
+    const id = await makeClaim();
+    await admin(id, '/ask', {});
+    await openRequestTasks();
+    expect(await tasksOf(id)).toHaveLength(0);
+    await change(id, { currentAddressLine1: '2 Example Road' });
+    expect((await admin(id)).body.originals.askAgain).toBe(true);
+    await openRequestTasks();
+    await openRequestTasks();
+    const tasks = await tasksOf(id);
+    expect(tasks.map((t) => t.title)).toEqual([
+      'Ask the client again for paper originals: details changed',
+    ]);
+    // Printed before the change: the payment declaration only.
+    expect((await got(id, 'poa')).status).toBe(200);
+    expect((await got(id, 'payment')).status).toBe(400);
+    // The client prints the new form from the account.
+    expect((await account(id, '/forms')).status).toBe(200);
+    expect((await admin(id)).body.originals.askAgain).toBe(false);
+    expect((await got(id, 'payment')).status).toBe(200);
+  });
+});
+
+describe('limits', () => {
+  beforeEach(() => switchOn());
+
+  it('a receipt is not older than the release; by reference, than the order', async () => {
+    await startedEarlier();
+    const id = await makeClaim(older());
+    for (const path of ['receipt', 'problem'])
+      for (const day of ['2001-01-01', addDaysIso(today, -4)])
+        expect(
+          (await firm(id, path, { papers: ['poa'], receivedOn: day })).status
+        ).toBe(400);
+    const early = (receivedOn: string) =>
+      call(member.token, 'POST', '/api/law-firm/originals/by-reference', {
+        reference: originalsReference(id),
+        receivedOn,
+      });
+    await early(addDaysIso(today, -6));
+    expect(await rowOf(id)).toBeUndefined();
+    await early(addDaysIso(today, -4));
+    expect((await rowOf(id)).completedOn).toBe(addDaysIso(today, -4));
+  });
+
+  it('a double click on the reference form is one task', async () => {
+    const send = (reference: string) =>
+      call(member.token, 'POST', '/api/law-firm/originals/by-reference', {
+        reference,
+        receivedOn: today,
+      });
+    await Promise.all([send('EEEE EEEE'), send('eeee-eeee')]);
+    await send('EEEEEEEE');
+    const tasks = await db
+      .select()
+      .from(staffTasks)
+      .where(
+        like(staffTasks.dedupeKey, `paper_originals_early:${firmId}:%:EEEEEEEE`)
+      );
+    expect(tasks).toHaveLength(1);
+  });
+
+  it('a guide has to be a PDF that opens', async () => {
+    const upload = (text: string) => {
+      const form = new FormData();
+      form.set('file', new File([text], 'Guide.pdf'));
+      form.set('approval', 'Approved');
+      return call(
+        manager.token,
+        'POST',
+        '/api/admin/paper-originals/guide',
+        form
+      );
+    };
+    expect((await upload('%PDF-<script>not a pdf')).status).toBe(400);
+    expect((await upload('%PDF-1.7\n%%EOF')).status).toBe(400);
+    expect((await upload('<html>')).status).toBe(400);
+    expect((await uploadGuide()).status).toBe(200);
+  });
+});
+
+it('a receipt e-mail that stopped while sending is shown and gets one task', async () => {
+  await switchOn({ receiptMailFrom: today });
+  const id = await makeClaim();
+  await receipt(id);
+  const sending = (receiptMailTakenAt: Date) =>
+    db
+      .update(paperOriginals)
+      .set({ receiptMailStatus: 'sending', receiptMailTakenAt })
+      .where(eq(paperOriginals.claimId, id));
+  await sending(new Date());
+  await openStuckMailTasks();
+  expect(await tasksOf(id)).toHaveLength(0);
+  await sending(new Date(Date.now() - 2 * 3_600_000));
+  await openStuckMailTasks();
+  await openStuckMailTasks();
+  expect(await tasksOf(id)).toHaveLength(1);
+  expect((await admin(id)).body.originals.receiptMail.stuck).toBe(true);
+  // Never sent a second time by itself.
+  await sendDueReceiptMails();
+  expect(await rowOf(id)).toMatchObject({
+    receiptMailStatus: 'sending',
+    receiptMailAttempts: 1,
+  });
+});
+
+it('managers see a case that waits for originals apart from late posting', async () => {
+  await switchOn();
+  await startedEarlier();
+  vi.spyOn(LawFirmService, 'getDefaultFirm').mockResolvedValue({
+    id: firmId,
+    name: 'Firm',
+  } as never);
+  const id = await makeClaim({
+    submittedAt: daysAgo(9),
+    lawFirmReleasedAt: daysAgo(9),
+  });
+  const late = await makeClaim({
+    submittedAt: daysAgo(9),
+    lawFirmReleasedAt: daysAgo(9),
+    nationality: 'IN',
+    currentCountry: 'IN',
+    vsnr: '65120390S512',
+  });
+  const lists = async (claimId: string) => {
+    const out: string[] = [];
+    for (const list of ['awaiting', 'overdue', 'originals'] as const)
+      if (
+        (await LawFirmMonitorService.records(list)).cases.some(
+          (c) => c.claimId === claimId
+        )
+      )
+        out.push(list);
+    return out;
+  };
+  expect(await lists(id)).toEqual(['originals']);
+  expect(await lists(late)).toEqual(['awaiting', 'overdue']);
+  await receipt(id);
+  // Ready since today: awaiting, and not late yet.
+  expect(await lists(id)).toEqual(['awaiting']);
 });

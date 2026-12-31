@@ -186,6 +186,8 @@ export interface PackManifest {
   replyType: ReplyType;
   totalPages: number;
   warnings: string[];
+  /** Two papers are crossed out; the firm puts the originals in. */
+  paperOriginals?: boolean;
 }
 
 export interface SubmissionPack {

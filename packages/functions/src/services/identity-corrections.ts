@@ -55,7 +55,7 @@ import {
   paperLabel,
   type IdentityField,
 } from './identity-correction-rules';
-import { papersToRenew } from './identity-correction-state';
+import { papersMissing, papersToRenew } from './identity-correction-state';
 import {
   DIRECT_FORMS_HELP,
   syncSignatureTask,
@@ -341,11 +341,7 @@ export class IdentityCorrectionsService {
     const blocked = blockedReason(claim);
     const stage = stageOf(claim, await openCorrectionHold(claimId));
     // What is missing now, on the route of today, under its correction.
-    const missing = packStays(stage)
-      ? []
-      : [...(await papersToRenew(claimId))].filter(
-          ([, p]) => !p.evidenceDocumentId
-        );
+    const missing = packStays(stage) ? [] : await papersMissing(claimId);
     return {
       claimId,
       stage: claim.status === 'draft' ? 'draft' : stage,

@@ -21,7 +21,11 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import type { PaperKey, PaperState } from '../../utils/paper-originals-rules';
+import type {
+  DecisionFacts,
+  PaperKey,
+  PaperState,
+} from '../../utils/paper-originals-rules';
 import { claims, claimsTable } from './claims';
 import { lawFirms, users } from './shared';
 
@@ -38,21 +42,29 @@ export const paperOriginals = claims.table('paper_originals', {
     onDelete: 'set null',
   }),
   decidedAt: at('decided_at').notNull().defaultNow(),
+  /** The office and the details the decision was made for. */
+  decidedFor: jsonb('decided_for').$type<DecisionFacts>(),
   poaState: varchar('poa_state', { length: 10 })
     .$type<PaperState>()
     .notNull()
     .default('awaited'),
   poaReceivedOn: date('poa_received_on'),
   poaRecordedAt: at('poa_recorded_at'),
+  /** Hash of the details the received paper prints (state.ts). */
+  poaPrint: varchar('poa_print', { length: 64 }),
   paymentState: varchar('payment_state', { length: 10 })
     .$type<PaperState>()
     .notNull()
     .default('awaited'),
   paymentReceivedOn: date('payment_received_on'),
   paymentRecordedAt: at('payment_recorded_at'),
+  paymentPrint: varchar('payment_print', { length: 64 }),
   problemNote: text('problem_note'),
   /** The client was last sent the guide and the list of papers. */
   askedAt: at('asked_at'),
+  /** Hashes of the papers as the client last got them: asked for or printed. */
+  clientPrints:
+    jsonb('client_prints').$type<Partial<Record<PaperKey, string>>>(),
   /** First receipt of both; never changed afterwards. */
   completedOn: date('completed_on'),
   completedAt: at('completed_at'),
@@ -63,6 +75,8 @@ export const paperOriginals = claims.table('paper_originals', {
     'sending' | 'sent' | 'failed'
   >(),
   receiptMailAttempts: integer('receipt_mail_attempts').notNull().default(0),
+  /** When it was taken for sending; one that stays there is shown. */
+  receiptMailTakenAt: at('receipt_mail_taken_at'),
   receiptMailSentAt: at('receipt_mail_sent_at'),
   updatedAt: at('updated_at').notNull().defaultNow(),
 });

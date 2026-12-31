@@ -1,19 +1,26 @@
 /** The paper originals' part of the daily run (client-updates-cron). */
 import { logger, toErrorMeta } from '../../utils/logger';
+import { whenTableExists } from '../../utils/missing-table';
 import type { NoteProblem } from '../scheduled-runs';
-import { openRequestTasks } from './index';
-import { sendDueReceiptMails } from './receipt-mail';
+import { openRequestTasks, resetStalePacks } from './index';
+import { openStuckMailTasks, sendDueReceiptMails } from './receipt-mail';
 
 export async function runPaperOriginalsDaily(problem: NoteProblem) {
-  try {
-    const tasks = await openRequestTasks();
-    const mails = await sendDueReceiptMails();
-    if (mails.failed)
-      problem('Postal receipt e-mails', `${mails.failed} not sent`);
-    return { tasks, mails };
-  } catch (error) {
-    logger.error('Paper originals daily run failed', toErrorMeta(error));
-    problem('Paper originals', error);
-    return null;
-  }
+  /** One step that fails leaves the others alone. */
+  const step = async <T>(run: () => Promise<T>, none: T): Promise<T> => {
+    try {
+      return await whenTableExists(run, none);
+    } catch (error) {
+      logger.error('Paper originals daily run failed', toErrorMeta(error));
+      problem('Paper originals', error);
+      return none;
+    }
+  };
+  const packs = await step(() => resetStalePacks(), 0);
+  const tasks = await step(() => openRequestTasks(), 0);
+  const mails = await step(() => sendDueReceiptMails(), { sent: 0, failed: 0 });
+  const stuck = await step(() => openStuckMailTasks(), 0);
+  if (mails.failed)
+    problem('Postal receipt e-mails', `${mails.failed} not sent`);
+  return { packs, tasks, mails, stuck };
 }

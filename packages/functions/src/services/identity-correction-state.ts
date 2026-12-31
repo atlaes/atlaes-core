@@ -18,6 +18,7 @@ import {
 } from '../drizzle/schema/identity-corrections';
 import { documents, signatures } from '../drizzle/schema/shared';
 import { hasReply, signedPapers } from './identity-correction-rules';
+import { signedByPost } from './paper-originals/state';
 
 export interface PaperToRenew {
   /** The last correction that changed the paper. */
@@ -100,12 +101,23 @@ export async function papersToRenew(
   return out;
 }
 
+/** What is still missing; not the papers the client signs by hand and posts. */
+export async function papersMissing(
+  claimId: string,
+  exec: any = db
+): Promise<[SignedDocument['key'], PaperToRenew][]> {
+  const missing = [...(await papersToRenew(claimId, exec))].filter(
+    ([, p]) => !p.evidenceDocumentId
+  );
+  if (!missing.length) return missing;
+  const byPost = await signedByPost(claimId, exec);
+  return missing.filter(([key]) => !byPost.has(key));
+}
+
 /** Release gate of every route. */
 export async function signaturesMissing(
   claimId: string,
   exec: any = db
 ): Promise<boolean> {
-  return [...(await papersToRenew(claimId, exec)).values()].some(
-    (p) => !p.evidenceDocumentId
-  );
+  return (await papersMissing(claimId, exec)).length > 0;
 }

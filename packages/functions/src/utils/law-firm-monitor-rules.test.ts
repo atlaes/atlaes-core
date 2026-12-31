@@ -44,6 +44,9 @@ it('says why an application is not posted', () => {
     'Downloaded, not posted'
   );
   expect(monitorState({ ...c, onHold: true })).toBe('On hold');
+  expect(monitorState({ ...c, waitsForOriginals: true })).toBe(
+    'Waiting for paper originals'
+  );
   expect(monitorState({ ...c, postedOn: '2026-12-01', onHold: true })).toBe(
     'Submitted to DRV'
   );

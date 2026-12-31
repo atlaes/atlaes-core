@@ -12,10 +12,12 @@ import {
   EVENT_TEXT,
   PAPER_STATE,
   PAPER_TEXT,
+  decisionText,
   flowText,
   hiddenCard,
   mayAsk,
   originalsSummary,
+  receiptMailText,
 } from '@/lib/paper-originals-rules';
 import { PAPER_LABELS } from '@/lib/portal/originals-texts';
 import {
@@ -83,8 +85,7 @@ export function PaperOriginalsCard({
       </p>
       {s.decision && (
         <p>
-          {s.decision.source === 'staff' ? 'Decided by staff' : 'By the rule'}{' '}
-          {formatDate(s.decision.at, true)}
+          {decisionText(s)} · {formatDate(s.decision.at, true)}
           {s.decision.reason ? `: ${s.decision.reason}` : ''}
         </p>
       )}
@@ -103,6 +104,7 @@ export function PaperOriginalsCard({
           Note of the law firm: {s.problemNote}
         </p>
       )}
+      {receiptMailText(s) && <p>{receiptMailText(s)}</p>}
       {mayAsk(s) && (
         <div className="space-y-2">
           <p>

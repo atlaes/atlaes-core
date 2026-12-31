@@ -4,7 +4,7 @@
  * manager sets a start date; receipts recorded before that day are never
  * mailed. Taken in the database before it goes out; a failed one is tried
  * again by the daily run without a new receipt, one that stopped in between
- * is not, because that mail may have left.
+ * is not, because that mail may have left: staff get a task to look.
  */
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -16,6 +16,7 @@ import {
   paperOriginals,
 } from '../../drizzle/schema/paper-originals';
 import { auditLogs, users } from '../../drizzle/schema/shared';
+import { addFirmTask } from '../firm-task';
 import { sendGprMail } from '../client-mails/gpr-mail';
 import { hasPrivacyStop } from '../client-mails/privacy-stop';
 import { OpsSettingsService } from '../ops-settings';
@@ -29,6 +30,40 @@ const untaken = or(
   isNull(paperOriginals.receiptMailStatus),
   eq(paperOriginals.receiptMailStatus, 'failed')
 );
+
+const STUCK_AFTER_MS = 60 * 60 * 1000;
+
+/** Taken for sending an hour ago and no result: it may have left or not. */
+export const mailStuck = (
+  row: Pick<
+    typeof paperOriginals.$inferSelect,
+    'receiptMailStatus' | 'receiptMailTakenAt'
+  >,
+  now: Date
+): boolean =>
+  row.receiptMailStatus === 'sending' &&
+  (!row.receiptMailTakenAt ||
+    now.getTime() - row.receiptMailTakenAt.getTime() >= STUCK_AFTER_MS);
+
+/** Daily: one staff task for each of them. */
+export async function openStuckMailTasks(now = new Date()): Promise<number> {
+  const rows = await db
+    .select()
+    .from(paperOriginals)
+    .where(eq(paperOriginals.receiptMailStatus, 'sending'));
+  const stuck = rows.filter((r: (typeof rows)[number]) => mailStuck(r, now));
+  for (const { claimId } of stuck)
+    await addFirmTask(db, {
+      claimId,
+      title: 'Check whether the client got the postal receipt e-mail',
+      detail:
+        'The e-mail "We’ve received your original documents" stopped while it was being sent. It is not sent again by itself, because it may have left. Check the sent mail; if it did not leave, tell the client that both originals are here.',
+      key: `paper_originals_receipt_mail:${claimId}`,
+      actorId: null,
+      rule: 'paper_originals_receipt_mail',
+    });
+  return stuck.length;
+}
 
 /** Null: not due now. Never throws. */
 export async function sendReceiptMail(
@@ -72,6 +107,7 @@ export async function sendReceiptMail(
       .update(paperOriginals)
       .set({
         receiptMailStatus: 'sending',
+        receiptMailTakenAt: now,
         receiptMailAttempts: sql`${paperOriginals.receiptMailAttempts} + 1`,
       })
       .where(and(eq(paperOriginals.claimId, claimId), untaken))

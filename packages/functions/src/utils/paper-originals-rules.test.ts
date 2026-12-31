@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   afterProblem,
+  factsChanged,
   originalsApply,
   originalsNeed,
   originalsState,
   outdated,
   papersToPost,
   readReference,
+  sameText,
 } from './paper-originals-rules';
 
 const facts = {
@@ -48,12 +50,36 @@ describe('who needs paper originals', () => {
     expect(originalsApply({ ...c, orderedOn: null })).toBe(false);
     expect(originalsApply({ ...c, need: 'check' })).toBe(false);
   });
-  it('a decision counts before the rule', () => {
-    expect(originalsApply({ ...c, decision: false })).toBe(false);
-    expect(
-      originalsApply({ ...c, need: 'normal', startsOn: null, decision: true })
-    ).toBe(true);
-    expect(originalsApply({ ...c, need: 'none', decision: true })).toBe(false);
+  it('a decision of staff counts before the rule, for its own details', () => {
+    const staff = (needed: boolean, lapsed = false) => ({
+      needed,
+      lapsed,
+      source: 'staff' as const,
+    });
+    expect(originalsApply({ ...c, decision: staff(false) })).toBe(false);
+    const normal = { ...c, need: 'normal' as const, startsOn: null };
+    expect(originalsApply({ ...normal, decision: staff(true) })).toBe(true);
+    expect(originalsApply({ ...c, need: 'none', decision: staff(true) })).toBe(
+      false
+    );
+    // Lapsed: the rule again.
+    expect(originalsApply({ ...c, decision: staff(false, true) })).toBe(true);
+    expect(originalsApply({ ...normal, decision: staff(true, true) })).toBe(
+      false
+    );
+  });
+  it('what the rule needed stays needed for as long as the office does', () => {
+    const decision = { needed: true, source: 'rule' as const, lapsed: false };
+    expect(originalsApply({ ...c, startsOn: null, decision })).toBe(true);
+    expect(originalsApply({ ...c, need: 'normal', decision })).toBe(false);
+  });
+  it('names what changed since a decision', () => {
+    const { applies: _a, ...made } = facts;
+    expect(factsChanged(made, made)).toEqual([]);
+    expect(factsChanged(made, { ...made, carrier: 'OLB' })).toEqual([
+      'pension office',
+    ]);
+    expect(factsChanged(null, made)).toHaveLength(4);
   });
 });
 
@@ -72,18 +98,24 @@ describe('where the papers stand', () => {
       'received'
     );
   });
-  it('keeps the usable paper when the other one is reported', () => {
-    const after = afterProblem({ poa: 'awaited', payment: 'awaited' }, [
+  it('a report about one paper never changes the other', () => {
+    for (const other of ['awaited', 'received', 'problem'] as const)
+      expect(
+        afterProblem({ poa: other, payment: 'awaited' }, ['payment'])
+      ).toEqual({ poa: other, payment: 'problem' });
+    expect(papersToPost({ poa: 'received', payment: 'awaited' })).toEqual([
       'payment',
     ]);
-    expect(after).toEqual({ poa: 'received', payment: 'problem' });
-    expect(papersToPost(after)).toEqual([]);
-    expect(papersToPost({ ...after, payment: 'awaited' })).toEqual(['payment']);
   });
   it('an original from before a correction does not count', () => {
     expect(outdated('2027-02-01', '2027-02-01')).toBe(true);
     expect(outdated('2027-02-02', '2027-02-01')).toBe(false);
     expect(outdated('2027-02-02', null)).toBe(false);
+  });
+  it('capitals and spaces are no change of what a paper prints', () => {
+    expect(sameText('DE  Specimen', 'de Specimen ')).toBe(true);
+    expect(sameText('Specimen', 'Speciman')).toBe(false);
+    expect(sameText(null, 'x')).toBe(false);
   });
   it('reads a reference as typed from an envelope', () => {
     expect(readReference(' ab12-CD34 ')).toBe('AB12CD34');

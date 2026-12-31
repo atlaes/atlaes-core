@@ -8,6 +8,7 @@ export type MonitorList =
   | 'submitted'
   | 'awaiting'
   | 'overdue'
+  | 'originals'
   | 'letters'
   | 'statements';
 
@@ -27,7 +28,7 @@ export interface MonitorOverview {
   firm: { id: string; name: string };
   today: string;
   thresholds: MonitorThresholds;
-  counts: Record<'released' | 'submitted' | 'awaiting' | 'overdue', number>;
+  counts: Record<Exclude<MonitorList, 'letters' | 'statements'>, number>;
   letters: UploadAge;
   statements: UploadAge & { coveredThrough: string | null };
 }
@@ -43,6 +44,8 @@ export interface MonitorCase {
   onHold: boolean;
   ended: 'withdrawn' | 'rejected' | 'completed' | null;
   overdue: boolean;
+  /** The client's paper originals are outstanding: not ready to post. */
+  waitsForOriginals: boolean;
 }
 
 export interface MonitorUpload {

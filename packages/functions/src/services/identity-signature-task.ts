@@ -12,7 +12,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { openCorrectionHold } from './correction-hold-state';
 import { addFirmTask } from './firm-task';
 import { paperLabel } from './identity-correction-rules';
-import { papersToRenew } from './identity-correction-state';
+import { papersMissing } from './identity-correction-state';
 import { closeForSource } from './staff-tasks/store';
 
 export const DIRECT_FORMS_HELP =
@@ -36,9 +36,7 @@ export async function syncSignatureTask(
     (await openCorrectionHold(claimId, tx))?.firmAnswer === 'posted';
   const missing = posted
     ? []
-    : [...(await papersToRenew(claimId, tx))].flatMap(([key, p]) =>
-        p.evidenceDocumentId ? [] : [key]
-      );
+    : (await papersMissing(claimId, tx)).map(([key]) => key);
   const open: { id: string; key: string; detail: string | null }[] = await tx
     .select({
       id: staffTasks.id,

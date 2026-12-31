@@ -31,13 +31,37 @@ export const EVENT_TEXT: Record<string, string> = {
   receipt_mail: 'Receipt confirmed to the client by e-mail',
 };
 
+/** Staff decided, and for the details of today. */
+const staffDecided = (s: OriginalsAdminState): boolean =>
+  s.decision?.source === 'staff' && !s.decision.lapsed.length;
+
+/** Who decided what, and whether it still counts; null: nobody yet. */
+export function decisionText(s: OriginalsAdminState): string | null {
+  const d = s.decision;
+  if (!d) return null;
+  if (d.lapsed.length)
+    return `The decision of staff does not count any more. Changed since: ${d.lapsed.join(', ')}. The rule applies again; check the office and decide again.`;
+  return d.source === 'staff' ? 'Decided by staff' : 'By the rule';
+}
+
+/** The postal receipt e-mail, when somebody has to know. */
+export function receiptMailText(s: OriginalsAdminState): string | null {
+  const { status, stuck } = s.receiptMail;
+  if (stuck)
+    return 'The receipt e-mail to the client stopped while it was being sent. Check whether the client got it; it is not sent again by itself.';
+  if (status === 'sending') return 'The receipt e-mail is being sent.';
+  if (status === 'failed')
+    return 'The receipt e-mail to the client was not sent. It is tried again every day.';
+  return null;
+}
+
 /** Where the claim stands, in one line. */
 export function originalsSummary(s: OriginalsAdminState): {
   text: string;
   tone: 'neutral' | 'wait' | 'good' | 'bad';
 } {
   if (!s.needed)
-    return s.need === 'check' && !s.decision
+    return s.need === 'check' && !staffDecided(s)
       ? {
           text: 'Check the office: this client may need paper originals',
           tone: 'wait',
@@ -47,6 +71,11 @@ export function originalsSummary(s: OriginalsAdminState): {
     return { text: 'Both originals are at the law firm', tone: 'good' };
   if (Object.values(s.papers).includes('problem'))
     return { text: 'Ask the client for a new original', tone: 'bad' };
+  if (s.askAgain)
+    return {
+      text: 'The details changed: send the client the new forms',
+      tone: 'bad',
+    };
   return {
     text: s.askedAt
       ? 'Waiting for the client’s post'

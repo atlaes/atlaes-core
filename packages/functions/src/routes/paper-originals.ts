@@ -4,7 +4,7 @@
  *  - `firmOriginals` → /api/law-firm/originals. Filing right, same chain as
  *    routes/law-firm.ts.
  *      GET  /                    { active }: is the flow on?
- *      POST /claims/:id/receipt  { receivedOn } both are here
+ *      POST /claims/:id/receipt  { papers, receivedOn } these are here
  *      POST /claims/:id/problem  { papers, receivedOn, note? }
  *      POST /by-reference        { reference, receivedOn } an envelope for a
  *                                case the firm cannot open; the answer never
@@ -23,6 +23,7 @@
 import { Hono, type Context, type Next } from 'hono';
 import { z } from 'zod';
 import { authMiddleware } from '../middleware/auth';
+import { RateLimit } from '../middleware/rate-limiter';
 import { requireFirmRight } from '../middleware/firm-rights';
 import { requireCapability, requireRole } from '../middleware/roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
@@ -134,16 +135,17 @@ async function visible(c: Context): Promise<string> {
   return id;
 }
 
-const NO_DAY = 'Invalid date: enter the day of receipt';
+const papers = z.array(z.enum(PAPERS)).min(1).max(2);
+const NO_PAPERS = 'Invalid papers: name at least one and the day of receipt';
 
 firmOriginals.post(
   '/claims/:id/receipt',
   validateUuidParams('id'),
   async (c) => {
-    const b = await body(c, z.object({ receivedOn: day }), NO_DAY);
+    const b = await body(c, z.object({ papers, receivedOn: day }), NO_PAPERS);
     if ('refused' in b) return b.refused;
     return answer(c, async () =>
-      recordReceipt(await visible(c), by(c), b.data.receivedOn)
+      recordReceipt(await visible(c), by(c), b.data)
     );
   }
 );
@@ -155,11 +157,11 @@ firmOriginals.post(
     const b = await body(
       c,
       z.object({
-        papers: z.array(z.enum(PAPERS)).min(1).max(2),
+        papers,
         receivedOn: day,
         note: z.string().trim().max(1000).nullish(),
       }),
-      'Invalid papers: name at least one and the day of receipt'
+      NO_PAPERS
     );
     if ('refused' in b) return b.refused;
     return answer(c, async () =>
@@ -172,7 +174,12 @@ firmOriginals.get('/', (c) =>
   answer(c, async () => ({ active: (await originalsFlow()).active }))
 );
 
+// A morning's post fits; one login cannot fill the task list.
+const byReference = new RateLimit({ windowMs: 60 * 60 * 1000, max: 60 });
+
 firmOriginals.post('/by-reference', async (c) => {
+  if (!byReference.hit(userId(c)).allowed)
+    return c.json({ success: false, error: 'Too many requests' }, 429);
   const b = await body(
     c,
     z.object({ reference: z.string().trim().min(1).max(40), receivedOn: day }),

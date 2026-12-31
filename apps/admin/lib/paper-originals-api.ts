@@ -17,13 +17,22 @@ export interface OriginalsAdminState {
     source: 'rule' | 'staff';
     reason: string | null;
     at: string;
+    /** Changed since: staff's decision does not count any more. */
+    lapsed: string[];
   } | null;
   papers: Record<PaperKey, 'awaited' | 'received' | 'problem'>;
   state: 'awaited' | 'incomplete' | 'received';
   receivedOn: string | null;
   problemNote: string | null;
   askedAt: string | null;
-  receiptMail: { status: string | null; sentAt: string | null };
+  /** The client only has forms with the old details. */
+  askAgain: boolean;
+  receiptMail: {
+    status: string | null;
+    sentAt: string | null;
+    /** Nobody knows whether it left. */
+    stuck: boolean;
+  };
   posted: boolean;
   reference: string;
   history: {
@@ -108,9 +117,9 @@ export async function getFirmOriginalsActive(): Promise<boolean> {
 
 export async function confirmOriginals(
   claimId: string,
-  receivedOn: string
+  body: { papers: PaperKey[]; receivedOn: string }
 ): Promise<void> {
-  await apiClient.post(`${FIRM}/claims/${claimId}/receipt`, { receivedOn });
+  await apiClient.post(`${FIRM}/claims/${claimId}/receipt`, body);
 }
 
 export async function reportOriginals(

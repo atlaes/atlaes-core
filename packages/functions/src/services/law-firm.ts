@@ -138,11 +138,16 @@ import {
 } from './correction-hold-state';
 import { papersToRenew, signaturesMissing } from './identity-correction-state';
 import { syncSignatureTask } from './identity-signature-task';
-import { withOriginals } from './paper-originals';
+import {
+  PACK_CHANGED,
+  keepOriginalsWithPack,
+  withOriginals,
+} from './paper-originals';
 import {
   firmOriginals,
   refusePostingWithoutOriginals,
   type FirmOriginals,
+  packStillFits,
 } from './paper-originals/state';
 
 /** Seeded by migration 0010; the single firm the UI assumes for now. */
@@ -1909,7 +1914,10 @@ export class LawFirmService {
         'Invalid download: the case is not routed via the law firm'
       );
     }
-    if (claim.submissionPackS3Key) return claim.submissionPackS3Key;
+    if (claim.submissionPackS3Key) {
+      if (await packStillFits(claim)) return claim.submissionPackS3Key;
+      await this.resetSubmissionPack(claim.id, null, PACK_CHANGED);
+    }
     this.refuseNewPackIfPosted(claim);
     if (resolveCaseType(claim) === 'drv_refund') {
       const { missing } = drvPackClientFromClaim(claim);
@@ -1992,6 +2000,7 @@ export class LawFirmService {
     if (stop) throw new Error(`Invalid download: ${stop}`);
     if (now.submissionPackS3Key) return now.submissionPackS3Key;
     this.refuseNewPackIfPosted(now);
+    await keepOriginalsWithPack(tx, now, pack.manifest);
     await tx
       .update(claimsTable)
       .set({
@@ -2286,6 +2295,7 @@ export class LawFirmService {
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
       const { signature, renewed } = await this.loadPackSignatures(claim);
+      const originals = await withOriginals(claim, mapping.client);
       const pack = await buildSubmissionPack({
         aktenzeichen: opts.aktenzeichen,
         date: opts.date,
@@ -2299,15 +2309,10 @@ export class LawFirmService {
         idCopyPdf: docs.passport,
         abmeldebestaetigungPdf: docs.abmeldung,
         certifiedA1002Pdf: renewed.a1002Missing ? null : docs.certifiedA1002,
-        renewed: await withOriginals(
-          claim,
-          mapping.client,
-          renewed.papers,
-          opts
-        ),
+        renewed: { ...renewed.papers, ...originals?.papers },
       });
       bytes = pack.pdf;
-      manifest = pack.manifest;
+      manifest = { ...pack.manifest, ...originals?.mark };
     }
 
     return { bytes, manifest };

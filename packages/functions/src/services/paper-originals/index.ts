@@ -12,13 +12,25 @@
  * problem it reports becomes a staff task. Every write locks the claim
  * first, as a posting does.
  */
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  or,
+  sql,
+} from 'drizzle-orm';
+import { PDFDocument } from 'pdf-lib';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import {
   PAPERS,
   afterProblem,
   originalsReference,
+  outdated,
   papersToPost,
   readReference,
   type OriginalsNeed,
@@ -34,6 +46,7 @@ import {
   type PaperOriginalEvent,
 } from '../../drizzle/schema/paper-originals';
 import { auditLogs, users } from '../../drizzle/schema/shared';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
 import { downloadFile, uploadFile } from '../../utils/s3';
 import { pageUrl, renderGprMail } from '../client-mails/gpr-mail';
@@ -51,13 +64,21 @@ import {
   todayBerlin,
   type IsoDate,
 } from '../payout-flow/deadlines';
-import { eligibleOwner, insertTask } from '../staff-tasks/store';
-import { requestMail } from './copy';
-import { sendReceiptMail } from './receipt-mail';
 import {
+  closeForSource,
+  eligibleOwner,
+  insertTask,
+} from '../staff-tasks/store';
+import { requestMail } from './copy';
+import { mailStuck, sendReceiptMail } from './receipt-mail';
+import {
+  ORIGINALS_MARK,
+  correctedOn,
   currentGuide,
   originalsFlow,
   originalsOf,
+  packFits,
+  packStillFits,
   type ClaimRow,
   type OriginalsFlow,
   type OriginalsView,
@@ -85,26 +106,40 @@ async function lockedClaim(tx: any, claimId: string): Promise<ClaimRow> {
   return claim;
 }
 
-/** The decision row; written the first time something happens. */
+/**
+ * The row of a claim that needs originals, written the first time something
+ * happens. The rule takes over a decision of staff that does not count any
+ * more, and the history says why.
+ */
 async function ensureRow(
   tx: any,
   claimId: string,
-  by: {
-    source: 'rule' | 'staff';
-    reason: string | null;
-    actorId: string | null;
-  }
+  view: OriginalsView,
+  now = new Date()
 ): Promise<void> {
-  await tx
-    .insert(paperOriginals)
-    .values({
-      claimId,
-      needed: true,
-      source: by.source,
-      reason: by.reason,
-      decidedBy: by.actorId,
-    })
-    .onConflictDoNothing({ target: paperOriginals.claimId });
+  if (view.row && !view.lapsed.length) return;
+  const reason = view.lapsed.length
+    ? `${view.office ?? 'No office known'}. An earlier decision of staff does not count any more, changed since: ${view.lapsed.join(', ')}`
+    : view.office;
+  const rule = {
+    needed: true,
+    source: 'rule' as const,
+    reason,
+    decidedBy: null,
+    decidedAt: now,
+    decidedFor: view.facts,
+    updatedAt: now,
+  };
+  const insert = tx.insert(paperOriginals).values({ claimId, ...rule });
+  if (!view.lapsed.length) {
+    await insert.onConflictDoNothing({ target: paperOriginals.claimId });
+    return;
+  }
+  await insert.onConflictDoUpdate({
+    target: paperOriginals.claimId,
+    set: rule,
+  });
+  await addEvent(tx, { claimId, event: 'needed', actorId: null, note: reason });
 }
 
 async function addEvent(
@@ -143,26 +178,78 @@ async function addEvent(
 // ------------------------------------------------------------- the pack
 
 /**
- * For the pack builder: the two papers crossed out instead of signed. The
- * rule's answer is written down with the firm's first pack, so that a
- * setting changed later cannot open the posting of a pack with crossed-out
- * pages. Other papers stay as they are.
+ * For the pack builder: the two papers crossed out instead of signed, and
+ * the mark for the manifest. Null: this pack keeps its signed pages.
  */
 export async function withOriginals(
   claim: ClaimRow,
-  client: PackClient,
-  renewed: NonNullable<PackInput['renewed']>,
-  opts: { preview: boolean }
-): Promise<NonNullable<PackInput['renewed']>> {
+  client: PackClient
+): Promise<{
+  papers: NonNullable<PackInput['renewed']>;
+  mark: typeof ORIGINALS_MARK;
+} | null> {
   const view = (await originalsOf([claim])).get(claim.id);
-  if (!view?.needed) return renewed;
-  if (!opts.preview && !view.row)
-    await ensureRow(db, claim.id, {
-      source: 'rule',
-      reason: view.office,
-      actorId: null,
-    });
-  return { ...renewed, ...(await originalPlaceholders(client)) };
+  if (!view?.needed) return null;
+  return { papers: await originalPlaceholders(client), mark: ORIGINALS_MARK };
+}
+
+/**
+ * Under the claim's lock, before a pack just built becomes the current one:
+ * refused when staff or a change of the data decided otherwise meanwhile.
+ * The rule's answer is written down with the pack, so that a setting
+ * changed later cannot open the posting of a pack with crossed-out pages.
+ */
+export async function keepOriginalsWithPack(
+  tx: any,
+  claim: ClaimRow,
+  manifest: unknown
+): Promise<void> {
+  const view = (await originalsOf([claim], tx)).get(claim.id);
+  const needed = view?.needed ?? false;
+  if (
+    !packFits(
+      {
+        submissionPackS3Key: 'new',
+        submissionPackManifest: manifest as object,
+      },
+      needed
+    )
+  )
+    throw new Error(
+      'Invalid download: the paper originals of this case changed at the same moment; reload the case and try again'
+    );
+  if (needed) await ensureRow(tx, claim.id, view!);
+}
+
+export const PACK_CHANGED = 'The need for paper originals changed';
+
+/**
+ * Daily: a pack built for the other kind of pages is built again at the
+ * next download. Its posting is refused already. A held case gets a new
+ * pack when it resumes.
+ */
+export async function resetStalePacks(): Promise<number> {
+  const rows = await db
+    .select({ claim: claimsTable })
+    .from(paperOriginals)
+    .innerJoin(claimsTable, eq(claimsTable.id, paperOriginals.claimId))
+    .where(
+      and(
+        inArray(claimsTable.status, ONGOING),
+        isNotNull(claimsTable.submissionPackS3Key),
+        isNull(claimsTable.lawFirmSubmittedAt),
+        isNull(claimsTable.submissionHold),
+        isNull(claimsTable.lawFirmStoppedAt)
+      )
+    );
+  let reset = 0;
+  for (const { claim } of rows) {
+    if (await packStillFits(claim)) continue;
+    const { LawFirmService } = await import('../law-firm');
+    await LawFirmService.resetSubmissionPack(claim.id, null, PACK_CHANGED);
+    reset++;
+  }
+  return reset;
 }
 
 // ------------------------------------------------------------- the firm
@@ -181,6 +268,16 @@ function checkedDay(day: string): IsoDate {
   return day;
 }
 
+/** The envelope cannot have come before `from`. */
+function notBefore(day: IsoDate, from: Date | null, what: string): void {
+  if (from && day < todayBerlin(from))
+    throw new PaperOriginalsError(
+      `Invalid date: the receipt cannot be before the day ${what}`,
+      400
+    );
+}
+const RELEASED = 'the case was released to you';
+
 /** Under the claim's lock; the view must need originals. */
 async function openOriginals(tx: any, claim: ClaimRow): Promise<OriginalsView> {
   if (claim.lawFirmSubmittedAt)
@@ -191,43 +288,63 @@ async function openOriginals(tx: any, claim: ClaimRow): Promise<OriginalsView> {
   return view;
 }
 
-const receivedNow = (day: string, now: Date) => ({
-  poa: { poaState: 'received', poaReceivedOn: day, poaRecordedAt: now },
+const receivedNow = (day: string, now: Date, view: OriginalsView) => ({
+  poa: {
+    poaState: 'received',
+    poaReceivedOn: day,
+    poaRecordedAt: now,
+    poaPrint: view.prints.poa,
+  },
   payment: {
     paymentState: 'received',
     paymentReceivedOn: day,
     paymentRecordedAt: now,
+    paymentPrint: view.prints.payment,
   },
 });
 
-/** Both papers are here: whatever was outstanding came on this day. */
+/** These papers are here; the other one stays as it is. */
 async function saveReceipt(
   tx: any,
   claim: ClaimRow,
+  view: OriginalsView,
   by: { userId: string; firmId: string },
+  named: readonly PaperKey[],
   day: IsoDate,
   now: Date
 ): Promise<void> {
-  const view = await openOriginals(tx, claim);
-  const open = PAPERS.filter((k) => view.papers[k] !== 'received');
+  const open = PAPERS.filter(
+    (k) => named.includes(k) && view.papers[k] !== 'received'
+  );
   // The second of two clicks changes nothing.
   if (!open.length) return;
-  await ensureRow(tx, claim.id, {
-    source: 'rule',
-    reason: view.office,
-    actorId: null,
-  });
-  const patch = receivedNow(day, now);
+  // Printed before the client's details were corrected: of no use.
+  const last = await correctedOn(claim, tx);
+  const got = view.row?.clientPrints;
+  if (
+    open.some(
+      (k) => outdated(day, last[k]) || (got?.[k] && got[k] !== view.prints[k])
+    )
+  )
+    throw new PaperOriginalsError(
+      'Invalid date: the client data was corrected after the forms were printed, so new originals are needed',
+      400
+    );
+  await ensureRow(tx, claim.id, view, now);
+  const patch = receivedNow(day, now, view);
+  const complete = PAPERS.every(
+    (k) => open.includes(k) || view.papers[k] === 'received'
+  );
   await tx
     .update(paperOriginals)
     .set({
       ...(open.includes('poa') ? patch.poa : {}),
       ...(open.includes('payment') ? patch.payment : {}),
-      problemNote: null,
+      ...(complete ? { problemNote: null } : {}),
       updatedAt: now,
-      ...(view.row?.completedAt
-        ? {}
-        : { completedOn: day, completedAt: now, completedBy: by.userId }),
+      ...(complete && !view.row?.completedAt
+        ? { completedOn: day, completedAt: now, completedBy: by.userId }
+        : {}),
     })
     .where(eq(paperOriginals.claimId, claim.id));
   await addEvent(tx, {
@@ -240,35 +357,26 @@ async function saveReceipt(
   });
 }
 
-/** A receipt from before the last correction leaves the paper outstanding. */
-async function refuseOutdated(tx: any, claim: ClaimRow): Promise<void> {
-  const after = (await originalsOf([claim], tx)).get(claim.id);
-  if (after?.state !== 'received')
-    throw new PaperOriginalsError(
-      'Invalid date: the client data was corrected after this day, so new originals are needed',
-      400
-    );
-}
-
-/** "Eingang bestätigen": the firm has both originals in its hands. */
+/** "Eingang bestätigen": the firm has the named originals in its hands. */
 export async function recordReceipt(
   claimId: string,
   by: { userId: string; firmId: string },
-  receivedOn: string,
+  input: { papers: readonly PaperKey[]; receivedOn: string },
   now = new Date()
 ): Promise<void> {
-  const day = checkedDay(receivedOn);
+  const day = checkedDay(input.receivedOn);
   await db.transaction(async (tx: any) => {
     const claim = await lockedClaim(tx, claimId);
-    await saveReceipt(tx, claim, by, day, now);
-    await refuseOutdated(tx, claim);
+    const view = await openOriginals(tx, claim);
+    notBefore(day, claim.lawFirmReleasedAt, RELEASED);
+    await saveReceipt(tx, claim, view, by, input.papers, day, now);
   });
   await sendReceiptMail(claimId, now);
 }
 
 /**
  * The firm cannot use one paper or both, or one was not in the envelope.
- * The other one is kept; staff get a task and ask the client.
+ * The other one stays as it is; staff get a task and ask the client.
  */
 export async function reportProblem(
   claimId: string,
@@ -284,25 +392,16 @@ export async function reportProblem(
   await db.transaction(async (tx: any) => {
     const claim = await lockedClaim(tx, claimId);
     const view = await openOriginals(tx, claim);
-    await ensureRow(tx, claimId, {
-      source: 'rule',
-      reason: view.office,
-      actorId: null,
-    });
+    notBefore(day, claim.lawFirmReleasedAt, RELEASED);
+    await ensureRow(tx, claimId, view, now);
     const after = afterProblem(view.papers, bad);
-    const patch = receivedNow(day, now);
-    const arrived = PAPERS.filter(
-      (k) => after[k] === 'received' && view.papers[k] !== 'received'
-    );
     await tx
       .update(paperOriginals)
       .set({
-        ...(arrived.includes('poa') ? patch.poa : {}),
-        ...(arrived.includes('payment') ? patch.payment : {}),
-        ...(bad.includes('poa')
+        ...(after.poa === 'problem'
           ? { poaState: 'problem', poaReceivedOn: null }
           : {}),
-        ...(bad.includes('payment')
+        ...(after.payment === 'problem'
           ? { paymentState: 'problem', paymentReceivedOn: null }
           : {}),
         problemNote: note,
@@ -368,6 +467,14 @@ export async function recordEarlyReceipt(
       try {
         await db.transaction(async (tx: any) => {
           const claim = await lockedClaim(tx, found[0].id);
+          const view = await openOriginals(tx, claim);
+          // Clicked twice, or recorded on the page of the case already.
+          if (view.state === 'received') return;
+          // After a problem the firm has to name what came.
+          if (view.state === 'incomplete')
+            throw new PaperOriginalsError('Name the papers on the case page');
+          notBefore(day, claim.submittedAt, 'of the order');
+          await saveReceipt(tx, claim, view, by, PAPERS, day, now);
           await addEvent(tx, {
             claimId: claim.id,
             event: 'early_receipt',
@@ -376,8 +483,6 @@ export async function recordEarlyReceipt(
             receivedOn: day,
             reference: typed,
           });
-          await saveReceipt(tx, claim, by, day, now);
-          await refuseOutdated(tx, claim);
         });
         done = found[0].id;
       } catch (error) {
@@ -390,17 +495,11 @@ export async function recordEarlyReceipt(
     await sendReceiptMail(done, now);
     return;
   }
+  // One task per firm, reference and day, however often it is sent.
+  const same = ref ?? typed.replace(/\s+/g, ' ').toUpperCase();
   await db.transaction(async (tx: any) => {
-    const eventId = await addEvent(tx, {
-      claimId: null,
-      event: 'early_receipt',
-      actorId: by.userId,
-      lawFirmId: by.firmId,
-      receivedOn: day,
-      reference: typed,
-    });
     const { closures } = await OpsSettingsService.forStaffTasks(tx);
-    await insertTask(tx, {
+    const task = await insertTask(tx, {
       claimId: null,
       type: 'general',
       title: 'Paper originals at the law firm without a matching claim',
@@ -411,10 +510,19 @@ export async function recordEarlyReceipt(
         addDaysIso(todayBerlin(now), 1),
         closures
       ),
-      dedupeKey: `paper_originals_early:${eventId}`,
+      dedupeKey: `paper_originals_early:${by.firmId}:${day}:${same}`,
       createdBy: null,
       rule: 'paper_originals_unmatched',
     });
+    if (task)
+      await addEvent(tx, {
+        claimId: null,
+        event: 'early_receipt',
+        actorId: by.userId,
+        lawFirmId: by.firmId,
+        receivedOn: day,
+        reference: typed,
+      });
   });
 }
 
@@ -430,13 +538,18 @@ export interface OriginalsAdminState {
     source: 'rule' | 'staff';
     reason: string | null;
     at: string;
+    /** Changed since: staff's decision does not count, the rule does. */
+    lapsed: string[];
   } | null;
   papers: PaperStates;
   state: OriginalsState;
   receivedOn: string | null;
   problemNote: string | null;
   askedAt: string | null;
-  receiptMail: { status: string | null; sentAt: string | null };
+  /** The client only has forms with the old details. */
+  askAgain: boolean;
+  /** `stuck`: nobody knows whether it left. */
+  receiptMail: { status: string | null; sentAt: string | null; stuck: boolean };
   posted: boolean;
   reference: string;
   history: {
@@ -486,15 +599,18 @@ export async function originalsAdminState(
       source: row.source,
       reason: row.reason,
       at: row.decidedAt.toISOString(),
+      lapsed: view.lapsed,
     },
     papers: view.papers,
     state: view.state,
     receivedOn: view.receivedOn,
     problemNote: row?.problemNote ?? null,
     askedAt: row?.askedAt?.toISOString() ?? null,
+    askAgain: !!row?.askedAt && view.toAsk.length > 0,
     receiptMail: {
       status: row?.receiptMailStatus ?? null,
       sentAt: row?.receiptMailSentAt?.toISOString() ?? null,
+      stuck: !!row && mailStuck(row, new Date()),
     },
     posted: !!claim.lawFirmSubmittedAt,
     reference: originalsReference(claimId),
@@ -516,7 +632,7 @@ export async function decideOriginals(
     throw new PaperOriginalsError(
       'Paper originals are switched off. A manager has to complete the settings first.'
     );
-  const changed = await db.transaction(async (tx: any) => {
+  const fits = await db.transaction(async (tx: any) => {
     const claim = await lockedClaim(tx, claimId);
     if (claim.lawFirmSubmittedAt)
       throw new PaperOriginalsError('This application was already posted');
@@ -531,6 +647,7 @@ export async function decideOriginals(
       reason,
       decidedBy: staffId,
       decidedAt: now,
+      decidedFor: view.facts,
       updatedAt: now,
     };
     await tx
@@ -543,15 +660,37 @@ export async function decideOriginals(
       actorId: staffId,
       note: reason,
     });
-    return view.needed !== input.needed;
+    await closeCheckTasks(tx, claimId, staffId);
+    return packFits(claim, input.needed);
   });
-  if (!changed) return;
-  // The signed pages and the crossed-out ones never stand in for each other.
+  // Also when an earlier reset failed. Until it is done the pack can be
+  // neither posted nor downloaded.
+  if (fits) return;
   const { LawFirmService } = await import('../law-firm');
   await LawFirmService.resetSubmissionPack(
     claimId,
     staffId,
     input.needed ? 'Paper originals needed' : 'No paper originals needed'
+  );
+}
+
+const CHECK_KEY = 'paper_originals_check';
+
+async function closeCheckTasks(tx: any, claimId: string, staffId: string) {
+  const open: { key: string }[] = await tx
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
+    .where(
+      and(
+        eq(staffTasks.claimId, claimId),
+        eq(staffTasks.status, 'open'),
+        like(staffTasks.dedupeKey, `${CHECK_KEY}:${claimId}:%`)
+      )
+    );
+  await closeForSource(
+    tx,
+    { dedupeKeys: open.map((t) => t.key) },
+    { actorId: staffId, reason: 'Decided on the claim page' }
   );
 }
 
@@ -573,53 +712,56 @@ export async function askClient(
     logger.error('Paper originals guide not readable', toErrorMeta(error));
     throw new PaperOriginalsError('The guide could not be loaded', 502);
   });
-  const { claim, papers, email } = await db.transaction(async (tx: any) => {
-    const claim = await lockedClaim(tx, claimId);
-    if (!ONGOING.includes(claim.status ?? ''))
-      throw new PaperOriginalsError('This claim has ended');
-    const view = await openOriginals(tx, claim);
-    const papers = PAPERS.filter((k) => view.papers[k] !== 'received');
-    if (!papers.length)
-      throw new PaperOriginalsError('Both originals are already here');
-    if (!drvPackClientFromClaim(claim).client)
-      throw new PaperOriginalsError(
-        'The forms cannot be filled yet: complete the data for the DRV pack first'
-      );
-    const [user] = await tx
-      .select({ email: users.email })
-      .from(users)
-      .where(and(eq(users.id, claim.userId), isNull(users.deletedAt)))
-      .limit(1);
-    if (
-      !user?.email ||
-      (await hasPrivacyStop({
-        userId: claim.userId,
-        claimId,
-        email: user.email,
-      }))
-    )
-      throw new PaperOriginalsError(
-        'No e-mail may be sent: the account is deleted or there is a privacy request.'
-      );
-    await ensureRow(tx, claimId, {
-      source: 'rule',
-      reason: view.office,
-      actorId: null,
-    });
-    await tx
-      .update(paperOriginals)
-      .set({
-        ...(papers.includes('poa')
-          ? { poaState: 'awaited', poaReceivedOn: null }
-          : {}),
-        ...(papers.includes('payment')
-          ? { paymentState: 'awaited', paymentReceivedOn: null }
-          : {}),
-        updatedAt: now,
-      })
-      .where(eq(paperOriginals.claimId, claimId));
-    return { claim, papers, email: user.email as string };
-  });
+  const { claim, papers, prints, email } = await db.transaction(
+    async (tx: any) => {
+      const claim = await lockedClaim(tx, claimId);
+      if (!ONGOING.includes(claim.status ?? ''))
+        throw new PaperOriginalsError('This claim has ended');
+      const view = await openOriginals(tx, claim);
+      const papers = PAPERS.filter((k) => view.papers[k] !== 'received');
+      if (!papers.length)
+        throw new PaperOriginalsError('Both originals are already here');
+      if (!drvPackClientFromClaim(claim).client)
+        throw new PaperOriginalsError(
+          'The forms cannot be filled yet: complete the data for the DRV pack first'
+        );
+      const [user] = await tx
+        .select({ email: users.email })
+        .from(users)
+        .where(and(eq(users.id, claim.userId), isNull(users.deletedAt)))
+        .limit(1);
+      if (
+        !user?.email ||
+        (await hasPrivacyStop({
+          userId: claim.userId,
+          claimId,
+          email: user.email,
+        }))
+      )
+        throw new PaperOriginalsError(
+          'No e-mail may be sent: the account is deleted or there is a privacy request.'
+        );
+      await ensureRow(tx, claimId, view, now);
+      await tx
+        .update(paperOriginals)
+        .set({
+          ...(papers.includes('poa')
+            ? { poaState: 'awaited', poaReceivedOn: null }
+            : {}),
+          ...(papers.includes('payment')
+            ? { paymentState: 'awaited', paymentReceivedOn: null }
+            : {}),
+          updatedAt: now,
+        })
+        .where(eq(paperOriginals.claimId, claimId));
+      return {
+        claim,
+        papers,
+        prints: view.prints,
+        email: user.email as string,
+      };
+    }
+  );
   const names = await OpsSettingsService.payoutSigner();
   const sent = await sendRawPayoutEmail({
     fromName: names.senderName,
@@ -649,14 +791,32 @@ export async function askClient(
         .update(paperOriginals)
         .set({ askedAt: now })
         .where(eq(paperOriginals.claimId, claimId));
+      await clientHas(tx, claimId, prints, papers);
       await addEvent(tx, { claimId, event: 'asked', actorId: staffId, papers });
     });
   return { sent, papers };
 }
 
+/** The client got these papers with the details of now. */
+const clientHas = (
+  tx: any,
+  claimId: string,
+  prints: Record<PaperKey, string>,
+  papers: readonly PaperKey[]
+) =>
+  tx
+    .update(paperOriginals)
+    .set({
+      clientPrints: sql`coalesce(${paperOriginals.clientPrints}, '{}'::jsonb) || ${JSON.stringify(
+        Object.fromEntries(papers.map((k) => [k, prints[k]]))
+      )}::jsonb`,
+    })
+    .where(eq(paperOriginals.claimId, claimId));
+
 /**
- * Daily: a claim that needs originals and whose client was not sent the
- * guide gets one staff task. Nothing goes to the client by itself.
+ * Daily staff tasks; nothing goes to the client by itself.
+ *  - The office has to be checked, or was checked for other details.
+ *  - The client was not sent the guide, or only got forms with old details.
  */
 export async function openRequestTasks(now = new Date()): Promise<number> {
   const flow = await originalsFlow(db, now);
@@ -668,33 +828,91 @@ export async function openRequestTasks(now = new Date()): Promise<number> {
       and(
         inArray(claimsTable.status, ONGOING),
         isNull(claimsTable.lawFirmSubmittedAt),
-        // A day of margin for the time zone; the rule decides.
-        sql`${claimsTable.submittedAt} >= ${addDaysIso(flow.startsOn, -1)}::date`
+        or(
+          // A day of margin for the time zone; the day itself is checked below.
+          sql`${claimsTable.submittedAt} >= ${addDaysIso(flow.startsOn, -1)}::date`,
+          // Older orders staff decided about.
+          sql`exists (select 1 from ${paperOriginals} where ${paperOriginals.claimId} = ${claimsTable.id})`
+        )
       )
     );
+  const { closures } = await OpsSettingsService.forStaffTasks(db);
+  const orderedOn = new Map(
+    claims.map((c: ClaimRow) => [
+      c.id,
+      c.submittedAt ? todayBerlin(c.submittedAt) : '',
+    ])
+  );
   let opened = 0;
   for (const [claimId, view] of await originalsOf(claims, db, flow)) {
-    if (!view.needed || view.row?.askedAt || view.state !== 'awaited') continue;
-    const { closures } = await OpsSettingsService.forStaffTasks(db);
-    const task = await insertTask(db, {
+    const due = {
       claimId,
-      type: 'general',
-      title: 'Ask the client for the two paper originals',
-      detail:
-        'The pension office of this claim needs the power of attorney and the payment declaration signed by hand. Check the office, then send the guide under "Paper originals" on the claim page.',
-      ownerId: await eligibleOwner(db, 'general', null),
-      dueDate: taskDueDate(
-        'general',
-        addDaysIso(todayBerlin(now), 1),
-        closures
-      ),
-      dedupeKey: `paper_originals_ask:${claimId}`,
-      createdBy: null,
-      rule: 'paper_originals_needed',
-    });
-    if (task) opened++;
+      view,
+      isNew: orderedOn.get(claimId)! >= flow.startsOn,
+    };
+    for (const t of [checkTask(due), askTask(due)]) {
+      if (!t) continue;
+      const task = await insertTask(db, {
+        claimId,
+        type: 'general',
+        title: t.title,
+        detail: t.detail,
+        ownerId: await eligibleOwner(db, 'general', null),
+        dueDate: taskDueDate(
+          'general',
+          addDaysIso(todayBerlin(now), 1),
+          closures
+        ),
+        dedupeKey: t.key,
+        createdBy: null,
+        rule: t.rule,
+      });
+      if (task) opened++;
+    }
   }
   return opened;
+}
+
+interface Due {
+  claimId: string;
+  view: OriginalsView;
+  /** Ordered from the start day on. */
+  isNew: boolean;
+}
+
+function checkTask({ claimId, view, isNew }: Due) {
+  const { row, lapsed, facts } = view;
+  const undecided = view.need === 'check' && row?.source !== 'staff';
+  if (!lapsed.length && !(undecided && (isNew || row))) return null;
+  return {
+    key: `${CHECK_KEY}:${claimId}:${Object.values(facts).join('-')}`,
+    title: 'Decide whether the client has to post paper originals',
+    detail: lapsed.length
+      ? `Staff decided this before, but the details changed since: ${lapsed.join(', ')}. The rule counts until you decide again. Check the pension office, then decide under "Paper originals" on the claim page.`
+      : 'Clients with a link to Australia or an insurance number that starts with 28 may belong to an office that wants originals. Check the pension office, then decide under "Paper originals" on the claim page.',
+    rule: 'paper_originals_check',
+  };
+}
+
+function askTask({ claimId, view }: Due) {
+  const { row, toAsk } = view;
+  // A paper with a problem has its own task.
+  if (!view.needed || !toAsk.length) return null;
+  if (Object.values(view.papers).includes('problem')) return null;
+  const again = !!(row?.askedAt || row?.completedAt);
+  return {
+    // Once, and once more for each later version of the papers.
+    key: again
+      ? `paper_originals_ask:${claimId}:${toAsk.map((k) => view.prints[k].slice(0, 12)).join('-')}`
+      : `paper_originals_ask:${claimId}`,
+    title: again
+      ? 'Ask the client again for paper originals: details changed'
+      : 'Ask the client for the two paper originals',
+    detail: again
+      ? 'The client’s details changed, so the forms the client has show the old ones and cannot be used. Send the guide again under "Paper originals" on the claim page. The client prints new forms from the account.'
+      : 'The pension office of this claim needs the power of attorney and the payment declaration signed by hand. Check the office, then send the guide under "Paper originals" on the claim page.',
+    rule: 'paper_originals_needed',
+  };
 }
 
 // ------------------------------------------------------------- the client
@@ -759,7 +977,14 @@ export async function clientForms(
     throw new PaperOriginalsError(
       'We are still preparing your forms. Please try again later.'
     );
-  return printSet(client, papers, originalsReference(claimId));
+  const bytes = await printSet(client, papers, originalsReference(claimId));
+  await db.transaction(async (tx: any) => {
+    await lockedClaim(tx, claimId);
+    await ensureRow(tx, claimId, view!);
+    // What was printed, not what the claim says by now.
+    await clientHas(tx, claimId, view!.prints, papers);
+  });
+  return bytes;
 }
 
 export async function clientGuide(
@@ -791,6 +1016,7 @@ export async function saveGuide(
     throw new PaperOriginalsError('The file is larger than 10 MB', 400);
   if (file.bytes.subarray(0, 5).toString('latin1') !== '%PDF-')
     throw new PaperOriginalsError('Upload the guide as a PDF', 400);
+  await readablePdf(file.bytes);
   const now = new Date();
   const s3Key = `settings/paper-originals/${now.toISOString().replace(/[:.]/g, '-')}.pdf`;
   const base = file.name
@@ -814,6 +1040,21 @@ export async function saveGuide(
       details: { s3Key, approval: approved },
     });
   });
+}
+
+/** It goes to clients as an attachment: it has to open and have pages. */
+async function readablePdf(bytes: Buffer): Promise<void> {
+  const pages = await PDFDocument.load(bytes, {
+    throwOnInvalidObject: true,
+    updateMetadata: false,
+  })
+    .then((doc) => doc.getPages().length)
+    .catch(() => 0);
+  if (!pages)
+    throw new PaperOriginalsError(
+      'This PDF cannot be read. Save it again without a password and upload it.',
+      400
+    );
 }
 
 const withdraw = (tx: any, staffId: string, now: Date) =>

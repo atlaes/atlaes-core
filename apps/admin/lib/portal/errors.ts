@@ -38,6 +38,8 @@ export const LINK_UNCHECKED =
 export const AZ_DUPLICATE =
   'Dieses Aktenzeichen ist bereits bei einem anderen Mandat eingetragen.';
 
+const RECEIPT_DAY = 'Bitte geben Sie ein gültiges Eingangsdatum ein.';
+
 /** "ATLAES wurde informiert" only when the server says that it did. */
 export const missingDataAction = (reported: boolean | undefined) =>
   reported ? 'ATLAES wurde informiert.' : WAIT_FOR_ATLAES;
@@ -102,6 +104,7 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
     /two paper originals of this case|so new originals are needed/,
     ORIGINALS_DEFECT,
   ],
+  [/day of receipt|the receipt cannot be/, RECEIPT_DAY],
   // Posting date
   [
     /put this case on hold/,

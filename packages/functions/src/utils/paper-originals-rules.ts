@@ -40,25 +40,48 @@ export function originalsNeed(f: OfficeFacts): OriginalsNeed {
     : 'normal';
 }
 
+/** What a decision was made for, kept with it. */
+export type DecisionFacts = Omit<OfficeFacts, 'applies'>;
+const FACTS: [keyof DecisionFacts, string][] = [
+  ['carrier', 'pension office'],
+  ['citizenship', 'nationality'],
+  ['residence', 'country of residence'],
+  ['vsnrPrefix', 'insurance number'],
+];
+
+/** What is not as it was at the decision, in words; empty: it still counts. */
+export const factsChanged = (
+  before: DecisionFacts | null,
+  now: DecisionFacts
+): string[] =>
+  FACTS.filter(([k]) => !before || before[k] !== now[k]).map(([, w]) => w);
+
 /**
- * Does the claim need them? What was decided for the claim counts. Without
- * a decision only an order from the start day on, so that switching the
- * flow on never stops a case that is already under way.
+ * Does the claim need them? A decision of staff counts for the office and
+ * the details it was made for. Otherwise the rule answers: only for an
+ * order from the start day on, so that switching the flow on never stops a
+ * case that is already under way. What was once needed stays needed as
+ * long as the office asks for it, whatever the settings say later.
  */
 export function originalsApply(c: {
-  decision: boolean | null;
+  decision: {
+    needed: boolean;
+    source: 'rule' | 'staff';
+    /** Something in `factsChanged`. */
+    lapsed: boolean;
+  } | null;
   need: OriginalsNeed;
   /** Berlin day of the order; null for a draft. */
   orderedOn: string | null;
   startsOn: string | null;
 }): boolean {
   if (c.need === 'none') return false;
-  if (c.decision !== null) return c.decision;
+  if (c.decision?.source === 'staff' && !c.decision.lapsed)
+    return c.decision.needed;
+  if (c.need !== 'required') return false;
   return (
-    c.need === 'required' &&
-    !!c.startsOn &&
-    !!c.orderedOn &&
-    c.orderedOn >= c.startsOn
+    !!c.decision?.needed ||
+    (!!c.startsOn && !!c.orderedOn && c.orderedOn >= c.startsOn)
   );
 }
 
@@ -72,31 +95,69 @@ export function originalsState(papers: PaperStates): OriginalsState {
   return all.every((s) => s === 'awaited') ? 'awaited' : 'incomplete';
 }
 
-/**
- * An original received up to the day the client's details on it were
- * corrected is out of date: a new one has to come by post.
- */
+/** A day of receipt up to a correction: that paper shows the old details. */
 export const outdated = (
-  receivedOn: string | null,
+  receivedOn: string,
   correctedOn: string | null
-): boolean => !!receivedOn && !!correctedOn && receivedOn <= correctedOn;
+): boolean => !!correctedOn && receivedOn <= correctedOn;
+
+/** Capitals and spaces make no other name, number or address. */
+export const sameText = (a: string | null, b: string | null): boolean =>
+  plain(a) === plain(b);
+const plain = (v: string | null): string =>
+  (v ?? '').normalize('NFC').replace(/\s+/g, '').toLowerCase();
+
+/** What the two papers print (services/drv-pack/originals.ts). */
+export interface PrintedDetails {
+  firstName: string | null;
+  lastName: string | null;
+  dateOfBirth: string | null;
+  passportNumber: string | null;
+  vsnr: string | null;
+  street: string | null;
+  postalCode: string | null;
+  city: string | null;
+  country: string | null;
+}
+const PRINTS: Record<PaperKey, (keyof PrintedDetails)[]> = {
+  poa: [
+    'firstName',
+    'lastName',
+    'dateOfBirth',
+    'passportNumber',
+    'city',
+    'country',
+  ],
+  payment: [
+    'vsnr',
+    'lastName',
+    'firstName',
+    'street',
+    'postalCode',
+    'city',
+    'country',
+  ],
+};
+
+/** Two versions of a paper print the same when this text is the same. */
+export const printedText = (paper: PaperKey, d: PrintedDetails): string =>
+  JSON.stringify(PRINTS[paper].map((k) => plain(d[k])));
 
 /** Papers the client still has to post; a problem is staff's first. */
 export const papersToPost = (papers: PaperStates): PaperKey[] =>
   PAPERS.filter((k) => papers[k] === 'awaited');
 
 /**
- * The firm reports papers it cannot use. The other one was in the same
- * envelope and is kept.
+ * The firm reports papers it cannot use. That says nothing about the other
+ * one: only a receipt that names a paper makes it received.
  */
-export function afterProblem(
+export const afterProblem = (
   before: PaperStates,
   bad: readonly PaperKey[]
-): PaperStates {
-  const state = (k: PaperKey): PaperState =>
-    bad.includes(k) ? 'problem' : 'received';
-  return bad.length ? { poa: state('poa'), payment: state('payment') } : before;
-}
+): PaperStates => ({
+  poa: bad.includes('poa') ? 'problem' : before.poa,
+  payment: bad.includes('payment') ? 'problem' : before.payment,
+});
 
 /** The number the client writes on the envelope. */
 export const originalsReference = (claimId: string): string =>

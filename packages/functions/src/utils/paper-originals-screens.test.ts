@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { OriginalsAdminState } from '../../../../apps/admin/lib/paper-originals-api';
 import {
   addressLines,
+  decisionText,
   flowText,
   hiddenCard,
   mayAsk,
   originalsSummary,
+  receiptMailText,
 } from '../../../../apps/admin/lib/paper-originals-rules';
 import { caseState } from '../../../../apps/admin/lib/portal/case-state';
 import { portalError } from '../../../../apps/admin/lib/portal/errors';
@@ -20,6 +22,10 @@ import { ORIGINALS_MISSING } from '../services/paper-originals/state';
 const at = (state: 'awaited' | 'incomplete' | 'received') => ({
   state,
   receivedOn: null,
+  papers: {
+    poa: { state: 'awaited' as const, receivedOn: null },
+    payment: { state: 'awaited' as const, receivedOn: null },
+  },
 });
 
 describe('portal', () => {
@@ -59,6 +65,20 @@ describe('portal', () => {
     expect(originalsConfirmed('2027-02-01')).toBe(
       'Eingang am 01.02.2027 bestätigt'
     );
+    expect(
+      portalError(
+        {
+          response: {
+            status: 400,
+            data: {
+              error:
+                'Invalid date: the receipt cannot be before the day the case was released to you',
+            },
+          },
+        },
+        'x'
+      )
+    ).toBe('Bitte geben Sie ein gültiges Eingangsdatum ein.');
     expect(isReceiptDay('')).toBe(false);
     expect(isReceiptDay('2999-01-01')).toBe(false);
   });
@@ -76,7 +96,8 @@ describe('claim page and settings', () => {
     receivedOn: null,
     problemNote: null,
     askedAt: null,
-    receiptMail: { status: null, sentAt: null },
+    askAgain: false,
+    receiptMail: { status: null, sentAt: null, stuck: false },
     posted: false,
     reference: 'AB12CD34',
     history: [],
@@ -96,6 +117,29 @@ describe('claim page and settings', () => {
     expect(mayAsk(s)).toBe(true);
     expect(mayAsk({ ...s, state: 'received' })).toBe(false);
     expect(mayAsk({ ...s, posted: true })).toBe(false);
+  });
+  it('says that a decision no longer counts, and why', () => {
+    const decision = {
+      source: 'staff' as const,
+      reason: 'x',
+      at: '2027-02-01',
+      lapsed: ['pension office'],
+    };
+    expect(decisionText({ ...s, decision })).toContain('pension office');
+    expect(decisionText(s)).toBeNull();
+    const check = { ...s, needed: false, need: 'check' as const };
+    expect(originalsSummary({ ...check, decision }).text).toMatch(/Check/);
+    expect(
+      originalsSummary({ ...check, decision: { ...decision, lapsed: [] } }).text
+    ).toBe('No paper originals needed');
+  });
+  it('never hides an e-mail that did not go out', () => {
+    const mail = (status: string | null, stuck = false) =>
+      receiptMailText({ ...s, receiptMail: { status, sentAt: null, stuck } });
+    expect(mail(null)).toBeNull();
+    expect(mail('sent')).toBeNull();
+    expect(mail('failed')).toMatch(/tried again/);
+    expect(mail('sending', true)).toMatch(/Check whether/);
   });
   it('shows nothing while the flow is off', () => {
     const flow = { active: false, missing: ['address' as const] };

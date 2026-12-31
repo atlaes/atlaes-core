@@ -13,6 +13,7 @@ import {
   ORIGINALS_REPLACE,
   PAPER_LABELS,
   isReceiptDay,
+  openPapers,
   originalsConfirmed,
   type FirmOriginals,
   type PaperKey,
@@ -39,17 +40,22 @@ export function PaperOriginalsSection({
   const queryClient = useQueryClient();
   const [day, setDay] = useState('');
   const [reporting, setReporting] = useState(false);
-  const [bad, setBad] = useState<PaperKey[]>([]);
+  // Null: nothing ticked or unticked yet.
+  const [ticked, setTicked] = useState<PaperKey[] | null>(null);
   const [note, setNote] = useState('');
+  const open = originals ? openPapers(originals) : [];
+  // Both come in one envelope at first; later the firm says which one came.
+  const named =
+    ticked ?? (!reporting && originals?.state === 'awaited' ? open : []);
   const save = useMutation({
     mutationFn: () =>
       reporting
-        ? reportOriginals(claimId, { papers: bad, receivedOn: day, note })
-        : confirmOriginals(claimId, day),
+        ? reportOriginals(claimId, { papers: named, receivedOn: day, note })
+        : confirmOriginals(claimId, { papers: named, receivedOn: day }),
     onSuccess: () => {
       setDay('');
       setReporting(false);
-      setBad([]);
+      setTicked(null);
       setNote('');
       queryClient.invalidateQueries({ queryKey: ['firm-case', claimId] });
       queryClient.invalidateQueries({ queryKey: ['firm-claims'] });
@@ -57,7 +63,7 @@ export function PaperOriginalsSection({
   });
   if (!originals) return null;
   const received = originals.state === 'received';
-  const valid = isReceiptDay(day) && (!reporting || bad.length > 0);
+  const valid = isReceiptDay(day) && named.length > 0;
 
   return (
     <div className="flex w-full flex-col gap-4 rounded-[12px] border border-[#c6c6c6] px-5 py-4">
@@ -72,6 +78,17 @@ export function PaperOriginalsSection({
           {originalsConfirmed(originals.receivedOn)}
         </p>
       )}
+      {!received &&
+        PAPER_LABELS.map(([key, label]) => {
+          const day = originals.papers[key].receivedOn;
+          return (
+            day && (
+              <p key={key} className="text-[14px] text-[#1f5f31]">
+                {label}: {originalsConfirmed(day)}
+              </p>
+            )
+          );
+        })}
       {(!received || reporting) && (
         <form
           className="flex w-full flex-col gap-4"
@@ -84,26 +101,26 @@ export function PaperOriginalsSection({
           <p className="text-[15px] font-bold leading-[1.4] text-[#181818]">
             {reporting ? ORIGINALS_LABEL.incomplete : ORIGINALS_RECEIVED}
           </p>
-          {reporting && (
-            <div className="flex flex-col gap-2 text-[14px] text-[#181818]">
-              {PAPER_LABELS.map(([key, label]) => (
+          <div className="flex flex-col gap-2 text-[14px] text-[#181818]">
+            {PAPER_LABELS.filter(([k]) => reporting || open.includes(k)).map(
+              ([key, label]) => (
                 <label key={key} className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    checked={bad.includes(key)}
+                    checked={named.includes(key)}
                     onChange={(e) =>
-                      setBad((b) =>
+                      setTicked(
                         e.target.checked
-                          ? [...b, key]
-                          : b.filter((k) => k !== key)
+                          ? [...named, key]
+                          : named.filter((k) => k !== key)
                       )
                     }
                   />
                   {label}
                 </label>
-              ))}
-            </div>
-          )}
+              )
+            )}
+          </div>
           <PortalField label={ORIGINALS_DATE} htmlFor="originals-date">
             <DateInput
               id="originals-date"
@@ -139,6 +156,7 @@ export function PaperOriginalsSection({
                 variant="outline"
                 onClick={() => {
                   setReporting(false);
+                  setTicked(null);
                   save.reset();
                 }}
               >
@@ -153,6 +171,7 @@ export function PaperOriginalsSection({
           type="button"
           onClick={() => {
             setReporting(true);
+            setTicked(null);
             save.reset();
           }}
           className="self-start text-[14px] font-semibold leading-[1.4] text-[#002691] hover:underline"
