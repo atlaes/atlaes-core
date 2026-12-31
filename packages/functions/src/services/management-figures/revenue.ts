@@ -11,10 +11,12 @@
  * the invoicing software (a retry replaces those).
  */
 
-import { desc, eq, isNotNull, and } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import { fundsReceipts, invoices } from '../../drizzle/schema/payout-queue';
+import { users } from '../../drizzle/schema/shared';
+import { isE2eTestAddress } from '../../utils/e2e';
 import type { IsoDate } from '../payout-flow/deadlines';
 import { netCents, sum, toCents, type Cents } from './money';
 import { pageOf, type Page } from './paging';
@@ -30,8 +32,8 @@ export interface InvoiceRecord {
   id: string;
   kind: 'invoice' | 'cancellation';
   cancelsInvoiceId: string | null;
-  /** The document in the invoicing software. */
-  providerId: string;
+  /** The document in the invoicing software; null: none was created. */
+  providerId: string | null;
   status: string;
   number: string | null;
   date: IsoDate;
@@ -85,8 +87,8 @@ export interface RevenueFigures {
     withoutRefund: number;
   };
   /**
-   * Dated in the period, with a document that is not confirmed as issued.
-   * Not counted; to be cleared on the case.
+   * Dated in the period and not confirmed as issued: the request failed or
+   * waits. Not counted; to be cleared on the case.
    */
   unconfirmed: number;
   /** Cancelled invoices, of any date, whose correction is not issued. */
@@ -110,6 +112,7 @@ export async function loadInvoices(): Promise<InvoiceRecord[]> {
       firstName: claimsTable.firstName,
       lastName: claimsTable.lastName,
       caseRef: claimsTable.lawFirmRef,
+      email: users.email,
       receiptId: fundsReceipts.id,
       refund: fundsReceipts.amountReceived,
       fee: fundsReceipts.fee,
@@ -119,37 +122,35 @@ export async function loadInvoices(): Promise<InvoiceRecord[]> {
     .from(invoices)
     .innerJoin(claimsTable, eq(claimsTable.id, invoices.claimId))
     .leftJoin(fundsReceipts, eq(fundsReceipts.id, invoices.fundsReceiptId))
-    .where(
-      and(
-        eq(claimsTable.caseType, 'drv_refund'),
-        isNotNull(invoices.providerId)
-      )
-    )
+    .leftJoin(users, eq(users.id, claimsTable.userId))
+    .where(eq(claimsTable.caseType, 'drv_refund'))
     .orderBy(desc(invoices.voucherDate), desc(invoices.id));
-  return rows.map((r) => ({
-    id: r.id,
-    kind: r.kind === 'cancellation' ? 'cancellation' : 'invoice',
-    cancelsInvoiceId: r.cancelsInvoiceId,
-    providerId: r.providerId as string,
-    status: r.status,
-    number: r.number,
-    date: r.date,
-    grossCents: toCents(r.gross),
-    taxRatePercent: Number(r.taxRate),
-    pdfKey: r.pdfKey,
-    claimId: r.claimId,
-    claimant: [r.firstName, r.lastName].filter(Boolean).join(' '),
-    caseRef: r.caseRef,
-    receipt: r.receiptId
-      ? {
-          id: r.receiptId,
-          refundCents: toCents(r.refund),
-          feeCents: toCents(r.fee),
-          firmCents: toCents(r.firm),
-          atlaesCents: toCents(r.atlaes),
-        }
-      : null,
-  }));
+  return rows
+    .filter((r) => !isE2eTestAddress(r.email))
+    .map((r) => ({
+      id: r.id,
+      kind: r.kind === 'cancellation' ? 'cancellation' : 'invoice',
+      cancelsInvoiceId: r.cancelsInvoiceId,
+      providerId: r.providerId,
+      status: r.status,
+      number: r.number,
+      date: r.date,
+      grossCents: toCents(r.gross),
+      taxRatePercent: Number(r.taxRate),
+      pdfKey: r.pdfKey,
+      claimId: r.claimId,
+      claimant: [r.firstName, r.lastName].filter(Boolean).join(' '),
+      caseRef: r.caseRef,
+      receipt: r.receiptId
+        ? {
+            id: r.receiptId,
+            refundCents: toCents(r.refund),
+            feeCents: toCents(r.fee),
+            firmCents: toCents(r.firm),
+            atlaesCents: toCents(r.atlaes),
+          }
+        : null,
+    }));
 }
 
 /**
@@ -161,7 +162,8 @@ export function revenueLines(records: InvoiceRecord[]): RevenueLine[] {
   const documents = new Set<string>();
   for (const r of records) {
     // 'cancelled' and 'paid' only follow an issued document.
-    if (r.kind !== 'invoice' || r.status === 'pending') continue;
+    if (r.kind !== 'invoice' || r.status === 'pending' || !r.providerId)
+      continue;
     if (documents.has(r.providerId)) continue;
     documents.add(r.providerId);
     issued.set(r.id, r);
@@ -177,7 +179,13 @@ export function revenueLines(records: InvoiceRecord[]): RevenueLine[] {
       const original = r.cancelsInvoiceId
         ? issued.get(r.cancelsInvoiceId)
         : undefined;
-      if (r.status !== 'issued' || !original || corrected.has(original.id))
+      // Without a document it only closes an invoice that never went out.
+      if (
+        r.status !== 'issued' ||
+        !r.providerId ||
+        !original ||
+        corrected.has(original.id)
+      )
         continue;
       corrected.add(original.id);
       sign = -1;

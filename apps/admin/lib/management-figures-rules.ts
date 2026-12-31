@@ -53,6 +53,57 @@ export function windowText(w: Window, byDay = false): string {
   return `${dayText(from, years)} – ${dayText(last, true)}${time}`;
 }
 
+/**
+ * The day that stands for a reporting month (YYYY-MM): today (undefined) in
+ * the current month, else its last day.
+ */
+export function dayOfMonth(
+  month: string,
+  now: Date = new Date()
+): string | undefined {
+  const current = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Berlin',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  })
+    .format(now)
+    .slice(0, 7);
+  if (month === current) return undefined;
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+}
+
+const NO_TEST_ACCOUNTS = 'Test accounts are left out.';
+/** What a figure does not cover, shown under it, one line each. */
+export const LIMITS = {
+  refunds: [
+    'Refunds recorded only in the external payment sheet are not included.',
+    'Payments of the old process are not included.',
+    'Money the pension office takes back later is not deducted.',
+    'A refund that arrives in two credits counts as two credits.',
+    NO_TEST_ACCOUNTS,
+  ],
+  leads: [
+    'Accounts without a claim or an enquiry are not counted.',
+    'Spam that left an address is not recognised and still counts.',
+    'Test and staff accounts are left out.',
+  ],
+  revenue: [
+    'Net amounts are calculated from the invoice total and can differ from Lexware by a cent.',
+    NO_TEST_ACCOUNTS,
+  ],
+  pipeline: [
+    'There is no forecast by date: the amounts do not say when the money comes.',
+    'Payout customers from old mandates are not included.',
+    NO_TEST_ACCOUNTS,
+  ],
+} as const;
+
+/** `1 invoice is`, `3 invoices are`. */
+export const several = (n: number, one: string, many: string): string =>
+  `${n} ${n === 1 ? one : many}`;
+
 /** 123456 → `€1,234.56`. Whole cents in, no floating point on the way. */
 export function euros(cents: number): string {
   const abs = Math.abs(cents);

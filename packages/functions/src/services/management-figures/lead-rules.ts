@@ -213,7 +213,9 @@ export function leadsOf(contacts: Contact[]): Lead[] {
     const [key] = keysOf(c);
     if (!key) continue;
     const root = find(key);
-    people.set(root, [...(people.get(root) ?? []), c]);
+    const known = people.get(root);
+    if (known) known.push(c);
+    else people.set(root, [c]);
   }
 
   const out: Lead[] = [];

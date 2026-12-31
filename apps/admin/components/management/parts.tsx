@@ -105,6 +105,17 @@ const berlin = (iso: string) =>
     timeStyle: 'short',
   });
 
+/** What the figures above do not cover. */
+export function Limits({ lines }: { lines: readonly string[] }) {
+  return (
+    <ul className="mt-2 text-xs text-gray-500">
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
+  );
+}
+
 /** The records behind a figure, under it. */
 export function Records({
   title,

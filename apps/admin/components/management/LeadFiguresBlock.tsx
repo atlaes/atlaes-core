@@ -15,6 +15,7 @@ import {
   ELIGIBILITY_KEYS,
   ELIGIBILITY_LABELS,
   LEAD_VIA_LABELS,
+  LIMITS,
   PERIOD_LABELS,
   changeText,
   comparisonText,
@@ -31,7 +32,13 @@ import {
   Th,
   formatDate,
 } from '@/components/ui';
-import { FiguresBlock, Records, usePeriod, type PeriodProps } from './parts';
+import {
+  FiguresBlock,
+  Limits,
+  Records,
+  usePeriod,
+  type PeriodProps,
+} from './parts';
 
 interface Opened {
   title: string;
@@ -76,7 +83,7 @@ export function LeadFiguresBlock(props: PeriodProps) {
   return (
     <FiguresBlock
       title="New leads"
-      intro="One per person and refund, on the first enquiry, review request, reminder request or sign-up. Source and eligibility are those of that first contact. Spam that left an address is not recognised and still counts."
+      intro="One per person and refund, on the first enquiry, review request, reminder request or sign-up. Source and eligibility are those of that first contact."
       observedAt={f?.observedAt}
       control={control}
       query={q}
@@ -104,6 +111,7 @@ export function LeadFiguresBlock(props: PeriodProps) {
               />
             ))}
           </div>
+          <Limits lines={LIMITS.leads} />
           <h3 className="mb-2 mt-5 text-sm font-medium text-gray-900">
             Lead sources, {windowText(f.period.current)}
           </h3>

@@ -37,10 +37,12 @@ export interface RefundFigures {
   previousAmountCents: number | null;
   countChange: Change;
   amountChange: Change;
+  /** Stopped until a manager has checked whose payment it is. */
+  checking: { count: number; amountCents: number };
   corrected: { count: number; amountCents: number };
   allTime: { count: number; amountCents: number; since: string | null };
 }
-export type RefundList = 'counted' | 'corrected';
+export type RefundList = 'counted' | 'checking' | 'corrected';
 export interface RefundCredit {
   id: string;
   claimId: string;
@@ -170,6 +172,12 @@ export interface PipelineFigures {
   combined: PipelineTotal;
   bases: { basis: EstimateBasis; orders: number; refundCents: number }[];
 }
+export interface PipelineLeftOut {
+  /** Open, with nothing left to invoice. */
+  nothingLeft: number;
+  /** Rejected by the pension office, no new application planned. */
+  rejected: number;
+}
 export interface PipelineFilter {
   group?: 'active' | 'future';
   estimate?: 'with' | 'without';
@@ -207,7 +215,7 @@ export const getRevenueLines = (
   q: PeriodQuery & { kind?: DocumentKind; page: number }
 ) => read<Page<RevenueLine>>('/revenue/list', q);
 export const getPipelineFigures = () =>
-  read<Observed & { figures: PipelineFigures; invoicedInFull: number }>(
+  read<Observed & { figures: PipelineFigures; leftOut: PipelineLeftOut }>(
     '/pipeline',
     {}
   );

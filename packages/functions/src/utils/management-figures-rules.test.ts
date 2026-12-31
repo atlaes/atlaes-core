@@ -1,10 +1,14 @@
 /** Words of the management figures; apps/admin has no test runner. */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ESTIMATE_LABELS,
+  LIMITS,
   amountOf,
   changeText,
   comparisonText,
+  dayOfMonth,
   euros,
   queryOf,
   windowText,
@@ -82,5 +86,43 @@ describe('management figures', () => {
 
   it('names every source the server knows', () => {
     expect(Object.keys(ESTIMATE_LABELS)).toEqual([...ESTIMATE_BASES]);
+  });
+
+  it('says under each figure what it does not cover', () => {
+    const lines = (k: keyof typeof LIMITS) => LIMITS[k].join('\n');
+    expect(lines('refunds')).toMatch(/external payment sheet/);
+    expect(lines('refunds')).toMatch(/old process/);
+    expect(lines('refunds')).toMatch(/takes back/);
+    expect(lines('refunds')).toMatch(/two credits/);
+    expect(lines('leads')).toMatch(/without a claim or an enquiry/);
+    expect(lines('revenue')).toMatch(/Lexware by a cent/);
+    expect(lines('pipeline')).toMatch(/no forecast by date/);
+    expect(lines('pipeline')).toMatch(/old mandates/);
+    for (const k of ['refunds', 'leads', 'revenue', 'pipeline'] as const) {
+      expect(lines(k)).toMatch(/Test (and staff )?accounts are left out/);
+      const block = {
+        refunds: 'Refund',
+        leads: 'Lead',
+        revenue: 'Revenue',
+        pipeline: 'Pipeline',
+      }[k];
+      expect(
+        readFileSync(
+          join(
+            __dirname,
+            `../../../../apps/admin/components/management/${block}FiguresBlock.tsx`
+          ),
+          'utf8'
+        )
+      ).toContain(`<Limits lines={LIMITS.${k}} />`);
+    }
+  });
+
+  it('takes today for the current month, else its last day', () => {
+    // Still December in UTC, January in Berlin.
+    const now = new Date('2026-12-31T23:30:00Z');
+    expect(dayOfMonth('2027-01', now)).toBeUndefined();
+    expect(dayOfMonth('2026-12', now)).toBe('2026-12-31');
+    expect(dayOfMonth('2026-02', now)).toBe('2026-02-28');
   });
 });

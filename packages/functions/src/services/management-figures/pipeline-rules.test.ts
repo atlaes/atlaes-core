@@ -20,8 +20,8 @@ const order = (over: Partial<OrderFacts> = {}): OrderFacts => ({
   claimant: 'Mei Q',
   caseRef: null,
   orderedOn: '2026-10-01',
+  group: 'active',
   fileFrom: null,
-  filed: false,
   direct: false,
   deregistration: false,
   staff: null,
@@ -51,7 +51,7 @@ const receipt = (over: Partial<ReceiptFacts> = {}): ReceiptFacts => ({
   ...over,
 });
 const value = (over: Partial<OrderFacts> = {}) =>
-  pipelineOrder(order(over), terms, TODAY);
+  pipelineOrder(order(over), terms);
 
 describe('where the estimate comes from', () => {
   const staff = { amountEur: '9000.00', on: '2026-12-02', reason: 'Payslips' };
@@ -139,6 +139,27 @@ describe('expected revenue without VAT', () => {
     });
   });
 
+  it('expects nothing more from a credit without a fee', () => {
+    const second = receipt({
+      id: 'r2',
+      amountCents: 400_000,
+      feeCents: 0,
+      firmCents: 0,
+      atlaesCents: 0,
+      invoiced: false,
+    });
+    expect(value({ receipts: [receipt(), second] })).toBeNull();
+    expect(
+      value({
+        decisions: [decision('25000.00')],
+        receipts: [receipt(), second],
+      })
+    ).toMatchObject({
+      invoicedCents: 2_000_000,
+      remainingRefundCents: 100_000,
+    });
+  });
+
   it('is no order of the pipeline once everything is invoiced', () => {
     expect(value({ receipts: [receipt()] })).toBeNull();
   });
@@ -148,8 +169,8 @@ describe('the figures', () => {
   it('keep future orders apart and never count a missing estimate as zero', () => {
     const orders = [
       value(),
-      value({ claimId: 'c2', fileFrom: '2027-06-01' }),
-      value({ claimId: 'c3', fileFrom: '2027-06-01', filed: true }),
+      value({ claimId: 'c2', group: 'future', fileFrom: '2027-06-01' }),
+      value({ claimId: 'c3' }),
       value({ claimId: 'c4', check: null }),
     ].map((o) => o!);
     expect(orders.map((o) => o.group)).toEqual([
@@ -187,10 +208,5 @@ describe('the figures', () => {
       },
       bases: [{ basis: 'check', orders: 3, refundCents: 3_000_000 }],
     });
-  });
-
-  it('is a future order until the day it may be filed', () => {
-    expect(value({ fileFrom: '2026-12-30' })?.group).toBe('future');
-    expect(value({ fileFrom: TODAY })?.group).toBe('active');
   });
 });

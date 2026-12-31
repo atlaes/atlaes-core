@@ -5,7 +5,8 @@
  * An order here is a German pension refund the client ordered that is not
  * completed, closed or withdrawn. Leads and drafts are no orders, and the
  * payout customers staff created for old mandates never ordered on the
- * platform. Test and staff accounts are left out.
+ * platform. Test accounts are left out. What the pension office rejected is
+ * out too, unless a new application is planned (placements.ts).
  *
  * Orders of the platform all carry the standard terms; other terms exist
  * for old mandates only.
@@ -27,7 +28,7 @@ import { isDirectDrvRefund } from '../drv-pack/route';
 import { invoicingConfig } from '../invoicing/config';
 import { orderedCondition } from '../orders';
 import { payoutFeeConfig } from '../payout-flow/config';
-import { todayBerlin } from '../payout-flow/deadlines';
+import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { SURVIVOR_CLAIM_TYPE } from '../survivor-claim';
 import { toCents } from './money';
 import {
@@ -35,6 +36,7 @@ import {
   type OrderFacts,
   type PipelineOrder,
 } from './pipeline-rules';
+import { placedOrders } from './placements';
 import { loadCredits } from './refunds';
 import { invoicedReceipts, loadInvoices } from './revenue';
 
@@ -65,94 +67,104 @@ const byClaim = <T extends { claimId: string }>(rows: T[]) => {
   return map;
 };
 
-export async function loadOrders(): Promise<OrderFacts[]> {
-  const [claims, credits, invoices, receipts, decisions, checks, staff] =
-    await Promise.all([
-      db
-        .select({
-          id: claimsTable.id,
-          userId: claimsTable.userId,
-          email: users.email,
-          role: users.role,
-          firstName: claimsTable.firstName,
-          lastName: claimsTable.lastName,
-          caseRef: claimsTable.lawFirmRef,
-          claimType: claimsTable.claimType,
-          caseType: claimsTable.caseType,
-          pensionType: claimsTable.pensionType,
-          handlingRoute: claimsTable.handlingRoute,
-          applicationId: claimsTable.applicationId,
-          submittedAt: claimsTable.submittedAt,
-          placedAt: refundOrders.placedAt,
-          fileFrom: claimsTable.fileFrom,
-          postedAt: claimsTable.lawFirmSubmittedAt,
-          dispatchedAt: claimsTable.submissionDispatchedAt,
-          deregistration: claimsTable.deregistrationSurcharge,
-          calculated: applications.statePensionRefund,
-          calculatedAt: applications.createdAt,
-        })
-        .from(claimsTable)
-        .innerJoin(users, eq(users.id, claimsTable.userId))
-        .leftJoin(refundOrders, eq(refundOrders.claimId, claimsTable.id))
-        .leftJoin(contractWithdrawals, withdrawalInForce)
-        .leftJoin(applications, eq(applications.id, claimsTable.applicationId))
-        .where(openOrder())
-        .orderBy(desc(claimsTable.submittedAt), desc(claimsTable.id)),
-      loadCredits(),
-      loadInvoices(),
-      db
-        .select({
-          id: fundsReceipts.id,
-          claimId: fundsReceipts.claimId,
-          amount: fundsReceipts.amountReceived,
-          fee: fundsReceipts.fee,
-          firm: fundsReceipts.lawFirmFee,
-          atlaes: fundsReceipts.atlaesShare,
-          surcharge: fundsReceipts.deregistrationSurcharge,
-          on: fundsReceipts.valueDate,
-        })
-        .from(fundsReceipts),
-      db
-        .select({
-          id: payoutDecisions.id,
-          claimId: payoutDecisions.claimId,
-          refundAmountEur: payoutDecisions.refundAmountEur,
-          awardBasis: payoutDecisions.awardBasis,
-          priorAwardEur: payoutDecisions.priorAwardEur,
-          on: sql<string>`coalesce(${payoutDecisions.decisionDate}, ${payoutDecisions.receivedAt})::text`,
-        })
-        .from(payoutDecisions)
-        .where(
-          and(
-            isNotNull(payoutDecisions.publishedAt),
-            ne(payoutDecisions.source, 'upload_rejected')
-          )
+export async function loadOrders(
+  today: IsoDate
+): Promise<{ orders: OrderFacts[]; rejected: number }> {
+  const [
+    places,
+    claims,
+    credits,
+    invoices,
+    receipts,
+    decisions,
+    checks,
+    staff,
+  ] = await Promise.all([
+    placedOrders(today),
+    db
+      .select({
+        id: claimsTable.id,
+        userId: claimsTable.userId,
+        email: users.email,
+        firstName: claimsTable.firstName,
+        lastName: claimsTable.lastName,
+        caseRef: claimsTable.lawFirmRef,
+        claimType: claimsTable.claimType,
+        caseType: claimsTable.caseType,
+        pensionType: claimsTable.pensionType,
+        handlingRoute: claimsTable.handlingRoute,
+        applicationId: claimsTable.applicationId,
+        submittedAt: claimsTable.submittedAt,
+        placedAt: refundOrders.placedAt,
+        deregistration: claimsTable.deregistrationSurcharge,
+        calculated: applications.statePensionRefund,
+        calculatedAt: applications.createdAt,
+      })
+      .from(claimsTable)
+      .innerJoin(users, eq(users.id, claimsTable.userId))
+      .leftJoin(refundOrders, eq(refundOrders.claimId, claimsTable.id))
+      .leftJoin(contractWithdrawals, withdrawalInForce)
+      .leftJoin(applications, eq(applications.id, claimsTable.applicationId))
+      .where(openOrder())
+      .orderBy(desc(claimsTable.submittedAt), desc(claimsTable.id)),
+    loadCredits(),
+    loadInvoices(),
+    db
+      .select({
+        id: fundsReceipts.id,
+        claimId: fundsReceipts.claimId,
+        amount: fundsReceipts.amountReceived,
+        fee: fundsReceipts.fee,
+        firm: fundsReceipts.lawFirmFee,
+        atlaes: fundsReceipts.atlaesShare,
+        surcharge: fundsReceipts.deregistrationSurcharge,
+        on: fundsReceipts.valueDate,
+      })
+      .from(fundsReceipts),
+    db
+      .select({
+        id: payoutDecisions.id,
+        claimId: payoutDecisions.claimId,
+        refundAmountEur: payoutDecisions.refundAmountEur,
+        awardBasis: payoutDecisions.awardBasis,
+        priorAwardEur: payoutDecisions.priorAwardEur,
+        on: sql<string>`coalesce(${payoutDecisions.decisionDate}, ${payoutDecisions.receivedAt})::text`,
+      })
+      .from(payoutDecisions)
+      .where(
+        and(
+          isNotNull(payoutDecisions.publishedAt),
+          ne(payoutDecisions.source, 'upload_rejected')
         )
-        .orderBy(desc(payoutDecisions.createdAt)),
-      db
-        .select({
-          email: leads.email,
-          userId: leads.userId,
-          amount: sql<
-            string | null
-          >`coalesce(${leads.answers}->'estimate'->>'estimateEur', ${leads.estimateEur}::text)`,
-          at: leads.createdAt,
-        })
-        .from(leads)
-        .where(
-          or(
-            isNotNull(leads.estimateEur),
-            sql`${leads.answers}->'estimate'->>'estimateEur' is not null`
-          )
+      )
+      .orderBy(desc(payoutDecisions.createdAt)),
+    db
+      .select({
+        email: leads.email,
+        userId: leads.userId,
+        amount: sql<
+          string | null
+        >`coalesce(${leads.answers}->'estimate'->>'estimateEur', ${leads.estimateEur}::text)`,
+        at: leads.createdAt,
+      })
+      .from(leads)
+      .where(
+        or(
+          isNotNull(leads.estimateEur),
+          sql`${leads.answers}->'estimate'->>'estimateEur' is not null`
         )
-        .orderBy(desc(leads.createdAt)),
-      whenTableExists(() => latestStaffValues(), []),
-    ]);
+      )
+      .orderBy(desc(leads.createdAt)),
+    whenTableExists(() => latestStaffValues(), []),
+  ]);
 
-  const notCounted = new Set(
-    credits.filter((c) => c.correction).map((c) => c.id)
-  );
   const invoiced = invoicedReceipts(invoices);
+  // Money in doubt has not arrived for this order, unless it is invoiced.
+  const notCounted = new Set(
+    credits
+      .filter((c) => c.correction || (c.checking && !invoiced.has(c.id)))
+      .map((c) => c.id)
+  );
   const receiptsOf = byClaim(receipts.filter((r) => !notCounted.has(r.id)));
   const decisionsOf = byClaim(decisions);
   const staffOf = new Map(staff.map((s) => [s.claimId, s]));
@@ -162,8 +174,14 @@ export async function loadOrders(): Promise<OrderFacts[]> {
     for (const key of [c.userId, c.email.toLowerCase()])
       if (key && !checkOf.has(key)) checkOf.set(key, c);
 
-  return claims
-    .filter((c) => (c.role ?? 'user') === 'user' && !isE2eTestAddress(c.email))
+  const open = claims.flatMap((c) => {
+    const place = places.get(c.id);
+    return place && !isE2eTestAddress(c.email) ? [{ ...c, ...place }] : [];
+  });
+  const orders = open
+    .flatMap(({ place, ...c }) =>
+      place === 'rejected' ? [] : [{ ...c, group: place }]
+    )
     .map((c): OrderFacts => {
       const own = receiptsOf.get(c.id) ?? [];
       const published = decisionsOf.get(c.id) ?? [];
@@ -172,19 +190,14 @@ export async function loadOrders(): Promise<OrderFacts[]> {
       const check =
         c.claimType === SURVIVOR_CLAIM_TYPE
           ? undefined
-          : (checkOf.get(c.userId) ?? checkOf.get(c.email.toLowerCase()));
+          : newest(checkOf.get(c.userId), checkOf.get(c.email.toLowerCase()));
       return {
         claimId: c.id,
         claimant: [c.firstName, c.lastName].filter(Boolean).join(' '),
         caseRef: c.caseRef,
         orderedOn: day(c.placedAt ?? c.submittedAt),
-        fileFrom: c.fileFrom,
-        filed: !!(
-          c.postedAt ||
-          c.dispatchedAt ||
-          own.length ||
-          published.length
-        ),
+        group: c.group,
+        fileFrom: c.from,
         direct: isDirectDrvRefund(c),
         deregistration: !!c.deregistration,
         staff: staffValue?.amountEur
@@ -214,7 +227,12 @@ export async function loadOrders(): Promise<OrderFacts[]> {
           : null,
       };
     });
+  return { orders, rejected: open.length - orders.length };
 }
+
+/** By account and by address: the later one of both. */
+const newest = <T extends { at: Date }>(a?: T, b?: T): T | undefined =>
+  a && b ? (b.at > a.at ? b : a) : (a ?? b);
 
 /** The last entry per claim; one without an amount took the value back. */
 const latestStaffValues = () =>
@@ -230,8 +248,10 @@ const latestStaffValues = () =>
 
 export async function loadPipeline(now: Date): Promise<{
   orders: PipelineOrder[];
-  /** Open orders whose refund is invoiced in full. */
-  invoicedInFull: number;
+  /** Open orders with nothing left to invoice. */
+  nothingLeft: number;
+  /** Rejected by the pension office, no new application planned. */
+  rejected: number;
 }> {
   const { taxRatePercent, amountBasis } = invoicingConfig();
   const terms = {
@@ -239,8 +259,12 @@ export async function loadPipeline(now: Date): Promise<{
     taxRatePercent,
     invoicedPart: amountBasis,
   };
-  const today = todayBerlin(now);
-  const all = (await loadOrders()).map((o) => pipelineOrder(o, terms, today));
+  const found = await loadOrders(todayBerlin(now));
+  const all = found.orders.map((o) => pipelineOrder(o, terms));
   const orders = all.filter((o): o is PipelineOrder => !!o);
-  return { orders, invoicedInFull: all.length - orders.length };
+  return {
+    orders,
+    nothingLeft: all.length - orders.length,
+    rejected: found.rejected,
+  };
 }

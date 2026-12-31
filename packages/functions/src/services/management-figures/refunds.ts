@@ -10,6 +10,8 @@
  *     booked to the right case, that new entry counts,
  *   - paid twice by the sender (the last old_process_decisions is `twice`):
  *     the refund was paid before and this money goes back.
+ * A credit that is stopped while a manager checks whose it is, is shown on
+ * its own: it counts once the check has let it go on.
  * A payment to the client that came back, instalments, fee transfers and
  * currency funding are other tables and never touch the figure.
  *
@@ -30,6 +32,8 @@ import {
   fundsReceipts,
   statementLines,
 } from '../../drizzle/schema/payout-queue';
+import { users } from '../../drizzle/schema/shared';
+import { isE2eTestAddress } from '../../utils/e2e';
 import type { IsoDate } from '../payout-flow/deadlines';
 import { sum, toCents, type Cents } from './money';
 import { pageOf, type Page } from './paging';
@@ -53,7 +57,9 @@ export interface RefundCredit {
   payer: string | null;
   amountCents: Cents;
   valueDate: IsoDate;
-  /** null: it counts. */
+  /** Stopped until a manager has checked whose payment it is. */
+  checking: boolean;
+  /** Neither this nor `checking`: it counts. */
   correction: {
     kind: CreditCorrection;
     on: string | null;
@@ -61,8 +67,11 @@ export interface RefundCredit {
   } | null;
 }
 
-export const REFUND_LISTS = ['counted', 'corrected'] as const;
+export const REFUND_LISTS = ['counted', 'checking', 'corrected'] as const;
 export type RefundList = (typeof REFUND_LISTS)[number];
+
+export const listOf = (c: RefundCredit): RefundList =>
+  c.correction ? 'corrected' : c.checking ? 'checking' : 'counted';
 
 export interface RefundFigures {
   period: Period;
@@ -72,6 +81,8 @@ export interface RefundFigures {
   previousAmountCents: Cents | null;
   countChange: Change;
   amountChange: Change;
+  /** Value date in the period, but not verified: not counted yet. */
+  checking: { count: number; amountCents: Cents };
   /** Value date in the period, but not counted. */
   corrected: { count: number; amountCents: Cents };
   /** All counted credits since the platform records them. */
@@ -92,6 +103,8 @@ export async function loadCredits(): Promise<RefundCredit[]> {
         valueDate: fundsReceipts.valueDate,
         releaseId: fundsReceipts.payoutReleaseId,
         releaseStatus: payoutReleases.status,
+        stoppedAt: payoutReleases.assignmentStoppedAt,
+        email: users.email,
         releaseReference: payoutReleases.statementReference,
         lineReference: statementLines.reference,
         payer: statementLines.payer,
@@ -100,6 +113,7 @@ export async function loadCredits(): Promise<RefundCredit[]> {
       })
       .from(fundsReceipts)
       .innerJoin(claimsTable, eq(claimsTable.id, fundsReceipts.claimId))
+      .leftJoin(users, eq(users.id, claimsTable.userId))
       .leftJoin(
         payoutReleases,
         eq(payoutReleases.id, fundsReceipts.payoutReleaseId)
@@ -140,32 +154,35 @@ export async function loadCredits(): Promise<RefundCredit[]> {
     if (d.decision === 'twice' && d.releaseId)
       paidTwice.set(d.releaseId, { reason: d.reason, at: d.at });
   }
-  return rows.map((r): RefundCredit => {
-    const sender = r.releaseId ? paidTwice.get(r.releaseId) : undefined;
-    return {
-      id: r.id,
-      claimId: r.claimId,
-      claimant: [r.firstName, r.lastName].filter(Boolean).join(' '),
-      caseRef: r.caseRef,
-      reference: r.lineReference ?? r.releaseReference,
-      payer: r.payer,
-      amountCents: toCents(r.amount),
-      valueDate: r.valueDate,
-      correction: sender
-        ? {
-            kind: 'paid_twice',
-            on: sender.at.toISOString(),
-            reason: sender.reason,
-          }
-        : r.releaseStatus === 'cancelled'
+  return rows
+    .filter((r) => !isE2eTestAddress(r.email))
+    .map((r): RefundCredit => {
+      const sender = r.releaseId ? paidTwice.get(r.releaseId) : undefined;
+      return {
+        id: r.id,
+        claimId: r.claimId,
+        claimant: [r.firstName, r.lastName].filter(Boolean).join(' '),
+        caseRef: r.caseRef,
+        reference: r.lineReference ?? r.releaseReference,
+        payer: r.payer,
+        amountCents: toCents(r.amount),
+        valueDate: r.valueDate,
+        checking: !!r.stoppedAt,
+        correction: sender
           ? {
-              kind: 'taken_back',
-              on: r.takenBackAt?.toISOString() ?? null,
-              reason: r.takenBackReason,
+              kind: 'paid_twice',
+              on: sender.at.toISOString(),
+              reason: sender.reason,
             }
-          : null,
-    };
-  });
+          : r.releaseStatus === 'cancelled'
+            ? {
+                kind: 'taken_back',
+                on: r.takenBackAt?.toISOString() ?? null,
+                reason: r.takenBackReason,
+              }
+            : null,
+      };
+    });
 }
 
 /** Pure, so that the rules are tested without a database. */
@@ -173,7 +190,7 @@ export function refundFigures(
   credits: RefundCredit[],
   period: Period
 ): RefundFigures {
-  const counted = credits.filter((c) => !c.correction);
+  const counted = credits.filter((c) => listOf(c) === 'counted');
   const since = counted.reduce<IsoDate | null>(
     (a, c) => (!a || c.valueDate < a ? c.valueDate : a),
     null
@@ -182,6 +199,12 @@ export function refundFigures(
     count: rows.length,
     amountCents: sum(rows.map((c) => c.amountCents)),
   });
+  const apart = (list: RefundList) =>
+    total(
+      credits.filter(
+        (c) => listOf(c) === list && dayWithin(c.valueDate, period.current)
+      )
+    );
   const now = total(
     counted.filter((c) => dayWithin(c.valueDate, period.current))
   );
@@ -197,11 +220,8 @@ export function refundFigures(
     previousAmountCents: recorded?.amountCents ?? null,
     countChange: changeOf(now.count, recorded?.count ?? null),
     amountChange: changeOf(now.amountCents, recorded?.amountCents ?? null),
-    corrected: total(
-      credits.filter(
-        (c) => c.correction && dayWithin(c.valueDate, period.current)
-      )
-    ),
+    checking: apart('checking'),
+    corrected: apart('corrected'),
     allTime: { ...total(counted), since },
   };
 }
@@ -214,9 +234,7 @@ export function creditsOf(
 ): Page<RefundCredit> {
   return pageOf(
     credits.filter(
-      (c) =>
-        (list === 'counted') === !c.correction &&
-        dayWithin(c.valueDate, period.current)
+      (c) => listOf(c) === list && dayWithin(c.valueDate, period.current)
     ),
     page
   );

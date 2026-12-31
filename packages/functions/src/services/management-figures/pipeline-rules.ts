@@ -64,9 +64,10 @@ export interface OrderFacts {
   claimant: string;
   caseRef: string | null;
   orderedOn: IsoDate | null;
+  /** placements.ts */
+  group: PipelineGroup;
+  /** A future order: the day it can first be filed. */
   fileFrom: IsoDate | null;
-  /** Filed, or a decision or money is there: no longer a future case. */
-  filed: boolean;
   /** The client files alone and no law firm is paid. */
   direct: boolean;
   deregistration: boolean;
@@ -147,11 +148,10 @@ export function estimateOf(o: OrderFacts): Estimate | null {
   );
 }
 
-/** null: everything of it is invoiced, so nothing is expected any more. */
+/** null: nothing is left to invoice, so nothing is expected any more. */
 export function pipelineOrder(
   o: OrderFacts,
-  terms: PipelineTerms,
-  today: IsoDate
+  terms: PipelineTerms
 ): PipelineOrder | null {
   const estimate = estimateOf(o);
   const receivedCents = sum(o.receipts.map((r) => r.amountCents));
@@ -164,9 +164,7 @@ export function pipelineOrder(
     caseRef: o.caseRef,
     orderedOn: o.orderedOn,
     fileFrom: o.fileFrom,
-    group: (!o.filed && o.fileFrom && o.fileFrom > today
-      ? 'future'
-      : 'active') as PipelineGroup,
+    group: o.group,
     estimate,
     staff: o.staff,
     receivedCents,
@@ -174,11 +172,17 @@ export function pipelineOrder(
   };
   if (!estimate)
     return { ...base, remainingRefundCents: null, remainingRevenueCents: null };
-  const remainingRefundCents = estimate.totalCents - invoicedCents;
-  if (remainingRefundCents <= 0) return null;
-
   const part = (r: { feeCents: Cents; atlaesCents: Cents }) =>
     terms.invoicedPart === 'fee' ? r.feeCents : r.atlaesCents;
+  // A credit without a fee (the cap is used up) is never invoiced.
+  const settledCents = sum(
+    o.receipts
+      .filter((r) => r.invoiced || part(r) === 0)
+      .map((r) => r.amountCents)
+  );
+  const remainingRefundCents = estimate.totalCents - settledCents;
+  if (remainingRefundCents <= 0) return null;
+
   // Arrived and not invoiced: the fees fixed with the credit.
   let gross = sum(o.receipts.filter((r) => !r.invoiced).map(part));
   const expected = estimate.totalCents - receivedCents;

@@ -799,6 +799,27 @@ async function idsOf(filters: ClaimListFilters): Promise<Set<string>> {
   return new Set(rows.map((r) => r.id));
 }
 
+/**
+ * Every claim with its place, as in the list; for the management figures
+ * (services/management). The same number of queries as the list.
+ */
+export async function placedClaims(today: IsoDate) {
+  const [rows, rest] = await Promise.all([loadClaims({}), loadRest(today)]);
+  return rows
+    .filter((c) => c.status !== 'deleted')
+    .map((c) => {
+      const facts = factsOf(c, rest, today);
+      return {
+        id: c.id,
+        createdAt: c.createdAt,
+        lawFirmSubmittedAt: c.lawFirmSubmittedAt,
+        submissionDispatchedAt: c.dispatchedAt,
+        facts,
+        ...placeClaim(facts),
+      };
+    });
+}
+
 export type ViewCounts = Record<ClaimView | 'all', number>;
 
 export class ClaimsListService {

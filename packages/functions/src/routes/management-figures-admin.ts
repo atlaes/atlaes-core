@@ -216,8 +216,8 @@ router.get(
 router.get(
   '/pipeline',
   figures(z.object({}), 'the pipeline', async (_, now) => {
-    const { orders, invoicedInFull } = await loadPipeline(now);
-    return { figures: pipelineFigures(orders), invoicedInFull };
+    const { orders, ...leftOut } = await loadPipeline(now);
+    return { figures: pipelineFigures(orders), leftOut };
   })
 );
 

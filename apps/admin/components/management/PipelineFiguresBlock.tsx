@@ -20,8 +20,10 @@ import {
 } from '@/lib/management-figures-api';
 import {
   ESTIMATE_LABELS,
+  LIMITS,
   amountOf,
   euros,
+  several,
 } from '@/lib/management-figures-rules';
 import {
   Button,
@@ -37,7 +39,7 @@ import {
   formatDate,
   inputClass,
 } from '@/components/ui';
-import { FiguresBlock, Records } from './parts';
+import { FiguresBlock, Limits, Records } from './parts';
 
 interface Open {
   title: string;
@@ -75,7 +77,7 @@ export function PipelineFiguresBlock() {
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {group('Active orders', f.active, { group: 'active' })}
-            {group('Eligible later', f.future, { group: 'future' })}
+            {group('Future eligibility', f.future, { group: 'future' })}
             {group('All open orders', f.combined, {})}
             <StatTile
               label="Without an estimate"
@@ -90,6 +92,7 @@ export function PipelineFiguresBlock() {
               }
             />
           </div>
+          <Limits lines={LIMITS.pipeline} />
           {f.bases.length > 0 && (
             <p className="mt-2 text-sm text-gray-500">
               Refunds expected, by source:{' '}
@@ -101,10 +104,16 @@ export function PipelineFiguresBlock() {
                 .join(' · ')}
             </p>
           )}
-          {!!q.data?.invoicedInFull && (
+          {!!q.data?.leftOut.rejected && (
             <p className="mt-1 text-sm text-gray-500">
-              {q.data.invoicedInFull} open orders are invoiced in full and left
-              out.
+              Left out: {several(q.data.leftOut.rejected, 'order', 'orders')}{' '}
+              the pension office rejected, with no date for a new application.
+            </p>
+          )}
+          {!!q.data?.leftOut.nothingLeft && (
+            <p className="mt-1 text-sm text-gray-500">
+              Left out: {several(q.data.leftOut.nothingLeft, 'order', 'orders')}{' '}
+              with nothing left to invoice.
             </p>
           )}
           {open && (

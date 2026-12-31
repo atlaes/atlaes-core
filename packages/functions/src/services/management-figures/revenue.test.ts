@@ -125,6 +125,25 @@ describe('invoiced revenue', () => {
   it('leaves out an invoice that is not issued', () => {
     const f = revenueFigures([row({ status: 'pending' })], month('2026-12-15'));
     expect(f).toMatchObject({ netCents: 0, unconfirmed: 1 });
+    // Failed before a document was created.
+    const failed = [
+      row({ status: 'pending', providerId: null }),
+      row({ id: 'i2', status: 'pending', providerId: null }),
+      row({ id: 'i3', status: 'cancelled', providerId: null }),
+      row({
+        id: 'k3',
+        kind: 'cancellation',
+        cancelsInvoiceId: 'i3',
+        providerId: null,
+      }),
+    ];
+    expect(revenueFigures(failed, month('2026-12-15'))).toMatchObject({
+      netCents: 0,
+      invoices: { count: 0 },
+      corrections: { count: 0 },
+      unconfirmed: 2,
+      correctionsOpen: 0,
+    });
   });
 
   it('lists exactly the documents of the figure', () => {

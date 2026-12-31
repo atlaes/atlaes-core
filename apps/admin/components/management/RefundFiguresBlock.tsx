@@ -10,6 +10,7 @@ import {
   type RefundList,
 } from '@/lib/management-figures-api';
 import {
+  LIMITS,
   comparisonText,
   euros,
   windowText,
@@ -24,7 +25,19 @@ import {
   Th,
   formatDate,
 } from '@/components/ui';
-import { FiguresBlock, Records, usePeriod, type PeriodProps } from './parts';
+import {
+  FiguresBlock,
+  Limits,
+  Records,
+  usePeriod,
+  type PeriodProps,
+} from './parts';
+
+const TITLES: Record<RefundList, string> = {
+  counted: 'Credits counted',
+  checking: 'Credits being checked',
+  corrected: 'Corrected credits',
+};
 
 /** Refunds that arrived with the law firm, by value date. */
 export function RefundFiguresBlock(props: PeriodProps) {
@@ -39,7 +52,7 @@ export function RefundFiguresBlock(props: PeriodProps) {
   return (
     <FiguresBlock
       title="Refunds received"
-      intro="Credits booked under Funds received, by value date, each counted once. Refunds recorded only in the external payment sheet are not included."
+      intro="Credits booked under Funds received, by value date, each counted once."
       observedAt={q.data?.observedAt}
       control={control}
       query={q}
@@ -49,9 +62,9 @@ export function RefundFiguresBlock(props: PeriodProps) {
           <p className="mb-2 text-sm text-gray-700">
             {windowText(f.period.current, true)}
           </p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <StatTile
-              label="Refunds received"
+              label="Credits received"
               value={f.count}
               hint={comparisonText(
                 f.countChange,
@@ -77,6 +90,13 @@ export function RefundFiguresBlock(props: PeriodProps) {
               onClick={() => toggle('counted')}
             />
             <StatTile
+              label="Being checked, not counted"
+              value={f.checking.count}
+              hint={`${euros(f.checking.amountCents)}, stopped until a manager has checked the case`}
+              active={open === 'checking'}
+              onClick={() => toggle('checking')}
+            />
+            <StatTile
               label="Corrected, not counted"
               value={f.corrected.count}
               hint={euros(f.corrected.amountCents)}
@@ -93,6 +113,7 @@ export function RefundFiguresBlock(props: PeriodProps) {
               }
             />
           </div>
+          <Limits lines={LIMITS.refunds} />
           {open && (
             <Credits
               key={`${open}-${JSON.stringify(query)}`}
@@ -124,7 +145,7 @@ function Credits({
   });
   return (
     <Records
-      title={list === 'counted' ? 'Credits counted' : 'Credits not counted'}
+      title={TITLES[list]}
       query={q}
       total={q.data?.total}
       onClose={onClose}

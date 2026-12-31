@@ -1,6 +1,8 @@
 /**
- * Loads the contacts behind the lead figures (lead-rules.ts): three queries,
- * however many people there are.
+ * Loads the contacts behind the lead figures (lead-rules.ts): five queries,
+ * however many people there are. Accounts are matched here, by id and by
+ * every address they have or had, and not by the database, which would
+ * compare each enquiry with each account.
  *
  * Left out: anonymous checks (never stored), requests for a guide alone,
  * reminders of the VBL service, test traffic, staff accounts and the cases
@@ -9,7 +11,7 @@
  * account without a GPR claim or enquiry names no service and is not a lead.
  */
 
-import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { isE2eTestAddress } from '../../utils/e2e';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -65,91 +67,132 @@ const account = {
   attribution: users.attribution,
 };
 
-export async function loadContacts(): Promise<Contact[]> {
-  const [enquiries, claims, introductions] = await Promise.all([
-    db
-      .select({
-        id: leads.id,
-        type: leads.type,
-        email: leads.email,
-        userId: leads.userId,
-        firstName: leads.firstName,
-        lastName: leads.lastName,
-        partner: leads.partner,
-        placement: leads.placement,
-        via: leads.via,
-        referrer: leads.referrer,
-        utmSource: leads.utmSource,
-        utmMedium: leads.utmMedium,
-        utmCampaign: leads.utmCampaign,
-        utmTerm: leads.utmTerm,
-        gclid: leads.gclid,
-        fbclid: leads.fbclid,
-        result: leads.result,
-        verdict: leads.verdict,
-        fileFrom: leads.fileFrom,
-        canApplyFrom: leads.canApplyFrom,
-        origin: leads.source,
-        submittedAt: leads.submittedAt,
-        createdAt: leads.createdAt,
-        account,
-      })
-      .from(leads)
-      .leftJoin(
-        users,
-        or(
-          eq(users.id, leads.userId),
-          and(
-            sql`${leads.userId} is null`,
-            sql`lower(${users.email}) = lower(${leads.email})`
-          )
-        )
-      )
-      .where(inArray(leads.type, Object.keys(VIA))),
-    db
-      .select({
-        id: claimsTable.id,
-        claimType: claimsTable.claimType,
-        firstName: claimsTable.firstName,
-        lastName: claimsTable.lastName,
-        partner: claimsTable.partner,
-        placement: claimsTable.placement,
-        attribution: claimsTable.attribution,
-        createdAt: claimsTable.createdAt,
-        account,
-      })
-      .from(claimsTable)
-      .innerJoin(users, eq(users.id, claimsTable.userId))
-      .where(
-        and(
-          eq(claimsTable.caseType, 'drv_refund'),
-          eq(claimsTable.payoutOnly, false)
-        )
-      ),
-    db
-      .select({
-        id: partnerIntroductions.id,
-        email: partnerIntroductions.email,
-        userId: partnerIntroductions.userId,
-        partner: partnerIntroductions.partner,
-        placement: partnerIntroductions.placement,
-        attribution: partnerIntroductions.attribution,
-        at: partnerIntroductions.introducedAt,
-      })
-      .from(partnerIntroductions)
-      .where(ne(partnerIntroductions.channel, GUIDE_IMPORT)),
-  ]);
+interface FormerAddress {
+  userId: string;
+  email: string;
+}
+const plain = (email: string) => email.trim().toLowerCase();
 
-  const out: Contact[] = [];
-  const staff = new Set<string>();
-  const isStaff = (a: { id: string | null; role: string | null } | null) => {
-    if (!a?.id || (a.role ?? 'user') === 'user') return false;
-    staff.add(a.id);
-    return true;
+/** What staff replaced in a client's details; as in services/orders.ts. */
+async function formerAddresses(): Promise<FormerAddress[]> {
+  const rows = await db.execute(sql`
+    select distinct c.user_id as "userId",
+      lower(h.metadata->'before'->>'email') as email
+    from claims.claim_workflow_states h
+    join claims.claims c on c.id = h.claim_id
+    where h.metadata->>'action' = 'client_details_update'
+      and h.metadata->'before'->>'email' is not null
+      and c.user_id is not null`);
+  return rows as unknown as FormerAddress[];
+}
+
+/**
+ * The account of a contact: the one it names, else the one with its address
+ * today, else the one that had it before. An address two accounts had
+ * before tells neither.
+ */
+export function accountFinder<T extends { id: string; email: string }>(
+  accounts: T[],
+  former: FormerAddress[]
+) {
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  const byEmail = new Map(accounts.map((a) => [plain(a.email), a]));
+  const before = new Map<string, T | null>();
+  for (const f of former) {
+    const a = byId.get(f.userId);
+    const email = plain(f.email);
+    if (!a) continue;
+    const other = before.get(email);
+    before.set(email, other === undefined || other === a ? a : null);
+  }
+  return (c: { userId: string | null; email: string | null }): T | null => {
+    if (c.userId) return byId.get(c.userId) ?? null;
+    if (!c.email) return null;
+    const email = plain(c.email);
+    return byEmail.get(email) ?? before.get(email) ?? null;
   };
+}
+
+export async function loadContacts(): Promise<Contact[]> {
+  const [accounts, former, enquiries, claims, introductions] =
+    await Promise.all([
+      db.select(account).from(users),
+      formerAddresses(),
+      db
+        .select({
+          id: leads.id,
+          type: leads.type,
+          email: leads.email,
+          userId: leads.userId,
+          firstName: leads.firstName,
+          lastName: leads.lastName,
+          partner: leads.partner,
+          placement: leads.placement,
+          via: leads.via,
+          referrer: leads.referrer,
+          utmSource: leads.utmSource,
+          utmMedium: leads.utmMedium,
+          utmCampaign: leads.utmCampaign,
+          utmTerm: leads.utmTerm,
+          gclid: leads.gclid,
+          fbclid: leads.fbclid,
+          result: leads.result,
+          verdict: leads.verdict,
+          fileFrom: leads.fileFrom,
+          canApplyFrom: leads.canApplyFrom,
+          origin: leads.source,
+          submittedAt: leads.submittedAt,
+          createdAt: leads.createdAt,
+        })
+        .from(leads)
+        .where(inArray(leads.type, Object.keys(VIA))),
+      db
+        .select({
+          id: claimsTable.id,
+          claimType: claimsTable.claimType,
+          firstName: claimsTable.firstName,
+          lastName: claimsTable.lastName,
+          partner: claimsTable.partner,
+          placement: claimsTable.placement,
+          attribution: claimsTable.attribution,
+          createdAt: claimsTable.createdAt,
+          account,
+        })
+        .from(claimsTable)
+        .innerJoin(users, eq(users.id, claimsTable.userId))
+        .where(
+          and(
+            eq(claimsTable.caseType, 'drv_refund'),
+            eq(claimsTable.payoutOnly, false)
+          )
+        ),
+      db
+        .select({
+          id: partnerIntroductions.id,
+          email: partnerIntroductions.email,
+          userId: partnerIntroductions.userId,
+          partner: partnerIntroductions.partner,
+          placement: partnerIntroductions.placement,
+          attribution: partnerIntroductions.attribution,
+          at: partnerIntroductions.introducedAt,
+        })
+        .from(partnerIntroductions)
+        .where(ne(partnerIntroductions.channel, GUIDE_IMPORT)),
+    ]);
+
+  const accountOf = accountFinder(accounts, former);
+  const out: Contact[] = [];
+  const isStaff = (a: { role: string | null } | null) =>
+    (a?.role ?? 'user') !== 'user';
 
   for (const l of enquiries) {
-    if (isE2eTestAddress(l.email) || isTestTouch(l) || isStaff(l.account))
+    const known = accountOf(l);
+    if (
+      isE2eTestAddress(l.email) ||
+      isE2eTestAddress(known?.email) ||
+      isTestTouch(l) ||
+      isStaff(known)
+    )
       continue;
     const at =
       l.origin === 'sheet-import' && l.submittedAt
@@ -160,12 +203,12 @@ export async function loadContacts(): Promise<Contact[]> {
       at: berlinLocal(at),
       via: VIA[l.type],
       email: l.email,
-      accountEmail: l.account?.email ?? null,
-      userId: l.userId ?? l.account?.id ?? null,
+      accountEmail: known?.email ?? null,
+      userId: l.userId ?? known?.id ?? null,
       name: fullName(l.firstName, l.lastName),
       source: l,
       eligibility: eligibilityOf(l),
-      corrected: l.account && correctionOf(l.account),
+      corrected: known && correctionOf(known),
     });
   }
   for (const c of claims) {
@@ -194,10 +237,12 @@ export async function loadContacts(): Promise<Contact[]> {
   }
   for (const i of introductions) {
     const touch = (i.attribution as { touch?: AttributionTouch } | null)?.touch;
+    const known = accountOf(i);
     if (
       isE2eTestAddress(i.email) ||
+      isE2eTestAddress(known?.email) ||
       (touch && isTestTouch(touch)) ||
-      (i.userId && staff.has(i.userId))
+      isStaff(known)
     )
       continue;
     out.push({
@@ -205,7 +250,7 @@ export async function loadContacts(): Promise<Contact[]> {
       at: berlinLocal(i.at),
       via: 'introduction',
       email: i.email,
-      userId: i.userId,
+      userId: i.userId ?? known?.id ?? null,
       name: null,
       source: { ...touch, partner: i.partner, placement: i.placement },
       eligibility: 'undetermined',

@@ -357,7 +357,7 @@ function payout(f: ClaimFacts): Placement | null {
 // ---------------------------------------------------------------- rejection
 
 /** Sent again after the decision: the rejection is history. */
-function sentAgain(f: ClaimFacts, r: RejectionFacts): boolean {
+export function sentAgain(f: ClaimFacts, r: RejectionFacts): boolean {
   return !!f.postedOn && !!r.decisionDate && f.postedOn > r.decisionDate;
 }
 

@@ -11,8 +11,10 @@ import {
   type PeriodQuery,
 } from '@/lib/management-figures-api';
 import {
+  LIMITS,
   comparisonText,
   euros,
+  several,
   windowText,
 } from '@/lib/management-figures-rules';
 import {
@@ -25,7 +27,13 @@ import {
   Th,
   formatDate,
 } from '@/components/ui';
-import { FiguresBlock, Records, usePeriod, type PeriodProps } from './parts';
+import {
+  FiguresBlock,
+  Limits,
+  Records,
+  usePeriod,
+  type PeriodProps,
+} from './parts';
 
 type List = DocumentKind | 'all';
 const TITLES: Record<List, string> = {
@@ -85,6 +93,7 @@ export function RevenueFiguresBlock(props: PeriodProps) {
               onClick={() => toggle('cancellation')}
             />
           </div>
+          <Limits lines={LIMITS.revenue} />
           <dl className="mt-3 grid gap-x-6 gap-y-1 text-sm text-gray-700 sm:grid-cols-2">
             {(
               [
@@ -110,8 +119,13 @@ export function RevenueFiguresBlock(props: PeriodProps) {
           )}
           {f.unconfirmed > 0 && (
             <p className="mt-2 text-sm text-amber-800">
-              {f.unconfirmed} documents of this period are not confirmed as
-              issued and not counted.
+              {several(
+                f.unconfirmed,
+                'document of this period is',
+                'documents of this period are'
+              )}{' '}
+              not confirmed as issued in Lexware and not counted. Check the
+              failed invoices on the cases.
             </p>
           )}
           {f.correctionsOpen > 0 && (
