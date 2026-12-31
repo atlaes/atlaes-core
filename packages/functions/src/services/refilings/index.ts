@@ -11,10 +11,13 @@
  * (services/filings/later.ts).
  *
  * All of it is off until a manager enables it (setting `refiling`, which
- * also holds the approved letter text; empty by default): then every write
- * is refused and the claim card is hidden. What keeps an application from
- * going out is in one place, ./blocked.ts. Nobody is written
- * to from here, least of all the law firm. There is no e-mail route.
+ * also holds the approved letter text; empty by default): then nothing can
+ * be prepared, released or downloaded. Taking a file back, recording a
+ * posting and correcting its date stay open: they lower a risk or say what
+ * happened. What keeps an application from going out is in one place,
+ * ./blocked.ts; it never refuses a posting that happened (`posted`).
+ * Nobody is written to from here, least of all the law firm. There is no
+ * e-mail route.
  * The first pack and its dates on the claim are never touched.
  */
 
@@ -39,12 +42,15 @@ import {
 import { auditLogs } from '../../drizzle/schema/shared';
 import { recheckA1002 } from '../a1002-watch';
 import { mustBeAble } from '../drv-rejections';
-import { filingsOf, type Filing } from '../filings';
+import type { Filing } from '../filings';
 import {
   correctLaterFiling,
+  heldUpdates,
   prepareLaterFiling,
+  resumeHeldUpdates,
   saveLaterFiling,
 } from '../filings/later';
+import { addFirmTask } from '../firm-task';
 import { LawFirmService } from '../law-firm';
 import { submissionPackFileName } from '../law-firm-rules';
 import { OpsSettingsService } from '../ops-settings';
@@ -105,10 +111,12 @@ export interface RefilingView {
     contents: string[] | null;
     released: { at: string; by: TaskPerson | null } | null;
     downloadedAt: string | null;
-    /** Why it cannot be released, or posted once the firm has it. */
+    /** Why it cannot go out: no release, no download by the firm. */
     problems: string[];
   } | null;
   enclosures: EnclosureView[];
+  /** The client updates wait for a manager after the last filing. */
+  updatesHeld: { waitsFor: string | null } | null;
   releaseEnabled: boolean;
   allowed: { contact: boolean; prepare: boolean; decide: boolean };
 }
@@ -226,10 +234,13 @@ const audit = (
 const changed = () =>
   conflict('The case changed at the same moment. Reload the page.', 'changed');
 
-/** Every write of the flow. The stored steps stay for when it is on again. */
+/** For every step towards a release. What is stored stays. */
 async function mustBeOn(): Promise<void> {
   if (!(await refilingIsOn())) throw conflict(SWITCHED_OFF, 'off');
 }
+
+const postedAlthough = (filingId: string) =>
+  `refiling_posted_although:${filingId}`;
 
 export class RefilingsService {
   static async ofClaim(
@@ -237,11 +248,11 @@ export class RefilingsService {
     viewer: TaskViewer
   ): Promise<RefilingView> {
     const l = await load(claimId);
-    const { rejection: r, row } = l;
-    const [filings, files, on] = await Promise.all([
-      filingsOf(claimId),
+    const { rejection: r, row, filings } = l;
+    const [files, on, held] = await Promise.all([
       r || row ? enclosuresOf(claimId) : [],
       refilingIsOn(),
+      heldUpdates(claimId),
     ]);
     const who = await people(
       [
@@ -313,6 +324,7 @@ export class RefilingsService {
             }
           : null,
       enclosures: files.map(({ type: _t, s3Key: _k, ...f }) => f),
+      updatesHeld: held && { waitsFor: held.waitsFor },
       releaseEnabled: on,
       allowed: {
         contact: can(viewer.role, 'customer.contact'),
@@ -535,7 +547,6 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
-    await mustBeOn();
     await db.transaction(async (tx: any) => {
       await lockClaimRow(tx, claimId);
       const row = await this.releasedRow(tx, claimId);
@@ -588,61 +599,80 @@ export class RefilingsService {
     return row;
   }
 
-  /** It really went out: the one step that is a filing. */
+  /**
+   * It really went out: the one step that is a filing. Never refused because
+   * something should have stopped it: then it is recorded with an urgent
+   * task for staff, and the client updates wait for a manager.
+   */
   private static async posted(
     claimId: string,
     input: { filedOn: IsoDate; evidenceNote: string },
-    by: { actorId: string; triggeredBy: 'admin' | 'law_firm' }
+    by: { actorId: string; triggeredBy: 'admin' | 'law_firm' },
+    /** Once more when the case changed between the check and the save. */
+    retry = true
   ): Promise<void> {
     const { rejectionId } = await this.releasedRow(db, claimId);
+    const before = await refilingBlockedBy(claimId, db, input.filedOn);
     const prepared = await prepareLaterFiling(
       claimId,
       input.filedOn,
-      rejectionId
+      rejectionId,
+      before
     );
-    await db.transaction(async (tx: any) => {
-      const [claim] = await lockClaimRow(tx, claimId);
-      const row = await this.releasedRow(tx, claimId);
-      if (row.rejectionId !== rejectionId) throw changed();
-      if (input.filedOn < todayBerlin(row.releasedAt!))
-        throw invalid(
-          `The file was released on ${todayBerlin(row.releasedAt!)}: it was posted later`
+    try {
+      await db.transaction(async (tx: any) => {
+        const [claim] = await lockClaimRow(tx, claimId);
+        const row = await this.releasedRow(tx, claimId);
+        if (row.rejectionId !== rejectionId) throw changed();
+        if (input.filedOn < todayBerlin(row.releasedAt!))
+          throw invalid(
+            `The file was released on ${todayBerlin(row.releasedAt!)}: it was posted later`
+          );
+        const stoppedBy = await refilingBlockedBy(claimId, tx, input.filedOn);
+        if (!stoppedBy.length !== !before.length) throw changed();
+        const filing = await saveLaterFiling(
+          tx,
+          prepared,
+          {
+            rejectionId,
+            stoppedBy,
+            filedOn: input.filedOn,
+            route: 'law_firm',
+            channel: DISPATCH_CHANNEL,
+            reference: claim.lawFirmRef,
+            packS3Key: row.packS3Key,
+            releasedAt: row.releasedAt,
+            downloadedAt: row.downloadedAt,
+            evidenceDocumentId: null,
+            evidenceNote: input.evidenceNote,
+          },
+          by
         );
-      const reasons = await refilingBlockedBy(claimId, tx, input.filedOn);
-      if (reasons.length)
-        throw conflict(
-          by.triggeredBy === 'law_firm'
-            ? 'ATLAES has put this case on hold, so the submission cannot be recorded; please contact ATLAES'
-            : `It cannot be recorded now: ${reasons.join('. ')}`,
-          'stopped'
-        );
-      const filing = await saveLaterFiling(
-        tx,
-        prepared,
-        {
-          rejectionId,
-          filedOn: input.filedOn,
-          route: 'law_firm',
-          channel: DISPATCH_CHANNEL,
-          reference: claim.lawFirmRef,
-          packS3Key: row.packS3Key,
-          releasedAt: row.releasedAt,
-          downloadedAt: row.downloadedAt,
-          evidenceDocumentId: null,
-          evidenceNote: input.evidenceNote,
-        },
-        by
-      );
-      await tx
-        .update(claimRefilings)
-        .set({
-          state: 'filed',
-          filingId: filing.id,
-          version: row.version + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(claimRefilings.id, row.id));
-    });
+        await tx
+          .update(claimRefilings)
+          .set({
+            state: 'filed',
+            filingId: filing.id,
+            version: row.version + 1,
+            updatedAt: new Date(),
+          })
+          .where(eq(claimRefilings.id, row.id));
+        if (stoppedBy.length)
+          await addFirmTask(tx, {
+            claimId,
+            title: 'Second application posted although it was stopped',
+            detail: `It was posted on ${input.filedOn}. What stopped it: ${stoppedBy.join('. ')}. Decide whether it has to be corrected or withdrawn at the pension office. The client updates are on hold until a manager lets them go on, on the claim page under the applications. Nobody has written to the law firm.`,
+            key: postedAlthough(filing.id),
+            actorId: by.triggeredBy === 'admin' ? by.actorId : null,
+            urgent: true,
+            rule: 'refiling_posted_although',
+          });
+      });
+    } catch (error) {
+      if (retry && error instanceof StaffTaskError && error.code === 'changed')
+        return this.posted(claimId, input, by, false);
+      throw error;
+    }
     // Never refuses the posting; staff get a task.
     await recheckA1002(claimId, input.filedOn);
   }
@@ -654,7 +684,6 @@ export class RefilingsService {
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
-    await mustBeOn();
     const { row } = await load(claimId);
     if (row?.version !== input.version) throw changed();
     await this.posted(claimId, input, {
@@ -664,13 +693,23 @@ export class RefilingsService {
     return this.ofClaim(claimId, actor);
   }
 
+  /** The updates held after a posting that should not have gone out. */
+  static async resumeUpdates(
+    claimId: string,
+    actor: TaskViewer
+  ): Promise<RefilingView> {
+    mustBeAble(actor, 'rejections.decide');
+    await load(claimId);
+    await resumeHeldUpdates(claimId, actor.id, postedAlthough);
+    return this.ofClaim(claimId, actor);
+  }
+
   static async correctDate(
     claimId: string,
     input: { filedOn: IsoDate; reason: string },
     actor: TaskViewer
   ): Promise<RefilingView> {
     mustBeAble(actor, 'rejections.decide');
-    await mustBeOn();
     await load(claimId);
     await correctLaterFiling(claimId, input, actor.id);
     await recheckA1002(claimId, input.filedOn);
@@ -770,7 +809,7 @@ export class RefilingsService {
     return bytes;
   }
 
-  /** Refused while something stops it: ATLAES settles that first. */
+  /** A file the firm never downloaded cannot have been posted by it. */
   static async postedByFirm(
     firm: { id: string; name: string },
     claimId: string,

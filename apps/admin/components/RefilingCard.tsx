@@ -99,7 +99,16 @@ export function RefilingCard({
       {view.filings.length > 1 && view.allowed.decide && (
         <CorrectDate key={view.filings.length} {...parts} />
       )}
-      {r && step === 'prepare' && (
+      {view.updatesHeld && <HeldUpdates {...parts} held={view.updatesHeld} />}
+      {r && step === 'prepare' && !view.releaseEnabled && (
+        <div className="space-y-2 border-t border-gray-100 pt-4">
+          <p>
+            Another application is being prepared. What was entered is kept.
+          </p>
+          <Problems r={r} />
+        </div>
+      )}
+      {r && step === 'prepare' && view.releaseEnabled && (
         <div className="space-y-4 border-t border-gray-100 pt-4">
           <p>
             Waiting period ends: {formatDate(r.waitingPeriodEnd)} · Follow-up:{' '}
@@ -358,7 +367,9 @@ function Enclosures({ view, r, busy, send }: StepParts) {
           checked={full}
           onChange={(e) => setFull(e.target.checked)}
         />
-        <span>Enclose the whole first pack (only when really needed)</span>
+        <span>
+          Enclose a complete new application (only when really needed)
+        </span>
       </label>
       {full && (
         <Field label="Why it is needed" htmlFor="refiling-full">
@@ -468,8 +479,10 @@ function WithFirm({ view, r, busy, send }: StepParts) {
       {r.problems.length > 0 && (
         <>
           <p className="font-medium text-amber-800">
-            Stopped: the law firm can neither download nor record it. Settle
-            this first, or take the file back.
+            Stopped: the law firm cannot download it and is told not to send it.
+            Settle this first, or take the file back. If it was posted all the
+            same, record that: staff get an urgent task, and the client updates
+            wait for a manager.
           </p>
           <Problems r={r} />
         </>
@@ -502,9 +515,7 @@ function WithFirm({ view, r, busy, send }: StepParts) {
             </Field>
             <Button
               size="sm"
-              disabled={
-                busy || r.problems.length > 0 || !filedOn || !evidence.trim()
-              }
+              disabled={busy || !filedOn || !evidence.trim()}
               onClick={() =>
                 send(() =>
                   sendRefilingStep(view.claimId, 'posted', {
@@ -563,6 +574,36 @@ function WithFirm({ view, r, busy, send }: StepParts) {
             </Button>
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+function HeldUpdates({
+  view,
+  busy,
+  send,
+  held,
+}: Parts & { held: NonNullable<RefilingView['updatesHeld']> }) {
+  return (
+    <div className="space-y-2 rounded-md bg-amber-50 p-3">
+      <p className="font-medium text-amber-800">
+        The client updates are on hold since the last application.
+      </p>
+      {held.waitsFor ? (
+        <p className="text-amber-800">{held.waitsFor}</p>
+      ) : view.allowed.decide ? (
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            send(() => sendRefilingStep(view.claimId, 'resume-updates', {}))
+          }
+        >
+          Let the client updates go on
+        </Button>
+      ) : (
+        <p className="text-gray-500">Waiting for a manager.</p>
       )}
     </div>
   );

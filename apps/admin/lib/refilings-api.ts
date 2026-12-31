@@ -47,6 +47,8 @@ export interface RefilingView {
     addedOn: string | null;
     problem: string | null;
   }[];
+  /** Client updates wait for a manager after the last filing. */
+  updatesHeld: { waitsFor: string | null } | null;
   releaseEnabled: boolean;
   allowed: { contact: boolean; prepare: boolean; decide: boolean };
 }
@@ -62,7 +64,8 @@ export type RefilingStepName =
   | 'release'
   | 'take-back'
   | 'posted'
-  | 'filing-date';
+  | 'filing-date'
+  | 'resume-updates';
 
 export const sendRefilingStep = (
   claimId: string,

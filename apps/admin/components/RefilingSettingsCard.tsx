@@ -24,9 +24,8 @@ export function RefilingSettingsCard() {
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         Off until the German letter is approved and the law firm confirmed how
         it is sent and signed. While it is off, nothing can be prepared,
-        released or recorded, and claims do not show it. If the law firm has a
-        file at that moment, its download is closed; to take the file back,
-        switch this on again.
+        released or downloaded. A file the law firm already has can still be
+        taken back, and a posting that happened can still be recorded.
       </p>
       {settings.isLoading ? (
         <Spinner />

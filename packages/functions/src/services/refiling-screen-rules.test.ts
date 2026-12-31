@@ -16,15 +16,19 @@ const second = { number: 2, filedOn: '2026-12-01' };
 
 describe('refiling card', () => {
   it('stays away from a claim with one application and no plan', () => {
-    const show = (filings: object[], refiling: object | null, on = true) =>
-      showRefilingCard({ filings, refiling, releaseEnabled: on });
+    const show = (
+      filings: object[],
+      refiling: { version: number } | null,
+      on = true
+    ) => showRefilingCard({ filings, refiling, releaseEnabled: on });
     expect(show([], null)).toBe(false);
     expect(show([first], null)).toBe(false);
-    expect(show([first], {})).toBe(true);
+    expect(show([first], { version: 0 })).toBe(true);
     expect(show([first, second], null)).toBe(true);
-    // Switched off: nothing of it is shown.
-    expect(show([first], {}, false)).toBe(false);
-    expect(show([first, second], null, false)).toBe(false);
+    // Switched off: a plan alone is not shown, what exists is.
+    expect(show([first], { version: 0 }, false)).toBe(false);
+    expect(show([first], { version: 4 }, false)).toBe(true);
+    expect(show([first, second], null, false)).toBe(true);
   });
 
   it('says from which application the time counts', () => {

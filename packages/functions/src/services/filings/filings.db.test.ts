@@ -107,7 +107,7 @@ async function rejected(day = FIRST) {
 
 const input = (
   over: Partial<LaterFilingInput> = {}
-): Omit<LaterFilingInput, 'rejectionId'> => ({
+): Omit<LaterFilingInput, 'rejectionId' | 'stoppedBy'> => ({
   filedOn: SECOND,
   route: 'law_firm',
   channel: 'post',
@@ -124,7 +124,7 @@ async function fileAgain(id: string, over: Partial<LaterFilingInput> = {}) {
     .select({ id: drvRejections.id })
     .from(drvRejections)
     .where(eq(drvRejections.claimId, id));
-  const i = { ...input(over), rejectionId: r?.id ?? id };
+  const i = { ...input(over), rejectionId: r?.id ?? id, stoppedBy: [] };
   const p = await prepareLaterFiling(id, i.filedOn, i.rejectionId);
   return db.transaction((tx: any) =>
     saveLaterFiling(tx, p, i, {

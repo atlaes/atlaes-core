@@ -198,6 +198,12 @@ admin.post(
   )
 );
 
+admin.post(
+  `${CLAIM}/resume-updates`,
+  id,
+  run((claimId, viewer) => Service.resumeUpdates(claimId, viewer))
+);
+
 const firmScope = async (c: Context, next: Next) => {
   const ctx = await LawFirmService.getFirmContext(c.get('user').id);
   if (!ctx)

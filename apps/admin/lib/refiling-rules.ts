@@ -21,15 +21,16 @@ export interface FilingLine {
 }
 
 /**
- * Switched off, or with one filing and no plan, the claim page stays as it
- * was.
+ * With one filing and no plan the claim page stays as it was. Switched off,
+ * a plan alone is not shown either; what was entered or sent already is.
  */
 export const showRefilingCard = (view: {
   releaseEnabled: boolean;
   filings: unknown[];
-  refiling: unknown;
+  refiling: { version: number } | null;
 }): boolean =>
-  view.releaseEnabled && (view.filings.length > 1 || !!view.refiling);
+  view.filings.length > 1 ||
+  (!!view.refiling && (view.releaseEnabled || view.refiling.version > 0));
 
 export function filingTitle(f: FilingLine, all: FilingLine[]): string {
   const name = f.number === 1 ? 'First application' : `Application ${f.number}`;

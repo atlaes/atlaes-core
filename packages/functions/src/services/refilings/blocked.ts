@@ -1,8 +1,8 @@
 /**
  * What a second application is based on, and everything that keeps it from
- * going out: `refilingBlockedBy`. The release, the law firm's list and
- * download, and every recording of the posting ask it, so a reason added
- * here counts everywhere.
+ * going out: `refilingBlockedBy`. The release and the law firm's list and
+ * download are refused by it. A posting that really happened is recorded all
+ * the same, with a task for staff; so a reason added here counts everywhere.
  */
 
 import { and, desc, eq, isNotNull, isNull, ne } from 'drizzle-orm';
@@ -30,13 +30,15 @@ import { endedState, type EndedState } from '../claim-ended';
 import { claimCase } from '../client-updates/case-columns';
 import { activeRequests } from '../client-requests/store';
 import { openCorrectionHold } from '../correction-hold-state';
-import { answeredRejections } from '../filings';
+import { answeredRejections, filingsOf, type Filing } from '../filings';
+import { blockingObjection, filingOf } from '../filings/rejections';
 import { signaturesMissing } from '../identity-correction-state';
 import { drvPackClientFromClaim } from '../law-firm-pack';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError } from '../staff-tasks';
 import { canPrint } from './letter';
+import { needsPaperOriginals } from './paper-originals';
 
 export type ClaimRow = typeof claimsTable.$inferSelect;
 
@@ -57,6 +59,7 @@ export interface Loaded {
   /** The recorded rejection whose next step is to file again. */
   rejection: DrvRejectionRow | null;
   row: ClaimRefilingRow | null;
+  filings: Filing[];
 }
 
 export async function load(claimId: string, exec: any = db): Promise<Loaded> {
@@ -101,10 +104,14 @@ export async function load(claimId: string, exec: any = db): Promise<Loaded> {
   );
   // What the firm has comes first, whatever happened to the record since.
   const released = rows.find((r) => r.state === 'released') ?? null;
+  const filings = await filingsOf(claimId, exec);
+  const open = rejections.filter((r) => !over.has(r.id));
   const rejection =
-    rejections.find((r) =>
-      released ? r.id === released.rejectionId : !over.has(r.id)
-    ) ?? null;
+    (released
+      ? rejections.find((r) => r.id === released.rejectionId)
+      : // One of the last application before a leftover of an earlier one.
+        (open.find((r) => filingOf(r, filings) === filings.at(-1)?.number) ??
+        open[0])) ?? null;
   return {
     claim: found.claim,
     ended: found.ended as EndedState | null,
@@ -112,6 +119,7 @@ export async function load(claimId: string, exec: any = db): Promise<Loaded> {
     pensionOffice: found.claim.drvOffice ?? null,
     rejection,
     row: released ?? rows.find((r) => r.rejectionId === rejection?.id) ?? null,
+    filings,
   };
 }
 
@@ -185,29 +193,21 @@ export async function refilingIsOn(exec: any = db): Promise<boolean> {
   return releaseEnabled && !!letterText.trim();
 }
 
-/**
- * MERGE SEAM, lane X7 (objections): replace the body with its
- * `hasPendingObjection(claimId, exec)` (services/objections/state.ts), which
- * also knows the outcome of an objection. Until then a filed objection
- * counts as pending for good. The tests "a pending objection …" in
- * routes/refilings.db.test.ts hold for both.
- */
-export async function pendingObjection(
-  claimId: string,
-  exec: any = db
-): Promise<boolean> {
-  const rows = await exec
-    .select({ id: drvRejections.id })
+/** Any rejection of the claim, also of an earlier application. */
+async function objections(claimId: string, exec: any): Promise<string[]> {
+  const rows: DrvRejectionRow[] = await exec
+    .select()
     .from(drvRejections)
     .where(
       and(
         eq(drvRejections.claimId, claimId),
-        eq(drvRejections.state, 'recorded'),
-        eq(drvRejections.disposition, 'objection_submitted')
+        eq(drvRejections.state, 'recorded')
       )
-    )
-    .limit(1);
-  return rows.length > 0;
+    );
+  const reasons = await Promise.all(
+    rows.map((r) => blockingObjection(r, exec))
+  );
+  return [...new Set(reasons.filter((x): x is string => !!x))];
 }
 
 /**
@@ -315,15 +315,23 @@ export async function blockedReasons(
   if (claim.handlingRoute !== 'law_firm' || !claim.lawFirmId)
     out.push('The claim is not with the law firm');
   if (!l.submissionDate) out.push('No first application was posted');
-  if (await pendingObjection(claim.id, exec))
-    out.push('An objection is pending: wait for its outcome');
+  out.push(...(await objections(claim.id, exec)));
   const paid = await paidOrDecided(claim.id, exec);
   if (paid) out.push(`${paid}: it cannot be filed again`);
   if (row?.fullPackReason && (await signatureOutdated(claim.id, exec)))
     out.push(
       'The client has to sign again before the full application goes out'
     );
+  if (row?.fullPackReason && (await needsPaperOriginals(claim, exec)))
+    out.push(
+      'This claim needs paper originals (or its pension office has to be verified for them), and new ones cannot be recorded for a second application yet: send the letter with enclosures, not the full application'
+    );
   if (!r) return [...out, 'No rejection with a planned refiling is recorded'];
+  const last = l.filings.at(-1);
+  if (last && last.number > 1 && filingOf(r, l.filings) !== last.number)
+    out.push(
+      `The application posted on ${last.filedOn} is not decided yet, and this rejection is about an earlier one. If that is wrong, correct the filing date in the rejection`
+    );
   if (!r.resubmitFrom)
     out.push('Enter in the rejection when the waiting period ends');
   else if (r.resubmitFrom > on)
@@ -334,7 +342,7 @@ export async function blockedReasons(
 }
 
 /**
- * Every reason why the second application of a claim cannot go out now;
+ * Every reason why the next application of a claim cannot go out now;
  * empty: it can. Before the release that includes what is not prepared yet.
  * In a transaction pass it, after the claim was locked.
  */

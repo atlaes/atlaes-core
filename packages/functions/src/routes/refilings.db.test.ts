@@ -38,6 +38,7 @@ import { dateA1002 } from '../test/review-checks';
 import { correctionHolds } from '../drizzle/schema/correction-holds';
 import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
+import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
@@ -226,9 +227,6 @@ describe('before the release', () => {
       'PUT'
     );
     await off('release', { version: 0 });
-    await off('take-back', { version: 0, reason: 'x', firmDidNotPost: true });
-    await off('posted', { version: 0, filedOn: today, evidenceNote: 'x' });
-    await off('filing-date', { filedOn: today, reason: 'x' });
     expect(
       await db
         .select()
@@ -489,18 +487,22 @@ describe('release and posting', () => {
 });
 
 /** What must not go out now, on a claim that is ready but for this. */
+const objection =
+  (disposition: 'objection_submitted' | 'under_review') =>
+  (c: { id: string }) =>
+    db
+      .update(drvRejections)
+      .set({ disposition })
+      .where(eq(drvRejections.claimId, c.id));
 const BLOCKS: [string, RegExp, (c: { id: string }) => Promise<unknown>][] = [
   [
     // At the merge with the objections lane this row stays as it is: its
-    // `hasPendingObjection` reads the same disposition.
+    // rule reads the same disposition.
     'a pending objection',
-    /objection/,
-    (c) =>
-      db
-        .update(drvRejections)
-        .set({ disposition: 'objection_submitted' })
-        .where(eq(drvRejections.claimId, c.id)),
+    /objection is pending/,
+    objection('objection_submitted'),
   ],
+  ['an objection under review', /Whether to object/, objection('under_review')],
   [
     'a later end of the waiting period',
     /waiting period ends on/,
@@ -571,6 +573,55 @@ const BLOCKS: [string, RegExp, (c: { id: string }) => Promise<unknown>][] = [
   ],
 ];
 
+/** Released and downloaded by the firm. */
+async function atFirm() {
+  const c = await ready();
+  expect((await release(c.id)).status).toBe(200);
+  await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+  return c;
+}
+/** With a second rejection the newest one is prepared; from the start. */
+async function prepareNewest(c: { id: string; documentId: string }) {
+  const { version } = (await view(c.id)).refiling;
+  if (!version) {
+    await w.call('manager', 'POST', path(c.id, 'contact'), contact());
+    await w.call('manager', 'POST', path(c.id, 'review'), {
+      version: 1,
+      note: null,
+    });
+    await w.call('manager', 'PUT', path(c.id, 'enclosures'), {
+      version: 2,
+      documentIds: [c.documentId],
+      fullPackReason: null,
+    });
+  }
+  expect((await release(c.id)).body.error).toBeUndefined();
+}
+const firmPosted = (id: string, date = today) =>
+  w.call('firm', 'POST', `/law-firm/refilings/${id}/posted`, { date });
+const postedTask = async (id: string) =>
+  (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))).find(
+    (t: any) => t.dedupeKey?.startsWith('refiling_posted_although:')
+  );
+/** On record with its date; staff are told; nobody writes to the client. */
+async function heldPosting(id: string, reason: RegExp) {
+  expect(await filingsOf(id)).toHaveLength(2);
+  expect(await clockOf(id)).toBe(today);
+  expect((await ClientUpdatesService.getCase(id))!.clientUpdateStopReason).toBe(
+    'office_rejection'
+  );
+  const task = await postedTask(id);
+  expect(task).toMatchObject({ priority: 'urgent', status: 'open' });
+  expect(task!.detail).toMatch(reason);
+  const drafts = await db
+    .select()
+    .from(clientUpdateTasks)
+    .where(eq(clientUpdateTasks.claimId, id));
+  expect(
+    drafts.filter((d: any) => d.status === 'open' && d.trigger !== 'contact')
+  ).toEqual([]);
+}
+
 describe('what must wait', () => {
   afterAll(() =>
     db.delete(fundsReceipts).where(eq(fundsReceipts.amountReceived, '100.00'))
@@ -589,11 +640,9 @@ describe('what must wait', () => {
   });
 
   it.each(BLOCKS)(
-    '%s after the release stops the download and the posting',
-    async (_, reason, block) => {
-      const c = await ready();
-      await release(c.id);
-      await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+    '%s after the release stops the download, not a true posting',
+    async (name, reason, block) => {
+      const c = await atFirm();
       await block(c);
       const list = await w.call('firm', 'GET', '/law-firm/refilings');
       expect(
@@ -602,71 +651,229 @@ describe('what must wait', () => {
       await expect(
         RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm)
       ).rejects.toThrow(/do not send/);
-      const firm = await w.call(
-        'firm',
-        'POST',
-        `/law-firm/refilings/${c.id}/posted`,
-        { date: today }
-      );
-      expect(firm.status).toBe(409);
-      expect(firm.body.error).toMatch(/put this case on hold/);
       // Staff read why.
       expect((await view(c.id)).refiling.problems.join('. ')).toMatch(reason);
-      const staff = await w.call('manager', 'POST', path(c.id, 'posted'), {
+      vi.mocked(email.sendOpsLawFirmActivityEmail).mockClear();
+      expect((await firmPosted(c.id)).status).toBe(200);
+      await heldPosting(c.id, reason);
+      expect(email.sendOpsLawFirmActivityEmail).not.toHaveBeenCalled();
+      // A rejection under objection is not answered by it.
+      const [r] = await db
+        .select()
+        .from(drvRejections)
+        .where(eq(drvRejections.claimId, c.id));
+      expect((await filingsOf(c.id))[1].answeredRejections).toEqual(
+        /objection/.test(name) ? [] : [r.id]
+      );
+    }
+  );
+
+  it.each(BLOCKS)(
+    '%s does not stop staff from recording a true posting',
+    async (_, reason, block) => {
+      const c = await atFirm();
+      await block(c);
+      const r = await w.call('manager', 'POST', path(c.id, 'posted'), {
         version: 4,
         filedOn: today,
         evidenceNote: 'Receipt 1',
       });
-      expect(staff.status).toBe(409);
-      expect(staff.body.error).toMatch(reason);
-      expect(await filingsOf(c.id)).toHaveLength(1);
-      expect(await clockOf(c.id)).toBe(FIRST);
-      // It can still be taken back.
-      expect(
-        (
-          await w.call('manager', 'POST', path(c.id, 'take-back'), {
-            version: 4,
-            reason: 'Has to wait',
-            firmDidNotPost: true,
-          })
-        ).status
-      ).toBe(200);
+      expect(r.status).toBe(200);
+      expect(r.body.updatesHeld).not.toBeNull();
+      await heldPosting(c.id, reason);
     }
   );
 
-  it('a posting answers its own rejection only', async () => {
-    const c = await ready();
-    const [own] = await db
-      .select()
-      .from(drvRejections)
+  it('a posting on a claim that ended meanwhile is recorded too', async () => {
+    const c = await atFirm();
+    await db
+      .update(claimsTable)
+      .set({ status: 'rejected' })
+      .where(eq(claimsTable.id, c.id));
+    await ClientUpdatesService.onStatusChanged(c.id, 'rejected');
+    expect((await firmPosted(c.id)).status).toBe(200);
+    expect(await clockOf(c.id)).toBe(today);
+    expect(await postedTask(c.id)).toMatchObject({ priority: 'urgent' });
+  });
+
+  it('a posting is recorded although the rejection turned out to be none', async () => {
+    const c = await atFirm();
+    await db
+      .update(drvRejections)
+      .set({ state: 'dismissed' })
       .where(eq(drvRejections.claimId, c.id));
-    const { id: _id, letterId: _letter, ...copy } = own;
-    const [other] = await db
-      .insert(drvRejections)
-      .values({
-        ...copy,
-        nextAction: 'refer',
-        resubmitFrom: null,
-        disposition: 'under_review',
-      })
-      .returning();
-    await release(c.id);
-    await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+    expect((await firmPosted(c.id)).status).toBe(200);
+    await heldPosting(c.id, /planned/);
+  });
+
+  it('taking back stays possible while something stops it', async () => {
+    const c = await atFirm();
+    await objection('objection_submitted')(c);
+    const r = await w.call('manager', 'POST', path(c.id, 'take-back'), {
+      version: 4,
+      reason: 'Has to wait',
+      firmDidNotPost: true,
+    });
+    expect(r.status).toBe(200);
+  });
+
+  it('a posting that nothing stops needs no task and starts the updates', async () => {
+    const c = await atFirm();
+    expect((await firmPosted(c.id)).status).toBe(200);
+    expect(await postedTask(c.id)).toBeUndefined();
+    expect((await view(c.id)).updatesHeld).toBeNull();
+    expect(
+      (await ClientUpdatesService.getCase(c.id))!.clientUpdateStoppedAt
+    ).toBeNull();
+  });
+
+  it('a manager lets held updates go on, once nothing is open', async () => {
+    const c = await atFirm();
+    await objection('objection_submitted')(c);
+    await firmPosted(c.id);
+    const go = (who = 'manager') =>
+      w.call(who as 'manager', 'POST', path(c.id, 'resume-updates'), {});
+    expect((await go('case_manager')).status).toBe(403);
+    expect((await go()).body.error).toMatch(/objection is pending/);
+    expect((await view(c.id)).updatesHeld.waitsFor).toMatch(/objection/);
+    await db
+      .update(drvRejections)
+      .set({ disposition: 'no_objection' })
+      .where(eq(drvRejections.claimId, c.id));
+    // Still no third application: the second is not decided.
+    const plan = (await view(c.id)).refiling;
+    expect(plan.problems.join('. ')).toMatch(/not decided/);
+    const r = await go();
+    expect(r.status).toBe(200);
+    expect(r.body.updatesHeld).toBeNull();
+    expect(await hasRecordedRejection(c.id)).toBe(false);
+    expect(await ClientUpdatesService.getCase(c.id)).toMatchObject({
+      submissionDate: today,
+      clientUpdateStoppedAt: null,
+      clientUpdateStopReason: null,
+    });
+    expect((await postedTask(c.id))!.status).toBe('done');
+    expect((await go()).status).toBe(409);
+  });
+
+  describe('two rejections of one application', () => {
+    async function secondRejection(id: string, over: object = {}) {
+      const [own] = await db
+        .select()
+        .from(drvRejections)
+        .where(eq(drvRejections.claimId, id));
+      const { id: _id, letterId: _letter, ...copy } = own;
+      const [other] = await db
+        .insert(drvRejections)
+        .values({ ...copy, ...over })
+        .returning();
+      return { own: own.id as string, other: other.id as string };
+    }
+
+    it('one posting answers both; the updates go on; no third application', async () => {
+      const c = await ready();
+      const ids = await secondRejection(c.id);
+      await prepareNewest(c);
+      await RefilingsService.fileForFirm(w.firmId(), c.id, w.ids.firm);
+      expect((await firmPosted(c.id)).status).toBe(200);
+      expect((await filingsOf(c.id))[1].answeredRejections.sort()).toEqual(
+        [ids.own, ids.other].sort()
+      );
+      expect(await hasRecordedRejection(c.id)).toBe(false);
+      expect(await ClientUpdatesService.getCase(c.id)).toMatchObject({
+        submissionDate: today,
+        clientUpdateStoppedAt: null,
+        clientUpdateStopReason: null,
+      });
+      const v = await view(c.id);
+      expect(v.refiling).toBeNull();
+      expect(v.filings).toHaveLength(2);
+      expect((await release(c.id, 0)).body.code).toBe('not_planned');
+    });
+
+    it('a late rejection of the first application plans no third one', async () => {
+      const c = await atFirm();
+      await firmPosted(c.id);
+      await secondRejection(c.id);
+      const contacted = await w.call(
+        'manager',
+        'POST',
+        path(c.id, 'contact'),
+        contact()
+      );
+      expect(contacted.body.refiling.problems.join('. ')).toMatch(
+        /not decided/
+      );
+      expect((await release(c.id, 1)).body.error).toMatch(/not decided/);
+    });
+
+    it('a rejection of the second application is a new case for one', async () => {
+      const c = await atFirm();
+      // Posted some days ago, rejected today.
+      const day = addDays(today, -5);
+      await db
+        .update(claimRefilings)
+        .set({ releasedAt: at(day) })
+        .where(eq(claimRefilings.claimId, c.id));
+      await firmPosted(c.id, day);
+      await secondRejection(c.id, { filedOn: day, decisionDate: today });
+      const v = await view(c.id);
+      expect(v.refiling.problems.join('. ')).not.toMatch(/not decided/);
+      expect(v.refiling.version).toBe(0);
+    });
+
+    it('a rejection of the new application stays open', async () => {
+      const c = await atFirm();
+      const day = addDays(today, -5);
+      await db
+        .update(claimRefilings)
+        .set({ releasedAt: at(day) })
+        .where(eq(claimRefilings.claimId, c.id));
+      // The office was faster than the firm with its entry.
+      const ids = await secondRejection(c.id, {
+        filedOn: day,
+        decisionDate: today,
+      });
+      expect((await firmPosted(c.id, day)).status).toBe(200);
+      expect((await filingsOf(c.id))[1].answeredRejections).toEqual([ids.own]);
+      expect(await hasRecordedRejection(c.id)).toBe(true);
+      expect(
+        (await ClientUpdatesService.getCase(c.id))!.clientUpdateStopReason
+      ).toBe('office_rejection');
+    });
+  });
+
+  it('switched off: no new release, but what happened is recorded', async () => {
+    const back = await atFirm();
+    const sent = await atFirm();
+    const prepared = await ready();
+    await setting({ releaseEnabled: false });
+    expect((await release(prepared.id)).body.error).toMatch(/switched off/);
     expect(
       (
-        await w.call('firm', 'POST', `/law-firm/refilings/${c.id}/posted`, {
-          date: today,
+        await w.call('manager', 'POST', path(back.id, 'take-back'), {
+          version: 4,
+          reason: 'Not needed',
+          firmDidNotPost: true,
         })
       ).status
     ).toBe(200);
-    expect((await filingsOf(c.id))[1].answeredRejections).toEqual([own.id]);
-    expect(other.id).not.toBe(own.id);
-    expect(await hasRecordedRejection(c.id)).toBe(true);
-    // The new date counts; updates wait for the other rejection.
-    expect(await ClientUpdatesService.getCase(c.id)).toMatchObject({
-      submissionDate: today,
-      clientUpdateStopReason: 'office_rejection',
-    });
+    expect((await release(back.id, 5)).body.error).toMatch(/switched off/);
+    await db
+      .update(claimRefilings)
+      .set({ releasedAt: at(addDays(today, -2)) })
+      .where(eq(claimRefilings.claimId, sent.id));
+    expect((await firmPosted(sent.id)).status).toBe(200);
+    await heldPosting(sent.id, /switched off/);
+    const day = addDays(today, -1);
+    const fixed = await w.call(
+      'manager',
+      'POST',
+      path(sent.id, 'filing-date'),
+      { filedOn: day, reason: 'The receipt says so' }
+    );
+    expect(fixed.status).toBe(200);
+    expect(await clockOf(sent.id)).toBe(day);
   });
 
   it('a corrected date is after the rejection and the release', async () => {
@@ -749,6 +956,21 @@ describe('the full application', () => {
       (await w.one(claimsTable, eq(claimsTable.id, c.id))).submissionPackS3Key
     ).toBe('packs/first.pdf');
     build.mockRestore();
+  });
+
+  it.each([
+    ['an Australian', { nationality: 'AU' }],
+    ['a number of Oldenburg-Bremen', { vsnr: '28120390S512' }],
+  ])('%s: refused while it needs paper originals', async (_, data) => {
+    const c = await full({ ...DATA, ...data });
+    expect((await release(c.id, 4)).body.error).toMatch(/paper originals/);
+    // The letter with enclosures needs none.
+    await w.call('case_manager', 'PUT', path(c.id, 'enclosures'), {
+      version: 4,
+      documentIds: [c.documentId],
+      fullPackReason: null,
+    });
+    expect((await release(c.id, 5)).status).toBe(200);
   });
 
   it('says what it needs, and waits for a new signature', async () => {
