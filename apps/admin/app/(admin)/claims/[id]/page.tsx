@@ -45,6 +45,7 @@ import { useScrollToHash } from '@/components/home/useScrollToHash';
 import { InternalReviewsCard } from '@/components/InternalReviewsCard';
 import { PrivacyRequestsCard } from '@/components/PrivacyRequestsCard';
 import { PackVersionsCard } from '@/components/PackVersionsCard';
+import { CustomerViewLog, ViewAsCustomerButton } from '@/components/CustomerView';
 import { EligibilityCard } from '@/components/EligibilityCard';
 import { CorrectionHoldCard } from '@/components/CorrectionHoldCard';
 import { IdentityCorrectionCard } from '@/components/IdentityCorrectionCard';
@@ -459,6 +460,7 @@ export default function ClaimDetailPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {isDrv && <ViewAsCustomerButton claimId={claim.id} />}
             {nextStatuses.filter((s) => !(isDrv && s === 'rejected')).map((s) => (
               <Button key={s} disabled={!!blockedStatus} title={blockedStatus ?? undefined} variant={s === 'rejected' ? 'danger' : 'primary'} onClick={() => setPendingStatus(pendingStatus === s ? null : s)}>
                 {s === 'processing' ? 'Move to processing' : s === 'completed' ? 'Mark completed' : 'Reject'}
@@ -931,6 +933,7 @@ export default function ClaimDetailPage() {
               )}
               <TimelineList items={timeline} />
             </Section>
+            {isDrv && <CustomerViewLog claimId={claim.id} />}
           </ClaimTabPanel>
         </div>
 

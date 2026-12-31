@@ -146,6 +146,7 @@ const REQUESTS: Record<ClaimControl, string[]> = {
     'POST /api/admin/claims/c1/drv-letters',
     'POST /api/admin/claims/c1/client-files/f1/reviewed',
   ],
+  viewAsCustomer: ['POST /api/admin/customer-views/claims/c1'],
 };
 
 const controls = Object.keys(CLAIM_CONTROLS) as ClaimControl[];
