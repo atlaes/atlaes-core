@@ -30,6 +30,7 @@ import {
   type LetterDeadline,
 } from '../../utils/letter-actions';
 import type { LetterRow } from '../drv-letters/filing';
+import { holdsAction } from '../clarifications/store';
 import { deadlineOf, lettersAbout } from './deadline';
 import {
   addDaysIso,
@@ -846,6 +847,13 @@ export async function actionsMoved(
     .where(eq(letterActions.letterId, letterId));
   // The client of the other claim was asked: that is settled there first.
   if (rows.some((a) => a.clientRequestId && a.status === 'open'))
+    return { blocked: true };
+  if (
+    await holdsAction(
+      tx,
+      rows.map((a) => a.id)
+    )
+  )
     return { blocked: true };
   await unlinkFromClaim(tx, letterId, claimId, by);
   for (const a of rows) {

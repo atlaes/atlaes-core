@@ -70,7 +70,7 @@ export const ACTION_GROUPS: { label: string; choices: Choice[] }[] = [
         kind: 'start_child_periods',
         label: 'Initiate Kindererziehungszeiten questionnaire',
         form: 'here',
-        hint: 'Opens a task. The steps are done by hand for now.',
+        hint: 'Opens a task. The action then leads to the questions for the client on the claim (V0800 and V0805).',
       },
       {
         kind: 'start_deregistration',

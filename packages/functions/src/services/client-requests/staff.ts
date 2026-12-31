@@ -32,6 +32,7 @@ import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { endedState, type EndedState } from '../claim-ended';
 import { filesChanged } from '../claim-checks';
+import { closeParentRequests } from '../child-raising/closing';
 import type { ClientMessageInput } from '../client-messages';
 import {
   earlierVersions,
@@ -190,6 +191,22 @@ async function requestOf(id: string): Promise<ClientRequestRow> {
   if (!row) throw new ClientRequestError('Request not found', 404);
   return row;
 }
+
+/** A Kontenklärung is worked on its own card, item by item. */
+const notByHand = (r: Pick<ClientRequestRow, 'accepts'>) => {
+  if (r.accepts === 'questions')
+    throw new ClientRequestError(
+      'These questions belong to the Kontenklärung. Work on them under “Kontenklärung” on the claim.',
+      409,
+      'clarification'
+    );
+};
+const onItsCard = () =>
+  new ClientRequestError(
+    'Use the card “Raising children (V0800)”: the forms are checked there.',
+    409,
+    'child_raising'
+  );
 
 const realDate = (value: string | null | undefined, what: string) => {
   const v = value?.trim() || null;
@@ -661,6 +678,8 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<void> {
     const before = await requestOf(id);
+    notByHand(before);
+    if (before.accepts === 'children') throw onItsCard();
     const claim = await claimOf(before.claimId);
     const role = before.documentRole;
     if (input.makeCurrent) {
@@ -853,12 +872,25 @@ export class StaffRequests {
     input: { reason: string },
     actor: StaffActor
   ): Promise<void> {
-    const claim = await claimOf((await requestOf(id)).claimId);
+    const before = await requestOf(id);
+    notByHand(before);
+    const claim = await claimOf(before.claimId);
     await db.transaction(async (tx: any) => {
       const r = await closeRequest(tx, id, { actorId: actor.id }, input.reason);
       await audit(tx, actor, 'client_request_closed', r, {
         reason: input.reason,
       });
+      if (r.accepts === 'children')
+        for (const parent of await closeParentRequests(
+          tx,
+          id,
+          actor.id,
+          `The questionnaire was closed: ${input.reason}`
+        ))
+          await audit(tx, actor, 'client_request_closed', parent, {
+            reason: input.reason,
+            withRequestId: id,
+          });
       if (r.accepts === 'signature') {
         const { syncSignatureTask } =
           await import('../identity-signature-task');
@@ -892,6 +924,7 @@ export class StaffRequests {
     actor: StaffActor
   ): Promise<MailResult> {
     const request = await requestOf(id);
+    notByHand(request);
     if (request.state === 'open') throw alreadyOpen();
     if (request.accepts === 'signature')
       throw new ClientRequestError(
@@ -899,6 +932,7 @@ export class StaffRequests {
         409,
         'sign_again'
       );
+    if (request.accepts === 'children') throw onItsCard();
     await goingOn(request.claimId);
     const dueDate = realDate(input.dueDate, 'Date for the client');
     if (request.kind === 'correction') {

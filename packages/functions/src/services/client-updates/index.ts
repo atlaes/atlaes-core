@@ -5657,7 +5657,7 @@ export class ClientUpdatesService {
     };
   }
 
-  private static validateUpload(file: File): string | null {
+  static validateUpload(file: File): string | null {
     if (file.size > 10 * 1024 * 1024) return 'File size exceeds 10MB limit';
     if (
       !['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'].includes(

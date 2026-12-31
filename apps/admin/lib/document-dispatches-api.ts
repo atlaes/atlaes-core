@@ -5,7 +5,14 @@ import apiClient from './api';
  * (backend routes/document-dispatches-admin.ts).
  */
 export type DispatchChannel = 'portal' | 'post';
-export type ItemSource = 'client_file' | 'answer' | 'claim_document' | 'upload';
+export type ItemSource =
+  | 'client_file'
+  | 'answer'
+  | 'claim_document'
+  | 'upload'
+  | 'clarification'
+  | 'clarification_form'
+  | 'clarification_file';
 
 export interface DispatchCandidate {
   source: ItemSource;
@@ -17,6 +24,8 @@ export interface DispatchCandidate {
   fileType: string | null;
   answer: string | null;
   label: string;
+  /** Of a child-raising form or its answers. */
+  version: number | null;
   /** YYYY-MM-DD */
   receivedOn: string | null;
   /** The days it was recorded as sent. */
@@ -44,6 +53,7 @@ export interface DispatchRecord {
     documentId: string | null;
     fileType: string | null;
     answer: string | null;
+    version: number | null;
     requestId: string | null;
   }[];
   proofs: { documentId: string; fileName: string; fileType: string }[];

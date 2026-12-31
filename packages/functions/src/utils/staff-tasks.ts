@@ -218,6 +218,7 @@ export type StaffTaskSource =
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'clarification'
   | 'client_reminder'
   | 'firm_release'
   | 'senior_review'
