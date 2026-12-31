@@ -7,6 +7,7 @@ export function answerProblem(
   fileCount: number,
   answer: string
 ): string | null {
+  if (accepts === 'signature') return 'Please sign the documents instead.';
   const written = !!answer.trim();
   if (accepts === 'text') return written ? null : 'Please write your answer.';
   if (accepts === 'files')

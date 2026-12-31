@@ -10,6 +10,8 @@ describe('answering a request', () => {
     expect(answerProblem('both', 0, ' ')).toBeTruthy();
     expect(answerProblem('both', 1, '')).toBeNull();
     expect(answerProblem('both', 0, 'Berlin')).toBeNull();
+    // Neither a file nor a text is a signature.
+    expect(answerProblem('signature', 1, 'I agree')).toBeTruthy();
   });
 
   it('more time: from tomorrow, over the end of the year', () => {

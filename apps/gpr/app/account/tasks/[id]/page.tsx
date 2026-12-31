@@ -6,6 +6,7 @@ import { CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
 import { answerProblem } from '@/lib/account-requests';
+import { signHref } from '@/lib/account-signing';
 import { AccountStateView } from '@/components/account/AccountStates';
 import { Dropzone } from '@/components/account/Dropzone';
 import { formatLongDate } from '@/components/account/format';
@@ -80,6 +81,21 @@ export default function TaskUploadPage() {
           </p>
           <div className="acc-actions">
             <LinkButton href="/account">Back to your application</LinkButton>
+          </div>
+        </Card>
+      </Column>
+    );
+  }
+
+  if (task.accepts === 'signature') {
+    return (
+      <Column width={640}>
+        <BackLink href="/account">← Back to your application</BackLink>
+        <PageTitle>Review and sign</PageTitle>
+        <Card>
+          <p>{task.text}</p>
+          <div className="acc-actions">
+            <LinkButton href={signHref(task.id)}>Review and sign</LinkButton>
           </div>
         </Card>
       </Column>

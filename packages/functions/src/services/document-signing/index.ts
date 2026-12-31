@@ -231,6 +231,8 @@ export interface SigningState {
     scan: boolean;
     versions: SigningVersion[];
   }[];
+  /** To choose a scan from; empty while none can be confirmed. */
+  files: { documentId: string; fileName: string; addedAt: string | null }[];
   /** Why the client cannot be asked now, or null. */
   blocked: string | null;
   allowed: { ask: boolean; confirmScan: boolean };
@@ -292,17 +294,26 @@ export async function state(
       })),
     };
   });
+  const confirmScan = !blocked && can(viewer.role, 'client_identity.correct');
+  const { filesOf } = await import('../identity-corrections');
+  const files =
+    confirmScan && documents.some((d) => d.scan) ? await filesOf(claimId) : [];
   return {
     claimId,
     route: claim.handlingRoute === 'direct' ? 'direct' : 'law_firm',
     documents,
+    files: files.map(({ documentId, fileName, addedAt }) => ({
+      documentId,
+      fileName,
+      addedAt: addedAt?.toISOString() ?? null,
+    })),
     blocked,
     allowed: {
       ask:
         !blocked &&
         can(viewer.role, 'customer.contact') &&
         documents.some((d) => d.status === 'needs_signature'),
-      confirmScan: !blocked && can(viewer.role, 'client_identity.correct'),
+      confirmScan,
     },
   };
 }
