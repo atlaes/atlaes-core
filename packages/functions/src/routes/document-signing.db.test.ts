@@ -36,7 +36,10 @@ import { documentAuthorisations } from '../drizzle/schema/document-authorisation
 import { drvRejections } from '../drizzle/schema/drv-rejections';
 import { staffRoles } from '../drizzle/schema/staff-roles';
 import { staffTasks } from '../drizzle/schema/staff-tasks';
+import { correctionHolds as holdRows } from '../drizzle/schema/correction-holds';
+import { correctLaterFiling } from '../services/filings/later';
 import { ClaimReviewService } from '../services/claim-review';
+import { ClientUpdatesService } from '../services/client-updates';
 import { ClientDetailsService } from '../services/client-details-admin';
 import { ClaimsApplicationService } from '../services/claims-application';
 import { DirectSubmissionService } from '../services/direct-submission';
@@ -52,6 +55,7 @@ import * as directPack from '../services/drv-pack/direct-pack';
 import {
   packOutOfDate,
   packsOutOfDate,
+  postedByDate,
 } from '../services/document-signing/pack-current';
 import * as signatureTask from '../services/identity-signature-task';
 import { signaturesMissing } from '../services/identity-correction-state';
@@ -882,6 +886,174 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect(ready.resumeBlock).toBeNull();
     await CorrectionHoldsService.resume(id, { holdId }, manager());
     expect((await claimOf(id)).lawFirmStoppedAt).toBeNull();
+  });
+
+  const answerNo = (id: string, holdId: string) =>
+    CorrectionHoldsService.answer(
+      id,
+      { holdId, answer: 'not_posted', copiesSetAside: true, note: 'By phone' },
+      manager()
+    );
+  const firmDownload = (id: string) =>
+    LawFirmService.getDownloadForFirm(firmId, id, who.manager.id, 'package');
+  /** Downloaded, held, dated by staff, "not posted", checked and resumed. */
+  const resumedAfterNo = async (dated: (id: string) => Promise<unknown>) => {
+    const id = await withPack();
+    for (const role of ['passport', 'certified_id_form'])
+      await addClaimFile(id, role);
+    await dateA1002(id, new Date());
+    const holdId = await held(id);
+    await dated(id);
+    await answerNo(id, holdId);
+    await passChecks(id, who.manager.id);
+    await ClaimReviewService.approve(id, who.manager.id);
+    await CorrectionHoldsService.resume(id, { holdId }, manager());
+    return id;
+  };
+
+  it.each([
+    ['saved by staff', record],
+    ['from before the audit log', dateOnly],
+  ])(
+    'after "not posted" and a resume the old date does not count: %s',
+    async (_, dated) => {
+      const id = await resumedAfterNo(dated);
+      expect((await firmDownload(id))!.downloadUrl).toBeTruthy();
+      await move(id);
+      expect(await stateOf(id)).toMatchObject({
+        blocked: null,
+        allowed: { ask: true },
+      });
+      // As for any claim that was not posted.
+      expect((await packsOutOfDate([id])).has(id)).toBe(true);
+      expect(await openTasks(id)).not.toHaveLength(0);
+      await expect(firmDownload(id)).rejects.toThrow(/Invalid download/);
+      const requestId = await asked(id);
+      await endSigningOfPosted();
+      expect((await requestOf(requestId)).state).toBe('open');
+      expect((await sign(requestId)).status).toBe(200);
+    }
+  );
+
+  it.each([
+    ['another day', '2026-06-20'],
+    ['the same day', POSTED],
+  ])(
+    'a date saved after "not posted" counts: %s',
+    async (_, submissionDate) => {
+      const id = await resumedAfterNo(record);
+      await move(id);
+      const requestId = await asked(id);
+      expect((await stateOf(id)).blocked).not.toBe(blocked);
+      const r = await call(
+        'manager',
+        'POST',
+        `/api/admin/client-updates/claims/${id}/submitted`,
+        { submissionDate, reason: 'Posted now' }
+      );
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect((await stateOf(id)).blocked).toBe(blocked);
+      expect((await requestOf(requestId)).state).toBe('closed');
+      expect((await packsOutOfDate([id])).has(id)).toBe(false);
+    }
+  );
+
+  it('the first date saved after "not posted" counts, too', async () => {
+    const id = await resumedAfterNo(async () => {});
+    await record(id);
+    await move(id);
+    expect((await stateOf(id)).blocked).toBe(blocked);
+  });
+
+  const submit = (id: string, submissionDate: string) =>
+    ClientUpdatesService.recordSubmission(
+      id,
+      { date: submissionDate, reason: 'Posted now' },
+      { id: who.manager.id, email: 'manager@example.com' }
+    );
+  it.each<
+    [string, (id: string) => Promise<unknown>, (id: string) => Promise<unknown>]
+  >([
+    ['another day', record, (id) => submit(id, '2026-06-20')],
+    ['the same day', record, (id) => submit(id, POSTED)],
+    [
+      'the first date',
+      async () => {},
+      (id) => ClientUpdatesService.onSubmitted(id, POSTED),
+    ],
+    [
+      'the first date, no updates for the client',
+      (id) => set(id, { status: 'completed' }),
+      (id) => ClientUpdatesService.onSubmitted(id, POSTED),
+    ],
+    [
+      'the date of a second filing',
+      async (id) => {
+        await record(id);
+        await db
+          .insert(claimFilings)
+          .values({ claimId: id, number: 2, filedOn: '2026-12-01' });
+      },
+      (id) =>
+        correctLaterFiling(
+          id,
+          { filedOn: '2026-12-02', reason: 'Typing mistake' },
+          who.manager.id
+        ),
+    ],
+  ])(
+    'a date that waited for "not posted" to be saved counts: %s',
+    async (_, before, save) => {
+      const id = await withPack();
+      const holdId = await held(id);
+      await before(id);
+      let saving: Promise<unknown> = Promise.resolve();
+      await db.transaction(async (tx: any) => {
+        await tx
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, id))
+          .for('update');
+        saving = save(id);
+        saving.catch(() => {});
+        await vi.waitFor(
+          async () => {
+            const waiting = await db.execute(
+              sql`select 1 from pg_stat_activity
+                where datname = current_database() and wait_event_type = 'Lock'`
+            );
+            expect(waiting).toHaveLength(1);
+          },
+          { timeout: 5000, interval: 20 }
+        );
+        await tx
+          .update(holdRows)
+          .set({ firmAnswer: 'not_posted', firmAnsweredAt: new Date() })
+          .where(eq(holdRows.id, holdId));
+        // The times have milliseconds.
+        await new Promise((r) => setTimeout(r, 5));
+      });
+      await saving;
+      expect(await postedByDate([id])).toEqual(new Set([id]));
+    }
+  );
+
+  it('a new draft of the first e-mail is no new posting date', async () => {
+    const id = await resumedAfterNo(record);
+    await db.insert(auditLogs).values({
+      action: 'client_updates_submitted',
+      resource: 'claim',
+      resourceId: id,
+      details: { submissionDate: POSTED, draftOnly: true },
+    });
+    await move(id);
+    expect((await stateOf(id)).blocked).toBeNull();
+  });
+
+  it('the posting that the firm records itself always counts', async () => {
+    const id = await resumedAfterNo(record);
+    await set(id, { lawFirmSubmittedAt: new Date() });
+    expect(await postedByDate([id])).toEqual(new Set([id]));
   });
 
   it('never released, a detail changes: one reason, not two', async () => {

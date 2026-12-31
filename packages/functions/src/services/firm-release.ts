@@ -90,7 +90,7 @@ export async function gprGateOf(
   )
     return no(
       'posting_recorded',
-      'a posting date is recorded for this application, so it counts as posted: nothing is signed again, and it does not go to the law firm as a new application'
+      'a posting date is recorded for this application, so it counts as posted: nothing is signed again, and it does not go to the law firm as a new application. If the date is wrong, tell a manager.'
     );
   if (ordinary)
     return {

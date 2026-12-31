@@ -70,6 +70,22 @@ describe('holdStatus', () => {
       /already posted/
     );
   });
+
+  it('a posting date without a pack: says where to record "not posted"', () => {
+    const early = hold({ filingState: 'released', downloadedVersion: null });
+    const allowed = { ...state(null).allowed, answer: true };
+    const x = { resumeBlock: 'A posting date is recorded.', allowed };
+    expect(holdStatus(state(early, x))?.next).toBe(
+      'A posting date is recorded. If nothing was posted, record that under “Record the law firm’s answer”.'
+    );
+    expect(holdStatus(state(early, { resumeBlock: 'Check it' }))?.next).toBe(
+      'Check it'
+    );
+    const said = { firmAnswer: 'not_posted', firmAnsweredAt: 'x' } as const;
+    expect(holdLines({ ...early, ...said }, (d) => d).join()).toMatch(
+      /not posted, it never had a pack/
+    );
+  });
 });
 
 it('holdLines tells the history in order', () => {

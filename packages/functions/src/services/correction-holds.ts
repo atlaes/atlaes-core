@@ -52,7 +52,7 @@ import {
 } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { reviewAfterCorrections } from './client-requests/store';
-import { isPosted } from './document-signing/pack-current';
+import { isPosted, postedByDate } from './document-signing/pack-current';
 import { gprGateOf } from './firm-release';
 import { LawFirmService } from './law-firm';
 import { PackVersionsService } from './pack-versions';
@@ -188,6 +188,18 @@ async function record(
     details,
   });
 }
+
+/**
+ * Held before the firm had a pack, but a posting date is on the claim: that
+ * blocks `resume`, so "not posted" can be recorded here, too.
+ */
+const dateWithoutPack = async (
+  claim: ClaimRow,
+  hold: CorrectionHoldRow,
+  exec: any = db
+): Promise<boolean> =>
+  hold.filingState === 'released' &&
+  (await postedByDate([claim.id], exec)).has(claim.id);
 
 /** What the firm still has to answer before `resume`. */
 function answerBlock(hold: CorrectionHoldRow): string | null {
@@ -330,8 +342,9 @@ export class CorrectionHoldsService {
           !!current &&
           manage &&
           !posted &&
-          current.filingState === 'downloaded' &&
-          current.firmAnswer !== 'posted',
+          current.firmAnswer !== 'posted' &&
+          (current.filingState === 'downloaded' ||
+            (await dateWithoutPack(claim, current))),
         changeAnswer:
           !!current && settle && !posted && current.firmAnswer === 'posted',
         // After a changed file it sends the case back to the check.
@@ -514,8 +527,17 @@ export class CorrectionHoldsService {
           'The law firm recorded the posting in the meantime. Reload the page.',
           'filing_state_changed'
         );
-      if (hold.filingState !== 'downloaded')
+      const hadPack = hold.filingState === 'downloaded';
+      if (
+        !hadPack &&
+        !(
+          input.answer === 'not_posted' &&
+          (await dateWithoutPack(claim, hold, tx))
+        )
+      )
         throw conflict('The law firm never had a pack of this case.');
+      const copiesSetAside =
+        hadPack && input.answer === 'not_posted' && !!input.copiesSetAside;
       if (hold.firmAnswer === 'posted')
         mustBeAble(actor, 'correction_holds.settle');
       const posted = input.answer === 'posted';
@@ -532,7 +554,7 @@ export class CorrectionHoldsService {
         .update(holds)
         .set({
           firmAnswer: input.answer,
-          copiesSetAside: !posted && !!input.copiesSetAside,
+          copiesSetAside,
           postedVersion: version,
           firmAnswerNote: note,
           firmAnsweredBy: actor.id,
@@ -543,7 +565,7 @@ export class CorrectionHoldsService {
         holdId: hold.id,
         previousAnswer: hold.firmAnswer,
         answer: input.answer,
-        copiesSetAside: !posted && !!input.copiesSetAside,
+        copiesSetAside,
         postedVersion: version,
         note,
       });
@@ -572,7 +594,7 @@ export class CorrectionHoldsService {
       if (counted && !(await isPosted(claim, tx)))
         await reviewAfterCorrections(tx, claimId, actor.id);
       const by = { actorId: actor.id, reason: 'The law firm answered' };
-      if ((posted || input.copiesSetAside) && claim.lawFirmStoppedAt)
+      if ((posted || copiesSetAside) && claim.lawFirmStoppedAt)
         await closeForSource(
           tx,
           { dedupeKeys: [askKey(claimId, claim.lawFirmStoppedAt)] },

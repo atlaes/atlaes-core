@@ -93,13 +93,75 @@ const fits = (built: Content | undefined, now: Content): boolean =>
   );
 
 /**
+ * What the audit log says each time a posting date was saved. These entries
+ * set their time under the claim's lock: the default is the start of the
+ * transaction, which can be before an answer it waited for.
+ */
+const DATE_SAVED = [
+  'client_updates_submitted',
+  'client_updates_submission_moved',
+  'client_updates_submission_confirmed',
+  'claim_filed_again',
+  'claim_filing_date_corrected',
+];
+
+/**
+ * The firm knows best: after its last "not posted" a date counts only if
+ * staff saved one later, also once the hold has ended. Compared are the
+ * times of saving, so a posting on the same day counts. The firm's own
+ * record of the posting always stands. The audit log is read only for
+ * claims with such an answer.
+ */
+const dateStands = sql`(${claimCase.lawFirmSubmittedAt} is not null or case
+  when not exists (
+    select 1 from ${correctionHolds} h
+    where h.claim_id = ${claimCase.id} and h.firm_answer = 'not_posted'
+  ) then true
+  else exists (
+    select 1 from ${auditLogs} a
+    where a.resource = 'claim' and a.resource_id = ${claimCase.id}
+      and a.action in (${sql.join(
+        DATE_SAVED.map((action) => sql`${action}`),
+        sql`, `
+      )})
+      and a.details->>'draftOnly' is distinct from 'true'
+      and a.created_at > (
+        select max(h.firm_answered_at) from ${correctionHolds} h
+        where h.claim_id = ${claimCase.id} and h.firm_answer = 'not_posted'
+      )
+  ) end)`;
+
+/** Its date was saved before the firm's last "not posted". */
+export const dateOverruled = (
+  claimId: string,
+  exec: any = db
+): Promise<boolean> =>
+  whenTableExists(
+    () =>
+      exec.transaction(async (tx: any) => {
+        const rows = await tx
+          .select({ id: claimCase.id })
+          .from(claimCase)
+          .where(
+            and(
+              eq(claimCase.id, claimId),
+              isNotNull(claimCase.submissionDate),
+              sql`not ${dateStands}`
+            )
+          );
+        return rows.length > 0;
+      }),
+    false
+  );
+
+/**
  * Of these claims, those with a recorded posting date, whoever recorded it:
  * staff can do it without the law firm's portal, and then only the date
  * says so. Not while a full second application is being prepared after a
  * rejection: that one needs signatures that are right today. And not on
  * the direct route: there the recorded dispatch says it, and that asks
- * whether the pack was sent before a change. And not while the case is held
- * and the firm answered that it did not post: the firm knows.
+ * whether the pack was sent before a change. And not a date that the firm
+ * overruled with "not posted" (`dateStands`).
  */
 export function postedByDate(
   claimIds: string[],
@@ -149,18 +211,7 @@ export function postedByDate(
                 ne(claimCase.handlingRoute, 'direct')
               ),
               notExists(fullRefiling),
-              notExists(
-                tx
-                  .select({ id: correctionHolds.id })
-                  .from(correctionHolds)
-                  .where(
-                    and(
-                      eq(correctionHolds.claimId, claimCase.id),
-                      isNull(correctionHolds.endedAt),
-                      eq(correctionHolds.firmAnswer, 'not_posted')
-                    )
-                  )
-              )
+              dateStands
             )
           );
         return new Set(rows.map((r) => r.id));
