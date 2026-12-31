@@ -30,6 +30,8 @@ export interface CheckRow {
   outcome: CheckOutcome | null;
   work: CheckWork | null;
   list: CheckList;
+  /** Open, and the newest finding was not shown to the client. */
+  findingHidden: boolean;
   nextAction: string | null;
   nextActionOn: string | null;
   owner: string | null;
@@ -60,6 +62,7 @@ export interface CheckDetail extends CheckRow {
     internalNote: string | null;
     publishedAt: string;
     publishedBy: string | null;
+    shownAt: string | null;
   }[];
   history: {
     id: string;
@@ -72,6 +75,8 @@ export interface CheckDetail extends CheckRow {
   email: { subject: string; body: string };
   /** False: the setting is off, the client sees none of this. */
   clientSees: boolean;
+  /** False: only staff see this check so far. */
+  shown: boolean;
 }
 
 export interface FindingFields {
@@ -119,6 +124,11 @@ export async function getFindingDraft(
     params: { outcome, scheme, ...(employer ? { employer } : {}) },
   });
   return data.draft;
+}
+
+/** A finding saved while the setting was off. */
+export async function showFinding(id: string, findingId: string) {
+  await apiClient.post(`${BASE}/${id}/findings/${findingId}/show`);
 }
 
 /** `path`: files, findings, steps, notes, link or close. */

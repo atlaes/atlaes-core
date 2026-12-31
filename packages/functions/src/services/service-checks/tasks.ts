@@ -3,7 +3,7 @@
  * "Additional services" and from My Work. It follows what is on file and
  * closes when nothing is left for staff to do.
  */
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { whenTableExists } from '../../utils/missing-table';
@@ -41,13 +41,20 @@ const NOT_TOLD =
 
 export const latestFinding = async (
   checkId: string,
-  exec: Exec = db
+  exec: Exec = db,
+  /** Only what the client was shown. */
+  shownOnly = false
 ): Promise<ServiceCheckFindingRow | null> =>
   (
     await exec
       .select()
       .from(serviceCheckFindings)
-      .where(eq(serviceCheckFindings.checkId, checkId))
+      .where(
+        and(
+          eq(serviceCheckFindings.checkId, checkId),
+          shownOnly ? isNotNull(serviceCheckFindings.shownAt) : undefined
+        )
+      )
       .orderBy(desc(serviceCheckFindings.publishedAt))
       .limit(1)
   )[0] ?? null;

@@ -667,10 +667,96 @@ it('while it is off, a client sees and does nothing, whatever staff did', async 
   expect(await codes()).not.toContain('check_finding_published');
 
   await setting({ showCard: true });
-  expect((await view(c)).checks).toMatchObject([{ id, stage: 'available' }]);
   expect((await detail(id)).clientSees).toBe(true);
   expect((await ofClaim()).clientSees).toBe(true);
-  expect(await codes()).toContain('check_finding_published');
+
+  // Turned on, it stays with staff until they show it.
+  expect((await view(c)).checks).toEqual([]);
+  expect(await codes()).not.toContain('check_finding_published');
+  const next = `/checks/${id}/next-step`;
+  expect((await client(c, 'POST', next)).status).toBe(404);
+  const toFile = files(['a'], { checkId: id });
+  expect((await client(c, 'POST', `/${c.id}/files`, toFile)).status).toBe(404);
+  const listed = (await staff('GET', '?list=work')).body.checks;
+  expect(listed.find((x: any) => x.id === id).findingHidden).toBe(true);
+  const show = await showPath(id);
+  expect((await staff('POST', show, undefined, 'caller')).status).toBe(403);
+  await setting(null);
+  expect((await staff('POST', show)).status).toBe(409);
+  await setting({ showCard: true });
+  for (const _ of [1, 2]) expect((await staff('POST', show)).status).toBe(200);
+  expect((await view(c)).checks).toMatchObject([{ id, stage: 'available' }]);
+  expect((await detail(id)).findingHidden).toBe(false);
+  expect(
+    (await codes()).filter((x) => x === 'check_finding_published')
+  ).toHaveLength(1);
+});
+
+const showPath = async (id: string) =>
+  `/${id}/findings/${(await detail(id)).findings[0].id}/show`;
+
+it('a check opened and closed by mistake while it is off never appears', async () => {
+  const c = await newCase();
+  await setting(null);
+  const made = await staff('POST', `/claims/${c.id}`, {
+    employer: EMPLOYER,
+    scheme: 'company_pension',
+    note: 'x',
+  });
+  const id = made.body.checkId;
+  expect((await publish(id)).status).toBe(200);
+  await staff('POST', `/${id}/close`, { reason: 'Opened by mistake' });
+  await setting({ showCard: true });
+  expect(await view(c)).toMatchObject({ checks: [] });
+  expect((await view(c)).card).toBeTruthy();
+  expect((await staff('POST', await showPath(id))).status).toBe(409);
+});
+
+it('what the client saw stays through off and on, a later finding waits', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id, { heading: 'First' });
+  const before = (await view(c)).checks;
+  await setting(null);
+  expect(await view(c)).toBeNull();
+  await setting({ showCard: true });
+  expect((await view(c)).checks).toEqual(before);
+
+  await setting(null);
+  await publish(id, { heading: 'Second' });
+  await setting({ showCard: true });
+  expect((await view(c)).checks).toMatchObject([
+    { id, stage: 'in_review', heading: 'First' },
+  ]);
+  // Published once more while it is on: a new finding does it as well.
+  await publish(id, { heading: 'Third' });
+  expect((await view(c)).checks).toMatchObject([
+    { id, stage: 'waiting', heading: 'Third' },
+  ]);
+
+  // Something new since the hidden finding: staff look at it first.
+  await setting(null);
+  await publish(id, { heading: 'Fourth' });
+  await setting({ showCard: true });
+  await client(c, 'POST', `/${c.id}/files`, files(['new'], { checkId: id }));
+  expect((await staff('POST', await showPath(id))).status).toBe(409);
+});
+
+it('a client who asks about the employer of a hidden check joins it', async () => {
+  const c = await newCase();
+  await setting(null);
+  const made = await staff('POST', `/claims/${c.id}`, {
+    employer: EMPLOYER,
+    scheme: 'unknown',
+    note: 'x',
+  });
+  const id = made.body.checkId;
+  await publish(id);
+  await setting({ showCard: true });
+  expect(await upload(c)).toBe(id);
+  expect((await view(c)).checks).toMatchObject([
+    { id, stage: 'in_review', heading: null, paragraphs: [] },
+  ]);
 });
 
 it('a refused upload never reaches the file store', async () => {

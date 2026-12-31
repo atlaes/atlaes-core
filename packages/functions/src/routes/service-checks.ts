@@ -14,6 +14,7 @@
  *      POST /claims/:claimId        { employer, scheme, note }
  *      GET  /draft                  the wording a finding starts from
  *      GET  /:id
+ *      POST /:id/findings/:findingId/show   one saved while it was off
  *      POST /:id/files | findings | steps | notes | link | close
  */
 import { Hono, type Context } from 'hono';
@@ -38,6 +39,7 @@ import {
   otherRefundsFor,
   publishFinding,
   recordStep,
+  showFinding,
   wantNextStep,
 } from '../services/service-checks';
 import { logger, toErrorMeta } from '../utils/logger';
@@ -252,6 +254,16 @@ serviceChecksAdmin.post(
           .parse(await json(c)),
         userId(c)
       )
+    )
+);
+
+serviceChecksAdmin.post(
+  '/:id/findings/:findingId/show',
+  validateUuidParams('id', 'findingId'),
+  requireCapability('customer.contact'),
+  (c) =>
+    answer(c, () =>
+      showFinding(param(c, 'id'), param(c, 'findingId'), userId(c))
     )
 );
 

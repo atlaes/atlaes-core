@@ -23,9 +23,11 @@ export function OtherRefundsSettingsCard() {
       </h2>
       <p className="mt-0.5 max-w-md text-xs text-gray-500">
         The invitation in the client’s account to have another German pension
-        checked. While it is off, clients see nothing of this, not even a check
-        staff opened; those checks and their findings appear when you turn it
-        on. No e-mail is sent by either setting.
+        checked. While it is off, clients see nothing of this. Checks staff open
+        and findings they save meanwhile stay hidden after you turn it on, until
+        staff press “Show to the client” on the finding; the list “Additional
+        services” shows which ones wait for that. What clients saw before, they
+        see again. No e-mail is sent by either setting.
       </p>
       <div className="mt-3">
         {settings.isLoading ? (

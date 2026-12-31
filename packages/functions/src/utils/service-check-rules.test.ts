@@ -6,6 +6,7 @@ import {
   clientWords,
   emptyFinding,
   findingMissing,
+  findingState,
   historyLine,
   mayWaitForRefund,
   refundNote,
@@ -65,10 +66,33 @@ describe('additional services in the admin', () => {
   it('says when the client cannot see it yet', () => {
     expect(clientWords(false).note).toMatch('cannot see this yet');
     expect(clientWords(false).publish).not.toMatch('client');
-    expect(clientWords(true)).toMatchObject({
-      note: null,
-      findings: 'Shown to the client',
-    });
+    expect(clientWords(true).note).toBeNull();
+    expect(clientWords(true, false).note).toMatch('cannot see this check yet');
+  });
+
+  it('offers "Show to the client" for the newest hidden finding only', () => {
+    const findings = [
+      { id: '2', shownAt: null },
+      { id: '1', shownAt: null },
+    ];
+    const c = { clientSees: true, findingHidden: true, work: null, findings };
+    expect(findingState(c, findings[0]).canShow).toBe(true);
+    expect(findingState(c, findings[1]).canShow).toBe(false);
+    expect(findingState({ ...c, clientSees: false }, findings[0]).canShow).toBe(
+      false
+    );
+    expect(findingState({ ...c, work: 'review' }, findings[0]).canShow).toBe(
+      false
+    );
+    expect(
+      checkState({
+        list: 'work',
+        work: null,
+        outcome: 'indication',
+        nextAction: null,
+        findingHidden: true,
+      }).text
+    ).toBe('Finding not shown to the client yet');
   });
 
   it('state, history and the newest entry of the client', () => {
@@ -78,6 +102,7 @@ describe('additional services in the admin', () => {
         work: null,
         outcome: 'indication',
         nextAction: null,
+        findingHidden: false,
       }).text
     ).toBe('Indication of a pension: waiting');
     expect(

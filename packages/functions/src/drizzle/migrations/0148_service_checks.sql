@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS "claims"."service_checks" (
   "employer_id" uuid REFERENCES "shared"."employers"("id") ON DELETE SET NULL,
   "scheme" varchar(20) DEFAULT 'unknown' NOT NULL,
   "requested_via" varchar(20) NOT NULL,
+  -- From when on the client may see it; null: only staff.
+  "shown_at" timestamp with time zone,
   "review_since" timestamp with time zone,
   "next_action" text,
   "next_action_on" date,
@@ -39,7 +41,9 @@ CREATE TABLE IF NOT EXISTS "claims"."service_check_findings" (
   "internal_note" text,
   "text_version" varchar(60) NOT NULL,
   "published_by" uuid REFERENCES "shared"."users"("id") ON DELETE SET NULL,
-  "published_at" timestamp with time zone DEFAULT now() NOT NULL
+  "published_at" timestamp with time zone DEFAULT now() NOT NULL,
+  -- "Show to the client", while the setting was on; null: only staff.
+  "shown_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "service_check_findings_check_idx" ON "claims"."service_check_findings" ("check_id", "published_at");

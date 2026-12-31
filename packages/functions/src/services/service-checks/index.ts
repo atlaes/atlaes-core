@@ -5,7 +5,17 @@
  * orders or charges anything, or sends an e-mail.
  */
 import { randomUUID } from 'crypto';
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { deleteFile, getPresignedUrl, uploadFile } from '../../utils/s3';
@@ -52,7 +62,7 @@ import { fold } from '../employer-directory';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate, todayBerlin } from '../payout-flow/deadlines';
 import { recordServiceEvent } from '../service-events';
-import { claimOf, employerFacts, refundFacts } from './facts';
+import { claimOf, employerFacts, refundFacts, type Exec } from './facts';
 import {
   factsFor,
   latestFinding,
@@ -131,6 +141,8 @@ interface Opening {
   scheme: CheckScheme;
   via: 'account' | 'staff';
   actorId: string | null;
+  /** The client may see it from the start. */
+  shown: boolean;
 }
 
 async function assertRoom(exec: Tx, userId: string): Promise<void> {
@@ -160,6 +172,7 @@ async function insertCheck(tx: Tx, o: Opening): Promise<ServiceCheckRow> {
       employerId: entry?.id ?? null,
       scheme: o.scheme,
       requestedVia: o.via,
+      shownAt: o.shown ? new Date() : null,
       createdBy: o.actorId,
     })
     .returning();
@@ -184,7 +197,10 @@ async function insertCheck(tx: Tx, o: Opening): Promise<ServiceCheckRow> {
   return row;
 }
 
-/** The client's open check: the one named, else the one of this employer. */
+/**
+ * The client's open check: the one named, else the one of this employer. The
+ * second may be one that only staff see so far.
+ */
 async function openCheckOf(
   exec: Tx,
   userId: string,
@@ -198,7 +214,7 @@ async function openCheckOf(
     )
     .orderBy(asc(serviceChecks.createdAt));
   if (ask.checkId) {
-    const found = open.find((c) => c.id === ask.checkId);
+    const found = open.find((c) => c.id === ask.checkId && c.shownAt);
     if (!found) throw new ServiceCheckError('Check not found', 404);
     return found;
   }
@@ -376,9 +392,29 @@ export interface OtherRefundsView {
   email: { subject: string; body: string } | null;
 }
 
+/**
+ * What the client may know of a check. A finding staff have not shown them
+ * leaves it in review, with the last one they did see.
+ */
+async function clientSide(row: ServiceCheckRow, exec: Exec = db) {
+  const latest = await latestFinding(row.id, exec);
+  const finding = latest?.shownAt
+    ? latest
+    : latest && (await latestFinding(row.id, exec, true));
+  const stage = clientStage(
+    {
+      closed: !!row.closedAt,
+      reviewing: !!row.reviewSince || (!!latest && !latest.shownAt),
+    },
+    finding,
+    await factsFor(row, finding, exec)
+  );
+  return { finding, stage };
+}
+
 async function clientCheck(row: ServiceCheckRow): Promise<ClientCheckView> {
-  const [finding, files, [helped]] = await Promise.all([
-    latestFinding(row.id),
+  const [{ finding, stage }, files, [helped]] = await Promise.all([
+    clientSide(row),
     db
       .select({ name: documents.fileName })
       .from(serviceCheckDocuments)
@@ -396,11 +432,6 @@ async function clientCheck(row: ServiceCheckRow): Promise<ClientCheckView> {
       )
       .limit(1),
   ]);
-  const stage = clientStage(
-    { closed: !!row.closedAt, reviewing: !!row.reviewSince },
-    finding,
-    await factsFor(row, finding)
-  );
   return {
     id: row.id,
     employer: row.employer,
@@ -433,6 +464,7 @@ export async function otherRefundsFor(
       .where(
         and(
           eq(serviceChecks.userId, userId),
+          isNotNull(serviceChecks.shownAt),
           staffView ? eq(serviceChecks.claimId, staffView.claimId) : undefined
         )
       )
@@ -554,8 +586,11 @@ async function fromClient(
         scheme: 'unknown',
         via: 'account',
         actorId: userId,
+        shown: true,
       }));
     const check = await lockOpen(tx, id);
+    // They asked about this employer themselves.
+    if (!check.shownAt) await patch(tx, id, { shownAt: new Date() });
     if (await work(tx, check)) {
       await patch(tx, id, { reviewSince: check.reviewSince ?? new Date() });
       await syncCheckTask(tx, id);
@@ -624,15 +659,11 @@ export async function wantNextStep(
     if (check.userId !== userId)
       throw new ServiceCheckError('Check not found', 404);
     if (!on) throw notAvailable();
+    if (!check.shownAt) throw new ServiceCheckError('Check not found', 404);
     if (check.closedAt)
       throw new ServiceCheckError('This check is closed.', 409);
     if (check.nextStepWantedAt) return;
-    const finding = await latestFinding(checkId, tx);
-    const stage = clientStage(
-      { closed: false, reviewing: !!check.reviewSince },
-      finding,
-      await factsFor(check, finding, tx)
-    );
+    const { stage } = await clientSide(check, tx);
     if (stage !== 'available')
       throw new ServiceCheckError('The next step is not available yet.', 409);
     await patch(tx, checkId, { nextStepWantedAt: new Date() });
@@ -657,6 +688,8 @@ export interface CheckRowView {
   outcome: CheckOutcome | null;
   work: CheckWork | null;
   list: CheckList;
+  /** Open, and the newest finding was not shown to the client. */
+  findingHidden: boolean;
   nextAction: string | null;
   nextActionOn: string | null;
   /** Owner and due day of its task. */
@@ -688,6 +721,7 @@ const joined = (where: any): Promise<Joined[]> =>
 async function rowViews(rows: Joined[]): Promise<CheckRowView[]> {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.check.id);
+  const on = await clientSeesChecks();
   const [findings, tasks]: [
     ServiceCheckFindingRow[],
     { key: string | null; due: string; owner: string | null }[],
@@ -719,6 +753,7 @@ async function rowViews(rows: Joined[]): Promise<CheckRowView[]> {
       const work = check.closedAt
         ? null
         : workOf(check, finding, await factsFor(check, finding));
+      const findingHidden = !check.closedAt && !!finding && !finding.shownAt;
       return {
         id: check.id,
         claimId: check.claimId,
@@ -729,7 +764,9 @@ async function rowViews(rows: Joined[]): Promise<CheckRowView[]> {
         requestedAt: check.createdAt.toISOString(),
         outcome: finding?.outcome ?? null,
         work,
-        list: listOf(!!check.closedAt, work),
+        // Somebody has to press "Show to the client", once that is possible.
+        list: listOf(!!check.closedAt, work, findingHidden && on),
+        findingHidden,
         nextAction: check.nextAction,
         nextActionOn: check.nextActionOn,
         owner: task?.owner ?? null,
@@ -848,6 +885,7 @@ export async function checkDetail(id: string) {
       internalNote: f.internalNote,
       publishedAt: f.publishedAt.toISOString(),
       publishedBy: by,
+      shownAt: f.shownAt?.toISOString() ?? null,
     })),
     history: history.map(({ e, by }: (typeof history)[number]) => ({
       id: e.id,
@@ -860,6 +898,8 @@ export async function checkDetail(id: string) {
     /** For staff to copy; nothing sends it. */
     email: employerEmail({ name, employer: check.employer }),
     clientSees: await clientSeesChecks(),
+    /** False: only staff see this check so far. */
+    shown: !!check.shownAt,
   };
 }
 
@@ -880,6 +920,7 @@ export async function createCheck(
       409
     );
   const key = fold(input.employer ?? '').slice(0, 255);
+  const shown = await clientSeesChecks();
   return db.transaction(async (tx: Tx) => {
     await lockPerson(tx, claim.userId);
     const [same] = await tx
@@ -906,6 +947,7 @@ export async function createCheck(
       scheme: input.scheme,
       via: 'staff',
       actorId,
+      shown,
     });
     await event(tx, check.id, 'note', { actorId, note: input.note });
     await patch(tx, check.id, { reviewSince: new Date() });
@@ -963,9 +1005,23 @@ export interface FindingInput {
   seenHistoryId: string | null;
 }
 
+/** A text for the client must not tell them of the decision first. */
+async function assertNoNews(
+  tx: Tx,
+  claimId: string,
+  text: { heading: string; body: string }
+): Promise<void> {
+  if (!newsIn(`${text.heading}.\n${text.body}`).length) return;
+  if (!(await refundFacts(claimId, tx)).told)
+    throw new ServiceCheckError(
+      'This text says that the refund was approved or has arrived, but the client has not been told yet. Leave that out.',
+      409
+    );
+}
+
 /**
- * The client sees it in the account at once, or when a manager turns the
- * setting on. No e-mail goes out.
+ * The client sees it in the account at once. While the setting is off it is
+ * only saved, and stays with staff until `showFinding`. No e-mail goes out.
  */
 export async function publishFinding(
   id: string,
@@ -976,6 +1032,7 @@ export async function publishFinding(
     throw new ServiceCheckError('Enter a valid date.');
   const problem = findingProblem(input, todayBerlin());
   if (problem) throw new ServiceCheckError(problem);
+  const shownAt = (await clientSeesChecks()) ? new Date() : null;
   await db.transaction(async (tx: Tx) => {
     const check = await lockOpen(tx, id);
     const [last] = await tx
@@ -999,14 +1056,7 @@ export async function publishFinding(
         'This check is about another pension. Open a separate check, so that each pension has its own result.',
         409
       );
-    if (newsIn(`${input.heading}.\n${input.body}`).length) {
-      const refund = await refundFacts(check.claimId, tx);
-      if (!refund.told)
-        throw new ServiceCheckError(
-          'This text says that the refund was approved or has arrived, but the client has not been told yet. Leave that out.',
-          409
-        );
-    }
+    await assertNoNews(tx, check.claimId, input);
     if (check.scheme !== input.scheme) {
       const [taken] = await tx
         .select({ id: serviceChecks.id })
@@ -1037,6 +1087,7 @@ export async function publishFinding(
         internalNote: input.internalNote,
         textVersion: CHECK_TEXT_VERSION,
         publishedBy: actorId,
+        shownAt,
       })
       .returning({ id: serviceCheckFindings.id });
     await patch(tx, id, {
@@ -1046,8 +1097,12 @@ export async function publishFinding(
       decisionFollowedUpAt: null,
       nextAction: input.nextAction,
       nextActionOn: input.nextActionOn,
+      ...(shownAt ? { shownAt: check.shownAt ?? shownAt } : {}),
     });
-    await event(tx, id, 'finding_published', { actorId, note: input.heading });
+    await event(tx, id, shownAt ? 'finding_published' : 'finding_saved', {
+      actorId,
+      note: input.heading,
+    });
     await recordServiceEvent(
       {
         event: 'service_result',
@@ -1064,6 +1119,45 @@ export async function publishFinding(
       tx
     );
     await syncCheckTask(tx, id, { actorId, dateSet: true });
+  });
+}
+
+/** "Show to the client" for the newest finding, saved while it was off. */
+export async function showFinding(
+  id: string,
+  findingId: string,
+  actorId: string
+): Promise<void> {
+  if (!(await clientSeesChecks()))
+    throw new ServiceCheckError(
+      '“Other refunds from Germany” is off in Settings, so clients cannot see findings.',
+      409
+    );
+  await db.transaction(async (tx: Tx) => {
+    const check = await lockOpen(tx, id);
+    const finding = await latestFinding(id, tx);
+    if (finding?.id !== findingId)
+      throw new ServiceCheckError(
+        'This is not the newest finding of the check. Reload it first.',
+        409
+      );
+    if (finding.shownAt) return;
+    if (check.reviewSince)
+      throw new ServiceCheckError(
+        'Something was added after this finding. Look at it and publish a new finding.',
+        409
+      );
+    await assertNoNews(tx, check.claimId, finding);
+    const now = new Date();
+    await tx
+      .update(serviceCheckFindings)
+      .set({ shownAt: now })
+      .where(eq(serviceCheckFindings.id, findingId));
+    await patch(tx, id, { shownAt: check.shownAt ?? now });
+    await event(tx, id, 'finding_published', {
+      actorId,
+      note: finding.heading,
+    });
   });
 }
 
@@ -1195,8 +1289,8 @@ export async function checkContacts(claimIds: string[]): Promise<
           'files_added',
           'help_asked',
           'next_step_wanted',
-          // Not told to the client while they cannot see it.
-          ...((await clientSeesChecks()) ? ['finding_published'] : []),
+          // Not 'finding_saved': the client has not seen that one.
+          'finding_published',
         ])
       )
     )

@@ -42,13 +42,18 @@ const WORK: Record<CheckWork, string> = {
   action: 'Next action',
 };
 
-type StateFacts = Pick<CheckRow, 'list' | 'work' | 'outcome' | 'nextAction'>;
+type StateFacts = Pick<
+  CheckRow,
+  'list' | 'work' | 'outcome' | 'nextAction' | 'findingHidden'
+>;
 
 export function checkState(c: StateFacts): {
   text: string;
   tone: 'neutral' | 'info' | 'wait' | 'good';
 } {
   if (c.list === 'closed') return { text: 'Closed', tone: 'neutral' };
+  if (c.findingHidden && c.work !== 'review')
+    return { text: 'Finding not shown to the client yet', tone: 'wait' };
   if (c.work === 'action')
     return { text: c.nextAction ?? WORK.action, tone: 'info' };
   if (c.work) return { text: WORK[c.work], tone: 'wait' };
@@ -108,23 +113,42 @@ export const seenHistoryId = (
   history: Pick<CheckDetail['history'][number], 'id' | 'byClient'>[]
 ): string | null => history.find((h) => h.byClient)?.id ?? null;
 
-/** Until a manager turns the setting on, no client sees anything of this. */
-export function clientWords(clientSees: boolean): {
-  note: string | null;
-  findings: string;
-  publish: string;
-} {
-  return clientSees
-    ? {
-        note: null,
-        findings: 'Shown to the client',
-        publish: 'Show to the client',
-      }
-    : {
-        note: 'The client cannot see this yet: “Other refunds from Germany” is off in Settings. What you publish here appears in their account when a manager turns it on.',
-        findings: 'Findings (the client cannot see them yet)',
-        publish: 'Save the finding',
-      };
+/** What the client can see, and what the button of a new finding does. */
+export function clientWords(
+  /** The setting is on. */
+  clientSees: boolean,
+  /** The check itself was shown to them. */
+  shown = true
+): { note: string | null; publish: string } {
+  if (!clientSees)
+    return {
+      note: 'The client cannot see this yet: “Other refunds from Germany” is off in Settings. A finding you save now stays hidden when it is turned on, until somebody presses “Show to the client”.',
+      publish: 'Save the finding',
+    };
+  return {
+    note: shown
+      ? null
+      : 'The client cannot see this check yet. They see it when you show them a finding.',
+    publish: 'Show to the client',
+  };
+}
+
+/** Where a finding stands; `canShow`: with the button "Show to the client". */
+export function findingState(
+  c: Pick<CheckDetail, 'clientSees' | 'findingHidden' | 'work'> & {
+    findings: Pick<CheckDetail['findings'][number], 'id' | 'shownAt'>[];
+  },
+  f: Pick<CheckDetail['findings'][number], 'id' | 'shownAt'>
+): { text: string; canShow: boolean } {
+  if (f.shownAt) return { text: 'Shown to the client', canShow: false };
+  return {
+    text: 'Not shown to the client',
+    canShow:
+      c.clientSees &&
+      c.findingHidden &&
+      c.work !== 'review' &&
+      c.findings[0]?.id === f.id,
+  };
 }
 
 /** What staff must know about the refund before they write to the client. */
@@ -154,7 +178,8 @@ const ACTIONS: Record<string, string> = {
   files_added: 'Files added',
   help_asked: 'Asked for help',
   next_step_wanted: 'Wants to take the next step',
-  finding_published: 'Finding published',
+  finding_published: 'Finding shown to the client',
+  finding_saved: 'Finding saved, not shown to the client',
   step_recorded: 'Step recorded',
   note: 'Note',
   claim_linked: 'Claim linked',

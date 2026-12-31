@@ -47,6 +47,8 @@ export const serviceChecks = claims.table(
     requestedVia: varchar('requested_via', { length: 20 })
       .notNull()
       .$type<'account' | 'staff'>(),
+    /** From when on the client may see it; null: only staff. */
+    shownAt: at('shown_at'),
     /** Something new to look at since then; null: a finding answered it. */
     reviewSince: at('review_since'),
     nextAction: text('next_action'),
@@ -75,7 +77,7 @@ export const serviceChecks = claims.table(
 );
 export type ServiceCheckRow = typeof serviceChecks.$inferSelect;
 
-/** What the client reads. Added to, never changed. */
+/** What we found. The text is never changed; a new finding is added. */
 export const serviceCheckFindings = claims.table(
   'service_check_findings',
   {
@@ -93,6 +95,8 @@ export const serviceCheckFindings = claims.table(
     textVersion: varchar('text_version', { length: 60 }).notNull(),
     publishedBy: staff('published_by'),
     publishedAt: at('published_at').notNull().defaultNow(),
+    /** "Show to the client", while the setting was on; null: only staff. */
+    shownAt: at('shown_at'),
   },
   (t) => ({
     checkIdx: index('service_check_findings_check_idx').on(

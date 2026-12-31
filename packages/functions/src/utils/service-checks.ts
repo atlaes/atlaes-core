@@ -167,8 +167,12 @@ export function checkWork(
 
 /** The list of staff: work, waiting for somebody else, or closed. */
 export type CheckList = 'work' | 'waiting' | 'closed';
-export const listOf = (closed: boolean, work: CheckWork | null): CheckList =>
-  closed ? 'closed' : work ? 'work' : 'waiting';
+export const listOf = (
+  closed: boolean,
+  work: CheckWork | null,
+  /** A finding only has to be shown to the client. */
+  toShow = false
+): CheckList => (closed ? 'closed' : work || toShow ? 'work' : 'waiting');
 
 /**
  * A finding that leaves the next move with us needs that move and its day;

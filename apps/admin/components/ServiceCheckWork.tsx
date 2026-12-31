@@ -9,6 +9,7 @@ import {
   addCheckFiles,
   getFindingDraft,
   getServiceCheck,
+  showFinding,
   type CheckDetail,
   type CheckOutcome,
   type CheckScheme,
@@ -21,6 +22,7 @@ import {
   clientWords,
   emptyFinding,
   findingMissing,
+  findingState,
   historyLine,
   mayWaitForRefund,
   refundNote,
@@ -69,7 +71,7 @@ export function ServiceCheckWork({
     );
   const state = checkState(c);
   const note = refundNote(c.refund);
-  const words = clientWords(c.clientSees);
+  const words = clientWords(c.clientSees, c.shown);
   return (
     <div className="max-w-3xl space-y-4">
       <button
@@ -122,7 +124,7 @@ export function ServiceCheckWork({
       </Box>
       <Files check={c} />
       {c.findings.length > 0 && (
-        <Box title={words.findings}>
+        <Box title="Findings">
           {c.findings.map((f) => (
             <div key={f.id} className="text-sm">
               <p className="font-medium text-gray-900">
@@ -137,6 +139,7 @@ export function ServiceCheckWork({
               {f.internalNote && (
                 <p className="text-gray-500">Internal: {f.internalNote}</p>
               )}
+              <FindingShown check={c} finding={f} />
             </div>
           ))}
         </Box>
@@ -169,8 +172,9 @@ export function ServiceCheckWork({
       {!c.closed && (
         <Box title="Close the check">
           <p className="text-sm text-gray-600">
-            {c.clientSees && 'The client then sees “Check closed”. '}Close it
-            when nothing is left to do, or when the pension has its own claim.
+            {c.clientSees && c.shown && 'The client then sees “Check closed”. '}
+            Close it when nothing is left to do, or when the pension has its own
+            claim.
           </p>
           <OneText
             check={c}
@@ -193,6 +197,40 @@ function Box({ title, children }: { title?: string; children: ReactNode }) {
       )}
       {children}
     </section>
+  );
+}
+
+function FindingShown({
+  check,
+  finding,
+}: {
+  check: CheckDetail;
+  finding: CheckDetail['findings'][number];
+}) {
+  const refresh = useCheckRefresh();
+  const show = useMutation({
+    mutationFn: () => showFinding(check.id, finding.id),
+    onSuccess: refresh,
+  });
+  const state = findingState(check, finding);
+  return (
+    <div className="mt-1 space-y-1">
+      <p className={finding.shownAt ? 'text-gray-500' : 'text-amber-800'}>
+        {state.text}
+      </p>
+      {state.canShow && (
+        <Button
+          size="sm"
+          disabled={show.isPending}
+          onClick={() => show.mutate()}
+        >
+          {show.isPending ? 'Showing…' : 'Show to the client'}
+        </Button>
+      )}
+      {show.isError && (
+        <ErrorText error={show.error} fallback="Could not show the finding" />
+      )}
+    </div>
   );
 }
 
