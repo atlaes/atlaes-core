@@ -46,6 +46,7 @@ import {
 import { isRealDate } from '../client-requests/rules';
 import { paperLabel } from '../identity-correction-rules';
 import { papersMissing, papersToRenew } from '../identity-correction-state';
+import { signingStop } from '../manual-application/state';
 import { postedPapers } from '../paper-originals/state';
 import { syncSignatureTask } from '../identity-signature-task';
 import { attachmentUsable } from '../law-firm-pack';
@@ -158,6 +159,8 @@ async function blockedReason(claim: ClaimRow): Promise<string | null> {
     return 'The client has no online signature on this claim.';
   if (claim.directPackReleasedAt)
     return 'The direct pack is released for dispatch. Withdraw that release first.';
+  const byHand = await signingStop(claim);
+  if (byHand) return byHand;
   const data = missingData(claim);
   if (data.length)
     return `The documents cannot be made yet. Missing: ${data.join(', ')}.`;

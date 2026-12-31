@@ -35,6 +35,8 @@ import { answeredRejections, filingsOf, type Filing } from '../filings';
 import { filingOf, refilingObjections } from '../filings/rejections';
 import { signaturesMissing } from '../identity-correction-state';
 import { drvPackClientFromClaim } from '../law-firm-pack';
+import { PREPARED_BY_HAND } from '../manual-application/rules';
+import { formOpen } from '../manual-application/state';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError } from '../staff-tasks';
@@ -304,6 +306,7 @@ async function toPrepare(
     const { missing } = drvPackClientFromClaim(claim);
     if (missing.length)
       out.push(`The full application needs: ${missing.join(', ')}`);
+    if (await formOpen(claim, exec)) out.push(`Not yet: ${PREPARED_BY_HAND}`);
   }
   // Compared with the day it goes out; again when the posting is recorded.
   const a1002Goes =

@@ -884,6 +884,19 @@ export const DEFAULT_POSTAL_AGENT: PostalAgent = {
   city: 'Berlin',
 };
 
+/**
+ * Turkish citizens who live in Türkiye need another form than the V0901
+ * (services/manual-application). On: no pack is built with the V0901.
+ */
+export const manualApplicationSettingSchema = z.object({
+  enabled: z.boolean().default(true),
+});
+export type ManualApplicationSetting = z.output<
+  typeof manualApplicationSettingSchema
+>;
+export const DEFAULT_MANUAL_APPLICATION: ManualApplicationSetting =
+  manualApplicationSettingSchema.parse({});
+
 const SETTINGS = {
   postal_agent: {
     label: 'Postal authority (direct route)',
@@ -1039,6 +1052,11 @@ const SETTINGS = {
     label: 'Second application after a rejection (GPR)',
     schema: refilingSettingSchema,
     fallback: DEFAULT_REFILING as unknown,
+  },
+  manual_application: {
+    label: 'Turkish citizens in Türkiye: application by hand (GPR)',
+    schema: manualApplicationSettingSchema,
+    fallback: DEFAULT_MANUAL_APPLICATION as unknown,
   },
 } as const;
 
@@ -1416,6 +1434,18 @@ export class OpsSettingsService {
       .where(eq(opsSettings.key, 'a1002_validity'));
     const parsed = a1002ValiditySettingSchema.safeParse(row?.value ?? {});
     return parsed.success ? parsed.data : DEFAULT_A1002_VALIDITY;
+  }
+
+  /** Never from the cache; on when it cannot be read. */
+  static async manualApplicationOn(
+    executor: Pick<typeof db, 'select'> = db
+  ): Promise<boolean> {
+    const [row] = await executor
+      .select({ value: opsSettings.value })
+      .from(opsSettings)
+      .where(eq(opsSettings.key, 'manual_application'));
+    const parsed = manualApplicationSettingSchema.safeParse(row?.value ?? {});
+    return parsed.success ? parsed.data.enabled : true;
   }
 
   /** Read through the caller's transaction, never from the cache. */

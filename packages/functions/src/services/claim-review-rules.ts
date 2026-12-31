@@ -15,6 +15,7 @@
  */
 
 import { gprChecks } from './claim-check-rules';
+import { PREPARED_BY_HAND } from './manual-application/rules';
 import type {
   ClaimCaseType,
   ClaimDocumentRole,
@@ -36,6 +37,8 @@ export type ReleaseBlock =
   | 'review_pending'
   | 'review_changes_requested'
   | 'survivor_pack'
+  /** Another form than the V0901 is needed (services/manual-application). */
+  | 'manual_application'
   | 'file_from'
   // GPR only, checked when a person releases it (services/firm-release.ts).
   | 'posting_recorded'
@@ -142,6 +145,8 @@ export function releaseBlockMessage(
       return 'Invalid release: a correction from the client is still open';
     case 'survivor_pack':
       return 'Invalid release: the paperwork for a surviving-spouse claim is prepared by hand; the firm portal cannot build it yet';
+    case 'manual_application':
+      return `Invalid release: ${PREPARED_BY_HAND}`;
     case 'file_from':
       return `Invalid release: the claim can only be filed from ${input.fileFrom}`;
   }

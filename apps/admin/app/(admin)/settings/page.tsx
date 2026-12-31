@@ -50,6 +50,7 @@ import { AbsenceCoverCard } from '@/components/AbsenceCoverCard';
 import { LawFirmMonitorSettingsCard } from '@/components/LawFirmMonitorSettingsCard';
 import { A1002ValidityCard } from '@/components/A1002ValidityCard';
 import { IntakeChecksCard } from '@/components/IntakeChecksCard';
+import { ManualApplicationSettingsCard } from '@/components/ManualApplicationSettingsCard';
 import { RefilingSettingsCard } from '@/components/RefilingSettingsCard';
 import { ScheduledRunsCard } from '@/components/ScheduledRunsCard';
 import { CustomerViewLog } from '@/components/CustomerView';
@@ -105,6 +106,7 @@ function SettingsContent() {
         <LawFirmMonitorSettingsCard />
         <A1002ValidityCard />
         <IntakeChecksCard />
+        <ManualApplicationSettingsCard />
         <RefilingSettingsCard />
         <OfficeCallSettingsCard />
         <ObjectionSettingsCard />

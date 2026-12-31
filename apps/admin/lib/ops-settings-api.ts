@@ -31,7 +31,13 @@ export type OpsSettingKey =
   | 'statement_import'
   | 'letter_translation'
   | 'paper_originals'
-  | 'refiling';
+  | 'refiling'
+  | 'manual_application';
+
+/** Turkish citizens in Türkiye: no pack with the V0901; on by default. */
+export interface ManualApplicationSetting {
+  enabled: boolean;
+}
 
 /** A second application after a rejection; empty and off by default. */
 export interface RefilingSetting {
@@ -435,6 +441,10 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'manual_application',
+  value: ManualApplicationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'intake_checks',
   value: IntakeChecksSetting
 ): Promise<OpsSetting>;
@@ -485,6 +495,7 @@ export async function saveOpsSetting(
     | LetterTranslationSetting
     | PaperOriginalsSetting
     | RefilingSetting
+    | ManualApplicationSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

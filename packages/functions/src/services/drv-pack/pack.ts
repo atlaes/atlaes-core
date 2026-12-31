@@ -52,6 +52,15 @@ export type ReplyType = 'rueckantwort' | 'willenserklaerung' | 'none';
 export const AKTENZEICHEN_CUT_WARNING =
   'The Aktenzeichen is too long for section 4 of the V0901 and is cut there ("…"); complete it by hand. The cover letter shows it in full.';
 
+export const OWN_FORM_WARNING =
+  'The application form was prepared by hand and is enclosed as it was uploaded. Check that it carries the Aktenzeichen and every signature it needs.';
+
+export async function formByHand(pdf: Uint8Array): Promise<PDFDocument> {
+  const doc = await PDFDocument.create();
+  await appendPdfNormalizedToA4(doc, pdf);
+  return doc;
+}
+
 export const CERTIFIED_A1002_MISSING_WARNING =
   'No certified A1002 uploaded by the client: the unsigned pre-filled form was enclosed instead. Do not submit before the certified copy is on file.';
 
@@ -149,6 +158,8 @@ export interface PackInput {
    * certification and is enclosed only when no certified copy is on file.
    */
   certifiedA1002Pdf?: Uint8Array | null;
+  /** Prepared by hand; takes the place of the V0901 (manual-application). */
+  applicationPdf?: Uint8Array | null;
   /**
    * Papers signed again after a correction of the client's identity
    * (services/identity-correction-state.ts). They replace the generated
@@ -188,6 +199,8 @@ export interface PackManifest {
   replyType: ReplyType;
   totalPages: number;
   warnings: string[];
+  /** The form prepared by hand, instead of the V0901 (record id). */
+  ownFormId?: string;
   /** Two papers are crossed out; the firm puts the originals in. */
   paperOriginals?: boolean;
 }
@@ -239,6 +252,8 @@ export interface PackContents {
   abmeldung: boolean;
   payslip: boolean;
   idCopy: boolean;
+  /** Another form than the V0901, prepared by hand. */
+  ownForm?: boolean;
   extras?: string[];
 }
 
@@ -251,7 +266,10 @@ export function packDocumentsFor(
 ): Pick<PackDocument, 'key' | 'label'>[] {
   const docs = [
     { key: 'cover', label: 'Anschreiben' },
-    { key: 'v0901', label: 'V0901 Antrag auf Beitragserstattung' },
+    {
+      key: 'v0901',
+      label: `${c.ownForm ? '' : 'V0901 '}Antrag auf Beitragserstattung`,
+    },
     { key: 'a1310', label: 'A1310 Zahlungserklärung' },
     { key: 'poa', label: 'Vollmacht' },
   ];
@@ -323,6 +341,7 @@ export async function buildSubmissionPack(
     abmeldung: !!input.abmeldebestaetigungPdf,
     payslip: !!input.payslipPdf,
     idCopy: !!input.idCopyPdf,
+    ownForm: !!input.applicationPdf,
     extras: input.extraDocuments?.map((d) => d.label),
   });
   const add = async (key: string, pages: number) => {
@@ -344,38 +363,42 @@ export async function buildSubmissionPack(
   await renderCoverLetter(out, cover);
   await add('cover', 1);
 
-  // 2 V0901
+  // 2 V0901, or the form prepared by hand
   if (
+    !input.applicationPdf &&
     !v0901Representative(
       input.aktenzeichen,
       out.embedStandardFont(StandardFonts.Helvetica)
     ).complete
   )
     warnings.push(AKTENZEICHEN_CUT_WARNING);
-  const v0901 = await fillV0901({
-    vsnr: c.vsnr,
-    lastName: c.lastName,
-    firstName: c.firstName,
-    nameAffix: c.nameAffix,
-    namePrefix: c.namePrefix,
-    title: c.title,
-    birthName: c.birthName,
-    formerNames: c.formerNames,
-    dateOfBirth: c.dateOfBirth,
-    sex: c.sex,
-    citizenship: c.citizenshipLabel,
-    placeOfBirth: c.placeOfBirth,
-    street: c.street,
-    addressExtra: c.addressExtra,
-    postalCodeCity: `${c.postalCode} ${c.city}`,
-    country: c.countryLabel,
-    phone: c.phone,
-    dateLeftGermany: c.dateLeftGermany,
-    lastGermanAddress: c.lastGermanAddress,
-    aktenzeichen: input.aktenzeichen,
-    date: input.date,
-    defaults: v0901DefaultsFor(input),
-  });
+  if (input.applicationPdf) warnings.push(OWN_FORM_WARNING);
+  const v0901 = input.applicationPdf
+    ? await formByHand(input.applicationPdf)
+    : await fillV0901({
+        vsnr: c.vsnr,
+        lastName: c.lastName,
+        firstName: c.firstName,
+        nameAffix: c.nameAffix,
+        namePrefix: c.namePrefix,
+        title: c.title,
+        birthName: c.birthName,
+        formerNames: c.formerNames,
+        dateOfBirth: c.dateOfBirth,
+        sex: c.sex,
+        citizenship: c.citizenshipLabel,
+        placeOfBirth: c.placeOfBirth,
+        street: c.street,
+        addressExtra: c.addressExtra,
+        postalCodeCity: `${c.postalCode} ${c.city}`,
+        country: c.countryLabel,
+        phone: c.phone,
+        dateLeftGermany: c.dateLeftGermany,
+        lastGermanAddress: c.lastGermanAddress,
+        aktenzeichen: input.aktenzeichen,
+        date: input.date,
+        defaults: v0901DefaultsFor(input),
+      });
   await add('v0901', await appendDoc(out, v0901));
 
   const clientDate = (paper: 'a1310' | 'poa' | 'reply') =>

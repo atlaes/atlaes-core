@@ -29,6 +29,7 @@ import { checksOf, type A1002View } from './claim-checks';
 import { postedByDate } from './document-signing/pack-current';
 import { endedState, type EndedState } from './claim-ended';
 import { addCalendarMonths, todayIso } from './client-updates/schedule';
+import { held } from './manual-application/state';
 import { OpsSettingsService } from './ops-settings';
 import { todayBerlin } from './payout-flow/deadlines';
 import { guarded } from './staff-tasks/guarded';
@@ -180,7 +181,11 @@ async function settle(
       reason: 'A posting date is recorded for this application',
     });
   const ready =
-    !postedOn && !dated && (await readyToRelease(tx, claim.id, now));
+    !postedOn &&
+    !dated &&
+    (await readyToRelease(tx, claim.id, now)) &&
+    // It has the task "Prepare the application by hand" instead.
+    !(await held(claim, tx));
   // Between the daily runs only a task that is there is brought up to date.
   if (ready && (opts.daily || (await releaseTaskOpen(tx, claim.id))))
     await openReleaseTask(

@@ -105,6 +105,13 @@ import {
   type PackManifest,
 } from './drv-pack/pack';
 import {
+  firmStop,
+  formStateOf,
+  heldById,
+  ownFormFor,
+  refuseOtherForm,
+} from './manual-application/state';
+import {
   isoToday,
   releaseBlockMessage,
   releaseBlockWithPapers,
@@ -546,6 +553,7 @@ export async function releaseBlockOf(
   if (block) return block;
   if (await hasEffectiveWithdrawal(claim.id, exec)) return 'ended';
   if (await signaturesMissing(claim.id, exec)) return 'signatures_missing';
+  if (await heldById(claim.id, exec)) return 'manual_application';
   return !opts.duringCorrection && (await waitsForFirm(claim.id, exec))
     ? 'correction_hold'
     : null;
@@ -1576,7 +1584,8 @@ export class LawFirmService {
       this.holdStop(claim) ??
       outdated ??
       (await this.oldA1002Stop(claim)) ??
-      (await unsignedStop(claim));
+      (await unsignedStop(claim)) ??
+      (await firmStop(claim));
     const hold = isStopped(claim) ? await openCorrectionHold(claimId) : null;
     // Only DRV refunds have a DRV pack; VBL and bAV cases bring their own
     // package (L203 / Abfindung letters).
@@ -1957,6 +1966,7 @@ export class LawFirmService {
       abmeldung: has('abmeldung'),
       payslip: has('payslip'),
       idCopy: has('passport'),
+      ownForm: (await formStateOf(claim)).kind === 'by_hand',
     });
   }
 
@@ -2087,6 +2097,7 @@ export class LawFirmService {
       throw new Error(
         'Invalid download: the pack changed at the same moment; reload the case and try again'
       );
+    await refuseOtherForm(tx, now, pack.manifest);
     // Last: it writes the rule's answer down.
     await keepOriginalsWithPack(tx, now, pack.manifest);
     await tx
@@ -2379,6 +2390,9 @@ export class LawFirmService {
         citizenship: mapping.citizenshipIso!,
         residence: mapping.residenceIso!,
       });
+      const ownForm = await ownFormFor(claim, {
+        packExists: opts.preview && !!claim.submissionPackS3Key,
+      });
       const docs = await this.loadClaimAttachments(claim.id);
       // The client signs the PoA, A1310 and reply slip online (owner,
       // 13 Oct 2026); their signature and its date go into the pack.
@@ -2405,9 +2419,14 @@ export class LawFirmService {
         // The crossed-out pages last: they replace whatever is signed.
         renewed: { ...renewed.papers, ...originals?.papers },
         signedOn,
+        applicationPdf: ownForm?.pdf,
       });
       bytes = pack.pdf;
-      manifest = { ...pack.manifest, ...originals?.mark };
+      manifest = {
+        ...pack.manifest,
+        ...originals?.mark,
+        ...(ownForm ? { ownFormId: ownForm.recordId } : {}),
+      };
     }
 
     return { bytes, manifest };

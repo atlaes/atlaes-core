@@ -34,6 +34,7 @@ import { PayoutCustomerPanel } from '@/components/payout-customers/PayoutCustome
 import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
+import { ManualApplicationCard } from '@/components/ManualApplicationCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
 import { DocumentRemindersCard } from '@/components/DocumentRemindersCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
@@ -725,6 +726,7 @@ export default function ClaimDetailPage() {
               onChanged={invalidate}
             />
 
+            {isDrv && claim.status !== 'draft' && <ManualApplicationCard claimId={claim.id} wrap={(body) => <Section id="application-by-hand" title="Application by hand"><ClosedCaseLock control="manualApplication" note>{body}</ClosedCaseLock></Section>} onChanged={invalidate} />}
             {isDrv && claim.status !== 'draft' && <PaperOriginalsCard claimId={claim.id} wrap={(body) => <Section id="paper-originals" title="Paper originals">{body}</Section>} onChanged={invalidate} />}
 
             {isDrv && claim.status !== 'draft' && <DocumentSigningCard claimId={claim.id} onChanged={invalidate} wrap={(body) => <Section id="sign-again" title="Sign again"><ClosedCaseLock control="documentSigning" note>{body}</ClosedCaseLock></Section>} />}
