@@ -73,6 +73,13 @@ describe('friend referral screens', () => {
     const form = { note: 'By hand', partnerNotPaid: false, day: '' };
     expect(missingFor('late', r, form)).toMatch(/day/);
     expect(missingFor('late', r, { ...form, day: '2027-01-09' })).toBeNull();
+    expect(
+      missingFor(
+        'late',
+        { ...r, late: { ...late, approvedOn: '2027-01-08' } },
+        { ...form, day: '2027-01-07' }
+      )
+    ).toMatch(/before the approval/);
     const after = { ...form, day: '2027-01-10' };
     expect(missingFor('late', r, after)).toMatch(/words/);
     expect(

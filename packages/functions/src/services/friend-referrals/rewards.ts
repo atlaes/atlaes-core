@@ -553,8 +553,13 @@ export async function recordLatePayment(
   input: LatePayment,
   actorId: string
 ): Promise<void> {
-  if (!isIsoDate(input.settledOn) || input.settledOn > todayBerlin(new Date()))
+  if (!isIsoDate(input.settledOn))
     throw new FriendReferralError('Enter the day of the transfer', 400);
+  if (input.settledOn > todayBerlin(new Date()))
+    throw new FriendReferralError(
+      'The day of the transfer is in the future. Enter the day it was made.',
+      400
+    );
   await db.transaction(async (tx) => {
     const r = await lockReward(tx, id);
     if (!r) throw new FriendReferralError('Reward not found', 404);
@@ -564,6 +569,11 @@ export async function recordLatePayment(
     if (!late)
       throw new FriendReferralError(
         'This is only for a transfer made under an approval that ended because the refund is gone. Otherwise approve the reward and record it as paid.'
+      );
+    if (late.approvedOn && input.settledOn < late.approvedOn)
+      throw new FriendReferralError(
+        `The reward was approved on ${late.approvedOn}. The transfer cannot be from before that day.`,
+        400
       );
     const before = input.settledOn < late.goneOn;
     if (!before && !input.madeAnyway)

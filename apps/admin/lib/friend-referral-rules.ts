@@ -137,7 +137,10 @@ export const needsConfirmation = (
 /** Null: the form can be sent. */
 export function missingFor(
   action: RewardAction,
-  reward: { holdReasons: HoldReason[]; late?: { goneOn: string } | null },
+  reward: {
+    holdReasons: HoldReason[];
+    late?: { goneOn: string; approvedOn?: string | null } | null;
+  },
   form: {
     note: string;
     partnerNotPaid: boolean;
@@ -147,6 +150,8 @@ export function missingFor(
 ): string | null {
   if (action === 'settle') return form.day ? null : 'Enter the day.';
   if (action === 'late' && !form.day) return 'Enter the day.';
+  if (action === 'late' && form.day < (reward.late?.approvedOn ?? ''))
+    return 'The day is before the approval of the reward.';
   const needsNote = action !== 'approve' || reward.holdReasons.length > 0;
   if (needsNote && form.note.trim().length < 3) return 'Write the reason.';
   if (

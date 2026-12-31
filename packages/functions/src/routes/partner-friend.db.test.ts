@@ -413,6 +413,21 @@ describe('the decision', () => {
     expect((await decide(plain, text)).status).toBe(200);
   });
 
+  it('a case manager reports it on a closed case, and decides nothing', async () => {
+    const claimId = await order(await t.newUser(), 'creet');
+    await progress(claimId, 9000);
+    const path = `/api/admin/partners/claims/${claimId}/conflict`;
+    const sent = await call(caseManager, 'POST', path, {
+      reason: 'An older e-mail exists',
+    });
+    expect(sent.status).toBe(200);
+    expect(await tasks(claimId)).toEqual(['open']);
+    const text = { resolution: 'Creet stays' };
+    expect((await decide(claimId, text, caseManager)).status).toBe(403);
+    expect(await openHolds(claimId)).toHaveLength(1);
+    expect((await decide(claimId, text)).status).toBe(200);
+  });
+
   it('for the partner declines the reward and counts at once', async () => {
     const [all, counted] = await report('creet');
     const { user, claimId } = await both('creet', 9000);

@@ -1246,6 +1246,31 @@ describe('a transfer made before the refund was cancelled', () => {
     );
   });
 
+  it('not for a day before the approval or in the future', async () => {
+    const a = await ended(3);
+    for (const [settledOn, message] of [
+      ['2020-01-15', `approved on ${day(-10)}`],
+      [day(-11), `approved on ${day(-10)}`],
+      [day(1), 'in the future'],
+    ]) {
+      const res = await late(a, {
+        settledOn,
+        reason: 'Paid by hand',
+        madeAnyway: 'It really was',
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain(message);
+    }
+    expect(await rewardOf(a.f.id)).toMatchObject({
+      status: 'held',
+      settledOn: null,
+    });
+    // The day of the approval itself is fine.
+    expect(
+      (await late(a, { settledOn: day(-10), reason: 'Paid by hand' })).status
+    ).toBe(200);
+  });
+
   it('needs a confirmation in words when the day is not before it', async () => {
     const a = await ended(3);
     const body = { settledOn: day(-3), reason: 'Paid by hand' };
@@ -1265,6 +1290,10 @@ describe('a transfer made before the refund was cancelled', () => {
 
   it('also after the approval was taken back', async () => {
     const a = await approved();
+    await db
+      .update(friendRewards)
+      .set({ decidedAt: new Date(Date.now() - 2 * 86_400_000) })
+      .where(eq(friendRewards.id, a.id));
     await act(a.manager, a.id, 'decline', { note: 'Taken back' });
     const body = { settledOn: day(-1), reason: 'Paid by hand' };
     // The refund is still there: approve it again instead.
