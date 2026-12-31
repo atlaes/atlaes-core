@@ -1,9 +1,9 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { optionalAuthMiddleware } from '../middleware/auth';
-import { siteOf } from '../middleware/service-site';
+import { originOf, siteOf } from '../middleware/service-site';
 import { rateLimiter } from '../middleware/rate-limiter';
 import {
   ContractWithdrawalService,
@@ -12,9 +12,26 @@ import {
   WITHDRAWAL_NOT_FOUND_MESSAGE,
 } from '../services/contract-withdrawal';
 import { isOtherServiceClaim } from '../services/service-scope';
+import { otherSite } from '../utils/site-service';
 import { recordSentMail } from '../services/contact-history/sent-mail';
 
 const withdrawals = new Hono();
+
+/**
+ * A contract of the other service is withdrawn from on its own site. Which
+ * one that is, is only said to who identified the contract; anybody else
+ * gets the usual answer. Null: nothing to say, go on.
+ */
+async function otherSiteRefusal(
+  c: Context,
+  input: Parameters<typeof ContractWithdrawalService.identify>[0]
+): Promise<string | null> {
+  const site = siteOf(c);
+  if (!site || !(await isOtherServiceClaim(site, input.claimId))) return null;
+  return (await ContractWithdrawalService.identify(input))
+    ? otherSite(site, originOf(c)).withdrawal
+    : WITHDRAWAL_NOT_FOUND_MESSAGE;
+}
 
 // ============================================================
 // Validation Schemas
@@ -57,13 +74,16 @@ withdrawals.post(
     try {
       const input = c.req.valid('json');
       const user = c.get('user'); // set when a valid token is sent
-      // A contract of the other service is withdrawn from on its own site.
-      const contract = (await isOtherServiceClaim(siteOf(c), input.claimId))
-        ? null
-        : await ContractWithdrawalService.identify({
-            ...input,
-            actorUserId: user?.id,
-          });
+      const refusal = await otherSiteRefusal(c, {
+        ...input,
+        actorUserId: user?.id,
+      });
+      if (refusal) return c.json({ success: false, error: refusal }, 404);
+
+      const contract = await ContractWithdrawalService.identify({
+        ...input,
+        actorUserId: user?.id,
+      });
 
       if (!contract) {
         // Never reveal which field (or whether the claim) matched.
@@ -97,8 +117,14 @@ withdrawals.post(
       const body = c.req.valid('json');
       const user = c.get('user'); // undefined on the public path
 
-      if (await isOtherServiceClaim(siteOf(c), body.claimId))
-        throw new WithdrawalNotFoundError();
+      const refusal = await otherSiteRefusal(c, {
+        claimId: body.claimId,
+        fullName: body.fullName ?? '',
+        email: body.email ?? '',
+        pensionTypeOrInstitution: body.pensionTypeOrInstitution ?? '',
+        actorUserId: user?.id,
+      });
+      if (refusal) return c.json({ success: false, error: refusal }, 404);
 
       const result = await ContractWithdrawalService.confirm({
         claimId: body.claimId,

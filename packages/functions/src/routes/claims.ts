@@ -3,7 +3,7 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { logger } from '../utils/logger';
 import { authMiddleware } from '../middleware/auth';
-import { siteOf } from '../middleware/service-site';
+import { originOf, siteOf } from '../middleware/service-site';
 import { validateUuidParams } from '../middleware/validate-uuid';
 import { clientIp } from '../middleware/rate-limiter';
 import {
@@ -46,7 +46,7 @@ import {
 import { MAX_CLAIM_EMPLOYERS } from '../utils/employers';
 import { CLAIM_ENTRIES } from '../services/service-events';
 import { lateSpouseSchema } from '../services/survivor-claim';
-import { onSite } from '../services/service-scope';
+import { onSite, otherSiteOf } from '../services/service-scope';
 import { ClaimPdfService } from '../services/claim-pdf';
 import { recordSentMail } from '../services/contact-history/sent-mail';
 import { mailBrandForClaim } from '../services/mail-brand';
@@ -508,13 +508,13 @@ claims.get('/', authMiddleware, async (c) => {
   try {
     const user = c.get('user');
     const site = siteOf(c);
-    const userClaims = (
-      await ClaimsApplicationService.getUserClaims(user.id)
-    ).filter((claim) => onSite(site, claim));
+    const all = await ClaimsApplicationService.getUserClaims(user.id);
+    const userClaims = all.filter((claim) => onSite(site, claim));
 
     return c.json({
       success: true,
       claims: await withAccountStatus(userClaims),
+      otherSite: otherSiteOf(site, originOf(c), all),
     });
   } catch (error) {
     logger.error('Get claims error:', error);

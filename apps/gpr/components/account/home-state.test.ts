@@ -298,6 +298,13 @@ describe('the case of the overview', () => {
     expect(shownCase(data, company)).toBe(refund);
   });
 
+  it('names its case while the company pension has the payout', () => {
+    const data = home({ caseId: refund, companyPayout: company });
+    expect(data.companyPayout).toBe(company);
+    expect(shownCase(data)).toBe(refund);
+    expect(home({ caseId: refund }).companyPayout).toBeNull();
+  });
+
   it('keeps its links as they are for the only claim', () => {
     const data = home({ caseId: refund });
     for (const looked of [null, refund]) {

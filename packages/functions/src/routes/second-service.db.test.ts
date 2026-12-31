@@ -16,9 +16,9 @@ import {
   contractWithdrawals,
 } from '../drizzle/schema/claims';
 import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
-import { ClientUpdatesService } from '../services/client-updates';
 import { clearPayoutAccountCache } from '../services/payout-accounts';
 import * as updateMails from '../services/client-updates/emails/send';
+import { WITHDRAWAL_NOT_FOUND_MESSAGE } from '../services/contract-withdrawal';
 import { PaymentService } from '../services/payment';
 import { PayoutEmailService } from '../services/payout-emails';
 import * as send from '../services/payout-emails/send';
@@ -141,6 +141,20 @@ describe('the claims of each site', () => {
     expect((await call(g, GPR, `/claims/${own}`)).status).toBe(200);
   });
 
+  it('says where the claims of the other service are', async () => {
+    const other = async (p: Person, site: string | null) =>
+      ((await (await call(p, site, '/claims')).json()) as any).otherSite;
+    const p = await person();
+    await claim(p, 'bav_cashout');
+    expect(await listed(p, GPR)).toEqual([]);
+    expect(await other(p, GPR)).toMatchObject({
+      name: 'CompanyPension',
+      url: COMPANY,
+    });
+    expect(await other(p, COMPANY)).toBeNull();
+    expect(await other(p, null)).toBeNull();
+  });
+
   it.each([
     ['a company pension from the GPR site', GPR, () => bav, () => drv],
     ['a VBL refund from the GPR site', GPR, () => vbl, () => drv],
@@ -246,16 +260,34 @@ describe('the claims of each site', () => {
       email: p.email,
       pensionTypeOrInstitution: 'Example',
     });
-    for (const [site, id] of [
-      [COMPANY, d],
-      [GPR, b],
+    const answer = async (
+      who: Person | null,
+      site: string,
+      step: string,
+      body: object
+    ) => {
+      const res = await call(who, site, `/withdrawals/${step}`, 'POST', body);
+      return [res.status, ((await res.json()) as any).error];
+    };
+    for (const [site, id, url] of [
+      [COMPANY, d, GPR],
+      [GPR, b, COMPANY],
     ])
-      for (const who of [p, null])
-        for (const step of ['identify', 'confirm'])
-          expect(
-            (await call(who, site, `/withdrawals/${step}`, 'POST', input(id)))
-              .status
-          ).toBe(404);
+      for (const step of ['identify', 'confirm']) {
+        // Refused, with the way to the right site.
+        for (const who of [p, null]) {
+          const [status, error] = await answer(who, site, step, input(id));
+          expect(status).toBe(404);
+          expect(error).toContain(`${url}/withdraw-contract`);
+        }
+        // Not for somebody who did not identify the contract.
+        expect(
+          await answer(null, site, step, {
+            ...input(id),
+            email: 'someone-else@example.com',
+          })
+        ).toEqual([404, WITHDRAWAL_NOT_FOUND_MESSAGE]);
+      }
     expect(
       await db
         .select()
@@ -322,23 +354,17 @@ describe('the account of the GPR site', () => {
       expect((await call(p, COMPANY, `/account/${path}`)).status).toBe(404);
   });
 
-  it('opens on the refund, and never falls back to the company pension', async () => {
+  it('opens on the submitted refund, not on the company pension', async () => {
     const p = await person();
     const b = await claim(p, 'bav_cashout');
     // Only that service: its payout is authorised here, as before.
     expect(await shown(p, '/account/case')).toBe(b);
     expect(await shown(p, '/account/payout')).toBe(b);
 
+    // A draft displaces nothing.
     const d = await claim(p, 'drv_refund', 'draft');
-    expect(await shown(p, '/account/case')).toBe(404);
-    expect(await shown(p, '/account/payout')).toBe(404);
-    await expect(
-      ClientUpdatesService.uploadLetter(
-        p.id,
-        new File(['x'], 'letter.pdf', { type: 'application/pdf' }),
-        { claimId: b }
-      )
-    ).rejects.toThrow('No application found');
+    expect(await shown(p, '/account/case')).toBe(b);
+    expect(await shown(p, '/account/payout')).toBe(b);
 
     await db
       .update(claimsTable)
@@ -354,6 +380,81 @@ describe('the account of the GPR site', () => {
     expect(await shown(p, '/account/payout')).toBe(d);
     // Named by the link of its payout e-mail.
     expect(await shown(p, `/account/payout?claim=${b}`)).toBe(b);
+  });
+
+  const release = (claimId: string, status: 'open' | 'signed') =>
+    db.insert(payoutReleases).values({
+      claimId,
+      amountReceivedEur: '5000.00',
+      valueDate: todayBerlin(),
+      feeEur: '487.50',
+      feeCapped: false,
+      lawFirmFeeEur: '178.50',
+      atlaesShareEur: '309.00',
+      clientAmountEur: '4512.50',
+      status,
+      signedAt: status === 'signed' ? new Date() : null,
+      matchedAt: new Date(),
+    });
+  const setRelease = (claimId: string, status: string) =>
+    db
+      .update(payoutReleases)
+      .set({ status, signedAt: new Date() })
+      .where(eq(payoutReleases.claimId, claimId));
+
+  it.each(['bav_cashout', 'vbl_refund'] as const)(
+    'keeps the payout link of a %s claim after a refund was started',
+    async (kind) => {
+      const p = await person();
+      const b = await claim(p, kind);
+      await release(b, 'open');
+      expect(await shown(p, '/account/payout')).toBe(b);
+
+      const res = await call(p, GPR, '/claims', 'POST', {
+        caseType: 'drv_refund',
+      });
+      const d = ((await res.json()) as any).claim.id as string;
+      claimIds.push(d);
+      expect(await shown(p, '/account/payout')).toBe(b);
+      expect(await shown(p, `/account/payout?claim=${b}`)).toBe(b);
+      expect(await shown(p, '/account/case')).toBe(b);
+
+      // Submitted, without a payout: the link still means the other claim,
+      // also once that one is signed. The overview names it.
+      await db
+        .update(claimsTable)
+        .set({ status: 'submitted' })
+        .where(eq(claimsTable.id, d));
+      const overview = async () =>
+        (await (await call(p, GPR, '/account/case')).json()) as any;
+      expect(await shown(p, '/account/payout')).toBe(b);
+      expect(await overview()).toMatchObject({ claimId: d, companyPayout: b });
+      await setRelease(b, 'signed');
+      expect(await shown(p, '/account/payout')).toBe(b);
+
+      // The refund's own payout comes first, unless only the other is open.
+      await release(d, 'open');
+      expect(await shown(p, '/account/payout')).toBe(d);
+      expect(await overview()).toMatchObject({
+        claimId: d,
+        companyPayout: null,
+      });
+      await setRelease(d, 'signed');
+      await setRelease(b, 'open');
+      expect(await shown(p, '/account/payout')).toBe(b);
+    }
+  );
+
+  it('opens the refund with the open payout, of two', async () => {
+    const p = await person();
+    const open = await claim(p, 'drv_refund');
+    const done = await claim(p, 'drv_refund');
+    await release(open, 'open');
+    await release(done, 'signed');
+    expect(await shown(p, '/account/payout')).toBe(open);
+    await setRelease(open, 'signed');
+    await setRelease(done, 'open');
+    expect(await shown(p, '/account/payout')).toBe(done);
   });
 
   it('shows no payout of somebody else', async () => {

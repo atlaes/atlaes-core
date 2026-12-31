@@ -50,3 +50,64 @@ export function siteServiceOf(
   if (host === hostOf(gprSite) || GPR_HOSTS.includes(host)) return 'gpr';
   return COMPANY_PENSION_HOSTS.includes(host) ? 'company_pension' : null;
 }
+
+/** The two sites per stage; the first entry is production. */
+const SITES: Record<SiteService, { name: string; urls: string[] }> = {
+  gpr: {
+    name: 'Germany Pension Refund',
+    urls: [
+      'https://www.germanypensionrefund.com',
+      'https://staging.gpr.atlaes.de',
+      'http://localhost:3002',
+    ],
+  },
+  company_pension: {
+    name: 'CompanyPension',
+    urls: [
+      'https://companypension.de',
+      'https://staging.vbl.atlaes.de',
+      'http://localhost:3000',
+    ],
+  },
+};
+
+/**
+ * A contract withdrawal declared on the wrong site. For the lawyer to
+ * confirm; the only place with this wording.
+ */
+export const WITHDRAWAL_OTHER_SITE_TEXT =
+  'This contract is with {{site}}, so it cannot be withdrawn from here. Please declare your withdrawal on the {{site}} website: {{url}}';
+
+export interface OtherSite {
+  name: string;
+  url: string;
+  /** What to tell a client who wants to withdraw from a contract there. */
+  withdrawal: string;
+}
+
+/** The other service's site, of the stage the request came from. */
+export function otherSite(
+  site: SiteService,
+  origin: string | null | undefined,
+  gprSite: string | undefined = process.env.GPR_FRONTEND_URL
+): OtherSite {
+  const other = site === 'gpr' ? 'company_pension' : 'gpr';
+  const host = hostOf(origin) ?? '';
+  const stage = /^(localhost|127\.)/.test(host)
+    ? 2
+    : host.startsWith('staging.')
+      ? 1
+      : 0;
+  const { name, urls } = SITES[other];
+  const url = ((other === 'gpr' && gprSite?.trim()) || urls[stage]).replace(
+    /\/+$/,
+    ''
+  );
+  return {
+    name,
+    url,
+    withdrawal: WITHDRAWAL_OTHER_SITE_TEXT.split('{{site}}')
+      .join(name)
+      .replace('{{url}}', `${url}/withdraw-contract`),
+  };
+}

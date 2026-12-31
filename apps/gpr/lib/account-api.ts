@@ -159,6 +159,8 @@ export interface AccountCaseRef {
 export interface AccountCase {
   /** All of them, this one too; empty for every ordinary account. */
   cases: AccountCaseRef[];
+  /** The company pension claim of the account whose payout is to be seen. */
+  companyPayout: string | null;
   caseId: string;
   stage: AccountStage;
   /** The client ended the application: no work and no updates follow. */
@@ -527,6 +529,7 @@ export function normalizeAccountCase(raw: unknown): AccountCase {
     cases: arr(r.cases)
       .map(caseRefOf)
       .filter((c): c is AccountCaseRef => c !== null),
+    companyPayout: str(r.companyPayout),
     caseId: str(r.caseId) || str(r.claimId) || '',
     stage,
     stopped: r.stopped === true,

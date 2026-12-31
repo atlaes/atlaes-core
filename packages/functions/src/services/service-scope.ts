@@ -4,10 +4,16 @@
  * and bAV claims.
  */
 
-import { and, eq, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, ne } from 'drizzle-orm';
 import { db } from '../utils/db';
-import type { SiteService } from '../utils/site-service';
+import {
+  otherSite,
+  type OtherSite,
+  type SiteService,
+} from '../utils/site-service';
 import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
+import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
+import { readinessGated, releaseOpenToClient } from './payout-flow/readiness';
 import { serviceOfCase } from './service-events';
 
 type CaseKind = Parameters<typeof resolveCaseType>[0];
@@ -39,25 +45,93 @@ export async function isOtherServiceClaim(
 }
 
 /**
- * What the GPR account (`/account`, `/account/payout`) works on when nothing
- * names a claim. As soon as the client has a pension refund there, also one
- * they only started, it is never a CompanyPension claim. A client without
- * one keeps theirs: CompanyPension payouts are authorised on these screens.
+ * What the GPR account (`/account`) works on: never a CompanyPension claim
+ * next to a submitted pension refund. A draft displaces nothing, and a client
+ * without a refund keeps their claim: CompanyPension payouts are authorised
+ * on these screens.
  */
-export async function gprAccountCases<T extends CaseKind>(
-  userId: string,
+export function gprAccountCases<T extends CaseKind>(
   /** The client's visible claims without drafts. */
   submitted: T[]
-): Promise<T[]> {
+): T[] {
   const gpr = submitted.filter((c) => onSite('gpr', c));
-  if (gpr.length || !submitted.length) return gpr;
-  const drafts: CaseKind[] = await db
-    .select(KIND_COLUMNS)
-    .from(claimsTable)
-    .where(
-      and(eq(claimsTable.userId, userId), eq(claimsTable.status, 'draft'))
+  return gpr.length ? gpr : submitted;
+}
+
+type PayoutKind = CaseKind &
+  Parameters<typeof readinessGated>[0] & { id: string };
+
+/** 2: an open payout, 1: something else the client can see, 0: nothing. */
+async function payoutStandings(
+  claims: PayoutKind[]
+): Promise<(claim: PayoutKind) => number> {
+  const ids = claims.map((c) => c.id);
+  const [releases, decisions] = await Promise.all([
+    db
+      .select()
+      .from(payoutReleases)
+      .where(inArray(payoutReleases.claimId, ids)) as Promise<
+      (typeof payoutReleases.$inferSelect)[]
+    >,
+    db
+      .select({ claimId: payoutDecisions.claimId })
+      .from(payoutDecisions)
+      .where(
+        and(
+          inArray(payoutDecisions.claimId, ids),
+          isNotNull(payoutDecisions.publishedAt)
+        )
+      ) as Promise<{ claimId: string }[]>,
+  ]);
+  return (c) => {
+    const gated = readinessGated(c);
+    const shown = releases.filter(
+      (r) => r.claimId === c.id && releaseOpenToClient(gated, r)
     );
-  return drafts.some((c) => onSite('gpr', c)) ? [] : submitted;
+    if (shown.some((r) => r.status === 'open')) return 2;
+    const decided = !gated && decisions.some((d) => d.claimId === c.id);
+    return shown.length || decided ? 1 : 0;
+  };
+}
+
+/** The first of these claims with an open payout. */
+export async function withOpenPayout<T extends PayoutKind>(
+  claims: T[]
+): Promise<T | undefined> {
+  const standing = await payoutStandings(claims);
+  return claims.find((c) => standing(c) === 2);
+}
+
+/**
+ * The CompanyPension claim a payout link without a claim is about: links
+ * sent while it was the client's only claim name none. That is so when it
+ * has an open payout and the pension refunds have none, or when it has one
+ * the client already dealt with (or a decision to review) and they have
+ * nothing to show yet. Else null: the refund comes first.
+ */
+export async function companyPayoutFirst<T extends PayoutKind>(
+  /** The client's visible claims without drafts, the newest first. */
+  submitted: T[]
+): Promise<T | null> {
+  const company = submitted.filter((c) => !onSite('gpr', c));
+  if (!company.length || submitted.length < 2) return null;
+  const standing = await payoutStandings(submitted);
+  const refunds = Math.max(
+    0,
+    ...submitted.filter((c) => onSite('gpr', c)).map(standing)
+  );
+  const best = company.reduce((a, b) => (standing(b) > standing(a) ? b : a));
+  return standing(best) > refunds ? best : null;
+}
+
+/** On a client site: where the client's claims of the other service are. */
+export function otherSiteOf(
+  site: SiteService | null,
+  origin: string | null | undefined,
+  claims: CaseKind[]
+): OtherSite | null {
+  if (!site || claims.every((c) => onSite(site, c))) return null;
+  return otherSite(site, origin);
 }
 
 /**

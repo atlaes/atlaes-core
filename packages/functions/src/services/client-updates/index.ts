@@ -267,7 +267,7 @@ import {
   uploadForRequest,
   type AccountRequest,
 } from '../client-requests/client';
-import { gprAccountCases } from '../service-scope';
+import { companyPayoutFirst, gprAccountCases } from '../service-scope';
 
 // ---------------------------------------------------------------------------
 // URLs
@@ -565,6 +565,11 @@ export interface AccountCaseRef {
 export interface AccountPanel {
   claimId: string;
   cases: AccountCaseRef[];
+  /**
+   * The client's CompanyPension claim whose payout a link without a claim
+   * opens now, instead of this case's.
+   */
+  companyPayout: string | null;
   stage: ReturnType<typeof stageFor>;
   /** The client ended it themselves: no work and no updates follow. */
   stopped: boolean;
@@ -5073,8 +5078,8 @@ export class ClientUpdatesService {
    *    closed claim is a leftover and does not count;
    * 4. the newest.
    *
-   * Never a CompanyPension claim once the client has a pension refund here,
-   * also one they only started (service-scope.ts).
+   * Never a CompanyPension claim next to a submitted pension refund, also
+   * not a named one (service-scope.ts).
    *
    * An account with an invited payout customer's case shows the case the
    * client asked for (`claimId`, or the one of an open `requestId`; anything
@@ -5115,6 +5120,11 @@ export class ClientUpdatesService {
 
   /** Newest first; no drafts and no payout nobody was invited to yet. */
   private static async visibleCases(userId: string): Promise<ClaimCaseRow[]> {
+    return gprAccountCases(await this.submittedCases(userId));
+  }
+
+  /** The same, of both services. */
+  private static async submittedCases(userId: string): Promise<ClaimCaseRow[]> {
     const rows: ClaimCaseRow[] = await db
       .select()
       .from(claimCase)
@@ -5127,10 +5137,7 @@ export class ClientUpdatesService {
       )
       .orderBy(desc(claimCase.updatedAt));
     const hidden = await uninvitedCases(rows);
-    return gprAccountCases(
-      userId,
-      rows.filter((r) => !hidden.has(r.id))
-    );
+    return rows.filter((r) => !hidden.has(r.id));
   }
 
   private static async payoutCases(rows: ClaimCaseRow[]) {
@@ -5506,6 +5513,10 @@ export class ClientUpdatesService {
     return {
       claimId: row.id,
       cases: await this.accountCases(userId),
+      companyPayout: isClientUpdateCase(row)
+        ? ((await companyPayoutFirst(await this.submittedCases(userId)))?.id ??
+          null)
+        : null,
       stage,
       stopped,
       closed,

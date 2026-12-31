@@ -139,7 +139,11 @@ import {
   uninvitedCases,
   type PayoutCaseView,
 } from './client-cases';
-import { gprAccountCases, payoutLinkQuery } from '../service-scope';
+import {
+  companyPayoutFirst,
+  payoutLinkQuery,
+  withOpenPayout,
+} from '../service-scope';
 import { clientDueEur } from './due';
 import {
   buildRefundBreakdown,
@@ -960,11 +964,11 @@ export class PayoutFlowService {
   /**
    * The client's payout claim. The escrow payout exists for DRV refunds
    * only, so a DRV refund wins over a more recently touched VBL or bAV
-   * claim of the same account; among several, the one that has a payout
-   * decision, then the most recently updated.
+   * claim of the same account; among several, the one with an open payout,
+   * then one that has a payout decision, then the most recently updated.
    *
-   * A client with a pension refund that is still a draft gets no VBL or bAV
-   * claim instead (service-scope.ts).
+   * A VBL or bAV claim comes first while only it has a payout: the links
+   * sent before the refund was submitted name no claim (service-scope.ts).
    *
    * `claimId`: the case the client chose or was invited to; it has to be
    * theirs, and may be a CompanyPension claim: the links of its payout
@@ -981,10 +985,11 @@ export class PayoutFlowService {
       if (!own) throw new PayoutFlowError('No application found', 404);
       return own;
     }
-    const own = await gprAccountCases(userId, submitted);
-    const cases = await payoutCasesOf(own);
+    const company = await companyPayoutFirst(submitted);
+    if (company) return company;
+    const cases = await payoutCasesOf(submitted);
     if (cases?.length) return cases[0].claim;
-    const drv = own.filter((r) => resolveCaseType(r) === 'drv_refund');
+    const drv = submitted.filter((r) => resolveCaseType(r) === 'drv_refund');
     let row: ClaimRow | undefined = drv[0];
     if (drv.length > 1) {
       const withDecision = await db
@@ -1000,9 +1005,10 @@ export class PayoutFlowService {
           )
         );
       const ids = new Set(withDecision.map((d) => d.claimId));
-      row = drv.find((r) => ids.has(r.id)) ?? drv[0];
+      row =
+        (await withOpenPayout(drv)) ?? drv.find((r) => ids.has(r.id)) ?? drv[0];
     }
-    row = row ?? own[0];
+    row = row ?? submitted[0];
     if (!row) throw new PayoutFlowError('No application found', 404);
     return row;
   }
@@ -3493,7 +3499,10 @@ export class PayoutFlowService {
       report,
       history: gated ? await this.refundHistory(claim, rows) : [],
       cases,
-      choose: !claimId && cases.length > 1,
+      choose:
+        !claimId &&
+        cases.length > 1 &&
+        cases.some((c) => c.claimId === claim.id),
     };
   }
 

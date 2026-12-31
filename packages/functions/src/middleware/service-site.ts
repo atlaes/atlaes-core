@@ -12,8 +12,10 @@ import { isOtherServiceClaim } from '../services/service-scope';
 import { siteServiceOf } from '../utils/site-service';
 import { authMiddleware } from './auth';
 
-export const siteOf = (c: Context) =>
-  siteServiceOf(c.req.header('origin') ?? c.req.header('referer'));
+export const originOf = (c: Context) =>
+  c.req.header('origin') ?? c.req.header('referer');
+
+export const siteOf = (c: Context) => siteServiceOf(originOf(c));
 
 /** 401 comes first, so nobody learns from the answer which ids exist. */
 const notFound = (c: Context, error: string) =>

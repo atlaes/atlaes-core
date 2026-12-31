@@ -66,6 +66,7 @@ export const CASES_COPY = {
   checking: 'We are checking the figures',
   open: 'Open',
   asked: 'We asked you for something',
+  companyPension: 'Payout of your company pension',
 };
 
 /** Payouts of the case (Figma G14); labels other than the spec's are chrome. */
