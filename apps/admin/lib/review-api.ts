@@ -20,6 +20,7 @@ export type ReleaseBlock =
   | 'review_changes_requested'
   | 'survivor_pack'
   | 'file_from'
+  | 'posting_recorded'
   | 'files_changed'
   | 'pack_data_missing'
   | 'office_unknown'

@@ -51,6 +51,8 @@ import {
   postedKeys,
 } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
+import { reviewAfterCorrections } from './client-requests/store';
+import { isPosted } from './document-signing/pack-current';
 import { gprGateOf } from './firm-release';
 import { LawFirmService } from './law-firm';
 import { PackVersionsService } from './pack-versions';
@@ -517,6 +519,7 @@ export class CorrectionHoldsService {
       if (hold.firmAnswer === 'posted')
         mustBeAble(actor, 'correction_holds.settle');
       const posted = input.answer === 'posted';
+      const counted = await isPosted(claim, tx);
       const version = posted
         ? (input.postedVersion ?? hold.downloadedVersion)
         : null;
@@ -565,6 +568,9 @@ export class CorrectionHoldsService {
           await checkAgain(tx, claimId, actor.id);
         }
       }
+      // Requests that ended while it counted as posted left the check alone.
+      if (counted && !(await isPosted(claim, tx)))
+        await reviewAfterCorrections(tx, claimId, actor.id);
       const by = { actorId: actor.id, reason: 'The law firm answered' };
       if ((posted || input.copiesSetAside) && claim.lawFirmStoppedAt)
         await closeForSource(

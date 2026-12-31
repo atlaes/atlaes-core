@@ -27,6 +27,7 @@ import { auditLogs, users } from '../drizzle/schema/shared';
 import type { A1002Age } from './claim-check-rules';
 import { checksOf, filesChanged, type ClaimChecks } from './claim-checks';
 import { releaseBlockMessage, type ReleaseBlock } from './claim-review-rules';
+import { postedByDate } from './document-signing/pack-current';
 import { endStop, isStopped } from './firm-stop';
 import { syncSignatureTask } from './identity-signature-task';
 import { gateInputOf, officeOf, releaseBlockOf } from './law-firm';
@@ -75,17 +76,28 @@ export async function gprGateOf(
 ): Promise<GprGate> {
   const checks = await checksOf(row, opts.tx ?? db, asOf);
   const ordinary = await releaseBlockOf(row, asOf, opts);
+  const no = (block: ReleaseBlock, why: string): GprGate => ({
+    block,
+    message: `Invalid release: ${why}`,
+    checks,
+  });
+  // A posting date staff recorded says that the application is at the pension
+  // office. So nothing is signed again for it (document-signing), and it does
+  // not go to the firm as a first filing either: both ask `postedByDate`.
+  if (
+    !(ordinary && ['draft', 'ended', 'not_law_firm'].includes(ordinary)) &&
+    (await postedByDate([row.id], opts.tx ?? db)).has(row.id)
+  )
+    return no(
+      'posting_recorded',
+      'a posting date is recorded for this application, so it counts as posted: nothing is signed again, and it does not go to the law firm as a new application'
+    );
   if (ordinary)
     return {
       block: ordinary,
       message: releaseBlockMessage(ordinary, gateInputOf(row, asOf)),
       checks,
     };
-  const no = (block: ReleaseBlock, why: string): GprGate => ({
-    block,
-    message: `Invalid release: ${why}`,
-    checks,
-  });
   if (checks.changedSinceApproval)
     return no(
       'files_changed',

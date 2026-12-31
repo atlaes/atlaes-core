@@ -60,6 +60,36 @@ export const unseenWarnings = (
       !seen.some((s) => idOf(s) === idOf(w))
   );
 
+/** Every warning of the step as it stands now, the seen ones included. */
+export const stepWarnings = (
+  view: IntakeView | null | undefined,
+  step: ClaimStepName
+): IntakeWarning[] => unseenWarnings(view, step, []);
+
+/** What each warning is about; 'passportFile' and 'localPension' are no
+ *  text fields of the form. */
+const WARNING_FIELDS: Record<string, readonly string[]> = {
+  national_id: ['passportFile'],
+  expired_passport: ['passportFile', 'passportExpiryDate'],
+  po_box: ['addressLine1', 'addressLine2'],
+  paying_abroad: ['country', 'localPension'],
+};
+
+/**
+ * The client changed these fields: their warnings go from the screen and
+ * count as not seen, so one that still applies is shown at the next
+ * "continue".
+ */
+export const withoutChanged = (
+  shown: IntakeWarning[],
+  fields: readonly string[]
+): IntakeWarning[] => {
+  const left = shown.filter(
+    (w) => !WARNING_FIELDS[w.key]?.some((f) => fields.includes(f))
+  );
+  return left.length === shown.length ? shown : left;
+};
+
 export const PLACE_OF_BIRTH_HINT =
   'If your document does not show it, please type the town or city where you were born.';
 

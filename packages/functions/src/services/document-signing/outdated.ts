@@ -18,7 +18,9 @@ export async function withdrawOutdated(
   claimId: string,
   /** The documents that need a new signature now. */
   missing: string[],
-  actorId: string | null
+  actorId: string | null,
+  /** Then its place in the ATLAES check stays as it is. */
+  posted: boolean
 ): Promise<Map<string, Date>> {
   const waiting = (await versionsOf(claimId, tx)).filter(
     (v) => v.state === 'waiting'
@@ -55,7 +57,8 @@ export async function withdrawOutdated(
     reason
   );
   for (const id of new Set(withdrawn.map((v) => v.requestId)))
-    if (id && isOpen(id)) await closeRequest(tx, id, { actorId }, reason);
+    if (id && isOpen(id))
+      await closeRequest(tx, id, { actorId }, reason, { keepReview: posted });
   return new Map(
     waiting
       .filter((v) => !withdrawn.includes(v))

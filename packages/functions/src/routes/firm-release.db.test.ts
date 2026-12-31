@@ -33,6 +33,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { A1002_DECISIONS } from '../services/claim-check-rules';
 import { ClaimHoldService } from '../services/claim-holds';
 import { ClaimReviewService } from '../services/claim-review';
+import { ClientUpdatesService } from '../services/client-updates';
 import { IDENTITY_CHANGE_UNCHECKED } from '../services/claim-review-rules';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
@@ -485,6 +486,34 @@ describe('approval (task 50)', () => {
 describe('release to the law firm (task 51)', () => {
   const ready = (extra: Partial<typeof claimsTable.$inferInsert> = {}) =>
     makeClaim({ reviewStatus: 'approved', ...extra });
+
+  it('not with a posting date that staff recorded, and it says why', async () => {
+    const id = await ready();
+    await ClaimReviewService.runDaily();
+    expect(await releaseTasks(id)).toMatchObject([{ status: 'open' }]);
+    await ClientUpdatesService.recordSubmission(
+      id,
+      { date: today },
+      { id: ids.manager, email: 'manager@example.com' }
+    );
+    // Not "a signature is missing": nobody can give one for it.
+    await db
+      .update(claimsTable)
+      .set({ currentAddressLine1: '2 Example Road' })
+      .where(eq(claimsTable.id, id));
+    const refused = await release(id);
+    expect(JSON.stringify(refused.body)).toMatch(
+      /a posting date is recorded for this application/
+    );
+    expect((await row(id)).lawFirmReleasedAt).toBeNull();
+    expect((await ClaimReviewService.getState(id)).release).toMatchObject({
+      block: 'posting_recorded',
+      released: false,
+    });
+    // No reminder to release it either.
+    await ClaimReviewService.runDaily();
+    expect(await releaseTasks(id)).toMatchObject([{ status: 'done' }]);
+  });
 
   /** Everything in the platform that may run on a claim ready to go. */
   const AUTOMATIC: [string, (id: string) => Promise<unknown>, object?][] = [

@@ -47,6 +47,7 @@ import * as drvPack from '../services/drv-pack/pack';
 import { signaturesMissing } from '../services/identity-correction-state';
 import { LawFirmService } from '../services/law-firm';
 import { releaseByPerson } from '../services/firm-release';
+import { ClientUpdatesService } from '../services/client-updates';
 import { passChecks } from '../test/review-checks';
 import files from './files';
 import lawFirm from './law-firm';
@@ -598,6 +599,58 @@ describe('with the law firm', () => {
     expect(await openTasks(id)).toContain(
       'Posted before the correction: decide how to correct it'
     );
+  });
+});
+
+describe('posted, recorded by staff only', () => {
+  const POSTED = 'Posted before the correction: decide how to correct it';
+  const record = (id: string) =>
+    ClientUpdatesService.recordSubmission(
+      id,
+      { date: '2026-06-15' },
+      { id: managerId, email: 'manager@example.com' }
+    );
+
+  it('keeps pack, release and approval; a manager decides', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    await record(id);
+    const before = await claimOf(id);
+    const preview = await admin(id, '/preview', birth);
+    expect(preview.body.identity).toMatchObject({
+      stage: 'posted',
+      signed: [],
+    });
+    const state = await saved(id);
+    expect(state.stage).toBe('posted');
+    expect(state.history[0]).toMatchObject({ stage: 'posted', signed: [] });
+    expect(await claimOf(id)).toMatchObject({
+      dateOfBirth: '1990-03-21',
+      lawFirmSubmittedAt: null,
+      lawFirmReleasedAt: before.lawFirmReleasedAt,
+      submissionPackS3Key: before.submissionPackS3Key,
+      reviewStatus: 'approved',
+      lawFirmStoppedAt: null,
+    });
+    const [{ holdId }] = await rowsOf(id);
+    expect(holdId).toBeNull();
+    const tasks = await openTasks(id);
+    expect(tasks.filter((t) => t === POSTED)).toHaveLength(1);
+    expect(tasks).not.toContain(TASK);
+  });
+
+  it('also while the case is held and the firm did not answer', async () => {
+    const id = await makeClaim({ signatureId: await sign() });
+    await firm(id, '/package');
+    await saved(id);
+    await record(id);
+    await patch(id, { reviewStatus: 'approved' });
+    const state = await saved(id, newName);
+    expect(state.history[0]).toMatchObject({ stage: 'posted', signed: [] });
+    expect((await claimOf(id)).reviewStatus).toBe('approved');
+    const tasks = await openTasks(id);
+    expect(tasks.filter((t) => t === POSTED)).toHaveLength(1);
+    expect(tasks).not.toContain(TASK);
   });
 });
 
