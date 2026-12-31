@@ -32,6 +32,7 @@ export const CLIENT_STATUSES = {
   need_help: 'We need your help',
   objection: 'Objection submitted',
   objection_withdrawn: 'Objection withdrawn',
+  objection_update: 'Update on your objection',
   closed: 'Refund application closed',
 } as const;
 export type ClientStatus = keyof typeof CLIENT_STATUSES;
@@ -302,15 +303,26 @@ export const MESSAGE_TEXTS: Record<MessageKind, MessageText> = {
 };
 
 /**
- * What the account says instead of W1 or W2 once the outcome "withdrawn" is
- * recorded, until the next message. Own words, to be approved.
+ * What the account says instead of W1 or W2 once an outcome without a
+ * decision is recorded, until the next message or a new filing. What staff
+ * noted for "other" is not shown. Own words, to be approved.
  */
-export const OBJECTION_WITHDRAWN = {
-  status: 'objection_withdrawn',
-  heading: 'Your objection was withdrawn',
-  account: (on: string) => [
-    `The objection (Widerspruch) against the pension office's decision was withdrawn on ${on}.`,
-  ],
+export const OBJECTION_ENDED = {
+  withdrawn: {
+    status: 'objection_withdrawn',
+    heading: 'Your objection was withdrawn',
+    account: (on: string) => [
+      `The objection (Widerspruch) against the pension office's decision was withdrawn on ${on}.`,
+    ],
+  },
+  other: {
+    status: 'objection_update',
+    heading: 'There is an update on your objection',
+    account: (on: string) => [
+      `There was a change to your objection (Widerspruch) on ${on}.`,
+      "We're checking what this means for your application.",
+    ],
+  },
 } as const;
 
 /** `{reason}`; one the person has to write themselves stays open. */

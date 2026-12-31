@@ -78,7 +78,12 @@ export function ObjectionPanel({
   if (!o && !actions.length) return null;
   const rows: [string, string | null][] = o
     ? [
-        ['Status', STATES[o.state]],
+        [
+          'Status',
+          o.state === 'cancelled' && o.outcome
+            ? STATES.resolved
+            : STATES[o.state],
+        ],
         [
           'Client agreed',
           o.agreement &&
@@ -175,7 +180,7 @@ const HINTS: Record<ObjectionAction, string> = {
   review:
     'Nothing is sent to the pension office. If you decide to ask, log the enquiry under “DRV calls”.',
   outcome:
-    'Ends the updates and the review. For “withdrawn” the client’s account shows “Objection withdrawn” at once, if the client was told of the objection. Deadlines, requests and the date promised to the client stay. Record the new decision itself from its letter.',
+    'Ends the updates and the review. For “withdrawn” the client’s account shows “Objection withdrawn” at once, for “other” it shows “Update on your objection”, if the client was told of the objection; your note is not shown there. If an objection is filed again later, choose “Objection submitted” once more. Deadlines, requests and the date promised to the client stay. Record the new decision itself from its letter.',
   reopen: 'The updates and an open review go on.',
 };
 

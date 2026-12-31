@@ -11,11 +11,16 @@ import { documents } from '../../drizzle/schema/shared';
 import { whenTableExists } from '../../utils/missing-table';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { formatLongDate } from '../client-updates/schedule';
-import { isObjectionKind, withdrawnObjections } from '../objections/state';
+import {
+  endedObjections,
+  isObjectionKind,
+  refiledObjections,
+  type EndedOutcome,
+} from '../objections/state';
 import {
   CLIENT_STATUSES,
   MESSAGE_TEXTS,
-  OBJECTION_WITHDRAWN,
+  OBJECTION_ENDED,
   type ClientStatus,
   type MessageKind,
 } from './texts';
@@ -38,9 +43,9 @@ const statusOf = (kind: string): ClientRejectionStatus => {
   return { status, label: CLIENT_STATUSES[status] };
 };
 
-const WITHDRAWN: ClientRejectionStatus = {
-  status: OBJECTION_WITHDRAWN.status,
-  label: CLIENT_STATUSES[OBJECTION_WITHDRAWN.status],
+const endedStatus = (outcome: EndedOutcome): ClientRejectionStatus => {
+  const { status } = OBJECTION_ENDED[outcome];
+  return { status, label: CLIENT_STATUSES[status] };
 };
 
 /** Per claim; the text in the list and the claim page follow the account. */
@@ -65,14 +70,12 @@ export async function publishedStatuses(
         .orderBy(messages.sentAt),
     []
   );
-  const withdrawn = await withdrawnObjections(rows.map((r) => r.id));
+  const ended = await endedObjections(rows.map((r) => r.id));
   return new Map(
-    rows.map((r) => [
-      r.claimId,
-      withdrawn.has(r.id) && isObjectionKind(r.kind)
-        ? WITHDRAWN
-        : statusOf(r.kind),
-    ])
+    rows.map((r) => {
+      const end = isObjectionKind(r.kind) && ended.get(r.id);
+      return [r.claimId, end ? endedStatus(end.outcome) : statusOf(r.kind)];
+    })
   );
 }
 
@@ -115,20 +118,36 @@ export async function publishedRejections(
         .orderBy(desc(messages.sentAt)),
     []
   );
-  const withdrawn = await withdrawnObjections(rows.map((r) => r.m.rejectionId));
+  const ids = rows.map((r) => r.m.rejectionId);
+  const ended = await endedObjections(ids);
+  const refiled = await refiledObjections(ids);
   const shown = (m: (typeof rows)[number]['m']) => {
-    const on = isObjectionKind(m.kind) && withdrawn.get(m.rejectionId);
-    return on
-      ? {
-          ...WITHDRAWN,
-          heading: OBJECTION_WITHDRAWN.heading,
-          paragraphs: OBJECTION_WITHDRAWN.account(formatLongDate(on)),
-        }
-      : {
-          ...statusOf(m.kind),
-          heading: m.accountHeading,
-          paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
-        };
+    const end = isObjectionKind(m.kind) && ended.get(m.rejectionId);
+    if (end)
+      return {
+        ...endedStatus(end.outcome),
+        heading: OBJECTION_ENDED[end.outcome].heading,
+        paragraphs: OBJECTION_ENDED[end.outcome].account(
+          formatLongDate(end.on)
+        ),
+      };
+    // Sent about an earlier filing: the account names the day of this one.
+    const again = isObjectionKind(m.kind) && refiled.get(m.rejectionId);
+    if (again && m.sentAt! <= again.since) {
+      const { heading, account } = MESSAGE_TEXTS.objection_submitted;
+      return {
+        ...statusOf('objection_submitted'),
+        heading,
+        paragraphs: account.map((p) =>
+          p.replace('{objectionFiledOn}', formatLongDate(again.filedOn))
+        ),
+      };
+    }
+    return {
+      ...statusOf(m.kind),
+      heading: m.accountHeading,
+      paragraphs: m.accountBody.split(/\n{2,}/).filter((p) => p.trim()),
+    };
   };
   return rows.map(({ m, document }) => ({
     ...shown(m),

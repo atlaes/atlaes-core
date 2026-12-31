@@ -65,7 +65,7 @@ import {
   type IsoDate,
 } from '../payout-flow/deadlines';
 import { objectionChanged } from '../objections/changes';
-import { withdrawnObjections } from '../objections/state';
+import { endedObjections, refilingProblem } from '../objections/state';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
 import { StaffTaskSources } from '../staff-tasks/sources';
@@ -623,13 +623,13 @@ function messageOf(
   to: string | null,
   openRequests: OpenRequest[],
   person: (id: string | null) => TaskPerson | null,
-  withdrawn: boolean
+  objectionEnded: boolean
 ): RejectionView['message'] {
   if (r.state !== 'recorded') return null;
   const fits = messageKind({
     reason: r.reason!,
     nextAction: r.nextAction!,
-    disposition: withdrawn ? null : r.disposition,
+    disposition: objectionEnded ? null : r.disposition,
   });
   const view = (m: DrvRejectionMessageRow): MessageView => {
     const text = MESSAGE_TEXTS[m.kind as MessageKind];
@@ -749,7 +749,7 @@ export class RejectionsService {
     const requests = await activeRequestsOf([
       ...new Set(rows.flatMap((r) => (r.claimId ? [r.claimId] : []))),
     ]);
-    const withdrawn = await withdrawnObjections(ids);
+    const ended = await endedObjections(ids);
     const person = (id: string | null) => (id ? (who.get(id) ?? null) : null);
     const today = todayBerlin();
     return Promise.all(
@@ -818,7 +818,7 @@ export class RejectionsService {
             clients.find((c) => c.claimId === r.claimId)?.email ?? null,
             openRequestsOf((r.claimId && requests.get(r.claimId)) || []),
             person,
-            withdrawn.has(r.id)
+            ended.has(r.id)
           ),
         };
       })
@@ -1354,6 +1354,9 @@ export class RejectionsService {
             throw conflict('Record the rejection first', 'not_recorded');
           if (submitted && input.filedOn < now.decisionDate!)
             throw invalid('The objection was filed after the decision');
+          const wrongDay =
+            submitted && (await refilingProblem(id, input.filedOn, tx));
+          if (wrongDay) throw conflict(wrongDay, 'objection_ended');
           const evidenceId = !submitted
             ? null
             : (stored?.id ??

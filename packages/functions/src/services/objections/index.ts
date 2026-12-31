@@ -17,7 +17,7 @@
  * or the law firm, and nothing starts for objections from before.
  */
 
-import { and, desc, eq, inArray, like } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { whenTableExists } from '../../utils/missing-table';
@@ -33,7 +33,6 @@ import {
   type DrvRejectionRow,
 } from '../../drizzle/schema/drv-rejections';
 import { auditLogs } from '../../drizzle/schema/shared';
-import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import {
   OUTCOME_LABELS,
   nextPromise,
@@ -53,12 +52,14 @@ import { clientServiceOwner } from '../office-calls/client-proposal';
 import { OpsSettingsService } from '../ops-settings';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTaskError, people, type TaskPerson } from '../staff-tasks';
+import { eligibleOwner, insertTask } from '../staff-tasks/store';
 import {
-  closeForSource,
-  eligibleOwner,
-  insertTask,
-} from '../staff-tasks/store';
-import { UPDATE_KINDS, dropDrafts, startObjection } from './changes';
+  UPDATE_KINDS,
+  closeOutcomeTasks,
+  dropDrafts,
+  outcomePrefix,
+  startObjection,
+} from './changes';
 import {
   isObjectionKind,
   isPending,
@@ -234,7 +235,6 @@ const REASONS: Record<string, string> = {
   objection_outcome: 'The outcome of the objection is recorded',
   objection_reopened: 'The objection is pending again',
 };
-const outcomePrefix = (id: string) => `objection_outcome:${id}:`;
 
 export class ObjectionsService {
   static async view(
@@ -275,7 +275,7 @@ export class ObjectionsService {
           at: o.reviewedAt?.toISOString() ?? null,
         },
         outcome:
-          o.outcome && o.state === 'resolved'
+          o.outcome && (o.state === 'resolved' || o.state === 'cancelled')
             ? {
                 value: o.outcome,
                 on: o.outcomeOn!,
@@ -460,7 +460,9 @@ export class ObjectionsService {
             input.note,
             input.outcome === 'withdrawn'
               ? 'The rejection stands. The account shows “Objection withdrawn” if the client was told of the objection. Check the next step of the rejection, then write to the client under “DRV rejection”.'
-              : 'Record the new decision from its letter: as a refund decision or as a new rejection, with its own deadline. Then write to the client.',
+              : input.outcome === 'other'
+                ? 'The account shows “Update on your objection” if the client was told of the objection. If a new decision came, record it from its letter. If not, check the next step of the rejection and write to the client under “DRV rejection”.'
+                : 'Record the new decision from its letter: as a refund decision or as a new rejection, with its own deadline. Then write to the client.',
             promised
               ? `The client was promised news by ${formatLongDate(promised)}.`
               : null,
@@ -501,16 +503,10 @@ export class ObjectionsService {
       'objection_reopened',
       async (o, _r, tx) => {
         if (o.state !== 'resolved') throw conflict('No outcome is recorded.');
-        const open: { key: string }[] = await tx
-          .select({ key: staffTasks.dedupeKey })
-          .from(staffTasks)
-          .where(like(staffTasks.dedupeKey, `${outcomePrefix(o.id)}%`));
-        await closeForSource(
-          tx,
-          { dedupeKeys: open.map((t) => t.key) },
-          { actorId: actor.id, reason: `Outcome taken back: ${input.reason}` },
-          'cancelled'
-        );
+        await closeOutcomeTasks(tx, o, {
+          actorId: actor.id,
+          reason: `Outcome taken back: ${input.reason}`,
+        });
         // Written for the withdrawal: it does not fit a pending objection.
         await dropDrafts(tx, o.rejectionId);
         return {

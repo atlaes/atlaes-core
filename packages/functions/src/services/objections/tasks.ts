@@ -183,7 +183,7 @@ async function syncDecidedTask(
   by: By
 ): Promise<void> {
   const key = decidedKey(o.id);
-  if (!isPending(o, r) || !(await laterDecision(r, tx))) {
+  if (!isPending(o, r) || (await laterDecision(r, tx)) !== 'decided') {
     await closeForSource(tx, { dedupeKeys: [key] }, by);
     return;
   }

@@ -79,12 +79,15 @@ async function openLetter(r: DrvRejectionRow, exec: any): Promise<boolean> {
  * the two came in. Not by the day of the filing or of "Objection
  * submitted": staff correct those later, and a decision must not vanish
  * behind the correction.
+ *
+ * `unchecked`: only an upload of the client that nobody has checked. It can
+ * be a second copy of the same decision, so it proves nothing yet.
  */
 export async function laterDecision(
   r: DrvRejectionRow,
   exec: any = db
-): Promise<boolean> {
-  if (!r.claimId || !r.decisionDate) return false;
+): Promise<'decided' | 'unchecked' | null> {
+  if (!r.claimId || !r.decisionDate) return null;
   const newer = (decidedOn: AnyPgColumn, cameIn: AnyPgColumn) =>
     or(
       gt(decidedOn, r.decisionDate),
@@ -105,30 +108,66 @@ export async function laterDecision(
       )
     )
     .limit(1);
-  if (rejection) return true;
-  const [decision] = await exec
-    .select({ id: payoutDecisions.id })
+  if (rejection) return 'decided';
+  const decisions: {
+    source: string;
+    publishedAt: Date | null;
+    decisionDate: string | null;
+    sha: string | null;
+    handled: string | null;
+  }[] = await exec
+    .select({
+      source: payoutDecisions.source,
+      publishedAt: payoutDecisions.publishedAt,
+      decisionDate: payoutDecisions.decisionDate,
+      sha: lawFirmLetters.fileSha256,
+      handled: lawFirmLetters.nextStepStatus,
+    })
     .from(payoutDecisions)
+    .leftJoin(
+      lawFirmLetters,
+      and(
+        eq(lawFirmLetters.sourceType, 'payout_decision'),
+        eq(lawFirmLetters.sourceId, payoutDecisions.id)
+      )
+    )
     .where(
       and(
         eq(payoutDecisions.claimId, r.claimId),
         ne(payoutDecisions.source, UPLOAD_REJECTED),
         newer(payoutDecisions.decisionDate, payoutDecisions.createdAt)
       )
-    )
-    .limit(1);
-  return !!decision;
+    );
+  const upload = (d: (typeof decisions)[number]) =>
+    d.source === 'client_upload' && !d.publishedAt;
+  if (decisions.some((d) => !upload(d))) return 'decided';
+  if (!decisions.length) return null;
+  const [own] = r.letterId
+    ? await exec
+        .select({ sha: lawFirmLetters.fileSha256 })
+        .from(lawFirmLetters)
+        .where(eq(lawFirmLetters.id, r.letterId))
+    : [];
+  // The same file, or settled by a person as nothing new.
+  const known = (d: (typeof decisions)[number]) =>
+    (!!d.sha && d.sha === own?.sha) ||
+    (d.handled === 'done' &&
+      !(d.decisionDate && d.decisionDate > r.decisionDate!));
+  return decisions.some((d) => !known(d)) ? 'unchecked' : null;
 }
 
 const DECIDED =
   'A new decision is on this claim: record the outcome of the objection instead';
+const UNCHECKED =
+  'The client uploaded a decision nobody has checked: check it first. If it is a copy of the same decision, mark it as a duplicate under “DRV rejection” or reject the upload under “Payout”';
 
 /** Why "still pending, no decision yet" (W2) may not be said; null: it may. */
 export async function staleReason(
   r: DrvRejectionRow,
   exec: any = db
 ): Promise<string | null> {
-  if (await laterDecision(r, exec)) return DECIDED;
+  const later = await laterDecision(r, exec);
+  if (later) return later === 'decided' ? DECIDED : UNCHECKED;
   return (await openLetter(r, exec))
     ? 'A letter on this claim has not been dealt with: read it first, then check whether this update is still true'
     : null;
@@ -146,32 +185,31 @@ export async function untrueReason(
   if (!isObjectionKind(kind)) return null;
   if ((await objectionOf(r.id, exec))?.state === 'resolved')
     return 'The outcome of the objection is recorded, so this text is no longer true';
-  return (await laterDecision(r, exec)) ? DECIDED : null;
+  return (await laterDecision(r, exec)) === 'decided' ? DECIDED : null;
 }
 
-/** The same, and for W2 a letter nobody has read: that one can be settled. */
+/**
+ * The same, and what a person can settle first: an upload nobody has
+ * checked, and for W2 any letter nobody has read.
+ */
 export async function objectionProblem(
   r: DrvRejectionRow,
   kind: string,
   exec: any = db
 ): Promise<string | null> {
-  return (
-    (await untrueReason(r, kind, exec)) ??
-    (kind === 'objection_pending' ? staleReason(r, exec) : null)
-  );
+  if (!isObjectionKind(kind)) return null;
+  const untrue = await untrueReason(r, kind, exec);
+  if (untrue) return untrue;
+  if (kind === 'objection_pending') return staleReason(r, exec);
+  return (await laterDecision(r, exec)) ? UNCHECKED : null;
 }
 
-/**
- * An objection on this claim was filed and has no outcome yet, also one
- * filed before its updates existed. While it is pending, no ordinary
- * update, call or reminder may start, and the application is not filed
- * again. For every service that would start one.
- */
-export async function hasPendingObjection(
+const recordedWith = (
   claimId: string,
-  exec: any = db
-): Promise<boolean> {
-  const filed = await whenTableExists<DrvRejectionRow[]>(
+  disposition: 'objection_submitted' | 'under_review',
+  exec: any
+): Promise<DrvRejectionRow[]> =>
+  whenTableExists<DrvRejectionRow[]>(
     () =>
       exec
         .select()
@@ -180,42 +218,137 @@ export async function hasPendingObjection(
           and(
             eq(drvRejections.claimId, claimId),
             eq(drvRejections.state, 'recorded'),
-            eq(drvRejections.disposition, 'objection_submitted')
+            eq(drvRejections.disposition, disposition)
           )
         ),
     []
   );
-  for (const r of filed)
+
+/**
+ * An objection on this claim was filed and has no outcome yet, also one
+ * filed before its updates existed. While it is pending, no ordinary
+ * update, call or reminder may start. For the services that would start
+ * one; a second application asks `objectionBlocksRefiling`.
+ */
+export async function hasPendingObjection(
+  claimId: string,
+  exec: any = db
+): Promise<boolean> {
+  for (const r of await recordedWith(claimId, 'objection_submitted', exec))
     if ((await objectionOf(r.id, exec))?.state !== 'resolved') return true;
   return false;
 }
 
-/** Objections that were withdrawn, by their rejection, with the day. */
-export async function withdrawnObjections(
+/**
+ * No second application now: an objection is pending, or whether to object
+ * is still under review. Reminders go on during a review, so they ask
+ * `hasPendingObjection`.
+ */
+export const objectionBlocksRefiling = async (
+  claimId: string,
+  exec: any = db
+): Promise<boolean> =>
+  (await hasPendingObjection(claimId, exec)) ||
+  (await recordedWith(claimId, 'under_review', exec)).length > 0;
+
+/**
+ * Outcomes without a decision by the pension office: the rejection stands,
+ * staff write to the client from its record, and an objection can be filed
+ * anew.
+ */
+export const ENDED_OUTCOMES = ['withdrawn', 'other'] as const;
+export type EndedOutcome = (typeof ENDED_OUTCOMES)[number];
+const isEnded = (o: DrvObjectionRow | null) =>
+  o?.state === 'resolved' &&
+  (ENDED_OUTCOMES as readonly string[]).includes(o.outcome ?? '');
+
+/** "Objection submitted" saved now is a new filing, no corrected date. */
+export const isFiledAnew = (
+  o: DrvObjectionRow | null,
+  filedOn: string | null
+): boolean => isEnded(o) && !!filedOn && filedOn >= o!.outcomeOn!;
+
+/** Why this filing day fits neither the ended objection nor a new one. */
+export async function refilingProblem(
+  rejectionId: string,
+  filedOn: string,
+  exec: any = db
+): Promise<string | null> {
+  const o = await objectionOf(rejectionId, exec);
+  return isEnded(o) && !isFiledAnew(o, filedOn)
+    ? `The objection ended on ${o!.outcomeOn}. A new one was filed on that day or later. To correct the old filing date, first choose “The outcome was a mistake” under “Objection”`
+    : null;
+}
+
+/**
+ * Objections that ended without a decision, by their rejection, with the
+ * day. Another choice on the rejection afterwards (`cancelled`) changes
+ * nothing about that; only a new filing clears it.
+ */
+export async function endedObjections(
   rejectionIds: string[],
   exec: any = db
-): Promise<Map<string, string>> {
+): Promise<Map<string, { outcome: EndedOutcome; on: string }>> {
   if (!rejectionIds.length) return new Map();
-  const rows = await whenTableExists<{ id: string; on: string }[]>(
+  const rows = await whenTableExists<
+    { id: string; outcome: EndedOutcome; on: string }[]
+  >(
     () =>
       exec
-        .select({ id: drvObjections.rejectionId, on: drvObjections.outcomeOn })
+        .select({
+          id: drvObjections.rejectionId,
+          outcome: drvObjections.outcome,
+          on: drvObjections.outcomeOn,
+        })
         .from(drvObjections)
         .where(
           and(
             inArray(drvObjections.rejectionId, rejectionIds),
-            eq(drvObjections.state, 'resolved'),
-            eq(drvObjections.outcome, 'withdrawn')
+            inArray(drvObjections.state, ['resolved', 'cancelled']),
+            inArray(drvObjections.outcome, [...ENDED_OUTCOMES])
           )
         ),
     []
   );
-  return new Map(rows.map((o) => [o.id, o.on]));
+  return new Map(rows.map(({ id, outcome, on }) => [id, { outcome, on }]));
 }
 
 /**
- * When "Objection submitted" was last taken back, or null. What the client
- * was told before that was about a filing that never happened.
+ * Pending objections that follow an earlier one of the same rejection, with
+ * the day of the filing and since when the earlier one is over.
+ */
+export async function refiledObjections(
+  rejectionIds: string[]
+): Promise<Map<string, { filedOn: string; since: Date }>> {
+  const out = new Map<string, { filedOn: string; since: Date }>();
+  if (!rejectionIds.length) return out;
+  const rows = await whenTableExists<{ id: string; filedOn: string | null }[]>(
+    () =>
+      db
+        .select({
+          id: drvObjections.rejectionId,
+          filedOn: drvObjections.filedOn,
+        })
+        .from(drvObjections)
+        .where(
+          and(
+            inArray(drvObjections.rejectionId, rejectionIds),
+            eq(drvObjections.state, 'pending')
+          )
+        ),
+    []
+  );
+  for (const { id, filedOn } of rows) {
+    const since = filedOn && (await takenBackAt(id));
+    if (since) out.set(id, { filedOn, since });
+  }
+  return out;
+}
+
+/**
+ * When "Objection submitted" was last taken back, or filed anew after the
+ * objection had ended; or null. What the client was told before that was
+ * about another filing.
  */
 export async function takenBackAt(
   rejectionId: string,
@@ -231,6 +364,7 @@ export async function takenBackAt(
           'disposition_under_review',
           'disposition_no_objection',
           'objection_cancelled',
+          'objection_refiled',
         ])
       )
     )

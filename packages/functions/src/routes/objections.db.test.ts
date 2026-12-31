@@ -33,7 +33,11 @@ import {
   formatLongDate,
 } from '../services/client-updates/schedule';
 import { ObjectionsService } from '../services/objections';
-import { hasPendingObjection } from '../services/objections/state';
+import {
+  hasPendingObjection,
+  objectionBlocksRefiling,
+} from '../services/objections/state';
+import { payoutDecisions } from '../drizzle/schema/payout';
 import { publishedStatuses } from '../services/drv-rejections/published';
 import {
   OpsSettingsService,
@@ -335,6 +339,221 @@ describe('a withdrawn objection', () => {
     const { c, id } = await filed();
     await outcome(id, 'withdrawn');
     expect(await accountOf(c.userId)).toBeNull();
+  });
+});
+
+describe('after an objection that ended without a decision', () => {
+  const choose = async (id: string, disposition: string) =>
+    expect(
+      (
+        await reject(id, 'disposition', {
+          version: (await rejection(id)).version,
+          disposition,
+          reason: 'Test',
+        })
+      ).status
+    ).toBe(200);
+  const listed = async (claimId: string) =>
+    (await publishedStatuses([claimId])).get(claimId)!.status;
+
+  it.each([
+    ['withdrawn', 'no_objection', 'objection_withdrawn'],
+    ['withdrawn', 'under_review', 'objection_withdrawn'],
+    ['other', 'no_objection', 'objection_update'],
+  ])('"%s", then "%s": the account stays', async (value, next, status) => {
+    const { c, id } = await filed();
+    await sendDraft(id);
+    await outcome(id, value);
+    await choose(id, next);
+    expect(await accountOf(c.userId)).toMatchObject({ status });
+    expect(await listed(c.id)).toBe(status);
+    expect((await view(id)).objection).toMatchObject({
+      state: 'cancelled',
+      outcome: { value },
+    });
+  });
+
+  it('"other" needs a note, shows a neutral state and allows a message', async () => {
+    const { c, id } = await filed();
+    await sendDraft(id);
+    const bare = await call(id, 'POST', '/outcome', {
+      version: (await objection(id)).version,
+      outcome: 'other',
+      decidedOn: today,
+      note: null,
+    });
+    expect(bare.status).toBe(400);
+    await outcome(id, 'other');
+    const shown = await accountOf(c.userId);
+    expect(shown).toMatchObject({
+      status: 'objection_update',
+      label: 'Update on your objection',
+    });
+    expect(shown!.paragraphs.join()).not.toContain('Test');
+    const r = await reject(
+      id,
+      'message',
+      { promisedDate: nextPromise(today, 14) },
+      'case_manager'
+    );
+    expect(r.status).toBe(200);
+    expect((await sendDraft(id)).body).toMatchObject({
+      sent: true,
+      problems: [],
+    });
+    expect(await accountOf(c.userId)).toMatchObject({ status: 'reviewing' });
+  });
+
+  it.each(['withdrawn', 'other'])(
+    '"%s", then filed again: a new pending objection',
+    async (value) => {
+      const { c, id } = await filed(inDays(-5));
+      await sendDraft(id);
+      await outcome(id, value);
+      // Written for the ended one; it must not keep W1 away.
+      await reject(
+        id,
+        'message',
+        { promisedDate: nextPromise(today, 14) },
+        'case_manager'
+      );
+      expect(await hasPendingObjection(c.id)).toBe(false);
+      await file(id, today);
+      expect(await objection(id)).toMatchObject({
+        state: 'pending',
+        filedOn: today,
+        outcome: null,
+      });
+      expect(await hasPendingObjection(c.id)).toBe(true);
+      expect(await live(id)).toEqual([
+        ['objection_submitted', 'sent'],
+        ['objection_submitted', 'draft'],
+      ]);
+      expect(
+        (await tasksOf(c.id, 'objection_outcome:')).map((t) => t.status)
+      ).toEqual(['cancelled']);
+      // The new filing with its own day, not the one of the first.
+      const shown = await accountOf(c.userId);
+      expect(shown).toMatchObject({ status: 'objection' });
+      expect(shown!.paragraphs.join()).toContain(formatLongDate(today));
+      expect(shown!.paragraphs.join()).not.toContain(
+        formatLongDate(inDays(-5))
+      );
+      expect((await sendDraft(id)).body).toMatchObject({ sent: true });
+      await ObjectionsService.daily();
+      expect(await live(id)).toHaveLength(2);
+    }
+  );
+
+  it('a filing day before the end is refused, with the way out', async () => {
+    const { c, id } = await filed(inDays(-5));
+    await sendDraft(id);
+    await outcome(id, 'withdrawn');
+    const form = new FormData();
+    form.set('version', String((await rejection(id)).version));
+    form.set('disposition', 'objection_submitted');
+    form.set('filedOn', inDays(-4));
+    form.set('file', w.pdf(null));
+    const r = await reject(id, 'disposition', form);
+    expect(r).toMatchObject({ status: 409, body: { code: 'objection_ended' } });
+    expect((await rejection(id)).objectionFiledOn).toBe(inDays(-5));
+    expect(await accountOf(c.userId)).toMatchObject({
+      status: 'objection_withdrawn',
+    });
+  });
+});
+
+describe('a decision the client uploaded', () => {
+  /** Without a date of its own unless given. */
+  async function upload(c: any, letter: any, over: any = {}) {
+    const [d] = await db
+      .insert(payoutDecisions)
+      .values({
+        claimId: c.id,
+        documentId: letter.documentId,
+        source: 'client_upload',
+        receivedAt: today,
+        clientReviewBy: inDays(14),
+        ...over.decision,
+      })
+      .returning();
+    await db.insert(lawFirmLetters).values({
+      channel: 'client_decision',
+      documentId: letter.documentId,
+      fileName: 'copy.pdf',
+      fileType: 'application/pdf',
+      fileSize: 10,
+      fileSha256: 'c'.repeat(64),
+      s3Key: 'test/copy.pdf',
+      ocrStatus: 'done',
+      matchReason: 'known_case',
+      sourceType: 'payout_decision',
+      sourceId: d.id,
+      knownClaimId: c.id,
+      claimId: c.id,
+      status: 'matched',
+      nextStepStatus: 'pending',
+      ...over.letter,
+    } as any);
+    return d;
+  }
+
+  it('unchecked, it holds W1 with the advice to check it', async () => {
+    const { c, id, letter } = await filed();
+    const d = await upload(c, letter);
+    const r = await sendDraft(id);
+    expect(r.body).toMatchObject({ sent: false });
+    expect(r.body.problems.join()).toContain('mark it as a duplicate');
+    expect(r.body.problems.join()).not.toContain('record the outcome');
+    expect(await live(id)).toEqual([['objection_submitted', 'draft']]);
+    await ObjectionsService.daily();
+    expect(await tasksOf(c.id, 'objection_decided:')).toEqual([]);
+    expect((await view(id)).updates.onHold).toContain('check it first');
+    // Found to be a copy: the same draft goes out.
+    await db
+      .update(payoutDecisions)
+      .set({ source: 'upload_rejected' })
+      .where(eq(payoutDecisions.id, d.id));
+    expect((await sendDraft(id)).body).toMatchObject({ sent: true });
+  });
+
+  it('handled as a copy, or the very same file, holds nothing', async () => {
+    const handled = await filed();
+    await upload(handled.c, handled.letter, {
+      letter: { nextStepStatus: 'done' },
+    });
+    expect((await sendDraft(handled.id)).body).toMatchObject({ sent: true });
+    const same = await filed();
+    await upload(same.c, same.letter, {
+      letter: { fileSha256: same.letter.fileSha256 },
+    });
+    expect((await sendDraft(same.id)).body).toMatchObject({ sent: true });
+  });
+
+  it('published, it is a new decision', async () => {
+    const { c, id, letter } = await filed();
+    await upload(c, letter, { decision: { publishedAt: new Date() } });
+    const r = await sendDraft(id);
+    expect(r.body.problems.join()).toContain('record the outcome');
+    expect(await live(id)).toEqual([['objection_submitted', 'outdated']]);
+  });
+});
+
+describe('a second application', () => {
+  it('waits for the review and the objection, not for the outcome', async () => {
+    const { c, id } = await recorded();
+    expect(await objectionBlocksRefiling(c.id)).toBe(false);
+    await reject(id, 'disposition', {
+      version: (await rejection(id)).version,
+      disposition: 'under_review',
+      reason: null,
+    });
+    expect(await objectionBlocksRefiling(c.id)).toBe(true);
+    expect(await hasPendingObjection(c.id)).toBe(false);
+    await file(id, inDays(-1));
+    expect(await objectionBlocksRefiling(c.id)).toBe(true);
+    await outcome(id, 'withdrawn');
+    expect(await objectionBlocksRefiling(c.id)).toBe(false);
   });
 });
 

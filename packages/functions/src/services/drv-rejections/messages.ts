@@ -47,7 +47,7 @@ import {
   objectionProblem,
   takenBackAt,
   untrueReason,
-  withdrawnObjections,
+  endedObjections,
 } from '../objections/state';
 import { refreshObjection } from '../objections/tasks';
 import { StaffRolesService } from '../staff-roles';
@@ -118,14 +118,12 @@ async function current(
   return row ?? null;
 }
 
-/** Once the objection was withdrawn, the record without it decides. */
+/** Once the objection ended without a decision, the rest decides. */
 const kindOf = async (r: DrvRejectionRow): Promise<MessageKind> =>
   messageKind({
     reason: r.reason!,
     nextAction: r.nextAction!,
-    disposition: (await withdrawnObjections([r.id])).size
-      ? null
-      : r.disposition,
+    disposition: (await endedObjections([r.id])).size ? null : r.disposition,
   });
 
 async function claimOf(claimId: string) {

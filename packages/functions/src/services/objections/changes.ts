@@ -5,7 +5,7 @@
  * before (an old objection is started by hand, ./index.ts).
  */
 
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, like } from 'drizzle-orm';
 import {
   drvObjections,
   type DrvObjectionRow,
@@ -14,10 +14,11 @@ import {
   drvRejectionMessages,
   type DrvRejectionRow,
 } from '../../drizzle/schema/drv-rejections';
+import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { logEvent } from '../drv-rejections/tasks';
 import { guarded } from '../staff-tasks/guarded';
-import type { Executor } from '../staff-tasks/store';
-import { objectionOf } from './state';
+import { closeForSource, type Executor } from '../staff-tasks/store';
+import { isFiledAnew, objectionOf } from './state';
 import { syncObjectionTasks } from './tasks';
 
 type By = { actorId: string | null; reason: string };
@@ -41,6 +42,26 @@ export async function dropDrafts(
     );
 }
 
+export const outcomePrefix = (id: string) => `objection_outcome:${id}:`;
+
+/** The task "Objection decided", when that outcome no longer counts. */
+export async function closeOutcomeTasks(
+  tx: any,
+  o: DrvObjectionRow,
+  by: By
+): Promise<void> {
+  const open: { key: string }[] = await tx
+    .select({ key: staffTasks.dedupeKey })
+    .from(staffTasks)
+    .where(like(staffTasks.dedupeKey, `${outcomePrefix(o.id)}%`));
+  await closeForSource(
+    tx,
+    { dedupeKeys: open.map((t) => t.key) },
+    by,
+    'cancelled'
+  );
+}
+
 export const UPDATE_KINDS = ['objection_submitted', 'objection_pending'];
 
 export async function startObjection(
@@ -50,6 +71,9 @@ export async function startObjection(
 ): Promise<void> {
   const now = new Date();
   const before = await objectionOf(r.id, tx);
+  const anew = isFiledAnew(before, r.objectionFiledOn);
+  const starts =
+    !before || anew || ['preparing', 'cancelled'].includes(before.state);
   const fresh: Partial<DrvObjectionRow> = {
     state: 'pending',
     filedOn: r.objectionFiledOn,
@@ -60,7 +84,7 @@ export async function startObjection(
     await tx
       .insert(drvObjections)
       .values({ rejectionId: r.id, ...fresh } as any);
-  else if (before.state === 'preparing' || before.state === 'cancelled')
+  else if (starts)
     await tx
       .update(drvObjections)
       .set({
@@ -79,15 +103,19 @@ export async function startObjection(
         outcomeAt: null,
       })
       .where(eq(drvObjections.id, before.id));
-  // Pending or finished already: the filing date was corrected.
+  // Pending or decided already: the filing date was corrected.
   else
     await tx
       .update(drvObjections)
       .set({ filedOn: r.objectionFiledOn, updatedAt: now })
       .where(eq(drvObjections.id, before.id));
   // A draft from before says something else, or names the wrong day.
-  if (before?.filedOn !== r.objectionFiledOn) await dropDrafts(tx, r.id);
-  if (before?.state !== 'pending' && before?.state !== 'resolved')
+  if (starts || before.filedOn !== r.objectionFiledOn)
+    await dropDrafts(tx, r.id);
+  // What the client was told so far was about the earlier objection.
+  if (anew) await logEvent(tx, r.id, 'objection_refiled', by.actorId);
+  if (before?.outcome && starts) await closeOutcomeTasks(tx, before, by);
+  if (starts)
     await logEvent(tx, r.id, 'objection_started', by.actorId, {
       filedOn: r.objectionFiledOn,
     });
