@@ -4,7 +4,7 @@
  * there where possible, with what does not fit the case shown next to it.
  * "Verify and publish" is the only way out, besides rejecting it.
  */
-import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { downloadFile } from '../../utils/s3';
 import { documents } from '../../drizzle/schema/shared';
@@ -428,7 +428,16 @@ export async function reopenLetter(
     .where(
       and(
         eq(lawFirmLetters.documentId, documentId),
-        eq(lawFirmLetters.nextStepAction, 'record_decision')
+        // Or closed later, by its last step, with the decision behind it.
+        or(
+          eq(lawFirmLetters.nextStepAction, 'record_decision'),
+          back.length
+            ? and(
+                inArray(lawFirmLetters.id, back),
+                eq(lawFirmLetters.nextStepStatus, 'done')
+              )
+            : undefined
+        )
       )
     )
     .returning({ id: lawFirmLetters.id });

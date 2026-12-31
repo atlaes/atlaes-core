@@ -20,6 +20,7 @@ import {
 import { isMissingColumn, isMissingTable } from '../../utils/missing-table';
 import { endedState, type EndedState } from '../claim-ended';
 import { CHECK_TITLES, isActive } from '../client-requests/rules';
+import { officeDeadlinesOf } from '../letter-actions/deadline';
 import { closeForSource, openForSource, type Executor } from './store';
 
 /** As before migration 0075, so tasks already there are found. */
@@ -87,6 +88,8 @@ export async function syncRequestTasks(
     .limit(1);
   const live =
     !!claim && !claim.ended && resolveCaseType(claim) === 'drv_refund';
+  // Of the newest letter about it; the request holds its first letter's.
+  const deadlines = await officeDeadlinesOf(tx, requests);
   const done: string[] = [];
   for (const r of requests) {
     const source = { type: 'client_request' as const, id: r.id };
@@ -100,7 +103,7 @@ export async function syncRequestTasks(
         claimId,
         title: CHECK_TITLES[r.kind],
         detail: about,
-        hardDeadline: r.officeDeadline,
+        hardDeadline: deadlines.get(r.id),
         receivedAt: r.receivedAt ?? new Date(),
         rule: r.kind === 'correction' ? 'correction_uploaded' : 'client_answer',
         actorId: by.actorId,
@@ -116,7 +119,7 @@ export async function syncRequestTasks(
         claimId,
         title: 'Client needs help with a request',
         detail: about,
-        hardDeadline: r.officeDeadline,
+        hardDeadline: deadlines.get(r.id),
         receivedAt: r.helpAskedAt,
         rule: 'client_needs_help',
         reopenReason: 'The client asked for help again',
@@ -134,7 +137,7 @@ export async function syncRequestTasks(
         dueDate: r.expectedDate,
         moveDueDate: opts.movedDate === r.id,
         notAfterDeadline: true,
-        hardDeadline: r.officeDeadline,
+        hardDeadline: deadlines.get(r.id),
         receivedAt: new Date(),
         rule: 'client_needs_time',
         reopenReason: 'The client asked for more time again',

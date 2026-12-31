@@ -418,7 +418,7 @@ function RequestRow({
                       kind: 'dates',
                       text: '',
                       dueDate: r.dueDate ?? '',
-                      officeDeadline: r.officeDeadline ?? '',
+                      officeDeadline: r.firstOfficeDeadline ?? '',
                     })
                   }
                 >
@@ -511,7 +511,11 @@ function RequestRow({
                   <Field
                     label="Office deadline (optional)"
                     htmlFor={`${id}-office`}
-                    hint="Not shown to the client."
+                    hint={
+                      r.officeDeadline === r.firstOfficeDeadline
+                        ? 'Not shown to the client.'
+                        : `Not shown to the client. This is the date of the first letter; now ${r.officeDeadline ? formatDate(r.officeDeadline) : 'none'} counts, of a newer one.`
+                    }
                   >
                     <input
                       id={`${id}-office`}

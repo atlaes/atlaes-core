@@ -43,6 +43,8 @@ export interface ClientRequest {
   /** YYYY-MM-DD: the client's date, the office's, the client's own. */
   dueDate: string | null;
   officeDeadline: string | null;
+  /** As asked with this request; a newer letter may give another. */
+  firstOfficeDeadline: string | null;
   expectedDate: string | null;
   lateForOffice: boolean;
   remindersPaused: boolean;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deadlineHint,
+  undatedLetters,
   ACTION_GROUPS,
   choiceOf,
   emptyDraft,
@@ -14,11 +16,12 @@ import {
 } from '../../../../apps/admin/lib/letter-action-rules';
 import {
   ADDABLE_KINDS,
-  currentDeadline,
+  countingDeadline,
   kindOfRequest,
   LETTER_ACTION_KINDS,
   REQUEST_KINDS,
   statusOfRequest,
+  type LetterDeadline,
 } from './letter-actions';
 
 const counts = (over: object = {}): any => ({
@@ -168,16 +171,88 @@ it('a request to the client decides about its action', () => {
   expect(statusOfRequest('received')).toBe('open');
 });
 
-it('the newest reminder with a date counts, else the first date', () => {
-  expect(currentDeadline('2027-01-05', [])).toBe('2027-01-05');
-  expect(currentDeadline('2027-01-05', [{ deadline: null }])).toBe(
-    '2027-01-05'
-  );
-  expect(
-    currentDeadline('2027-01-05', [
-      { deadline: '2027-02-01' },
-      { deadline: '2027-01-20' },
-      { deadline: null },
-    ])
-  ).toBe('2027-01-20');
+describe('the deadline that counts', () => {
+  const letter = (
+    letterDate: string | null,
+    deadline: string | null,
+    over: Partial<LetterDeadline> = {}
+  ): LetterDeadline => ({
+    letterId: `${letterDate} ${deadline}`,
+    role: 'reminder',
+    letterDate,
+    deadline,
+    received: '2026-12-20',
+    ...over,
+  });
+  const own = letter('2026-12-01', '2027-01-05', { role: 'own' });
+  const counts = (...letters: LetterDeadline[]) =>
+    [letters, [...letters].reverse()].map(
+      (l) => countingDeadline(l)?.deadline ?? null
+    );
+  const both = (d: string | null) => [d, d];
+
+  it('is of the newest letter date, in any order', () => {
+    expect(counts(own)).toEqual(both('2027-01-05'));
+    expect(counts(own, letter('2026-12-10', null))).toEqual(both('2027-01-05'));
+    const [old, last] = [
+      letter('2026-12-10', '2027-01-30'),
+      letter('2026-12-28', '2027-01-12'),
+    ];
+    expect(counts(own, old, last)).toEqual(both('2027-01-12'));
+    expect(counts(letter('2026-11-01', null, { role: 'own' }))).toEqual(
+      both(null)
+    );
+  });
+
+  it('of two with the same date, of the one received later', () => {
+    expect(
+      counts(
+        letter('2026-12-10', '2027-01-30', { received: '2026-12-21' }),
+        letter('2026-12-10', '2027-01-12', { received: '2026-12-22' })
+      )
+    ).toEqual(both('2027-01-12'));
+  });
+
+  it('is the earlier one while a letter date is not known', () => {
+    expect(counts(own, letter(null, '2027-01-02'))).toEqual(both('2027-01-02'));
+    expect(counts(own, letter(null, '2027-02-02'))).toEqual(both('2027-01-05'));
+  });
+
+  it('is of the first letter only if no other gives one', () => {
+    const original = letter(null, '2026-12-05', { role: 'original' });
+    expect(counts(own, original)).toEqual(both('2027-01-05'));
+    expect(counts({ ...own, deadline: null }, original)).toEqual(
+      both('2026-12-05')
+    );
+  });
+});
+
+describe('the letters behind a deadline on the screen', () => {
+  const says = (letterId: string, over: object = {}) => ({
+    letterId,
+    fileName: `${letterId}.pdf`,
+    role: 'reminder' as const,
+    letterDate: '2026-12-10',
+    deadline: '2027-01-12',
+    counts: false,
+    ...over,
+  });
+
+  it('says whether the chosen letter counts', () => {
+    const [one, two] = [says('one'), says('two', { counts: true })];
+    expect(deadlineHint([one], 'one')).toBe(
+      'The old date stays in the history.'
+    );
+    expect(deadlineHint([one, two], 'two')).toContain('counts now');
+    expect(deadlineHint([one, two], 'one')).toContain('Another letter’s date');
+  });
+
+  it('warns while the order of two deadlines is not known', () => {
+    const undated = says('two', { letterDate: null });
+    expect(undatedLetters([says('one'), undated])).toBe(true);
+    expect(undatedLetters([undated])).toBe(false);
+    expect(undatedLetters([says('one'), { ...undated, deadline: null }])).toBe(
+      false
+    );
+  });
 });

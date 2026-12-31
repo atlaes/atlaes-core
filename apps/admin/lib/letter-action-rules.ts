@@ -191,6 +191,23 @@ export const mayReopen = (a: LetterAction): boolean =>
   !a.request &&
   !['change_office', 'record_decision', 'notify_client'].includes(a.kind);
 
+/** Which letter the office's date is of, where several are about it. */
+export function deadlineHint(
+  letters: LetterAction['deadlines'],
+  letterId: string
+): string {
+  const chosen = letters.find((l) => l.letterId === letterId);
+  if (letters.length < 2) return 'The old date stays in the history.';
+  return chosen?.counts
+    ? 'This letter’s date counts now. The old date stays in the history.'
+    : 'Another letter’s date counts now: the one with the newest letter date.';
+}
+
+/** Letters whose place in the order is not known. */
+export const undatedLetters = (letters: LetterAction['deadlines']): boolean =>
+  letters.filter((l) => l.deadline).length > 1 &&
+  letters.some((l) => l.deadline && !l.letterDate);
+
 const valueOf = (facts: FactView[], field: string): unknown => {
   const f = facts.find((x) => x.field === field);
   return f?.decided ? f.decided.value : f?.suggested;

@@ -44,6 +44,16 @@ export interface LetterAction {
   instructions: string | null;
   officeDeadline: string | null;
   currentDeadline: string | null;
+  /** What each letter about it says, its own one first. */
+  deadlines: {
+    letterId: string;
+    fileName: string;
+    role: 'own' | LinkRole;
+    /** On the paper; null: not known. */
+    letterDate: string | null;
+    deadline: string | null;
+    counts: boolean;
+  }[];
   status: ActionStatus;
   outcome: string | null;
   evidence: string | null;
@@ -77,6 +87,8 @@ export interface LetterActionList {
   counts: ActionCounts | null;
   review: { at: string; by: string | null; note: string } | null;
   claimOffice: string | null;
+  /** On the paper of this letter, confirmed or read. */
+  letterDate: string | null;
   offices: string[];
   /** After recording a change of office. */
   transfer?: { current: boolean; office: string };
@@ -117,8 +129,9 @@ export const changeAction = async (
   actionId: string,
   input: {
     dueDate?: string;
-    /** Replaces the date that counts now; null: there is none. */
+    /** Of the letter `deadlineLetterId`; null: it gives none. */
     officeDeadline?: string | null;
+    deadlineLetterId?: string;
     ownerId?: string | null;
     required?: boolean;
     reason: string | null;
@@ -153,6 +166,7 @@ export const linkLetter = (
     actionId: string;
     role: LinkRole;
     deadline: string | null;
+    letterDate: string | null;
     urgent: boolean;
     note: string | null;
   }

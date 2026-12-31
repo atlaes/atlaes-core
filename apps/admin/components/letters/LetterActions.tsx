@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AskFields } from '@/components/ClientRequestsCard';
 import {
+  deadlineHint,
   ACTION_GROUPS,
   choiceOf,
   emptyDraft,
@@ -13,6 +14,7 @@ import {
   newAction,
   reviewHint,
   settledElsewhere,
+  undatedLetters,
   suggestedActions,
   type ActionDraft,
 } from '@/lib/letter-action-rules';
@@ -223,6 +225,7 @@ export function LetterActions({
         <LinkForm
           letterId={l.id}
           others={list.others}
+          letterDate={list.letterDate}
           reminders={open}
           opened={linking}
           onOpen={setLinking}
@@ -590,6 +593,7 @@ function OfficeForm({
 function LinkForm({
   letterId,
   others,
+  letterDate: known,
   reminders,
   opened,
   onOpen,
@@ -597,6 +601,7 @@ function LinkForm({
 }: {
   letterId: string;
   others: LetterAction[];
+  letterDate: string | null;
   /** A finished letter can only be linked as the original. */
   reminders: boolean;
   opened: boolean;
@@ -608,6 +613,7 @@ function LinkForm({
     reminders ? 'reminder' : 'original'
   );
   const [deadline, setDeadline] = useState('');
+  const [letterDate, setLetterDate] = useState(known ?? '');
   const [urgent, setUrgent] = useState(false);
   const [note, setNote] = useState('');
   const save = useMutation({
@@ -616,6 +622,7 @@ function LinkForm({
         actionId,
         role,
         deadline: deadline || null,
+        letterDate: letterDate || null,
         urgent: role === 'reminder' && urgent,
         note: note.trim() || null,
       }),
@@ -679,10 +686,18 @@ function LinkForm({
             </Field>
             <Text
               id={`link-date-${letterId}`}
-              label="Date it gives"
+              label="Answer by (the date it gives)"
               type="date"
               value={deadline}
               onChange={setDeadline}
+            />
+            <Text
+              id={`letter-date-${letterId}`}
+              label="Date on the letter"
+              type="date"
+              hint="Of several letters, the one with the newest date counts."
+              value={letterDate}
+              onChange={setLetterDate}
             />
           </div>
           {role === 'reminder' && (
@@ -783,7 +798,7 @@ const EVENTS: Record<string, string> = {
   not_needed: 'Not needed',
   reopened: 'Opened again',
   moved: 'Moved with the letter',
-  corrected: 'Date of the office changed',
+  corrected: 'Office’s date in a letter changed',
   unlinked: 'Link removed: the letter belongs to another claim',
   reminder: 'Reminder linked',
   original: 'First letter linked',
@@ -812,9 +827,13 @@ function ActionRow({
   const [evidence, setEvidence] = useState('');
   const [due, setDue] = useState('');
   const [owner, setOwner] = useState('');
-  const [office, setOffice] = useState(a.currentDeadline ?? '');
+  const counting = a.deadlines.find((d) => d.counts) ?? a.deadlines[0];
+  const [ofLetter, setOfLetter] = useState(counting.letterId);
+  const [office, setOffice] = useState(counting.deadline ?? '');
   const [required, setRequired] = useState(a.required);
-  const officeChanged = office !== (a.currentDeadline ?? '');
+  const dateOf = (letterId: string) =>
+    a.deadlines.find((d) => d.letterId === letterId)?.deadline ?? '';
+  const officeChanged = office !== dateOf(ofLetter);
   const save = useMutation({
     mutationFn: () =>
       doing === 'reopen'
@@ -823,7 +842,12 @@ function ActionRow({
           ? changeAction(l.id, a.id, {
               ...(due ? { dueDate: due } : {}),
               ...(owner ? { ownerId: owner } : {}),
-              ...(officeChanged ? { officeDeadline: office || null } : {}),
+              ...(officeChanged
+                ? {
+                    officeDeadline: office || null,
+                    deadlineLetterId: ofLetter,
+                  }
+                : {}),
               ...(required !== a.required ? { required } : {}),
               reason: text.trim(),
             })
@@ -844,7 +868,8 @@ function ActionRow({
   const start = (what: typeof doing) => {
     save.reset();
     setRequired(a.required);
-    setOffice(a.currentDeadline ?? '');
+    setOfLetter(counting.letterId);
+    setOffice(counting.deadline ?? '');
     setDoing(what);
   };
   const facts = [
@@ -875,6 +900,12 @@ function ActionRow({
           {a.outcome && <p className="text-gray-700">{a.outcome}</p>}
           {a.evidence && (
             <p className="text-gray-700">Evidence: {a.evidence}</p>
+          )}
+          {a.status === 'open' && undatedLetters(a.deadlines) && (
+            <p className="text-amber-700">
+              The date on one of the letters is not known, so the earlier
+              deadline counts. Confirm the letter’s date in its review.
+            </p>
           )}
           {a.links.map((x) => (
             <p key={x.letterId} className="text-gray-600">
@@ -953,11 +984,36 @@ function ActionRow({
                   empty="No change"
                   onChange={setOwner}
                 />
+                {a.deadlines.length > 1 && (
+                  <Field
+                    label="Letter the office’s date is in"
+                    htmlFor={`of-letter-${a.id}`}
+                  >
+                    <select
+                      id={`of-letter-${a.id}`}
+                      value={ofLetter}
+                      onChange={(e) => {
+                        setOfLetter(e.target.value);
+                        setOffice(dateOf(e.target.value));
+                      }}
+                      className={inputClass}
+                    >
+                      {a.deadlines.map((d) => (
+                        <option key={d.letterId} value={d.letterId}>
+                          {d.fileName}
+                          {d.letterDate
+                            ? ` · of ${formatDate(d.letterDate)}`
+                            : ' · letter date not known'}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
                 <Text
                   id={`new-office-date-${a.id}`}
                   label="Office asks by"
                   type="date"
-                  hint="Replaces the date that counts now. The old one stays in the history."
+                  hint={deadlineHint(a.deadlines, ofLetter)}
                   value={office}
                   onChange={setOffice}
                 />

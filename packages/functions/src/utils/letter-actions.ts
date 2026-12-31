@@ -81,15 +81,46 @@ export const statusOfRequest = (state: string): LetterActionStatus =>
  */
 export const REQUEST_FOLLOW_UP_DAYS = 7;
 
+/** The answer-by date one letter gives, and what orders the letters. */
+export interface LetterDeadline {
+  letterId: string;
+  /** `own`: the letter the action was added on. */
+  role: 'own' | LetterLinkRole;
+  deadline: string | null;
+  /** On the paper; null: not known. */
+  letterDate: string | null;
+  /** Sorts by when the letter came in. */
+  received: string;
+}
+
+const inOrder = (a: LetterDeadline, b: LetterDeadline): number => {
+  const by = (x: LetterDeadline) => [
+    x.letterDate ?? '',
+    // The first letter is never newer than its reminder.
+    x.role === 'original' ? '0' : '1',
+    x.received,
+  ];
+  const [m, n] = [by(a), by(b)];
+  const i = m.findIndex((v, k) => v !== n[k]);
+  return i < 0 ? 0 : m[i] < n[i] ? -1 : 1;
+};
+
 /**
- * The date to work to: of the reminder linked last that has one, whether
- * earlier or later than before; else the first one. Reminders oldest first.
+ * The letter whose deadline counts: the one with the newest letter date, of
+ * two with the same date the one received later; whatever order they were
+ * recorded in. A letter without a known date could be the newest, so its
+ * deadline counts while it is the earlier one: never later than the real one.
  */
-export const currentDeadline = (
-  officeDeadline: string | null,
-  reminders: { deadline: string | null }[]
-): string | null =>
-  reminders
-    .map((r) => r.deadline)
-    .filter((d): d is string => !!d)
-    .at(-1) ?? officeDeadline;
+export function countingDeadline(
+  letters: LetterDeadline[]
+): LetterDeadline | null {
+  const given = letters.filter((l) => l.deadline).sort(inOrder);
+  const newest = given.filter((l) => l.letterDate).at(-1);
+  const undated = given.filter((l) => !l.letterDate && l.role !== 'original');
+  const candidates = [...(newest ? [newest] : []), ...undated];
+  return (
+    candidates.sort((a, b) => (a.deadline! < b.deadline! ? -1 : 1))[0] ??
+    given.at(-1) ??
+    null
+  );
+}

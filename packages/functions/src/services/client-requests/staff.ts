@@ -58,6 +58,7 @@ import {
   type RequestState,
 } from './rules';
 import type { LetterActionKind } from '../../utils/letter-actions';
+import { officeDeadlinesOf } from '../letter-actions/deadline';
 import {
   actionsForRequests,
   requestDatesChanged,
@@ -99,7 +100,10 @@ export interface RequestView {
   documentLabel: string | null;
   part: string | null;
   dueDate: string | null;
+  /** That counts now: of the newest letter about it. */
   officeDeadline: string | null;
+  /** As asked with this request; what `setDates` changes. */
+  firstOfficeDeadline: string | null;
   expectedDate: string | null;
   /** The client's date is after the office's: amber. */
   lateForOffice: boolean;
@@ -365,6 +369,7 @@ export class StaffRequests {
             .where(eq(clientRequests.claimId, claimId)),
     ]);
     const today = todayBerlin();
+    const deadlines = await officeDeadlinesOf(db, rows);
     const requests = rows.map(
       (r): RequestView => ({
         id: r.id,
@@ -377,9 +382,13 @@ export class StaffRequests {
         documentLabel: label(r.documentRole),
         part: r.part,
         dueDate: r.dueDate,
-        officeDeadline: r.officeDeadline,
+        officeDeadline: deadlines.get(r.id) ?? null,
+        firstOfficeDeadline: r.officeDeadline,
         expectedDate: r.expectedDate,
-        lateForOffice: lateForOffice(r),
+        lateForOffice: lateForOffice({
+          officeDeadline: deadlines.get(r.id) ?? null,
+          expectedDate: r.expectedDate,
+        }),
         remindersPaused: remindersPaused(r, today),
         helpAskedAt: r.helpAskedAt?.toISOString() ?? null,
         state: r.state,

@@ -7,7 +7,7 @@
  *  - requests to the client, whose result settles the action behind them.
  */
 
-import { and, asc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { lawFirmLetters } from '../../drizzle/schema/law-firm-letters';
 import {
@@ -22,13 +22,14 @@ import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import {
   LETTER_ACTION_KINDS,
   REQUEST_FOLLOW_UP_DAYS,
-  currentDeadline,
   kindOfRequest,
   statusOfRequest,
   type LetterActionKind,
   type LetterActionStatus,
+  type LetterDeadline,
 } from '../../utils/letter-actions';
 import type { LetterRow } from '../drv-letters/filing';
+import { deadlineOf, lettersAbout } from './deadline';
 import {
   addDaysIso,
   todayBerlin,
@@ -178,27 +179,6 @@ const taskTexts = (a: LetterActionRow) => ({
       .join('\n') || null,
 });
 
-const remindersOf = (
-  tx: Executor,
-  actionId: string
-): Promise<{ id: string; deadline: string | null }[]> =>
-  tx
-    .select({ id: letterActionLinks.id, deadline: letterActionLinks.deadline })
-    .from(letterActionLinks)
-    .where(
-      and(
-        eq(letterActionLinks.actionId, actionId),
-        eq(letterActionLinks.role, 'reminder')
-      )
-    )
-    .orderBy(asc(letterActionLinks.createdAt));
-
-export const deadlineOf = async (
-  tx: Executor,
-  a: LetterActionRow
-): Promise<IsoDate | null> =>
-  currentDeadline(a.officeDeadline, await remindersOf(tx, a.id));
-
 /** Its task: created, or open again with the dates it had. */
 export async function openTask(
   tx: Executor,
@@ -302,39 +282,126 @@ export const dueBy = (deadline: IsoDate) => (now: IsoDate) =>
   now > deadline ? deadline : now;
 
 /**
- * The date that counts was wrong or has changed: replaced where it came
- * from, the reminder or the action itself. The old one is in the history.
+ * A date behind the deadline changed: the tasks of the action, and of the
+ * request to the client, go by the deadline as it is now.
+ */
+export async function deadlineChanged(
+  tx: Executor,
+  a: LetterActionRow,
+  by: By,
+  opts: { keepDue?: boolean } = {}
+): Promise<void> {
+  if (a.status !== 'open') return;
+  const before = (await taskOf(tx, a.id))?.hardDeadline ?? null;
+  await refreshTask(tx, a, by);
+  const deadline = await deadlineOf(tx, a);
+  if (deadline && !opts.keepDue) await moveTask(tx, a.id, by, dueBy(deadline));
+  if (!a.clientRequestId || !a.claimId || deadline === before) return;
+  const { StaffTaskSources } = await import('../staff-tasks/sources');
+  await StaffTaskSources.requestsChanged(tx, a.claimId, by, {
+    movedDate: a.clientRequestId,
+  });
+}
+
+/**
+ * The date one letter gives was wrong: corrected on that letter only. Which
+ * letter counts is worked out again; a newer one stays as it is.
  */
 export async function correctDeadline(
   tx: Executor,
   a: LetterActionRow,
+  letter: LetterDeadline,
   deadline: IsoDate | null,
   by: By,
   opts: { keepDue?: boolean } = {}
-): Promise<LetterActionRow> {
-  const reminders = await remindersOf(tx, a.id);
-  const from = currentDeadline(a.officeDeadline, reminders);
-  if (from === deadline) return a;
-  const reminder = reminders.filter((r) => r.deadline).at(-1);
-  let next = a;
-  if (reminder)
+): Promise<void> {
+  if (letter.deadline === deadline) return;
+  if (letter.role !== 'own')
     await tx
       .update(letterActionLinks)
       .set({ deadline })
-      .where(eq(letterActionLinks.id, reminder.id));
-  else
-    [next] = await tx
+      .where(
+        and(
+          eq(letterActionLinks.actionId, a.id),
+          eq(letterActionLinks.letterId, letter.letterId)
+        )
+      );
+  else if (a.clientRequestId) {
+    // Loaded on use: that file imports this one.
+    const store = await import('../client-requests/store');
+    const dates = { officeDeadline: deadline };
+    const r = await store.patchRequest(tx, a.clientRequestId, dates);
+    await store.addEvent(
+      tx,
+      r,
+      'dates_changed',
+      { actorId: by.actorId },
+      by.reason,
+      dates
+    );
+  } else
+    await tx
       .update(letterActions)
       .set({ officeDeadline: deadline, updatedAt: new Date() })
-      .where(eq(letterActions.id, a.id))
-      .returning();
+      .where(eq(letterActions.id, a.id));
   await addEvent(tx, a.id, 'corrected', by.actorId, by.reason, {
-    from,
+    letterId: letter.letterId,
+    from: letter.deadline,
     to: deadline,
   });
-  await refreshTask(tx, next, by);
-  if (deadline && !opts.keepDue) await moveTask(tx, a.id, by, dueBy(deadline));
-  return next;
+  const [now] = await tx
+    .select()
+    .from(letterActions)
+    .where(eq(letterActions.id, a.id));
+  await deadlineChanged(tx, now, by, opts);
+}
+
+/** Actions this letter was added on or is linked to. */
+async function actionsAbout(
+  tx: Executor,
+  letterId: string
+): Promise<LetterActionRow[]> {
+  if (!(await actionsExist(tx))) return [];
+  return tx
+    .select()
+    .from(letterActions)
+    .where(
+      or(
+        eq(letterActions.letterId, letterId),
+        sql`exists (select 1 from ${letterActionLinks} where ${letterActionLinks.actionId} = ${letterActions.id} and ${letterActionLinks.letterId} = ${letterId})`
+      )
+    );
+}
+
+/** The date on the paper was confirmed or corrected: the order may change. */
+export async function letterDated(
+  tx: Executor,
+  letterId: string,
+  by: By
+): Promise<void> {
+  for (const a of await actionsAbout(tx, letterId))
+    await deadlineChanged(tx, a, by);
+}
+
+/**
+ * The deadline of the letter was corrected in its review: also where that
+ * date was taken over. Another date was entered on purpose and stays.
+ */
+export async function letterDeadlineCorrected(
+  tx: Executor,
+  letterId: string,
+  was: IsoDate | null,
+  deadline: IsoDate | null,
+  by: By
+): Promise<void> {
+  if (!was || was === deadline) return;
+  const actions = await actionsAbout(tx, letterId);
+  const says = await lettersAbout(tx, actions);
+  for (const a of actions) {
+    const letter = says.get(a.id)?.find((l) => l.letterId === letterId);
+    if (a.status === 'open' && letter?.deadline === was)
+      await correctDeadline(tx, a, letter, deadline, by);
+  }
 }
 
 export type NewAction = Pick<typeof letterActions.$inferInsert, 'kind'> &
@@ -567,7 +634,7 @@ export async function reopenWithAction(
 
 type RequestRow = typeof clientRequests.$inferSelect;
 
-/** The action that is settled with this request. */
+/** The action that is settled with this request, which keeps its dates. */
 export const actionOfRequest = (
   r: RequestRow,
   kind: LetterActionKind | null
@@ -575,7 +642,6 @@ export const actionOfRequest = (
   kind: kind ?? kindOfRequest(r.accepts),
   title: r.title ?? r.text,
   instructions: r.text,
-  officeDeadline: r.officeDeadline,
   clientRequestId: r.id,
   dueDate:
     r.dueDate ??
@@ -661,10 +727,14 @@ export async function requestDatesChanged(
     .limit(1);
   if (!a) return;
   await lockLetter(tx, a.letterId);
-  const next =
-    now.officeDeadline === before.officeDeadline
-      ? a
-      : await correctDeadline(tx, a, now.officeDeadline, by);
+  if (now.officeDeadline !== before.officeDeadline) {
+    await addEvent(tx, a.id, 'corrected', by.actorId, by.reason, {
+      letterId: a.letterId,
+      from: before.officeDeadline,
+      to: now.officeDeadline,
+    });
+    await deadlineChanged(tx, a, by);
+  }
   const day =
     now.expectedDate && now.expectedDate !== before.expectedDate
       ? now.expectedDate
@@ -672,7 +742,7 @@ export async function requestDatesChanged(
         ? now.dueDate
         : null;
   if (!day) return;
-  const deadline = await deadlineOf(tx, next);
+  const deadline = await deadlineOf(tx, a);
   const due = deadline ? dueBy(deadline)(day) : day;
   // Nobody extends the office's date; one that has passed moves nothing.
   if (due >= todayBerlin()) await moveTask(tx, a.id, by, () => due);
@@ -720,7 +790,7 @@ async function unlinkFromClaim(
       role: link.role,
       deadline: link.deadline,
     });
-    await refreshTask(tx, a, by);
+    await deadlineChanged(tx, a, by);
   }
 }
 

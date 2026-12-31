@@ -50,7 +50,11 @@ const addInput = z.object({
   outcome: some(2000),
   evidence: some(2000),
 });
-const changeInput = z.object({ ...fields, reason: some(1000) });
+const changeInput = z.object({
+  ...fields,
+  deadlineLetterId: z.string().uuid().nullish(),
+  reason: some(1000),
+});
 const settleInput = z.object({
   result: z.enum(['done', 'not_needed']),
   outcome: needed('Say what was done, or why nothing has to be done'),
@@ -69,6 +73,7 @@ const linkInput = z.object({
   actionId: z.string().uuid(),
   role: z.enum(['reminder', 'original']),
   deadline: date.nullish(),
+  letterDate: date.nullish(),
   urgent: z.boolean().optional(),
   note: some(1000),
 });

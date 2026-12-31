@@ -21,6 +21,7 @@ import {
   letterReviews,
   type LetterActionRow,
 } from '../../drizzle/schema/letter-actions';
+import { letterFacts } from '../../drizzle/schema/letter-texts';
 import { auditLogs } from '../../drizzle/schema/shared';
 import {
   staffTasks,
@@ -28,8 +29,9 @@ import {
 } from '../../drizzle/schema/staff-tasks';
 import {
   LETTER_ACTION_KINDS,
-  currentDeadline,
+  countingDeadline,
   type LetterActionKind,
+  type LetterDeadline,
   type LetterLinkRole,
 } from '../../utils/letter-actions';
 import type { TaskViewer } from '../../utils/staff-tasks';
@@ -60,6 +62,7 @@ import {
   updateFacts,
   type Executor,
 } from '../staff-tasks/store';
+import { letterDatesOf, lettersAbout } from './deadline';
 import {
   actionTaskKey,
   actionsExist,
@@ -67,12 +70,11 @@ import {
   addEvent,
   correctDeadline,
   countsOfLetter,
-  deadlineOf,
-  dueBy,
+  deadlineChanged,
   finishIfSettled,
   lockLetter,
+  letterDated,
   markReviewed,
-  moveTask,
   refreshTask,
   reopenWithAction,
   setStatus,
@@ -92,10 +94,15 @@ export interface ActionView {
   person: string | null;
   period: string | null;
   instructions: string | null;
-  /** The first date; a later correction of it is in the history. */
+  /** The date of the action's own letter. */
   officeDeadline: IsoDate | null;
-  /** The date that counts now: of the newest reminder that gave one. */
+  /** The date that counts now, worked out from all letters about it. */
   currentDeadline: IsoDate | null;
+  /** What each letter says, the action's own one first. */
+  deadlines: (Pick<
+    LetterDeadline,
+    'letterId' | 'role' | 'letterDate' | 'deadline'
+  > & { fileName: string; counts: boolean })[];
   status: LetterActionRow['status'];
   outcome: string | null;
   evidence: string | null;
@@ -131,6 +138,8 @@ export interface LetterActionsView {
   counts: ActionCounts;
   review: { at: string; by: string | null; note: string } | null;
   claimOffice: string | null;
+  /** On the paper, confirmed or read: what orders the deadlines. */
+  letterDate: IsoDate | null;
   offices: readonly string[];
 }
 
@@ -163,7 +172,11 @@ export type ActionChanges = Partial<
     | 'dueDate'
     | 'ownerId'
   >
-> & { reason?: string | null };
+> & {
+  /** Which letter `officeDeadline` corrects; default: the one that counts. */
+  deadlineLetterId?: string | null;
+  reason?: string | null;
+};
 
 const text = (v: string | null | undefined) => v?.trim() || null;
 const actorBy = (actor: { id: string }, reason: string): By => ({
@@ -259,6 +272,7 @@ export class LetterActionsService {
       counts: await countsOfLetter(db, letterId),
       review: null,
       claimOffice: null,
+      letterDate: null,
       offices: DRV_OFFICES,
     };
     if (!applicable) return empty;
@@ -293,6 +307,7 @@ export class LetterActionsService {
           }
         : null,
       claimOffice: claim?.office || claim?.drv || null,
+      letterDate: (await letterDatesOf(db, [letter])).get(letterId) ?? null,
     };
   }
 
@@ -300,7 +315,8 @@ export class LetterActionsService {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.id);
     const requestIds = rows.flatMap((r) => r.clientRequestId ?? []);
-    const [tasks, links, events, requests] = await Promise.all([
+    const [about, tasks, links, events, requests] = await Promise.all([
+      lettersAbout(db, rows),
       db
         .select()
         .from(staffTasks)
@@ -349,6 +365,8 @@ export class LetterActionsService {
       const task = tasks.find(
         (t: StaffTaskRow) => t.dedupeKey === actionTaskKey(r.id)
       );
+      const says = about.get(r.id) ?? [];
+      const counts = countingDeadline(says);
       const own = links.filter(
         (l: (typeof links)[number]) => l.link.actionId === r.id
       );
@@ -363,13 +381,22 @@ export class LetterActionsService {
         person: r.person,
         period: r.period,
         instructions: r.instructions,
-        officeDeadline: r.officeDeadline,
-        currentDeadline: currentDeadline(
-          r.officeDeadline,
-          own
-            .map((l: (typeof links)[number]) => l.link)
-            .filter((l: { role: string }) => l.role === 'reminder')
-        ),
+        officeDeadline: says[0]?.deadline ?? null,
+        currentDeadline: counts?.deadline ?? null,
+        deadlines: says.map(({ letterId, role, letterDate, deadline }) => ({
+          letterId,
+          fileName:
+            (role === 'own'
+              ? files.find((f) => f.id === letterId)
+              : own.find(
+                  (l: (typeof links)[number]) => l.link.letterId === letterId
+                )
+            )?.fileName ?? '',
+          role,
+          letterDate,
+          deadline,
+          counts: letterId === counts?.letterId,
+        })),
         status: r.status,
         outcome: r.outcome,
         evidence: r.evidence,
@@ -480,7 +507,13 @@ export class LetterActionsService {
         ? undefined
         : day(input.officeDeadline, 'Date of the office');
     const cover = await loadCover();
+    const [of] = await db
+      .select({ claimId: letterActions.claimId })
+      .from(letterActions)
+      .where(eq(letterActions.id, actionId));
     await db.transaction(async (tx: any) => {
+      // The claim first, as where a request to the client changes.
+      if (of?.claimId) await lockClaim(tx, of.claimId);
       const { letter, action } = await lockAction(tx, letterId, actionId);
       mustBeOpen(letter);
       if (action.status !== 'open')
@@ -502,8 +535,13 @@ export class LetterActionsService {
           ([k, v]) => v !== action[k as keyof LetterActionRow]
         )
       );
-      const corrected =
-        deadline !== undefined && deadline !== (await deadlineOf(tx, action));
+      const says = (await lettersAbout(tx, [action])).get(actionId)!;
+      const wrong = input.deadlineLetterId
+        ? says.find((l) => l.letterId === input.deadlineLetterId)
+        : (countingDeadline(says) ?? says[0]);
+      if (!wrong)
+        throw new LetterError('This letter is not linked to the action', 404);
+      const corrected = deadline !== undefined && deadline !== wrong.deadline;
       if (('required' in changed || corrected) && !reason)
         throw new LetterError('Give the reason for the change');
       // Owner and date are the task's, with its rules and its history. First,
@@ -539,11 +577,15 @@ export class LetterActionsService {
         await refreshTask(tx, next, by);
       }
       if (corrected)
-        await correctDeadline(tx, next, deadline, by, { keepDue: !!dueDate });
+        await correctDeadline(tx, next, wrong, deadline, by, {
+          keepDue: !!dueDate,
+        });
       await audit(tx, actor, 'letter_action_changed', letterId, {
         actionId,
         ...changed,
-        ...(corrected ? { officeDeadline: deadline } : {}),
+        ...(corrected
+          ? { officeDeadline: deadline, deadlineLetterId: wrong.letterId }
+          : {}),
         reason,
       });
       // Not required any more: it may have been the last one.
@@ -786,12 +828,17 @@ export class LetterActionsService {
       actionId: string;
       role: LetterLinkRole;
       deadline?: IsoDate | null;
+      /** On the paper, where it was not read or read wrongly. */
+      letterDate?: IsoDate | null;
       urgent?: boolean;
       note?: string | null;
     },
     actor: Actor
   ): Promise<void> {
     const deadline = day(input.deadline, 'Date of the letter’s deadline');
+    const letterDate = day(input.letterDate, 'Date on the letter');
+    if (letterDate && letterDate > todayBerlin())
+      throw new LetterError('The date on the letter cannot be in the future');
     // A finished original can still be linked: nothing on it changes.
     const letter = await loadLetter(letterId);
     if (input.role === 'reminder') mustBeOpen(letter);
@@ -806,7 +853,9 @@ export class LetterActionsService {
       throw new LetterError('This action belongs to another claim', 404);
     if (found.letterId === letterId)
       throw new LetterError('The action belongs to this letter already', 409);
+    const { claimId } = letter;
     await db.transaction(async (tx: any) => {
+      await lockClaim(tx, claimId);
       const { action } = await lockAction(tx, found.letterId, input.actionId);
       const [link] = await tx
         .insert(letterActionLinks)
@@ -817,8 +866,6 @@ export class LetterActionsService {
           deadline,
           note: text(input.note),
           createdBy: actor.id,
-          // Not when the transaction began: the newest one counts.
-          createdAt: new Date(),
         })
         .onConflictDoNothing()
         .returning();
@@ -835,11 +882,20 @@ export class LetterActionsService {
         .where(eq(lawFirmLetters.id, letterId));
       if (now?.claimId !== action.claimId)
         throw new LetterError('This action belongs to another claim', 404);
-      const details = {
-        letterId,
-        deadline,
-        firstDeadline: action.officeDeadline,
-      };
+      const read = (await letterDatesOf(tx, [letter])).get(letterId) ?? null;
+      if (letterDate && letterDate !== read) {
+        await tx.insert(letterFacts).values({
+          letterId,
+          field: 'issue_date',
+          suggested: read,
+          value: letterDate,
+          corrected: true,
+          note: 'Entered when the letter was linked',
+          decidedBy: actor.id,
+        });
+        await letterDated(tx, letterId, actorBy(actor, 'Date on the letter'));
+      }
+      const details = { letterId, deadline, letterDate: letterDate ?? read };
       await addEvent(
         tx,
         action.id,
@@ -853,21 +909,15 @@ export class LetterActionsService {
         role: input.role,
         ...details,
       });
+      const reason =
+        input.role === 'reminder'
+          ? 'Reminder of the pension office'
+          : 'First letter found';
+      await deadlineChanged(tx, action, actorBy(actor, reason));
       if (input.role !== 'reminder' || action.status !== 'open') return;
       const task = await taskOf(tx, action.id);
-      if (!task || task.status !== 'open') return;
-      const reason = 'Reminder of the pension office';
-      const by = actorBy(actor, reason);
-      await refreshTask(tx, action, by);
-      if (deadline) await moveTask(tx, action.id, by, dueBy(deadline));
-      if (input.urgent)
-        await updateFacts(
-          tx,
-          (await taskOf(tx, action.id))!,
-          actor.id,
-          { priority: 'urgent' },
-          reason
-        );
+      if (input.urgent && task?.status === 'open')
+        await updateFacts(tx, task, actor.id, { priority: 'urgent' }, reason);
     });
   }
 }
@@ -880,11 +930,17 @@ export function refreshActionTask(
 ): Promise<void> {
   const id = task.dedupeKey?.slice(actionTaskKey('').length) ?? '';
   return guarded(exec, 'letter action', { id }, async (tx) => {
-    const [open] = await tx
-      .select({ id: letterActions.id })
+    const [open]: LetterActionRow[] = await tx
+      .select()
       .from(letterActions)
       .where(and(eq(letterActions.id, id), eq(letterActions.status, 'open')))
       .limit(1);
     if (!open) await closeForSource(tx, { dedupeKeys: [task.dedupeKey!] }, by);
+    // The date of a letter may have been read since.
+    else
+      await refreshTask(tx, open, {
+        actorId: null,
+        reason: 'As the letters say now',
+      });
   });
 }
