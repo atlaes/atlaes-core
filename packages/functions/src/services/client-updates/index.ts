@@ -4067,7 +4067,8 @@ export class ClientUpdatesService {
     // A date that passed without an update is staff's to settle (it stays on
     // the case as overdue); the client is not shown it. Nor a date that is
     // only planned: no e-mail with it has gone out, unless the client saw it
-    // already before this rule came.
+    // already before this rule came. Nor while the case is held at the law
+    // firm: a new date follows when that ends (next-update-task.ts).
     // What a recorded rejection changes shows once the client was told.
     const internal =
       row.clientUpdateStopReason === OFFICE_REJECTION_STOP &&
@@ -4075,6 +4076,7 @@ export class ClientUpdatesService {
     const nextUpdateDate =
       (row.clientUpdateStoppedAt && !internal) ||
       updatesOff(row) ||
+      heldAtFirm(row) ||
       (row.nextClientUpdateDue ?? '') < todayBerlin() ||
       !(
         (await this.promiseWasSent(db, row)) ||
@@ -4186,7 +4188,7 @@ export class ClientUpdatesService {
             paragraphs: told.paragraphs,
             // A day that passed is staff's to settle, as above.
             promisedDate:
-              (told.promisedDate ?? '') < todayBerlin()
+              heldAtFirm(row) || (told.promisedDate ?? '') < todayBerlin()
                 ? null
                 : told.promisedDate,
             documentUrl:

@@ -727,6 +727,41 @@ describe('the next update promised to the client', () => {
     ]);
   });
 
+  it('the client is not shown the date while the case is held', async () => {
+    const id = await late();
+    const date = day(9);
+    await db
+      .update(claimCase)
+      .set({ nextClientUpdateDue: date })
+      .where(eq(claimCase.id, id));
+    await db.insert(clientUpdateTasks).values({
+      claimId: id,
+      kind: 'client_update_draft',
+      trigger: 'contact',
+      assignedTo: 'Team',
+      dueDate: day(-1),
+      status: 'sent',
+      sentAt: new Date(),
+      sentSubject: 'Your application',
+      sentBody: 'We write again soon.',
+      promisedUpdateDate: date,
+    });
+    const [{ userId }] = await db
+      .select({ userId: claimsTable.userId })
+      .from(claimsTable)
+      .where(eq(claimsTable.id, id));
+    const shown = async () => {
+      const page = await ClientUpdatesService.getAccountCase(userId!);
+      expect(page!.claimId).toBe(id);
+      return page!.nextUpdate.date;
+    };
+    expect(await shown()).toBe(date);
+    const holdId = await hold(id);
+    expect(await shown()).toBeNull();
+    await resume(id, holdId);
+    expect(await shown()).toBe(date);
+  });
+
   const heldAndPosted = async (id: string) =>
     admin(id, '/answer', {
       holdId: await hold(id),
