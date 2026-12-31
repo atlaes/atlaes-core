@@ -170,9 +170,32 @@ describe('which GPR case a credit belongs to', () => {
     });
   });
 
-  it('only suggests with a VSNR, also when name and amount fit', () => {
+  it('books a VSNR with the full name, as before', () => {
+    for (const text of [
+      '12345678A123 MICHAEL ANDERSON',
+      'ERSTATTUNG VSNR 12 345678 A 123 ANDERSON MICHAEL',
+    ])
+      expect(match(text, [a, b])).toMatchObject({
+        claimId: 'a',
+        reason: 'vsnr+name',
+      });
+    for (const [text, reason] of [
+      ['12345678A123 MICHAEL ANDERSON AZ UNLESERLICH', 'ref_unclear'],
+      ['12345678A123 MICHAEL ANDERSON 6393-26', 'ref_unclear'],
+      ['12345678A123 99345678Z999 MICHAEL ANDERSON', 'conflict'],
+      ['12345678A123 MICHAEL ANDERSON FUER MEI CHEN', 'conflict'],
+      ['12345678A123 MEI CHEN', 'vsnr_only'],
+      ['12345678A123 MICHAEL PAUL ANDERSON', 'vsnr_only'],
+    ])
+      expect(match(text, [a, b])).toMatchObject({ claimId: null, reason });
+    expect(
+      match('12345678A123 MICHAEL ANDERSON', [{ ...a, blocked: 'closed' }])
+    ).toMatchObject({ claimId: null, reason: 'case_not_open' });
+  });
+
+  it('only suggests with a VSNR alone or a surname, whatever the amount', () => {
     const ready = { ...a, awardCents: 100000 };
-    for (const text of ['12 345678 A 123', '12345678A123 MICHAEL ANDERSON'])
+    for (const text of ['12 345678 A 123', '12345678A123 ANDERSON'])
       expect(match(text, [ready, b])).toMatchObject({
         claimId: null,
         reason: 'vsnr_only',
@@ -200,6 +223,92 @@ describe('which GPR case a credit belongs to', () => {
       reason: 'name_no_decision',
       suggestions: ['a'],
     });
+  });
+
+  it.each([
+    '6393-26',
+    '6512-26',
+    '06999 26',
+    '06999-2026',
+    '006999-26',
+    '0699926',
+    '06999\u201326',
+    'UNSER ZEICHEN 6999.26',
+    'IHR ZEICHEN UNLESERLICH',
+    'AZ:',
+    'VSNR',
+    'AZ KP 7',
+    '99-010190-A-500',
+    '99.010190.A.500',
+    '12010190A50',
+    'EREF 4711',
+    '§ 210 SGB VI 7001',
+  ])('never books %s on name and amount', (ref) => {
+    const ready = { ...a, awardCents: 100000 };
+    for (const text of [
+      `${ref} MICHAEL ANDERSON`,
+      `ERSTATTUNG MICHAEL ANDERSON ${ref}`,
+    ]) {
+      const m = match(text, [ready, b]);
+      expect(m.claimId).toBeNull();
+      expect([
+        'ref_unclear',
+        'az_unknown',
+        'vsnr_unknown',
+        'name_only',
+      ]).toContain(m.reason);
+    }
+  });
+
+  it.each([
+    'BESCHEID VOM 01.12.2026',
+    'BESCHEID VOM 1.12.26',
+    '2026-12-01',
+    'ERSTATTUNG 2026',
+    'PAR 210 SGB VI',
+    '§ 210 ABS. 1 SGB VI',
+    'BETRAG 1.000,00 EUR',
+    'BETRAG EUR 1.000,00',
+  ])('%s is no reference', (text) => {
+    const ready = { ...a, awardCents: 100000 };
+    expect(match(`MICHAEL ANDERSON ${text}`, [ready, b])).toMatchObject({
+      claimId: 'a',
+      reason: 'name+amount',
+    });
+  });
+
+  it('reads an Aktenzeichen with a long dash and a VSNR with dashes', () => {
+    expect(match('06393\u201326 MICHAEL ANDERSON', [a, b]).claimId).toBe('a');
+    expect(match('12-345678-A-123', [a, b])).toMatchObject({
+      claimId: null,
+      reason: 'vsnr_only',
+      suggestions: ['a'],
+    });
+  });
+
+  it.each([
+    ['ANDERSON MICHAEL PAUL', 'az_only'],
+    ['MICHAEL PAUL ANDERSON', 'az_only'],
+    ['PAUL MICHAEL ANDERSON', 'az_only'],
+    ['MICHAEL ANDERSON SMITH', 'az_only'],
+    ['PAUL ANDERSON', 'az_only'],
+    ['MICHAEL ANDERSON 6512-26', 'ref_unclear'],
+    ['MICHAEL ANDERSON 12 345678 A 12', 'ref_unclear'],
+    ['MICHAEL ANDERSON FUER MEI CHEN', 'conflict'],
+  ])('an Aktenzeichen with %s goes to staff', (text, reason) => {
+    expect(match(`AZ 06393-26 ${text}`, [a, b])).toMatchObject({
+      claimId: null,
+      reason,
+    });
+  });
+
+  it('a missing middle name or a namesake does not stop an Aktenzeichen', () => {
+    const namesake = gpr('n', 'Michael Paul', 'Anderson');
+    for (const text of ['MICHAEL ANDERSON', 'ANDERSON MICHAEL JAMES'])
+      expect(match(`AZ 06393-26 ${text}`, [a, namesake])).toMatchObject({
+        claimId: 'a',
+        reason: 'az+name',
+      });
   });
 
   it('tells namesakes apart by the amount once all are decided', () => {

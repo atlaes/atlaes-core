@@ -5,13 +5,17 @@
  * A credit is booked by itself only with the evidence the handover names:
  *
  *  - `az+name`: the firm's Aktenzeichen of exactly one open case, with the
- *    customer's full name beside it, and nothing in the text against it;
- *  - `name+amount`: neither an Aktenzeichen nor a VSNR in the text, the full
- *    name of the customer, and a verified decision on that very case whose
+ *    customer's full name beside it, and nothing in the text against it,
+ *    also no further given name or surname;
+ *  - `vsnr+name`: the VSNR of exactly one open case in the same way, and no
+ *    Aktenzeichen, not even one that cannot be read (VSNR_WITH_NAME_BOOKS);
+ *  - `name+amount`: no reference in the text, not even one that cannot be
+ *    read (./unclear-reference.ts), the full name of the customer, and a verified decision on that very case whose
  *    payable amount is the credit to the cent. With several people of that
  *    name every one of them needs a verified decision, and one amount fits.
  *
- * Everything else is a suggestion for a person: a VSNR alone, an
+ * Everything else is a suggestion for a person: a VSNR alone or with only
+ * the surname, an
  * Aktenzeichen without the name, a reference nobody knows, references that
  * contradict each other or the case, a case that is closed or has a payment
  * already. A reference in the text is never ignored in favour of the name.
@@ -29,12 +33,25 @@ import {
   type MatchCandidate,
   type MatchReason,
 } from './match';
+import {
+  hasSecondReference,
+  hasUnclearReference,
+  hasUnreadAz,
+  plainDashes,
+} from './unclear-reference';
 
 /**
  * May an Aktenzeichen book a credit whose text does not name the customer?
  * Open question to the client; until it is answered a person looks.
  */
 export const AZ_WITHOUT_NAME_BOOKS = false;
+
+/**
+ * May a VSNR with the customer's full name beside it book a credit? As
+ * before the launch rules: they ask for a person where the VSNR is the only
+ * evidence, and say nothing about this case. Question to the client.
+ */
+export const VSNR_WITH_NAME_BOOKS = true;
 
 export interface GprCandidate extends MatchCandidate {
   /** False: another service of ATLAES. */
@@ -115,7 +132,8 @@ const isWord = (t: string | undefined): t is string =>
 /**
  * How the text names this person. Order, accents, spaces and hyphens do not
  * matter; further given names on file may be left out. `strict` also doubts
- * unknown words beside the name ("Maria Garcia Lopez" for Maria Garcia).
+ * unknown words beside the name ("Maria Garcia Lopez" for Maria Garcia,
+ * "Michael Paul" for Michael James); the name written twice is no doubt.
  */
 export function nameFit(
   text: string,
@@ -137,9 +155,10 @@ export function nameFit(
   // Between the two names only the person's own further given names.
   const between = (from: number, to: number) =>
     words.slice(from, to).every((w) => further.has(w));
+  const own = new Set([...first, ...last].flat());
   const beside = (i: number) => {
     const w = words[i];
-    return isWord(w) && !NOT_A_NAME.has(w) && !further.has(w);
+    return isWord(w) && !NOT_A_NAME.has(w) && !further.has(w) && !own.has(w);
   };
   // Part of a compound name, or an initial, near a part of the other name:
   // it may be this person, and never decides anything.
@@ -176,10 +195,10 @@ export function nameFit(
 
 // ------------------------------------------------------------- references
 
-const VSNR = /(?<!\d)\d{2}\s?\d{6}\s?[A-Z]\s?\d{3}(?!\d)/g;
+const VSNR = /(?<!\d)\d{2}[\s.\-/]?\d{6}[\s.\-/]?[A-Z][\s.\-/]?\d{3}(?!\d)/g;
 
 export interface TextReferences {
-  /** VSNRs in the text, without spaces. */
+  /** VSNRs in the text, without spaces, dots and dashes. */
   vsnrs: string[];
   /** Anything written as an Aktenzeichen, as ./match.ts normalises it. */
   az: string[];
@@ -191,7 +210,7 @@ export interface TextReferences {
  * (000000000000000000-06393-26). Found whether or not a case has them.
  */
 export function referencesIn(text: string): TextReferences {
-  const upper = text.toUpperCase();
+  const upper = plainDashes(text).toUpperCase();
   const vsnrs = [...upper.matchAll(VSNR)].map((m) => compact(m[0]));
   const az = new Set<string>();
   const rest = upper.replace(VSNR, ' ');
@@ -262,6 +281,22 @@ export function matchGprCredit(
     };
   };
 
+  /** Customers with another name whom the text names in full. */
+  const otherNamed = (c: GprCandidate) => {
+    const fullName = (x: GprCandidate) =>
+      `${x.firstName ?? ''} ${x.lastName ?? ''}`;
+    return candidates.filter(
+      (x) =>
+        x !== c &&
+        nameFit(text, x, true) === 'full' &&
+        nameFit(fullName(x), c) === 'none' &&
+        nameFit(fullName(c), x) === 'none'
+    );
+  };
+  const readVsnrs = refs.vsnrs.map((v) =>
+    v.replace(/^(..)(.{6})(.)/, '$1 $2 $3 ')
+  );
+
   // Also written with other spaces than referencesIn() knows.
   const letters = compact(whole);
   const byVsnr = candidates.filter((c) => {
@@ -319,8 +354,21 @@ export function matchGprCredit(
         'Aktenzeichen and VSNR of the text do not belong to the same case.',
         found
       );
+    if (hasSecondReference(whole, [c.lawFirmRef!, ...readVsnrs]))
+      return answer(
+        'ref_unclear',
+        'Beside the Aktenzeichen the text has another reference that cannot be read.',
+        found
+      );
+    const others = otherNamed(c);
+    if (others.length)
+      return answer(
+        'conflict',
+        'The Aktenzeichen fits, but the text names another customer.',
+        [c, ...others]
+      );
     if (c.blocked) return answer('case_not_open', c.blocked, [c]);
-    const name = fit(c);
+    const name = fit(c, true);
     if (name === 'full')
       return answer(
         'az+name',
@@ -346,14 +394,47 @@ export function matchGprCredit(
         'The VSNR belongs to more than one case.',
         byVsnr
       );
-    // Never booked by itself, whatever the amount says.
-    return byVsnr.length
-      ? answer(
-          'vsnr_only',
-          'Only the VSNR points to this case; a person confirms it.',
+    if (!byVsnr.length)
+      return answer(
+        'vsnr_unknown',
+        'The text has a VSNR that no case has.',
+        []
+      );
+    const [c] = byVsnr;
+    if (refs.vsnrs.length > 1)
+      return answer(
+        'conflict',
+        'The text has a second VSNR that does not belong to this case.',
+        byVsnr
+      );
+    if (c.gpr && VSNR_WITH_NAME_BOOKS && fit(c, true) === 'full') {
+      if (hasUnreadAz(whole, [...readVsnrs, c.vsnr!]))
+        return answer(
+          'ref_unclear',
+          'Beside the VSNR the text has another reference that cannot be read.',
           byVsnr
-        )
-      : answer('vsnr_unknown', 'The text has a VSNR that no case has.', []);
+        );
+      const others = otherNamed(c);
+      if (others.length)
+        return answer(
+          'conflict',
+          'The VSNR fits, but the text names another customer.',
+          [c, ...others]
+        );
+      if (c.blocked) return answer('case_not_open', c.blocked, [c]);
+      return answer(
+        'vsnr+name',
+        'The VSNR and the full name of the customer are in the text.',
+        [c],
+        c
+      );
+    }
+    // A matching amount is not enough either.
+    return answer(
+      'vsnr_only',
+      'Only the VSNR points to this case; a person confirms it.',
+      byVsnr
+    );
   }
 
   // Everyone the text may mean: also closed cases and other services.
@@ -374,6 +455,17 @@ export function matchGprCredit(
       'conflict',
       'The name and a short number of the text belong to different cases.',
       [...named, ...weak]
+    );
+  if (
+    hasUnclearReference(
+      text,
+      named.flatMap((c) => [c.firstName ?? '', c.lastName ?? ''])
+    ) ||
+    hasSecondReference(line.payer, [])
+  )
+    return stays(
+      'ref_unclear',
+      'The text has a reference that cannot be read, so name and amount do not decide.'
     );
   if (named.some((c) => compared.get(c.claimId)!.name !== 'full'))
     return stays(

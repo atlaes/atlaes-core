@@ -43,6 +43,7 @@ export type MatchReason =
   // GPR only (./gpr-match.ts)
   | 'name+amount'
   | 'az_unknown'
+  | 'ref_unclear'
   | 'conflict'
   | 'case_not_open'
   | 'vsnr_only'
@@ -235,6 +236,7 @@ export const MATCH_REASON_TEXT: Record<MatchReason, string> = {
   ambiguous: 'Several cases fit',
   'name+amount': 'Full name, and the amount of the verified decision',
   az_unknown: 'Aktenzeichen of no case of this firm',
+  ref_unclear: 'A reference that cannot be read',
   conflict: 'The references contradict each other or the case',
   case_not_open: 'The case is closed or has a payment already',
   vsnr_only: 'VSNR only — needs ATLAES confirmation',

@@ -111,7 +111,7 @@ describe('a published decision', () => {
 
   it('the VSNR alone, even with the amount, is a suggestion', async () => {
     const c = await w.newCase();
-    const { lines } = await w.credits([[`${c.vsnr} ${c.name}`, 1400]]);
+    const { lines } = await w.credits([[`ERSTATTUNG ${c.vsnr}`, 1400]]);
     await w.decide(c.id, 1400);
     expect(await w.line(lines[0])).toMatchObject({
       status: 'unmatched',

@@ -38,7 +38,11 @@ import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { downloadFile } from '../../utils/s3';
 import { auditLogs, lawFirms, users } from '../../drizzle/schema/shared';
-import { claimsTable, isBavCashout } from '../../drizzle/schema/claims';
+import {
+  claimsTable,
+  isBavCashout,
+  resolveCaseType,
+} from '../../drizzle/schema/claims';
 import { payoutReleases } from '../../drizzle/schema/payout';
 import {
   fundsReceipts,
@@ -1605,7 +1609,7 @@ export class StatementImportService {
           'possible_duplicate'
         );
       }
-      if (!why && !isBavCashout(claim))
+      if (!why && resolveCaseType(claim) === 'drv_refund')
         throw new PayoutFlowError(
           'Give the reason for assigning this payment to this case',
           400,
