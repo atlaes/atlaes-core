@@ -1,12 +1,15 @@
 /**
  * GPR work at the law firm (services/law-firm-monitor.ts). Mounted at
  * /api/admin/law-firm-monitor; managers only, read only.
+ * ?month=YYYY-MM (default: this month) counts for `released` and `submitted`.
+ * ?posted=any: a posting recorded by staff counts too, as on the management
+ * dashboard; without it only what the firm reported.
  *
  *   GET /        the figures, or { overview: null } without a firm
  *   GET /:list   the records behind one figure
  */
 
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { authMiddleware } from '../middleware/auth';
 import { requireCapability, requireRole } from '../middleware/roles';
 import {
@@ -14,6 +17,8 @@ import {
   MONITOR_LISTS,
   type MonitorList,
 } from '../services/law-firm-monitor';
+import { reportingMonth } from '../services/management/rules';
+import { todayBerlin } from '../services/payout-flow/deadlines';
 import { logger, toErrorMeta } from '../utils/logger';
 
 const router = new Hono();
@@ -24,11 +29,21 @@ router.use(
   requireCapability('team.view')
 );
 
+/** Anything but a month up to this one: this month. */
+const month = (c: Context) =>
+  reportingMonth(c.req.query('month'), todayBerlin()) ?? undefined;
+
+const anyRecord = (c: Context) => c.req.query('posted') === 'any';
+
 router.get('/', async (c) => {
   try {
     return c.json({
       success: true,
-      overview: await LawFirmMonitorService.overview(),
+      overview: await LawFirmMonitorService.overview(
+        new Date(),
+        month(c),
+        anyRecord(c)
+      ),
     });
   } catch (error) {
     logger.error('Law firm overview failed', toErrorMeta(error));
@@ -46,7 +61,12 @@ router.get('/:list', async (c) => {
   try {
     return c.json({
       success: true,
-      ...(await LawFirmMonitorService.records(list as MonitorList)),
+      ...(await LawFirmMonitorService.records(
+        list as MonitorList,
+        new Date(),
+        month(c),
+        anyRecord(c)
+      )),
     });
   } catch (error) {
     logger.error('Law firm records failed', toErrorMeta(error));

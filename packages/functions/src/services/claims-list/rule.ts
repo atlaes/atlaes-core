@@ -214,22 +214,30 @@ function latePayoutProblem({ release, missing, alerts, caseHold }: MoneyFacts) {
   return null;
 }
 
+/** How a claim ended; null: it goes on. */
+export function closedKind(
+  f: Pick<ClaimFacts, 'ended' | 'status' | 'eligibility' | 'stopReason'> & {
+    rejection: Pick<RejectionFacts, 'state'> | null;
+  }
+): ClosedKind | null {
+  return f.ended === 'withdrawn' || f.status === 'withdrawn'
+    ? 'withdrawn'
+    : f.ended === 'completed'
+      ? 'completed'
+      : f.ended !== 'rejected'
+        ? null
+        : f.eligibility === 'closed_ineligible'
+          ? 'ineligible'
+          : f.eligibility === 'closed_office_rejection' ||
+              f.rejection?.state === 'recorded'
+            ? 'rejected'
+            : ['client_stopped', 'withdrawal'].includes(f.stopReason ?? '')
+              ? 'withdrawn'
+              : 'other';
+}
+
 function closed(f: ClaimFacts): Placement | null {
-  const kind: ClosedKind | null =
-    f.ended === 'withdrawn' || f.status === 'withdrawn'
-      ? 'withdrawn'
-      : f.ended === 'completed'
-        ? 'completed'
-        : f.ended !== 'rejected'
-          ? null
-          : f.eligibility === 'closed_ineligible'
-            ? 'ineligible'
-            : f.eligibility === 'closed_office_rejection' ||
-                f.rejection?.state === 'recorded'
-              ? 'rejected'
-              : ['client_stopped', 'withdrawal'].includes(f.stopReason ?? '')
-                ? 'withdrawn'
-                : 'other';
+  const kind = closedKind(f);
   if (!kind) return null;
   const gpr = f.caseType === 'drv_refund';
   const { stage, reason } = {
@@ -357,7 +365,7 @@ function payout(f: ClaimFacts): Placement | null {
 // ---------------------------------------------------------------- rejection
 
 /** Sent again after the decision: the rejection is history. */
-function sentAgain(f: ClaimFacts, r: RejectionFacts): boolean {
+export function sentAgain(f: ClaimFacts, r: RejectionFacts): boolean {
   return !!f.postedOn && !!r.decisionDate && f.postedOn > r.decisionDate;
 }
 
