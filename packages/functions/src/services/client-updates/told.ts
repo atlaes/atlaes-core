@@ -1,35 +1,85 @@
 /**
  * Whether the client already read that the refund arrived or was approved,
  * in whatever message: each piece of good news is announced once (handover
- * v1.2 ch. 04, "do not repeat the opening announcement").
+ * v1.2 ch. 07, "do not repeat the opening announcement").
  *
- * The template sent says so for the interim texts. For a text staff wrote
- * themselves the words decide: that can be wrong, so it only changes which
- * draft is proposed, and staff may still choose the announcement.
+ * An unchanged template says so by itself. For a text staff changed or wrote
+ * themselves the sender says it when sending, and the answer is kept with
+ * the message. The words only fill that box in; they never decide.
  */
 
 import { and, eq, sql } from 'drizzle-orm';
 import { claimWorkflowStates } from '../../drizzle/schema/claims';
+import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { db } from '../../utils/db';
 import type { ClaimCaseRow } from './case-columns';
+import { interimOf } from './interim';
 import { todayIso, toIsoDate } from './schedule';
 
 export type News = 'funds' | 'decision';
 
-const CLAUSE = /(?<=[.!?;])\s+|\n+|;|,|:|\bbut\b|\band\b/i;
+/** In a sent draft's variables and a message's metadata: `storedAnswer`. */
+export const TELLS_NEWS = '__tellsNews';
+
+/** The tick box at sending: does this e-mail tell the client that news? */
+export interface NewsAnswer {
+  news: News;
+  told: boolean;
+}
+export interface NewsQuestion {
+  news: News;
+  /** What the words of the text suggest; a person decides. */
+  suggested: boolean;
+}
+
+export const storedAnswer = (a: NewsAnswer): string => (a.told ? a.news : 'no');
+
+const TELLS: Record<News, string> = {
+  funds: 'that the refund has arrived',
+  decision: 'that the refund was approved',
+};
+
+/**
+ * What the sender still has to say about a text of their own; null: nothing.
+ * `open` is the news that is on file and that the client has not read.
+ */
+export function newsQuestion(
+  open: News | null,
+  answer: NewsAnswer | null | undefined,
+  text: string,
+  templateKey: string | null = null
+): { problem: string; question: NewsQuestion } | null {
+  // An answer about the other news is none: something changed since.
+  if (!open || answer?.news === open) return null;
+  return {
+    problem: `Please confirm first whether this e-mail tells the client ${TELLS[open]}, then send it`,
+    question: {
+      news: open,
+      suggested:
+        SAID_BY[templateKey ?? ''] === open || newsIn(text).includes(open),
+    },
+  };
+}
+
+const CLAUSE = /(?<=[.!?;])\s+|\n+|;|,(?!\d)|:|\bbut\b|\band\b/i;
 /** Not (yet) so, or only a condition. */
 const OPEN =
   /n't\b|\b(?:not|no|once|until|if|when|as soon as|whether|waiting|wait|before|will|should|expect\w*|missing|outstanding|yet)\b|'ll\b/i;
-const MONEY = /\b(?:refund|money|funds)\b/i;
+const MONEY = /\b(?:refund|money|funds|payment)\b/i;
+/** "Your refund application" is no money. */
+const REQUEST = /\brefund (?=(?:application|claim|request|form)s?\b)/gi;
 const PAPER = /\b(?:decision|letter|notice|bescheid)\b/i;
 const CAME =
-  /\b(?:arrived|transferred|received|credited|landed|come in|reached)\b/i;
-const APPROVED = /\b(?:approved|granted)\b/i;
+  /\b(?:arrived|transferred|received|credited|landed|come in|reached|paid)\b/i;
+const APPROVED = /\b(?:approved|granted|successful)\b/i;
 
-/** The good news a text tells. Pure. */
+/** The good news a text seems to tell: a hint, no more. Pure. */
 export function newsIn(text: string): News[] {
   const out = new Set<News>();
-  for (const clause of text.replace(/[’‘]/g, "'").split(CLAUSE)) {
+  for (const clause of text
+    .replace(/[’‘]/g, "'")
+    .replace(REQUEST, '')
+    .split(CLAUSE)) {
     if (!clause || OPEN.test(clause)) continue;
     if (MONEY.test(clause) && !PAPER.test(clause) && CAME.test(clause))
       out.add('funds');
@@ -56,13 +106,15 @@ export async function newsTold(
   /** The updates that went out for the application that runs now. */
   sent: {
     templateKey: string | null;
-    sentBody: string | null;
+    variables: Record<string, string | null> | null;
     sentAt: Date | null;
   }[]
 ): Promise<News[]> {
-  const free: { text: string | null; at: Date | null }[] = await db
+  const free: { answer: string | null; at: Date | null }[] = await db
     .select({
-      text: sql<string | null>`${claimWorkflowStates.metadata}->>'body'`,
+      answer: sql<
+        string | null
+      >`${claimWorkflowStates.metadata}->>${TELLS_NEWS}::text`,
       at: claimWorkflowStates.createdAt,
     })
     .from(claimWorkflowStates)
@@ -72,29 +124,51 @@ export async function newsTold(
         sql`${claimWorkflowStates.metadata}->>'type' = 'client_message'`
       )
     );
-  // A message from before the event was about something else.
+  // An answer from before the event was about something else.
   const event = {
     funds: row.fundsReceivedAt,
     decision: row.decisionReceivedAt,
   };
   const out = new Set<News>();
+  for (const t of sent) {
+    const by = SAID_BY[t.templateKey ?? ''];
+    if (by && !t.variables?.[TELLS_NEWS]) out.add(by);
+  }
   for (const m of [
-    ...sent.map((t) => ({
-      text: t.sentBody,
-      at: t.sentAt,
-      by: SAID_BY[t.templateKey ?? ''],
-    })),
-    ...free.map((f) => ({ ...f, by: undefined })),
-  ]) {
-    if (m.by) out.add(m.by);
-    for (const news of newsIn(m.text ?? ''))
+    ...sent.map((t) => ({ answer: t.variables?.[TELLS_NEWS], at: t.sentAt })),
+    ...free,
+  ])
+    for (const news of ['funds', 'decision'] as const)
       if (
+        m.answer === news &&
         event[news] &&
         m.at &&
         // Events carry a day; the day is what they are compared by.
         todayIso(m.at) >= toIsoDate(event[news]!)
       )
         out.add(news);
-  }
   return [...out];
+}
+
+/** The news on file that the client has not read; null: none. */
+export async function untoldNews(
+  row: Pick<ClaimCaseRow, 'id' | 'decisionReceivedAt' | 'fundsReceivedAt'>
+): Promise<News | null> {
+  if (!row.decisionReceivedAt && !row.fundsReceivedAt) return null;
+  const news = await interimOf(row);
+  if (news !== 'funds' && news !== 'decision') return null;
+  const sent = await db
+    .select({
+      templateKey: clientUpdateTasks.templateKey,
+      variables: clientUpdateTasks.variables,
+      sentAt: clientUpdateTasks.sentAt,
+    })
+    .from(clientUpdateTasks)
+    .where(
+      and(
+        eq(clientUpdateTasks.claimId, row.id),
+        eq(clientUpdateTasks.status, 'sent')
+      )
+    );
+  return (await newsTold(row, sent)).includes(news) ? null : news;
 }

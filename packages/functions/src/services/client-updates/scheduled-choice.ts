@@ -82,7 +82,7 @@ export function chooseScheduled(
   if (f.interim === 'funds' || f.interim === 'decision') {
     const [first, further] =
       f.interim === 'funds' ? FUNDS_TEXTS : DECISION_TEXTS;
-    return f.sent.includes(first) || f.told?.includes(f.interim)
+    return (f.told ? f.told.includes(f.interim) : f.sent.includes(first))
       ? further
       : first;
   }

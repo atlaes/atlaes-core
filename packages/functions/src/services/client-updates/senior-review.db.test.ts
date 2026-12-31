@@ -476,9 +476,10 @@ describe('sending', () => {
     );
     expect((await sendDraft(t.id, manager)).sent).toBe(false);
     expect(sendClientUpdateEmail).not.toHaveBeenCalled();
+    const { newestContact } = await ClientUpdatesService.getAdminCase(id);
     await ClientUpdatesService.updateTaskDraft(
       t.id,
-      { evidenceChecked: true },
+      { evidenceChecked: true, seenContact: newestContact },
       manager
     );
     expect((await sendDraft(t.id, manager)).sent).toBe(true);

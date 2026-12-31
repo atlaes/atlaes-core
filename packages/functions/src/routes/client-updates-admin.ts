@@ -143,6 +143,7 @@ const draftPatchSchema = z.object({
   evidenceChecked: z.boolean().optional(),
   seenVersion: z.string().max(40).optional(),
   seenOutdated: z.string().max(200).nullable().optional(),
+  seenContact: z.string().uuid().nullable().optional(),
   variables: stringMap.optional(),
   statusParagraph: z.enum(M4_STATUS_PARAGRAPHS).nullable().optional(),
   lastContactKind: z.enum(['confirmed', 'asked']).nullable().optional(),
@@ -198,8 +199,21 @@ const promiseAnswer = {
   promisedUpdateDate: isoDate.nullable().optional(),
   otherDates: z.array(isoDate).max(50).optional(),
 };
+const tellsNews = z
+  .object({ news: z.enum(['funds', 'decision']), told: z.boolean() })
+  .nullable()
+  .optional();
 const sendSchema = z.object({
   ...promiseAnswer,
+  tellsNews,
+  /** Managers only (checked in the service). */
+  followUpOverride: z
+    .object({
+      key: z.string().max(200),
+      reason: z.string().trim().min(3).max(1000),
+    })
+    .nullable()
+    .optional(),
   routineAcknowledgement: z.boolean().optional(),
   statedContactDates: z.array(isoDate).optional(),
   expectedTo: z.string().max(255).nullable().optional(),
@@ -610,6 +624,7 @@ const messageSchema = z.object({
   subject: z.string().max(CLIENT_MESSAGE_LIMITS.subject),
   body: z.string().max(CLIENT_MESSAGE_LIMITS.body),
   ...promiseAnswer,
+  tellsNews,
 });
 
 /**

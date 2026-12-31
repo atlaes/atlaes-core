@@ -37,6 +37,10 @@ vi.mock('./takeover', async (original) => {
     },
   };
 });
+vi.mock('../email', async (original) => ({
+  ...(await original<object>()),
+  sendClientMessageEmail: vi.fn(async () => true),
+}));
 vi.mock('./emails/send', async (original) => ({
   ...(await original<typeof import('./emails/send')>()),
   sendClientUpdateEmail: vi.fn(async (m: { paragraphs: string[] }) => {
@@ -54,9 +58,11 @@ import { auditLogs, documents, users } from '../../drizzle/schema/shared';
 import { claimsTable, claimWorkflowStates } from '../../drizzle/schema/claims';
 import { clientUpdateTasks } from '../../drizzle/schema/client-updates';
 import { sendDraft } from '../../test/send-draft';
+import { staffRoles } from '../../drizzle/schema/staff-roles';
 import { AuthService } from '../../utils/auth';
 import clientUpdatesAdmin from '../../routes/client-updates-admin';
 import { PayoutFlowService } from '../payout-flow';
+import { ClientMessagesService } from '../client-messages';
 import { claimCase } from './case-columns';
 import {
   addCalendarMonths,
@@ -419,7 +425,13 @@ describe('a draft staff edited', () => {
     await ClientUpdatesService.runDaily();
     const [ok] = await open(id);
     expect(ok.variables!.__outdated).toBeUndefined();
-    expect((await sendDraft(t.id, actor)).sent).toBe(true);
+    expect(
+      (
+        await sendDraft(t.id, actor, {
+          tellsNews: { news: 'funds', told: true },
+        })
+      ).sent
+    ).toBe(true);
   });
 
   it('a text written again meanwhile is not saved over', async () => {
@@ -719,51 +731,195 @@ describe('a confirmation (review, should 1)', () => {
   });
 });
 
-describe('good news is told once (review, should 2)', () => {
-  it('told in an edited update: the next draft does not announce it', async () => {
+describe('good news is told once: the sender says so (recheck, should 1)', () => {
+  /** An edited update on a case with the money, with this sentence in it. */
+  async function own(sentence: string) {
     const { id, t } = await edited();
     await funds(id);
     const next = formatLongDate(addDays(today, 7));
     await ClientUpdatesService.updateTaskDraft(
       t.id,
       {
-        draftBody: `Hi Ana,\n\nThe refund has arrived at our partner law firm; the letter has not. You'll hear from us again by ${next}.`,
+        draftBody: `Hi Ana,\n\n${sentence} You'll hear from us again by ${next}.`,
         evidenceChecked: true,
         seenOutdated: 'funds',
       },
       actor
     );
-    expect((await sendDraft(t.id, actor)).problems).toEqual([]);
+    return { id, t };
+  }
+  const following = async (id: string) => {
     await ClientUpdatesService.runDaily(later(7));
-    expect((await open(id)).map((x) => x.templateKey)).toEqual([
-      'F1_FUNDS_NEXT',
-    ]);
+    return (await open(id)).map((x) => x.templateKey);
+  };
+
+  it('asks with the wording as a hint, and the answer decides', async () => {
+    const { id, t } = await own('The refund of €4,250 has arrived.');
+    const asked = await sendDraft(t.id, actor);
+    expect(asked).toMatchObject({
+      sent: false,
+      question: { news: 'funds', suggested: true },
+    });
+    // An answer about the other news is none.
+    expect(
+      await sendDraft(t.id, actor, {
+        tellsNews: { news: 'decision', told: true },
+      })
+    ).toMatchObject({ sent: false, question: { news: 'funds' } });
+    expect(mails.sent).toBe(0);
+    expect(
+      await sendDraft(t.id, actor, { tellsNews: { news: 'funds', told: true } })
+    ).toMatchObject({ sent: true });
+    expect(await following(id)).toEqual(['F1_FUNDS_NEXT']);
   });
 
-  it('told in a free message: the waiting announcement is written again', async () => {
+  it('not told, whatever the words look like: it is still announced', async () => {
+    const { id, t } = await own('The refund has arrived in the system.');
+    await sendDraft(t.id, actor, { tellsNews: { news: 'funds', told: false } });
+    expect(mails.sent).toBe(1);
+    expect(await following(id)).toEqual(['F1_FUNDS']);
+  });
+
+  it('"received your refund application" is not suggested as money', async () => {
+    const { t } = await own(
+      'The pension office has received your refund application.'
+    );
+    expect(await sendDraft(t.id, actor)).toMatchObject({
+      sent: false,
+      question: { news: 'funds', suggested: false },
+    });
+  });
+
+  it('a free message is asked about too, and unchanged templates are not', async () => {
     const id = await claim();
     await history(id, 'M1', 'M2');
     await ClientUpdatesService.runDaily();
     await decision(id);
-    expect((await open(id))[0].templateKey).toBe('F2_DECISION');
-    await db.insert(claimWorkflowStates).values({
-      claimId: id,
-      state: 'processing',
-      triggeredBy: 'admin',
-      metadata: {
-        type: 'client_message',
-        body: 'Hi Ana,\n\nThe pension office has approved your refund.',
-      },
-      createdAt: new Date(),
+    const message = {
+      subject: 'News',
+      body: 'Hi Ana,\n\nYour application was successful.',
+    };
+    expect(await ClientMessagesService.send(id, actor, message)).toMatchObject({
+      sent: false,
+      question: { news: 'decision', suggested: true },
     });
+    expect((await open(id))[0].templateKey).toBe('F2_DECISION');
+    const sent = await ClientMessagesService.send(id, actor, {
+      ...message,
+      tellsNews: { news: 'decision', told: true },
+    });
+    expect(sent.sent).toBe(true);
     await ClientUpdatesService.getAdminCase(id);
     const [t] = await open(id);
     expect(t.templateKey).toBe('F2_DECISION_NEXT');
-    expect(t.draftBody).not.toContain('Good news');
-    // The other event has not been told: it still is news.
+    // Once told, nobody is asked again.
     expect(
-      (await ClientUpdatesService.getAdminCase(id)).applicableTemplates
-    ).toContain('F2_DECISION');
+      (
+        await ClientMessagesService.send(id, actor, {
+          ...message,
+          subject: 'B',
+        })
+      ).sent
+    ).toBe(true);
+
+    const other = await claim();
+    await funds(other);
+    await ClientUpdatesService.runDaily();
+    const [plain] = await open(other);
+    expect((await sendDraft(plain.id, actor)).problems).toEqual([]);
+  });
+});
+
+it('a confirmation covers only the contacts on the page (recheck, should 3)', async () => {
+  const { id, t } = await edited();
+  const call = (outcome: string) =>
+    ClientUpdatesService.logContact(
+      id,
+      {
+        contactDate: today,
+        channel: 'phone',
+        type: 'status_enquiry',
+        outcome,
+      } as Parameters<typeof ClientUpdatesService.logContact>[1],
+      actor
+    );
+  const confirm = (seenContact?: string | null) =>
+    ClientUpdatesService.updateTaskDraft(
+      t.id,
+      { evidenceChecked: true, seenContact },
+      actor
+    );
+  await call('Still being processed');
+  const page = await ClientUpdatesService.getAdminCase(id);
+  expect(page.newestContact).toBeTruthy();
+  await call('They need another paper');
+  // The page still has the first one; an old page names none.
+  await expect(confirm(page.newestContact)).rejects.toThrow('not on your page');
+  await expect(confirm()).rejects.toThrow('changed in the meantime');
+  expect((await sendDraft(t.id, actor)).problems.join()).toContain(
+    'was logged after this draft'
+  );
+  await confirm((await ClientUpdatesService.getAdminCase(id)).newestContact);
+  expect((await sendDraft(t.id, actor)).problems.join()).not.toContain(
+    'was logged after this draft'
+  );
+});
+
+describe('a true date that is not the plan (recheck, should 4)', () => {
+  it('a manager sends it with a reason; nobody else does', async () => {
+    const id = await claim();
+    await history(id, 'M1', 'M2');
+    await action(id);
+    await ClientUpdatesService.runDaily();
+    const [t] = await open(id);
+    const day = formatLongDate(addDays(today, 8));
+    await edit(
+      t.id,
+      t.draftBody!.replace(
+        'Hi Ana,',
+        `Hi Ana,\n\nWe will phone the office on ${day} about your address.`
+      )
+    );
+    const other = { otherDates: [addDays(today, 5), addDays(today, 8)] };
+    expect((await sendDraft(t.id, actor, other)).sent).toBe(false);
+    const [marked] = await open(id);
+    await ClientUpdatesService.updateTaskDraft(
+      t.id,
+      { evidenceChecked: true, seenOutdated: marked.variables!.__outdatedKey },
+      actor
+    );
+    const refused = await sendDraft(t.id, actor, other);
+    expect(refused.followUp?.reason).toContain(day);
+    const { key } = refused.followUp!;
+    const reason = 'The call is about the address';
+
+    const colleague = await user(`cm-${claimIds.length}`, 'admin');
+    await db
+      .insert(staffRoles)
+      .values({ userId: colleague.id, role: 'case_manager' });
+    const send = (
+      who: typeof actor,
+      followUpOverride: { key: string; reason: string }
+    ) => sendDraft(t.id, who, { ...other, followUpOverride });
+    expect((await send(colleague, { key, reason })).problems.join()).toContain(
+      'Only a manager'
+    );
+    expect((await send(actor, { key, reason: ' ' })).problems.join()).toContain(
+      'needs a reason'
+    );
+    // For the difference that was shown, no other.
+    expect((await send(actor, { key: 'action:x', reason })).sent).toBe(false);
+    expect(mails.sent).toBe(0);
+    expect(await audits(id, 'client_updates_follow_up_override')).toEqual([]);
+
+    expect((await send(actor, { key, reason })).problems).toEqual([]);
+    expect(mails.sent).toBe(1);
+    const log = await audits(id, 'client_updates_follow_up_override');
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({
+      userId: actor.id,
+      details: { taskId: t.id, reason, difference: refused.followUp!.reason },
+    });
   });
 });
 

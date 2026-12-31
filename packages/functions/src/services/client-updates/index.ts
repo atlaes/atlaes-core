@@ -180,7 +180,14 @@ import {
   HISTORY,
   historyOf,
 } from './draft-version';
-import { newsTold } from './told';
+import {
+  newsQuestion,
+  newsTold,
+  storedAnswer,
+  TELLS_NEWS,
+  type NewsAnswer,
+  type NewsQuestion,
+} from './told';
 import { PAST_SIX_MONTHS, UPDATE_TEXTS } from './emails/update-texts';
 import { personalSigner, takeoverProblem } from './takeover';
 import {
@@ -209,6 +216,7 @@ import {
 import { ACCOUNT_COPY, TEMPLATES } from './emails/templates';
 import { sendClientUpdateEmail, sendTaskNoticeEmail } from './emails/send';
 import { sendOpsLawFirmActivityEmail } from '../email';
+import { can, forbiddenMessage } from '../../utils/staff-roles';
 import { StaffRolesService } from '../staff-roles';
 import { StaffTasksService } from '../staff-tasks';
 import { clientReplyTo } from '../mail-brand';
@@ -2843,6 +2851,8 @@ export class ClientUpdatesService {
       seenVersion?: string;
       /** The reason they saw why it is outdated (`OUTDATED_KEY`). */
       seenOutdated?: string | null;
+      /** The newest contact on that page (`newestContact`). */
+      seenContact?: string | null;
       variables?: TemplateVariables;
       statusParagraph?: M4StatusParagraph | null;
       lastContactKind?: 'confirmed' | 'asked' | null;
@@ -2871,6 +2881,9 @@ export class ClientUpdatesService {
             : 'The reason you saw no longer applies.'
         } Reload the page and check the text again`
       );
+    const checkedAt = patch.evidenceChecked
+      ? await this.checkedAgainst(task, patch.seenContact)
+      : null;
     const row = await this.requireCase(task.claimId);
 
     const set: Partial<typeof clientUpdateTasks.$inferInsert> = {
@@ -2979,7 +2992,7 @@ export class ClientUpdatesService {
     if (patch.evidenceChecked)
       set.variables = {
         ...confirmOutdated(set.variables ?? task.variables ?? {}),
-        [EVIDENCE_CHECKED]: new Date().toISOString(),
+        [EVIDENCE_CHECKED]: checkedAt!.toISOString(),
       } as Record<string, string | null>;
     if (patch.draftSubject !== undefined) set.draftSubject = patch.draftSubject;
     if (patch.draftBody !== undefined && !rewrite && !patch.customerActionDue) {
@@ -3038,6 +3051,50 @@ export class ClientUpdatesService {
         : {}),
     });
     return { ...updated, version: draftVersion(updated) };
+  }
+
+  /** Until when a person knows what was logged about the office. */
+  private static checkedUntil(task: DraftRow): number {
+    return Math.max(
+      task.createdAt?.getTime() ?? 0,
+      Date.parse(task.variables?.[EVIDENCE_CHECKED] ?? '') || 0
+    );
+  }
+
+  /** The contacts logged after `since` that a draft has to be read against. */
+  private static contactsAfter(
+    contacts: (typeof clientContactLog.$inferSelect)[],
+    task: DraftRow,
+    since: number
+  ) {
+    return contacts.filter(
+      (k) =>
+        k.id !== task.contactLogId &&
+        k.type !== 'unsuccessful_attempt' &&
+        (k.createdAt?.getTime() ?? 0) > since
+    );
+  }
+
+  /**
+   * A confirmation covers the contacts the person had on their page, and
+   * none that was logged since. It counts up to the newest of them.
+   */
+  private static async checkedAgainst(
+    task: DraftRow,
+    seenContact: string | null | undefined
+  ): Promise<Date> {
+    const contacts = await this.listContacts(task.claimId);
+    const seen = contacts.find((k) => k.id === seenContact);
+    const until = Math.max(
+      this.checkedUntil(task),
+      seen?.createdAt?.getTime() ?? 0
+    );
+    const [unseen] = this.contactsAfter(contacts, task, until);
+    if (unseen)
+      throw new Error(
+        `This changed in the meantime, so it was not confirmed. A contact with the office (${unseen.contactDate}) was logged that was not on your page. Reload the page, read it, and check the text again`
+      );
+    return new Date(until);
   }
 
   /**
@@ -3369,11 +3426,19 @@ export class ClientUpdatesService {
       expectedTo?: string | null;
       /** The draft staff had in front of them (`draftVersion`). */
       seenVersion?: string;
+      /** For a text of their own: does it tell the good news (told.ts)? */
+      tellsNews?: NewsAnswer | null;
+      /** A manager: the text is right although it names another day. */
+      followUpOverride?: { key: string; reason: string } | null;
     } = {}
   ): Promise<{
     sent: boolean;
     problems: string[];
     nextClientUpdateDue: IsoDate | null;
+    /** The box the sender has to answer first. */
+    question?: NewsQuestion;
+    /** What a manager may override, by its key. */
+    followUp?: { key: string; reason: string };
   }> {
     const [before] = await db
       .select({ claimId: clientUpdateTasks.claimId })
@@ -3487,10 +3552,38 @@ export class ClientUpdatesService {
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
-    const checkedAt = Math.max(
-      task.createdAt?.getTime() ?? 0,
-      Date.parse(task.variables?.[EVIDENCE_CHECKED] ?? '') || 0
+    // Also after "I have checked the text": this date is checked last.
+    const followUp = followUpReason(
+      {
+        templateKey: task.templateKey,
+        body: task.draftBody ?? '',
+        statedAction: task.variables?.actionDate ?? undefined,
+      },
+      facts,
+      actionAhead(visibleOfficeAction(row), facts.today)
     );
+    // Only for the difference the manager saw.
+    const overridden =
+      followUp && options.followUpOverride?.key === followUp.key
+        ? options.followUpOverride.reason.trim()
+        : null;
+    if (overridden !== null) {
+      const refusal = !can(
+        await StaffRolesService.roleOf(actor),
+        'updates.override_follow_up'
+      )
+        ? forbiddenMessage('updates.override_follow_up')
+        : overridden.length < 3
+          ? 'The override needs a reason'
+          : null;
+      if (refusal)
+        return {
+          sent: false,
+          problems: [refusal],
+          followUp: followUp!,
+          nextClientUpdateDue: row.nextClientUpdateDue,
+        };
+    }
     const problems = dispatchProblems({
       template: task.templateKey as ClientUpdateTemplate,
       templateTitle:
@@ -3520,29 +3613,19 @@ export class ClientUpdatesService {
       reviewer: { name: row.reviewerName, role: row.reviewerRole },
       heardSinceLast: facts.heard,
       fundsOnFile: facts.interim === 'funds',
-      newerContacts: contacts.filter(
-        (k) =>
-          k.id !== task.contactLogId &&
-          k.type !== 'unsuccessful_attempt' &&
-          (k.createdAt?.getTime() ?? 0) > checkedAt
+      newerContacts: this.contactsAfter(
+        contacts,
+        task,
+        this.checkedUntil(task)
       ),
       promisedUpdateDate: options.promisedUpdateDate,
-      // Also after "I have checked the text": this date is checked last.
-      followUpProblem:
-        followUpReason(
-          {
-            templateKey: task.templateKey,
-            body: task.draftBody ?? '',
-            statedAction: task.variables?.actionDate ?? undefined,
-          },
-          facts,
-          actionAhead(visibleOfficeAction(row), facts.today)
-        )?.reason ?? null,
+      followUpProblem: overridden === null ? (followUp?.reason ?? null) : null,
     });
     if (problems.length)
       return {
         sent: false,
         problems,
+        ...(followUp && overridden === null ? { followUp } : {}),
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
@@ -3583,6 +3666,26 @@ export class ClientUpdatesService {
       return {
         sent: false,
         problems: refused,
+        nextClientUpdateDue: row.nextClientUpdateDue,
+      };
+    // An unchanged template is known to tell the news or not.
+    const untold =
+      (facts.interim === 'funds' || facts.interim === 'decision') &&
+      !facts.told?.includes(facts.interim) &&
+      (this.draftEdited(task) || !!task.variables?.[CALL_SENTENCE])
+        ? facts.interim
+        : null;
+    const ask = newsQuestion(
+      untold,
+      options.tellsNews,
+      task.draftBody ?? '',
+      task.templateKey
+    );
+    if (ask)
+      return {
+        sent: false,
+        problems: [ask.problem],
+        question: ask.question,
         nextClientUpdateDue: row.nextClientUpdateDue,
       };
 
@@ -3658,7 +3761,9 @@ export class ClientUpdatesService {
           sentBy: actor.id,
           sentSubject: task.draftSubject,
           sentBody: task.draftBody,
-          variables: sql`${clientUpdateTasks.variables} - ${SEND_INTERRUPTED}::text`,
+          variables: sql`(coalesce(${clientUpdateTasks.variables}, '{}'::jsonb) - ${SEND_INTERRUPTED}::text) || ${JSON.stringify(
+            untold ? { [TELLS_NEWS]: storedAnswer(options.tellsNews!) } : {}
+          )}::jsonb`,
           promisedUpdateDate: promise.date,
           updatedAt: new Date(),
         })
@@ -3705,7 +3810,14 @@ export class ClientUpdatesService {
       template,
       promisedUpdateDate: promise.date,
       routineAcknowledgement: routine,
+      ...(untold ? { tellsNews: options.tellsNews } : {}),
     });
+    if (overridden !== null)
+      await this.audit(actor, 'client_updates_follow_up_override', row.id, {
+        taskId,
+        difference: followUp!.reason,
+        reason: overridden,
+      });
     return { sent: true, problems: [], nextClientUpdateDue: nextDue };
   }
 
@@ -4188,6 +4300,16 @@ export class ClientUpdatesService {
       },
       warnings,
       latestContact: contacts[0] ?? null,
+      /** The one logged last: a confirmation names it (`seenContact`). */
+      newestContact:
+        contacts.reduce<(typeof contacts)[number] | null>(
+          (a, k) =>
+            k.type === 'unsuccessful_attempt' ||
+            (a && (a.createdAt ?? 0) >= (k.createdAt ?? 0))
+              ? a
+              : k,
+          null
+        )?.id ?? null,
       contacts,
       tasks: tasks.map((t) => ({
         ...t,

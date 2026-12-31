@@ -169,9 +169,13 @@ function interimProblem(
     return funds
       ? 'it is for a refund that arrived without its decision'
       : 'it is for a decision that arrived without its payment';
-  const told = f.sent.includes(funds ? 'F1_FUNDS' : 'F2_DECISION');
+  const news = funds ? 'funds' : 'decision';
+  // Sent, unless staff took the news out of the text (`told` knows).
+  const told =
+    f.sent.includes(funds ? 'F1_FUNDS' : 'F2_DECISION') &&
+    (!f.told || f.told.includes(news));
   if (template.endsWith('_NEXT'))
-    return told || f.told?.includes(funds ? 'funds' : 'decision')
+    return told || f.told?.includes(news)
       ? null
       : 'the client has not been told the first news yet';
   return told ? 'the client has been told this news already' : null;

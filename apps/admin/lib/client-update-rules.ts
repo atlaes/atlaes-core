@@ -54,6 +54,33 @@ export function setAsideBecause(task: {
     : null;
 }
 
+type News = 'funds' | 'decision';
+/** The box about good news, for the text it was shown with. */
+export interface NewsTick {
+  news: News;
+  told: boolean;
+  text: string;
+}
+
+/** The box as the server asked for it, filled in from the wording. */
+export const newsTick = (
+  question: { news: News; suggested: boolean } | undefined,
+  text: string
+): NewsTick | null =>
+  question ? { news: question.news, told: question.suggested, text } : null;
+
+/** The answer that goes along; a text changed since is asked about again. */
+export const newsAnswer = (
+  tick: NewsTick | null,
+  text: string
+): { news: News; told: boolean } | null =>
+  tick && tick.text === text ? { news: tick.news, told: tick.told } : null;
+
+export const NEWS_LABEL: Record<News, string> = {
+  funds: 'This e-mail tells the client that the refund has arrived',
+  decision: 'This e-mail tells the client that the refund was approved',
+};
+
 export interface DraftText {
   subject: string;
   body: string;

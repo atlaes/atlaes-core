@@ -39,7 +39,8 @@ import { LatestCallNote, PromisedDate } from '@/components/DraftAids';
 import { HELD_AT_FIRM, emptyPromise, promiseAfterLoad, promiseView } from '@/lib/promise-rules';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DraftReviewer, SeniorReviewForm } from '@/components/SeniorReviewForm';
-import { keepTyped, needsEvidenceCheck, outdatedKey, outdatedNote, setAsideBecause } from '@/lib/client-update-rules';
+import { FollowUpOverride, NewsBox } from '@/components/SendAnswers';
+import { keepTyped, needsEvidenceCheck, newsAnswer, newsTick, outdatedKey, outdatedNote, setAsideBecause, type NewsTick } from '@/lib/client-update-rules';
 
 function Problems({ outcome }: { outcome: SendOutcome | undefined }) {
   if (!outcome || outcome.sent || outcome.repeated) return null;
@@ -85,14 +86,17 @@ function Composer({
   );
   const next = context.nextUpdate;
   const [promise, setPromise] = useState(emptyPromise);
+  const [news, setNews] = useState<NewsTick | null>(null);
   const send = useMutation({
     mutationFn: () =>
       sendClientMessage(claimId, {
         subject,
         body,
         ...(next ? promiseView(promise, { subject, body }, next, todayBerlin()).answer : {}),
+        tellsNews: newsAnswer(news, body),
       }),
     onSuccess: (outcome) => {
+      if (!outcome.sent && !outcome.repeated && outcome.question) setNews(newsTick(outcome.question, body));
       if (outcome.sent || outcome.repeated) onSent({ ...outcome, to: outcome.to ?? context.to ?? undefined });
     },
   });
@@ -144,6 +148,7 @@ function Composer({
           onChange={(form, text) => { setPromise(form); setBody(text); }}
         />
       )}
+      <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" size="sm" disabled={!ready || send.isPending} onClick={() => send.mutate()}>
           <Send className="h-3.5 w-3.5" />
@@ -229,16 +234,20 @@ function DraftTask({
     mutationFn: () => updateTaskDraft(task.id, { customerActionDue: deadline, seenVersion: loaded.version }),
     onSuccess: () => { replace.current = true; onChanged(); },
   });
+  const [news, setNews] = useState<NewsTick | null>(null);
   const send = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (followUpOverride?: { key: string; reason: string }) => {
       const saved = dirty ? await updateTaskDraft(task.id, typed) : null;
-      return sendTask(task.id, { seenVersion: saved?.version ?? loaded.version, ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to });
+      return sendTask(task.id, { seenVersion: saved?.version ?? loaded.version, ...promiseView(promise, { subject, body }, next, todayBerlin()).answer, expectedTo: to, tellsNews: newsAnswer(news, body), followUpOverride });
     },
     // Also when it was refused: the server may have written the draft again.
-    onSuccess: () => onChanged(),
+    onSuccess: (outcome) => {
+      if (!outcome.sent && !outcome.repeated && outcome.question) setNews(newsTick(outcome.question, body));
+      onChanged();
+    },
   });
   const checked = useMutation({
-    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), evidenceChecked: true, seenOutdated: outdatedKey(task) }),
+    mutationFn: () => updateTaskDraft(task.id, { ...(dirty ? typed : { seenVersion: loaded.version }), evidenceChecked: true, seenOutdated: outdatedKey(task), seenContact: data.newestContact ?? null }),
     onSuccess: () => { send.reset(); onChanged(); },
   });
   const outdated = outdatedNote(task);
@@ -334,8 +343,9 @@ function DraftTask({
         action={data.case.nextOfficeAction}
         onChange={(form, text) => { setPromise(form); setBody(text); }}
       />
+      <NewsBox tick={news} text={body} onChange={setNews} />
       <div className="flex flex-wrap gap-2">
-        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate()}>
+        <Button variant="primary" size="sm" disabled={send.isPending || !!datesChanged || !!outdated || newer || !subject.trim() || !body.trim()} onClick={() => send.mutate(undefined)}>
           <Send className="h-3.5 w-3.5" />
           {send.isPending ? 'Sending…' : 'Send to client'}
         </Button>
@@ -345,6 +355,9 @@ function DraftTask({
         <DiscardDraft task={task} onChanged={onChanged} />
       </div>
       <Problems outcome={send.data} />
+      {send.data && !send.data.sent && !send.data.repeated && send.data.followUp && !outdated && !dirty && (
+        <FollowUpOverride followUp={send.data.followUp} pending={send.isPending} onSend={(o) => send.mutate(o)} />
+      )}
       {send.data && !send.data.sent && needsEvidenceCheck(send.data.problems) && (
         <Button size="sm" disabled={checked.isPending} onClick={() => checked.mutate()}>
           {checked.isPending ? 'Saving…' : 'I have checked the text against the new contact'}

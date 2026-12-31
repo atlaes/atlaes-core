@@ -41,6 +41,52 @@ it('a further interim update needs its own paragraph', () => {
   expect(progressProblem('F1_FUNDS', 'Hi Ana,')).toBeNull();
 });
 
+it('each part needs a paragraph of its own (recheck, should 2)', () => {
+  const t = 'F1_FUNDS_NEXT';
+  const delay = 'Sorry, still no letter yet. We wrote to them today.';
+  const good = next(delay, t);
+  expect(progressProblem(t, good)).toBeNull();
+  for (const filler of [
+    'bla bla bla bla bla',
+    'text text text text text',
+    'bla blub bla blub bla blub',
+    'please write something here later',
+    'Acknowledge the delay and say what we have done',
+  ])
+    expect(progressProblem(t, next(filler, t)), filler).toContain('delay');
+  const gone = good.replace(`${delay}\n\n`, '');
+  expect(gone).not.toContain(delay);
+  // Deleted, and another sentence or the greeting in other words.
+  for (const body of [
+    gone,
+    gone.replace(
+      "There's nothing you need to do at this stage.",
+      'You do not need to do anything right now.'
+    ),
+    gone.replace(
+      'Hi Ana,',
+      'Hi Ana, I hope you and your family are all well today,'
+    ),
+    gone.replace(
+      "We're now waiting for the official written decision from the pension office.",
+      'We are still waiting for the written decision from the pension office.'
+    ),
+  ])
+    expect(progressProblem(t, body), body).toContain('delay');
+  // The other parts count as well.
+  const [hi, own, item, ...rest] = good.split('\n\n');
+  expect(progressProblem(t, [hi, own, ...rest].join('\n\n'))).toContain(
+    'paragraph of their own'
+  );
+  const calls = 'This takes longer than we hoped. We called them twice.';
+  expect(progressProblem(t, [hi, calls, ...rest].join('\n\n'))).toContain(
+    'waiting for the written decision is missing'
+  );
+  expect(
+    progressProblem(t, [hi, own, item, 'Best regards,\nX'].join('\n\n'))
+  ).toContain('hears from us again is missing');
+});
+
 it('finds placeholders, and no words of a normal text', () => {
   for (const s of ['TODO', 'A TBD b', 'Hi,\n\n...\n\nBye', 'Hi\ntodo\nBye'])
     expect(hasPlaceholderText(s), s).toBe(true);
@@ -65,7 +111,17 @@ it('reads which good news a text tells', () => {
       "We've received the official decision and are now waiting for the funds to arrive."
     )
   ).toEqual(['decision']);
+  // Ordinary wording (recheck, should 1).
   for (const s of [
+    'The payment has arrived.',
+    'The refund of €4,250 has arrived.',
+    'Your refund has been paid.',
+    'The pension office paid out your refund yesterday.',
+  ])
+    expect(newsIn(s), s).toEqual(['funds']);
+  expect(newsIn('Your application was successful.')).toEqual(['decision']);
+  for (const s of [
+    'The pension office has received your refund application.',
     "We're still waiting for the pension office's decision.",
     "Once the refund has arrived, we'll write to you.",
     "The refund hasn't arrived yet.",

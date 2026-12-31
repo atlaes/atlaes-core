@@ -30,6 +30,14 @@ import {
 } from './client-updates/takeover';
 import { todayIso } from './client-updates/schedule';
 import {
+  newsQuestion,
+  storedAnswer,
+  TELLS_NEWS,
+  untoldNews,
+  type NewsAnswer,
+  type NewsQuestion,
+} from './client-updates/told';
+import {
   MAIL_BRANDS,
   clientReplyTo,
   mailBrandForClaim,
@@ -81,7 +89,13 @@ export type SendClientMessageResult =
       replyTo: string;
       recordedAt: string;
     }
-  | { sent: false; repeated?: undefined; problems: string[] };
+  | {
+      sent: false;
+      repeated?: undefined;
+      problems: string[];
+      /** The box the sender has to answer first. */
+      question?: NewsQuestion;
+    };
 
 type Sent = Extract<SendClientMessageResult, { sent: true }>;
 
@@ -138,6 +152,8 @@ export function unresolvedPlaceholders(text: string): string[] {
 export interface ClientMessageInput extends PromiseAnswer {
   subject: string;
   body: string;
+  /** Does it tell the client that the refund arrived or was approved? */
+  tellsNews?: NewsAnswer | null;
 }
 
 type ClaimOfMessage = NonNullable<Awaited<ReturnType<typeof loadClaim>>>;
@@ -262,6 +278,14 @@ export class ClientMessagesService {
     if (takeover.problem) problems.push(takeover.problem);
     if (promise.problem) problems.push(promise.problem);
     if (problems.length) return { sent: false, problems };
+    // The text that goes with a request has no such box: nothing is stored.
+    const untold =
+      !options.ownRepeatCheck && isClientUpdateCase(claim)
+        ? await untoldNews(claim)
+        : null;
+    const ask = newsQuestion(untold, input.tellsNews, body);
+    if (ask)
+      return { sent: false, problems: [ask.problem], question: ask.question };
 
     const deliver = async (
       record: (write: (tx: any) => Promise<void>) => Promise<void>
@@ -296,6 +320,7 @@ export class ClientMessagesService {
             replyTo: context.replyTo,
             recordedAt: recordedAt.toISOString(),
             ...(promise.date ? { promisedUpdateDate: promise.date } : {}),
+            ...(untold ? { [TELLS_NEWS]: storedAnswer(input.tellsNews!) } : {}),
             adminUserId: actor.id,
             adminEmail: actor.email,
           },

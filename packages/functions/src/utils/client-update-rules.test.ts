@@ -3,6 +3,8 @@ import { expect, it } from 'vitest';
 import {
   keepTyped,
   needsEvidenceCheck,
+  newsAnswer,
+  newsTick,
   outdatedKey,
   outdatedNote,
   reviewMissing,
@@ -91,4 +93,11 @@ it('names the reason on screen, and why a draft was set aside', () => {
   );
   expect(setAsideBecause({ status: 'open', variables })).toBeNull();
   expect(setAsideBecause({ status: 'superseded', variables: {} })).toBeNull();
+});
+
+it('the answer about good news belongs to the text it was given for', () => {
+  const tick = newsTick({ news: 'funds', suggested: true }, 'a');
+  expect(newsAnswer(tick, 'a')).toEqual({ news: 'funds', told: true });
+  expect(newsAnswer(tick, 'b')).toBeNull();
+  expect(newsAnswer(newsTick(undefined, 'a'), 'a')).toBeNull();
 });
