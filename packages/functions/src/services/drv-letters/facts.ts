@@ -2,19 +2,22 @@
  * The values read from a DRV letter and what staff confirmed or corrected
  * of them (handover v1.2 ch. 05). A read value is a suggestion: it is shown,
  * and nothing follows from it. Only a person's decision here has effects,
- * and only these two:
+ * and only these three:
  *
  *  - the kind sets the letter's type, which the next steps go by. Away from
  *    "rejection" needs `decision.override_type` and a reason, as recording
  *    such a letter as a decision does.
  *  - the deadline becomes the formal deadline of the letter's staff task.
- *    The task's own due date stays, and the client gets no date.
+ *    The task's own due date stays, and the client gets no date. Actions
+ *    that took the old date over get the corrected one.
+ *  - the issue date orders the letters about one action: the newest one's
+ *    deadline counts (services/letter-actions/deadline.ts).
  *
  * Another pension office is recorded for the reader of the letter only; the
  * office of the claim is changed on the claim.
  */
 
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
@@ -34,6 +37,7 @@ import { can, type StaffRole } from '../../utils/staff-roles';
 import { DRV_OFFICES } from '../drv-refund-decision-extraction';
 import { OpsSettingsService } from '../ops-settings';
 import { isIsoDate } from '../payout-flow/deadlines';
+import { letterDated, letterDeadlineCorrected } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import { lockTask, updateFacts } from '../staff-tasks/store';
 import type { LetterRow } from './filing';
@@ -400,8 +404,13 @@ export async function decideFact(
       .where(eq(lawFirmLetters.id, letterId))
       .for('update');
     if (!letter) throw new FactError('Letter not found', 404);
-    // The reply goes out after the letter was handled.
-    if (!isOpen(letter) && input.field !== 'reply_date')
+    // The reply goes out after the letter was handled, and the date on it may
+    // still order the deadlines of an open action.
+    if (
+      !isOpen(letter) &&
+      input.field !== 'reply_date' &&
+      input.field !== 'issue_date'
+    )
       throw new FactError(
         'This letter is closed. Its details can no longer be changed.',
         409
@@ -452,8 +461,27 @@ export async function decideFact(
         });
       }
     }
-    if (input.field === 'deadline')
+    if (input.field === 'deadline') {
       await deadlineOnTask(tx, letterId, input.value, actor.id);
+      const [last]: LetterFactRow[] = await tx
+        .select()
+        .from(letterFacts)
+        .where(
+          and(
+            eq(letterFacts.letterId, letterId),
+            eq(letterFacts.field, 'deadline')
+          )
+        )
+        .orderBy(desc(letterFacts.decidedAt), desc(letterFacts.id))
+        .limit(1);
+      await letterDeadlineCorrected(
+        tx,
+        letterId,
+        (last ? last.value : suggested) as string | null,
+        input.value,
+        { actorId: actor.id, reason: note ?? 'Corrected in the review' }
+      );
+    }
     await tx.insert(letterFacts).values({
       letterId,
       field: input.field,
@@ -475,6 +503,11 @@ export async function decideFact(
         note,
       },
     });
+    if (input.field === 'issue_date')
+      await letterDated(tx, letterId, {
+        actorId: actor.id,
+        reason: 'Date on the letter, confirmed by staff',
+      });
   });
 }
 

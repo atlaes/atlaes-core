@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { onlyViewedClaim } from '../../utils/customer-view-context';
+import { clientDateOf } from '../../utils/client-due-date-rules';
 import { whenTableExists } from '../../utils/missing-table';
 import { getPresignedUrl, uploadFile } from '../../utils/s3';
 import { claimsTable } from '../../drizzle/schema/claims';
@@ -25,6 +26,7 @@ import { auditLogs, documents } from '../../drizzle/schema/shared';
 import { adminClaimUrl } from '../claim-holds';
 import { sendOpsLawFirmActivityEmail } from '../email';
 import { OpsSettingsService } from '../ops-settings';
+import { requestDatesChanged } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { todayBerlin } from '../payout-flow/deadlines';
@@ -388,12 +390,11 @@ export async function askForMoreTime(
       requestId: row.id,
       expectedDate,
     });
-    await StaffTaskSources.requestsChanged(
-      tx,
-      claim.id,
-      { actorId: null, reason: 'The client asked for more time' },
-      { movedDate: row.id }
-    );
+    const by = { actorId: null, reason: 'The client asked for more time' };
+    await requestDatesChanged(tx, now, row, by);
+    await StaffTaskSources.requestsChanged(tx, claim.id, by, {
+      movedDate: row.id,
+    });
   });
   return { taskId: request.id, expectedDate };
 }
@@ -505,7 +506,8 @@ export async function accountRequests(
         reopenReason: r.reopenReason,
         part: r.part,
         accepts: r.accepts,
-        dueDate: r.dueDate,
+        // Never later than the office's own deadline.
+        dueDate: clientDateOf(r),
         button: r.button,
         contactLogId: r.contactLogId,
         createdAt: r.createdAt.toISOString(),

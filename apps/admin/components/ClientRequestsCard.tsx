@@ -8,12 +8,14 @@ import {
   askClient,
   changeRequest,
   getClientRequests,
+  getSuggestedDate,
   uploadRequestForm,
   type ClientRequest,
   type RequestAccepts,
 } from '@/lib/client-requests-api';
 import {
   ACCEPTS_CHOICES,
+  lateDateText,
   ACCEPTS_LABEL,
   askInput,
   changeOf,
@@ -32,11 +34,20 @@ import {
   type AskItem,
   type RowForm,
 } from '@/lib/client-request-rules';
+import { getDocumentReminders } from '@/lib/document-reminders-api';
+import {
+  nextText,
+  requestMessages,
+  requestReminder,
+  sentText,
+  type RemindersView,
+} from '@/lib/document-reminder-rules';
 import { getDocumentDownloadUrl } from '@/lib/admin-api';
 import { getMessageContext } from '@/lib/client-emails-api';
 import { emptyPromise, promiseView } from '@/lib/promise-rules';
 import { ClosedCaseLock } from '@/components/ClosedCaseLock';
 import { ForwardLink } from '@/components/DocumentDispatchCard';
+import { ReminderPanel } from '@/components/DocumentRemindersCard';
 import { PromisedDate } from '@/components/DraftAids';
 import { todayBerlin } from '@/components/PrivacyRequestsCard';
 import { DocumentViewer, type ViewerDoc } from '@/components/DocumentViewer';
@@ -70,6 +81,13 @@ export function ClientRequestsCard({
     queryKey: ['client-requests', claimId],
     queryFn: () => getClientRequests(claimId),
   });
+  const remindersKey = ['admin-claim', claimId, 'document-reminders'];
+  const reminders = useQuery({
+    queryKey: remindersKey,
+    queryFn: () => getDocumentReminders(claimId),
+    enabled: !!query.data?.applicable,
+  });
+  const messages = requestMessages(reminders.data);
   const letterId = useSearchParams().get('askLetter');
   const [asking, setAsking] = useState(false);
   useEffect(() => {
@@ -83,6 +101,7 @@ export function ClientRequestsCard({
       ['client-requests', claimId],
       ['admin-claim-review', claimId],
       ['staff-tasks'],
+      remindersKey,
     ])
       queryClient.invalidateQueries({ queryKey });
   };
@@ -100,6 +119,8 @@ export function ClientRequestsCard({
     <RequestRow
       key={`${r.id}-${r.round}-${r.state}`}
       request={r}
+      claimId={claimId}
+      reminders={reminders.data}
       onSaved={saved}
       onPreview={preview}
     />
@@ -133,7 +154,14 @@ export function ClientRequestsCard({
               fallback="Could not load the requests"
             />
           ) : active.length ? (
-            <ul className="divide-y divide-gray-100">{active.map(row)}</ul>
+            <>
+              {!!messages.length && (
+                <p className="text-xs text-gray-600">
+                  {sentText(messages, formatDate)}
+                </p>
+              )}
+              <ul className="divide-y divide-gray-100">{active.map(row)}</ul>
+            </>
           ) : (
             <p className="text-sm text-gray-500">
               Nothing is asked of the client at the moment.
@@ -241,10 +269,14 @@ const FORM_COPY: Record<
 
 function RequestRow({
   request: r,
+  claimId,
+  reminders,
   onSaved,
   onPreview,
 }: {
   request: ClientRequest;
+  claimId: string;
+  reminders: RemindersView | undefined;
   onSaved: (message: string) => void;
   onPreview: (documentId: string, fileName: string, fileType: string) => void;
 }) {
@@ -269,6 +301,7 @@ function RequestRow({
     (e) => e.action === 'answered' && e.round === r.round
   );
   const id = `request-${r.id}`;
+  const reminder = requestReminder(reminders, r.id);
   return (
     <li className="space-y-2 py-3">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
@@ -303,6 +336,31 @@ function RequestRow({
         </p>
       )}
       {dates && <p className="text-xs text-gray-600">{dates}</p>}
+      {reminders && reminder && (
+        <details>
+          <summary className="cursor-pointer text-xs text-gray-600">
+            Reminders:{' '}
+            {nextText(reminder.item, reminders, reminder.startsOn, formatDate)}
+          </summary>
+          <div className="mt-2 text-sm text-gray-700">
+            <ReminderPanel
+              claimId={claimId}
+              item={reminder.item}
+              view={reminders}
+              startsOn={reminder.startsOn}
+              onSaved={() => onSaved('Saved.')}
+            />
+          </div>
+        </details>
+      )}
+      {r.clientDateTooLate && (
+        <p
+          role="alert"
+          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900"
+        >
+          {lateDateText(r, formatDate)}
+        </p>
+      )}
       {isActive(r) && r.lateForOffice && (
         <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           The client expects to be later than the office deadline. Nothing was
@@ -389,6 +447,9 @@ function RequestRow({
                     text: '',
                     part: r.part ?? '',
                     dueDate: '',
+                    ...(r.kind !== 'correction' && {
+                      officeDeadline: r.firstOfficeDeadline ?? '',
+                    }),
                   })
                 }
               >
@@ -421,7 +482,7 @@ function RequestRow({
                       kind: 'dates',
                       text: '',
                       dueDate: r.dueDate ?? '',
-                      officeDeadline: r.officeDeadline ?? '',
+                      officeDeadline: r.firstOfficeDeadline ?? '',
                     })
                   }
                 >
@@ -499,7 +560,15 @@ function RequestRow({
             </Field>
             {(form.kind === 'reopen' || form.kind === 'dates') && (
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Client’s date (optional)" htmlFor={`${id}-due`}>
+                <Field
+                  label="Client’s date (optional)"
+                  htmlFor={`${id}-due`}
+                  hint={
+                    form.kind === 'dates' && reminder
+                      ? 'Reminders not sent yet follow this date.'
+                      : undefined
+                  }
+                >
                   <input
                     id={`${id}-due`}
                     type="date"
@@ -510,11 +579,15 @@ function RequestRow({
                     }
                   />
                 </Field>
-                {form.kind === 'dates' ? (
+                {form.officeDeadline !== undefined && (
                   <Field
                     label="Office deadline (optional)"
                     htmlFor={`${id}-office`}
-                    hint="Not shown to the client."
+                    hint={
+                      r.officeDeadline === r.firstOfficeDeadline
+                        ? 'Not shown to the client.'
+                        : `Not shown to the client. This is the date of the first letter; now ${r.officeDeadline ? formatDate(r.officeDeadline) : 'none'} counts, of a newer one.`
+                    }
                   >
                     <input
                       id={`${id}-office`}
@@ -526,23 +599,22 @@ function RequestRow({
                       }
                     />
                   </Field>
-                ) : (
-                  r.documentRole && (
-                    <Field
-                      label="Only this page or field (optional)"
-                      htmlFor={`${id}-part`}
-                    >
-                      <input
-                        id={`${id}-part`}
-                        maxLength={200}
-                        className={inputClass}
-                        value={form.part}
-                        onChange={(e) =>
-                          setForm({ ...form, part: e.target.value })
-                        }
-                      />
-                    </Field>
-                  )
+                )}
+                {form.kind === 'reopen' && r.documentRole && (
+                  <Field
+                    label="Only this page or field (optional)"
+                    htmlFor={`${id}-part`}
+                  >
+                    <input
+                      id={`${id}-part`}
+                      maxLength={200}
+                      className={inputClass}
+                      value={form.part}
+                      onChange={(e) =>
+                        setForm({ ...form, part: e.target.value })
+                      }
+                    />
+                  </Field>
                 )}
               </div>
             )}
@@ -601,15 +673,18 @@ function FormButtons({
   );
 }
 
-function AskFields({
+export function AskFields({
   claimId,
   letterId,
+  letterAction,
   roles,
   onClose,
   onSaved,
 }: {
   claimId: string;
   letterId: string | null;
+  /** The kind of action the letter gets for it. */
+  letterAction?: string;
   roles: { role: string; label: string }[];
   onClose: () => void;
   onSaved: (message: string) => void;
@@ -636,6 +711,11 @@ function AskFields({
     onSuccess: ({ documentId, fileName }) =>
       set({ form: { documentId, fileName } }),
   });
+  const suggested = useQuery({
+    queryKey: ['client-request-date', claimId, form.officeDeadline],
+    queryFn: () => getSuggestedDate(claimId, form.officeDeadline),
+  });
+  const usual = suggested.data?.suggestedDate;
   const next = context.data?.nextUpdate;
   const promise = form.mail?.promise ?? emptyPromise;
   const input = askInput(
@@ -645,7 +725,7 @@ function AskFields({
       : undefined
   );
   const save = useMutation({
-    mutationFn: () => askClient(claimId, input!),
+    mutationFn: () => askClient(claimId, { ...input!, letterAction }),
     onSuccess: (r) => onSaved(mailNote(r, !!input?.message)),
   });
   return (
@@ -763,6 +843,22 @@ function AskFields({
             value={form.dueDate}
             onChange={(e) => set({ dueDate: e.target.value })}
           />
+          {usual && usual !== form.dueDate && (
+            <Button
+              size="sm"
+              variant="ghost"
+              type="button"
+              onClick={() => set({ dueDate: usual })}
+            >
+              Use {formatDate(usual)}
+            </Button>
+          )}
+          {suggested.data?.staffFirst && (
+            <p className="mt-1 text-xs text-amber-900">
+              The office deadline is too close for the usual time. Agree a date
+              with the client yourself.
+            </p>
+          )}
         </Field>
         <Field
           label="Office deadline (optional)"

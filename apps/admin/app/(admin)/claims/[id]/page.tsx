@@ -35,6 +35,7 @@ import { DirectSubmissionCard } from '@/components/DirectSubmissionCard';
 import { ClaimReviewCard } from '@/components/ClaimReviewCard';
 import { IdentityStepCard } from '@/components/IdentityStepCard';
 import { PaperOriginalsCard } from '@/components/PaperOriginalsCard';
+import { DocumentRemindersCard } from '@/components/DocumentRemindersCard';
 import { identityHistoryTitle } from '@/lib/identity-window-rules';
 import { OrderCard } from '@/components/OrderCard';
 import { ClientEmailsCard } from '@/components/ClientEmailsCard';
@@ -715,6 +716,7 @@ export default function ClaimDetailPage() {
             {isDrv && <DocumentDispatchCard claimId={claim.id} wrap={(body, action) => <div id="forwarded" className="scroll-mt-6"><Section title="Forwarded to the pension office" action={action}>{body}</Section></div>} />}
             <OrderCard claimId={claim.id} claimName={name} wrap={(body) => <Section id="order" title="Order and uploads">{body}</Section>} onPreview={setViewer} onChanged={invalidate} />
             {isDrv && claim.status !== 'draft' && <IdentityStepCard claimId={claim.id} wrap={(body) => <Section id="identity" title="Identity step">{body}</Section>} onChanged={invalidate} />}
+            {isDrv && claim.status !== 'draft' && <DocumentRemindersCard claimId={claim.id} wrap={(body) => <Section id="document-reminders" title="Document reminders">{body}</Section>} onChanged={invalidate} />}
             <ClaimReviewCard
               claimId={claim.id}
               claimName={name}

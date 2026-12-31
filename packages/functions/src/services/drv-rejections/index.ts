@@ -11,6 +11,12 @@
  * rejection", whatever happens to the claim.
  */
 
+import {
+  countsOfLetter,
+  markReviewed,
+  reviewUndone,
+  settleOptional,
+} from '../letter-actions/state';
 import { randomUUID } from 'crypto';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
@@ -409,6 +415,11 @@ async function letterHandled(
   handledNote: string
 ): Promise<void> {
   if (letter.nextStepStatus !== 'pending') return;
+  // Its other actions go on; the letter closes with the last of them.
+  const { required, total } = await countsOfLetter(tx, letter.id);
+  if (total) await markReviewed(tx, letter.id, handledNote, actorId);
+  if (required) return;
+  if (total) await settleOptional(tx, letter.id, actorId);
   await tx
     .update(lawFirmLetters)
     .set({
@@ -1246,6 +1257,7 @@ export class RejectionsService {
   ): Promise<void> {
     if (!claimId || !letterId) return;
     await after('opening the letter again', claimId, async () => {
+      await reviewUndone(db, letterId);
       await db
         .update(lawFirmLetters)
         .set({

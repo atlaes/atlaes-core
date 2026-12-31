@@ -50,7 +50,7 @@ const re = (path: string) => new RegExp(`^${path}$`);
 const READS: RegExp[] = [
   `/api/auth/me`,
   `/api/claims`,
-  `/api/claims/(${ID})(?:/documents|/steps|/validate|/intake-checks|/prefill|/forms/a1002)?`,
+  `/api/claims/(${ID})(?:/documents|/steps|/validate|/intake-checks|/prefill|/forms/a1002|/identity/questions)?`,
   `/api/account/(?:case|updates|documents)`,
   // "Sign again"; its service finds requests of the viewed claim only.
   `/api/account/signing/${ID}`,

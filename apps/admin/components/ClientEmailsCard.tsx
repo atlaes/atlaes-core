@@ -324,7 +324,7 @@ function DraftTask({
           <Field
             label="Client has to answer by"
             htmlFor={`task-deadline-${task.id}`}
-            hint="Writes the draft again from the template with this date; your own changes to the text are lost."
+            hint="Also changes the date of the request, which the account and the reminders show. Writes the draft again from the template; your own changes to the text are lost. A draft that names another date in its text is not sent."
           >
             <input id={`task-deadline-${task.id}`} type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} className={`${inputClass} max-w-[200px]`} />
           </Field>

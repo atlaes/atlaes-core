@@ -536,7 +536,7 @@ describe('Return channel', () => {
         {
           action: 'notify_client',
           customerAction: 'Upload a copy of your passport',
-          customerActionDue: '2026-11-15',
+          customerActionDue: '2099-11-15',
           infoRequestSource: 'customer',
         }
       );
@@ -546,7 +546,7 @@ describe('Return channel', () => {
       // The client's due date, not the date of the letter (5 Oct 2026).
       const [draft] =
         await testClient`SELECT draft_body FROM claims.client_update_tasks WHERE id = ${body.result.taskId}::uuid`;
-      expect(draft.draft_body).toContain('by 15 November 2026');
+      expect(draft.draft_body).toContain('by 15 November 2099');
       expect(draft.draft_body).not.toContain('5 October 2026');
       expect(body.letter).toMatchObject({
         nextStepStatus: 'done',

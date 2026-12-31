@@ -237,6 +237,32 @@ describe('translation turned off, a German reader named', () => {
     expect(told.status).toBe(200);
   });
 
+  it('the request to the client takes over the deadline of the letter', async () => {
+    const c = await newCase();
+    const l = await clientLetter(c, c.letter);
+    const value = '2099-03-20';
+    expect((await fact(l.id, { field: 'deadline', value })).status).toBe(200);
+    const notify = (customerActionDue: string) =>
+      call('manager', 'POST', `/admin/letters/${l.id}/complete`, {
+        action: 'notify_client',
+        customerAction: 'Send a payslip',
+        customerActionDue,
+        infoRequestSource: 'customer',
+      });
+    const late = await notify('2099-03-21');
+    expect(late.status).toBe(400);
+    expect(late.body.error).toContain('after the office deadline');
+    expect((await notify('2099-03-12')).status).toBe(200);
+    const request = await one(
+      clientRequests,
+      eq(clientRequests.text, 'Send a payslip')
+    );
+    expect(request).toMatchObject({
+      dueDate: '2099-03-12',
+      officeDeadline: value,
+    });
+  });
+
   it('can be translated on request once it is turned on', async () => {
     await readers();
     const c = await newCase();

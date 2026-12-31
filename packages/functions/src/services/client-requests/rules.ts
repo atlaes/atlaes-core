@@ -128,6 +128,23 @@ export const lateForOffice = (
   !!r.officeDeadline && !!r.expectedDate && r.expectedDate > r.officeDeadline;
 
 /**
+ * The latest date a client may be given: the office's own deadline, as
+ * `officeDeadlinesOf` (services/letter-actions/deadline.ts) works it out.
+ * Null: no limit. The one rule for setting a date and for checking it later.
+ */
+export const latestClientDate = (
+  officeDeadline: IsoDate | null
+): IsoDate | null => officeDeadline;
+
+/** The office's deadline moved to before the date the client works to. */
+export function clientDateTooLate(
+  r: Pick<Dates, 'state' | 'dueDate' | 'officeDeadline'>
+): boolean {
+  const latest = latestClientDate(r.officeDeadline);
+  return r.state === 'open' && !!r.dueDate && !!latest && r.dueDate > latest;
+}
+
+/**
  * The day from which this request may be chased: the date the client gave,
  * else the client's date. Null: never (nothing to do, or no date).
  * Reminders and follow-up lists use this and nothing else.

@@ -46,8 +46,12 @@ export interface ClientRequest {
   /** YYYY-MM-DD: the client's date, the office's, the client's own. */
   dueDate: string | null;
   officeDeadline: string | null;
+  /** As asked with this request; a newer letter may give another. */
+  firstOfficeDeadline: string | null;
   expectedDate: string | null;
   lateForOffice: boolean;
+  /** The office's deadline moved to before the client's date. */
+  clientDateTooLate: boolean;
   remindersPaused: boolean;
   helpAskedAt: string | null;
   state: RequestState;
@@ -104,6 +108,7 @@ export interface AskInput {
   officeDeadline: string | null;
   /** The letter of the office it is asked for. */
   letterId: string | null;
+  letterAction?: string;
   formDocumentId: string | null;
   message: ({ subject: string; body: string } & PromiseAnswer) | null;
 }
@@ -121,6 +126,18 @@ export async function getClientRequests(
   claimId: string
 ): Promise<ClientRequests> {
   const { data } = await apiClient.get(`${BASE}/claims/${claimId}`);
+  return data;
+}
+
+/** The usual date for the client; `staffFirst`: too little time for it. */
+export async function getSuggestedDate(
+  claimId: string,
+  officeDeadline: string
+): Promise<{ suggestedDate: string | null; staffFirst: boolean }> {
+  const { data } = await apiClient.get(
+    `${BASE}/claims/${claimId}/suggested-date`,
+    { params: { officeDeadline } }
+  );
   return data;
 }
 
@@ -151,7 +168,13 @@ export type RequestChange =
   | { action: 'close'; body: { reason: string } }
   | {
       action: 'reopen';
-      body: { reason: string; part: string | null; dueDate: string | null };
+      body: {
+        reason: string;
+        part: string | null;
+        dueDate: string | null;
+        /** Left out: the one before stays. */
+        officeDeadline?: string | null;
+      };
     }
   | {
       action: 'dates';

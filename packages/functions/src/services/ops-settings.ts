@@ -61,6 +61,10 @@
  *   step of an order opens, and from when on the invitation is e-mailed
  *   (GPR; default 45 days, no e-mail; services/identity-window).
  *
+ * - "document_reminders": the days of the reminders for the A1002 and for
+ *   other documents, and from when on they are sent (GPR; default off;
+ *   services/client-reminders). `officeRequests`: requests with a date.
+ *
  * - "application_reminders": when the two reminders for an unfinished
  *   application go out, and from when on (GPR; default 24 hours and 7 days,
  *   off; services/application-reminders).
@@ -85,6 +89,7 @@ import { MORE_TIME_MAX_DAYS } from './client-requests/rules';
 import { todayBerlin } from './payout-flow/deadlines';
 import { unknownPlaceholders } from './refilings/placeholders';
 import { REFUND_CONFIRMATION_VERSION } from './payout-flow/refund-confirmation-version';
+import { OFFICE_WORKING_DAYS } from '../utils/client-due-date-rules';
 
 const line = (max: number) =>
   z
@@ -498,6 +503,71 @@ export type ApplicationRemindersSetting = z.output<
 export const DEFAULT_APPLICATION_REMINDERS: ApplicationRemindersSetting =
   applicationRemindersSettingSchema.parse({});
 
+const reminderSequence = (
+  first: [number, number, number],
+  followUpDay: number
+) => {
+  const day = z.number().int().min(1).max(365);
+  return z
+    .object({
+      /** Calendar days after the request, for the three e-mails. */
+      days: z.tuple([day, day, day]).default(first),
+      /** The day of the staff task. */
+      followUpDay: day.default(followUpDay),
+      /** Sends what falls due on or after this day; null = off. */
+      startsOn: realDate.nullable().default(null),
+    })
+    .refine(
+      ({ days: [a, b, c], followUpDay: end }) => a < b && b < c && c < end,
+      { message: 'Each day has to be later than the one before' }
+    )
+    .default({});
+};
+/** Requests with a date (utils/client-due-date-rules.ts). */
+const dueDateReminders = z
+  .object({
+    /** Calendar days the client gets … */
+    windowDays: z.number().int().min(1).max(90).default(14),
+    /** … or working days before the office's deadline, if that is earlier. */
+    officeWorkingDays: z
+      .number()
+      .int()
+      .min(1)
+      .max(30)
+      .default(OFFICE_WORKING_DAYS),
+    /** First e-mail: days after the request. */
+    firstAfterDays: z.number().int().min(1).max(90).default(7),
+    /** Second e-mail: days before the client's date. */
+    lastBeforeDays: z.number().int().min(1).max(30).default(2),
+    /** Fewer days between the two: only the second. */
+    minSpacingDays: z.number().int().min(1).max(30).default(3),
+    /** Fewer days than this for the client: a person at once, no e-mail. */
+    shortWindowDays: z.number().int().min(1).max(30).default(5),
+    /** Staff task: days after the client's date. */
+    followUpAfterDays: z.number().int().min(1).max(30).default(1),
+    /** Sends what falls due on or after this day; null = off. */
+    startsOn: realDate.nullable().default(null),
+  })
+  .refine((v) => v.lastBeforeDays < v.shortWindowDays, {
+    path: ['lastBeforeDays'],
+    message: 'The second e-mail has to fall inside the shortest time given',
+  })
+  .refine((v) => v.shortWindowDays <= v.windowDays, {
+    path: ['shortWindowDays'],
+    message: 'The shortest time cannot be longer than the usual one',
+  })
+  .default({});
+export const documentRemindersSettingSchema = z.object({
+  a1002: reminderSequence([7, 14, 28], 35),
+  evidence: reminderSequence([3, 7, 14], 21),
+  officeRequests: dueDateReminders,
+});
+export type DocumentRemindersSetting = z.output<
+  typeof documentRemindersSettingSchema
+>;
+export const DEFAULT_DOCUMENT_REMINDERS: DocumentRemindersSetting =
+  documentRemindersSettingSchema.parse({});
+
 export const letterTranslationSettingSchema = z.object({
   /** Off: no letter text is sent to the translation service. */
   enabled: z.boolean().default(false),
@@ -610,6 +680,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   drv_letter: taskOwner,
   /** A German reader: a manager, or named in `letter_translation`. */
   letter_original: taskOwner,
+  /** Several actions on one letter, each with its own task. */
+  letter_action: taskOwner,
   outside_payment: taskOwner,
   /** Senior person for rejections and objection deadlines; a manager. */
   rejection_review: taskOwner,
@@ -628,6 +700,8 @@ export const staffTaskOwnersSettingSchema = z.object({
   pension_office_call: taskOwner,
   /** "I need help" and "I need more time". */
   client_request: taskOwner,
+  /** The client still owes documents after three reminders. */
+  document_follow_up: taskOwner,
   /** Approved, and the filing date has come. */
   firm_release: taskOwner,
 });
@@ -655,11 +729,13 @@ export const staffTaskTargetsSettingSchema = z.object({
   eligibility_review: taskTarget('eligibility_review'),
   drv_letter: taskTarget('drv_letter'),
   letter_original: taskTarget('letter_original'),
+  letter_action: taskTarget('letter_action'),
   payout_alert: taskTarget('payout_alert'),
   possible_duplicate: taskTarget('possible_duplicate'),
   internal_review: taskTarget('internal_review'),
   senior_review: taskTarget('senior_review'),
   client_request: taskTarget('client_request'),
+  document_follow_up: taskTarget('document_follow_up'),
   firm_release: taskTarget('firm_release'),
 });
 export type StaffTaskTargetsSetting = z.output<
@@ -873,6 +949,11 @@ const SETTINGS = {
     label: 'Reminders for unfinished applications (GPR)',
     schema: applicationRemindersSettingSchema,
     fallback: DEFAULT_APPLICATION_REMINDERS as unknown,
+  },
+  document_reminders: {
+    label: 'Reminders for missing documents (GPR)',
+    schema: documentRemindersSettingSchema,
+    fallback: DEFAULT_DOCUMENT_REMINDERS as unknown,
   },
   review_invitation: {
     label: 'Review invitation destination (GPR)',
@@ -1245,6 +1326,38 @@ export class OpsSettingsService {
     }
   }
 
+  /** When it cannot be read: off, so nothing goes out. */
+  static async documentReminders(): Promise<DocumentRemindersSetting> {
+    try {
+      return view('document_reminders', await load())
+        .value as DocumentRemindersSetting;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS;
+    }
+  }
+
+  /**
+   * The part for requests with a date, read through the caller's
+   * transaction. When it cannot be read: off.
+   */
+  static async dueDateReminders(
+    executor: Pick<typeof db, 'select'>
+  ): Promise<DocumentRemindersSetting['officeRequests']> {
+    try {
+      const [row]: { value: unknown }[] = await executor
+        .select({ value: opsSettings.value })
+        .from(opsSettings)
+        .where(eq(opsSettings.key, 'document_reminders'));
+      const saved = documentRemindersSettingSchema.safeParse(row?.value);
+      return (saved.success ? saved.data : DEFAULT_DOCUMENT_REMINDERS)
+        .officeRequests;
+    } catch (error) {
+      logger.error('[OpsSettings] load failed', toErrorMeta(error));
+      return DEFAULT_DOCUMENT_REMINDERS.officeRequests;
+    }
+  }
+
   /** Who gets a new automatic staff task, per type. */
   static async staffTaskOwners(): Promise<StaffTaskOwnersSetting> {
     try {
@@ -1464,6 +1577,25 @@ export class OpsSettingsService {
           throw new OpsSettingsError(message, [{ path, message }]);
         }
       }
+    }
+    if (key === 'document_reminders') {
+      // A day in the past would open tasks for old cases; one that stands may
+      // stay.
+      const stands = (before?.value ?? {}) as Partial<
+        Record<string, { startsOn?: string | null }>
+      >;
+      for (const [part, { startsOn }] of Object.entries(
+        parsed.data as DocumentRemindersSetting
+      ))
+        if (
+          startsOn &&
+          startsOn !== stands[part]?.startsOn &&
+          startsOn < todayBerlin(now)
+        ) {
+          const message = 'The start date cannot be in the past';
+          const path = `${part}.startsOn`;
+          throw new OpsSettingsError(message, [{ path, message }]);
+        }
     }
     const value =
       key === 'refund_confirmation'

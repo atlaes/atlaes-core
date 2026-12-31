@@ -15,6 +15,7 @@ import {
   type LetterTab,
 } from '@/lib/letter-queue-rules';
 import { OutsideForm, OutsideStatus } from '@/components/OutsideHandoff';
+import { LetterActions } from '@/components/letters/LetterActions';
 import { LetterBadges } from '@/components/letters/LetterBadges';
 import {
   CaseSection,
@@ -478,6 +479,7 @@ function LetterDetail({ letter: l }: { letter: AdminLetter }) {
           reads={l.letterType === 'rejection'}
           onChanged={refresh}
         />
+        <LetterActions letter={l} onChanged={refresh} />
         {can.nextStep && <NextStep letter={l} />}
         {can.handOver && (
           <OutsideForm item="letter" id={l.id} onChanged={refresh} />

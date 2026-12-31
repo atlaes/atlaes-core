@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { answerProblem, moreTimeRange } from './account-requests';
+import type { AccountOpenTask } from './account-api';
+import {
+  answerProblem,
+  dueSentence,
+  moreTimeRange,
+  owedTasks,
+} from './account-requests';
 
 describe('answering a request', () => {
   it('needs what was asked for', () => {
@@ -25,4 +31,22 @@ describe('answering a request', () => {
     expect(moreTimeRange('2026-12-31', '2026-12-31')).toBeNull();
     expect(moreTimeRange('2026-12-31', null)).toBeNull();
   });
+});
+
+it('open items: only what is still owed, the earliest first', () => {
+  const task = (id: string, over: Partial<AccountOpenTask>) =>
+    ({ id, dueDate: null, receivedAt: null, ...over }) as AccountOpenTask;
+  const tasks = [
+    task('open', {}),
+    task('received', { receivedAt: '2027-02-01' }),
+    task('due', { dueDate: '2027-03-01' }),
+  ];
+  expect(owedTasks(tasks).map((t) => t.id)).toEqual(['due', 'open']);
+  expect(owedTasks([tasks[1]])).toEqual([]);
+});
+
+it('says until when, and after that day that it is not too late', () => {
+  const say = (today: string) => dueSentence('2027-01-18', today, (d) => d);
+  expect(say('2027-01-18')).toBe('Please send this by 2027-01-18.');
+  expect(say('2027-01-19')).toContain('You can still send it now');
 });

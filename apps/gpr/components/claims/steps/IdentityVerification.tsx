@@ -14,6 +14,7 @@ import ClaimsStepContainer from '../ClaimsStepContainer';
 import AuthoritySelector from '../AuthoritySelector';
 import DocumentUpload from '../DocumentUpload';
 import ErrorNotice from '../ErrorNotice';
+import IdentityQuestions from '../IdentityQuestions';
 import ResendIdentityLink from '../ResendIdentityLink';
 import {
   CERTIFIED_FORM_MISSING,
@@ -145,6 +146,8 @@ export default function IdentityVerification({
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setDownloaded(true);
+      // Only now is it certain that the client has the file (reminders).
+      void claimsApi.recordIdentityFormDownload(claimId).catch(() => {});
       void queryClient.invalidateQueries({
         queryKey: claimsKeys.detail(claimId),
         exact: true,
@@ -496,6 +499,7 @@ export default function IdentityVerification({
         {renderSubStepContent()}
 
         {afterOrder && <ResendIdentityLink claimId={claimId} />}
+        {afterOrder && <IdentityQuestions claimId={claimId} />}
       </div>
     </ClaimsStepContainer>
   );

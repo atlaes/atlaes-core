@@ -18,6 +18,7 @@ import {
   identityStepView,
   type IdentityStepView,
 } from '../services/identity-window/state';
+import { identityQuestionRoutes } from './document-reminders';
 import identityStepRoutes from './identity-step';
 import intakeCheckRoutes from './intake-checks';
 import { IntakeCheckError } from '../services/intake-checks';
@@ -1433,5 +1434,7 @@ claims.get(
 // "Has anything changed?" and "Resend email" of the identity step.
 claims.route('/', identityStepRoutes);
 claims.route('/', intakeCheckRoutes);
+// "I need help" and "I need more time" beside the certificate.
+claims.route('/', identityQuestionRoutes);
 
 export default claims;

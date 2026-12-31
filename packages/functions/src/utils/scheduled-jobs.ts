@@ -28,6 +28,10 @@ export const SCHEDULED_JOBS = {
     label: 'Reminders for unfinished applications (GPR)',
     hourlyAtMinute: 15,
   },
+  document_reminders: {
+    label: 'Reminders for missing documents and their follow-up (GPR)',
+    dailyAtUtc: '07:30',
+  },
 } as const satisfies Record<
   string,
   { label: string } & ({ dailyAtUtc: string } | { hourlyAtMinute: number })
@@ -52,7 +56,11 @@ export function itemProblems(
   result: Record<string, unknown> | null
 ): string | null {
   const count = (value: unknown) => (typeof value === 'number' ? value : 0);
-  if (job === 'leads_reminders' || job === 'application_reminders') {
+  if (
+    job === 'leads_reminders' ||
+    job === 'application_reminders' ||
+    job === 'document_reminders'
+  ) {
     const failed = count(result?.failed);
     const due = count(result?.due) || count(result?.sent) + failed;
     return failed ? `${failed} of ${due} due reminders were not sent` : null;

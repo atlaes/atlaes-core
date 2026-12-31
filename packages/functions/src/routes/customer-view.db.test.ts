@@ -176,6 +176,7 @@ const reads = () => [
   `/api/claims/${claimId}/validate`,
   `/api/claims/${claimId}/intake-checks`,
   `/api/claims/${claimId}/prefill`,
+  `/api/claims/${claimId}/identity/questions`,
   `/api/claims/${claimId}/forms/a1002`,
   `/api/signatures/${signatureId}`,
   '/api/account/case',

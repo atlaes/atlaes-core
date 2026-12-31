@@ -14,6 +14,7 @@ import { db } from '../../utils/db';
 import { currentCustomerView } from '../../utils/customer-view-context';
 import { claimsTable, resolveCaseType } from '../../drizzle/schema/claims';
 import { passportIsNationalId } from '../intake-checks';
+import { recordA1002Issued } from '../client-reminders/deliveries';
 import { identityStepRefusal } from '../order-papers';
 import { countryIso, countryNameDe } from '../law-firm-pack';
 import { COUNTRY_NAME_DE } from './register';
@@ -104,6 +105,20 @@ export function clientA1002Data(f: ClientA1002Fields): {
   };
 }
 
+/**
+ * What the form of this claim is filled with. Part B would tick "Reisepass"
+ * next to the number of an ID card; the office fills it in from the document
+ * it sees. The reminders compare the client's copy with the same data.
+ */
+export async function clientA1002DataOf(
+  claim: ClientA1002Fields & { id: string }
+): Promise<ReturnType<typeof clientA1002Data>> {
+  const result = clientA1002Data(claim);
+  if (result.data && (await passportIsNationalId(claim.id)))
+    result.data.passport = null;
+  return result;
+}
+
 /** The pre-filled A1002 for the user's own DRV refund claim. */
 export async function buildClientA1002(
   claimId: string,
@@ -147,22 +162,19 @@ export async function buildClientA1002(
   const refusal = await identityStepRefusal(row);
   if (refusal) throw new ClientA1002Error(refusal, 409);
 
-  const { data, missing } = clientA1002Data(row);
+  const { data, missing } = await clientA1002DataOf({ ...row, id: claimId });
   if (!data)
     throw new ClientA1002Error(
       `Complete your personal details first (missing: ${missing.join(', ')})`,
       422
     );
 
-  // Part B would tick "Reisepass" next to the number of an ID card; the
-  // office fills it in from the document it sees.
-  if (await passportIsNationalId(claimId)) data.passport = null;
-
   const { doc, language } = await buildA1002(data);
   const bytes = await doc.save();
   const fileName = `A1002-${language.toUpperCase()}-certificate-of-life.pdf`;
   // Staff looking at the account: no download by the client.
   if (currentCustomerView()) return { bytes, language, fileName };
+  await recordA1002Issued(claimId, userId, data);
   // The first download is what the identity step's old "form downloaded"
   // flag recorded; keep it for ops.
   await db

@@ -26,6 +26,7 @@ import {
 } from '../../drizzle/schema/client-requests';
 import { clientTaskDocuments } from '../../drizzle/schema/client-updates';
 import { isMissingTable } from '../../utils/missing-table';
+import { requestChanged, requestDatesChanged } from '../letter-actions/state';
 import { StaffTaskSources } from '../staff-tasks/sources';
 import type { Executor } from '../staff-tasks/store';
 import { requestsBeforeMigration } from './before-migration';
@@ -180,6 +181,7 @@ export async function settled(
 ): Promise<void> {
   const { claimId } = request;
   const who = { actorId: by.byClient ? null : by.actorId, reason };
+  await requestChanged(tx, request.id, who);
   if (request.kind === 'correction') {
     const [n] = await tx
       .select({
@@ -211,6 +213,11 @@ export async function settled(
   if (opts.movedDate)
     await StaffTaskSources.requestsChanged(tx, claimId, who, opts);
   await StaffTaskSources.reviewChanged(tx, claimId, who);
+  if (request.kind === 'evidence') {
+    // Loaded on use: that folder imports this one.
+    const { syncReminderTasks } = await import('../client-reminders/follow-up');
+    await syncReminderTasks(tx, claimId, who);
+  }
 }
 
 const askedReason = (r: Pick<ClientRequestRow, 'kind'>) =>
@@ -432,6 +439,10 @@ export async function reopenRequest(
     dueDate: row.dueDate,
   });
   await settled(tx, row, by, askedReason(row));
+  await requestDatesChanged(tx, before, row, {
+    actorId: by.actorId,
+    reason: askedReason(row),
+  });
   return row;
 }
 

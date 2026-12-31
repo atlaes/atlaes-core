@@ -63,6 +63,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'cases.work',
     targetWorkingDays: 1,
   },
+  // One of several actions that follow from a letter, with its own date
+  // (services/letter-actions). No target in the handover: two days.
+  letter_action: {
+    label: 'Follow up an action of a DRV letter',
+    capability: 'cases.work',
+    targetWorkingDays: 2,
+  },
   // A payment of a case outside the platform; due on the agreed day, and
   // without one on the next working day.
   outside_payment: {
@@ -110,6 +117,13 @@ export const STAFF_TASK_TYPES = {
   // "I need help" and "I need more time" beside a request to the client.
   client_request: {
     label: 'Client needs help or more time',
+    capability: 'customer.contact',
+    targetWorkingDays: 0,
+  },
+  // The reminders did not help, or "I need help" beside the A1002
+  // (services/client-reminders).
+  document_follow_up: {
+    label: 'Follow up on incomplete application',
     capability: 'customer.contact',
     targetWorkingDays: 0,
   },
@@ -187,6 +201,7 @@ export type StaffTaskSource =
   | 'claim_identity'
   | 'drv_letter'
   | 'letter_text'
+  | 'letter_action'
   | 'drv_rejection'
   | 'complaint'
   | 'drv_objection'
@@ -195,6 +210,7 @@ export type StaffTaskSource =
   | 'possible_duplicate'
   | 'internal_review'
   | 'client_request'
+  | 'client_reminder'
   | 'firm_release'
   | 'senior_review'
   | 'privacy_request'
