@@ -14,6 +14,9 @@ import { ClosedCaseError, ClosedCasesService } from '../services/closed-cases';
 import { portalClientIp } from '../services/totp/portal-guard';
 import { can } from '../utils/staff-roles';
 import { validateUuidParams } from '../middleware/validate-uuid';
+import { CLAIM_HOLDS, ClaimsListService } from '../services/claims-list';
+import { LIST_ONLY_FILTERS } from '../services/claims-list/filters';
+import { CLAIM_VIEWS, CLOSED_KINDS } from '../services/claims-list/rule';
 import { ClaimsApplicationService } from '../services/claims-application';
 import {
   CLAIM_CASE_TYPES,
@@ -134,7 +137,8 @@ admin.get('/claims', async (c) => {
     const sort =
       sortRaw === 'submittedAt' ||
       sortRaw === 'updatedAt' ||
-      sortRaw === 'createdAt'
+      sortRaw === 'createdAt' ||
+      sortRaw === 'next'
         ? sortRaw
         : undefined;
     const dir = c.req.query('dir') === 'asc' ? 'asc' : 'desc';
@@ -145,7 +149,19 @@ admin.get('/claims', async (c) => {
       ? Math.min(100, Math.max(1, limitRaw))
       : 20;
 
-    const result = await ClaimsApplicationService.getAllClaims({
+    const one = <T extends string>(name: string, of: readonly T[]) =>
+      of.find((v) => v === c.req.query(name));
+    const text = (name: string) =>
+      (c.req.query(name) || '').slice(0, 300) || undefined;
+
+    const result = await ClaimsListService.list({
+      view: one('view', CLAIM_VIEWS),
+      listOnly: one('listOnly', LIST_ONLY_FILTERS),
+      intake: one('intake', ['only', 'without']),
+      closedAs: one('closedAs', [...CLOSED_KINDS, 'open_points']),
+      hold: one('hold', CLAIM_HOLDS),
+      office: text('office'),
+      owner: text('owner'),
       status,
       handlingRoute,
       pensionType,

@@ -13,6 +13,7 @@ import {
   it,
   vi,
 } from 'vitest';
+import { randomUUID } from 'crypto';
 import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { Hono } from 'hono';
@@ -42,7 +43,7 @@ import { staffTasks } from '../drizzle/schema/staff-tasks';
 import { ContractWithdrawalService } from '../services/contract-withdrawal';
 import { FollowUpsService } from '../services/follow-ups';
 import { ClaimsApplicationService } from '../services/claims-application';
-import { ClosedCasesService } from '../services/closed-cases';
+import { ClosedCasesService, redactClaims } from '../services/closed-cases';
 import { LawFirmService } from '../services/law-firm';
 import { LawFirmLettersService } from '../services/law-firm-letters';
 import { StatementImportService } from '../services/statement-import';
@@ -396,12 +397,22 @@ describe('a closed case for the case manager', () => {
       );
       expect(moved.status, taskId).toBe(200);
     }
-    const done = await call('case_manager', 'POST', `/staff-tasks/${task}/close`, {
-      note: 'Answered by e-mail',
-    });
+    const done = await call(
+      'case_manager',
+      'POST',
+      `/staff-tasks/${task}/close`,
+      {
+        note: 'Answered by e-mail',
+      }
+    );
     expect(done.status).toBe(200);
     // The claim itself stays closed to changes.
-    const change = await call('case_manager', 'PUT', `/claims/${id}/status`, {});
+    const change = await call(
+      'case_manager',
+      'PUT',
+      `/claims/${id}/status`,
+      {}
+    );
     expect(change.status).toBe(403);
   });
 
@@ -793,6 +804,17 @@ describe('a closed case for the case manager', () => {
     await setStatus(id, 'processing');
     expect((await call('caller', 'GET', path)).status).toBe(200);
   });
+});
+
+it('leaves ids as they are: some look like an IBAN', async () => {
+  const id = await makeClaim('completed');
+  // The first one was masked before.
+  const sample = [
+    '08fe0afc-acd6-4fbe-be00-f22d63344a41',
+    ...Array.from({ length: 100_000 }, () => randomUUID()),
+  ];
+  const out = (await redactClaims({ ids: sample }, [id])) as { ids: string[] };
+  expect(out.ids.filter((v, i) => v !== sample[i])).toEqual([]);
 });
 
 describe('giving the access back', () => {

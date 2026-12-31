@@ -110,6 +110,8 @@ export interface CallForm {
   nextTime: string;
   nextAgreed: boolean;
   nextReason: string;
+  /** After a complaint: the office named no next step. */
+  noNextStep: boolean;
   /** Null until the person changes it: the suggestion applies. */
   clientUpdate: ClientUpdateChoice | null;
   askForLetter: boolean;
@@ -135,6 +137,7 @@ export const emptyForm = (today: string, itemKey: string): CallForm => ({
   nextTime: '',
   nextAgreed: false,
   nextReason: '',
+  noNextStep: false,
   clientUpdate: null,
   askForLetter: true,
   clientTask: false,
@@ -185,14 +188,21 @@ export const clientUpdateOf = (
       : (f.clientUpdate ?? suggestClientUpdate(f, data.history).choice);
 
 /** Why the form cannot be saved yet; null: it can. */
-export function missing(f: CallForm, nextDate: string): string | null {
+export function missing(
+  f: CallForm,
+  nextDate: string,
+  /** It is the call after a complaint. */
+  complaint = false
+): string | null {
   if (!f.reached) return 'Say whether you reached somebody.';
   if (!f.outcome.trim()) return 'Write down what happened.';
   if (!nextDate && f.reached === 'no' && f.itemKey)
     return 'Set the date of the next attempt.';
   if (!nextDate && f.itemKey.startsWith('decision:'))
     return 'Set the next follow-up: the decision letter is still missing.';
-  if (!nextDate && (f.nextTime || f.nextAgreed))
+  if (complaint && f.reached === 'yes' && !nextDate && !f.noNextStep)
+    return 'Set the next follow-up, or say that the office named no next step.';
+  if (!nextDate && !f.noNextStep && (f.nextTime || f.nextAgreed))
     return 'Set the date of the next follow-up.';
   if (f.clientTask && (!f.clientReason.trim() || !f.clientDue))
     return 'Client service needs a reason and a date.';
@@ -209,6 +219,7 @@ export function toInput(
 ): LogCallInput {
   // The fields for an answer are hidden otherwise, and may still hold text.
   const reached = f.reached === 'yes';
+  const noNextStep = reached && f.noNextStep;
   const contact: ContactFields = {
     name: text(f.contact.name),
     directLine: text(f.contact.directLine),
@@ -228,14 +239,16 @@ export function toInput(
     correctsContactId: (reached && f.correctsContactId) || null,
     caseContact:
       reached && Object.values(contact).some(Boolean) ? contact : null,
-    next: nextDate
-      ? {
-          dueDate: nextDate,
-          time: f.nextTime || null,
-          agreed: f.nextAgreed,
-          reason: text(f.nextReason),
-        }
-      : null,
+    next:
+      nextDate && !noNextStep
+        ? {
+            dueDate: nextDate,
+            time: f.nextTime || null,
+            agreed: f.nextAgreed,
+            reason: text(f.nextReason),
+          }
+        : null,
+    noNextStep,
     clientUpdate,
     askForLetter: f.askForLetter,
     clientTask: f.clientTask

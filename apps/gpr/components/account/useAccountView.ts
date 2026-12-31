@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
+import { usePayoutClaim } from '@/lib/payout-claim';
 import accountApi, {
   AccountCase,
   UploadLetterInput,
@@ -12,13 +13,19 @@ import accountApi, {
 
 export const accountKeys = {
   all: ['account'] as const,
-  case: () => [...accountKeys.all, 'case'] as const,
+  case: (claim: string | null = null, task: string | null = null) =>
+    [...accountKeys.all, 'case', claim, task] as const,
 };
 
-export function useAccountCaseQuery(enabled: boolean) {
+export function useAccountCaseQuery(
+  enabled: boolean,
+  task: string | null = null
+) {
+  // Only an account with a payout customer's case has a choice.
+  const claim = usePayoutClaim();
   return useQuery({
-    queryKey: accountKeys.case(),
-    queryFn: () => accountApi.getCase(),
+    queryKey: accountKeys.case(claim, task),
+    queryFn: () => accountApi.getCase(claim, task),
     enabled,
     retry: (count, error) => {
       const status = httpStatus(error);
@@ -40,10 +47,14 @@ export type AccountView =
  * like the dashboard when the session is gone; 404 (no case yet) becomes
  * the `empty` state.
  */
-export function useAccountView(redirectTo = '/account'): AccountView {
+export function useAccountView(
+  redirectTo = '/account',
+  /** The screen of one request: its case, whichever was looked at. */
+  task: string | null = null
+): AccountView {
   const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
-  const query = useAccountCaseQuery(!authLoading && !!user);
+  const query = useAccountCaseQuery(!authLoading && !!user, task);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -78,8 +89,10 @@ export function useAccountView(redirectTo = '/account'): AccountView {
 
 export function useUploadLetterMutation() {
   const queryClient = useQueryClient();
+  const claim = usePayoutClaim();
   return useMutation({
-    mutationFn: (input: UploadLetterInput) => accountApi.uploadLetter(input),
+    mutationFn: (input: UploadLetterInput) =>
+      accountApi.uploadLetter(input, claim),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: accountKeys.all });
     },

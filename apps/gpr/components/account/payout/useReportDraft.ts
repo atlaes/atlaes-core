@@ -77,7 +77,7 @@ export function useReportDraft(
       description || noEvidence || files.length
         ? { description, noEvidence, files }
         : null;
-    qc.setQueryData<PayoutState>(payoutKeys.state(), (s) =>
+    qc.setQueriesData<PayoutState>({ queryKey: payoutKeys.state() }, (s) =>
       s && s.decision?.id === decisionId && !s.decision.reviewOutcome
         ? { ...s, reportDraft: draft }
         : s

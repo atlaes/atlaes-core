@@ -10,6 +10,7 @@ import {
   WithdrawalDuplicateError,
   WITHDRAWAL_NOT_FOUND_MESSAGE,
 } from '../services/contract-withdrawal';
+import { recordSentMail } from '../services/contact-history/sent-mail';
 
 const withdrawals = new Hono();
 
@@ -104,7 +105,7 @@ withdrawals.post(
       try {
         const { sendContractWithdrawalEmail } =
           await import('../services/email');
-        await sendContractWithdrawalEmail(result.emailUsed, {
+        const sent = await sendContractWithdrawalEmail(result.emailUsed, {
           fullName: result.contract.fullName,
           claimId: result.contract.claimId,
           pensionTypeOrInstitution: result.contract.pensionTypeOrInstitution,
@@ -114,6 +115,11 @@ withdrawals.post(
             result.contract.applicationAlreadySubmitted,
           brand: result.brand,
         });
+        if (sent)
+          await recordSentMail(
+            result.contract.claimId,
+            'withdrawal_confirmation_emailed'
+          );
       } catch (emailError) {
         logger.warn('Failed to send contract-withdrawal email', {
           claimId: result.contract.claimId,

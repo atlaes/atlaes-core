@@ -308,6 +308,9 @@ async function addFile(
   return d.id;
 }
 
+/** What staff confirm with a scan. */
+const seen = { note: 'Came by post', opened: true };
+
 describe('before the release', () => {
   it('changes the claim, starts the check again and records who and why', async () => {
     const id = await makeClaim(waiting);
@@ -458,6 +461,7 @@ describe('new signatures', () => {
       const r = await admin(id, `/${history[0].id}/papers`, {
         key,
         evidenceDocumentId: await addFile(id, role),
+        ...seen,
       });
       expect(r.status, JSON.stringify(r.body)).toBe(200);
     }
@@ -480,13 +484,17 @@ describe('new signatures', () => {
     const { history } = await saved(id);
     const correctionId = history[0].id;
     expect(await openTasks(id)).toContain(
-      'Get new signatures after the correction'
+      'Sign again: the signed documents changed'
     );
     const approved = await approve(id);
     expect(approved).toEqual({ released: false, block: 'signatures_missing' });
 
     const paper = (key: string, evidenceDocumentId?: string) =>
-      admin(id, `/${correctionId}/papers`, { key, evidenceDocumentId });
+      admin(id, `/${correctionId}/papers`, {
+        key,
+        evidenceDocumentId,
+        ...seen,
+      });
     // The old file is no proof, and an A1002 is the certified form only.
     expect((await paper('poa', evidence.get(id))).status).toBe(400);
     const poa = await addFile(id, 'other');
@@ -497,7 +505,7 @@ describe('new signatures', () => {
     const form = await addFile(id, 'certified_id_form');
     expect((await paper('a1002', form)).status).toBe(200);
     expect(await openTasks(id)).not.toContain(
-      'Get new signatures after the correction'
+      'Sign again: the signed documents changed'
     );
     // The new files are not in the approval yet; then a person releases it.
     expect(await releaseByPerson(id, managerId)).toMatchObject({
@@ -646,7 +654,7 @@ it('keeps the applicant and the late spouse apart', async () => {
   expect(passport.status).toBe(400);
 });
 
-const TASK = 'Get new signatures after the correction';
+const TASK = 'Sign again: the signed documents changed';
 const newName = {
   person: 'applicant',
   values: { lastName: 'Example' },
@@ -654,6 +662,7 @@ const newName = {
 };
 const confirm = async (id: string, correctionId: string, key: string) =>
   admin(id, `/${correctionId}/papers`, {
+    ...seen,
     key,
     evidenceDocumentId: await addFile(
       id,
@@ -688,6 +697,7 @@ describe('an old signature on another route or paper', () => {
     await admin(id, `/${history[0].id}/papers`, {
       key: 'a1002',
       evidenceDocumentId: await addFile(id, 'certified_id_form'),
+      ...seen,
     });
     expect(await signaturesMissing(id)).toBe(false);
 
@@ -707,7 +717,7 @@ describe('an old signature on another route or paper', () => {
     const [task] = (
       await db.select().from(staffTasks).where(eq(staffTasks.claimId, id))
     ).filter((t) => t.status === 'open' && t.title === TASK);
-    expect(task.detail).toMatch(/on paper and upload the scan/);
+    expect(task.detail).toMatch(/under “Sign again”/);
     const now = (await admin(id)).body.identity.history[0].signed;
     expect(
       now.filter((d: { settledAt: string | null }) => !d.settledAt)

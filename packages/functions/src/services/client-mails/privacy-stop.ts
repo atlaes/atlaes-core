@@ -13,7 +13,8 @@ const FOR_GOOD: RequestKind[] = ['deletion', 'consent_withdrawal'];
 
 export async function hasPrivacyStop(person: {
   userId: string;
-  claimId: string;
+  /** Null: ask for the person only. */
+  claimId: string | null;
   email: string;
 }): Promise<boolean> {
   const rows = await whenTableExists(
@@ -25,7 +26,9 @@ export async function hasPrivacyStop(person: {
           and(
             or(
               eq(privacyRequests.userId, person.userId),
-              eq(privacyRequests.claimId, person.claimId),
+              person.claimId
+                ? eq(privacyRequests.claimId, person.claimId)
+                : undefined,
               // Recorded for somebody not linked to an account.
               sql`lower(${privacyRequests.personEmail}) = ${person.email.trim().toLowerCase()}`
             ),

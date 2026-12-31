@@ -2,9 +2,21 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import ClaimsStepContainer from '../ClaimsStepContainer';
+import {
+  IntakeWarnings,
+  LocalPensionQuestion,
+  useIntakeChecks,
+} from '../IntakeChecks';
+import {
+  asksLocalPensionFor,
+  intakeApi,
+  knownLocalPension,
+} from '@/lib/intake-checks';
+import type { LocalPensionAnswer } from '@/lib/eligibility-rules';
 import { useClaimQuery, useUpdateClaimMutation, useCompleteStepMutation } from '@/lib/queries/claims-queries';
 import { useClaimsStore } from '@/lib/stores/claims-store';
 import { COUNTRY_OPTIONS } from '@/content/offices';
+import { suggest, useClaimPrefill } from '@/lib/claim-prefill';
 import { useGooglePlacesAutocomplete } from '@/hooks/useGooglePlacesAutocomplete';
 
 // Full ISO list shared with the eligibility widgets (codes stored as before).
@@ -27,6 +39,11 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   const updateMutation = useUpdateClaimMutation();
   const completeMutation = useCompleteStepMutation();
   const { goToNextStep } = useClaimsStore();
+  const intake = useIntakeChecks(claimId, 'currentAddress');
+  // Chosen here, per country; before that the answer the server knows.
+  const [pension, setPension] = useState<
+    Partial<Record<string, LocalPensionAnswer>>
+  >({});
 
   const [formData, setFormData] = useState<FormData>({
     addressLine1: '',
@@ -42,10 +59,12 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   // Google Places suggestions on address line 1. Picking one fills line 1,
   // city, postal code and country; line 2 (apartment etc.) stays as typed.
   // Without NEXT_PUBLIC_GOOGLE_MAPS_API_KEY this is a plain text field.
+  const countryEdited = useRef(false);
   const line1Ref = useRef<HTMLInputElement>(null);
   const attachLine1 = useGooglePlacesAutocomplete(line1Ref, {
     onPlaceSelected: (place) => {
       const known = COUNTRIES.some((c) => c.code === place.countryCode);
+      if (known) countryEdited.current = true;
       setFormData((prev) => ({
         ...prev,
         addressLine1: place.streetAndNumber,
@@ -70,6 +89,17 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
     }
   }, [claim?.currentAddress]);
 
+  // Country of residence from the eligibility check, while it is empty.
+  const prefill = useClaimPrefill(claim);
+  useEffect(() => {
+    const known = COUNTRIES.some((c) => c.code === prefill?.currentCountry);
+    const edited = countryEdited.current;
+    if (known)
+      setFormData((prev) =>
+        suggest(prev, 'country', prefill?.currentCountry, edited)
+      );
+  }, [claim?.currentAddress, prefill]);
+
   // Validate form
   const validate = (): boolean => {
     const newErrors: Partial<FormData> = {};
@@ -92,6 +122,7 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   };
 
   const handleChange = (field: keyof FormData, value: string) => {
+    if (field === 'country') countryEdited.current = true;
     setFormData((prev) => ({ ...prev, [field]: value }));
     // Clear error when user starts typing
     if (errors[field]) {
@@ -102,6 +133,11 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
   const handleBlur = (field: keyof FormData) => {
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
+
+  const asksPension = asksLocalPensionFor(intake.view, formData.country);
+  const pensionAnswer =
+    pension[formData.country] ??
+    knownLocalPension(intake.view, formData.country);
 
   const handleContinue = async () => {
     // Mark all fields as touched
@@ -127,6 +163,9 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
         },
       },
     });
+    if (asksPension && pensionAnswer)
+      await intakeApi.saveLocalPension(claimId, formData.country, pensionAnswer);
+    if (!(await intake.mayGoOn())) return;
     await completeMutation.mutateAsync({ claimId, stepName: 'currentAddress' });
     goToNextStep();
   };
@@ -137,7 +176,8 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
     formData.country &&
     formData.addressLine1.trim() &&
     formData.city.trim() &&
-    formData.postalCode.trim()
+    formData.postalCode.trim() &&
+    (!asksPension || pensionAnswer)
   );
 
   return (
@@ -250,6 +290,17 @@ export default function CurrentAddress({ claimId }: CurrentAddressProps) {
             <span className="claims-error-text">{errors.country}</span>
           )}
         </div>
+        {asksPension && (
+          <LocalPensionQuestion
+            country={formData.country}
+            value={pensionAnswer}
+            onChange={(answer) =>
+              setPension((p) => ({ ...p, [formData.country]: answer }))
+            }
+            disabled={isSubmitting}
+          />
+        )}
+        <IntakeWarnings warnings={intake.shown} />
       </form>
     </ClaimsStepContainer>
   );

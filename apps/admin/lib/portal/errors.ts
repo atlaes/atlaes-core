@@ -5,7 +5,9 @@
  * fallback of the screen.
  */
 
+import { DATA_CHECK } from './correction-texts';
 import { fmtDate } from './format';
+import { ORIGINALS_DEFECT } from './originals-texts';
 
 export const SESSION_EXPIRED =
   'Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.';
@@ -37,6 +39,8 @@ export const LINK_UNCHECKED =
 export const AZ_DUPLICATE =
   'Dieses Aktenzeichen ist bereits bei einem anderen Mandat eingetragen.';
 
+const RECEIPT_DAY = 'Bitte geben Sie ein gültiges Eingangsdatum ein.';
+
 /** "ATLAES wurde informiert" only when the server says that it did. */
 export const missingDataAction = (reported: boolean | undefined) =>
   reported ? 'ATLAES wurde informiert.' : WAIT_FOR_ATLAES;
@@ -48,12 +52,15 @@ export const needsReload = (message: string | null): boolean =>
 const A1002_TOO_OLD =
   'Die Beglaubigung des Formulars A1002 ist zu alt. Bitte versenden Sie diesen Antrag nicht. ATLAES wurde informiert.';
 const RAN_OUT = /certification of the A1002 is too old/;
+const OUT_OF_DATE = /this pack is out of date/;
 
 /** Next to the closed download button. */
 export const downloadStopText = (reason: string): string =>
   RAN_OUT.test(reason)
     ? A1002_TOO_OLD
-    : 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.';
+    : OUT_OF_DATE.test(reason)
+      ? DATA_CHECK
+      : 'Die Antragsunterlagen stehen zurzeit nicht zum Download bereit.';
 
 /** Server answer → German. First match wins. */
 const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
@@ -91,11 +98,18 @@ const KNOWN: [RegExp, string | ((m: RegExpMatchArray) => string)][] = [
       `${PACK_INCOMPLETE} ${missingDataAction(/ATLAES has been informed/.test(m.input ?? ''))}`,
   ],
   [RAN_OUT, A1002_TOO_OLD],
+  [OUT_OF_DATE, DATA_CHECK],
   [/Versand gesperrt/, 'Bitte versenden Sie diesen Antrag nicht.'],
   [
     /not released to|not routed via/,
     'Dieses Mandat ist für Ihre Kanzlei nicht mehr freigegeben.',
   ],
+  // Paper originals
+  [
+    /two paper originals of this case|so new originals are needed|has to sign papers of this case again/,
+    ORIGINALS_DEFECT,
+  ],
+  [/day of receipt|the receipt cannot be/, RECEIPT_DAY],
   // Posting date
   [
     /put this case on hold/,

@@ -72,7 +72,8 @@ export function CallForm({
     enabled: !!f.reached && !!f.contactDate,
   });
   const nextDate = nextDateOf(f, suggestion.data);
-  const problem = missing(f, nextDate);
+  const complaint = !!data.calls.find((c) => c.key === f.itemKey)?.complaint;
+  const problem = missing(f, nextDate, complaint);
   const clientUpdate = clientUpdateOf(f, data);
 
   const save = useMutation({
@@ -115,7 +116,13 @@ export function CallForm({
           <select
             className={inputClass}
             value={f.itemKey}
-            onChange={(e) => set({ itemKey: e.target.value, nextDate: null })}
+            onChange={(e) =>
+              set({
+                itemKey: e.target.value,
+                nextDate: null,
+                noNextStep: false,
+              })
+            }
           >
             {data.calls.map((c) => (
               <option key={c.key} value={c.key}>
@@ -268,7 +275,17 @@ export function CallForm({
         </>
       )}
 
-      {f.reached && (
+      {complaint && reached && (
+        <label className="flex items-center gap-2 border-t border-gray-200 pt-3 text-sm text-gray-700">
+          <input
+            type="checkbox"
+            checked={f.noNextStep}
+            onChange={(e) => set({ noNextStep: e.target.checked })}
+          />
+          The office named no next step: a manager decides what follows
+        </label>
+      )}
+      {f.reached && !(reached && f.noNextStep) && (
         <div className="border-t border-gray-200 pt-3">
           <div className="grid gap-4 sm:grid-cols-3">
             <Field label="Next follow-up">

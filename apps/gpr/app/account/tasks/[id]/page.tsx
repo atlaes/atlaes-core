@@ -5,10 +5,11 @@ import { useParams } from 'next/navigation';
 import { CheckCircle } from 'lucide-react';
 import Link from 'next/link';
 import { apiErrorMessage } from '@/lib/account-api';
-import { answerProblem } from '@/lib/account-requests';
+import { answerProblem, dueSentence } from '@/lib/account-requests';
+import { signHref } from '@/lib/account-signing';
 import { AccountStateView } from '@/components/account/AccountStates';
 import { Dropzone } from '@/components/account/Dropzone';
-import { formatLongDate } from '@/components/account/format';
+import { formatLongDate, todayIso } from '@/components/account/format';
 import { RequestQuestions } from '@/components/account/RequestQuestions';
 import {
   BackLink,
@@ -29,7 +30,7 @@ const ANSWER_LABEL = 'Answer';
 export default function TaskUploadPage() {
   const params = useParams();
   const taskId = typeof params.id === 'string' ? params.id : '';
-  const view = useAccountView('/account/tasks/' + taskId);
+  const view = useAccountView('/account/tasks/' + taskId, taskId || null);
   const [answer, setAnswer] = useState('');
   const upload = useAnswerTaskMutation(taskId, () => setAnswer(''));
   const [files, setFiles] = useState<File[]>([]);
@@ -86,6 +87,21 @@ export default function TaskUploadPage() {
     );
   }
 
+  if (task.accepts === 'signature') {
+    return (
+      <Column width={640}>
+        <BackLink href="/account">← Back to your application</BackLink>
+        <PageTitle>Review and sign</PageTitle>
+        <Card>
+          <p>{task.text}</p>
+          <div className="acc-actions">
+            <LinkButton href={signHref(task.id)}>Review and sign</LinkButton>
+          </div>
+        </Card>
+      </Column>
+    );
+  }
+
   const busy = upload.isPending;
 
   const submit = (e: React.FormEvent) => {
@@ -127,7 +143,7 @@ export default function TaskUploadPage() {
         <div className="acc-task-box">
           {task.dueDate ? (
             <p className="acc-banner-title">
-              Due by {formatLongDate(task.dueDate)}
+              {dueSentence(task.dueDate, todayIso(), formatLongDate)}
             </p>
           ) : null}
           {task.title ? <p className="acc-banner-title">{task.title}</p> : null}

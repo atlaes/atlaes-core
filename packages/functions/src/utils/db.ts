@@ -2,6 +2,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from '../drizzle/schema';
 import { env } from './env';
+import { currentCustomerView } from './customer-view-context';
 
 // Create the connection
 const connectionString = env.DATABASE_URL;
@@ -26,13 +27,34 @@ const jsonType = (oid: number) => ({
   parse: (text: string) => JSON.parse(text),
 });
 
-const client = postgres(connectionString, {
-  max: 10,
-  types: { json: jsonType(114), jsonb: jsonType(3802) },
-});
+const types = { json: jsonType(114), jsonb: jsonType(3802) };
+const client = postgres(connectionString, { max: 10, types });
+const main = drizzle(client, { schema });
+
+/**
+ * For staff looking at a client's account (utils/customer-view-context.ts):
+ * PostgreSQL itself refuses every write on this connection, also one that a
+ * read route makes on the side. Opened on first use.
+ */
+let readOnly: typeof main | undefined;
+const readOnlyDb = () =>
+  (readOnly ??= drizzle(
+    postgres(connectionString, {
+      max: 3,
+      idle_timeout: 30,
+      types,
+      connection: { default_transaction_read_only: true },
+    }),
+    { schema }
+  ));
 
 // Create the database instance
-export const db = drizzle(client, { schema });
+export const db: typeof main = new Proxy(main, {
+  get(target, key, receiver) {
+    const source = currentCustomerView() ? readOnlyDb() : target;
+    return Reflect.get(source, key, receiver);
+  },
+});
 
 // Run pending schema migrations (safe to call repeatedly)
 export async function runStartupMigrations() {

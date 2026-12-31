@@ -18,7 +18,10 @@ import {
   identityStepView,
   type IdentityStepView,
 } from '../services/identity-window/state';
+import { identityQuestionRoutes } from './document-reminders';
 import identityStepRoutes from './identity-step';
+import intakeCheckRoutes from './intake-checks';
+import { IntakeCheckError } from '../services/intake-checks';
 import { isOrderFirst } from '../services/orders';
 import {
   publishedStatuses,
@@ -43,6 +46,7 @@ import { MAX_CLAIM_EMPLOYERS } from '../utils/employers';
 import { CLAIM_ENTRIES } from '../services/service-events';
 import { lateSpouseSchema } from '../services/survivor-claim';
 import { ClaimPdfService } from '../services/claim-pdf';
+import { recordSentMail } from '../services/contact-history/sent-mail';
 import { mailBrandForClaim } from '../services/mail-brand';
 import { getPresignedUrl } from '../utils/s3';
 import { partnerField, touchSchema, touchesField } from '../services/partners';
@@ -869,7 +873,8 @@ claims.post(
       // Email is best-effort — a delivery failure must not fail the stop.
       try {
         const { sendClaimStoppedEmail } = await import('../services/email');
-        await sendClaimStoppedEmail(user.email, mailBrandForClaim(claim));
+        if (await sendClaimStoppedEmail(user.email, mailBrandForClaim(claim)))
+          await recordSentMail(claimId, 'claim_stopped_emailed');
       } catch (emailError) {
         logger.warn('Failed to send claim-stopped email', {
           claimId,
@@ -1001,6 +1006,8 @@ claims.put(
         completedSteps: updatedClaim?.completedSteps ?? {},
       });
     } catch (error) {
+      if (error instanceof IntakeCheckError)
+        return c.json({ success: false, error: error.message }, error.status);
       logger.error('Update step error:', error);
       return c.json(
         {
@@ -1426,5 +1433,8 @@ claims.get(
 
 // "Has anything changed?" and "Resend email" of the identity step.
 claims.route('/', identityStepRoutes);
+claims.route('/', intakeCheckRoutes);
+// "I need help" and "I need more time" beside the certificate.
+claims.route('/', identityQuestionRoutes);
 
 export default claims;

@@ -14,6 +14,7 @@ export type OpsSettingKey =
   | 'payout_completion'
   | 'identity_window'
   | 'application_reminders'
+  | 'document_reminders'
   | 'review_invitation'
   | 'refund_confirmation'
   | 'staff_task_owners'
@@ -22,11 +23,21 @@ export type OpsSettingKey =
   | 'law_firm_monitor'
   | 'retention_trial_runs'
   | 'office_call_rules'
+  | 'objections'
   | 'client_more_time'
   | 'a1002_validity'
+  | 'intake_checks'
   | 'statement_warning'
   | 'statement_import'
-  | 'letter_translation';
+  | 'letter_translation'
+  | 'paper_originals'
+  | 'refiling';
+
+/** A second application after a rejection; empty and off by default. */
+export interface RefilingSetting {
+  releaseEnabled: boolean;
+  letterText: string;
+}
 
 /** Calendar days until the law firm overview warns, each on its own. */
 export interface LawFirmMonitorSetting {
@@ -46,6 +57,13 @@ export interface LetterTranslationSetting {
   enabled: boolean;
   /** Staff who may check a German original, besides the managers. */
   german_readers: string[];
+}
+
+/** GPR: two forms signed by hand and posted to the law firm; empty = off. */
+export interface PaperOriginalsSetting {
+  firmAddress: string[];
+  startsOn: string | null;
+  receiptMailFrom: string | null;
 }
 
 export interface StatementWarningSetting {
@@ -86,6 +104,34 @@ export interface ApplicationRemindersSetting {
   startsOn: string | null;
 }
 
+/** One sequence: three e-mails, then a staff task. Calendar days. */
+export interface DocumentReminderSequence {
+  days: [number, number, number];
+  followUpDay: number;
+  /** Null: off. */
+  startsOn: string | null;
+}
+
+/** Requests with a date: two e-mails, then a staff task. */
+export interface DueDateRemindersSetting {
+  windowDays: number;
+  officeWorkingDays: number;
+  firstAfterDays: number;
+  lastBeforeDays: number;
+  minSpacingDays: number;
+  shortWindowDays: number;
+  followUpAfterDays: number;
+  /** Null: off. */
+  startsOn: string | null;
+}
+
+/** GPR: reminders for documents the client still owes. */
+export interface DocumentRemindersSetting {
+  a1002: DocumentReminderSequence;
+  evidence: DocumentReminderSequence;
+  officeRequests: DueDateRemindersSetting;
+}
+
 /** GPR: the one review invitation per claim. */
 export interface ReviewInvitationSetting {
   /** Null: off. */
@@ -119,6 +165,7 @@ export interface StaffTaskOwnersSetting {
   drv_letter: string | null;
   /** A German reader. */
   letter_original: string | null;
+  letter_action: string | null;
   /** Managers. */
   rejection_review: string | null;
   objection_deadline: string | null;
@@ -137,9 +184,17 @@ export interface StaffTaskOwnersSetting {
   pension_office_call: string | null;
   /** "I need help" and "I need more time" in the client's account. */
   client_request: string | null;
+  /** Documents still missing after the reminders. */
+  document_follow_up: string | null;
   /** Approved GPR claims whose filing date has come. */
   firm_release: string | null;
 }
+
+/** GPR application: warn the client, or refuse to go on. */
+export type IntakeChecksSetting = Record<
+  'national_id' | 'expired_passport' | 'po_box' | 'paying_abroad',
+  'warn' | 'refuse'
+>;
 
 /** How long a certified A1002 can be filed. */
 export interface A1002ValiditySetting {
@@ -153,6 +208,14 @@ export interface OfficeCallRulesSetting {
   retryWorkingDays: number;
   daysBeforeClientUpdate: number;
   failedCallsBeforeLetter: number;
+  /** Calendar days from a complaint to the call after it. */
+  complaintCallDays: number;
+}
+
+/** Objections: client updates in days, one review in calendar months. */
+export interface ObjectionsSetting {
+  updateDays: number;
+  reviewMonths: number;
 }
 
 /** Berlin working days until a new automatic task is due. */
@@ -316,12 +379,20 @@ export async function saveOpsSetting(
   value: PayoutCompletionSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'paper_originals',
+  value: PaperOriginalsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'identity_window',
   value: IdentityWindowSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'application_reminders',
   value: ApplicationRemindersSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'document_reminders',
+  value: DocumentRemindersSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'review_invitation',
@@ -352,6 +423,10 @@ export async function saveOpsSetting(
   value: OfficeCallRulesSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'objections',
+  value: ObjectionsSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'client_more_time',
   value: ClientMoreTimeSetting
 ): Promise<OpsSetting>;
@@ -360,12 +435,20 @@ export async function saveOpsSetting(
   value: A1002ValiditySetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
+  key: 'intake_checks',
+  value: IntakeChecksSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
   key: 'statement_import',
   value: StatementImportSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'letter_translation',
   value: LetterTranslationSetting
+): Promise<OpsSetting>;
+export async function saveOpsSetting(
+  key: 'refiling',
+  value: RefilingSetting
 ): Promise<OpsSetting>;
 export async function saveOpsSetting(
   key: 'statement_warning',
@@ -382,6 +465,7 @@ export async function saveOpsSetting(
     | PayoutCompletionSetting
     | IdentityWindowSetting
     | ApplicationRemindersSetting
+    | DocumentRemindersSetting
     | WorkingCalendarSetting
     | RefundDocumentsSetting
     | PayoutSigningSetting
@@ -392,11 +476,15 @@ export async function saveOpsSetting(
     | StaffOverdueAlertSetting
     | LawFirmMonitorSetting
     | OfficeCallRulesSetting
+    | ObjectionsSetting
     | ClientMoreTimeSetting
     | A1002ValiditySetting
+    | IntakeChecksSetting
     | StatementWarningSetting
     | StatementImportSetting
     | LetterTranslationSetting
+    | PaperOriginalsSetting
+    | RefilingSetting
 ): Promise<OpsSetting> {
   const { data } = await apiClient.put(
     `/admin/integrations/ops-settings/${key}`,

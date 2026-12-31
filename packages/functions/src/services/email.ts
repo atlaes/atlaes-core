@@ -1076,6 +1076,8 @@ export async function sendClaimCorrectionRequestEmail(
     items?: string[];
     /** Only a written answer is wanted, no document. */
     answerOnly?: boolean;
+    /** Only a signature is wanted (services/document-signing). */
+    signOnly?: boolean;
     documentLabel: string | null;
     dueDate: string | null; // YYYY-MM-DD
     /** Account task page; null = the client replies with the document. */
@@ -1087,11 +1089,13 @@ export async function sendClaimCorrectionRequestEmail(
   const brand = details.brand ?? defaultMailBrand();
   const name = MAIL_BRANDS[brand].name;
   const several = !!details.items?.length;
-  const verb = details.answerOnly
-    ? 'answer'
-    : `${details.taskUrl ? 'upload' : 'send'} ${several ? 'them' : 'it'}${
-        details.taskUrl ? '' : ' to us'
-      }`;
+  const verb = details.signOnly
+    ? 'sign'
+    : details.answerOnly
+      ? 'answer'
+      : `${details.taskUrl ? 'upload' : 'send'} ${several ? 'them' : 'it'}${
+          details.taskUrl ? '' : ' to us'
+        }`;
   const due = details.dueDate
     ? `Please ${verb} by ${formatReminderDate(details.dueDate)}.`
     : `Please ${verb} as soon as you can.`;
@@ -1123,7 +1127,7 @@ export async function sendClaimCorrectionRequestEmail(
             cta: {
               label: details.answerOnly
                 ? 'Answer in your account'
-                : several
+                : several || details.signOnly
                   ? 'Open your account'
                   : 'Upload the document',
               url: details.taskUrl,

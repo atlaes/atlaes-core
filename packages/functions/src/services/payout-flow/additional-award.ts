@@ -39,6 +39,16 @@ export interface PriorFees {
   deregistration: number;
 }
 
+/**
+ * The one rule for the wording "additional refund" (e-mails, account,
+ * summary, instruction, staff): there was an earlier payout, on this case or,
+ * known by its fees, before the platform.
+ */
+export const isAdditionalRefund = (r: {
+  previousReleaseId: string | null;
+  priorFees: PriorFees | null;
+}): boolean => !!r.previousReleaseId || !!r.priorFees;
+
 export interface FeeRow extends InstructedRelease {
   feeEur: string | number;
   lawFirmFeeEur: string | number;

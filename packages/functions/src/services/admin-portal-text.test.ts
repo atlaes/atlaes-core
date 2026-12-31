@@ -25,6 +25,7 @@ import {
   downloadStopText,
 } from '../../../../apps/admin/lib/portal/errors';
 import { A1002_RAN_OUT } from './a1002-watch';
+import { PACK_OUT_OF_DATE } from './document-signing/pack-current';
 import {
   amountCopy,
   count,
@@ -261,6 +262,12 @@ describe('portal errors', () => {
     expect(text).toMatch(/A1002 ist zu alt.*versenden Sie diesen Antrag nicht/);
     expect(downloadStopText(A1002_RAN_OUT)).toBe(text);
     expect(downloadStopText('anything else')).not.toMatch(/A1002/);
+  });
+
+  it('tells the firm to wait while an out-of-date pack is replaced', () => {
+    const error = `Invalid download: ${PACK_OUT_OF_DATE}`;
+    expect(portalError(api(400, { error }), FALLBACK)).toBe(DATA_CHECK);
+    expect(downloadStopText(PACK_OUT_OF_DATE)).toBe(DATA_CHECK);
   });
 
   it('says that ATLAES knows only when the server says so', () => {

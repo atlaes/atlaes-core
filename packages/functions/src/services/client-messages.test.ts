@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
       | string
       | undefined,
     MAIL_BRAND: undefined as 'gpr' | 'companypension' | undefined,
+    // Read on import by the leads config, which the intake checks bring in.
+    LEADS_SITE_URL: 'https://example.com',
   },
   claimRows: [] as unknown[],
   sendResult: true,

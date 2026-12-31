@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { letterActions } from '@/lib/letter-queue-rules';
+import { handledBlock, waitingText } from '@/lib/letter-action-rules';
 import {
   DecisionOverride,
   OVERRIDE_REASON_MIN,
@@ -22,6 +23,7 @@ import {
   type CaseRef,
 } from '@/lib/letters-api';
 import { AskReviewForm } from '@/components/InternalReviewsCard';
+import { PayoutCustomerButton } from '@/components/payout-customers/PayoutCustomerForm';
 import { OriginalNotice } from '@/components/letters/LetterBadges';
 import {
   Button,
@@ -53,7 +55,10 @@ export function stateOf(l: AdminLetter): { tone: Tone; text: string } {
   if (l.status === 'needs_review')
     return { tone: 'wait', text: 'Needs a case' };
   if (l.nextStepStatus === 'pending')
-    return { tone: 'info', text: 'Filed · next step open' };
+    return {
+      tone: 'info',
+      text: waitingText(l.actions) ?? 'Filed · next step open',
+    };
   return {
     tone: 'good',
     text: l.nextStepAction ? NEXT_STEP_LABELS[l.nextStepAction] : 'Done',
@@ -162,6 +167,7 @@ export function useRefreshLetters() {
     qc.invalidateQueries({ queryKey: ['admin-letters'] });
     qc.invalidateQueries({ queryKey: ['admin-letter-count'] });
     qc.invalidateQueries({ queryKey: ['admin-rejections'] });
+    qc.invalidateQueries({ queryKey: ['admin-letter-actions'] });
   };
 }
 
@@ -299,6 +305,17 @@ export function CaseSection({ letter: l }: { letter: AdminLetter }) {
           )}
         </div>
       )}
+      {editable &&
+        (!l.case || changing) &&
+        l.letterType === 'refund_decision' && (
+          <PayoutCustomerButton
+            source={{ letterId: l.id }}
+            useLabel="File to this case"
+            busy={assign.isPending}
+            onUse={(m) => assign.mutate(m.claimId)}
+            onCreated={refresh}
+          />
+        )}
       {letterActions(l).dismiss && (
         <div className="space-y-2 border-t border-gray-100 pt-3">
           <Field
@@ -401,7 +418,8 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
       : action === 'notify_client'
         ? !!customerAction.trim()
         : !!note.trim();
-  const ready = filled && noText.every((p) => blank.includes(p));
+  const waits = action === 'mark_handled' ? handledBlock(l.actions) : null;
+  const ready = !waits && filled && noText.every((p) => blank.includes(p));
 
   const options = [
     ['record_decision', 'Record decision'],
@@ -430,6 +448,7 @@ export function NextStep({ letter: l }: { letter: AdminLetter }) {
           </button>
         ))}
       </div>
+      {waits && <p className="text-sm text-amber-900">{waits}</p>}
       {action === 'record_decision' && isRejection && (
         <p className="text-sm text-red-700">
           This letter reads as a rejection, so it is not recorded as a refund

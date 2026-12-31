@@ -84,6 +84,7 @@ import {
 } from './client-requests';
 import { requestsBeforeMigration } from '../client-requests/before-migration';
 import { guarded } from './guarded';
+import { lettersWithoutTask, waitsForActions } from '../letter-actions/state';
 import { syncOriginalTask } from '../drv-letters/original-check';
 import { alertOverdue } from './overdue';
 import { closeReleaseTaskUnlessReady } from './release-ready';
@@ -421,7 +422,7 @@ export class StaffTaskSources {
    * After anything that can end the check or bring it back (approved,
    * status, route, withdrawal, a correction asked or settled): closes the
    * task, or opens it again, and brings the tasks of the claim's requests
-   * in line.
+   * and document reminders in line.
    */
   static reviewChanged(exec: Executor, claimId: string, by: By): Promise<void> {
     return guarded(exec, 'review changed', { claimId }, async (tx) => {
@@ -447,6 +448,10 @@ export class StaffTaskSources {
         await openPendingReview(tx, claimId, state.since, by);
       await syncRequestTasks(tx, claimId, by);
       await closeReleaseTaskUnlessReady(tx, claimId, by);
+      // Loaded on use: that folder imports this one.
+      const { syncReminderTasks } =
+        await import('../client-reminders/follow-up');
+      await syncReminderTasks(tx, claimId, by);
     });
   }
 
@@ -491,8 +496,11 @@ export class StaffTaskSources {
         .limit(1);
       const claimId = l ? letterClaim(l) : null;
       const other = !!claimId && !(await isGprClaim(tx, claimId));
+      // Reviewed: what is left has a task for each action.
+      const toReview =
+        !!l && letterOpen(l) && !(await waitsForActions(tx, letterId));
       if (!task) {
-        if (!l || !letterOpen(l) || other) return;
+        if (!toReview || other) return;
         return openForSource(tx, {
           type: 'drv_letter',
           dedupeKey: letterKey(l.id),
@@ -503,7 +511,7 @@ export class StaffTaskSources {
           rule: 'drv_letter_received',
         });
       }
-      if (l && letterOpen(l) && !other) {
+      if (toReview && !other) {
         // Moved back from a claim of another service.
         if (task.status !== 'open')
           await setReopened(tx, task, by.actorId, by.reason);
@@ -968,6 +976,11 @@ export class StaffTaskSources {
         const { syncIdentityTask } = await import('../identity-window');
         return syncIdentityTask(exec, sourceId, by);
       }
+      case 'client_reminder': {
+        const { syncReminderTasks } =
+          await import('../client-reminders/follow-up');
+        return syncReminderTasks(exec, sourceId, by);
+      }
       case 'client_request': {
         if (task.claimId) return this.requestsChanged(exec, task.claimId, by);
         return guarded(exec, 'request gone', { sourceId }, async (tx) => {
@@ -978,8 +991,22 @@ export class StaffTaskSources {
         return this.letterChanged(exec, sourceId, by);
       case 'letter_text':
         return syncOriginalTask(exec, sourceId, by);
+      case 'letter_action': {
+        // Loaded on use: that file imports this one.
+        const { refreshActionTask } = await import('../letter-actions');
+        return refreshActionTask(exec, task, by);
+      }
       case 'drv_rejection':
         return refreshRejection(exec, sourceId);
+      case 'complaint': {
+        // Loaded on use: that file imports this one.
+        const { syncDecisionTask } = await import('../complaints/calls');
+        return syncDecisionTask(exec, sourceId);
+      }
+      case 'drv_objection': {
+        const { refreshObjection } = await import('../objections/tasks');
+        return refreshObjection(exec, { id: sourceId });
+      }
       case 'lead': {
         const [lead] = await exec
           .select({ id: leads.id, status: leads.status })
@@ -1106,13 +1133,27 @@ export class StaffTaskSources {
       for (const m of missing) await m.open();
       return missing.length;
     });
+    const letters = await step('letters to review', async () => {
+      const without = await lettersWithoutTask(db);
+      for (const id of without)
+        await this.letterChanged(db, id, {
+          actorId: null,
+          reason: 'Still to review',
+        });
+      return without.length - (await lettersWithoutTask(db)).length;
+    });
     const rebuilt = await step('rejection alarms', rebuildRejectionTasks);
+    await step('objections', async () => {
+      // Loaded on use: that file imports this one.
+      const { ObjectionsService } = await import('../objections');
+      return ObjectionsService.daily();
+    });
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
     });
     if (errors.length) throw errors[0];
-    return { closed, released, opened: opened + rebuilt, alerted };
+    return { closed, released, opened: opened + letters + rebuilt, alerted };
   }
 }
 
@@ -1121,7 +1162,9 @@ export const SOURCE_HINTS: Record<string, string> = {
   claim_review:
     'It closes when you approve the claim or ask for a correction in the ATLAES check.',
   client_request:
-    'It closes when you settle the request under “Requests to the client” on the claim.',
+    'It closes when you settle the request, or put its date right, under “Requests to the client” on the claim.',
+  client_reminder:
+    'It closes when the documents arrive, or when you record the follow-up under “Document reminders” on the claim.',
   firm_release:
     'It closes when you release the case to the law firm in the ATLAES check.',
   claim_upload:
@@ -1131,8 +1174,14 @@ export const SOURCE_HINTS: Record<string, string> = {
   drv_letter: 'It closes when the letter is marked as handled or dismissed.',
   letter_text:
     'It closes when a German reader confirms the original on the letter.',
+  letter_action:
+    'It closes when the action is settled under “Actions” on the letter; a question about its deadline also when the dates are put right there.',
   drv_rejection:
     'It closes when a manager decides under “DRV rejection” on the claim or the letter.',
+  complaint:
+    'It closes when a manager decides under “Complaints to the pension office” on the claim.',
+  drv_objection:
+    'It closes when the message is sent, the review is decided or the outcome is recorded under “DRV rejection” on the claim.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

@@ -1,5 +1,5 @@
 /** Rules of the page for one request (/account/tasks/[id]). Pure. */
-import type { AccountTaskAccepts } from './account-api';
+import type { AccountOpenTask, AccountTaskAccepts } from './account-api';
 
 /** Why the form cannot be sent yet; null when it can. */
 export function answerProblem(
@@ -7,6 +7,7 @@ export function answerProblem(
   fileCount: number,
   answer: string
 ): string | null {
+  if (accepts === 'signature') return 'Please sign the documents instead.';
   const written = !!answer.trim();
   if (accepts === 'text') return written ? null : 'Please write your answer.';
   if (accepts === 'files')
@@ -33,3 +34,27 @@ export function moreTimeRange(
   const min = plusDays(today, 1);
   return until && until >= min ? { min, max: until } : null;
 }
+
+/**
+ * What the client still owes, for the page the reminders link to: answered
+ * requests are left out, the earliest due date comes first.
+ */
+export const owedTasks = (
+  tasks: readonly AccountOpenTask[]
+): AccountOpenTask[] =>
+  tasks
+    .filter((t) => !t.receivedAt)
+    .sort((a, b) => (a.dueDate ?? '9').localeCompare(b.dueDate ?? '9'));
+
+/**
+ * The date in plain words. `dueDate` never is later than the pension
+ * office's own deadline (server). Ours, to be confirmed.
+ */
+export const dueSentence = (
+  dueDate: string,
+  today: string,
+  formatDate: (iso: string) => string
+): string =>
+  dueDate < today
+    ? `We asked for this by ${formatDate(dueDate)}. You can still send it now.`
+    : `Please send this by ${formatDate(dueDate)}.`;

@@ -1,5 +1,13 @@
 const { WIX_REDIRECTS } = require('./legacy-redirects');
 
+/**
+ * The signed-in area and the staff view of it: no other site may show these
+ * pages in a frame. Not site-wide on purpose: the public check, the
+ * calculator and the marketing pages may be embedded by partners.
+ * A new page behind the sign-in belongs on this list (next.config.test.ts).
+ */
+const NO_FRAME_PATHS = ['/account', '/claims', '/dashboard', '/staff-view'];
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
@@ -21,8 +29,16 @@ const nextConfig = {
    * app/robots.ts disallows crawling under the same flag.
    */
   async headers() {
-    if (process.env.NEXT_PUBLIC_NOINDEX !== '1') return [];
+    const noFrame = NO_FRAME_PATHS.map((path) => ({
+      source: `${path}/:path*`,
+      headers: [
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+        { key: 'X-Frame-Options', value: 'DENY' },
+      ],
+    }));
+    if (process.env.NEXT_PUBLIC_NOINDEX !== '1') return noFrame;
     return [
+      ...noFrame,
       {
         source: '/:path*',
         headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }],

@@ -3,6 +3,7 @@ import { normalizeAccountCase } from '@/lib/account-api';
 import type { PayoutTask } from '@/lib/payout-api';
 import {
   HEADLINE_COPY,
+  accountCaseTitle,
   clientTodo,
   endedView,
   headline,
@@ -193,5 +194,94 @@ describe('identity step after the order', () => {
     expect(nothingToDo(data('waiting'), 'Nothing')).toBe(text);
     expect(nothingToDo(data('open'), 'Nothing')).toBe('Nothing');
     expect(clientTodo(data('waiting'), undefined)).toEqual([]);
+  });
+});
+
+describe('an account with two refunds', () => {
+  const [A, B] = [
+    '11111111-1111-4111-8111-111111111111',
+    '22222222-2222-4222-8222-222222222222',
+  ];
+  const cases = [
+    {
+      claimId: A,
+      name: 'Aiko Example',
+      insuredName: null,
+      receivedOn: '2026-12-20',
+      amountEur: 4512.5,
+      open: true,
+    },
+    {
+      claimId: B,
+      name: 'Aiko Example',
+      insuredName: 'Kenji Example',
+      receivedOn: '2026-11-02',
+      amountEur: null,
+      open: false,
+    },
+  ];
+
+  it('offers the open ones, never the step of one by default', () => {
+    const p = { ...payout(task('review_decision')), cases, choose: true };
+    expect(payoutTodo(p)).toEqual([
+      expect.objectContaining({
+        href: `/account/payout?claim=${A}`,
+        label: 'Open',
+      }),
+    ]);
+    expect(payoutTodo(p)[0].text).toContain('Refund of Aiko Example');
+    // Chosen: the steps of that refund, as with one.
+    expect(payoutTodo({ ...p, choose: false })[0].href).toBe(
+      '/account/payout/review'
+    );
+  });
+
+  it('calls a payout additional as the server does', () => {
+    const p = payout(task('review_decision'));
+    expect(payoutTodo({ ...p, release: { additional: true } })[0].label).toBe(
+      'Review additional refund'
+    );
+    expect(payoutTodo({ ...p, release: { additional: false } })[0].label).toBe(
+      'Review my decision'
+    );
+  });
+});
+
+describe('an account with a payout customer’s case', () => {
+  const cases = [
+    { claimId: 'app', status: 'preparing' },
+    { claimId: 'pay', status: 'payout', receivedOn: '2026-12-03' },
+  ].map((c) => ({ name: 'Mei Example', receivedOn: null, asked: false, ...c }));
+  const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+
+  it('names each case with its own state', () => {
+    const [app, pay] = normalizeAccountCase({ claimId: 'pay', cases }).cases;
+    expect(accountCaseTitle(app)).toBe(
+      'Refund of Mei Example · We are preparing your application'
+    );
+    expect(accountCaseTitle(pay)).toContain('has reached the payout stage');
+    expect(accountCaseTitle({ ...app, asked: true })).toContain('asked you');
+  });
+
+  it('links the steps of the case shown, and no ordinary account changes', () => {
+    const payout = {
+      tasks: [
+        {
+          kind: 'review_decision',
+          id: 'd',
+          title: 'Review your refund decision',
+          dueDate: null,
+          href: '/account/payout/review',
+        },
+      ],
+      decision: null,
+      decisionRequest: {},
+    } as never;
+    const data = { caseId: id(1), identityStep: false };
+    expect(clientTodo(data, payout)[0].href).toBe('/account/payout/review');
+    expect(clientTodo({ ...data, cases: cases as never }, payout)[0].href).toBe(
+      `/account/payout/review?claim=${id(1)}`
+    );
+    expect(normalizeAccountCase({ claimId: 'app' }).cases).toEqual([]);
   });
 });

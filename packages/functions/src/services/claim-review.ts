@@ -34,6 +34,7 @@ import { auditLogs, documents, users } from '../drizzle/schema/shared';
 import { leads } from '../drizzle/schema/leads';
 import type { ClientRequestRow } from '../drizzle/schema/client-requests';
 import { putCurrentDocument } from './claim-document-versions';
+import { readReplacedPassport } from './intake-checks';
 import {
   activeRequests,
   claimEmail,
@@ -50,6 +51,7 @@ import {
   sendFileFromConfirmEmail,
   sendOpsClaimAttentionEmail,
 } from './email';
+import { recordSentMail } from './contact-history/sent-mail';
 import { mailBrandForClaim } from './mail-brand';
 import { adminClaimUrl } from './claim-holds';
 import { isStopped } from './firm-stop';
@@ -627,6 +629,8 @@ export class ClaimReviewService {
     input: Partial<CorrectionItem> & {
       items?: CorrectionItem[];
       dueDate?: string | null;
+      /** For another service, in the transaction that asked the client. */
+      onAsked?: (tx: any, requests: ClientRequestRow[]) => Promise<void>;
     }
   ): Promise<{
     taskId: string;
@@ -736,6 +740,7 @@ export class ClaimReviewService {
           requests,
           withdrawn,
         });
+      await input.onAsked?.(tx, requests);
       return requests;
     });
     const sent = await this.sendCorrectionRequest(row, asked);
@@ -889,6 +894,7 @@ export class ClaimReviewService {
           }
         : {}),
       answerOnly: requests.every((r) => r.accepts === 'text'),
+      signOnly: requests.every((r) => r.accepts === 'signature'),
       documentLabel: several ? null : label(first),
       dueDate: first.dueDate,
       taskUrl:
@@ -900,7 +906,8 @@ export class ClaimReviewService {
       replyTo: ctx.replyTo,
       brand: ctx.brand,
     }).catch(() => false);
-    if (!emailed) await forgetEmail(mine);
+    if (emailed) await recordSentMail(row.id, 'correction_request_emailed');
+    else await forgetEmail(mine);
     return { emailed, channel };
   }
 
@@ -1053,10 +1060,15 @@ export class ClaimReviewService {
         'review_file_from_set',
         { fileFrom, previous: row.fileFrom ?? null }
       );
-      await closeReleaseTaskUnlessReady(tx, claimId, {
+      const by = {
         actorId: adminUserId,
         reason: 'The filing date was changed',
-      });
+      };
+      await closeReleaseTaskUnlessReady(tx, claimId, by);
+      // The identity step waits again, or is open now.
+      const { syncReminderTasks } =
+        await import('./client-reminders/follow-up');
+      await syncReminderTasks(tx, claimId, by);
     });
     const { LawFirmService } = await import('./law-firm');
     return LawFirmService.releaseIfReady(claimId, adminUserId);
@@ -1091,7 +1103,8 @@ export class ClaimReviewService {
     }
     const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
     const s3Key = `claims/${claimId}/replaced/${randomUUID()}.${ext}`;
-    await uploadFile(s3Key, Buffer.from(await file.arrayBuffer()), file.type);
+    const buffer = Buffer.from(await file.arrayBuffer());
+    await uploadFile(s3Key, buffer, file.type);
     const documentId = await db.transaction(async (tx: any) => {
       const [doc] = await tx
         .insert(documents)
@@ -1134,6 +1147,12 @@ export class ClaimReviewService {
       });
       return doc.id as string;
     });
+    if (role === 'passport')
+      void readReplacedPassport(claimId, documentId, {
+        buffer,
+        name: file.name,
+        type: file.type,
+      });
     await startCheckIfComplete(claimId, 'admin', adminUserId);
     // bAV: the stored letter package encloses the uploads; rebuild it so
     // the preview shows the new file (the firm's download rebuilds anyway).

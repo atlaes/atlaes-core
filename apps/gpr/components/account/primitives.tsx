@@ -60,7 +60,7 @@ export function StageChip({ stage }: { stage: AccountStage }) {
 type ButtonVariant = 'primary' | 'secondary';
 type ButtonSize = 'sm' | 'md' | 'lg';
 
-function buttonClass(
+export function buttonClass(
   variant: ButtonVariant,
   size: ButtonSize,
   className?: string
@@ -140,7 +140,13 @@ export function TextLink({
 }
 
 /** "← Back to your application" link above a page title. */
-export function BackLink({ href, children }: { href: string; children: ReactNode }) {
+export function BackLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}) {
   return (
     <Link href={href} className="acc-back">
       {children}

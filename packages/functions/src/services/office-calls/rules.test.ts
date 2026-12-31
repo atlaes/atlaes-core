@@ -161,6 +161,15 @@ describe('suggested follow-up', () => {
     expect(suggestFollowUp(base)).toMatchObject({ kind: 'none' });
   });
 
+  it('stays within the last day the person may save', () => {
+    // Without a limit 13 January; the 9th is a Saturday.
+    const promised = '2027-01-04';
+    expect(date({ promised, latest: '2027-01-11' })).toBe('2027-01-11');
+    expect(date({ promised, latest: '2027-01-09' })).toBe('2027-01-08');
+    expect(date({ promised, latest: '2027-01-20' })).toBe('2027-01-13');
+    expect(date({ promised, latest: null })).toBe('2027-01-13');
+  });
+
   it('counts working days backwards', () => {
     expect(workingDaysBefore('2027-01-18', 3, new Set())).toBe('2027-01-13');
     expect(workingDaysBefore('2027-01-17', 0, new Set())).toBe('2027-01-15');

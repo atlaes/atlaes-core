@@ -5,7 +5,7 @@
  * after that. Other services keep their plain ticks (claim-review.ts).
  */
 
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { db } from '../utils/db';
 import {
   claimDocuments,
@@ -22,15 +22,17 @@ import {
   CERTIFIED_ON,
   checksStop,
   checkStates,
-  gprChecks,
+  INTAKE_ITEM,
   versionOf,
   type A1002Age,
   type CheckedDocument,
   type CheckState,
   type SavedAnswer,
 } from './claim-check-rules';
+import { ACCOUNT_FILE_ROLE } from './account-files/rules';
 import { onceMigrated } from './client-requests/store';
 import { isRealDate } from './client-requests/rules';
+import { intakeNotes } from './intake-checks';
 import { todayIso } from './client-updates/schedule';
 import { isStopped } from './firm-stop';
 import { OpsSettingsService } from './ops-settings';
@@ -57,7 +59,13 @@ async function documentsOf(
     })
     .from(claimDocuments)
     .innerJoin(documents, eq(documents.id, claimDocuments.documentId))
-    .where(eq(claimDocuments.claimId, claimId))
+    .where(
+      and(
+        eq(claimDocuments.claimId, claimId),
+        // What staff put into the client's account is not part of the check.
+        ne(claimDocuments.documentRole, ACCOUNT_FILE_ROLE)
+      )
+    )
     .orderBy(asc(claimDocuments.createdAt));
 }
 
@@ -135,7 +143,16 @@ export async function checksOf(
   const docs = await documentsOf(row.id, exec);
   const saved = await latestAnswers(row.id, exec);
   const ticks = row.reviewChecklist as Record<string, unknown> | null;
+  // A passport that expires after the approval does not reopen the list.
+  const answeredFor = saved.get(INTAKE_ITEM)?.documentVersion ?? '';
+  const intake = (await intakeNotes(row, exec)).filter(
+    (n) =>
+      row.reviewStatus !== 'approved' ||
+      n.key !== 'expired_passport' ||
+      answeredFor.includes(n.key)
+  );
   const states = checkStates({
+    intake,
     survivor: isSurvivorClaim(row),
     docs,
     saved,
@@ -222,21 +239,18 @@ export async function answerCheck(
 ): Promise<void> {
   await db.transaction(async (tx: any) => {
     const row = await lockedClaim(tx, claimId);
-    const def = gprChecks(isSurvivorClaim(row)).find(
-      (c) => c.key === input.item
-    );
-    if (!def) throw new Error('Invalid check: unknown point');
     if (row.reviewStatus === 'approved')
       throw new Error('Invalid check: the claim is already approved');
     const state = (await checksOf(row, tx)).states.find(
       (s) => s.key === input.item
-    )!;
+    );
+    if (!state) throw new Error('Invalid check: unknown point');
     if (state.version !== input.seen) throw new Error(CHANGED);
     if (input.answer && state.noDocument)
       throw new Error('Invalid check: there is no certified A1002 yet');
     const note = (input.answer && input.note?.trim()) || null;
-    if (input.answer === 'not_ok' && def.notePrompt && !note)
-      throw new Error(`Invalid check: ${def.notePrompt}`);
+    if (input.answer === 'not_ok' && state.notePrompt && !note)
+      throw new Error(`Invalid check: ${state.notePrompt}`);
     if (
       !state.fromEarlierApproval &&
       state.answer === input.answer &&

@@ -104,6 +104,7 @@ const REVIEW_TYPES = [
   'letter_original',
   'rejection_review',
   'objection_deadline',
+  'complaint_decision',
   'internal_review',
   'senior_review',
   'possible_duplicate',
@@ -162,7 +163,7 @@ export function taskTarget(
       hash: '',
       label: 'Open letter',
     };
-  if (t.source?.type === 'letter_text')
+  if (t.source?.type === 'letter_text' || t.source?.type === 'letter_action')
     return { path: `/letters/${t.source.id}`, hash: '', label: 'Open letter' };
   if (t.source?.type === 'drv_rejection')
     return t.claim
@@ -172,6 +173,12 @@ export function taskTarget(
           label: 'Open rejection',
         }
       : { path: '/letters', hash: '', label: 'Open letters' };
+  if (t.source?.type === 'complaint' && t.claim)
+    return {
+      path: `/claims/${t.claim.id}`,
+      hash: 'complaints',
+      label: 'Open complaint',
+    };
   if (t.source?.type === 'lead')
     return {
       path: `/eligibility-leads?lead=${t.source.id}`,
@@ -210,8 +217,12 @@ export function taskTarget(
     return { path, hash: 'order', label: 'Open upload' };
   if (t.source?.type === 'claim_identity')
     return { path, hash: 'identity', label: 'Open identity step' };
+  if (t.source?.type === 'drv_objection')
+    return { path, hash: 'rejection', label: 'Open objection' };
   if (t.source?.type === 'client_request')
     return { path, hash: 'client-requests', label: 'Open request' };
+  if (t.source?.type === 'client_reminder')
+    return { path, hash: 'document-reminders', label: 'Open reminders' };
   if (t.source?.type === 'payout_task')
     return { path, hash: 'payout', label: 'Open payout' };
   // The question itself, and "read the answer" for who asked it.

@@ -23,6 +23,7 @@ describe('staff role capabilities', () => {
       'client_identity.correct',
       'correction_holds.manage',
       'customer.contact',
+      'customer.view_as',
       'employers.edit',
       'payout.bank_details',
     ]);

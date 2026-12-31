@@ -69,7 +69,10 @@ export const mustWait = (
 export const isInvited = (f: IdentityFacts): boolean => !!f.window?.invitedAt;
 
 /** Opened before, and the filing date is no later than it was then. */
-function openedBefore(f: IdentityFacts, w: WindowFacts): boolean {
+export function openedBefore(
+  f: Pick<IdentityFacts, 'fileFrom'>,
+  w: WindowFacts
+): boolean {
   const dates = [
     w.invitedAt && w.invitedFileFrom,
     w.answeredAt && w.answeredFileFrom,

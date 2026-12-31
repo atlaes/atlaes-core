@@ -20,6 +20,7 @@ import {
   heldAtFirm,
   OFFICE_REJECTION_STOP,
 } from '../client-updates/case-columns';
+import { complaintCallsOf } from '../complaints/calls';
 import { FollowUpsService, type FollowUpItem } from '../follow-ups';
 import { todayBerlin, type IsoDate } from '../payout-flow/deadlines';
 import { StaffTasksService, type StaffTaskView } from '../staff-tasks';
@@ -50,6 +51,8 @@ export interface CallItem {
   owner: { id: string; name: string } | null;
   /** The viewer covers for this person today. */
   coverFor: string | null;
+  /** The call after a complaint (services/complaints). */
+  complaint: boolean;
   /** The viewer's own work (or covered), not somebody else's. */
   mine: boolean;
   postedOn: IsoDate | null;
@@ -177,6 +180,8 @@ export async function callItems(
     plans.map((p: typeof officeCallPlans.$inferSelect) => [p.taskId, p])
   );
 
+  const complaints = await complaintCallsOf(own.map((t) => t.id));
+
   const facts = (id: string) => {
     const c = caseOf.get(id);
     const last = lastOf.get(id);
@@ -214,6 +219,7 @@ export async function callItems(
       ? { id: t.owner.id, name: t.owner.name ?? t.owner.email }
       : null,
     coverFor: t?.cover?.forName ?? null,
+    complaint: !!t && complaints.has(t.id),
     mine: t?.owner?.id === viewer.id || !!t?.cover,
   });
 

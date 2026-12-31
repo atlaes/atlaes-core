@@ -206,6 +206,16 @@ describe('ops attach the Abmeldebestätigung', () => {
     const admin = await newUser('admin');
     const client = await newUser();
     const claimId = await claimFor(client.id, 'drv_refund');
+    // Staff know the paper better than a check that is not sure.
+    ocr.mockResolvedValueOnce({
+      success: false,
+      reason: 'not_deregistration_certificate',
+      unsure: true,
+    });
+    expect(
+      (await AbmeldungAdminService.attach(claimId, admin.id, certificate()))
+        .read
+    ).toBeNull();
     ocr.mockResolvedValue({ success: false, reason: 'unavailable' });
     const unread = await AbmeldungAdminService.attach(
       claimId,
@@ -334,6 +344,8 @@ describe('ops change client details', () => {
       currentCity: 'Melbourne',
     });
     expect(state.values.currentCity).toBe('Melbourne');
-    expect(state.packNote).toMatch(/tell the law firm/);
+    // One instruction, the one of the task; a person contacts the firm.
+    expect(state.packNote).toMatch(/replace the pack/);
+    expect(state.packNote).not.toMatch(/tell the law firm/);
   });
 });

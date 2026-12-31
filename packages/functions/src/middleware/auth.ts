@@ -84,6 +84,8 @@ declare module 'hono' {
 }
 
 export const authMiddleware = async (c: Context, next: Next) => {
+  // Staff view of a client account, already checked: middleware/customer-view.
+  if (c.get('customerView')) return next();
   let decoded: any;
   try {
     const authHeader = c.req.header('Authorization');
@@ -165,6 +167,8 @@ function isLegacyRefreshToken(decoded: { iat?: number; exp?: number }) {
 }
 
 export const optionalAuthMiddleware = async (c: Context, next: Next) => {
+  // Staff view of a client account, already checked: middleware/customer-view.
+  if (c.get('customerView')) return next();
   try {
     const authHeader = c.req.header('Authorization');
 

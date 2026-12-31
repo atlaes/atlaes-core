@@ -83,6 +83,13 @@ import {
   type StageBenefit,
 } from './provider-refund/providers';
 import { ClaimHoldService } from './claim-holds';
+import {
+  outOfDateSince,
+  packContent,
+  packOutOfDate,
+} from './document-signing/pack-current';
+import { addFirmTask } from './firm-task';
+import { keepFirstFiling } from './filings';
 import { missingPapersOf } from './orders';
 import { openUncheckedUploads } from './unchecked-uploads';
 import { isIsoDate, todayBerlin } from './payout-flow/deadlines';
@@ -119,6 +126,12 @@ export class DirectSubmissionError extends Error {
     this.name = 'DirectSubmissionError';
   }
 }
+
+const outOfDateError = () =>
+  new DirectSubmissionError(
+    'This pack is out of date: the client’s details or the signature changed since. Withdraw the release if there is one, then generate the pack again.',
+    409
+  );
 
 export interface Actor {
   id: string;
@@ -176,6 +189,8 @@ export interface DirectSubmissionState {
   } | null;
   paymentConfirmedAt: string | null;
   /** Why the pack cannot be released right now (empty = releasable). */
+  /** Released, but the details changed since: it must not be sent. */
+  packOutOfDate: boolean;
   releaseBlockers: string[];
   submittedToDrv: boolean;
   postalAgent: PostalAgent;
@@ -494,6 +509,10 @@ export class DirectSubmissionService {
       paymentConfirmedAt: claim.submissionDispatchedAt
         ? await this.paymentConfirmedAt(claim.id)
         : null,
+      packOutOfDate:
+        !!claim.directPackReleasedAt &&
+        !claim.submissionDispatchedAt &&
+        (await packOutOfDate(claim.id)),
       releaseBlockers: directReleaseBlockers(
         claim,
         missing,
@@ -561,7 +580,7 @@ export class DirectSubmissionService {
     // this module's callers.
     const { LawFirmService } = await import('./law-firm');
     const docs = await LawFirmService.loadClaimAttachments(claim.id);
-    const { signature, renewed } =
+    const { signature, signedOn, renewed } =
       await LawFirmService.loadPackSignatures(claim);
     const generatedAt = new Date();
     let pack;
@@ -571,7 +590,7 @@ export class DirectSubmissionService {
         client: {
           ...mapping.client,
           signaturePng: signature?.png ?? null,
-          signedAt: signature?.signedAt ?? null,
+          signedAt: signedOn.direct_forms ?? signature?.signedAt ?? null,
         },
         bank: mapping.bank,
         resolution,
@@ -587,6 +606,7 @@ export class DirectSubmissionService {
       throw error;
     }
 
+    const content = await packContent(claim);
     const key = submissionPackKey(claim.id, generatedAt);
     await uploadFile(key, Buffer.from(pack.pdf), 'application/pdf');
     await db.transaction(async (tx: any) => {
@@ -596,7 +616,7 @@ export class DirectSubmissionService {
         .set({
           submissionPackS3Key: key,
           submissionPackGeneratedAt: generatedAt,
-          submissionPackManifest: pack.manifest,
+          submissionPackManifest: { ...pack.manifest, content },
           updatedAt: generatedAt,
         })
         .where(eq(claimsTable.id, claim.id));
@@ -718,6 +738,7 @@ export class DirectSubmissionService {
     this.requireApplicable(claim);
     if (!claim.submissionPackS3Key || !directManifest(claim))
       throw new DirectSubmissionError('Generate the direct pack first', 404);
+    if (await packOutOfDate(claim.id)) throw outOfDateError();
     const downloadUrl = await getPresignedUrl(
       claim.submissionPackS3Key,
       DOWNLOAD_TTL_SECONDS
@@ -775,6 +796,7 @@ export class DirectSubmissionService {
     await db.transaction(async (tx: any) => {
       await lockUnchanged(tx, claim);
       if (await signaturesMissing(claim.id, tx)) throw signaturesError();
+      if (await packOutOfDate(claim.id, tx)) throw outOfDateError();
       await mustHaveNoOpenChange(tx, claim.id);
       await tx
         .update(claimsTable)
@@ -829,10 +851,16 @@ export class DirectSubmissionService {
       method: DispatchMethod;
       date: string;
       note?: string | null;
+      /** It left the house before the details changed; needs a note. */
+      sentOutdated?: boolean;
     }
   ): Promise<DirectSubmissionState> {
     const claim = await this.claim(claimId);
     this.requireApplicable(claim);
+    if (input.sentOutdated && !input.note?.trim())
+      throw new DirectSubmissionError(
+        'Write when and how the old pack was sent before the change'
+      );
     if (!claim.directPackReleasedAt)
       throw new DirectSubmissionError(
         'Release the completed pack for dispatch first',
@@ -861,10 +889,31 @@ export class DirectSubmissionService {
 
     const now = new Date();
     const dispatchedAt = new Date(`${input.date}T12:00:00Z`);
+    let outdated = false;
     const updated = await db.transaction(async (tx: any) => {
+      await tx
+        .select({ id: claimsTable.id })
+        .from(claimsTable)
+        .where(eq(claimsTable.id, claim.id))
+        .for('update');
       // It may have been reported since the release.
       await mustHaveNoOpenChange(tx, claim.id);
-      return tx
+      outdated = await packOutOfDate(claim.id, tx);
+      if (outdated && !input.sentOutdated) throw outOfDateError();
+      if (outdated) {
+        const [locked] = await tx
+          .select()
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claim.id));
+        const changed = await outOfDateSince(locked, tx);
+        const day = changed && todayBerlin(changed);
+        if (day && input.date > day)
+          throw new DirectSubmissionError(
+            `The client’s details changed on ${day}, so a pack sent before the change cannot have a later date. Enter the day it was sent. If it was not sent yet, do not send it: withdraw the release and generate the pack again.`,
+            409
+          );
+      }
+      const saved = await tx
         .update(claimsTable)
         .set({
           submissionDispatchedAt: dispatchedAt,
@@ -881,6 +930,20 @@ export class DirectSubmissionService {
           )
         )
         .returning({ id: claimsTable.id });
+      if (saved.length && directKindOf(claim) === 'drv')
+        await syncSignatureTask(tx, claim.id, actor.id);
+      if (saved.length && outdated)
+        await addFirmTask(tx, {
+          claimId: claim.id,
+          title: 'Sent with the old details: decide how to correct it',
+          detail:
+            'The pack was sent before the client’s details changed. A manager decides what goes to the pension office.',
+          key: `direct_sent_outdated:${claim.id}`,
+          actorId: actor.id,
+          urgent: true,
+          rule: 'identity_corrected',
+        });
+      return saved;
     });
     if (!updated.length)
       throw new DirectSubmissionError(
@@ -893,7 +956,10 @@ export class DirectSubmissionService {
       method: input.method,
       note: input.note ?? null,
       s3Key: claim.submissionPackS3Key,
+      ...(outdated ? { sentOutdated: true } : {}),
     });
+
+    await keepFirstFiling(claim.id);
 
     if (directKindOf(claim) === 'provider') {
       // Provider refunds: the dispatch ends the submission hold. The GPR

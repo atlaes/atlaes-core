@@ -1,23 +1,40 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Search, X, ArrowUpRight } from 'lucide-react';
 import {
-  getStats,
   getClaims,
   getClaimDetail,
   updateClaimStatus,
   CASE_TYPE_LABELS,
   ClaimCaseType,
-  ClaimHandlingRoute,
-  ClaimSort,
   ClaimListItem,
   SUBMISSION_HOLD_LABELS,
   REVIEW_STATUS_LABELS,
 } from '@/lib/admin-api';
+import {
+  CLAIM_TABS,
+  CLOSED_OPTIONS,
+  HOLD_OPTIONS,
+  INTAKE_OPTIONS,
+  NO_ONE,
+  changed,
+  claimsPageUrl,
+  claimsQuery,
+  filterChips,
+  filtersInUse,
+  otherCaseOwner,
+  parseClaimsPage,
+  sortOf,
+  switchTab,
+  toggleSort,
+  waitingOnLabel,
+  type ClaimWork,
+  type ClaimsPageState,
+} from '@/lib/claims-view-rules';
 import {
   Button,
   CLAIM_STATUS_LABEL,
@@ -53,100 +70,106 @@ function ProductPill({ caseType }: { caseType: ClaimCaseType }) {
   return <Pill tone={caseType === 'bav_cashout' ? 'brand' : caseType === 'drv_refund' ? 'info' : 'neutral'}>{CASE_TYPE_LABELS[caseType]}</Pill>;
 }
 
-// Saved views: the questions ops actually ask, as tabs.
-type ViewKey = 'needs-ops' | 'to-check' | 'on-hold' | 'processing' | 'law-firm' | 'bav' | 'drv' | 'all';
-const VIEWS: {
-  key: ViewKey;
-  label: string;
-  status?: string;
-  route?: ClaimHandlingRoute;
-  product?: ClaimCaseType;
-  // Submitted claims that cannot go out until ops act (submission hold).
-  onHold?: boolean;
-  // Law-firm claims waiting for the ATLAES check or a client correction.
-  toCheck?: boolean;
-  count?: (s: { submitted: number; processing: number; lawFirm: number; total: number }) => number;
-}[] = [
-  { key: 'needs-ops', label: 'Needs ops', status: 'submitted', count: (s) => s.submitted },
-  { key: 'to-check', label: 'To check', toCheck: true },
-  { key: 'on-hold', label: 'On hold', onHold: true },
-  { key: 'processing', label: 'Processing', status: 'processing', count: (s) => s.processing },
-  { key: 'law-firm', label: 'With law firm', route: 'law_firm', count: (s) => s.lawFirm },
-  { key: 'bav', label: 'bAV cash-out', product: 'bav_cashout' },
-  { key: 'drv', label: 'DRV refund', product: 'drv_refund' },
-  { key: 'all', label: 'All claims', count: (s) => s.total },
-];
+function Select({ id, label, value, onChange, children }: { id: string; label: string; value: string; onChange: (value: string) => void; children: ReactNode }) {
+  return (
+    <select id={id} aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className={`${inputClass} w-auto max-w-[220px]`}>
+      <option value="">{label}</option>
+      {children}
+    </select>
+  );
+}
+
+const Options = ({ of }: { of: [string, string][] }) => (
+  <>
+    {of.map(([value, label]) => (
+      <option key={value} value={value}>{label}</option>
+    ))}
+  </>
+);
+
+/** Stage and reason, as the server says them. */
+function StageCell({ claim }: { claim: ClaimListItem }) {
+  const { work } = claim;
+  return (
+    <div className="max-w-sm">
+      <div className="font-medium text-gray-900">{work?.stage ?? CLAIM_STATUS_LABEL[claim.status] ?? claim.status}</div>
+      {work?.reason && <div className="text-xs text-gray-600">{work.reason}</div>}
+      {work?.view === 'office' && work.office && <div className="text-xs text-gray-500">{work.office}</div>}
+      {work?.stillOpen && <div className="mt-1"><Pill tone="wait">{work.stillOpen}</Pill></div>}
+      {claim.submissionHold && (
+        <div className="mt-1" title={claim.submissionHoldReason ?? undefined}>
+          <Pill tone="wait">{SUBMISSION_HOLD_LABELS[claim.submissionHold]}</Pill>
+        </div>
+      )}
+      {claim.reviewStatus && claim.reviewStatus !== 'approved' && !['preparation', 'closed'].includes(work?.view ?? '') && (
+        <div className="mt-1">
+          <Pill tone={claim.reviewStatus === 'pending' ? 'info' : 'wait'}>{REVIEW_STATUS_LABELS[claim.reviewStatus]}</Pill>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NextCell({ work, product }: { work?: ClaimWork; product: ClaimCaseType }) {
+  if (!work) return <span className="text-xs text-gray-400">—</span>;
+  const { next } = work;
+  const waiting = waitingOnLabel(work, product);
+  return (
+    <div className="max-w-xs">
+      {next ? (
+        <>
+          <div className="text-gray-900">{next.title}</div>
+          <div className={`text-xs tabular-nums ${next.overdue ? 'font-medium text-red-700' : 'text-gray-600'}`}>
+            {formatDate(next.date)}
+            {next.overdue ? ' · overdue' : ''}
+            {next.urgent ? ' · urgent' : ''}
+            {work.moreSteps > 0 ? ` · ${work.moreSteps} more` : ''}
+          </div>
+        </>
+      ) : (
+        <span className="text-xs text-gray-500">No open task</span>
+      )}
+      {waiting && <div className="text-xs text-gray-500">Waiting on: {waiting}</div>}
+    </div>
+  );
+}
 
 export default function ClaimsPage() {
   const router = useRouter();
   const params = useSearchParams();
   const queryClient = useQueryClient();
-
-  const initialView = (params.get('view') as ViewKey) || 'needs-ops';
-  const [view, setView] = useState<ViewKey>(VIEWS.some((v) => v.key === initialView) ? initialView : 'needs-ops');
-  const [status, setStatus] = useState('');
-  const [product, setProduct] = useState<'' | ClaimCaseType>('');
-  const [route, setRoute] = useState<'' | ClaimHandlingRoute>('');
-  const [searchInput, setSearchInput] = useState('');
-  const [search, setSearch] = useState('');
-  const [sort, setSort] = useState<ClaimSort>('createdAt');
-  const [dir, setDir] = useState<'asc' | 'desc'>('desc');
-  const [page, setPage] = useState(1);
+  // The address is the state, so that Back and links keep the filters.
+  const state = parseClaimsPage(params);
+  const shown = filtersInUse(state);
+  const [searchInput, setSearchInput] = useState(state.q);
   const [peekId, setPeekId] = useState<string | null>(null);
 
-  useEffect(() => {
-    const v = params.get('view') as ViewKey | null;
-    if (v && VIEWS.some((x) => x.key === v)) setView(v);
-  }, [params]);
+  useEffect(() => setSearchInput(state.q), [state.q]);
 
-  const current = VIEWS.find((v) => v.key === view)!;
-  const effStatus = current.status ?? status;
-  const effRoute = current.route ?? route;
-  const effProduct = current.product ?? product;
+  const go = (next: ClaimsPageState) => router.replace(claimsPageUrl(next));
+  const set = (change: Partial<ClaimsPageState>) => go(changed(state, change));
 
-  const statsQuery = useQuery({ queryKey: ['admin-stats'], queryFn: getStats });
-  const claimsQuery = useQuery({
-    queryKey: ['admin-claims', effStatus, effRoute, effProduct, current.onHold ?? false, current.toCheck ?? false, search, sort, dir, page],
-    queryFn: () =>
-      getClaims({
-        status: effStatus || undefined,
-        handlingRoute: effRoute || undefined,
-        caseType: effProduct || undefined,
-        submissionHold: current.onHold ? 'any' : undefined,
-        reviewStatus: current.toCheck ? 'open' : undefined,
-        search: search || undefined,
-        sort,
-        dir,
-        page,
-        limit: 25,
-      }),
+  const query = claimsQuery(state);
+  const claimsList = useQuery({
+    queryKey: ['admin-claims', query],
+    queryFn: () => getClaims(query),
+    placeholderData: keepPreviousData,
   });
+  const data = claimsList.data;
+  const counts = data?.counts;
+  const offices = data?.offices ?? [];
+  const owners = data?.owners ?? [];
+  const peek = data?.claims.find((c) => c.id === peekId);
+  const { sort, dir } = sortOf(state);
+  const sorted = (column: string) => (sort === column ? dir : null);
 
-  const selectView = (key: ViewKey) => {
-    setView(key);
-    setStatus('');
-    setRoute('');
-    setProduct('');
-    setPage(1);
-    router.replace(`/claims?view=${key}`);
-  };
-
-  const toggleSort = (col: ClaimSort) => {
-    if (sort === col) setDir(dir === 'desc' ? 'asc' : 'desc');
-    else {
-      setSort(col);
-      setDir('desc');
-    }
-    setPage(1);
-  };
-
-  const stats = statsQuery.data;
-  const data = claimsQuery.data;
-  const chips: { label: string; clear: () => void }[] = [];
-  if (search) chips.push({ label: `“${search}”`, clear: () => { setSearch(''); setSearchInput(''); setPage(1); } });
-  if (!current.status && status) chips.push({ label: `Status: ${CLAIM_STATUS_LABEL[status] ?? status}`, clear: () => { setStatus(''); setPage(1); } });
-  if (!current.product && product) chips.push({ label: CASE_TYPE_LABELS[product], clear: () => { setProduct(''); setPage(1); } });
-  if (!current.route && route) chips.push({ label: route === 'law_firm' ? 'Law firm' : 'Direct', clear: () => { setRoute(''); setPage(1); } });
+  const chips = filterChips(state, {
+    status: CLAIM_STATUS_LABEL,
+    product: CASE_TYPE_LABELS,
+    submissionHold: SUBMISSION_HOLD_LABELS,
+    offices,
+    owners,
+  });
 
   return (
     <div>
@@ -154,35 +177,53 @@ export default function ClaimsPage() {
 
       {/* Views */}
       <div className="mb-3 flex flex-wrap gap-1 border-b border-gray-200">
-        {VIEWS.map((v) => {
-          const n = stats && v.count ? v.count(stats) : undefined;
-          const active = v.key === view;
+        {CLAIM_TABS.map((t) => {
+          const active = t.key === state.view && !state.preset;
           return (
             <button
-              key={v.key}
-              onClick={() => selectView(v.key)}
+              key={t.key}
+              onClick={() => go(switchTab(state, t.key))}
+              aria-current={active ? 'page' : undefined}
               className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm ${
                 active ? 'border-brand-dark font-medium text-brand-dark' : 'border-transparent text-gray-600 hover:text-gray-900'
               }`}
             >
-              {v.label}
-              {typeof n === 'number' && (
-                <span className={`rounded-full px-1.5 text-xs tabular-nums ${active ? 'bg-brand-light text-brand-dark' : 'bg-gray-100 text-gray-500'}`}>{n}</span>
+              {t.label}
+              {counts && (
+                <span className={`rounded-full px-1.5 text-xs tabular-nums ${active ? 'bg-brand-light text-brand-dark' : 'bg-gray-100 text-gray-500'}`}>{counts[t.key]}</span>
               )}
             </button>
           );
         })}
-        <Link href="/claims/missing-documents" className="-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-gray-600 hover:text-gray-900">
-          Payout: missing funds or Bescheid
-        </Link>
       </div>
+
+      {state.view === 'all' && !state.preset && (
+        <div className="mb-3 flex flex-wrap items-center gap-1 text-sm">
+          {INTAKE_OPTIONS.map(([value, label]) => {
+            const active = state.intake === value;
+            const n = counts && (value === 'only' ? counts.intake : value === 'without' ? counts.all - counts.intake : counts.all);
+            return (
+              <button key={value} onClick={() => set({ intake: value })} aria-pressed={active} className={`rounded-full px-3 py-1 ${active ? 'bg-brand-light font-medium text-brand-dark' : 'text-gray-600 hover:bg-gray-50'}`}>
+                {label}
+                {typeof n === 'number' && <span className="ml-1 text-xs tabular-nums">{n}</span>}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {(state.view === 'payout' || state.view === 'all') && (
+        <p className="mb-3 text-sm">
+          <Link href="/claims/missing-documents" className="text-gray-600 underline hover:text-gray-900">
+            Payout: missing funds or Bescheid
+          </Link>
+        </p>
+      )}
 
       {/* Filters */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setSearch(searchInput.trim());
-          setPage(1);
+          set({ q: searchInput.trim().slice(0, 100) });
         }}
         className="mb-2 flex flex-wrap items-center gap-2"
       >
@@ -191,120 +232,122 @@ export default function ClaimsPage() {
           <input id="claims-search" type="search" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="Name, email, file number or claim id" className={`${inputClass} pl-8`} />
         </div>
         <Button type="submit">Search</Button>
-        {!current.status && (
-          <select id="claims-status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className={`${inputClass} w-auto`}>
-            <option value="">Status</option>
-            {Object.entries(CLAIM_STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select>
+        <Select id="claims-office" label="Pension office" value={state.office} onChange={(office) => set({ office })}>
+          <Options of={offices.map((o) => [o.key, o.label])} />
+          <option value={NO_ONE}>Not known</option>
+        </Select>
+        <Select id="claims-owner" label="Employee" value={state.owner} onChange={(owner) => set({ owner })}>
+          <Options of={owners.map((o) => [o.key, o.label])} />
+          <option value={NO_ONE}>Nobody assigned</option>
+        </Select>
+        <Select id="claims-hold" label="Holds" value={shown.hold} onChange={(hold) => set({ hold })}>
+          <Options of={HOLD_OPTIONS} />
+          <Options of={Object.entries(SUBMISSION_HOLD_LABELS)} />
+        </Select>
+        {state.view === 'closed' && (
+          <Select id="claims-closed" label="How it ended" value={state.closed} onChange={(closed) => set({ closed })}>
+            <Options of={CLOSED_OPTIONS} />
+          </Select>
         )}
-        {!current.product && (
-          <select id="claims-product" value={product} onChange={(e) => { setProduct(e.target.value as '' | ClaimCaseType); setPage(1); }} className={`${inputClass} w-auto`}>
-            <option value="">Product</option>
-            <option value="vbl_refund">Public refund</option>
-            <option value="bav_cashout">bAV cash-out</option>
-            <option value="drv_refund">DRV refund</option>
-          </select>
-        )}
-        {!current.route && (
-          <select id="claims-route" value={route} onChange={(e) => { setRoute(e.target.value as '' | ClaimHandlingRoute); setPage(1); }} className={`${inputClass} w-auto`}>
-            <option value="">Handling</option>
-            <option value="direct">Direct (lettershop)</option>
-            <option value="law_firm">Law firm</option>
-          </select>
-        )}
+        <Select id="claims-status" label="Status" value={shown.status} onChange={(status) => set({ status })}>
+          <Options of={Object.entries(CLAIM_STATUS_LABEL)} />
+        </Select>
+        <Select id="claims-product" label="Product" value={shown.product} onChange={(product) => set({ product })}>
+          <Options of={[['vbl_refund', 'Public refund'], ['bav_cashout', 'bAV cash-out'], ['drv_refund', 'DRV refund']]} />
+        </Select>
+        <Select id="claims-route" label="Handling" value={shown.route} onChange={(route) => set({ route })}>
+          <Options of={[['direct', 'Direct (lettershop)'], ['law_firm', 'Law firm']]} />
+        </Select>
       </form>
       {chips.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center gap-1.5">
           {chips.map((c) => (
-            <button key={c.label} onClick={c.clear} className="inline-flex items-center gap-1 rounded-full border border-gray-300 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:bg-gray-50">
+            <button key={c.label} onClick={() => set(c.clear)} className="inline-flex items-center gap-1 rounded-full border border-gray-300 bg-white px-2.5 py-0.5 text-xs text-gray-700 hover:bg-gray-50">
               {c.label}
               <X className="h-3 w-3" />
             </button>
           ))}
-          <button onClick={() => chips.forEach((c) => c.clear())} className="text-xs text-gray-500 hover:underline">Clear all</button>
+          <button onClick={() => set(Object.assign({}, ...chips.map((c) => c.clear)))} className="text-xs text-gray-500 hover:underline">Clear all</button>
         </div>
       )}
 
-      {claimsQuery.isLoading ? (
+      {claimsList.isError && <ErrorText error={claimsList.error} fallback="Could not load the claims" />}
+      {claimsList.isLoading ? (
         <Spinner full />
       ) : data && data.claims.length > 0 ? (
         <>
-          <Table minWidth={860}>
+          <Table minWidth={1080}>
             <TableHead>
-              <Th>Claimant</Th>
+              <Th>Client</Th>
               <Th>Product</Th>
-              <Th>Status</Th>
-              <Th>Handling</Th>
-              <Th>Payment</Th>
-              <Th onClick={() => toggleSort('submittedAt')} sorted={sort === 'submittedAt' ? dir : null}>Submitted</Th>
-              <Th onClick={() => toggleSort('updatedAt')} sorted={sort === 'updatedAt' ? dir : null}>Updated</Th>
+              <Th>Stage and reason</Th>
+              <Th onClick={() => go(toggleSort(state, 'next'))} sorted={sorted('next')}>Next action</Th>
+              <Th>Owner</Th>
+              <Th onClick={() => go(toggleSort(state, 'submittedAt'))} sorted={sorted('submittedAt')}>Submitted</Th>
+              <Th onClick={() => go(toggleSort(state, 'updatedAt'))} sorted={sorted('updatedAt')}>Updated</Th>
               <Th align="right"></Th>
             </TableHead>
             <TableBody>
-              {data.claims.map((claim) => (
-                <tr
-                  key={claim.id}
-                  className={`cursor-pointer ${peekId === claim.id ? 'bg-brand-light/60' : 'hover:bg-gray-50'}`}
-                  onClick={() => setPeekId(claim.id)}
-                >
-                  <Td>
-                    <div className="font-medium text-gray-900">{claim.applicantName || 'Unnamed'}</div>
-                    <div className="text-xs text-gray-500">{claim.applicantEmail || claim.id.slice(0, 8)}</div>
-                  </Td>
-                  <Td>
-                    <ProductPill caseType={claim.caseType} />
-                    {claim.pensionProvider && <div className="mt-0.5 text-xs text-gray-500">{claim.pensionProvider}</div>}
-                  </Td>
-                  <Td>
-                    <StatusDot tone={CLAIM_STATUS_TONE[claim.status] ?? 'neutral'}>{CLAIM_STATUS_LABEL[claim.status] ?? claim.status}</StatusDot>
-                    {claim.reviewStatus && claim.reviewStatus !== 'approved' && (
-                      <div className="mt-1">
-                        <Pill tone={claim.reviewStatus === 'pending' ? 'info' : 'wait'}>{REVIEW_STATUS_LABELS[claim.reviewStatus]}</Pill>
+              {data.claims.map((claim) => {
+                const caseOwner = claim.work && otherCaseOwner(claim.work);
+                return (
+                  <tr
+                    key={claim.id}
+                    className={`cursor-pointer align-top ${peekId === claim.id ? 'bg-brand-light/60' : 'hover:bg-gray-50'}`}
+                    onClick={() => setPeekId(claim.id)}
+                  >
+                    <Td>
+                      <div className="font-medium text-gray-900">{claim.applicantName || 'Unnamed'}</div>
+                      <div className="text-xs text-gray-500">{claim.applicantEmail}</div>
+                      <div className="text-xs text-gray-500">{claim.lawFirmRef || claim.id.slice(0, 8).toUpperCase()}</div>
+                    </Td>
+                    <Td>
+                      <ProductPill caseType={claim.caseType} />
+                      {claim.pensionProvider && <div className="mt-0.5 text-xs text-gray-500">{claim.pensionProvider}</div>}
+                      <div className="mt-0.5 text-xs text-gray-500">
+                        {claim.handlingRoute === 'law_firm' ? `Law firm · ${CASE_STATE_LABELS[claim.lawFirmCaseState ?? 'new']}` : 'Direct'}
                       </div>
-                    )}
-                    {claim.submissionHold && (
-                      <div className="mt-1" title={claim.submissionHoldReason ?? undefined}>
-                        <Pill tone="wait">{SUBMISSION_HOLD_LABELS[claim.submissionHold]}</Pill>
+                      {claim.paymentStatus && (
+                        <div className="mt-0.5 text-xs">
+                          <StatusDot tone={claim.paymentStatus === 'paid' ? 'good' : claim.paymentStatus === 'failed' ? 'bad' : 'wait'}>Payment {claim.paymentStatus}</StatusDot>
+                        </div>
+                      )}
+                    </Td>
+                    <Td nowrap={false}>
+                      <StageCell claim={claim} />
+                      <div className="mt-1 text-xs">
+                        <StatusDot tone={CLAIM_STATUS_TONE[claim.status] ?? 'neutral'}>{CLAIM_STATUS_LABEL[claim.status] ?? claim.status}</StatusDot>
                       </div>
-                    )}
-                  </Td>
-                  <Td>
-                    {claim.handlingRoute === 'law_firm' ? (
-                      <div>
-                        <div className="text-gray-900">Law firm</div>
-                        <div className="text-xs text-gray-500">{CASE_STATE_LABELS[claim.lawFirmCaseState ?? 'new']}{claim.lawFirmRef ? ` · ${claim.lawFirmRef}` : ' · no file number'}</div>
-                      </div>
-                    ) : (
-                      <span className="text-gray-700">Direct</span>
-                    )}
-                  </Td>
-                  <Td>
-                    {claim.paymentStatus ? (
-                      <StatusDot tone={claim.paymentStatus === 'paid' ? 'good' : claim.paymentStatus === 'failed' ? 'bad' : 'wait'}>{claim.paymentStatus}</StatusDot>
-                    ) : <span className="text-xs text-gray-400">—</span>}
-                  </Td>
-                  <Td className="tabular-nums text-gray-600">{formatDate(claim.submittedAt)}</Td>
-                  <Td className="tabular-nums text-gray-600">{formatDate(claim.updatedAt)}</Td>
-                  <Td align="right">
-                    <Link href={`/claims/${claim.id}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark">
-                      Open <ArrowUpRight className="h-3 w-3" />
-                    </Link>
-                  </Td>
-                </tr>
-              ))}
+                    </Td>
+                    <Td nowrap={false}><NextCell work={claim.work} product={claim.caseType} /></Td>
+                    <Td>
+                      <div className="text-gray-900">{claim.work?.next?.owner.label ?? '—'}</div>
+                      {caseOwner && <div className="text-xs text-gray-500">Case: {caseOwner}</div>}
+                    </Td>
+                    <Td className="tabular-nums text-gray-600">{formatDate(claim.submittedAt)}</Td>
+                    <Td className="tabular-nums text-gray-600">{formatDate(claim.updatedAt)}</Td>
+                    <Td align="right">
+                      <Link href={`/claims/${claim.id}`} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-brand-dark">
+                        Open <ArrowUpRight className="h-3 w-3" />
+                      </Link>
+                    </Td>
+                  </tr>
+                );
+              })}
             </TableBody>
           </Table>
-          <Pagination page={data.page} limit={data.limit} total={data.total} onPage={setPage} />
+          <Pagination page={data.page} limit={data.limit} total={data.total} onPage={(page) => go({ ...state, page })} />
         </>
-      ) : (
+      ) : data ? (
         <div className="border-t border-gray-200">
-          <EmptyState icon={<FileText className="h-8 w-8" />} title={view === 'needs-ops' || view === 'on-hold' ? 'Nothing waiting for ops' : 'No claims match'} hint={search ? `Nothing found for “${search}”.` : 'Try another view or clear the filters.'} />
+          <EmptyState icon={<FileText className="h-8 w-8" />} title="No claims match" hint={state.q ? `Nothing found for “${state.q}”.` : 'Try another view or clear the filters.'} />
         </div>
-      )}
+      ) : null}
 
       {peekId && (
         <PeekPanel
           id={peekId}
+          work={peek?.work}
           onClose={() => setPeekId(null)}
           onChanged={() => {
             queryClient.invalidateQueries({ queryKey: ['admin-claims'] });
@@ -317,7 +360,7 @@ export default function ClaimsPage() {
 }
 
 /** Row preview beside the list, so ops can triage without leaving it. */
-function PeekPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+function PeekPanel({ id, work, onClose, onChanged }: { id: string; work?: ClaimWork; onClose: () => void; onChanged: () => void }) {
   const detail = useQuery({ queryKey: ['admin-claim', id], queryFn: () => getClaimDetail(id) });
   const move = useMutation({
     mutationFn: (status: string) => updateClaimStatus(id, status),
@@ -371,6 +414,19 @@ function PeekPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
                 </div>
                 {move.isError && <div className="mt-2"><ErrorText error={move.error} fallback="Could not update" /></div>}
               </div>
+            )}
+            {work && (
+              <FactGroup title="Where it stands">
+                <Fact label="View" value={CLAIM_TABS.find((t) => t.key === work.view)?.label ?? 'Application not finished'} />
+                <Fact label="Waiting on" value={waitingOnLabel(work, c.caseType)} />
+                <Fact label="Stage" value={work.stage} wide />
+                <Fact label="Reason" value={work.reason} wide />
+                {work.stillOpen && <Fact label="Still open" value={work.stillOpen} wide />}
+                <Fact label="Next action" value={work.next ? `${work.next.title} · ${formatDate(work.next.date)}` : null} wide />
+                <Fact label="Task owner" value={work.next?.owner.label} />
+                <Fact label="Case owner" value={work.caseOwner?.label} />
+                {c.caseType === 'drv_refund' && <Fact label="Pension office" value={work.office} wide />}
+              </FactGroup>
             )}
             <FactGroup title="Overview">
               <Fact label="Email" value={u?.email} wide />

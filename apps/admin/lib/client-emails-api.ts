@@ -23,6 +23,18 @@ export interface ClientMessageContext {
 export interface PromiseAnswer {
   promisedUpdateDate?: string | null;
   otherDates?: string[];
+  /** The tick box about good news; the server asks when it needs it. */
+  tellsNews?: NewsAnswer | null;
+}
+
+export interface NewsAnswer {
+  news: 'funds' | 'decision';
+  told: boolean;
+}
+/** The server asks; `suggested` is what the words of the text look like. */
+export interface NewsQuestion {
+  news: 'funds' | 'decision';
+  suggested: boolean;
 }
 
 /** A senior person has the client contact themselves. */
@@ -43,7 +55,14 @@ export type SendOutcome =
   | { sent: true; to?: string; recordedAt?: string }
   /** Nothing new went out; `recordedAt` is when the first one did. */
   | { sent: false; repeated: true; problems: []; to?: string; recordedAt?: string }
-  | { sent: false; repeated?: undefined; problems: string[] };
+  | {
+      sent: false;
+      repeated?: undefined;
+      problems: string[];
+      question?: NewsQuestion;
+      /** The follow-up in the text is not the planned one; a manager may override this difference. */
+      followUp?: { key: string; reason: string };
+    };
 
 export interface ClientUpdateTask {
   id: string;
@@ -65,6 +84,10 @@ export interface ClientUpdateTask {
   createdAt: string | null;
   /** Staff changed the text; another template would replace it. */
   edited?: boolean;
+  /** Names the text above: a save, a confirmation and a send carry it. */
+  version?: string;
+  /** The texts the platform replaced by itself, the latest first. */
+  history?: { at: string; because: string; templateKey: string | null; subject: string | null; body: string | null }[];
 }
 
 /** How the client e-mails name the person who reviewed the case. */
@@ -125,6 +148,8 @@ export interface ClientUpdateCase {
     sequenceStopReason: string | null;
   };
   warnings: { kind: string; since: string; detail: string }[];
+  /** The contact with the office that was logged last. */
+  newestContact?: string | null;
   tasks: ClientUpdateTask[];
   templates: ClientUpdateTemplateInfo[];
   /** Templates what is on file supports. */
@@ -162,7 +187,8 @@ async function withProblems(call: () => Promise<{ data: any }>): Promise<SendOut
   } catch (error) {
     const response = (error as { response?: { status?: number; data?: any } }).response;
     if (response?.status === 409 && Array.isArray(response.data?.problems)) {
-      return { sent: false, problems: response.data.problems };
+      const { problems, question, followUp } = response.data;
+      return { sent: false, problems, question, followUp };
     }
     throw error;
   }
@@ -198,6 +224,12 @@ export async function updateTaskDraft(
     replaceEdits?: boolean;
     /** The text was checked against what was logged after it. */
     evidenceChecked?: boolean;
+    /** The draft on screen; an older one is refused. */
+    seenVersion?: string;
+    /** The reason on screen why the draft is outdated (outdatedKey). */
+    seenOutdated?: string | null;
+    /** The newest contact on screen (`newestContact`). */
+    seenContact?: string | null;
   }
 ): Promise<ClientUpdateTask> {
   const { data } = await apiClient.patch(`${BASE}/tasks/${taskId}`, patch);
@@ -220,7 +252,11 @@ export async function confirmDraftDates(taskId: string): Promise<void> {
 
 export function sendTask(
   taskId: string,
-  input: PromiseAnswer & { expectedTo?: string | null }
+  input: PromiseAnswer & {
+    expectedTo?: string | null;
+    seenVersion?: string;
+    followUpOverride?: { key: string; reason: string } | null;
+  }
 ): Promise<SendOutcome> {
   return withProblems(() => apiClient.post(`${BASE}/tasks/${taskId}/send`, input));
 }

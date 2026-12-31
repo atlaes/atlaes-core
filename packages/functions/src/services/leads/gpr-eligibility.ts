@@ -101,6 +101,15 @@ export const eligibilityAnswersSchema = z.object({
   localPensionEndMonth: yearMonth.optional().nullable(),
   effectiveLastMonth: yearMonth.optional().nullable(),
   germanMonths: z.enum(['lt60', '60plus']).optional().nullable(),
+  // Exact months handed over by a partner widget (services/claim-prefill.ts).
+  // A bad number is dropped; it never costs the record.
+  contributionMonths: z
+    .number()
+    .int()
+    .min(1)
+    .max(600)
+    .optional()
+    .catch(() => undefined),
 });
 export type EligibilityAnswers = z.infer<typeof eligibilityAnswersSchema>;
 

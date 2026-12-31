@@ -21,11 +21,13 @@ import vblPendingCalculatorSessions from './routes/vbl-pending-calculator-sessio
 import vblReminders from './routes/vbl-reminders';
 import gpr from './routes/gpr';
 import claims from './routes/claims';
+import claimPrefill from './routes/claim-prefill';
 import withdrawals from './routes/withdrawals';
 import documentsRouter from './routes/documents';
 import signaturesRouter from './routes/signatures';
 import admin from './routes/admin';
 import lawFirm from './routes/law-firm';
+import payoutCustomersAdmin from './routes/payout-customers-admin';
 import fundsReceivedAdmin from './routes/funds-received-admin';
 import lawFirmPayouts, { adminPayouts } from './routes/law-firm-payouts';
 import lawFirmLetters, { adminLetters } from './routes/law-firm-letters';
@@ -57,6 +59,11 @@ import staffHomeAdmin from './routes/staff-home-admin';
 import staffAlertsAdmin from './routes/staff-alerts-admin';
 import staffCoverAdmin from './routes/staff-cover-admin';
 import scheduledRunsAdmin from './routes/scheduled-runs-admin';
+import {
+  accountOriginals,
+  adminOriginals,
+  firmOriginals,
+} from './routes/paper-originals';
 import internalReviewsAdmin from './routes/internal-reviews-admin';
 import privacyAdmin from './routes/privacy-admin';
 import packVersionsAdmin from './routes/pack-versions-admin';
@@ -65,15 +72,27 @@ import identityWindowAdmin from './routes/identity-window-admin';
 import applicationReminders, {
   applicationRemindersAdmin,
 } from './routes/application-reminders';
+import documentRemindersAdmin from './routes/document-reminders';
 import correctionHoldsAdmin from './routes/correction-holds-admin';
 import identityCorrectionsAdmin from './routes/identity-corrections-admin';
+import documentSigningAdmin, {
+  accountSigning,
+} from './routes/document-signing';
 import clientRequestsAdmin from './routes/client-requests-admin';
 import rejectionsAdmin from './routes/rejections-admin';
+import documentDispatchesAdmin from './routes/document-dispatches-admin';
+import accountFilesAdmin from './routes/account-files-admin';
+import complaintsAdmin from './routes/complaints-admin';
+import refilingsAdmin, { firmRefilings } from './routes/refilings';
+import objectionsAdmin from './routes/objections-admin';
 import employersRoute from './routes/employers';
 import employersAdmin from './routes/employers-admin';
 import e2e from './routes/e2e';
 import files from './routes/files';
 import reviewOptOut from './routes/review-opt-out';
+import contactHistoryAdmin from './routes/contact-history-admin';
+import { customerViewGate } from './middleware/customer-view';
+import customerView, { customerViewsAdmin } from './routes/customer-view';
 
 // Fail fast before serving traffic if this backend would expose
 // /api/migrations/run with the publicly-known dev token, or sign sessions
@@ -93,6 +112,9 @@ app.use('*', requestLogger);
 // (magic link, withdrawals, OCR, leads) add their own, tighter limits.
 app.use('*', rateLimiter({ windowMs: 60 * 1000, max: 300 }));
 app.use('*', errorHandler);
+// Staff "View as customer": refuses everything but listed reads. Must stay
+// before every route.
+app.use('*', customerViewGate);
 
 // Routes
 app.route('/api/health', health);
@@ -104,21 +126,26 @@ app.route('/api/vbl/reminders', vblReminders);
 app.route('/api/vbl', vbl);
 app.route('/api/gpr', gpr);
 app.route('/api/claims', claims);
+app.route('/api/claims', claimPrefill);
 app.route('/api/withdrawals', withdrawals);
 app.route('/api/documents', documentsRouter);
 app.route('/api/signatures', signaturesRouter);
 app.route('/api/admin', admin);
 app.route('/api/law-firm/payouts', lawFirmPayouts);
 app.route('/api/law-firm/letters', lawFirmLetters);
+app.route('/api/law-firm/originals', firmOriginals);
+app.route('/api/law-firm/refilings', firmRefilings);
 app.route('/api/law-firm', lawFirm);
 app.route('/api/admin/payouts', adminPayouts);
 app.route('/api/admin/funds', fundsReceivedAdmin);
+app.route('/api/admin/payout-customers', payoutCustomersAdmin);
 app.route('/api/admin/letters', adminLetters);
 app.route('/api/migrations', migrations);
 app.route('/api/payments', payments);
 app.route('/api/leads', leads);
 app.route('/api/eligibility-leads', eligibilityLeads);
 app.route('/api/eligibility-exclusions', eligibilityExclusions);
+app.route('/api/account/originals', accountOriginals);
 app.route('/api/account', account);
 app.route('/api/admin/client-updates', clientUpdatesAdmin);
 app.route('/api/account/payout', payout);
@@ -147,14 +174,26 @@ app.route('/api/admin/eligibility-decisions', eligibilityDecisionsAdmin);
 app.route('/api/admin/correction-holds', correctionHoldsAdmin);
 app.route('/api/admin/identity-corrections', identityCorrectionsAdmin);
 app.route('/api/admin/client-requests', clientRequestsAdmin);
+app.route('/api/admin/document-signing', documentSigningAdmin);
+app.route('/api/account/signing', accountSigning);
 app.route('/api/admin/identity-window', identityWindowAdmin);
 app.route('/api/application-reminders', applicationReminders);
 app.route('/api/admin/application-reminders', applicationRemindersAdmin);
+app.route('/api/admin/document-reminders', documentRemindersAdmin);
 app.route('/api/admin/rejections', rejectionsAdmin);
+app.route('/api/admin/paper-originals', adminOriginals);
+app.route('/api/admin/document-dispatches', documentDispatchesAdmin);
+app.route('/api/admin/account-files', accountFilesAdmin);
+app.route('/api/admin/complaints', complaintsAdmin);
+app.route('/api/admin/refilings', refilingsAdmin);
+app.route('/api/admin/objections', objectionsAdmin);
 app.route('/api/blog', blog);
 app.route('/api/employers', employersRoute);
 app.route('/api/files', files);
 app.route('/api/review-opt-out', reviewOptOut);
+app.route('/api/admin/contact-history', contactHistoryAdmin);
+app.route('/api/customer-view', customerView);
+app.route('/api/admin/customer-views', customerViewsAdmin);
 // Staging e2e support; 404 unless the e2e guard passes (utils/e2e.ts).
 app.route('/api/e2e', e2e);
 

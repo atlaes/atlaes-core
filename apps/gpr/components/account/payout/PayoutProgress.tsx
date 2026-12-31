@@ -167,8 +167,12 @@ export function PayoutProgress({
   const preparing = status.key === 'preparing';
   const chip = CHIP[status.key];
   const lessThanSigned = notReturnedText(t);
-  const additional = !!data.history.find((h) => h.releaseId === t.releaseId)
-    ?.additional;
+  // One rule for every text: the server's, for this payout.
+  const additional = !!(
+    data.release?.id === t.releaseId
+      ? data.release
+      : data.history.find((h) => h.releaseId === t.releaseId)
+  )?.additional;
 
   const open = async (load: () => Promise<string | null>) => {
     setError(null);

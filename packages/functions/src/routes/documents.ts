@@ -104,13 +104,19 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
       formData.get('manualVerification') === 'true' &&
       (await isOwnGprClaim(formData.get('claimId'), user.id));
     let notRecognised = false;
-    const refuse = (error: string | undefined) => {
+    const refuse = (error: string | undefined, detail?: 'registration') => {
       if (manualVerification) {
         notRecognised = true;
         return null;
       }
       return c.json(
-        { success: false, error, code: 'not_recognised', ocr: null },
+        {
+          success: false,
+          error,
+          code: 'not_recognised',
+          ...(detail ? { detail } : {}),
+          ocr: null,
+        },
         400
       );
     };
@@ -121,8 +127,9 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
     // If this is a passport or national ID upload, verify and extract first.
     // Do not persist a file or document record if it is not an identity document.
     let ocrResult: PassportOCRResult | null = null;
-    // The late spouse's passport is read the same way as the applicant's;
-    // only the applicant's passport gets expiry and signature-page checks.
+    // The late spouse's passport is read the same way as the applicant's. An
+    // ID card or an expired date is settled later, for the applicant only
+    // (services/intake-checks.ts).
     if (documentType === 'passport' || documentType === 'deceased_passport') {
       logger.info('Triggering passport OCR...');
       ocrResult = await extractPassportData(fileBuffer, file.name, file.type);
@@ -157,7 +164,10 @@ documentsRouter.post('/upload', authMiddleware, async (c) => {
         !abmeldungResult.success &&
         abmeldungResult.reason === 'not_deregistration_certificate'
       ) {
-        const refused = refuse(abmeldungResult.error);
+        const refused = refuse(
+          abmeldungResult.error,
+          abmeldungResult.registration ? 'registration' : undefined
+        );
         if (refused) return refused;
       }
       if (!abmeldungResult.success) {

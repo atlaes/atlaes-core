@@ -8,6 +8,7 @@ export default function ManualCheckNotice({
   accept = '.pdf,.jpg,.jpeg,.png',
   busy,
   error,
+  reason,
   onFile,
   onProceed,
 }: {
@@ -16,6 +17,8 @@ export default function ManualCheckNotice({
   accept?: string;
   busy: boolean;
   error?: string | null;
+  /** What the file is instead, when the check could name it. */
+  reason?: string | null;
   onFile: (file: File) => void;
   /** Sends the same file again, to be checked by our team. */
   onProceed: () => void;
@@ -25,7 +28,7 @@ export default function ManualCheckNotice({
     <div className="claims-warning-box" role="alert">
       <div>
         <h4>{copy.title}</h4>
-        <p>{copy.hint}</p>
+        <p>{reason || copy.hint}</p>
         <p>{copy.choice}</p>
         <div className="claims-substep-nav">
           <label className="claims-btn claims-btn-secondary">
