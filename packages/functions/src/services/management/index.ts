@@ -8,7 +8,8 @@
  * of queries does not grow with the claims, except for second applications
  * at the law firm (services/law-firm-monitor.ts). Leads, refunds, revenue, single
  * offices and complaints have their own services and blocks. The law firm
- * figures are services/law-firm-monitor.ts.
+ * figures are services/law-firm-monitor.ts. Claims of the automatic tests
+ * are in no figure (services/test-claims.ts).
  */
 
 import {
@@ -52,6 +53,7 @@ import { RefundDocumentsService } from '../payout-flow/refund-documents';
 import { replacedSent } from '../payout-flow/release-holds';
 import { clientTransfer } from '../payout-queue/lines';
 import { statementMonitoring } from '../statement-import/overview';
+import { testClaimIds } from '../test-claims';
 import {
   GPR_ONLY,
   SECTION_METRICS,
@@ -204,7 +206,15 @@ async function monthRows({ service, month }: Scope, now: Date) {
         date: r.at ? todayBerlin(new Date(r.at)) : null,
       }));
   };
-  const [o, r, done] = await Promise.all([orders(), releases(), completions()]);
+  const [test, ...found] = await Promise.all([
+    testClaimIds(),
+    orders(),
+    releases(),
+    completions(),
+  ]);
+  const [o, r, done] = found.map((rows) =>
+    rows.filter((x) => !test.has(x.claimId))
+  );
   return {
     orders: o.filter((x) => inMonth(x.date)),
     releases: r.filter((x) => inMonth(x.date)),
@@ -221,7 +231,7 @@ async function monthRows({ service, month }: Scope, now: Date) {
  * (document-signing/pack-current.ts), as in the law firm section: a date
  * recorded by staff counts, not against the firm's "not posted".
  */
-async function claimsByPosting(today: IsoDate) {
+export async function claimsByPosting(today: IsoDate) {
   const claims = await placedClaims(today);
   const withFirm = claims.filter(
     ({ facts: f }) =>
@@ -246,7 +256,12 @@ async function openRows({ service }: Scope, now: Date) {
   const rows = Object.fromEntries(
     SECTION_METRICS.open.map((m) => [m, [] as MetricRow[]])
   ) as Record<(typeof SECTION_METRICS)['open'][number], MetricRow[]>;
-  for (const c of await claimsByPosting(today)) {
+  const [claims, test] = await Promise.all([
+    claimsByPosting(today),
+    testClaimIds(),
+  ]);
+  for (const c of claims) {
+    if (test.has(c.id)) continue;
     if ((c.facts.caseType === 'drv_refund') !== (service === 'gpr')) continue;
     const metric = openMetric(c);
     if (!metric) continue;
@@ -275,7 +290,7 @@ async function openRows({ service }: Scope, now: Date) {
 // ----------------------------------------------------------------- payments
 
 async function paymentRows({ month }: Scope, now: Date) {
-  const [pairs, lines, holds, returns, { items }] = await Promise.all([
+  const [pairs, lines, holds, returns, listed, test] = await Promise.all([
     db
       .select({
         r: payoutReleases,
@@ -308,7 +323,9 @@ async function paymentRows({ month }: Scope, now: Date) {
       []
     ),
     RefundDocumentsService.list(now),
+    testClaimIds(),
   ]);
+  const items = listed.items.filter((i) => !test.has(i.claimId));
   const group = <T>(rows: T[], key: (r: T) => string | null) => {
     const out = new Map<string, T[]>();
     for (const r of rows) {
@@ -322,7 +339,9 @@ async function paymentRows({ month }: Scope, now: Date) {
     releaseHolds: group(holds, (h) => h.releaseId),
     returned: new Set(returns.map((r) => r.releaseId)),
   };
-  const refunds = pairs.filter((p) => resolveCaseType(p) === 'drv_refund');
+  const refunds = pairs.filter(
+    (p) => resolveCaseType(p) === 'drv_refund' && !test.has(p.r.claimId)
+  );
   const replaced = await replacedSent(refunds.map((p) => p.r.id));
 
   const rows = Object.fromEntries(
@@ -408,6 +427,7 @@ async function paymentRows({ month }: Scope, now: Date) {
 // ---------------------------------------------------------- DRV performance
 
 async function drvCases(today: IsoDate): Promise<DrvCase[]> {
+  const test = await testClaimIds();
   const [claims, dates, filings, decisions, rejections, credits, reviews] =
     await Promise.all([
       db
@@ -507,7 +527,9 @@ async function drvCases(today: IsoDate): Promise<DrvCase[]> {
     })),
   ])
     if (l.claimId) known.set(l.claimId, [...(known.get(l.claimId) ?? []), l]);
-  const refunds = claims.filter((c) => resolveCaseType(c) === 'drv_refund');
+  const refunds = claims.filter(
+    (c) => resolveCaseType(c) === 'drv_refund' && !test.has(c.id)
+  );
   // Only a date of staff: the firm may have answered that it did not post.
   const dateOnly = refunds.filter(
     (c) =>

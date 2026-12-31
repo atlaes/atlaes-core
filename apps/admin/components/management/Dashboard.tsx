@@ -29,6 +29,7 @@ import {
   thisMonth,
   type BlockPlace,
 } from '@/lib/management-rules';
+import { NO_TEST_ACCOUNTS } from '@/lib/management-figures-rules';
 import { homeHref } from '@/lib/staff-home-rules';
 import { LawFirmMonitorCard } from '@/components/home/LawFirmMonitorCard';
 import { ErrorText, Field, Spinner, inputClass } from '@/components/ui';
@@ -83,6 +84,7 @@ export function ManagementDashboard() {
           Team Overview
         </Link>
       </div>
+      <p className="text-xs text-gray-500">{NO_TEST_ACCOUNTS}</p>
       {figures && <MonthSection scope={scope} />}
       <Blocks place="leads" scope={scope} />
       {figures && <OpenSection scope={scope} />}

@@ -86,6 +86,11 @@ async function formerAddresses(): Promise<FormerAddress[]> {
   return rows as unknown as FormerAddress[];
 }
 
+interface Named {
+  userId: string | null;
+  email: string | null;
+}
+
 /**
  * The account of a contact: the one it names, else the one with its address
  * today, else the one that had it before. An address two accounts had
@@ -105,12 +110,24 @@ export function accountFinder<T extends { id: string; email: string }>(
     const other = before.get(email);
     before.set(email, other === undefined || other === a ? a : null);
   }
-  return (c: { userId: string | null; email: string | null }): T | null => {
-    if (c.userId) return byId.get(c.userId) ?? null;
-    if (!c.email) return null;
-    const email = plain(c.email);
-    return byEmail.get(email) ?? before.get(email) ?? null;
+  /** undefined: nobody; null: more than one account, so it tells neither. */
+  const holder = (email: string) =>
+    byEmail.get(plain(email)) ?? before.get(plain(email));
+  const accountOf = (c: Named): T | null =>
+    c.userId
+      ? (byId.get(c.userId) ?? null)
+      : (c.email && holder(c.email)) || null;
+  /**
+   * The address to know the contact by. One that names its account but
+   * carries an address that is not, or not only, that account's own must not
+   * tie the two people together.
+   */
+  const addressOf = (c: Named): string | null => {
+    const own = c.userId ? byId.get(c.userId) : undefined;
+    const other = c.email ? holder(c.email) : undefined;
+    return own && other !== undefined && other !== own ? own.email : c.email;
   };
+  return { accountOf, addressOf };
 }
 
 export async function loadContacts(): Promise<Contact[]> {
@@ -180,7 +197,7 @@ export async function loadContacts(): Promise<Contact[]> {
         .where(ne(partnerIntroductions.channel, GUIDE_IMPORT)),
     ]);
 
-  const accountOf = accountFinder(accounts, former);
+  const { accountOf, addressOf } = accountFinder(accounts, former);
   const out: Contact[] = [];
   const isStaff = (a: { role: string | null } | null) =>
     (a?.role ?? 'user') !== 'user';
@@ -202,7 +219,7 @@ export async function loadContacts(): Promise<Contact[]> {
       id: l.id,
       at: berlinLocal(at),
       via: VIA[l.type],
-      email: l.email,
+      email: addressOf(l),
       accountEmail: known?.email ?? null,
       userId: l.userId ?? known?.id ?? null,
       name: fullName(l.firstName, l.lastName),
@@ -249,7 +266,7 @@ export async function loadContacts(): Promise<Contact[]> {
       id: i.id,
       at: berlinLocal(i.at),
       via: 'introduction',
-      email: i.email,
+      email: addressOf(i),
       userId: i.userId ?? known?.id ?? null,
       name: null,
       source: { ...touch, partner: i.partner, placement: i.placement },

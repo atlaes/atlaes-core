@@ -1,7 +1,7 @@
 /**
  * Words, addresses and choices of the management dashboard, apart from
  * React. Tested in packages/functions/src/utils/management-rules.test.ts
- * (this app has no test runner), so import types only.
+ * (this app has no test runner), so import types and other rules only.
  */
 import type {
   Bucket,
@@ -10,6 +10,7 @@ import type {
   Metric,
   Scope,
 } from './management-api';
+import { euros } from './management-figures-rules';
 
 export const SERVICE_LABELS: Record<ManagementService, string> = {
   gpr: 'German pension refund',
@@ -235,10 +236,8 @@ export function shareText(within: number, of: number): string {
   return `${share}% (${within} of ${of})`;
 }
 
-export const eurText = (cents: number): string =>
-  new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(
-    cents / 100
-  );
+/** "€11,392.52", as in all blocks of the dashboard and on Payouts. */
+export const eurText = euros;
 
 /** "29.12.2026, 15:00 (Berlin)" */
 export const observedText = (iso: string): string =>

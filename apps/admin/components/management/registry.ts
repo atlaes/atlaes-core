@@ -1,6 +1,9 @@
 import type { ComponentType } from 'react';
 import type { ManagementService, Scope } from '@/lib/management-api';
 import { dayOfMonth, yearUpTo, type BlockPlace } from '@/lib/management-rules';
+import { LeadFiguresBlock } from './LeadFiguresBlock';
+import { RefundFiguresBlock } from './RefundFiguresBlock';
+import { RevenueSlot } from './RevenueSlot';
 
 /**
  * The slots of the management dashboard for figures that other parts of the
@@ -42,7 +45,7 @@ export const MANAGEMENT_BLOCKS: ManagementBlock[] = [
     capability: 'finance.view',
     services: ['gpr'],
     props: day,
-    component: null,
+    component: LeadFiguresBlock,
   }),
   slot({
     key: 'refunds',
@@ -51,7 +54,7 @@ export const MANAGEMENT_BLOCKS: ManagementBlock[] = [
     capability: 'finance.view',
     services: ['gpr'],
     props: day,
-    component: null,
+    component: RefundFiguresBlock,
   }),
   slot({
     key: 'office-times',
@@ -67,8 +70,8 @@ export const MANAGEMENT_BLOCKS: ManagementBlock[] = [
     title: 'Revenue and pipeline',
     place: 'revenue',
     capability: 'finance.view',
-    services: ['gpr', 'company_pension'],
-    props: (scope) => scope,
-    component: null,
+    services: ['gpr'],
+    props: ({ month }) => ({ month }),
+    component: RevenueSlot,
   }),
 ];

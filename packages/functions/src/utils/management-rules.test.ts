@@ -99,7 +99,7 @@ describe('words', () => {
   it('shows both numbers with a percentage, and none without a base', () => {
     expect(shareText(5, 8)).toBe('62.5% (5 of 8)');
     expect(shareText(0, 0)).toBe('No cases old enough');
-    expect(eurText(1139252).replace(/\s/g, ' ')).toBe('11.392,52 €');
+    expect(eurText(1139252)).toBe('€11,392.52');
     expect(observedText(now.toISOString())).toBe('29.12.2026, 15:00 (Berlin)');
   });
 });

@@ -170,9 +170,12 @@ export async function loadOrders(
   const staffOf = new Map(staff.map((s) => [s.claimId, s]));
   // Newest first, so the first one per person is the last check.
   const checkOf = new Map<string, (typeof checks)[number]>();
-  for (const c of checks)
-    for (const key of [c.userId, c.email.toLowerCase()])
-      if (key && !checkOf.has(key)) checkOf.set(key, c);
+  // One that names its account is not known by its address as well: that can
+  // be somebody else's today.
+  for (const c of checks) {
+    const key = c.userId ?? c.email.toLowerCase();
+    if (!checkOf.has(key)) checkOf.set(key, c);
+  }
 
   const open = claims.flatMap((c) => {
     const place = places.get(c.id);

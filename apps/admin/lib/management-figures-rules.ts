@@ -53,28 +53,9 @@ export function windowText(w: Window, byDay = false): string {
   return `${dayText(from, years)} – ${dayText(last, true)}${time}`;
 }
 
-/**
- * The day that stands for a reporting month (YYYY-MM): today (undefined) in
- * the current month, else its last day.
- */
-export function dayOfMonth(
-  month: string,
-  now: Date = new Date()
-): string | undefined {
-  const current = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Berlin',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  })
-    .format(now)
-    .slice(0, 7);
-  if (month === current) return undefined;
-  const [y, m] = month.split('-').map(Number);
-  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-}
-
-const NO_TEST_ACCOUNTS = 'Test accounts are left out.';
+/** Nothing in the data marks a test client that a person made by hand. */
+export const NO_TEST_ACCOUNTS =
+  'Automatic test accounts (@e2e.test) are left out. Test clients made by hand are counted.';
 /** What a figure does not cover, shown under it, one line each. */
 export const LIMITS = {
   refunds: [
@@ -87,7 +68,8 @@ export const LIMITS = {
   leads: [
     'Accounts without a claim or an enquiry are not counted.',
     'Spam that left an address is not recognised and still counts.',
-    'Test and staff accounts are left out.',
+    'Staff accounts are left out.',
+    NO_TEST_ACCOUNTS,
   ],
   revenue: [
     'Net amounts are calculated from the invoice total and can differ from Lexware by a cent.',

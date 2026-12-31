@@ -8,10 +8,21 @@
  * Every number is the length of a list of this file, so a counter always
  * opens exactly the records it counts. Days are calendar days in Berlin and
  * a threshold counts from its day on: released on a Monday with 7 days is
- * late on the next Monday.
+ * late on the next Monday. Claims of the automatic tests, and letters on
+ * them, are left out (services/test-claims.ts).
  */
 
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../utils/db';
 import { claimFilings } from '../drizzle/schema/claim-filings';
 import { claimRefilings } from '../drizzle/schema/claim-refilings';
@@ -33,6 +44,7 @@ import { OpsSettingsService } from './ops-settings';
 import { firmOriginals } from './paper-originals/state';
 import { todayBerlin } from './payout-flow/deadlines';
 import { refilingBlockedBy } from './refilings/blocked';
+import { testClaimIds } from './test-claims';
 import { logger, toErrorMeta } from '../utils/logger';
 import { whenTableExists } from '../utils/missing-table';
 
@@ -333,15 +345,17 @@ export class LawFirmMonitorService {
     postingDays: number,
     anyRecord: boolean
   ): Promise<MonitorCase[]> {
-    const [first, second] = await Promise.all([
+    const [test, first, second] = await Promise.all([
+      testClaimIds(),
       this.cases(firmId, today, postingDays, anyRecord),
       this.secondApplications(firmId, today, postingDays),
     ]);
-    return second.length
+    const all = second.length
       ? [...first, ...second].sort((a, b) =>
           a.releasedOn.localeCompare(b.releasedOn)
         )
       : first;
+    return all.filter((c) => !test.has(c.claimId));
   }
 
   /**
@@ -350,9 +364,10 @@ export class LawFirmMonitorService {
    * out to be no case letter. A file sent twice is stored once.
    */
   private static async letters(firmId: string): Promise<MonitorUpload[]> {
+    const test = [...(await testClaimIds())];
     const [channel, onCase] = await Promise.all([
-      this.channelLetters(firmId),
-      this.caseLetters(firmId),
+      this.channelLetters(firmId, test),
+      this.caseLetters(firmId, test),
     ]);
     return [...channel, ...onCase]
       .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt))
@@ -363,7 +378,10 @@ export class LawFirmMonitorService {
    * Uploads on the case page. The return channel files its letters to the
    * case too, under its own source: those are not counted again.
    */
-  private static async caseLetters(firmId: string): Promise<MonitorUpload[]> {
+  private static async caseLetters(
+    firmId: string,
+    test: string[]
+  ): Promise<MonitorUpload[]> {
     const rows = await db
       .select({
         id: claimCorrespondence.id,
@@ -379,6 +397,9 @@ export class LawFirmMonitorService {
       .where(
         and(
           eq(claimCorrespondence.lawFirmId, firmId),
+          test.length
+            ? notInArray(claimCorrespondence.claimId, test)
+            : undefined,
           eq(claimCorrespondence.direction, 'provider_in'),
           eq(claimCorrespondence.source, 'portal_upload'),
           sql`${users.role} is distinct from 'admin'`,
@@ -401,7 +422,8 @@ export class LawFirmMonitorService {
   }
 
   private static async channelLetters(
-    firmId: string
+    firmId: string,
+    test: string[]
   ): Promise<MonitorUpload[]> {
     const rows = await db
       .select({
@@ -416,6 +438,12 @@ export class LawFirmMonitorService {
       .where(
         and(
           eq(lawFirmLetters.lawFirmId, firmId),
+          test.length
+            ? or(
+                isNull(lawFirmLetters.claimId),
+                notInArray(lawFirmLetters.claimId, test)
+              )
+            : undefined,
           // Its uploads on a case are in the correspondence already.
           eq(lawFirmLetters.channel, 'firm_bulk'),
           sql`${lawFirmLetters.status} <> 'dismissed'`,

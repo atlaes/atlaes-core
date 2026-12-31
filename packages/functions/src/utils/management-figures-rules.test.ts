@@ -8,7 +8,6 @@ import {
   amountOf,
   changeText,
   comparisonText,
-  dayOfMonth,
   euros,
   queryOf,
   windowText,
@@ -99,7 +98,9 @@ describe('management figures', () => {
     expect(lines('pipeline')).toMatch(/no forecast by date/);
     expect(lines('pipeline')).toMatch(/old mandates/);
     for (const k of ['refunds', 'leads', 'revenue', 'pipeline'] as const) {
-      expect(lines(k)).toMatch(/Test (and staff )?accounts are left out/);
+      expect(lines(k)).toMatch(
+        /@e2e\.test\) are left out.*by hand are counted/
+      );
       const block = {
         refunds: 'Refund',
         leads: 'Lead',
@@ -116,13 +117,5 @@ describe('management figures', () => {
         )
       ).toContain(`<Limits lines={LIMITS.${k}} />`);
     }
-  });
-
-  it('takes today for the current month, else its last day', () => {
-    // Still December in UTC, January in Berlin.
-    const now = new Date('2026-12-31T23:30:00Z');
-    expect(dayOfMonth('2027-01', now)).toBeUndefined();
-    expect(dayOfMonth('2026-12', now)).toBe('2026-12-31');
-    expect(dayOfMonth('2026-02', now)).toBe('2026-02-28');
   });
 });
