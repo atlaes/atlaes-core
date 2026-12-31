@@ -40,7 +40,10 @@ import { claimRefilings } from '../drizzle/schema/claim-refilings';
 import { claimDocuments, claimsTable } from '../drizzle/schema/claims';
 import { clientUpdateTasks } from '../drizzle/schema/client-updates';
 import { drvObjections } from '../drizzle/schema/drv-objections';
-import { drvRejections } from '../drizzle/schema/drv-rejections';
+import {
+  drvRejectionMessages,
+  drvRejections,
+} from '../drizzle/schema/drv-rejections';
 import { identityCorrections } from '../drizzle/schema/identity-corrections';
 import { opsSettings } from '../drizzle/schema/ops-settings';
 import { payoutDecisions, payoutReleases } from '../drizzle/schema/payout';
@@ -51,7 +54,9 @@ import { ClientUpdatesService } from '../services/client-updates';
 import { claimCase } from '../services/client-updates/case-columns';
 import { addDays } from '../services/client-updates/schedule';
 import { hasRecordedRejection } from '../services/drv-rejections/lookup';
+import { ClaimsListService } from '../services/claims-list';
 import { filingsOf } from '../services/filings';
+import { refilingObjections } from '../services/filings/rejections';
 import { LawFirmService } from '../services/law-firm';
 import { OpsSettingsService } from '../services/ops-settings';
 import { todayBerlin } from '../services/payout-flow/deadlines';
@@ -739,6 +744,79 @@ describe('what must wait', () => {
       expect((await firmPosted(c.id)).status).toBe(200);
       expect(await postedTask(c.id)).toBeUndefined();
       expect((await view(c.id)).updatesHeld).toBeNull();
+    }
+  );
+
+  // One rule (filings/rejections.ts) for the release and for every screen.
+  it.each([
+    ['no objection', null, null, null],
+    ['decided against one', 'no_objection', null, null],
+    ['under review', 'under_review', null, null],
+    ['submitted, without a record', 'objection_submitted', null, null],
+    ['pending', 'objection_submitted', 'pending', null],
+    ['upheld', 'objection_submitted', 'resolved', 'upheld'],
+    ['partly upheld', 'objection_submitted', 'resolved', 'partly_upheld'],
+    ['rejected', 'objection_submitted', 'resolved', 'rejected'],
+    ['withdrawn', 'objection_submitted', 'resolved', 'withdrawn'],
+    ['ended in another way', 'objection_submitted', 'resolved', 'other'],
+    ['another way, then "no objection"', 'no_objection', 'resolved', 'other'],
+  ] as const)(
+    'objection %s: the screens say what the release does',
+    async (_, disposition, state, outcome) => {
+      const c = await ready();
+      const [r] = await db
+        .update(drvRejections)
+        .set({ disposition })
+        .where(eq(drvRejections.claimId, c.id))
+        .returning();
+      if (state)
+        await db.insert(drvObjections).values({
+          rejectionId: r.id,
+          state,
+          ...(outcome ? { outcome, outcomeOn: today } : {}),
+        });
+      const place = async () =>
+        (await ClaimsListService.list({ ids: [c.id] })).claims[0].work;
+      const problems = (await view(c.id)).refiling.problems;
+      const why = await refilingObjections(c.id);
+      const work = await place();
+      // The message to the client that announces the new application.
+      const text = await w.call(
+        'manager',
+        'POST',
+        `/admin/rejections/${r.id}/message`,
+        { promisedDate: addDays(today, 20) }
+      );
+      const draft = text.body.rejection?.message?.draft;
+      const [written] = await db
+        .select({ kind: drvRejectionMessages.kind })
+        .from(drvRejectionMessages)
+        .where(eq(drvRejectionMessages.rejectionId, r.id));
+      const sent =
+        written?.kind === 'waiting_period'
+          ? await w.call(
+              'manager',
+              'POST',
+              `/admin/rejections/${r.id}/message/send`,
+              { version: draft.version }
+            )
+          : null;
+
+      const goes = (await release(c.id)).status === 200;
+      expect(problems).toEqual(why);
+      expect(why).toHaveLength(goes ? 0 : 1);
+      expect(work.stage === 'New application to prepare').toBe(goes);
+      if (!goes) expect(work.reason).not.toMatch(/Possible since/);
+      if (sent)
+        expect(
+          /announces a new application/.test(sent.body.problems.join())
+        ).toBe(!goes);
+      if (['under_review', 'other'].includes(outcome ?? disposition ?? ''))
+        expect(sent).not.toBeNull();
+      if (goes)
+        expect((await place()).stage).toBe(
+          'New application: released, not downloaded'
+        );
     }
   );
 

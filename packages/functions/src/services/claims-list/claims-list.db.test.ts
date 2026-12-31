@@ -10,7 +10,11 @@ import { AuthService } from '../../utils/auth';
 import { claimsTable, contractWithdrawals } from '../../drizzle/schema/claims';
 import { clientRequests } from '../../drizzle/schema/client-requests';
 import { correctionHolds } from '../../drizzle/schema/correction-holds';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
+import { claimRefilings } from '../../drizzle/schema/claim-refilings';
+import { drvObjections } from '../../drizzle/schema/drv-objections';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
+import { formatLongDate } from '../client-updates/schedule';
 import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions';
 import { identityWindows } from '../../drizzle/schema/identity-windows';
 import { payoutDecisions, payoutReleases } from '../../drizzle/schema/payout';
@@ -655,6 +659,66 @@ describe('cases from the review', () => {
         'vividius',
         'New application: downloaded, not posted',
       ]);
+    });
+  });
+
+  it('a second application has its own dates, whatever the first says', async () => {
+    await only(posted, {}, async (id) => {
+      const [r] = await rejection('Only', {
+        nextAction: 'schedule_resubmission',
+        resubmitFrom: today,
+      }).returning();
+      const refiling = { claimId: id, rejectionId: r.id };
+      await db.insert(claimRefilings).values({ ...refiling });
+      expect((await place())[0]).toBe('preparation');
+      const set = (over: Partial<typeof claimRefilings.$inferInsert>) =>
+        db
+          .update(claimRefilings)
+          .set(over)
+          .where(eq(claimRefilings.claimId, id));
+      await set({ state: 'released', releasedAt: at(inDays(-2)) });
+      expect(await place()).toEqual([
+        'vividius',
+        'New application: released, not downloaded',
+      ]);
+      await set({ downloadedAt: at(inDays(-1)) });
+      expect(await place()).toEqual([
+        'vividius',
+        'New application: downloaded, not posted',
+      ]);
+      // Posted: the office has it since then, and the rejection is over.
+      await set({ state: 'filed' });
+      await db.insert(claimFilings).values({
+        claimId: id,
+        number: 2,
+        filedOn: inDays(-1),
+        releasedAt: at(inDays(-2)),
+        answeredRejections: [r.id],
+      });
+      expect(await place()).toEqual(['office', 'Waiting for the decision']);
+      const { reason } = await workOf('Only');
+      expect(reason).toContain(formatLongDate(inDays(-1)));
+      // The next rejection is a new one.
+      await rejection('Only', { state: 'possible', recordedAt: null });
+      expect((await place())[1]).toBe('Possible rejection to check');
+    });
+  });
+
+  it('an objection is decided once its outcome is recorded', async () => {
+    await only(posted, {}, async () => {
+      const [r] = await rejection('Only', {
+        disposition: 'objection_submitted',
+      }).returning();
+      const [o] = await db
+        .insert(drvObjections)
+        .values({ rejectionId: r.id, state: 'pending' })
+        .returning();
+      expect(await place()).toEqual(['office', 'Objection submitted']);
+      await db
+        .update(drvObjections)
+        .set({ state: 'resolved', outcome: 'rejected', outcomeOn: today })
+        .where(eq(drvObjections.id, o.id));
+      expect(await place()).toEqual(['office', 'Objection decided']);
     });
   });
 

@@ -33,10 +33,8 @@ import {
   formatLongDate,
 } from '../services/client-updates/schedule';
 import { ObjectionsService } from '../services/objections';
-import {
-  hasPendingObjection,
-  objectionBlocksRefiling,
-} from '../services/objections/state';
+import { refilingObjections } from '../services/filings/rejections';
+import { hasPendingObjection } from '../services/objections/state';
 import { payoutDecisions } from '../drizzle/schema/payout';
 import { publishedStatuses } from '../services/drv-rejections/published';
 import {
@@ -542,18 +540,18 @@ describe('a decision the client uploaded', () => {
 describe('a second application', () => {
   it('waits for the review and the objection, not for the outcome', async () => {
     const { c, id } = await recorded();
-    expect(await objectionBlocksRefiling(c.id)).toBe(false);
+    expect(await refilingObjections(c.id)).toHaveLength(0);
     await reject(id, 'disposition', {
       version: (await rejection(id)).version,
       disposition: 'under_review',
       reason: null,
     });
-    expect(await objectionBlocksRefiling(c.id)).toBe(true);
+    expect(await refilingObjections(c.id)).toHaveLength(1);
     expect(await hasPendingObjection(c.id)).toBe(false);
     await file(id, inDays(-1));
-    expect(await objectionBlocksRefiling(c.id)).toBe(true);
+    expect(await refilingObjections(c.id)).toHaveLength(1);
     await outcome(id, 'withdrawn');
-    expect(await objectionBlocksRefiling(c.id)).toBe(false);
+    expect(await refilingObjections(c.id)).toHaveLength(0);
   });
 });
 

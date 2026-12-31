@@ -3,10 +3,17 @@
  * application may not go around because of an objection.
  */
 
-import type { DrvRejectionRow } from '../../drizzle/schema/drv-rejections';
+import { and, eq } from 'drizzle-orm';
+import type { DrvObjectionRow } from '../../drizzle/schema/drv-objections';
+import {
+  drvRejections,
+  type DrvRejectionRow,
+} from '../../drizzle/schema/drv-rejections';
 import type { IsoDate } from '../payout-flow/deadlines';
 import type { ObjectionOutcome } from '../../utils/objections';
 import type { Disposition } from '../../utils/rejections';
+import { db } from '../../utils/db';
+import { whenTableExists } from '../../utils/missing-table';
 import { objectionOf } from '../objections/state';
 
 /**
@@ -39,20 +46,58 @@ const BLOCKING_OUTCOMES: Record<ObjectionOutcome, string | null> = {
 
 /**
  * Why this rejection keeps the application from being filed again; null: it
- * does not. A filed objection counts until its outcome is recorded. Per
- * rejection: `objectionBlocksRefiling` (services/objections) is claim-wide
- * and does not look at the outcome.
+ * does not. A filed objection counts until its outcome is recorded. The one
+ * rule, for whoever has the rows already.
  */
-export async function blockingObjection(
+export function objectionBlocks(
+  r: Pick<DrvRejectionRow, 'disposition'>,
+  objection: Pick<DrvObjectionRow, 'state' | 'outcome'> | null
+): string | null {
+  if (
+    r.disposition === 'objection_submitted' &&
+    objection?.state === 'resolved' &&
+    objection.outcome
+  )
+    return BLOCKING_OUTCOMES[objection.outcome];
+  return (r.disposition && BLOCKING_OBJECTIONS[r.disposition]) || null;
+}
+
+export const blockingObjection = async (
   r: DrvRejectionRow,
   exec: any
-): Promise<string | null> {
-  if (r.disposition === 'objection_submitted') {
-    const objection = await objectionOf(r.id, exec);
-    if (objection?.state === 'resolved' && objection.outcome)
-      return BLOCKING_OUTCOMES[objection.outcome];
-  }
-  return (r.disposition && BLOCKING_OBJECTIONS[r.disposition]) || null;
+): Promise<string | null> =>
+  objectionBlocks(
+    r,
+    r.disposition === 'objection_submitted'
+      ? await objectionOf(r.id, exec)
+      : null
+  );
+
+/**
+ * The same for the claim: any recorded rejection counts, also one of an
+ * earlier application. Empty: no objection stops a second application.
+ */
+export async function refilingObjections(
+  claimId: string,
+  exec: any = db
+): Promise<string[]> {
+  const rows = await whenTableExists<DrvRejectionRow[]>(
+    () =>
+      exec
+        .select()
+        .from(drvRejections)
+        .where(
+          and(
+            eq(drvRejections.claimId, claimId),
+            eq(drvRejections.state, 'recorded')
+          )
+        ),
+    []
+  );
+  const reasons = await Promise.all(
+    rows.map((r) => blockingObjection(r, exec))
+  );
+  return [...new Set(reasons.filter((x): x is string => !!x))];
 }
 
 /**

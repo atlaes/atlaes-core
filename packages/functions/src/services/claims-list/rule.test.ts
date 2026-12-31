@@ -36,6 +36,7 @@ const rejection = (over: Partial<RejectionFacts> = {}): RejectionFacts => ({
   disposition: null,
   objectionDeadline: null,
   objection: null,
+  blocksRefiling: null,
   ...over,
 });
 const facts = (over: Partial<ClaimFacts> = {}): ClaimFacts => ({

@@ -8,7 +8,7 @@
  * full columns are read for one page only.
  */
 
-import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import {
   claimDocuments,
@@ -19,7 +19,10 @@ import {
   type ClaimSubmissionHold,
 } from '../../drizzle/schema/claims';
 import { correctionHolds } from '../../drizzle/schema/correction-holds';
+import { claimFilings } from '../../drizzle/schema/claim-filings';
+import { claimRefilings } from '../../drizzle/schema/claim-refilings';
 import { clientRequests } from '../../drizzle/schema/client-requests';
+import { drvObjections } from '../../drizzle/schema/drv-objections';
 import { drvRejections } from '../../drizzle/schema/drv-rejections';
 import { eligibilityDecisions } from '../../drizzle/schema/eligibility-decisions';
 import { identityWindows } from '../../drizzle/schema/identity-windows';
@@ -48,6 +51,7 @@ import {
   openPromiseOf,
   shownOfficeAction,
 } from '../client-updates/case-columns';
+import { objectionBlocks } from '../filings/rejections';
 import {
   NO_OWNER,
   ownerResolver,
@@ -216,6 +220,9 @@ async function loadRest(today: IsoDate) {
     windows,
     eligibility,
     rejections,
+    objections,
+    laterFilings,
+    refilings,
     requests,
     papers,
     releases,
@@ -276,6 +283,39 @@ async function loadRest(today: IsoDate) {
           .from(drvRejections)
           .where(inArray(drvRejections.state, ['possible', 'recorded']))
           .orderBy(desc(drvRejections.createdAt)),
+      []
+    ),
+    whenTableExists(
+      () =>
+        db
+          .select({
+            rejectionId: drvObjections.rejectionId,
+            state: drvObjections.state,
+            outcome: drvObjections.outcome,
+          })
+          .from(drvObjections),
+      []
+    ),
+    // The first filing is on the claim itself.
+    whenTableExists(
+      () =>
+        db
+          .select()
+          .from(claimFilings)
+          .where(gt(claimFilings.number, 1))
+          .orderBy(desc(claimFilings.number)),
+      []
+    ),
+    whenTableExists(
+      () =>
+        db
+          .select({
+            claimId: claimRefilings.claimId,
+            releasedAt: claimRefilings.releasedAt,
+            downloadedAt: claimRefilings.downloadedAt,
+          })
+          .from(claimRefilings)
+          .where(eq(claimRefilings.state, 'released')),
       []
     ),
     whenTableExists(
@@ -358,12 +398,28 @@ async function loadRest(today: IsoDate) {
   ]);
   const byClaim = <T extends { claimId: string | null }>(rows: T[]) =>
     groupBy(rows, (r) => r.claimId);
+  const answered = new Set(laterFilings.flatMap((f) => f.answeredRejections));
+  const objectionOf = new Map(objections.map((o) => [o.rejectionId, o]));
+  const blocked = new Map<string, string>();
+  for (const r of rejections) {
+    const why =
+      r.state === 'recorded' &&
+      objectionBlocks(r, objectionOf.get(r.id) ?? null);
+    if (why && r.claimId && !blocked.has(r.claimId))
+      blocked.set(r.claimId, why);
+  }
   return {
     tasks: byClaim(tasks),
     corrections: byClaim(corrections),
     windows: byClaim(windows),
     eligibility: byClaim(eligibility),
     rejections: byClaim(rejections),
+    /** Filed again after these: history. */
+    answered,
+    objectionOf,
+    blocked,
+    laterFilings: byClaim(laterFilings),
+    refilings: byClaim(refilings),
     requests: byClaim(requests),
     papers: byClaim(papers),
     releases: byClaim(releases),
@@ -431,40 +487,39 @@ function firstRelease(releases: ReleaseFacts[]): ReleaseFacts | null {
 }
 
 /**
- * The last time the application went to the firm and out to the office.
- * MERGE (lane X6, claim_filings / claim_refilings): the claim keeps the dates
- * of the FIRST application. Load both tables in `loadRest`, and here take
- * `postedOn` from the newest filing and the release and download from the
- * refiling in state 'released', before these columns.
+ * The last time the application went to the firm and out to the office. The
+ * claim keeps the dates of the first application; a second one has its own.
  */
 function lastSending(
   c: ClaimRow,
-  _rest: Rest
+  rest: Rest
 ): {
   releasedAt: Date | null;
   downloadedAt: Date | null;
   postedOn: IsoDate | null;
 } {
-  return {
-    releasedAt: c.releasedAt,
-    downloadedAt: c.downloadedAt,
-    postedOn:
-      berlin(c.lawFirmSubmittedAt ?? c.dispatchedAt) ?? c.submissionDate,
-  };
+  const filing = rest.laterFilings.get(c.id)?.[0];
+  const sent = filing
+    ? { ...filing, postedOn: filing.filedOn }
+    : {
+        releasedAt: c.releasedAt,
+        downloadedAt: c.downloadedAt,
+        postedOn:
+          berlin(c.lawFirmSubmittedAt ?? c.dispatchedAt) ?? c.submissionDate,
+      };
+  // Prepared again and with the firm now; not posted yet.
+  const { releasedAt, downloadedAt } = rest.refilings.get(c.id)?.[0] ?? sent;
+  return { releasedAt, downloadedAt, postedOn: sent.postedOn };
 }
 
 type RejectionRow = typeof drvRejections.$inferSelect;
 
-/**
- * Where the objection against a rejection stands.
- * MERGE (lane X7, drv_objections): load the rows in `loadRest` by rejection,
- * and return 'resolved' here when the row of `r.id` has that state.
- */
-function objectionOf(
-  r: RejectionRow,
-  _rest: Rest
-): RejectionFacts['objection'] {
-  return r.disposition === 'objection_submitted' ? 'submitted' : null;
+/** Where the objection against a rejection stands. */
+function objectionOf(r: RejectionRow, rest: Rest): RejectionFacts['objection'] {
+  if (r.disposition !== 'objection_submitted') return null;
+  return rest.objectionOf.get(r.id)?.state === 'resolved'
+    ? 'resolved'
+    : 'submitted';
 }
 
 /**
@@ -491,9 +546,13 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
   const window = rest.windows.get(c.id)?.[0] ?? null;
   const correction = rest.corrections.get(c.id)?.[0] ?? null;
   const rejections = rest.rejections.get(c.id) ?? [];
+  const current = rejections.filter((r) => !rest.answered.has(r.id));
   const rejection =
     // The decision counts, also when a second letter is not read yet.
-    rejections.find((r) => r.state === 'recorded') ?? rejections[0] ?? null;
+    current.find((r) => r.state === 'recorded') ??
+    current[0] ??
+    rejections[0] ??
+    null;
   const missing = rest.missing.get(c.id)?.[0] ?? null;
   // Old cases carry the state of the firm without every date.
   const inState = (...states: string[]) =>
@@ -570,6 +629,7 @@ function factsOf(c: ClaimRow, rest: Rest, today: IsoDate): ClaimFacts {
       disposition: rejection.disposition,
       objectionDeadline: rejection.objectionDeadline,
       objection: objectionOf(rejection, rest),
+      blocksRefiling: rest.blocked.get(c.id) ?? null,
     },
     money: {
       decisionOn: berlin(c.decisionReceivedAt),

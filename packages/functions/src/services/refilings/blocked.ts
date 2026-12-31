@@ -32,7 +32,7 @@ import { claimCase } from '../client-updates/case-columns';
 import { activeRequests } from '../client-requests/store';
 import { openCorrectionHold } from '../correction-hold-state';
 import { answeredRejections, filingsOf, type Filing } from '../filings';
-import { blockingObjection, filingOf } from '../filings/rejections';
+import { filingOf, refilingObjections } from '../filings/rejections';
 import { signaturesMissing } from '../identity-correction-state';
 import { drvPackClientFromClaim } from '../law-firm-pack';
 import { OpsSettingsService } from '../ops-settings';
@@ -194,27 +194,9 @@ export async function refilingIsOn(exec: any = db): Promise<boolean> {
   return releaseEnabled && !!letterText.trim();
 }
 
-/** Any rejection of the claim, also of an earlier application. */
-async function objections(claimId: string, exec: any): Promise<string[]> {
-  const rows: DrvRejectionRow[] = await exec
-    .select()
-    .from(drvRejections)
-    .where(
-      and(
-        eq(drvRejections.claimId, claimId),
-        eq(drvRejections.state, 'recorded')
-      )
-    );
-  const reasons = await Promise.all(
-    rows.map((r) => blockingObjection(r, exec))
-  );
-  return [...new Set(reasons.filter((x): x is string => !!x))];
-}
-
 /**
- * MERGE SEAM, lane X8 (sign again), which owns when a signature is out of
- * date: it extends `signaturesMissing`. The pack builder never stamps such a
- * signature; here the full application waits until the client signed again.
+ * The pack builder never stamps a signature that is out of date; here the
+ * full application waits until the client signed again.
  */
 export const signatureOutdated = (
   claimId: string,
@@ -272,7 +254,7 @@ export async function claimStops(
   if (claim.submissionHold) out.push('The claim is on hold');
   if (await openCorrectionHold(claim.id, exec))
     out.push('The claim is on hold for a correction: end that hold first');
-  out.push(...(await objections(claim.id, exec)));
+  out.push(...(await refilingObjections(claim.id, exec)));
   const paid = await paidOrDecided(claim.id, exec);
   if (paid) out.push(paid);
   const decision = await ClientUpdatesService.decisionState(claim.id, exec);

@@ -204,9 +204,8 @@ export async function objectionProblem(
   return (await laterDecision(r, exec)) ? UNCHECKED : null;
 }
 
-const recordedWith = (
+const withObjection = (
   claimId: string,
-  disposition: 'objection_submitted' | 'under_review',
   exec: any
 ): Promise<DrvRejectionRow[]> =>
   whenTableExists<DrvRejectionRow[]>(
@@ -218,7 +217,7 @@ const recordedWith = (
           and(
             eq(drvRejections.claimId, claimId),
             eq(drvRejections.state, 'recorded'),
-            eq(drvRejections.disposition, disposition)
+            eq(drvRejections.disposition, 'objection_submitted')
           )
         ),
     []
@@ -228,28 +227,17 @@ const recordedWith = (
  * An objection on this claim was filed and has no outcome yet, also one
  * filed before its updates existed. While it is pending, no ordinary
  * update, call or reminder may start. For the services that would start
- * one; a second application asks `objectionBlocksRefiling`.
+ * one. Whether an objection stops a second application is another question,
+ * with one answer: `refilingObjections` (services/filings/rejections.ts).
  */
 export async function hasPendingObjection(
   claimId: string,
   exec: any = db
 ): Promise<boolean> {
-  for (const r of await recordedWith(claimId, 'objection_submitted', exec))
+  for (const r of await withObjection(claimId, exec))
     if ((await objectionOf(r.id, exec))?.state !== 'resolved') return true;
   return false;
 }
-
-/**
- * No second application now: an objection is pending, or whether to object
- * is still under review. Reminders go on during a review, so they ask
- * `hasPendingObjection`.
- */
-export const objectionBlocksRefiling = async (
-  claimId: string,
-  exec: any = db
-): Promise<boolean> =>
-  (await hasPendingObjection(claimId, exec)) ||
-  (await recordedWith(claimId, 'under_review', exec)).length > 0;
 
 /**
  * Outcomes without a decision by the pension office: the rejection stands,

@@ -67,6 +67,8 @@ export interface RejectionFacts {
   objectionDeadline: IsoDate | null;
   /** An objection that was filed; 'resolved' once its outcome is known. */
   objection: 'submitted' | 'resolved' | null;
+  /** Why an objection keeps the claim from being filed again; null: none. */
+  blocksRefiling: string | null;
 }
 
 export type TransferStage =
@@ -366,9 +368,15 @@ function rejected(f: ClaimFacts): Placement | null {
   const objection = openObjection(r, f.today);
   if (f.releasedAgain && !f.stopped) {
     const again = atFirm(f, 'New application');
-    if (again) return { ...again, reason: list([again.reason, objection]) };
+    if (again)
+      return {
+        ...again,
+        reason: list([again.reason, r.blocksRefiling ?? objection]),
+      };
   }
-  if (r.nextAction === 'schedule_resubmission' && r.resubmitFrom)
+  // Announced only when nothing about an objection stops it.
+  const files = r.nextAction === 'schedule_resubmission' && !!r.resubmitFrom;
+  if (files && !r.blocksRefiling && r.resubmitFrom)
     return r.resubmitFrom > f.today
       ? at(
           'eligibility',
@@ -391,16 +399,19 @@ function rejected(f: ClaimFacts): Placement | null {
       ? ['Objection submitted', 'office']
       : r.objection === 'resolved'
         ? ['Objection decided', 'atlaes']
-        : r.nextAction === 'request_evidence'
-          ? ['Rejected: evidence needed', 'client']
-          : r.nextAction === 'refer'
-            ? ['Rejected: decision being assessed', 'atlaes']
-            : ['Rejected: to be explained to the client', 'atlaes'];
+        : files
+          ? ['Rejected: objection under review', 'atlaes']
+          : r.nextAction === 'request_evidence'
+            ? ['Rejected: evidence needed', 'client']
+            : r.nextAction === 'refer'
+              ? ['Rejected: decision being assessed', 'atlaes']
+              : ['Rejected: to be explained to the client', 'atlaes'];
   return at(
     'office',
     stage,
     waitingOn,
     why,
+    files && r.objection !== 'submitted' ? r.blocksRefiling : null,
     stage === 'Objection submitted' ? null : objection
   );
 }
