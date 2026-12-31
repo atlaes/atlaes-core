@@ -862,6 +862,13 @@
       "when": 1799007800000,
       "tag": "0136_optional_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1799009000000,
+      "tag": "0148_service_checks",
+      "breakpoints": true
     }
   ]
 }

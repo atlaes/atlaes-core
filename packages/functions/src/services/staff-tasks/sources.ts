@@ -1003,6 +1003,11 @@ export class StaffTaskSources {
         const { syncDecisionTask } = await import('../complaints/calls');
         return syncDecisionTask(exec, sourceId);
       }
+      case 'service_check': {
+        // Loaded on use: that file imports the store of this one.
+        const { syncCheckTask } = await import('../service-checks/tasks');
+        return syncCheckTask(exec, sourceId);
+      }
       case 'drv_objection': {
         const { refreshObjection } = await import('../objections/tasks');
         return refreshObjection(exec, { id: sourceId });
@@ -1148,6 +1153,10 @@ export class StaffTaskSources {
       const { ObjectionsService } = await import('../objections');
       return ObjectionsService.daily();
     });
+    await step('additional services', async () => {
+      const { syncOpenChecks } = await import('../service-checks/tasks');
+      return syncOpenChecks();
+    });
     const alerted = await alertOverdue().catch((error: unknown) => {
       logger.error('Overdue staff tasks not alerted', toErrorMeta(error));
       return null;
@@ -1182,6 +1191,8 @@ export const SOURCE_HINTS: Record<string, string> = {
     'It closes when a manager decides under “Complaints to the pension office” on the claim.',
   drv_objection:
     'It closes when the message is sent, the review is decided or the outcome is recorded under “DRV rejection” on the claim.',
+  service_check:
+    'It closes when you publish a finding or record the next step under “Additional services”.',
   outside_handoff:
     'It closes when the acknowledgement is recorded under Funds received.',
   lead: 'It closes when the enquiry is marked as replied or closed.',

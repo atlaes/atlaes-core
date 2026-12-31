@@ -1365,6 +1365,8 @@ export class PayoutFlowService {
         ...toErrorMeta(error),
       });
     }
+    const { decisionForChecks } = await import('../service-checks/tasks');
+    await decisionForChecks(claimId, actor?.id ?? null);
     await this.checkAmountMismatch(claimId).catch((error) =>
       logger.error('Payout: amount check failed', {
         claimId,

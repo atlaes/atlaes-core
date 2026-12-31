@@ -112,6 +112,11 @@ const TYPE_FILTERS: TypeFilter[] = [
     ],
   },
   {
+    key: 'additional_services',
+    label: 'Additional services',
+    types: ['additional_service_check'],
+  },
+  {
     key: 'drv_letters',
     label: 'DRV letters',
     types: [

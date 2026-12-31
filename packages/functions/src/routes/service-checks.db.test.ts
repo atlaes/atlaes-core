@@ -1,0 +1,570 @@
+/**
+ * "Other refunds from Germany" (migration 0148, launch task 129) against
+ * PostgreSQL.
+ *   pnpm vitest run src/routes/service-checks.db.test.ts
+ */
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { and, eq } from 'drizzle-orm';
+
+const mail = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../services/client-updates/emails/send', async (original) => ({
+  ...(await original<object>()),
+  sendClientUpdateEmail: mail,
+  sendTaskNoticeEmail: vi.fn(async () => true),
+}));
+
+import { db } from '../utils/db';
+import { AuthService } from '../utils/auth';
+import { withCustomerView } from '../utils/customer-view-context';
+import { claimsTable, claimWorkflowStates } from '../drizzle/schema/claims';
+import { employerSchemeEvidence } from '../drizzle/schema/employer-evidence';
+import { opsSettings } from '../drizzle/schema/ops-settings';
+import { payoutDecisions } from '../drizzle/schema/payout';
+import { payoutEmailLog } from '../drizzle/schema/payout-emails';
+import {
+  serviceCheckDocuments,
+  serviceChecks,
+} from '../drizzle/schema/service-checks';
+import { serviceEvents } from '../drizzle/schema/service-events';
+import { documents, employers } from '../drizzle/schema/shared';
+import { classifyFile } from '../services/closed-cases';
+import { contactHistoryOf } from '../services/contact-history/history';
+import { listOwnDocuments } from '../services/own-documents';
+import { clearOpsSettingsCache } from '../services/ops-settings';
+import { addDaysIso, todayBerlin } from '../services/payout-flow/deadlines';
+import { PayoutFlowService } from '../services/payout-flow';
+import { otherRefundsFor } from '../services/service-checks';
+import { decisionForChecks, taskKey } from '../services/service-checks/tasks';
+import { StaffTaskSources } from '../services/staff-tasks/sources';
+import { CHECK_TEXT_VERSION } from '../utils/service-check-texts';
+import { letterWorld } from '../test/letters';
+import { accountOtherRefunds, serviceChecksAdmin } from './service-checks';
+
+const w = letterWorld({
+  '/api/admin/service-checks': serviceChecksAdmin,
+  '/api/account/other-refunds': accountOtherRefunds,
+});
+const today = todayBerlin();
+const EMPLOYER = `Beispielwerk ${w.tag}`;
+let employerId = '';
+
+async function setting(value: object | null) {
+  await db.delete(opsSettings).where(eq(opsSettings.key, 'other_refunds'));
+  if (value)
+    await db.insert(opsSettings).values({ key: 'other_refunds', value });
+  clearOpsSettingsCache();
+}
+
+type Case = Awaited<ReturnType<typeof w.newCase>>;
+const newCase = (over: Partial<typeof claimsTable.$inferInsert> = {}) =>
+  w.newCase({
+    claimType: 'own_refund',
+    employerName: EMPLOYER,
+    employerNames: [EMPLOYER],
+    ...over,
+  });
+
+/** As this client: the shared helper knows one client only. */
+async function client(c: Case, method: string, path: string, body?: unknown) {
+  const { accessToken } = AuthService.generateTokens({
+    userId: c.userId,
+    email: `client-${c.userId}@example.com`,
+    emailVerified: true,
+    role: 'user',
+  });
+  const form = body instanceof FormData;
+  const res = await accountOtherRefunds.request(path, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(form ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: form ? body : body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+const view = async (c: Case) =>
+  (await client(c, 'GET', `/${c.id}`)).body.otherRefunds;
+
+function files(contents: string[], extra: Record<string, string> = {}) {
+  const form = new FormData();
+  for (const text of contents)
+    form.append(
+      'files',
+      new File([`%PDF-1.4 ${text}`], `${text}.pdf`, { type: 'application/pdf' })
+    );
+  for (const [k, v] of Object.entries(extra)) form.append(k, v);
+  return form;
+}
+const upload = async (c: Case, name = 'payslip') =>
+  (
+    await client(
+      c,
+      'POST',
+      `/${c.id}/files`,
+      files([name], { employer: EMPLOYER })
+    )
+  ).body.checkId as string;
+
+const staff = (
+  method: string,
+  path: string,
+  body?: unknown,
+  who: any = 'case_manager'
+) => w.call(who, method, `/admin/service-checks${path}`, body);
+const detail = async (id: string) => (await staff('GET', `/${id}`)).body.check;
+
+async function publish(id: string, over: object = {}) {
+  const seen = (await detail(id)).history.find((h: any) => h.byClient);
+  return staff('POST', `/${id}/findings`, {
+    outcome: 'indication',
+    scheme: 'company_pension',
+    needsDecision: true,
+    heading: 'Additional pension identified',
+    body: 'We found an indication of a company pension.',
+    seenHistoryId: seen?.id ?? null,
+    ...over,
+  });
+}
+/** Recorded and published the way staff do it. */
+const decide = async (c: Case) =>
+  (
+    await PayoutFlowService.recordDecision(
+      c.id,
+      {
+        file: new File([Buffer.from('%PDF-1.4\n%%EOF')], 'b.pdf', {
+          type: 'application/pdf',
+        }),
+        receivedAt: today,
+        refundAmountEur: 5000,
+        runExtraction: false,
+        publish: true,
+        source: 'admin',
+        confirmRefundDecision: true,
+      },
+      { id: w.ids.manager }
+    )
+  ).id;
+const task = (id: string) => w.taskOf(taskKey(id));
+
+beforeAll(async () => {
+  await w.start();
+  const [e] = await db
+    .insert(employers)
+    .values({
+      name: EMPLOYER,
+      kind: 'private_company',
+      aliases: [`BW ${w.tag}`],
+    })
+    .returning();
+  employerId = e.id;
+  await db.insert(employerSchemeEvidence).values({
+    employerId,
+    scheme: 'company_pension',
+    status: 'confirmed',
+    source: 'Test source',
+    verifiedOn: today,
+  });
+  await setting({ showCard: true });
+});
+afterEach(() => setting({ showCard: true }));
+afterAll(async () => {
+  await setting(null);
+  await db.delete(employers).where(eq(employers.id, employerId));
+  await w.stop();
+});
+
+it('shows nothing until a manager turns the card on', async () => {
+  const c = await newCase();
+  await setting(null);
+  expect(await view(c)).toBeNull();
+  const refused = await client(
+    c,
+    'POST',
+    `/${c.id}/files`,
+    files(['a'], { employer: EMPLOYER })
+  );
+  expect(refused.status).toBe(409);
+  expect(
+    await db.select().from(serviceChecks).where(eq(serviceChecks.claimId, c.id))
+  ).toHaveLength(0);
+});
+
+it('invites by employer only on evidence, by the exact name', async () => {
+  const c = await newCase();
+  expect((await view(c)).card.title).toBe(
+    `Could you have another pension from ${EMPLOYER}?`
+  );
+  expect(
+    (await view(await newCase({ employerNames: [`bw ${w.tag}`] }))).card.title
+  ).toContain(EMPLOYER);
+  const similar = await newCase({ employerNames: [`${EMPLOYER} Service`] });
+  expect((await view(similar)).card.title).toBe(
+    'Could you have another pension from your work in Germany?'
+  );
+  // Offered once, however often it is opened.
+  await view(c);
+  const events = await db
+    .select()
+    .from(serviceEvents)
+    .where(eq(serviceEvents.originClaimId, c.id));
+  expect(events.map((e: any) => e.event)).toEqual(['service_offered']);
+});
+
+it('offers nothing for a draft, a spouse claim, a stopped or a rejected claim', async () => {
+  for (const over of [
+    { claimType: 'surviving_spouse' },
+    { status: 'rejected' },
+    { caseType: 'bav_cashout' },
+  ])
+    expect(await view(await newCase(over))).toBeNull();
+  const draft = await newCase({ status: 'draft' });
+  expect((await client(draft, 'GET', `/${draft.id}`)).status).toBe(404);
+});
+
+it('"Maybe later" keeps the way back and changes nothing on the claim', async () => {
+  const c = await newCase();
+  const read = () => w.one(claimsTable, eq(claimsTable.id, c.id));
+  const before = await read();
+  expect((await client(c, 'POST', `/${c.id}/later`)).status).toBe(200);
+  expect(await read()).toEqual(before);
+  expect(await view(c)).toMatchObject({ later: true, canAsk: true });
+  expect(await upload(c)).toBeTruthy();
+  expect(await read()).toEqual(before);
+});
+
+it('one check, one task and one request event, however often it is sent', async () => {
+  const c = await newCase();
+  const [a, b] = await Promise.all([upload(c), upload(c)]);
+  expect(a).toBe(b);
+  await client(c, 'POST', `/${c.id}/help`, {
+    message: 'I remember a letter',
+    employer: EMPLOYER.toUpperCase(),
+  });
+  expect(
+    await db
+      .select()
+      .from(serviceChecks)
+      .where(eq(serviceChecks.userId, c.userId))
+  ).toHaveLength(1);
+  // The same file twice is one file.
+  expect(
+    await db
+      .select()
+      .from(serviceCheckDocuments)
+      .where(eq(serviceCheckDocuments.checkId, a))
+  ).toHaveLength(1);
+  const t = await task(a);
+  expect(t).toMatchObject({
+    status: 'open',
+    type: 'additional_service_check',
+    claimId: c.id,
+    sourceId: a,
+  });
+  const requested = await db
+    .select()
+    .from(serviceEvents)
+    .where(
+      and(
+        eq(serviceEvents.originClaimId, c.id),
+        eq(serviceEvents.event, 'service_requested')
+      )
+    );
+  expect(requested).toHaveLength(1);
+  // No further claim, and the invitation gives way to the check.
+  expect(
+    await db.select().from(claimsTable).where(eq(claimsTable.userId, c.userId))
+  ).toHaveLength(1);
+  const v = await view(c);
+  expect(v.card).toBeNull();
+  expect(v.checks).toMatchObject([
+    { stage: 'in_review', label: 'Review in progress', helpAsked: true },
+  ]);
+  // Its files are not among the application's.
+  expect(await listOwnDocuments(c.userId)).toEqual([]);
+  const list = (await staff('GET', '?list=work')).body.checks;
+  expect(list.map((x: any) => x.id)).toContain(a);
+});
+
+it('refuses files that are no PDF or picture', async () => {
+  const c = await newCase();
+  const form = new FormData();
+  form.append(
+    'files',
+    new File(['hello'], 'x.pdf', { type: 'application/pdf' })
+  );
+  expect((await client(c, 'POST', `/${c.id}/files`, form)).status).toBe(400);
+  expect(
+    (await client(c, 'POST', `/${c.id}/files`, new FormData())).status
+  ).toBe(400);
+  expect((await view(c)).checks).toEqual([]);
+});
+
+it('a payslip without a deduction, then evidence of the provider', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  const r = await publish(id, {
+    outcome: 'inconclusive',
+    scheme: 'unknown',
+    needsDecision: false,
+    heading: 'No clear result yet',
+    body: 'The payslip does not show it.',
+  });
+  expect(r.status).toBe(200);
+  expect((await view(c)).checks[0]).toMatchObject({
+    stage: 'inconclusive',
+    paragraphs: ['The payslip does not show it.'],
+    canAdd: true,
+  });
+  expect((await task(id)).status).toBe('done');
+  // More evidence: the same check and the same task again.
+  await client(
+    c,
+    'POST',
+    `/${c.id}/files`,
+    files(['provider'], { checkId: id })
+  );
+  expect((await task(id)).status).toBe('open');
+  expect((await view(c)).checks).toMatchObject([{ id, stage: 'in_review' }]);
+  expect((await publish(id)).status).toBe(200);
+  const d = await detail(id);
+  expect(d.findings).toHaveLength(2);
+  expect(d.scheme).toBe('company_pension');
+});
+
+it('does not publish over something staff have not seen', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  expect((await publish(id, { seenHistoryId: null })).status).toBe(409);
+});
+
+it('a private pension waits for the decision, and discloses nothing', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id);
+  const waiting = (await view(c)).checks[0];
+  expect(waiting).toMatchObject({
+    stage: 'waiting',
+    line: 'We can take the next step once your German pension refund has been approved.',
+    canTakeNextStep: false,
+  });
+  expect((await client(c, 'POST', `/checks/${id}/next-step`)).status).toBe(409);
+  expect((await task(id)).status).toBe('done');
+
+  const decisionId = await decide(c);
+  // Staff are brought back at once; the client's view is word for word the same.
+  const t = await task(id);
+  expect(t.status).toBe('open');
+  expect(t.title).toContain('Refund approved');
+  expect(t.detail).toContain('has not been told');
+  expect((await view(c)).checks[0]).toEqual(waiting);
+  const telling = await publish(id, {
+    body: 'Good news: your refund was approved. We can start.',
+  });
+  expect(telling.status).toBe(409);
+
+  // The review of the decision was opened to the client.
+  await db.insert(payoutEmailLog).values({
+    claimId: c.id,
+    template: 'E1A',
+    eventKey: `RI:${decisionId}`,
+    templateVersion: 'test',
+    recipient: 'client@example.com',
+  });
+  expect((await view(c)).checks[0]).toMatchObject({
+    stage: 'available',
+    label: 'Available now',
+    canTakeNextStep: true,
+  });
+  expect((await client(c, 'POST', `/checks/${id}/next-step`)).status).toBe(200);
+  expect((await view(c)).checks[0]).toMatchObject({
+    canTakeNextStep: false,
+    nextStepWanted: true,
+  });
+  // No order and no claim came out of it.
+  expect(
+    await db.select().from(claimsTable).where(eq(claimsTable.userId, c.userId))
+  ).toHaveLength(1);
+  // First the decision is settled, then the client's wish.
+  for (const status of ['open', 'done']) {
+    await staff('POST', `/${id}/steps`, { done: 'Called the client' });
+    expect((await task(id)).status).toBe(status);
+  }
+});
+
+it('a message that told the client counts as well', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id);
+  await decide(c);
+  await db.insert(claimWorkflowStates).values({
+    claimId: c.id,
+    state: 'submitted',
+    triggeredBy: 'admin',
+    metadata: { type: 'client_message', __tellsNews: 'decision' },
+  });
+  expect((await view(c)).checks[0].stage).toBe('available');
+});
+
+it('VBL goes on without the decision, each pension with its own check', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id);
+  const made = await staff('POST', `/claims/${c.id}`, {
+    employer: EMPLOYER,
+    scheme: 'vbl',
+    note: 'The payslip shows VBL too',
+  });
+  expect(made.status).toBe(200);
+  const vbl = made.body.checkId;
+  const again = await staff('POST', `/claims/${c.id}`, {
+    employer: EMPLOYER,
+    scheme: 'vbl',
+    note: 'Once more',
+  });
+  expect(again.status).toBe(409);
+  const next = {
+    outcome: 'next_step',
+    scheme: 'vbl',
+    nextAction: 'Prepare the VBL claim',
+    nextActionOn: addDaysIso(today, 3),
+  };
+  expect((await publish(vbl, next)).status).toBe(400);
+  expect((await publish(vbl, { ...next, needsDecision: false })).status).toBe(
+    200
+  );
+  expect(await task(vbl)).toMatchObject({
+    status: 'open',
+    dueDate: addDaysIso(today, 3),
+    detail: 'Prepare the VBL claim',
+  });
+  const stages = Object.fromEntries(
+    (await view(c)).checks.map((x: any) => [x.id, x.stage])
+  );
+  expect(stages).toEqual({ [id]: 'waiting', [vbl]: 'available' });
+  // A check about one pension does not turn into another.
+  expect((await publish(id, { ...next, needsDecision: false })).status).toBe(
+    409
+  );
+});
+
+it('goes on after the refund claim is closed', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await db
+    .update(claimsTable)
+    .set({ status: 'completed' })
+    .where(eq(claimsTable.id, c.id));
+  const [doc] = await db
+    .select({ key: documents.s3Key })
+    .from(serviceCheckDocuments)
+    .innerJoin(documents, eq(documents.id, serviceCheckDocuments.documentId))
+    .where(eq(serviceCheckDocuments.checkId, id));
+  expect(await classifyFile(doc.key)).toEqual({ claimIds: [c.id], open: true });
+  expect((await publish(id)).status).toBe(200);
+  expect((await staff('POST', `/${id}/close`, { reason: 'Done' })).status).toBe(
+    200
+  );
+  expect((await classifyFile(doc.key)).open).toBe(false);
+  expect((await task(id)).status).not.toBe('open');
+  // Checks stay visible with the card off; nothing new can be asked.
+  await setting(null);
+  expect(await view(c)).toMatchObject({
+    card: null,
+    canAsk: false,
+    checks: [{ stage: 'closed', canAdd: false }],
+  });
+});
+
+it('another client and the caller see nothing', async () => {
+  const c = await newCase();
+  const other = await newCase();
+  const id = await upload(c);
+  await publish(id, {
+    scheme: 'vbl',
+    outcome: 'next_step',
+    needsDecision: false,
+    nextAction: 'x',
+    nextActionOn: today,
+  });
+  expect((await client(other, 'POST', `/checks/${id}/next-step`)).status).toBe(
+    404
+  );
+  const form = files(['mine'], { checkId: id });
+  expect((await client(other, 'POST', `/${other.id}/files`, form)).status).toBe(
+    404
+  );
+  // Whatever claim is named, the account answers for its own.
+  expect(
+    (await client(other, 'GET', `/${c.id}`)).body.otherRefunds.checks
+  ).toEqual([]);
+  expect((await staff('GET', `/${id}`, undefined, 'caller')).status).toBe(403);
+  expect((await staff('GET', '', undefined, 'client')).status).toBe(403);
+});
+
+it('a staff view of the account records no offer', async () => {
+  const c = await newCase();
+  const seen = await withCustomerView(
+    { claimId: c.id, viewerId: w.ids.manager },
+    () => otherRefundsFor(c.userId, c.id)
+  );
+  expect(seen?.card).toBeTruthy();
+  expect(
+    await db
+      .select()
+      .from(serviceEvents)
+      .where(eq(serviceEvents.originClaimId, c.id))
+  ).toHaveLength(0);
+});
+
+it('gives the German e-mail to clients only with a current approval', async () => {
+  const c = await newCase();
+  const approval = (textVersion: string) => ({
+    showCard: true,
+    emailApproval: { textVersion, note: 'Approved in a test today' },
+  });
+  expect((await view(c)).email).toBeNull();
+  await setting(approval('older text'));
+  expect((await view(c)).email).toBeNull();
+  await setting(approval(CHECK_TEXT_VERSION));
+  expect((await view(c)).email.subject).toContain('Altersversorgung');
+  const id = await upload(c);
+  expect((await detail(id)).email.body).toContain(EMPLOYER);
+});
+
+it('is in the one contact history, links only a claim of this client', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id);
+  const history = await contactHistoryOf(c.userId);
+  expect(history!.entries.map((e) => [e.code, e.direction])).toEqual(
+    expect.arrayContaining([
+      ['check_files_added', 'in'],
+      ['check_finding_published', 'out'],
+    ])
+  );
+  const other = await newCase({ caseType: 'bav_cashout' });
+  expect(
+    (await staff('POST', `/${id}/link`, { linkedClaimId: other.id })).status
+  ).toBe(400);
+  expect(
+    (await staff('POST', `/${id}/link`, { linkedClaimId: c.id })).status
+  ).toBe(400);
+});
+
+it('the daily check finds a decision the event missed; no e-mail to a client', async () => {
+  const c = await newCase();
+  const id = await upload(c);
+  await publish(id);
+  await db.insert(payoutDecisions).values({
+    claimId: c.id,
+    receivedAt: today,
+    clientReviewBy: addDaysIso(today, 14),
+    objectionDeadline: addDaysIso(today, 30),
+    publishedAt: new Date(),
+  });
+  expect((await task(id)).status).toBe('done');
+  await StaffTaskSources.daily();
+  expect((await task(id)).status).toBe('open');
+  expect(mail).not.toHaveBeenCalled();
+});
