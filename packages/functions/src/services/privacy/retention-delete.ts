@@ -67,12 +67,20 @@ const uuids = (ids: string[]) =>
     sql`, `
   );
 
-/** One deletion at a time, and nobody adds a hold or a request meanwhile. */
-export async function lockRules(tx: Tx): Promise<void> {
-  await tx.execute(sql`set local lock_timeout = '15s'`);
+/**
+ * First step of setting an item aside: a deletion that is running ends
+ * first, and the next one starts after this is saved and sees it.
+ */
+export async function waitForDeletion(tx: Tx): Promise<void> {
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtext('shared.retention_deletions'))`
   );
+}
+
+/** One deletion at a time, and nobody adds a hold or a request meanwhile. */
+export async function lockRules(tx: Tx): Promise<void> {
+  await tx.execute(sql`set local lock_timeout = '15s'`);
+  await waitForDeletion(tx);
   await tx.execute(
     sql`lock table shared.retention_holds, shared.privacy_requests, shared.retention_closures, shared.retention_given_up, shared.privacy_periods in share mode`
   );
@@ -137,8 +145,10 @@ async function claimsOf(tx: Tx, item: RetentionBatchItemRow) {
 }
 
 /**
- * What a manager set aside in the same run or in a later one, as
- * `table:id`. It never goes with another item, whatever used it before.
+ * What a manager set aside, as `table:id`: in this run, in any run that is
+ * still open, in a later run, or anywhere after this run was approved. It is
+ * never deleted. Read after lockRules: a manager who sets something aside
+ * takes the same lock (waitForDeletion).
  */
 async function setAsideSince(
   tx: Tx,
@@ -156,7 +166,11 @@ async function setAsideSince(
         eq(retentionBatchItems.state, 'set_aside'),
         or(
           eq(retentionBatches.id, batch.id),
-          gte(retentionBatches.preparedAt, batch.preparedAt)
+          eq(retentionBatches.status, 'prepared'),
+          gte(retentionBatches.preparedAt, batch.preparedAt),
+          batch.decidedAt
+            ? gte(retentionBatchItems.setAsideAt, batch.decidedAt)
+            : undefined
         )
       )
     );

@@ -1314,6 +1314,121 @@ describe('what another claim still uses', () => {
     expect(await traces([c.claimId])).toEqual(before);
   });
 
+  describe('set aside in an older run that is still open', () => {
+    /** Run 1 stays open, run 2 is approved. */
+    async function twoRuns() {
+      const c = await makeContract();
+      const older = (await RetentionService.prepare('annual', manager))!;
+      const quarterly = (await RetentionService.prepare('quarterly', manager))!;
+      const items = await db
+        .select()
+        .from(retentionBatchItems)
+        .where(
+          and(
+            inArray(retentionBatchItems.batchId, [older, quarterly]),
+            eq(retentionBatchItems.subjectId, c.claimId)
+          )
+        );
+      expect(items.length).toBeGreaterThan(1);
+      const batches = await approved([c.claimId]);
+      await setLive(true);
+      return { c, items, batches };
+    }
+    const approvedItem = async (batches: string[], key: string) =>
+      (
+        await db
+          .select()
+          .from(retentionBatchItems)
+          .where(
+            and(
+              inArray(retentionBatchItems.batchId, batches),
+              eq(retentionBatchItems.itemKey, key)
+            )
+          )
+      )[0].id;
+    const later = () => new Promise((r) => setTimeout(r, 300));
+    /** Holds the row until `go`; the work waits for it. */
+    async function held(row: any) {
+      let go = () => {};
+      const wait = new Promise<void>((r) => (go = r));
+      let locked = () => {};
+      const ready = new Promise<void>((r) => (locked = r));
+      const done = db.transaction(async (tx: any) => {
+        await tx.execute(row);
+        locked();
+        await wait;
+      });
+      await ready;
+      return async () => {
+        go();
+        await done;
+      };
+    }
+
+    it('after the approval of the newer one: everything stays', async () => {
+      const { c, items, batches } = await twoRuns();
+      for (const i of items)
+        await RetentionService.setAside(i.id, 'Keep this', manager);
+      const before = await traces([c.claimId]);
+      for (const b of batches) await run(b);
+      const log = await logOf(batches);
+      expect(log.map((l) => l.result)).toEqual(log.map(() => 'skipped'));
+      expect(await traces([c.claimId])).toEqual(before);
+      expect(eraseFile).not.toHaveBeenCalled();
+    });
+
+    it('still counts when that run is decided afterwards', async () => {
+      const { c, items, batches } = await twoRuns();
+      for (const i of items)
+        await RetentionService.setAside(i.id, 'Keep this', manager);
+      for (const b of new Set(items.map((i) => i.batchId)))
+        await RetentionService.dismiss(b, 'Not used', manager);
+      for (const b of batches) await run(b);
+      expect(await exists(claimsTable, c.claimId)).toBe(true);
+    });
+
+    it('while the deletion is running: the deletion waits and sees it', async () => {
+      const { c, items, batches } = await twoRuns();
+      const item = items.find((i) => i.class === 'contract_identity')!;
+      const release = await held(
+        sql`select 1 from shared.retention_batches where id = ${item.batchId} for update`
+      );
+      const setting = RetentionService.setAside(item.id, 'Keep', manager);
+      await later();
+      const deleting = deleteItem(
+        await approvedItem(batches, item.itemKey),
+        manager
+      );
+      await later();
+      await release();
+      await setting;
+      expect((await deleting).state).toBe('skipped');
+      expect(await exists(documents, c.passport.id)).toBe(true);
+    });
+
+    it('a deletion that began first ends before it is saved', async () => {
+      const { c, items, batches } = await twoRuns();
+      const item = items.find((i) => i.class === 'contract_identity')!;
+      const release = await held(
+        sql`select 1 from claims.claims where id = ${c.claimId} for update`
+      );
+      const order: string[] = [];
+      const deleting = deleteItem(
+        await approvedItem(batches, item.itemKey),
+        manager
+      ).then((r) => order.push(r.state));
+      await later();
+      const setting = RetentionService.setAside(item.id, 'Keep', manager).then(
+        () => order.push('set aside')
+      );
+      await later();
+      expect(order).toEqual([]);
+      await release();
+      await Promise.all([deleting, setting]);
+      expect(order).toEqual(['deleted', 'set aside']);
+    });
+  });
+
   it('a staff task of another claim that names this one stays', async () => {
     const c = await makeContract();
     const other = await second(c);

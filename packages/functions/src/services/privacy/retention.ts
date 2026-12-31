@@ -65,6 +65,7 @@ import { openMatters } from './open-matters';
 import { deletedByBatch } from './deletion-log';
 import { PrivacyPeriodsService } from './periods';
 import { loadCandidates, type Reader } from './retention-candidates';
+import { waitForDeletion } from './retention-delete';
 
 const PAGE = 50;
 const CHUNK = 500;
@@ -447,6 +448,7 @@ export class RetentionService {
     if (reason !== null && !text)
       throw invalid('Say why this item is set aside');
     await db.transaction(async (tx: any) => {
+      await waitForDeletion(tx);
       const [found] = await tx
         .select({ batchId: retentionBatchItems.batchId })
         .from(retentionBatchItems)

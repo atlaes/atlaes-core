@@ -43,7 +43,8 @@ export const DELETION_REASONS: Record<string, string> = {
   ...REASONS,
   period_changed: 'The period changed since the approval',
   records_kept: 'Records that are still kept would go with it',
-  set_aside: 'A manager set it aside in this run or in a later one',
+  set_aside:
+    'A manager set it aside in this run, in one that is still open, or later',
   reference_kept: 'Another record that is kept still refers to it',
   other_claim: 'A record of another claim would go with it',
   shared_kept: 'What another claim still uses was kept',
