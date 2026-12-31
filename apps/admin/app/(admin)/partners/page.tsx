@@ -33,6 +33,8 @@ import {
   inputClass,
 } from '@/components/ui';
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
+import { PartnerRegisterSection } from '@/components/PartnerRegisterSection';
+import { PartnerReportSection } from '@/components/PartnerReportSection';
 
 /**
  * Partner introductions (Johannes, 16 Dec 2026, "GPR partner attribution"
@@ -157,8 +159,11 @@ function PartnersContent() {
     <div>
       <PageHeader
         title="Partners"
-        subtitle="Introductions recorded by staff and imported from the old Wix sheets. An account takes the earliest one for its e-mail."
+        subtitle="The partners with their links and terms, what they brought, and introductions recorded by staff or imported from the old Wix sheets."
       />
+
+      <PartnerReportSection />
+      <PartnerRegisterSection />
 
       <section className="mb-10 max-w-3xl">
         <h2 className="mb-2 text-base font-semibold text-gray-900">

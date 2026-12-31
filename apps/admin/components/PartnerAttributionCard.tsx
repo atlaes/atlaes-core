@@ -10,6 +10,7 @@ import {
   type PartnerDef,
 } from '@/lib/partners-api';
 import { ManagerOnly } from '@/components/ManagerOnly';
+import { PartnerConflict } from '@/components/PartnerConflict';
 import {
   Button,
   ErrorText,
@@ -214,6 +215,8 @@ export function PartnerAttributionCard({
           </ol>
         </details>
       )}
+
+      <PartnerConflict claimId={claimId} conflicts={a.conflicts} />
 
       {editing && (
         <div className="space-y-3 rounded-md border border-gray-200 bg-white p-3">

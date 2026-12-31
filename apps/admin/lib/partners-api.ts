@@ -66,6 +66,15 @@ export interface ClaimAttribution {
     resolution?: AttributionResolution;
     staff?: StaffRecord[];
   } | null;
+  conflicts: PartnerConflictView[];
+}
+
+export interface PartnerConflictView {
+  reasons: string[];
+  openedAt: string;
+  resolvedAt: string | null;
+  /** Managers only. */
+  resolution: string | null;
 }
 
 export interface StaffAttributionInput {

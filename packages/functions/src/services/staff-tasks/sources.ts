@@ -1048,6 +1048,11 @@ export class StaffTaskSources {
           await closeForSource(tx, { dedupeKeys: [payoutKey(sourceId)] }, by);
         });
       }
+      case 'partner_hold': {
+        // Loaded on use: that file imports this one's store.
+        const { syncPartnerConflictTask } = await import('../partner-holds');
+        return syncPartnerConflictTask(exec, sourceId);
+      }
       case 'possible_duplicate': {
         const { syncDuplicateTasks } =
           await import('../statement-import/duplicate-tasks');
@@ -1194,6 +1199,8 @@ export const SOURCE_HINTS: Record<string, string> = {
   internal_review:
     'It closes when a manager answers the question under “Internal reviews” on the claim.',
   privacy_request: 'It closes when a manager completes the privacy request.',
+  partner_hold:
+    'It closes when a manager decides on the conflict under “Partner” on the claim.',
   retention_batch:
     'It closes when a manager approves the trial run or marks it as not used.',
 };

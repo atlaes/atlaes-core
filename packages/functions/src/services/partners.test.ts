@@ -12,11 +12,10 @@ import { ClaimsApplicationService } from './claims-application';
 import {
   adoptUserPartner,
   creditFor,
-  currentQuarter,
   normalizePartner,
-  parseQuarter,
   partnerFromLeads,
 } from './partners';
+import { currentQuarter } from './partner-report';
 import { AuthService } from '../utils/auth';
 
 // Referral-partner tag (migration 0040, GPR_Creet_Page brief § 3).
@@ -98,15 +97,6 @@ describe('partner helpers', () => {
     expect(normalizePartner('evil')).toBeNull();
     expect(normalizePartner(42)).toBeNull();
     expect(normalizePartner(undefined)).toBeNull();
-  });
-
-  it('parses quarters', () => {
-    const q = parseQuarter('2026-q4');
-    expect(q?.quarter).toBe('2026-Q4');
-    expect(q?.from.toISOString()).toBe('2026-10-01T00:00:00.000Z');
-    expect(q?.to.toISOString()).toBe('2027-01-01T00:00:00.000Z');
-    expect(parseQuarter('2026-Q5')).toBeNull();
-    expect(currentQuarter(new Date('2026-12-07T10:00:00Z'))).toBe('2026-Q4');
   });
 });
 
@@ -374,6 +364,8 @@ describe('partner tag on leads, accounts and claims', () => {
       lawFirmFeeEur: '200.00',
       atlaesShareEur: '775.00',
       clientAmountEur: '9025.00',
+      receiptStatus: 'confirmed',
+      receiptStatusAt: now,
     };
     await testDb.insert(payoutReleases).values(release);
     // A cancelled release does not count.
@@ -395,12 +387,16 @@ describe('partner tag on leads, accounts and claims', () => {
     expect(res.status).toBe(200);
     const body: Json = await res.json();
     const sib = body.rows.find((r: Json) => r.partner === 'settleinberlin');
-    expect(sib.signedAgreements).toBeGreaterThanOrEqual(2);
-    expect(sib.pendingCases).toBeGreaterThanOrEqual(1);
-    expect(sib.completedRefunds).toBeGreaterThanOrEqual(1);
-    expect(sib.serviceFeeEur).toBeGreaterThanOrEqual(975);
+    expect(sib).toMatchObject({
+      persons: 1,
+      orders: 2,
+      pending: 1,
+      completed: 1,
+      // 975.00 with VAT; the cancelled release is not counted.
+      feeNetEur: '819.33',
+    });
     const creet = body.rows.find((r: Json) => r.partner === 'creet');
-    expect(creet.referredPersons).toBeGreaterThanOrEqual(2);
+    expect(creet.persons).toBeGreaterThanOrEqual(2);
 
     const bad = await app.request('/api/admin/partners/report?quarter=Q4', {
       headers: { Authorization: `Bearer ${token}` },

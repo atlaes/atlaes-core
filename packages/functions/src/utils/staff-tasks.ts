@@ -95,6 +95,13 @@ export const STAFF_TASK_TYPES = {
     capability: 'complaints.decide',
     targetWorkingDays: 0,
   },
+  // Who introduced the client is disputed (services/partner-holds.ts). The
+  // claim goes on meanwhile. No target in the handover: five days.
+  partner_conflict: {
+    label: 'Decide on a partner conflict',
+    capability: 'partners.manage',
+    targetWorkingDays: 5,
+  },
   // Something already went wrong: due the day it is found.
   payout_alert: {
     label: 'Payment check',
@@ -188,6 +195,7 @@ export const MANAGER_POOL_TYPES: StaffTaskType[] = [
   'rejection_review',
   'objection_deadline',
   'complaint_decision',
+  'partner_conflict',
 ];
 
 export const STAFF_TASK_STATUSES = ['open', 'done', 'cancelled'] as const;
@@ -216,7 +224,8 @@ export type StaffTaskSource =
   | 'privacy_request'
   | 'retention_batch'
   | 'office_action'
-  | 'outside_handoff';
+  | 'outside_handoff'
+  | 'partner_hold';
 
 export type StaffTaskAction =
   | 'created'

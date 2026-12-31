@@ -78,6 +78,7 @@ import {
 } from '../drizzle/schema/shared';
 import { logger, toErrorMeta } from '../utils/logger';
 import { adoptUserPartner, creditFor, normalizePartner } from './partners';
+import { refreshPartnerRegister } from './partner-register-store';
 import { abmeldungFields } from './abmeldung-ocr';
 import {
   isSurvivorClaim,
@@ -829,6 +830,7 @@ export class ClaimsApplicationService {
       // (first introduction) wins; else this claim's visits, which the
       // account then adopts. A different partner on this claim's visits is
       // noted for review, never credited.
+      await refreshPartnerRegister();
       const visit = creditFor(attribution);
       const [account] = await db
         .select({ partner: users.partner, placement: users.placement })

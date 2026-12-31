@@ -690,7 +690,7 @@ export default function ClaimDetailPage() {
 
             <PartnerAttributionCard
               claimId={claim.id}
-              wrap={(body, action) => <Section title="Partner" action={action}>{body}</Section>}
+              wrap={(body, action) => <Section id="partner" title="Partner" action={action}>{body}</Section>}
             />
 
             {isDrv && (

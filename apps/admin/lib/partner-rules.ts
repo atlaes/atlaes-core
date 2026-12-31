@@ -1,0 +1,97 @@
+import type {
+  CountedEvent,
+  PartnerLinkKind,
+  PartnerTermsRow,
+  TermsGap,
+  TermsView,
+} from './partner-register-api';
+
+/** Wording and small rules of the Partners page. Pure; tested in the backend. */
+
+export const KINDS = {
+  paid: 'Paid partner',
+  track: 'Counted only, no commission',
+  manual: 'Credited by staff',
+} as const;
+
+export const LINK_KINDS: Record<PartnerLinkKind, string> = {
+  entry_path: 'Link on our site',
+  placement: 'Widget placement beginning with',
+  utm_source_medium: 'Source with medium',
+  utm_source: 'Source',
+  landing_page: 'Partner page',
+  referrer_domain: 'Website',
+};
+
+export const EVENTS: Record<CountedEvent, string> = {
+  qualified_lead: 'A qualified enquiry',
+  order: 'An order',
+  refund_completed: 'A refund the client confirmed',
+};
+
+const GAPS: Record<TermsGap, string> = {
+  terms: 'no terms entered',
+  rate: 'rate',
+  counted_event: 'what counts',
+  start_date: 'start date',
+};
+
+type Rate = Pick<PartnerTermsRow, 'ratePercent' | 'rateEur'>;
+
+export function rateText(t: Rate): string | null {
+  if (t.ratePercent)
+    return `${t.ratePercent.replace(/\.?0+$/, '')}% of our service fee without VAT`;
+  if (t.rateEur) return `€${t.rateEur}`;
+  return null;
+}
+
+/** Never a rate that nobody entered. */
+export function termsText(t: TermsView): string {
+  if (t.status === 'not_paid') return 'Counted only';
+  if (t.status === 'missing')
+    return `Terms missing: ${t.missing.map((m) => GAPS[m]).join(', ')}`;
+  return [rateText(t), t.countedEvent && EVENTS[t.countedEvent]]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** The version that applies today, per placement; others are history. */
+export function termsState(
+  row: PartnerTermsRow,
+  all: PartnerTermsRow[],
+  today: string
+): 'withdrawn' | 'no start date' | 'from later' | 'current' | 'earlier' {
+  if (row.withdrawnAt) return 'withdrawn';
+  if (!row.startsOn) return 'no start date';
+  if (row.startsOn > today) return 'from later';
+  const newer = all.some(
+    (t) =>
+      t.id !== row.id &&
+      !t.withdrawnAt &&
+      t.placement === row.placement &&
+      !!t.startsOn &&
+      t.startsOn <= today &&
+      (t.startsOn > row.startsOn! ||
+        (t.startsOn === row.startsOn && t.createdAt > row.createdAt))
+  );
+  return newer ? 'earlier' : 'current';
+}
+
+/** "2026-Q4" and the seven quarters before it. */
+export function recentQuarters(today: string, count = 8): string[] {
+  const [year, month] = today.split('-').map(Number);
+  const n = year * 4 + Math.ceil(month / 3) - 1;
+  return Array.from({ length: count }, (_, i) => {
+    const q = n - i;
+    return `${Math.floor(q / 4)}-Q${(q % 4) + 1}`;
+  });
+}
+
+/** Short name for a new partner: small letters and digits. */
+export const shortName = (label: string): string =>
+  label
+    .normalize('NFD')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toLowerCase()
+    .replace(/^\d+/, '')
+    .slice(0, 40);
