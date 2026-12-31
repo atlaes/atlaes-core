@@ -20,6 +20,7 @@ import {
   gt,
   inArray,
   isNotNull,
+  isNull,
   ne,
   notExists,
   or,
@@ -94,7 +95,9 @@ const fits = (built: Content | undefined, now: Content): boolean =>
  * Of these claims, those with a recorded posting date, whoever recorded it:
  * staff can do it without the law firm's portal, and then only the date
  * says so. Not while a full second application is being prepared after a
- * rejection: that one needs signatures that are right today.
+ * rejection: that one needs signatures that are right today. And not on
+ * the direct route: there the recorded dispatch says it, and that asks
+ * whether the pack was sent before a change.
  */
 export function postedByDate(
   claimIds: string[],
@@ -139,6 +142,10 @@ export function postedByDate(
             and(
               inArray(claimCase.id, claimIds),
               isNotNull(claimCase.submissionDate),
+              or(
+                isNull(claimCase.handlingRoute),
+                ne(claimCase.handlingRoute, 'direct')
+              ),
               notExists(fullRefiling)
             )
           );

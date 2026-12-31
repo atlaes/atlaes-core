@@ -1209,6 +1209,38 @@ describe('a signature only stands on what the client signed', () => {
       ).toContain('Sent with the old details: decide how to correct it');
     });
 
+    it('asks the same when staff entered the posting date first', async () => {
+      const id = await changed();
+      const posted = await call(
+        'manager',
+        'POST',
+        `/api/admin/client-updates/claims/${id}/submitted`,
+        { submissionDate: day(6) }
+      );
+      expect(posted.status, JSON.stringify(posted.body)).toBe(200);
+      expect(await packOutOfDate(id)).toBe(true);
+      const dispatch = (more: object) =>
+        call(
+          'manager',
+          'POST',
+          `/api/admin/direct-submission/claims/${id}/dispatch`,
+          { sender: 'Office', method: 'post', date: day(6), ...more }
+        );
+      const plain = await dispatch({});
+      expect(plain.status).toBe(409);
+      expect(plain.body.error).toMatch(/out of date/);
+      expect((await dispatch({ sentOutdated: true })).status).toBe(400);
+      expect((await send(id, day(4))).status).toBe(409);
+      expect((await send(id, day(6))).status).toBe(200);
+      const tasks = await db
+        .select()
+        .from(staffTasks)
+        .where(eq(staffTasks.claimId, id));
+      expect(
+        tasks.find((t) => t.dedupeKey === `direct_sent_outdated:${id}`)
+      ).toMatchObject({ status: 'open', priority: 'urgent' });
+    });
+
     it('takes the day of the change itself', async () => {
       expect((await send(await changed(), day(5))).status).toBe(200);
     });
