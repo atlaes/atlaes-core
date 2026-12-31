@@ -13,11 +13,16 @@ import {
   newPartnerSchema,
   partnerChangeSchema,
   partnerRegisterView,
+  refreshPartnerRegister,
   removePartnerLink,
   termsSchema,
   withdrawPartnerTerms,
   type ChangeResult,
 } from '../services/partner-register-store';
+import {
+  SourceListError,
+  checkSourceList,
+} from '../services/partner-source-check';
 import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 
@@ -33,6 +38,8 @@ import { logger, toErrorMeta } from '../utils/logger';
  *   POST   /manage/:id/terms              a new version of the terms
  *   POST   /manage/:id/terms/:termsId/withdraw { reason }
  *   POST   /claims/:id/conflict/decide { resolution }
+ *   POST   /source-check { csv }          compares a list of old sources
+ *                                         with the rules; stores nothing
  *
  *   Everyone who works on cases, without rates or figures:
  *   POST   /claims/:id/conflict { reason }
@@ -41,6 +48,7 @@ const router = new Hono();
 router.use('*', authMiddleware, requireRole('admin'));
 router.use('/manage', requireCapability('partners.manage'));
 router.use('/manage/*', requireCapability('partners.manage'));
+router.use('/source-check', requireCapability('partners.manage'));
 
 const actor = (c: Context) => (c.get('user') as { id: string }).id;
 
@@ -190,5 +198,21 @@ router.post(
     }
   }
 );
+
+router.post('/source-check', async (c) => {
+  const body = z
+    .object({ csv: z.string().max(5_000_000) })
+    .safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ success: false, error: 'Invalid' }, 400);
+  try {
+    await refreshPartnerRegister(true);
+    return c.json({ success: true, ...checkSourceList(body.data.csv) });
+  } catch (error) {
+    if (error instanceof SourceListError)
+      return c.json({ success: false, error: error.message }, 400);
+    logger.error('Source list check error:', toErrorMeta(error));
+    return c.json({ success: false, error: 'Failed to check the list' }, 500);
+  }
+});
 
 export default router;

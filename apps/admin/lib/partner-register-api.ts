@@ -58,6 +58,7 @@ export interface PartnerCounts {
   persons: number;
   personsCounted: number;
   guideOnly: number;
+  websiteOnly: number;
   orders: number;
   ordersCounted: number;
   pending: number;
@@ -156,3 +157,24 @@ export const flagPartnerConflict = (claimId: string, reason: string) =>
 
 export const decidePartnerConflict = (claimId: string, resolution: string) =>
   apiClient.post(`${BASE}/claims/${claimId}/conflict/decide`, { resolution });
+
+export interface SourceCheck {
+  counts: Record<
+    'total' | 'match' | 'differs' | 'undecidable' | 'websiteOnly',
+    number
+  >;
+  rows: Array<{
+    row: number;
+    evidence: string;
+    expected: string;
+    expectedPlacement: string;
+    found: string | null;
+    foundPlacement: string | null;
+    websiteOnly: boolean;
+    result: 'match' | 'differs' | 'undecidable';
+    notes: string[];
+  }>;
+}
+
+export const checkPartnerSources = async (csv: string): Promise<SourceCheck> =>
+  (await apiClient.post(`${BASE}/source-check`, { csv })).data;

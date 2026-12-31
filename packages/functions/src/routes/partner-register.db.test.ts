@@ -133,6 +133,7 @@ describe('partner register', () => {
       ],
       ['POST', '/manage/creet/terms', { rateEur: '20' }],
       ['GET', '/report'],
+      ['POST', '/source-check', { csv: 'Partner,Source\nCreet,creet' }],
     ];
     for (const [method, url, body] of tries) {
       expect((await call('case', method, url, body)).status, url).toBe(403);
@@ -264,6 +265,16 @@ describe('partner register', () => {
     expect(
       after.json.rows.find((r: Json) => r.partner === NEW).terms
     ).toMatchObject({ status: 'complete', ratePercent: '20.00' });
+  });
+
+  it('checks a source list and names missing columns', async () => {
+    const check = (csv: string) =>
+      call('manager', 'POST', '/source-check', { csv });
+    const ok = await check('Partner,Source\nCreet,creet\n');
+    expect(ok.json).toMatchObject({ success: true, counts: { match: 1 } });
+    const bad = await check('A,B\n1,2\n');
+    expect(bad.status).toBe(400);
+    expect(bad.json.error).toContain('Found: A, B.');
   });
 
   it('runs its migration twice without undoing an edit', async () => {

@@ -98,9 +98,10 @@ export const shortName = (label: string): string =>
 
 export const SIGNAL_RESULTS: Record<string, string> = {
   applied: 'this is the introduction that counts',
-  replaced: 'documented earlier, so it took the place of the other one',
+  replaced: 'better documented, so it took the place of the other one',
   earlier_date: 'same partner, the earlier day counts',
   same: 'same partner, nothing changed',
+  website_only: 'only the website the visitor came from, does not count',
   later: 'later, does not count',
   after_order: 'after the order, does not count',
   conflict: 'in question, for a manager to decide',
@@ -116,3 +117,9 @@ export const MILESTONES: Record<string, string> = {
   outcome: 'Decision',
   client_receipt: 'Client confirmed the money',
 };
+
+export const SOURCE_RESULTS = {
+  match: 'Agrees',
+  differs: 'Differs',
+  undecidable: 'Cannot be decided',
+} as const;

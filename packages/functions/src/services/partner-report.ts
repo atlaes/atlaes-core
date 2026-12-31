@@ -21,6 +21,7 @@ import { claimsTable, resolveCaseType } from '../drizzle/schema/claims';
 import { leads } from '../drizzle/schema/leads';
 import {
   partnerHolds,
+  refundIntroductions,
   type CountedEvent,
   type PartnerTermsRow,
 } from '../drizzle/schema/partners';
@@ -31,10 +32,11 @@ import { db } from '../utils/db';
 import { isE2eTestAddress } from '../utils/e2e';
 import { whenTableExists } from '../utils/missing-table';
 import { guideKeyForType, type LeadType } from './leads/config';
-import { knownPartnerId } from './partner-attribution';
+import { isWebsiteOnly, knownPartnerId } from './partner-attribution';
 import { partnerRegister, type PartnerDef } from './partner-register';
 import { allTerms } from './partner-register-store';
 import { todayBerlin, type IsoDate } from './payout-flow/deadlines';
+import { accountIntroduction, claimIntroduction } from './refund-introductions';
 
 export interface QuarterRange {
   /** `2026-Q4` */
@@ -144,6 +146,8 @@ export interface ContactFact {
   placement: string | null;
   on: IsoDate;
   guideOnly: boolean;
+  /** Known from the website the visitor came from alone. */
+  websiteOnly: boolean;
 }
 
 export interface ReleaseFact {
@@ -161,6 +165,7 @@ export interface ClaimFact {
   /** Ordered, and neither closed nor rejected today. */
   open: boolean;
   onHold: boolean;
+  websiteOnly: boolean;
   releases: ReleaseFact[];
 }
 
@@ -168,6 +173,8 @@ export interface PartnerCounts {
   persons: number;
   personsCounted: number;
   guideOnly: number;
+  /** Of the people: known from the website alone, so they earn nothing. */
+  websiteOnly: number;
   orders: number;
   ordersCounted: number;
   /** Ordered by the end of the quarter and still open today. */
@@ -219,6 +226,7 @@ export function buildPartnerReport(input: {
     placement: string | null;
     on: IsoDate;
     guideOnly: boolean;
+    websiteOnly: boolean;
   }
   const byPerson = new Map<string, ContactFact[]>();
   for (const c of input.contacts)
@@ -237,6 +245,10 @@ export function buildPartnerReport(input: {
       placement: credit.placement,
       on: first.on,
       guideOnly: !enquiries.length,
+      // One enquiry with a link or tag of this partner is enough.
+      websiteOnly: all
+        .filter((c) => c.partner === credit.partner)
+        .every((c) => c.websiteOnly),
     });
   }
   const heldPersons = new Set(
@@ -253,13 +265,17 @@ export function buildPartnerReport(input: {
     const done = claims.filter((c) =>
       c.releases.some((r) => within(r.receiptConfirmedOn))
     );
-    const counted = done.filter((c) => !c.onHold);
+    const counts = (c: ClaimFact) => !c.onHold && !c.websiteOnly;
+    const counted = done.filter(counts);
     return {
       persons: enquired.length,
-      personsCounted: enquired.filter(([id]) => !heldPersons.has(id)).length,
+      personsCounted: enquired.filter(
+        ([id, p]) => !heldPersons.has(id) && !p.websiteOnly
+      ).length,
       guideOnly: inQuarter.length - enquired.length,
+      websiteOnly: enquired.filter(([, p]) => p.websiteOnly).length,
       orders: ordered.length,
-      ordersCounted: ordered.filter((c) => !c.onHold).length,
+      ordersCounted: ordered.filter(counts).length,
       pending: claims.filter(
         (c) => c.open && !!c.orderedOn && c.orderedOn <= range.to
       ).length,
@@ -328,6 +344,7 @@ async function contactFacts(): Promise<ContactFact[]> {
         email: users.email,
         partner: users.partner,
         placement: users.placement,
+        attribution: users.attribution,
         at: users.createdAt,
       })
       .from(users),
@@ -338,6 +355,7 @@ async function contactFacts(): Promise<ContactFact[]> {
         type: leads.type,
         partner: leads.partner,
         placement: leads.placement,
+        attribution: leads.attribution,
         at: leads.createdAt,
       })
       .from(leads)
@@ -349,6 +367,7 @@ async function contactFacts(): Promise<ContactFact[]> {
         type: partnerIntroductions.channel,
         partner: partnerIntroductions.partner,
         placement: partnerIntroductions.placement,
+        attribution: partnerIntroductions.attribution,
         at: partnerIntroductions.introducedAt,
       })
       .from(partnerIntroductions)
@@ -366,6 +385,7 @@ async function contactFacts(): Promise<ContactFact[]> {
       email: string;
       partner: string | null;
       placement: string | null;
+      attribution: unknown;
       at: Date | null;
     },
     person: string | null | undefined,
@@ -383,6 +403,7 @@ async function contactFacts(): Promise<ContactFact[]> {
       placement: row.placement,
       on,
       guideOnly,
+      websiteOnly: isWebsiteOnly(accountIntroduction(row).matchedBy),
     });
   };
   for (const a of accounts) add(a, a.id, true, false);
@@ -406,6 +427,11 @@ async function claimFacts(): Promise<ClaimFact[]> {
       caseType: claimsTable.caseType,
       pensionType: claimsTable.pensionType,
       applicationId: claimsTable.applicationId,
+      attribution: claimsTable.attribution,
+      createdAt: claimsTable.createdAt,
+      accountPartner: users.partner,
+      accountPlacement: users.placement,
+      accountAttribution: users.attribution,
       placedAt: refundOrders.placedAt,
     })
     .from(claimsTable)
@@ -438,6 +464,20 @@ async function claimFacts(): Promise<ClaimFact[]> {
       )
     ).map((h) => h.claimId)
   );
+  const matchedBy = new Map(
+    (
+      await whenTableExists<{ claimId: string; matchedBy: string | null }[]>(
+        () =>
+          db
+            .select({
+              claimId: refundIntroductions.claimId,
+              matchedBy: refundIntroductions.matchedBy,
+            })
+            .from(refundIntroductions),
+        []
+      )
+    ).map((r) => [r.claimId, r.matchedBy])
+  );
   const byClaim = new Map<string, ReleaseFact[]>();
   for (const r of releases) {
     if (r.status === 'cancelled') continue;
@@ -469,6 +509,15 @@ async function claimFacts(): Promise<ClaimFact[]> {
           ['submitted', 'processing'].includes(c.status ?? '') &&
           !paid.some((r) => r.receiptConfirmedOn),
         onHold: held.has(c.id),
+        websiteOnly: isWebsiteOnly(
+          matchedBy.has(c.id)
+            ? matchedBy.get(c.id)
+            : claimIntroduction(c, {
+                partner: c.accountPartner,
+                placement: c.accountPlacement,
+                attribution: c.accountAttribution,
+              }).matchedBy
+        ),
         releases: paid,
       },
     ];

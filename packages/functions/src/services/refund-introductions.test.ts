@@ -89,6 +89,22 @@ describe('which introduction counts', () => {
     );
   });
 
+  it('prefers anything documented to the website alone, before the order', () => {
+    const site = (p: string, day: string) => ({
+      ...facts(p, day, 'visit'),
+      matchedBy: 'referrer_domain',
+    });
+    const old = site('expatica', '2026-01-01');
+    const tag = facts('creet', '2026-05-10', 'visit');
+    expect(compareIntroductions(old, tag, null)).toEqual({
+      result: 'replaced',
+      next: tag,
+    });
+    expect(result(old, tag, '2026-05-09')).toBe('after_order');
+    expect(result(tag, old)).toBe('website_only');
+    expect(result(old, site('iamexpat', '2026-05-10'))).toBe('later');
+  });
+
   it('compares days in Berlin', () => {
     const late = { ...current, introducedAt: '2026-05-10T22:30:00.000Z' };
     expect(result(late, facts('afarly', '2026-05-11'))).toBe('conflict');

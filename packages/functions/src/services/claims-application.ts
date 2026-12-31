@@ -833,6 +833,8 @@ export class ClaimsApplicationService {
       // noted for review, never credited.
       await refreshPartnerRegister();
       const visit = creditFor(attribution);
+      // First, so that a tagged visit also replaces a website-only credit.
+      await adoptUserPartner(userId, visit);
       const [account] = await db
         .select({ partner: users.partner, placement: users.placement })
         .from(users)
@@ -848,7 +850,6 @@ export class ClaimsApplicationService {
           `Account came through ${accountPartner}; this claim's visits name ${visit.partner}`
         );
       }
-      await adoptUserPartner(userId, visit);
       const storedAttribution = attribution
         ? { ...attribution, resolution: visit.attribution.resolution }
         : null;

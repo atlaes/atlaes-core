@@ -31,6 +31,7 @@ function Counts({ c, terms }: { c: PartnerCounts; terms: TermsView }) {
   return (
     <>
       <Td align="right">{counted(c.persons, c.personsCounted)}</Td>
+      <Td align="right">{c.websiteOnly}</Td>
       <Td align="right">{counted(c.orders, c.ordersCounted)}</Td>
       <Td align="right">{c.pending}</Td>
       <Td align="right">{counted(c.completed, c.completedCounted)}</Td>
@@ -79,10 +80,11 @@ export function PartnerReportSection() {
       ) : report.isError || !report.data ? (
         <ErrorText error={report.error} fallback="Could not load the report" />
       ) : (
-        <Table minWidth={1000}>
+        <Table minWidth={1100}>
           <TableHead>
             <Th>Partner</Th>
             <Th align="right">New people</Th>
+            <Th align="right">Website only</Th>
             <Th align="right">Orders</Th>
             <Th align="right">Pending</Th>
             <Th align="right">Refunds confirmed</Th>
@@ -115,10 +117,11 @@ export function PartnerReportSection() {
       )}
       <p className="mt-2 max-w-3xl text-xs text-gray-500">
         A person counts once, in the quarter of the first enquiry; asking for a
-        guide alone does not count. A refund counts on the day the client
-        confirmed that the money arrived. Our fee is without VAT and only covers
-        refunds that count. The platform does not record whether the fee was
-        collected: check that before you pay a partner.
+        guide alone does not count. Website only: no link, tag or placement of
+        the partner is known, so it earns no commission. A refund counts on the
+        day the client confirmed that the money arrived. Our fee is without VAT
+        and only covers refunds that count. The platform does not record whether
+        the fee was collected: check that before you pay a partner.
       </p>
     </section>
   );

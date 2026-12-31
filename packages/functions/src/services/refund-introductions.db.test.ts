@@ -188,6 +188,19 @@ describe('one introduction per refund', () => {
     });
   });
 
+  it('an imported row with a website alone replaces nobody', async () => {
+    const user = await person('import-site');
+    const claim = await order(user, visit('creet', '2026-06-01T10:00:00Z'));
+    const csv = `Received,Email,Page referrer,utm_source\n2026-02-01T09:00:00Z,${mail('import-site')},https://expatica.com/,\n`;
+    const done = await importLegacySheet(csv, 'leads', {
+      dryRun: false,
+      actorId: actor,
+    });
+    expect(done.accounts).toMatchObject({ conflict: 1, replaced: 0 });
+    expect(Object.values(done.accounts).every(Number.isInteger)).toBe(true);
+    expect((await claimOf(claim)).partner).toBe('creet');
+  });
+
   it('leaves an older imported row to a manager, and only once', async () => {
     const user = await person('import');
     const claim = await order(user, visit('creet', '2026-06-01T10:00:00Z'));
@@ -222,6 +235,28 @@ describe('one introduction per refund', () => {
       (await introduce('after', { introducedOn: '2026-02-02' })).outcome
     ).toBe('applied');
     expect((await claimOf(claim)).partner).toBe('afarly');
+  });
+
+  it('gives way from a website alone to a tagged visit', async () => {
+    const user = await person('website');
+    const site = (at: string) => ({
+      touches: [{ at, referrer: 'expatica.com', landingPage: '/' }],
+    });
+    const first = await order(user, site('2026-05-01T10:00:00Z'));
+    expect((await claimAttribution(first))!.introduction).toMatchObject({
+      partner: 'expatica',
+      matchedBy: 'referrer_domain',
+    });
+    const second = await order(user, visit('creet', '2026-06-01T10:00:00Z'));
+    expect((await claimAttribution(second))!.introduction).toMatchObject({
+      partner: 'creet',
+      matchedBy: 'utm_source',
+    });
+    const [account] = await db.select().from(users).where(eq(users.id, user));
+    expect(account.partner).toBe('creet');
+    // Another website later changes nothing.
+    const third = await order(user, site('2026-07-01T10:00:00Z'));
+    expect((await claimOf(third)).partner).toBe('creet');
   });
 
   it('corrects one refund, not a survivor claim or another service', async () => {

@@ -35,6 +35,7 @@ const contact = (o: Partial<ContactFact>): ContactFact => ({
   placement: 'creet',
   on: '2026-11-02',
   guideOnly: false,
+  websiteOnly: false,
   ...o,
 });
 const claim = (o: Partial<ClaimFact>): ClaimFact => ({
@@ -44,6 +45,7 @@ const claim = (o: Partial<ClaimFact>): ClaimFact => ({
   orderedOn: '2026-11-03',
   open: false,
   onHold: false,
+  websiteOnly: false,
   releases: [],
   ...o,
 });
@@ -164,6 +166,39 @@ describe('partner report', () => {
       completedCounted: 0,
       feeNetEur: '0.00',
       onHold: 1,
+    });
+  });
+
+  it('counts nothing that is known from the website alone', () => {
+    const r = build(
+      [
+        contact({ person: 'a', websiteOnly: true }),
+        contact({ person: 'b', websiteOnly: true, on: '2026-10-01' }),
+        contact({ person: 'b' }),
+      ],
+      [
+        claim({
+          person: 'a',
+          websiteOnly: true,
+          releases: [
+            {
+              receiptConfirmedOn: '2026-12-01',
+              closedUnconfirmedOn: null,
+              feeNetCents: 100,
+            },
+          ],
+        }),
+      ]
+    );
+    expect(r.creet).toMatchObject({
+      persons: 2,
+      personsCounted: 1,
+      websiteOnly: 1,
+      orders: 1,
+      ordersCounted: 0,
+      completed: 1,
+      completedCounted: 0,
+      feeNetEur: '0.00',
     });
   });
 

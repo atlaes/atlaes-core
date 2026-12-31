@@ -136,7 +136,8 @@ async function applyToAccount(
   );
   if (current === partner)
     return { outcome: 'already_credited', userId: user.id };
-  if (result === 'later' || result === 'conflict')
+  // An imported row that knows only the website never replaces a partner.
+  if (result === 'later' || result === 'website_only' || result === 'conflict')
     return {
       outcome: 'conflict',
       userId: user.id,

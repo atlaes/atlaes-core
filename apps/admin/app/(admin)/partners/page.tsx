@@ -35,6 +35,7 @@ import {
 import { ManagerOnlyPage } from '@/components/ManagerOnly';
 import { PartnerRegisterSection } from '@/components/PartnerRegisterSection';
 import { PartnerReportSection } from '@/components/PartnerReportSection';
+import { PartnerSourceCheck } from '@/components/PartnerSourceCheck';
 
 /**
  * Partner introductions (Johannes, 16 Dec 2026, "GPR partner attribution"
@@ -51,7 +52,7 @@ const OUTCOME: Record<ApplyOutcome, string> = {
     'No account with this e-mail yet: it takes this partner when it is created.',
   already_credited: 'The account already has this partner.',
   replaced:
-    'This introduction is earlier, so it took the place of the other partner',
+    'This introduction is earlier or better documented, so it took the place of the other partner',
   after_order:
     'Kept on file only: the client had already ordered before this introduction.',
   conflict: 'The account already has another partner',
@@ -168,6 +169,7 @@ function PartnersContent() {
 
       <PartnerReportSection />
       <PartnerRegisterSection />
+      <PartnerSourceCheck />
 
       <section className="mb-10 max-w-3xl">
         <h2 className="mb-2 text-base font-semibold text-gray-900">

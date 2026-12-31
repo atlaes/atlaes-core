@@ -1,4 +1,14 @@
-import { and, asc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../utils/db';
 import { logger } from '../utils/logger';
@@ -11,6 +21,7 @@ import { leads } from '../drizzle/schema/leads';
 import { claimsTable } from '../drizzle/schema/claims';
 
 import {
+  isWebsiteOnly,
   knownPartnerId,
   resolveAttribution,
   touchesOf,
@@ -180,6 +191,22 @@ export async function adoptUserPartner(
 ): Promise<void> {
   if (!credit) return;
   if (credit.partner) {
+    // The website alone gives way to a link or tag until the first order.
+    const website = and(
+      sql`${users.attribution}->'resolution'->>'matchedBy' = 'referrer_domain'`,
+      sql`${users.attribution}->'staff' is null`,
+      notExists(
+        db
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(
+            and(
+              eq(claimsTable.userId, users.id),
+              isNotNull(claimsTable.submittedAt)
+            )
+          )
+      )
+    );
     await db
       .update(users)
       .set({
@@ -187,7 +214,14 @@ export async function adoptUserPartner(
         placement: credit.placement,
         attribution: credit.attribution,
       })
-      .where(and(eq(users.id, userId), isNull(users.partner)));
+      .where(
+        and(
+          eq(users.id, userId),
+          isWebsiteOnly(credit.attribution.resolution.matchedBy)
+            ? isNull(users.partner)
+            : or(isNull(users.partner), website)
+        )
+      );
     return;
   }
   if (!credit.attribution.touches.length) return;
@@ -207,7 +241,8 @@ export async function adoptUserPartner(
  * The first valid introduction for this e-mail: the earliest of its
  * partner-credited leads (eligibility check, contact form, capture box)
  * and its partner introductions (staff records, imported Wix-era sheet
- * rows). How an account created later inherits the introduction.
+ * rows). One known from the website alone only if there is no other.
+ * How an account created later inherits the introduction.
  */
 export async function partnerFromLeads(
   email: string
@@ -222,7 +257,10 @@ export async function partnerFromLeads(
     })
     .from(leads)
     .where(and(eq(leads.email, address), isNotNull(leads.partner)))
-    .orderBy(asc(leads.createdAt))
+    .orderBy(
+      sql`coalesce(${leads.attribution}->'resolution'->>'matchedBy', '') = 'referrer_domain'`,
+      asc(leads.createdAt)
+    )
     .limit(1);
   const [intro] = await db
     .select({
@@ -239,12 +277,26 @@ export async function partnerFromLeads(
         isNotNull(partnerIntroductions.partner)
       )
     )
-    .orderBy(asc(partnerIntroductions.introducedAt))
+    .orderBy(
+      sql`coalesce(${partnerIntroductions.attribution}->'resolution'->>'matchedBy', '') = 'referrer_domain'`,
+      asc(partnerIntroductions.introducedAt)
+    )
     .limit(1);
 
   const leadAt = lead?.at ? new Date(lead.at).getTime() : Infinity;
   const introAt = intro?.at ? new Date(intro.at).getTime() : Infinity;
-  const row = introAt < leadAt ? intro : lead;
+  const website = (r?: { attribution: unknown }) =>
+    isWebsiteOnly(
+      (r?.attribution as StoredAttribution | null)?.resolution?.matchedBy
+    );
+  const row =
+    lead && intro && website(lead) !== website(intro)
+      ? website(lead)
+        ? intro
+        : lead
+      : introAt < leadAt
+        ? intro
+        : lead;
   const partner = normalizePartner(row?.partner);
   if (!row || !partner) return null;
   const stored = row.attribution as StoredAttribution | null;

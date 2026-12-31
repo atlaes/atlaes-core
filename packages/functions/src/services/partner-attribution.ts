@@ -13,7 +13,8 @@
  *   utm source alone, a partner landing page (/creet …), then the
  *   external referring hostname.
  * - Across touches the first touch that names a partner is credited
- *   (first valid introduction; a later paid ad never replaces it). Touches
+ *   (first valid introduction; a later paid ad never replaces it). A match
+ *   by the referring website alone gives way to a later link or tag. Touches
  *   naming other partners, domain-only matches and unknown referring sites
  *   are listed under `review` without blocking anything.
  * - Test traffic is excluded; our own hostnames are ignored.
@@ -34,7 +35,15 @@ import {
   type PartnerLink,
 } from './partner-register';
 
-export const ATTRIBUTION_RULES_VERSION = 'GPR-ATTR-2026-12-16';
+export const ATTRIBUTION_RULES_VERSION = 'GPR-ATTR-2027-01-01';
+
+/**
+ * Only the website the visitor came from is known, no link, tag or
+ * placement of the partner. Credited so that staff see it, never paid, and
+ * anything documented takes its place (launch task 140).
+ */
+export const isWebsiteOnly = (matchedBy: string | null | undefined): boolean =>
+  matchedBy === 'referrer_domain';
 
 export {
   normaliseHost,
@@ -282,6 +291,7 @@ export function resolveAttribution(
     rulesVersion: ATTRIBUTION_RULES_VERSION,
   };
   const others = new Set<string>();
+  let overtook = false;
   touches.forEach((raw, i) => {
     const t = withoutOwnReferrer(raw);
     if (isTestTouch(t)) {
@@ -298,7 +308,14 @@ export function resolveAttribution(
       if (!out.review.includes(note)) out.review.push(note);
       return;
     }
-    if (!out.partner) {
+    const overWebsite =
+      isWebsiteOnly(out.matchedBy) && !isWebsiteOnly(m.matchedBy);
+    if (overWebsite && m.partner !== out.partner) {
+      others.add(out.partner!);
+      overtook = true;
+    }
+    if (!out.partner || overWebsite) {
+      others.delete(m.partner);
       out.partner = m.partner;
       out.placement = m.placement;
       out.matchedBy = m.matchedBy;
@@ -319,7 +336,7 @@ export function resolveAttribution(
   }
   if (others.size) {
     out.review.push(
-      `Also came through ${[...others].join(', ')}; credited ${out.partner} (first introduction)`
+      `Also came through ${[...others].join(', ')}; credited ${out.partner} (${overtook ? 'link or tag before a website alone' : 'first introduction'})`
     );
   }
   return out;

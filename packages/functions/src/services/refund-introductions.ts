@@ -31,6 +31,7 @@ import { db } from '../utils/db';
 import { logger, toErrorMeta } from '../utils/logger';
 import { isMissingTable, whenTableExists } from '../utils/missing-table';
 import {
+  isWebsiteOnly,
   knownPartnerId,
   partnerDef,
   type AttributionResolution,
@@ -50,6 +51,8 @@ export type IntroductionResult =
   /** The same partner, earlier than known: the earlier day counts. */
   | 'earlier_date'
   | 'same'
+  /** Only the website the visitor came from: earns nothing. */
+  | 'website_only'
   /** Later than the introduction that counts. */
   | 'later'
   /** The client had already ordered without any partner. */
@@ -67,6 +70,19 @@ export function compareIntroductions(
   const keep = (result: IntroductionResult) => ({ result, next: current });
   const on = candidate.introducedAt && berlinDay(candidate.introducedAt);
   const since = current.introducedAt && berlinDay(current.introducedAt);
+
+  // The website alone gives way to a link, a tag or a record, and never
+  // takes the place of one.
+  const website = (f: IntroductionFacts) =>
+    !!f.partner && f.origin !== 'staff' && isWebsiteOnly(f.matchedBy);
+  if (website(candidate) && current.partner && !website(current))
+    return keep(
+      candidate.partner === current.partner ? 'same' : 'website_only'
+    );
+  if (website(current) && !website(candidate))
+    return orderedOn && (!on || on > orderedOn)
+      ? keep('after_order')
+      : { result: 'replaced', next: candidate };
 
   // A visit has only the visitor's own clock: it raises a question when it
   // is clearly earlier, and is just noted otherwise.
@@ -362,7 +378,7 @@ const dayText = (iso: string | null) =>
 
 const REASON: Partial<Record<IntroductionResult, string>> = {
   applied: 'Introduction from before the order',
-  replaced: 'Earlier introduction documented by staff',
+  replaced: 'Better documented introduction',
   earlier_date: 'The same partner introduced the client earlier',
 };
 
@@ -508,13 +524,15 @@ export async function startRefundIntroduction(
           .where(eq(refundIntroductions.claimId, claimId));
         if (
           (first.partner || first.origin === 'staff') &&
+          // A website alone does not displace a link or tag.
+          (!isWebsiteOnly(first.matchedBy) || isWebsiteOnly(row.matchedBy)) &&
           (first.partner !== row.partner || first.placement !== row.placement)
         )
           await change(tx, row, first, {
             reason: 'The same refund as an earlier claim',
             actorId: null,
           });
-        else if (first.partner)
+        else if (first.partner && first.partner === row.partner)
           await tx
             .update(refundIntroductions)
             .set(columnsOf(first))
