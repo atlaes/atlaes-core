@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   addedText,
+  canDecide,
   caseState,
   filterEntries,
+  paymentChoice,
   type OldProcessCase,
   type OldProcessEntry,
 } from '../../../../apps/admin/lib/old-process-rules';
@@ -21,9 +23,10 @@ const c = (over: Partial<OldProcessCase> = {}): OldProcessCase => ({
   waiting: true,
   decision: null,
   payouts: [],
+  credits: [],
   ...over,
 });
-const decided = (decision: 'same' | 'separate') => ({
+const decided = (decision: 'same' | 'separate' | 'twice') => ({
   decision,
   reason: 'Checked',
   by: null,
@@ -46,6 +49,32 @@ describe('old process list', () => {
     expect(caseState(c({ waiting: false, decision: decided('same') }))).toMatch(
       /taken back/
     );
+    const twice = { waiting: false, decision: decided('twice') };
+    expect(caseState(c(twice))).toMatch(/goes back to the sender/);
+    expect(
+      caseState(c({ ...twice, payouts: [{ ...payout, sent: true }] }))
+    ).toMatch(/was sent here/);
+  });
+
+  it('needs the payment it is about', () => {
+    expect(canDecide(c(), '')).toEqual({
+      same: true,
+      separate: true,
+      twice: false,
+    });
+    expect(canDecide(c({ payouts: [payout] }), '')).toMatchObject({
+      same: false,
+      twice: false,
+    });
+    expect(canDecide(c({ payouts: [payout] }), 'r:r')).toMatchObject({
+      same: true,
+      twice: true,
+    });
+    expect(canDecide(c({ payouts: [payout] }), 'l:x')).toMatchObject({
+      same: false,
+      twice: true,
+    });
+    expect(paymentChoice('l:x')).toEqual({ releaseId: null, lineId: 'x' });
   });
 
   it('filters', () => {
@@ -64,11 +93,11 @@ describe('old process list', () => {
   });
 
   it('says what an import did', () => {
-    expect(addedText({ added: 1, known: 0, stopped: 0 })).toBe(
+    expect(addedText({ added: 1, known: 0, stopped: 0, blanked: 0 })).toBe(
       '1 entry added.'
     );
-    expect(addedText({ added: 3, known: 2, stopped: 1 })).toBe(
-      '3 entries added. 2 entries already on the list. 1 payout stopped until a manager decides.'
+    expect(addedText({ added: 3, known: 2, stopped: 1, blanked: 2 })).toBe(
+      '3 entries added. 2 entries already on the list. Something that looks like a bank account number was removed from the text of 2 rows. 1 payout stopped until a manager decides.'
     );
   });
 });

@@ -6,10 +6,16 @@
  *
  *  - `separate`: another payment, the platform goes on;
  *  - `same`: the payout is taken back and its credit is marked as handled
- *    outside the platform; before a credit came, none is booked.
+ *    outside the platform; before a credit came, none is booked;
+ *  - `twice`: the sender paid the refund again. The second credit is marked
+ *    the same way and one task says to give it back. A payout that was sent
+ *    already stays as it is, and what is left of it never goes on.
+ *
+ * The list holds free text of old records. Account numbers in it are blanked
+ * when it is saved, and the audit log gets row ids, never the text.
  */
 
-import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, or } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { auditLogs, users } from '../../drizzle/schema/shared';
@@ -24,13 +30,21 @@ import {
 } from '../../drizzle/schema/money-corrections';
 import { PayoutFlowError } from '../payout-flow';
 import { readinessGated } from '../payout-flow/readiness';
+import { lockRelease } from '../payout-flow/bank-change';
+import { StaffTaskSources } from '../staff-tasks/sources';
 import { executionStage } from '../payout-flow/release-holds';
-import { WrongAssignmentService } from '../payout-flow/wrong-assignment';
+import {
+  openStaffTask,
+  showTask,
+  WrongAssignmentService,
+} from '../payout-flow/wrong-assignment';
+import { payoutTasks } from '../../drizzle/schema/payout-emails';
+import { blankBankDetails } from './bank-details';
 import {
   hitsOf,
   lockEntries,
+  recordedTwice,
   waits,
-  waitText,
   type ClaimPerson,
   type EntryHit,
 } from './blocks';
@@ -65,6 +79,8 @@ export interface OldProcessCase {
     stopped: boolean;
     sent: boolean;
   }[];
+  /** Credits for this case that are booked nowhere. */
+  credits: { lineId: string; amountEur: number; valueDate: string | null }[];
 }
 
 export interface OldProcessEntry {
@@ -139,6 +155,46 @@ async function liveReleases(claimIds: string[]) {
   }));
 }
 
+type Credit = typeof statementLines.$inferSelect & { forClaims: string[] };
+
+/**
+ * Credits that wait for one of these cases, and those that were taken back
+ * from one. With `outside` also after they were marked as handled outside.
+ */
+async function creditsFor(
+  claimIds: string[],
+  outside = false
+): Promise<Credit[]> {
+  if (!claimIds.length) return [];
+  const rows = await db
+    .select({ line: statementLines, from: assignmentCorrections.claimId })
+    .from(statementLines)
+    .leftJoin(
+      assignmentCorrections,
+      eq(assignmentCorrections.statementLineId, statementLines.id)
+    )
+    .where(
+      or(
+        eq(statementLines.status, 'unmatched'),
+        outside ? eq(statementLines.status, 'outside') : undefined
+      )
+    );
+  const byId = new Map<string, Credit>();
+  for (const { line, from } of rows) {
+    const c = byId.get(line.id) ?? {
+      ...line,
+      forClaims: [...(line.suggestedClaimIds ?? [])],
+    };
+    if (from) c.forClaims.push(from);
+    byId.set(line.id, c);
+  }
+  return [...byId.values()].filter(
+    (l) => l.amount != null && l.forClaims.some((id) => claimIds.includes(id))
+  );
+}
+
+const list = (id: string) => `Old process list, entry ${id}`;
+
 export class OldProcessService {
   /**
    * Adds entries; one that is on the list already is skipped. Then every
@@ -148,11 +204,25 @@ export class OldProcessService {
     rows: OldProcessInput[],
     source: 'manual' | 'import',
     actor: Actor
-  ): Promise<{ added: number; known: number; stopped: number }> {
+  ): Promise<{
+    added: number;
+    known: number;
+    stopped: number;
+    /** Rows whose free text had something like an account number. */
+    blanked: number;
+  }> {
+    let blanked = 0;
+    const clean = rows.map((row) => {
+      const reference = row.reference && blankBankDetails(row.reference);
+      const note = row.note && blankBankDetails(row.note);
+      if (reference === row.reference && note === row.note) return row;
+      blanked++;
+      return { ...row, reference, note };
+    });
     const added = await db.transaction(async (tx: any) => {
       await lockEntries(tx);
       const ids: string[] = [];
-      for (const row of rows) {
+      for (const row of clean) {
         const [entry] = await tx
           .insert(oldProcessPayments)
           .values({
@@ -179,7 +249,7 @@ export class OldProcessService {
     });
     // Also for entries known before: an earlier check may have broken off.
     const { stopped } = await this.sweep(actor);
-    return { added, known: rows.length - added, stopped };
+    return { added, known: rows.length - added, stopped, blanked };
   }
 
   /**
@@ -213,7 +283,12 @@ export class OldProcessService {
           release.id,
           {
             kind: 'old_process',
-            reason: waitText(waiting.get(release.claimId)!),
+            reason: `${waiting
+              .get(release.claimId)!
+              .map((h) => list(h.entry.id))
+              .join(
+                '; '
+              )}. A manager decides under Funds received → Old process.`,
           },
           actor
         );
@@ -239,7 +314,11 @@ export class OldProcessService {
       .orderBy(desc(oldProcessPayments.createdAt), oldProcessPayments.lastName);
     if (!rows.length) return [];
     const hits = await hitsOf(await gprClaims());
-    const live = await liveReleases([...new Set(hits.map((h) => h.claim.id))]);
+    const claimIds = [...new Set(hits.map((h) => h.claim.id))];
+    const [live, credits] = await Promise.all([
+      liveReleases(claimIds),
+      creditsFor(claimIds),
+    ]);
     const deciders = [
       ...new Set(
         hits.map((h) => h.decision?.decidedBy).filter((x): x is string => !!x)
@@ -293,6 +372,13 @@ export class OldProcessService {
                 stopped: !!r.assignmentStoppedAt,
                 sent,
               })),
+            credits: credits
+              .filter((l) => l.forClaims.includes(h.claim.id))
+              .map((l) => ({
+                lineId: l.id,
+                amountEur: Number(l.amount),
+                valueDate: l.valueDate,
+              })),
           })),
       })
     );
@@ -320,13 +406,16 @@ export class OldProcessService {
     input: {
       decision: OldProcessDecision;
       reason: string;
-      /** `same`: the payout that is the money already paid. */
+      /** `same`, `twice`: the payout of the credit in question. */
       releaseId?: string | null;
+      /** `twice`: the second credit, where it is booked nowhere yet. */
+      lineId?: string | null;
       nothingSent?: boolean;
     },
     actor: Actor
   ): Promise<{ invoiceErrors: string[] }> {
     const h = await this.hit(entryId, claimId);
+    if (input.decision === 'twice') return this.decideTwice(h, input, actor);
     let releaseId: string | null = null;
     let invoiceErrors: string[] = [];
     if (input.decision === 'same') {
@@ -350,13 +439,13 @@ export class OldProcessService {
           claimId,
           releaseId,
           {
-            reason: `Paid by the old process: ${input.reason}`,
-            evidence: entryText(h.entry),
+            reason: 'Paid by the old process',
+            evidence: list(h.entry.id),
             nothingSent: input.nothingSent,
           },
           actor
         ));
-        await this.creditOutside(h, releaseId, input.reason, actor);
+        await this.creditOutside(h, releaseId, actor);
       }
     }
     await db.transaction(async (tx: any) => {
@@ -378,19 +467,19 @@ export class OldProcessService {
         claimId,
         decision: input.decision,
         releaseId,
-        reason: input.reason,
+        reason: blankBankDetails(input.reason),
         decidedBy: actor.id,
       });
+      await this.closeReturnTask(tx, h, actor);
       await audit(tx, actor.id, 'old_process_decided', 'claim', claimId, {
         entryId,
         decision: input.decision,
         releaseId,
-        reason: input.reason,
-        entry: entryText(h.entry),
         foundBy: h.by,
       });
     });
-    await this.goOn(h.claim, input.reason, actor);
+    await StaffTaskSources.payoutAlertsChanged(db, claimId);
+    await this.goOn(h.claim, entryId, actor);
     return { invoiceErrors };
   }
 
@@ -398,7 +487,6 @@ export class OldProcessService {
   private static async creditOutside(
     h: EntryHit,
     releaseId: string,
-    reason: string,
     actor: Actor
   ): Promise<void> {
     const [line] = await db
@@ -416,30 +504,289 @@ export class OldProcessService {
       'statement_line',
       line.id,
       {
-        externalReference: h.entry.reference ?? entryText(h.entry),
+        externalReference: list(h.entry.id),
         responsiblePerson: 'Process before the platform',
         deadline: null,
         noDeadlineReason: 'The refund was paid before.',
-        handoffNote: reason,
+        handoffNote: 'Paid by the old process',
       },
       actor.id,
-      { recordedReason: reason }
+      { recordedReason: `${list(h.entry.id)}: paid by the old process` }
     );
+  }
+
+  private static returnKey = (h: EntryHit) =>
+    `return_to_sender:${h.entry.id}:${h.claim.id}`;
+
+  /** Decided differently: nothing goes back to the sender. */
+  private static async closeReturnTask(
+    tx: any,
+    h: EntryHit,
+    actor: Actor
+  ): Promise<void> {
+    await tx
+      .update(payoutTasks)
+      .set({
+        status: 'done',
+        resolvedAt: new Date(),
+        resolvedBy: actor.id,
+        resolutionNote: 'A manager decided again',
+      })
+      .where(
+        and(
+          eq(payoutTasks.dedupeKey, this.returnKey(h)),
+          eq(payoutTasks.status, 'open')
+        )
+      );
+  }
+
+  /**
+   * The sender paid the refund of the old process once more, to us. Every
+   * step can be repeated: the credit is put aside once, and the decision and
+   * its task are written together, once.
+   */
+  private static async decideTwice(
+    h: EntryHit,
+    input: {
+      reason: string;
+      releaseId?: string | null;
+      lineId?: string | null;
+      nothingSent?: boolean;
+    },
+    actor: Actor
+  ): Promise<{ invoiceErrors: string[] }> {
+    const claimId = h.claim.id;
+    const releaseId = input.releaseId ?? null;
+    let lineId = releaseId ? null : (input.lineId ?? null);
+    let invoiceErrors: string[] = [];
+    let sent = false;
+    if (!releaseId && !lineId) {
+      const any =
+        (await liveReleases([claimId])).length ||
+        (await creditsFor([claimId])).length;
+      throw any
+        ? new PayoutFlowError(
+            'Choose which payment of this case is the second one.',
+            409,
+            'choose_payout'
+          )
+        : new PayoutFlowError(
+            'No second payment of this case has arrived here. Decide this when it is on a bank statement.',
+            409,
+            'no_credit'
+          );
+    }
+    if (releaseId) {
+      const [r] = await db
+        .select({ claimId: payoutReleases.claimId })
+        .from(payoutReleases)
+        .where(eq(payoutReleases.id, releaseId));
+      if (r?.claimId !== claimId)
+        throw new PayoutFlowError('Release not found', 404);
+      try {
+        ({ invoiceErrors } = await WrongAssignmentService.undo(
+          claimId,
+          releaseId,
+          {
+            reason: 'Paid a second time by the sender',
+            evidence: list(h.entry.id),
+            nothingSent: input.nothingSent,
+          },
+          actor
+        ));
+        const [taken] = await db
+          .select({ lineId: assignmentCorrections.statementLineId })
+          .from(assignmentCorrections)
+          .where(eq(assignmentCorrections.releaseId, releaseId));
+        lineId = taken?.lineId ?? null;
+      } catch (error) {
+        // Sent, wholly or in part: recorded, not undone. Every other refusal
+        // (a transfer nobody is sure about, the client's signature) stands.
+        if (
+          !(error instanceof PayoutFlowError) ||
+          error.code !== 'execution_begun'
+        )
+          throw error;
+        sent = true;
+      }
+    }
+    if (lineId) await this.keepForSender(h, lineId, actor);
+    const task = await db.transaction(async (tx: any) => {
+      // Release, claim, list: the order of a booking.
+      const locked = releaseId
+        ? await lockRelease(tx, claimId, releaseId)
+        : null;
+      if (!locked)
+        await tx
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId))
+          .for('update');
+      await lockEntries(tx);
+      const [now] = await hitsOf([h.claim], tx, [h.entry.id]);
+      const d = now?.decision;
+      if (
+        d?.decision === 'twice' &&
+        d.releaseId === releaseId &&
+        d.statementLineId === lineId
+      )
+        return null;
+      await tx.insert(oldProcessDecisions).values({
+        entryId: h.entry.id,
+        claimId,
+        decision: 'twice',
+        releaseId,
+        statementLineId: lineId,
+        reason: blankBankDetails(input.reason),
+        decidedBy: actor.id,
+      });
+      if (
+        sent &&
+        locked &&
+        executionStage(locked.release, locked.lines) !== 'sent'
+      ) {
+        // The rest of it: stopped for good, and one task is enough.
+        await WrongAssignmentService.stopIn(
+          tx,
+          claimId,
+          releaseId!,
+          { kind: 'old_process', reason: `${list(h.entry.id)}: paid twice.` },
+          actor
+        );
+      }
+      if (releaseId)
+        await WrongAssignmentService.closeStopTask(
+          tx,
+          releaseId,
+          actor,
+          'Paid twice by the sender'
+        );
+      await audit(tx, actor.id, 'old_process_decided', 'claim', claimId, {
+        entryId: h.entry.id,
+        decision: 'twice',
+        releaseId,
+        statementLineId: lineId,
+        sent,
+        foundBy: h.by,
+      });
+      const [line] = lineId
+        ? await tx
+            .select()
+            .from(statementLines)
+            .where(eq(statementLines.id, lineId))
+        : [];
+      const amount = locked?.release.amountReceivedEur ?? line?.amount;
+      const day = locked?.release.valueDate ?? line?.valueDate;
+      const paid = (locked?.lines ?? [])
+        .filter((l) => l.kind === 'client' && l.status === 'paid')
+        .reduce((s, l) => s + Math.round(Number(l.amount) * 100), 0);
+      const detail = `The old process paid this refund already (${entryText(h.entry)}), and the sender paid it again: EUR ${Number(amount).toFixed(2)}, value date ${day}. This money belongs to the sender. ${
+        sent
+          ? `EUR ${(paid / 100).toFixed(2)} of it was already sent to the client: clarify how it is recovered. Nothing more is paid out.`
+          : 'It is not booked and not paid to the client.'
+      } Arrange the return with the law firm and close this task when the money is back with the sender.`;
+      const values = {
+        claimId,
+        releaseId,
+        kind: 'return_to_sender' as const,
+        dedupeKey: this.returnKey(h),
+        urgent: true,
+        detail,
+      };
+      const made = await openStaffTask(tx, values);
+      if (made) return made;
+      // Decided once before, then differently, and now again.
+      const [again] = await tx
+        .update(payoutTasks)
+        .set({
+          releaseId,
+          detail,
+          status: 'open',
+          resolvedAt: null,
+          resolvedBy: null,
+          resolutionNote: null,
+        })
+        .where(eq(payoutTasks.dedupeKey, values.dedupeKey))
+        .returning();
+      return again;
+    });
+    await showTask(task);
+    await StaffTaskSources.payoutAlertsChanged(db, claimId);
+    await this.goOn(h.claim, h.entry.id, actor);
+    return { invoiceErrors };
+  }
+
+  /**
+   * The second credit leaves the queue for good. Its return is followed by
+   * the task `return_to_sender`, so the handoff itself asks for nothing.
+   */
+  private static async keepForSender(
+    h: EntryHit,
+    lineId: string,
+    actor: Actor
+  ): Promise<void> {
+    const { OutsideHandoffService } = await import('../outside-handoffs');
+    const { handoffsOf } = await import('../outside-handoffs/view');
+    const read = async () =>
+      (await creditsFor([h.claim.id], true)).find((l) => l.id === lineId);
+    const line = await read();
+    if (!line)
+      throw new PayoutFlowError(
+        'This payment does not wait for this case any more; reload',
+        409
+      );
+    const text = 'Paid a second time by the sender: goes back';
+    if (line.status === 'unmatched')
+      await OutsideHandoffService.handOver(
+        'statement_line',
+        lineId,
+        {
+          externalReference: list(h.entry.id),
+          responsiblePerson: 'The sender of the payment',
+          deadline: null,
+          noDeadlineReason: 'A task follows the return.',
+          handoffNote: text,
+        },
+        actor.id,
+        { recordedReason: `${list(h.entry.id)}: ${text}` }
+      ).catch(async (error: unknown) => {
+        // Somebody else was faster with the same decision.
+        if ((await read())?.status !== 'outside') throw error;
+      });
+    if (
+      !(await handoffsOf('statement_line', [lineId])).get(lineId)
+        ?.acknowledgedAt
+    )
+      await OutsideHandoffService.acknowledge(
+        'statement_line',
+        lineId,
+        `${text}, see the task`,
+        actor.id
+      ).catch(async (error: unknown) => {
+        if (
+          !(await handoffsOf('statement_line', [lineId])).get(lineId)
+            ?.acknowledgedAt
+        )
+          throw error;
+      });
   }
 
   /** Lets the payouts of a case go on when nothing on the list waits. */
   private static async goOn(
     claim: ClaimPerson,
-    reason: string,
+    entryId: string,
     actor: Actor
   ): Promise<void> {
     if ((await hitsOf([claim])).some(waits)) return;
     for (const { release } of await liveReleases([claim.id]))
-      if (release.assignmentStopKind === 'old_process')
+      if (
+        release.assignmentStopKind === 'old_process' &&
+        !(await recordedTwice(db, release.id))
+      )
         await WrongAssignmentService.resume(
           claim.id,
           release.id,
-          { reason: `Not the refund of the old process: ${reason}` },
+          { reason: `Not the refund of the old process (${list(entryId)})` },
           actor
         );
     // Credits that waited because of the list are checked again.
@@ -472,7 +819,7 @@ export class OldProcessService {
         .set({
           removedAt: new Date(),
           removedBy: actor.id,
-          removedReason: reason,
+          removedReason: blankBankDetails(reason),
         })
         .where(
           and(
@@ -488,9 +835,13 @@ export class OldProcessService {
         'old_process_removed',
         'old_process_payment',
         entryId,
-        { reason }
+        {}
       );
+      for (const h of hits) await this.closeReturnTask(tx, h, actor);
     });
-    for (const h of hits) await this.goOn(h.claim, reason, actor);
+    for (const h of hits) {
+      await StaffTaskSources.payoutAlertsChanged(db, h.claim.id);
+      await this.goOn(h.claim, entryId, actor);
+    }
   }
 }

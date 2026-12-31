@@ -213,14 +213,12 @@ export function oldProcessHits<E extends Person, C extends Person>(
   });
 }
 
-/** An entry in one line for staff. */
+/** An entry in one line for staff, without the free text of the list. */
 export const entryText = (e: {
   amount: string | number | null;
   receivedOn: string | null;
-  reference: string | null;
 }): string =>
   [
     e.amount == null ? 'amount unknown' : `EUR ${Number(e.amount).toFixed(2)}`,
     ...(e.receivedOn ? [`received ${e.receivedOn}`] : []),
-    ...(e.reference ? [`reference ${e.reference}`] : []),
   ].join(', ');

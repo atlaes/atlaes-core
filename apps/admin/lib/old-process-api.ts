@@ -1,5 +1,5 @@
 import apiClient from './api';
-import type { OldProcessEntry } from './old-process-rules';
+import type { OldProcessDecision, OldProcessEntry } from './old-process-rules';
 
 // Client for /api/admin/funds/old-process: refunds that the process before
 // the platform paid, compared with the cases here.
@@ -18,6 +18,8 @@ export interface AddedEntries {
   added: number;
   known: number;
   stopped: number;
+  /** Rows with something like an account number, which was not saved. */
+  blanked: number;
 }
 
 const base = '/admin/funds/old-process';
@@ -45,9 +47,10 @@ export async function decideOldProcess(
   entryId: string,
   input: {
     claimId: string;
-    decision: 'same' | 'separate';
+    decision: OldProcessDecision;
     reason: string;
     releaseId: string | null;
+    lineId: string | null;
     nothingSent: boolean;
   }
 ) {

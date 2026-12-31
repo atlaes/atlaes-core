@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS "claims"."old_process_decisions" (
 	"claim_id" uuid NOT NULL REFERENCES "claims"."claims"("id") ON DELETE cascade,
 	"decision" varchar(10) NOT NULL,
 	"release_id" uuid REFERENCES "claims"."payout_releases"("id") ON DELETE set null,
+	"statement_line_id" uuid REFERENCES "claims"."statement_lines"("id") ON DELETE set null,
 	"reason" text NOT NULL,
 	"decided_by" uuid REFERENCES "shared"."users"("id") ON DELETE set null,
 	"decided_at" timestamp with time zone DEFAULT now() NOT NULL

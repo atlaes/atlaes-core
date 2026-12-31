@@ -705,18 +705,16 @@ router.post('/old-process/:id/decide', id, undo, async (c) => {
       c,
       z.object({
         claimId: z.string().uuid(),
-        decision: z.enum(['same', 'separate']),
+        decision: z.enum(['same', 'separate', 'twice']),
         reason: why,
         releaseId: z.string().uuid().nullish(),
+        lineId: z.string().uuid().nullish(),
         nothingSent: z.boolean().optional(),
       })
     );
-    const result = await OldProcessService.decide(
-      c.req.param('id'),
-      claimId,
-      input,
-      { id: c.get('user').id }
-    );
+    const result = await OldProcessService.decide(idOf(c), claimId, input, {
+      id: c.get('user').id,
+    });
     return c.json({ success: true, ...result });
   } catch (error) {
     return refuse(c, error, 'Could not save the decision');
@@ -726,7 +724,7 @@ router.post('/old-process/:id/decide', id, undo, async (c) => {
 router.post('/old-process/:id/remove', id, undo, async (c) => {
   try {
     const { reason } = await body(c, z.object({ reason: why }));
-    await OldProcessService.remove(c.req.param('id'), reason, {
+    await OldProcessService.remove(idOf(c), reason, {
       id: c.get('user').id,
     });
     return c.json({ success: true });

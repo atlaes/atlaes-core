@@ -17,10 +17,13 @@ import {
 } from '@/lib/old-process-api';
 import {
   addedText,
+  canDecide,
   caseState,
   filterEntries,
   foundBy,
+  paymentChoice,
   type OldProcessCase,
+  type OldProcessDecision,
   type OldProcessEntry,
   type OldProcessFilter,
 } from '@/lib/old-process-rules';
@@ -309,6 +312,12 @@ function CaseRow({
           {p.sent ? 'sent' : p.stopped ? 'stopped' : 'under way'}
         </p>
       ))}
+      {c.credits.map((l) => (
+        <p key={l.lineId} className="text-xs text-gray-700">
+          Payment of {eur(l.amountEur)}
+          {l.valueDate ? `, value date ${day(l.valueDate)}` : ''}: not booked
+        </p>
+      ))}
       {c.decision && (
         <p className="text-xs text-gray-500">
           {formatDate(c.decision.at, true)}
@@ -341,21 +350,24 @@ function DecideForm({
   onDone: () => void;
 }) {
   const [reason, setReason] = useState('');
-  const [releaseId, setReleaseId] = useState('');
+  const [payment, setPayment] = useState('');
   const [nothingSent, setNothingSent] = useState(false);
   const save = useMutation({
-    mutationFn: (decision: 'same' | 'separate') =>
+    mutationFn: (decision: OldProcessDecision) =>
       decideOldProcess(entryId, {
         claimId: c.claimId,
         decision,
         reason: reason.trim(),
-        releaseId: decision === 'same' ? releaseId || null : null,
+        releaseId:
+          decision === 'separate' ? null : paymentChoice(payment).releaseId,
+        lineId: decision === 'twice' ? paymentChoice(payment).lineId : null,
         nothingSent,
       }),
     // A refusal may have changed the payout as well.
     onSettled: onDone,
   });
   const ready = !save.isPending && reason.trim().length >= 5;
+  const can = canDecide(c, payment);
   const id = `op-${entryId}-${c.claimId}`;
   return (
     <div className="space-y-3">
@@ -368,22 +380,28 @@ function DecideForm({
           onChange={(e) => setReason(e.target.value)}
         />
       </Field>
-      {c.payouts.length > 0 && (
+      {c.payouts.length + c.credits.length > 0 && (
         <>
           <Field
-            label="If it is the same money: which payout?"
+            label="Same money, or paid a second time: which payment?"
             htmlFor={`${id}-release`}
           >
             <select
               id={`${id}-release`}
               className={inputClass}
-              value={releaseId}
-              onChange={(e) => setReleaseId(e.target.value)}
+              value={payment}
+              onChange={(e) => setPayment(e.target.value)}
             >
               <option value="">Choose</option>
               {c.payouts.map((p) => (
-                <option key={p.releaseId} value={p.releaseId}>
-                  {eur(p.amountEur)}, value date {day(p.valueDate)}
+                <option key={p.releaseId} value={`r:${p.releaseId}`}>
+                  Payout from {eur(p.amountEur)}, value date {day(p.valueDate)}
+                </option>
+              ))}
+              {c.credits.map((l) => (
+                <option key={l.lineId} value={`l:${l.lineId}`}>
+                  Not booked: {eur(l.amountEur)}
+                  {l.valueDate ? `, value date ${day(l.valueDate)}` : ''}
                 </option>
               ))}
             </select>
@@ -402,7 +420,7 @@ function DecideForm({
       <div className="flex flex-wrap gap-2">
         <Button
           variant="primary"
-          disabled={!ready || (c.payouts.length > 0 && !releaseId)}
+          disabled={!ready || !can.same}
           onClick={() => save.mutate('same')}
         >
           Same money, do not pay again
@@ -410,7 +428,17 @@ function DecideForm({
         <Button disabled={!ready} onClick={() => save.mutate('separate')}>
           Another payment, go on
         </Button>
+        <Button
+          disabled={!ready || !can.twice}
+          onClick={() => save.mutate('twice')}
+        >
+          Paid a second time by the sender
+        </Button>
       </div>
+      <p className="text-xs text-gray-500">
+        Paid a second time: the sender paid the refund to the old process and
+        again to us. The money goes back to the sender and is never paid out.
+      </p>
       {save.isError && (
         <ErrorText error={save.error} fallback="Could not save the decision" />
       )}

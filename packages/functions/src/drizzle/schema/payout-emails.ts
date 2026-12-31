@@ -90,6 +90,8 @@ export const PAYOUT_TASK_KINDS = [
   // decides, and the client who was told wrongly hears from us.
   'assignment_stopped',
   'wrong_payment_told',
+  // Ch. 13 (old-process): the sender paid a refund a second time.
+  'return_to_sender',
 ] as const;
 export type PayoutTaskKind = (typeof PAYOUT_TASK_KINDS)[number];
 

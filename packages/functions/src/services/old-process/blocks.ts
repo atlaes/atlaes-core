@@ -7,7 +7,7 @@
  * it and is found by the check that follows the entry.
  */
 
-import { asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { claimsTable } from '../../drizzle/schema/claims';
 import {
@@ -42,7 +42,8 @@ export interface EntryHit {
 
 /**
  * `same` without a payout: the old process paid, and the credit has not
- * arrived here yet. When it does, it must not be booked.
+ * arrived here yet. When it does, it must not be booked. `twice` always
+ * names the second credit, so another one of the case is free.
  */
 export const waits = (h: Pick<EntryHit, 'decision'>): boolean =>
   !h.decision || (h.decision.decision === 'same' && !h.decision.releaseId);
@@ -76,6 +77,38 @@ export async function hitsOf(
     ...h,
     decision: last.get(`${h.entry.id}:${h.claim.id}`) ?? null,
   }));
+}
+
+/** This payout is the second one of a refund the sender paid twice. */
+export async function recordedTwice(
+  executor: any,
+  releaseId: string
+): Promise<boolean> {
+  const named: OldProcessDecisionRow[] = await executor
+    .select()
+    .from(oldProcessDecisions)
+    .where(eq(oldProcessDecisions.releaseId, releaseId));
+  if (!named.some((d) => d.decision === 'twice')) return false;
+  const inForce: OldProcessDecisionRow[] = await executor
+    .select({ d: oldProcessDecisions })
+    .from(oldProcessDecisions)
+    .innerJoin(
+      oldProcessPayments,
+      eq(oldProcessPayments.id, oldProcessDecisions.entryId)
+    )
+    .where(
+      and(
+        eq(oldProcessDecisions.claimId, named[0].claimId),
+        isNull(oldProcessPayments.removedAt)
+      )
+    )
+    .orderBy(asc(oldProcessDecisions.seq))
+    .then((rows: { d: OldProcessDecisionRow }[]) => [
+      ...new Map(rows.map(({ d }) => [d.entryId, d])).values(),
+    ]);
+  return inForce.some(
+    (d) => d.decision === 'twice' && d.releaseId === releaseId
+  );
 }
 
 /** What staff read where a case waits. */

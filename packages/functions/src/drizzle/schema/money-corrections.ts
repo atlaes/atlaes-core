@@ -78,9 +78,10 @@ export const assignmentCorrections = claims.table(
 
 /**
  * `same`: the refund of the platform is the money already paid; it is not
- * paid again. `separate`: another payment; the platform goes on.
+ * paid again. `separate`: another payment; the platform goes on. `twice`:
+ * the sender paid the same refund again; the second credit goes back.
  */
-export type OldProcessDecision = 'same' | 'separate';
+export type OldProcessDecision = 'same' | 'separate' | 'twice';
 
 /** Refunds handled by the process before the platform (migration 0110). */
 export const oldProcessPayments = claims.table(
@@ -136,10 +137,18 @@ export const oldProcessDecisions = claims.table(
     decision: varchar('decision', { length: 10 })
       .$type<OldProcessDecision>()
       .notNull(),
-    /** `same`: the payout that was taken back. Null: no credit came yet. */
+    /**
+     * `same`: the payout that was taken back. Null: no credit came yet.
+     * `twice`: the payout of the second credit, taken back unless sent.
+     */
     releaseId: uuid('release_id').references(() => payoutReleases.id, {
       onDelete: 'set null',
     }),
+    /** `twice`: the second credit on the bank statement, if it has a line. */
+    statementLineId: uuid('statement_line_id').references(
+      () => statementLines.id,
+      { onDelete: 'set null' }
+    ),
     reason: text('reason').notNull(),
     decidedBy: uuid('decided_by').references(() => users.id, {
       onDelete: 'set null',
