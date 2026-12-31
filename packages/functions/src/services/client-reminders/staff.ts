@@ -105,7 +105,7 @@ export async function remindersView(
     .from(clientReminderMessages)
     .where(eq(clientReminderMessages.claimId, claimId))
     .orderBy(desc(clientReminderMessages.sentOn));
-  const sequences = [];
+  const sequences: RemindersView['sequences'] = [];
   for (const kind of REMINDER_KINDS) {
     const config = await kind.config();
     const items = await itemsOf(kind, claimId, now);
