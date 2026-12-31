@@ -27,6 +27,7 @@ export const DIRECT_FORMS_HELP =
 
 export const signatureTaskPrefix = (claimId: string) =>
   `identity_signatures:${claimId}:`;
+export const packTaskPrefix = (claimId: string) => `pack_outdated:${claimId}:`;
 export const SIGNATURES_IN = 'The new signatures are in';
 
 export async function syncSignatureTask(
@@ -61,7 +62,7 @@ export async function syncSignatureTask(
     );
   // Asked for a version that changed since: that link stops working.
   const asked = await withdrawOutdated(tx, claimId, missing, actorId);
-  await syncPackTask(tx, claim, actorId, !posted && !missing.length);
+  await syncPackTask(tx, claim, actorId, posted, !missing.length);
   if (!missing.length) {
     await closeForSource(
       tx,
@@ -124,10 +125,11 @@ async function syncPackTask(
   tx: any,
   claim: typeof claimsTable.$inferSelect,
   actorId: string | null,
-  /** Not posted, and every signature is there. */
-  ready: boolean
+  posted: boolean,
+  /** Every signature is there. */
+  signed: boolean
 ): Promise<void> {
-  const prefix = `pack_outdated:${claim.id}:`;
+  const prefix = packTaskPrefix(claim.id);
   const open: { key: string }[] = await tx
     .select({ key: staffTasks.dedupeKey })
     .from(staffTasks)
@@ -138,7 +140,12 @@ async function syncPackTask(
         like(staffTasks.dedupeKey, `${prefix}%`)
       )
     );
-  if (ready && handedOut(claim) && (await packOutOfDate(claim.id, tx))) {
+  if (
+    !posted &&
+    signed &&
+    handedOut(claim) &&
+    (await packOutOfDate(claim.id, tx))
+  ) {
     if (!open.length)
       await addFirmTask(tx, {
         claimId: claim.id,
@@ -156,6 +163,11 @@ async function syncPackTask(
   await closeForSource(
     tx,
     { dedupeKeys: open.map((t) => t.key) },
-    { actorId, reason: 'The old pack is not used any more' }
+    {
+      actorId,
+      reason: posted
+        ? 'The application was posted; the pack stays as it was sent'
+        : 'The old pack is not used any more',
+    }
   );
 }

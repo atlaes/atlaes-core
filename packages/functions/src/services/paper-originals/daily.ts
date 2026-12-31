@@ -2,7 +2,7 @@
 import { logger, toErrorMeta } from '../../utils/logger';
 import { whenTableExists } from '../../utils/missing-table';
 import type { NoteProblem } from '../scheduled-runs';
-import { openSignatureTasks } from './exits';
+import { endSigningOfPosted, openSignatureTasks } from './exits';
 import { openRequestTasks, resetStalePacks } from './index';
 import { openStuckMailTasks, sendDueReceiptMails } from './receipt-mail';
 
@@ -19,10 +19,11 @@ export async function runPaperOriginalsDaily(problem: NoteProblem) {
   };
   const packs = await step(() => resetStalePacks(), 0);
   const tasks = await step(() => openRequestTasks(), 0);
+  const ended = await step(() => endSigningOfPosted(), 0);
   const signatures = await step(() => openSignatureTasks(), 0);
   const mails = await step(() => sendDueReceiptMails(), { sent: 0, failed: 0 });
   const stuck = await step(() => openStuckMailTasks(), 0);
   if (mails.failed)
     problem('Postal receipt e-mails', `${mails.failed} not sent`);
-  return { packs, tasks, signatures, mails, stuck };
+  return { packs, tasks, ended, signatures, mails, stuck };
 }

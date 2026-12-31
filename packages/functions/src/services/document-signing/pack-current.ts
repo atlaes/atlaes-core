@@ -34,7 +34,7 @@ import { auditLogs } from '../../drizzle/schema/shared';
 import { db } from '../../utils/db';
 import { whenTableExists } from '../../utils/missing-table';
 import { claimCase } from '../client-updates/case-columns';
-import { heldAsPosted, openCorrectionHold } from '../correction-hold-state';
+import { heldAsPosted } from '../correction-hold-state';
 import { claimsMissingSignatures } from '../identity-correction-state';
 import { DEFAULT_POSTAL_AGENT } from '../ops-settings';
 import { DETAIL_CHANGES } from './contents';
@@ -155,14 +155,33 @@ export function postedByDate(
   );
 }
 
-/** Posted or sent: recorded by the firm or by staff, or the firm said so. */
-export const isPosted = async (
-  claim: Pick<ClaimRow, 'id' | 'lawFirmSubmittedAt' | 'submissionDispatchedAt'>,
+type Posting = Pick<
+  ClaimRow,
+  'id' | 'lawFirmSubmittedAt' | 'submissionDispatchedAt'
+>;
+
+/**
+ * Which of these claims are posted or sent: recorded by the firm or by
+ * staff, or the firm said so. The number of queries does not grow.
+ */
+export async function postedOf(
+  claims: Posting[],
   exec: any = db
-): Promise<boolean> =>
-  !!(claim.lawFirmSubmittedAt || claim.submissionDispatchedAt) ||
-  (await postedByDate([claim.id], exec)).has(claim.id) ||
-  (await openCorrectionHold(claim.id, exec))?.firmAnswer === 'posted';
+): Promise<Set<string>> {
+  const recorded = (c: Posting) =>
+    !!(c.lawFirmSubmittedAt || c.submissionDispatchedAt);
+  const rest = claims.filter((c) => !recorded(c)).map((c) => c.id);
+  return new Set([
+    ...claims.filter(recorded).map((c) => c.id),
+    ...(await postedByDate(rest, exec)),
+    ...(rest.length ? await heldAsPosted(rest, exec) : []),
+  ]);
+}
+
+export const isPosted = async (
+  claim: Posting,
+  exec: any = db
+): Promise<boolean> => (await postedOf([claim], exec)).has(claim.id);
 
 export const packOutOfDate = async (
   claimId: string,
@@ -180,16 +199,9 @@ export async function packsOutOfDate(
     .select()
     .from(claimsTable)
     .where(inArray(claimsTable.id, claimIds));
-  const heldPosted = await heldAsPosted(claimIds, exec);
-  const dated = await postedByDate(claimIds, exec);
-  // Not posted or sent, as `isPosted`.
+  const posted = await postedOf(rows, exec);
   const claims = rows.filter(
-    (c) =>
-      resolveCaseType(c) === 'drv_refund' &&
-      !c.lawFirmSubmittedAt &&
-      !c.submissionDispatchedAt &&
-      !dated.has(c.id) &&
-      !heldPosted.has(c.id)
+    (c) => resolveCaseType(c) === 'drv_refund' && !posted.has(c.id)
   );
   if (!claims.length) return out;
   const ids = claims.map((c) => c.id);

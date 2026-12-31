@@ -9,18 +9,30 @@
  *
  * Also the staff tasks that go with it. Nobody writes to the firm.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  like,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { db } from '../../utils/db';
 import { logger, toErrorMeta } from '../../utils/logger';
 import { claimsTable } from '../../drizzle/schema/claims';
+import { documentAuthorisations } from '../../drizzle/schema/document-authorisations';
 import { staffTasks } from '../../drizzle/schema/staff-tasks';
 import { taskDueDate } from '../../utils/staff-tasks';
-import { postedByDate } from '../document-signing/pack-current';
+import { postedByDate, postedOf } from '../document-signing/pack-current';
 import {
   claimsMissingSignatures,
   papersMissing,
 } from '../identity-correction-state';
 import {
+  packTaskPrefix,
   SIGNATURES_IN,
   signatureTaskPrefix,
   syncSignatureTask,
@@ -192,6 +204,73 @@ export async function openSignatureTasks(): Promise<number> {
     opened++;
   }
   return opened;
+}
+
+/**
+ * Daily: a posted application still has a task "Sign again" or "Replace the
+ * pack", or a link the client can sign with. All of them end. Only the
+ * claims that have one are read, and each is settled once.
+ */
+export async function endSigningOfPosted(): Promise<number> {
+  const claims: Pick<
+    ClaimRow,
+    'id' | 'lawFirmSubmittedAt' | 'submissionDispatchedAt'
+  >[] = await db
+    .select({
+      id: claimsTable.id,
+      lawFirmSubmittedAt: claimsTable.lawFirmSubmittedAt,
+      submissionDispatchedAt: claimsTable.submissionDispatchedAt,
+    })
+    .from(claimsTable)
+    .where(
+      or(
+        exists(
+          db
+            .select({ id: staffTasks.id })
+            .from(staffTasks)
+            .where(
+              and(
+                eq(staffTasks.claimId, claimsTable.id),
+                eq(staffTasks.status, 'open'),
+                or(
+                  like(staffTasks.dedupeKey, `${signatureTaskPrefix('%')}%`),
+                  like(staffTasks.dedupeKey, `${packTaskPrefix('%')}%`)
+                )
+              )
+            )
+        ),
+        exists(
+          db
+            .select({ id: documentAuthorisations.id })
+            .from(documentAuthorisations)
+            .where(
+              and(
+                eq(documentAuthorisations.claimId, claimsTable.id),
+                eq(documentAuthorisations.state, 'waiting')
+              )
+            )
+        )
+      )
+    );
+  let ended = 0;
+  for (const claimId of await postedOf(claims))
+    try {
+      await db.transaction(async (tx: any) => {
+        await tx
+          .select({ id: claimsTable.id })
+          .from(claimsTable)
+          .where(eq(claimsTable.id, claimId))
+          .for('update');
+        await syncSignatureTask(tx, claimId, null);
+      });
+      ended++;
+    } catch (error) {
+      logger.error('Signing again of a posted claim not ended', {
+        claimId,
+        ...toErrorMeta(error),
+      });
+    }
+  return ended;
 }
 
 // ------------------------------------------- the decision about the office

@@ -53,7 +53,11 @@ import {
   packsOutOfDate,
 } from '../services/document-signing/pack-current';
 import { signaturesMissing } from '../services/identity-correction-state';
-import { openSignatureTasks } from '../services/paper-originals/exits';
+import {
+  endSigningOfPosted,
+  openSignatureTasks,
+} from '../services/paper-originals/exits';
+import { runPaperOriginalsDaily } from '../services/paper-originals/daily';
 import { LawFirmService } from '../services/law-firm';
 import { todayBerlin } from '../services/payout-flow/deadlines';
 import account from './account';
@@ -701,6 +705,64 @@ describe('a posting that staff recorded, not the law firm', () => {
     expect((await requestOf(requestId)).state).toBe('closed');
     expect((await open(requestId)).body.signing.state).toBe('outdated');
     expect((await sign(requestId, shown)).status).toBe(409);
+  });
+
+  it('the daily run ends what was left open before', async () => {
+    // The date came without the services, as before this rule.
+    const date = (id: string) =>
+      db.execute(
+        sql`update claims.claims set submission_date = ${POSTED} where id = ${id}`
+      );
+    const reasons = async (id: string) =>
+      (await db.select().from(staffTasks).where(eq(staffTasks.claimId, id)))
+        .filter((t) =>
+          /^(identity_signatures|pack_outdated):/.test(t.dedupeKey ?? '')
+        )
+        .map((t) => [t.status, t.closeReason]);
+
+    const signing = await makeClaim();
+    await move(signing);
+    const requestId = await asked(signing);
+    await date(signing);
+    const replacing = await withPack();
+    await ClientDetailsService.update(replacing, who.manager.id, {
+      currentAddressLine2: 'Flat 4',
+    });
+    await date(replacing);
+    const notPosted = await makeClaim();
+    await move(notPosted);
+    const stillOpen = await asked(notPosted);
+    for (const id of [signing, replacing, notPosted])
+      expect(await openTasks(id)).toHaveLength(1);
+
+    const problems: string[] = [];
+    await runPaperOriginalsDaily((what) => void problems.push(what));
+    expect(problems).toEqual([]);
+    expect(await reasons(signing)).toEqual([
+      ['done', 'The application was posted; no new signature is asked for'],
+    ]);
+    expect(await reasons(replacing)).toEqual([
+      ['done', 'The application was posted; the pack stays as it was sent'],
+    ]);
+    expect((await requestOf(requestId)).state).toBe('closed');
+    expect((await rowsOf(signing)).some((v) => v.state === 'waiting')).toBe(
+      false
+    );
+    // Not posted: task and link stay.
+    expect(await openTasks(notPosted)).toHaveLength(1);
+    expect((await open(stillOpen)).body.signing.state).toBe('open');
+    // Nothing is left for the next day.
+    expect(await endSigningOfPosted()).toBe(0);
+  });
+
+  it('a link without a task ends, too', async () => {
+    const id = await makeClaim();
+    await move(id);
+    const requestId = await asked(id);
+    await db.delete(staffTasks).where(eq(staffTasks.claimId, id));
+    await set(id, { lawFirmSubmittedAt: new Date() });
+    expect(await endSigningOfPosted()).toBe(1);
+    expect((await requestOf(requestId)).state).toBe('closed');
   });
 
   it('a full second application can be signed until it is filed', async () => {
